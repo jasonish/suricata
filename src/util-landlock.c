@@ -610,6 +610,9 @@ void LandlockSandboxing(SCInstance *suri)
         } else {
             SCConfNode *directory;
             TAILQ_FOREACH (directory, &read_dirs->head, next) {
+                if (directory->val == NULL || directory->val[0] == '\0') {
+                    continue;
+                }
                 SCLandlockGrantReadPath(ruleset, directory->val);
             }
         }
@@ -622,6 +625,9 @@ void LandlockSandboxing(SCInstance *suri)
         } else {
             SCConfNode *directory;
             TAILQ_FOREACH (directory, &write_dirs->head, next) {
+                if (directory->val == NULL || directory->val[0] == '\0') {
+                    continue;
+                }
                 SCLandlockGrantWritePath(ruleset, directory->val);
             }
         }
