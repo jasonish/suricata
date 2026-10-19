@@ -107,7 +107,6 @@ jobs:
                 jansson-devel \
                 jq \
                 libtool \
-                libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
                 libnet-devel \
@@ -316,7 +315,6 @@ jobs:
                 jansson-devel \
                 jq \
                 libtool \
-                libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
                 libnet-devel \
@@ -523,7 +521,6 @@ jobs:
                 jansson-devel \
                 jq \
                 libtool \
-                libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
                 libnet-devel \
@@ -686,7 +683,6 @@ jobs:
                 jansson-devel \
                 jq \
                 libtool \
-                libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
                 libnet-devel \
@@ -774,7 +770,6 @@ jobs:
                 jansson-devel \
                 jq \
                 libtool \
-                libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
                 libnet-devel \
@@ -877,7 +872,6 @@ jobs:
                 jq \
                 libasan \
                 libtool \
-                libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
                 libnet-devel \
@@ -978,7 +972,6 @@ jobs:
                 jq \
                 libasan \
                 libtool \
-                libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
                 libnet-devel \
@@ -1078,7 +1071,6 @@ jobs:
                 jq \
                 libasan \
                 libtool \
-                libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
                 libnet-devel \
@@ -1200,7 +1192,6 @@ jobs:
                 jq \
                 libasan \
                 libtool \
-                libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
                 libnet-devel \
@@ -1350,7 +1341,6 @@ jobs:
                 libpcre2-dev \
                 libpython3.12 \
                 libtool \
-                libyaml-dev \
                 llvm-14-dev \
                 make \
                 parallel \
@@ -1413,8 +1403,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -1576,8 +1564,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -1688,8 +1674,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -1865,8 +1849,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -1953,8 +1935,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -2141,8 +2121,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -2260,8 +2238,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -2366,8 +2342,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -2454,8 +2428,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -2528,8 +2500,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -2614,8 +2584,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -2681,8 +2649,6 @@ jobs:
                   libtool \
                   libpcap-dev \
                   libnet1-dev \
-                  libyaml-0-2 \
-                  libyaml-dev \
                   libcap-ng-dev \
                   libcap-ng0 \
                   libmagic-dev \
@@ -2859,8 +2825,6 @@ jobs:
                 libtool \
                 libpcap-dev \
                 libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
                 libcap-ng-dev \
                 libcap-ng0 \
                 libmagic-dev \
@@ -2978,8 +2942,6 @@ jobs:
               libtool \
               libpcap-dev \
               libnet1-dev \
-              libyaml-0-2 \
-              libyaml-dev \
               libcap-ng-dev \
               libcap-ng0 \
               libmagic-dev \
@@ -3100,8 +3062,6 @@ jobs:
               libtool \
               libpcap-dev \
               libnet1-dev \
-              libyaml-0-2 \
-              libyaml-dev \
               libcap-ng-dev \
               libcap-ng0 \
               libmagic-dev \
@@ -3182,8 +3142,6 @@ jobs:
               libtool \
               libpcap-dev \
               libnet1-dev \
-              libyaml-0-2 \
-              libyaml-dev \
               libcap-ng-dev \
               libcap-ng0 \
               libmagic-dev \
@@ -3262,7 +3220,6 @@ jobs:
           jq \
           libnet \
           libtool \
-          libyaml \
           pcre2 \
           pkg-config \
           python \
@@ -3374,7 +3331,6 @@ jobs:
             mingw-w64-ucrt-x86_64-cbindgen
             mingw-w64-ucrt-x86_64-jansson
             mingw-w64-ucrt-x86_64-libtool
-            mingw-w64-ucrt-x86_64-libyaml
             mingw-w64-ucrt-x86_64-pcre2
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-python-yaml
@@ -3444,7 +3400,6 @@ jobs:
             mingw-w64-ucrt-x86_64-jq
             mingw-w64-ucrt-x86_64-libpcap
             mingw-w64-ucrt-x86_64-libtool
-            mingw-w64-ucrt-x86_64-libyaml
             mingw-w64-ucrt-x86_64-pcre2
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-python-yaml
@@ -3502,7 +3457,6 @@ jobs:
             mingw-w64-ucrt-x86_64-jansson
             mingw-w64-ucrt-x86_64-libpcap
             mingw-w64-ucrt-x86_64-libtool
-            mingw-w64-ucrt-x86_64-libyaml
             mingw-w64-ucrt-x86_64-pcre2
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-python-yaml
@@ -3567,7 +3521,6 @@ jobs:
                 hwloc-devel \
                 jansson-devel \
                 libtool \
-                libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
                 libnet-devel \
