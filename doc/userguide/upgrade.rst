@@ -309,6 +309,20 @@ Changes for Library Users and Plugin Developers
 - A probing parser registered with a pattern that needs more data must
   return ``ALPROTO_UNKNOWN`` within its maximum depth, or set a minimum
   depth, instead of ``ALPROTO_FAILED``. See :ref:`Protocol detection`.
+- The Suricata instance, ``SCInstance``, is no longer a global of the
+  library. The application declares the instance and passes it to the
+  functions that start, run and stop the engine, such as
+  ``SuricataPreInit``, ``SCParseCommandLine``, ``SuricataInit``,
+  ``SuricataMainLoop`` and ``SuricataShutdown``. The instance has to
+  stay valid for as long as the engine runs. See ``examples/lib/simple``.
+- ``SCRunmodeSet`` and ``SCRunmodeGet`` take the instance as their first
+  argument.
+- The run mode function registered with ``RunModeRegisterNewRunMode`` is
+  passed the instance, and ``SCRunModeLibCreateThreadVars`` and the
+  ``TmThreadCreate`` functions take it as their first argument.
+- The init function of an output module, as registered with
+  ``OutputRegisterModule`` and its variants, takes the instance as its
+  first argument. The init function of a sub module is not changed.
 
 Upgrading to 8.0.1
 ------------------
