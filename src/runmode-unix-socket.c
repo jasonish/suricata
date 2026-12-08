@@ -890,7 +890,7 @@ static bool JsonU32Value(json_t *jarg, uint32_t *ret)
  *
  * \param cmd the content of command Arguments as a json_t object
  * \param answer the json_t object that has to be used to answer
- * \param data pointer to data defining the context here a PcapCommand::
+ * \param data the instance
  */
 TmEcode UnixSocketRegisterTenantHandler(json_t *cmd, json_t* answer, void *data)
 {
@@ -961,7 +961,7 @@ TmEcode UnixSocketRegisterTenantHandler(json_t *cmd, json_t* answer, void *data)
         return TM_ECODE_FAILED;
     }
 
-    if (DetectEngineMTApply() < 0) {
+    if (DetectEngineMTApply(data) < 0) {
         json_object_set_new(answer, "message", json_string("couldn't apply settings"));
         // TODO cleanup
         return TM_ECODE_FAILED;
@@ -978,7 +978,7 @@ TmEcode UnixSocketRegisterTenantHandler(json_t *cmd, json_t* answer, void *data)
  *
  * \param cmd the content of command Arguments as a json_t object
  * \param answer the json_t object that has to be used to answer
- * \param data pointer to data defining the context here a PcapCommand::
+ * \param data the instance
  */
 TmEcode UnixSocketUnregisterTenantHandler(json_t *cmd, json_t* answer, void *data)
 {
@@ -1050,7 +1050,7 @@ TmEcode UnixSocketUnregisterTenantHandler(json_t *cmd, json_t* answer, void *dat
     }
 
     /* 5 apply it */
-    if (DetectEngineMTApply() < 0) {
+    if (DetectEngineMTApply(data) < 0) {
         json_object_set_new(answer, "message", json_string("couldn't apply settings"));
         // TODO cleanup
         return TM_ECODE_FAILED;
@@ -1067,7 +1067,7 @@ TmEcode UnixSocketUnregisterTenantHandler(json_t *cmd, json_t* answer, void *dat
  *
  * \param cmd the content of command Arguments as a json_t object
  * \param answer the json_t object that has to be used to answer
- * \param data pointer to data defining the context here a PcapCommand::
+ * \param data the instance
  */
 TmEcode UnixSocketRegisterTenant(json_t *cmd, json_t* answer, void *data)
 {
@@ -1118,13 +1118,13 @@ TmEcode UnixSocketRegisterTenant(json_t *cmd, json_t* answer, void *data)
     }
 
     /* 3 load into the system */
-    if (DetectEngineLoadTenantBlocking(tenant_id, filename) != 0) {
+    if (DetectEngineLoadTenantBlocking(data, tenant_id, filename) != 0) {
         json_object_set_new(answer, "message", json_string("adding tenant failed"));
         return TM_ECODE_FAILED;
     }
 
     /* 4 apply to the running system */
-    if (DetectEngineMTApply() < 0) {
+    if (DetectEngineMTApply(data) < 0) {
         json_object_set_new(answer, "message", json_string("couldn't apply settings"));
         // TODO cleanup
         return TM_ECODE_FAILED;
@@ -1142,7 +1142,7 @@ static int reload_cnt = 1;
  *
  * \param cmd the content of command Arguments as a json_t object
  * \param answer the json_t object that has to be used to answer
- * \param data pointer to data defining the context here a PcapCommand::
+ * \param data the instance
  */
 TmEcode UnixSocketReloadTenant(json_t *cmd, json_t* answer, void *data)
 {
@@ -1193,7 +1193,7 @@ TmEcode UnixSocketReloadTenant(json_t *cmd, json_t* answer, void *data)
     reload_cnt++;
 
     /*  apply to the running system */
-    if (DetectEngineMTApply() < 0) {
+    if (DetectEngineMTApply(data) < 0) {
         json_object_set_new(answer, "message", json_string("couldn't apply settings"));
         // TODO cleanup
         return TM_ECODE_FAILED;
@@ -1210,7 +1210,7 @@ TmEcode UnixSocketReloadTenant(json_t *cmd, json_t* answer, void *data)
  *
  * \param cmd the content of command Arguments as a json_t object
  * \param answer the json_t object that has to be used to answer
- * \param data pointer to data defining the context here a PcapCommand::
+ * \param data the instance
  */
 TmEcode UnixSocketReloadTenants(json_t *cmd, json_t *answer, void *data)
 {
@@ -1228,7 +1228,7 @@ TmEcode UnixSocketReloadTenants(json_t *cmd, json_t *answer, void *data)
     reload_cnt++;
 
     /*  apply to the running system */
-    if (DetectEngineMTApply() < 0) {
+    if (DetectEngineMTApply(data) < 0) {
         json_object_set_new(answer, "message", json_string("couldn't apply settings"));
         // TODO cleanup
         return TM_ECODE_FAILED;
@@ -1246,7 +1246,7 @@ TmEcode UnixSocketReloadTenants(json_t *cmd, json_t *answer, void *data)
  *
  * \param cmd the content of command Arguments as a json_t object
  * \param answer the json_t object that has to be used to answer
- * \param data pointer to data defining the context here a PcapCommand::
+ * \param data the instance
  */
 TmEcode UnixSocketUnregisterTenant(json_t *cmd, json_t* answer, void *data)
 {
@@ -1287,7 +1287,7 @@ TmEcode UnixSocketUnregisterTenant(json_t *cmd, json_t* answer, void *data)
     DetectEngineDeReference(&de_ctx);
 
     /* update the threads */
-    if (DetectEngineMTApply() < 0) {
+    if (DetectEngineMTApply(data) < 0) {
         json_object_set_new(answer, "message", json_string("couldn't apply settings"));
         // TODO cleanup
         return TM_ECODE_FAILED;
@@ -1761,7 +1761,7 @@ TmEcode UnixSocketGetFlowStatsById(json_t *cmd, json_t *answer, void *data)
  */
 static int RunModeUnixSocketMaster(SCInstance *suri)
 {
-    if (UnixManagerInit() != 0)
+    if (UnixManagerInit(suri) != 0)
         return 1;
 
     PcapCommand *pcapcmd = SCMalloc(sizeof(PcapCommand));
