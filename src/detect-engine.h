@@ -107,7 +107,7 @@ int DetectEngineReload(const SCInstance *suri);
 int DetectEngineEnabled(void);
 int DetectEngineMTApply(void);
 bool DetectEngineMultiTenantEnabled(void);
-int DetectEngineMultiTenantSetup(const bool unix_socket);
+int DetectEngineMultiTenantSetup(SCInstance *suri, const bool unix_socket);
 
 int DetectEngineReloadStart(void);
 int DetectEngineReloadIsStart(void);
