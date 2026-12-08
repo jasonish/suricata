@@ -2843,7 +2843,7 @@ static DetectEngineCtx *DetectEngineCtxInitReal(
 
     SCClassSCConfInit(de_ctx);
     if (!SCClassConfLoadClassificationConfigFile(de_ctx, NULL)) {
-        if (SCRunmodeGet() == RUNMODE_CONF_TEST)
+        if (suri->run_mode == RUNMODE_CONF_TEST)
             goto error;
     }
 
@@ -2852,7 +2852,7 @@ static DetectEngineCtx *DetectEngineCtxInitReal(
     }
     SCReferenceSCConfInit(de_ctx);
     if (SCRConfLoadReferenceConfigFile(de_ctx, NULL) < 0) {
-        if (SCRunmodeGet() == RUNMODE_CONF_TEST)
+        if (suri->run_mode == RUNMODE_CONF_TEST)
             goto error;
     }
 
