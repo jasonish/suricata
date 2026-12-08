@@ -1208,15 +1208,14 @@ static TmEcode UnixManager(ThreadVars *th_v, void *thread_data)
  *
  * \param mode if set to 1, init failure cause suricata exit
  * */
-void UnixManagerThreadSpawn(int mode)
+void UnixManagerThreadSpawn(SCInstance *suri, int mode)
 {
     ThreadVars *tv_unixmgr = NULL;
 
     SCCtrlCondInit(&unix_manager_ctrl_cond, NULL);
     SCCtrlMutexInit(&unix_manager_ctrl_mutex, NULL);
 
-    tv_unixmgr = TmThreadCreateCmdThreadByName(thread_name_unix_socket,
-                                          "UnixManager", 0);
+    tv_unixmgr = TmThreadCreateCmdThreadByName(suri, thread_name_unix_socket, "UnixManager", 0);
 
     if (tv_unixmgr == NULL) {
         FatalError("TmThreadsCreate failed");
@@ -1232,7 +1231,7 @@ void UnixManagerThreadSpawn(int mode)
 }
 
 // TODO can't think of a good name
-void UnixManagerThreadSpawnNonRunmode(const bool unix_socket)
+void UnixManagerThreadSpawnNonRunmode(SCInstance *suri, const bool unix_socket)
 {
     /* Spawn the unix socket manager thread */
     if (unix_socket) {
@@ -1245,7 +1244,7 @@ void UnixManagerThreadSpawnNonRunmode(const bool unix_socket)
             /* For backward compatibility */
             UnixManagerRegisterCommand("ebpf-bypassed-stat",
                                        LiveDeviceGetBypassedStats, NULL, 0);
-            UnixManagerThreadSpawn(0);
+            UnixManagerThreadSpawn(suri, 0);
         }
     }
 }
@@ -1295,7 +1294,7 @@ again:
 
 #else /* BUILD_UNIX_SOCKET */
 
-void UnixManagerThreadSpawn(int mode)
+void UnixManagerThreadSpawn(SCInstance *suri, int mode)
 {
     SCLogError("Unix socket is not compiled");
 }
@@ -1304,7 +1303,7 @@ void UnixSocketKillSocketThread(void)
 {
 }
 
-void UnixManagerThreadSpawnNonRunmode(const bool unix_socket_enabled)
+void UnixManagerThreadSpawnNonRunmode(SCInstance *suri, const bool unix_socket_enabled)
 {
 }
 

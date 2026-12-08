@@ -785,7 +785,7 @@ static uint16_t AFPConfigGeThreadsCount(void *conf)
 
 #endif /* HAVE_AF_PACKET */
 
-int RunModeIdsAFPAutoFp(void)
+int RunModeIdsAFPAutoFp(SCInstance *suri)
 {
     SCEnter();
 
@@ -804,7 +804,7 @@ int RunModeIdsAFPAutoFp(void)
         FatalError("Unable to init peers list.");
     }
 
-    ret = RunModeSetLiveCaptureAutoFp(ParseAFPConfig, AFPConfigGeThreadsCount, "ReceiveAFP",
+    ret = RunModeSetLiveCaptureAutoFp(suri, ParseAFPConfig, AFPConfigGeThreadsCount, "ReceiveAFP",
             "DecodeAFP", thread_name_autofp, live_dev);
     if (ret != 0) {
         FatalError("Unable to start runmode");
@@ -824,7 +824,7 @@ int RunModeIdsAFPAutoFp(void)
 /**
  * \brief Single thread version of the AF_PACKET processing.
  */
-int RunModeIdsAFPSingle(void)
+int RunModeIdsAFPSingle(SCInstance *suri)
 {
     SCEnter();
 #ifdef HAVE_AF_PACKET
@@ -839,11 +839,8 @@ int RunModeIdsAFPSingle(void)
         FatalError("Unable to init peers list.");
     }
 
-    ret = RunModeSetLiveCaptureSingle(ParseAFPConfig,
-                                    AFPConfigGeThreadsCount,
-                                    "ReceiveAFP",
-                                    "DecodeAFP", thread_name_single,
-                                    live_dev);
+    ret = RunModeSetLiveCaptureSingle(suri, ParseAFPConfig, AFPConfigGeThreadsCount, "ReceiveAFP",
+            "DecodeAFP", thread_name_single, live_dev);
     if (ret != 0) {
         FatalError("Unable to start runmode");
     }
@@ -865,7 +862,7 @@ int RunModeIdsAFPSingle(void)
  * Start N threads with each thread doing all the work.
  *
  */
-int RunModeIdsAFPWorkers(void)
+int RunModeIdsAFPWorkers(SCInstance *suri)
 {
     SCEnter();
 #ifdef HAVE_AF_PACKET
@@ -880,7 +877,7 @@ int RunModeIdsAFPWorkers(void)
         FatalError("Unable to init peers list.");
     }
 
-    ret = RunModeSetLiveCaptureWorkers(ParseAFPConfig, AFPConfigGeThreadsCount, "ReceiveAFP",
+    ret = RunModeSetLiveCaptureWorkers(suri, ParseAFPConfig, AFPConfigGeThreadsCount, "ReceiveAFP",
             "DecodeAFP", thread_name_workers, live_dev);
     if (ret != 0) {
         FatalError("Unable to start runmode");
