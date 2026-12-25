@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use crate::bail;
 use crate::cli::GlobalArgs;
+use crate::cli::UpdateArgs;
 use crate::engine;
 use crate::engine::BuildInfo;
 use crate::engine::Version;
@@ -25,6 +26,13 @@ const CONFIG_FILENAME: &str = "update.yaml";
 /// The Suricata configuration directory, normally `/etc/suricata`.
 fn default_config_dir() -> &'static Path {
     Path::new(option_env!("SURICATA_CONFIG_DIR").unwrap_or("/etc/suricata"))
+}
+
+/// Override a value if there is an argument for it.
+fn set<T: Clone>(value: &mut Option<T>, arg: &Option<T>) {
+    if arg.is_some() {
+        value.clone_from(arg);
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -142,11 +150,6 @@ impl Config {
     }
 
     fn apply_args(&mut self, args: &GlobalArgs) {
-        fn set<T: Clone>(value: &mut Option<T>, arg: &Option<T>) {
-            if arg.is_some() {
-                value.clone_from(arg);
-            }
-        }
         set(&mut self.suricata, &args.suricata);
         set(&mut self.suricata_conf, &args.suricata_conf);
         set(&mut self.suricata_version, &args.suricata_version);
@@ -157,6 +160,25 @@ impl Config {
         }
         if let Some(dir) = std::env::var_os("DATA_DIRECTORY").filter(|dir| !dir.is_empty()) {
             self.data_directory = dir.into();
+        }
+    }
+
+    /// Apply the arguments of the update command.
+    pub fn apply_update_args(&mut self, args: &UpdateArgs) {
+        set(&mut self.output, &args.output);
+        set(&mut self.disable_conf, &args.disable_conf);
+        set(&mut self.enable_conf, &args.enable_conf);
+        set(&mut self.modify_conf, &args.modify_conf);
+        set(&mut self.drop_conf, &args.drop_conf);
+        set(&mut self.reload_command, &args.reload_command);
+        set(&mut self.test_command, &args.test_command);
+        self.no_test |= args.no_test;
+        // In addition to those configured.
+        self.local.extend_from_slice(&args.local);
+        if args.no_ignore {
+            self.ignore.clear();
+        } else if !args.ignore.is_empty() {
+            self.ignore.clone_from(&args.ignore);
         }
     }
 
@@ -337,6 +359,22 @@ mod test {
     #[test]
     fn test_sample_config() {
         assert!(from_yaml(include_str!("data/update.yaml")).is_ok());
+    }
+
+    #[test]
+    fn test_update_args() {
+        let mut config = from_yaml("local: a\nignore: b\noutput: c\n").unwrap();
+        config.apply_update_args(&UpdateArgs::default());
+        assert_eq!(config.local, ["a"]);
+        assert_eq!(config.ignore, ["b"]);
+        config.apply_update_args(&UpdateArgs {
+            local: vec!["d".to_string()],
+            ignore: vec!["e".to_string()],
+            ..Default::default()
+        });
+        assert_eq!(config.local, ["a", "d"]);
+        assert_eq!(config.ignore, ["e"]);
+        assert_eq!(config.output, Some("c".into()));
     }
 
     #[test]

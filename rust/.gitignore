@@ -3,6 +3,7 @@
 Cargo.toml
 /.cargo/config.toml
 !/.cargo/config.toml.in
+!/suricata-rules/src/data/threshold.in
 /Cargo.lock
 /target
 /vendor

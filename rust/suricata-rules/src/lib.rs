@@ -10,16 +10,22 @@
 #![allow(clippy::let_and_return)]
 #![allow(clippy::uninlined_format_args)]
 
+pub mod classification;
 pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod engine;
 pub mod error;
+pub mod extract;
+pub mod fetch;
 pub mod log;
 pub mod matchers;
 pub mod net;
+pub mod output;
 pub mod pyre;
 pub mod rule;
+pub mod rulefiles;
 pub mod sources;
+pub mod threshold;
 pub mod util;
 pub mod yaml;
