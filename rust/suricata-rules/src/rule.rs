@@ -478,6 +478,11 @@ impl RuleMap {
         self.index.contains_key(&id)
     }
 
+    /// The IDs the rules can be looked up by.
+    pub fn ids(&self) -> impl Iterator<Item = RuleId> + '_ {
+        self.index.keys().copied()
+    }
+
     pub fn get(&self, id: RuleId) -> Option<&Rule> {
         self.index.get(&id).map(|&i| &self.rules[i])
     }

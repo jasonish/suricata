@@ -10,13 +10,19 @@ description = "Suricata rule download and management tool"
 name = "suricata-rules"
 
 [dependencies]
+bzip2 = "0.6.1"
 clap.workspace = true
 fancy-regex = "0.22.0"
+flate2 = { version = "~1.1.10", default-features = false, features = ["rust_backend"] }
+glob = "0.3"
 libc.workspace = true
+lzma-rs.workspace = true
 md-5 = "~0.11.0"
+rawzip = "0.5.3"
 rustls-native-certs = "0.8"
 # Pinned for MSRV, 0.1.0-pre.0 requires Rust 1.87.
 rustls-rustcrypto = "=0.0.2-alpha"
 saphyr-parser = "0.0.6"
+tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
 ureq = { version = "3.5.0", default-features = false, features = ["rustls-no-provider"] }

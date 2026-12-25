@@ -65,6 +65,8 @@ pub struct GlobalArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Update the rules
+    Update(Box<UpdateArgs>),
     /// Update the source index
     UpdateSources,
     /// List available sources
@@ -81,6 +83,108 @@ pub enum Command {
     AddSource(AddSourceArgs),
     /// Check if the version of Suricata is up to date
     CheckVersions,
+}
+
+#[derive(Args, Debug, Default)]
+pub struct UpdateArgs {
+    /// Directory to write rules to
+    #[arg(long, short, value_name = "DIRECTORY")]
+    pub output: Option<PathBuf>,
+
+    /// Force operations that might otherwise be skipped
+    #[arg(long, short)]
+    pub force: bool,
+
+    /// Filename of rule disable filters
+    #[arg(long, value_name = "FILENAME")]
+    pub disable_conf: Option<PathBuf>,
+
+    /// Filename of rule enable filters
+    #[arg(long, value_name = "FILENAME")]
+    pub enable_conf: Option<PathBuf>,
+
+    /// Filename of rule modification filters
+    #[arg(long, value_name = "FILENAME")]
+    pub modify_conf: Option<PathBuf>,
+
+    /// Filename of drop rule filters
+    #[arg(long, value_name = "FILENAME")]
+    pub drop_conf: Option<PathBuf>,
+
+    /// Disable reload
+    #[arg(long)]
+    pub no_reload: bool,
+
+    /// Disable testing rules with Suricata
+    #[arg(long)]
+    pub no_test: bool,
+
+    /// Run offline using most recent cached rules
+    #[arg(long)]
+    pub offline: bool,
+
+    /// Strictly fail and exit in case of an error
+    #[arg(long)]
+    pub fail: bool,
+
+    /// URL to use, can be specified multiple times
+    #[arg(long, value_name = "URL", hide_short_help = true)]
+    pub url: Vec<String>,
+
+    /// Use the ET/Open rules, the default if there are no other sources
+    #[arg(long, hide_short_help = true)]
+    pub etopen: bool,
+
+    /// Local rule file or directory, can be specified multiple times
+    #[arg(long, value_name = "PATH", hide_short_help = true)]
+    pub local: Vec<String>,
+
+    /// Filenames to ignore, can be specified multiple times [default:
+    /// *deleted.rules]
+    #[arg(long, value_name = "PATTERN", hide_short_help = true)]
+    pub ignore: Vec<String>,
+
+    /// Don't ignore any files
+    #[arg(long, hide_short_help = true)]
+    pub no_ignore: bool,
+
+    /// Do not merge the rules into a single file
+    #[arg(long, hide_short_help = true)]
+    pub no_merge: bool,
+
+    /// Filename of rule thresholding configuration
+    #[arg(
+        long,
+        value_name = "FILENAME",
+        requires = "threshold_out",
+        hide_short_help = true
+    )]
+    pub threshold_in: Option<PathBuf>,
+
+    /// Output of processed threshold configuration
+    #[arg(
+        long,
+        value_name = "FILENAME",
+        requires = "threshold_in",
+        hide_short_help = true
+    )]
+    pub threshold_out: Option<PathBuf>,
+
+    /// Command to run after update if modified
+    #[arg(long, value_name = "COMMAND", hide_short_help = true)]
+    pub reload_command: Option<String>,
+
+    /// Command to test Suricata configuration
+    #[arg(long, short = 'T', value_name = "COMMAND", hide_short_help = true)]
+    pub test_command: Option<String>,
+
+    /// Dump sample config files to current directory
+    #[arg(long, hide_short_help = true)]
+    pub dump_sample_configs: bool,
+
+    /// Download even if the last download was just done
+    #[arg(long, hide = true)]
+    pub now: bool,
 }
 
 #[derive(Args, Debug, Default)]

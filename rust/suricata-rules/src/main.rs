@@ -19,14 +19,22 @@ use suricata_rules::commands::manage_sources::add_source;
 use suricata_rules::commands::manage_sources::disable_source;
 use suricata_rules::commands::manage_sources::enable_source;
 use suricata_rules::commands::manage_sources::remove_source;
+use suricata_rules::commands::update::dump_sample_configs;
+use suricata_rules::commands::update::update;
 use suricata_rules::commands::update_sources::update_sources;
 use suricata_rules::config::Config;
 use suricata_rules::error::Result;
 use suricata_rules::log;
 
 fn run(cli: &Cli) -> Result<bool> {
+    if let Command::Update(args) = &cli.command {
+        if args.dump_sample_configs {
+            return dump_sample_configs();
+        }
+    }
     let config = Config::load(&cli.global)?;
     match &cli.command {
+        Command::Update(args) => update(config, args),
         Command::UpdateSources => update_sources(&config),
         Command::ListSources(args) => list_sources(&config, args),
         Command::ListEnabledSources => list_enabled_sources(&config),
