@@ -71,6 +71,11 @@ endif
 
 CARGO_ENV +=	LOCALSTATEDIR=$(e_localstatedir)
 
+# Defaults for suricata-rules.
+CARGO_ENV +=	SURICATA_CONFIG_DIR="$(e_sysconfdir)" \
+		SURICATA_DATA_RULES_DIR="$(e_datarulesdir)" \
+		SURICATA_VERSION="$(PACKAGE_VERSION)"
+
 # To pass specific CFLAGS to Lua.
 CARGO_ENV +=	SURICATA_LUA_SYS_CFLAGS="$(SURICATA_LUA_SYS_CFLAGS)"
 

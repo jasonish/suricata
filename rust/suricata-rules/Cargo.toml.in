@@ -11,6 +11,14 @@ name = "suricata-rules"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
 libc.workspace = true
 
 fancy-regex = "0.22.0"
+md-5 = "~0.11.0"
+rustls-native-certs = "0.8"
+# Pinned for MSRV, 0.1.0-pre.0 requires Rust 1.87.
+rustls-rustcrypto = "=0.0.2-alpha"
+saphyr-parser = "0.0.6"
+tempfile = "3"
+ureq = { version = "3.5.0", default-features = false, features = ["rustls-no-provider"] }
