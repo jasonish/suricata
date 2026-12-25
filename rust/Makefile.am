@@ -2,6 +2,7 @@ SUBDIRS =	derive \
 		ffi \
 		htp \
 		sys \
+		suricata-rules \
 		suricatasc \
 		suricatactl
 
@@ -19,6 +20,7 @@ EXTRA_DIST =	.cargo/audit.toml \
 		ffi \
 		htp \
 		src \
+		suricata-rules \
 		suricatactl \
 		suricatasc \
 		sys \
@@ -98,6 +100,7 @@ install-exec-local:
 	install -d -m 0755 "$(DESTDIR)$(bindir)"
 	install -m 0755 $(RUST_SURICATA_LIBDIR)/suricatasc "$(DESTDIR)$(bindir)/suricatasc"
 	install -m 0755 $(RUST_SURICATA_LIBDIR)/suricatactl "$(DESTDIR)$(bindir)/suricatactl"
+	install -m 0755 $(RUST_SURICATA_LIBDIR)/suricata-rules "$(DESTDIR)$(bindir)/suricata-rules"
 
 install-library:
 	$(MKDIR_P) "$(DESTDIR)$(libdir)"
@@ -107,6 +110,7 @@ uninstall-local:
 	rm -f "$(DESTDIR)$(libdir)/$(RUST_SURICATA_LIBNAME)"
 	rm -f "$(DESTDIR)$(bindir)/suricatasc"
 	rm -f "$(DESTDIR)$(bindir)/suricatactl"
+	rm -f "$(DESTDIR)$(bindir)/suricata-rules"
 
 clean-local:
 	rm -rf target gen

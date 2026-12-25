@@ -1,0 +1,13 @@
+[package]
+name = "suricata-rules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Suricata rule download and management tool"
+
+[[bin]]
+name = "suricata-rules"
+
+[dependencies]
+libc.workspace = true

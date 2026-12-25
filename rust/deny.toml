@@ -13,6 +13,7 @@ exceptions = [
     { crate = "suricata", allow = ["GPL-2.0-only"] },
     { crate = "suricata-derive", allow = ["GPL-2.0-only"] },
     { crate = "suricata-ffi", allow = ["GPL-2.0-only"] },
+    { crate = "suricata-rules", allow = ["GPL-2.0-only"] },
     { crate = "suricata-sys", allow = ["GPL-2.0-only"] },
     { crate = "suricatactl", allow = ["GPL-2.0-only"] },
     { crate = "suricatasc", allow = ["GPL-2.0-only"] },
