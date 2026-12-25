@@ -7,4 +7,5 @@
 pub mod check_versions;
 pub mod list_sources;
 pub mod manage_sources;
+pub mod update;
 pub mod update_sources;
