@@ -214,7 +214,8 @@ impl Rule {
         let enabled = !buf.starts_with('#');
         let raw = buf.trim_start_matches(|c: char| c == '#' || c.is_whitespace());
 
-        if !raw.ends_with(')') {
+        // A modified rule may no longer be a single line.
+        if !raw.ends_with(')') || raw.contains('\n') {
             return Ok(None);
         }
         let Some((header, _)) = raw.split_once('(') else {

@@ -10,4 +10,5 @@ description = "Suricata rule download and management tool"
 name = "suricata-rules"
 
 [dependencies]
+fancy-regex = "0.22.0"
 libc.workspace = true
