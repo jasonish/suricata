@@ -10,6 +10,7 @@ rust-version.workspace = true
 members = [
     ".",
     "derive",
+    "suricata-rules",
     "suricatactl",
     "suricatasc",
     "sys",
@@ -19,6 +20,7 @@ members = [
 
 default-members = [
     ".",
+    "suricata-rules",
     "suricatactl",
     "suricatasc",
 ]

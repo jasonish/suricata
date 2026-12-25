@@ -1409,6 +1409,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "suricata-rules-cli"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "suricata-sys"
 version = "9.0.0-dev"
 
