@@ -8,3 +8,4 @@ Man Pages
    suricatasc
    suricatactl
    suricatactl-filestore
+   suricata-rules
