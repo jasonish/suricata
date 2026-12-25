@@ -48,11 +48,11 @@ EXTRA_DIST = \
 	verifying-source-files.rst
 
 if HAVE_SURICATA_MAN
-dist_man1_MANS = suricata.1 suricatasc.1 suricatactl.1 suricatactl-filestore.1
+dist_man1_MANS = suricata.1 suricatasc.1 suricatactl.1 suricatactl-filestore.1 suricata-rules.1
 endif
 
 if SPHINX_BUILD
-dist_man1_MANS = suricata.1 suricatasc.1 suricatactl.1 suricatactl-filestore.1
+dist_man1_MANS = suricata.1 suricatasc.1 suricatactl.1 suricatactl-filestore.1 suricata-rules.1
 
 if HAVE_PDFLATEX
 EXTRA_DIST += userguide.pdf
@@ -90,7 +90,7 @@ userguide.pdf: _build/latex/Suricata.pdf
 
 pdf: userguide.pdf
 
-_build/man: _generated manpages/suricata.rst manpages/suricatasc.rst manpages/suricatactl.rst manpages/suricatactl-filestore.rst
+_build/man: _generated manpages/suricata.rst manpages/suricatasc.rst manpages/suricatactl.rst manpages/suricatactl-filestore.rst manpages/suricata-rules.rst
 	RELEASE_DATE=$(RELEASE_DATE) \
 	sysconfdir=$(sysconfdir) \
 	localstatedir=$(localstatedir) \
