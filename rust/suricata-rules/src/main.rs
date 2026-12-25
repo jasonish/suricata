@@ -1,4 +1,60 @@
 // SPDX-FileCopyrightText: Copyright 2026 Open Information Security Foundation
 // SPDX-License-Identifier: GPL-2.0-only
 
-fn main() {}
+// Allow these patterns as its a style we like.
+#![allow(clippy::needless_return)]
+#![allow(clippy::let_and_return)]
+#![allow(clippy::uninlined_format_args)]
+
+use std::process::ExitCode;
+
+use clap::Parser;
+
+use suricata_rules::cli::Cli;
+use suricata_rules::cli::Command;
+use suricata_rules::commands::check_versions::check_versions;
+use suricata_rules::commands::list_sources::list_enabled_sources;
+use suricata_rules::commands::list_sources::list_sources;
+use suricata_rules::commands::manage_sources::add_source;
+use suricata_rules::commands::manage_sources::disable_source;
+use suricata_rules::commands::manage_sources::enable_source;
+use suricata_rules::commands::manage_sources::remove_source;
+use suricata_rules::commands::update_sources::update_sources;
+use suricata_rules::config::Config;
+use suricata_rules::error::Result;
+use suricata_rules::log;
+
+fn run(cli: &Cli) -> Result<bool> {
+    let config = Config::load(&cli.global)?;
+    match &cli.command {
+        Command::UpdateSources => update_sources(&config),
+        Command::ListSources(args) => list_sources(&config, args),
+        Command::ListEnabledSources => list_enabled_sources(&config),
+        Command::EnableSource(args) => enable_source(&config, args),
+        Command::DisableSource(args) => disable_source(&config, &args.name),
+        Command::RemoveSource(args) => remove_source(&config, &args.name),
+        Command::AddSource(args) => add_source(&config, args),
+        Command::CheckVersions => check_versions(&config),
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    if cli.global.quiet {
+        log::set_level(log::Level::Warning);
+    } else if cli.global.verbose {
+        log::set_level(log::Level::Debug);
+    }
+    suricata_rules::debug!(
+        "This is suricata-rules version {}",
+        env!("CARGO_PKG_VERSION")
+    );
+    match run(&cli) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(err) => {
+            suricata_rules::error!("{}", err);
+            ExitCode::FAILURE
+        }
+    }
+}

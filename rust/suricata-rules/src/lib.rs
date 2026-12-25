@@ -10,7 +10,16 @@
 #![allow(clippy::let_and_return)]
 #![allow(clippy::uninlined_format_args)]
 
+pub mod cli;
+pub mod commands;
+pub mod config;
+pub mod engine;
+pub mod error;
 pub mod log;
 pub mod matchers;
+pub mod net;
 pub mod pyre;
 pub mod rule;
+pub mod sources;
+pub mod util;
+pub mod yaml;
