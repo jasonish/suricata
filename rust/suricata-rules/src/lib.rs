@@ -11,4 +11,6 @@
 #![allow(clippy::uninlined_format_args)]
 
 pub mod log;
+pub mod matchers;
+pub mod pyre;
 pub mod rule;
