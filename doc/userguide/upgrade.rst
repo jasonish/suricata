@@ -172,6 +172,12 @@ Logging Changes
 Removals
 ~~~~~~~~
 
+- ``suricata-update`` is no longer bundled with Suricata, and the
+  ``--disable-suricata-update`` configure option has been removed. Use
+  ``suricata-rules update`` instead, which uses the same configuration, enabled
+  sources and output files. A ``suricata-update`` installed by an earlier
+  version is not removed when installing the new version from source. See
+  :doc:`rule-management/suricata-rules`.
 - The deprecated ``http-log`` output has been removed. Use ``eve-log``
   with the ``http`` event type for HTTP logging.
 - flowbits ``toggle`` command has been deprecated.

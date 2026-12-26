@@ -49,7 +49,7 @@ It's not always straight forward and sometimes not all of that
 information is available publicly. Usually asking about it on the
 signature support channel can be helpful.
 
-In :doc:`../rule-management/suricata-update` more information on the rule
+In :doc:`../rule-management/suricata-rules` more information on the rule
 sources and their documentation and support methods can be found.
 
 In many cases, looking at just the alert and the packet that triggered

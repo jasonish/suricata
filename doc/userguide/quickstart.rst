@@ -88,12 +88,12 @@ Signatures
 
 Suricata uses Signatures to trigger alerts so it's necessary to install those
 and keep them updated. Signatures are also called rules, thus the name
-`rule-files`. With the tool ``suricata-update`` rules can be fetched, updated and
+`rule-files`. With the tool ``suricata-rules`` rules can be fetched, updated and
 managed to be provided for Suricata.
 
-In this guide we just run the default mode which fetches the ET Open ruleset::
+In this guide we just fetch the default ruleset, which is ET Open::
 
-    sudo suricata-update
+    sudo suricata-rules update
 
 Afterwards the rules are installed at ``/var/lib/suricata/rules`` which is also
 the default at the config and uses the sole ``suricata.rules`` file.

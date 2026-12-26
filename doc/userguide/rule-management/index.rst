@@ -3,8 +3,8 @@ Rule Management
 
 .. toctree::
 
-  suricata-update
   suricata-rules
+  suricata-update
   adding-your-own-rules
   rule-reload
   rule-profiling

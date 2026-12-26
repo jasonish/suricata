@@ -72,13 +72,7 @@ Next, enter the following line in the terminal:
   git clone https://github.com/OISF/suricata.git
   cd suricata
 
-Suricata-update is not bundled. Get it by doing:
-
-.. code-block:: bash
-
-  ./scripts/bundle.sh
-
-Followed by:
+Next, generate the ``configure`` script:
 
 .. code-block:: bash
 
