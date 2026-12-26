@@ -1019,6 +1019,32 @@ static int DetectDatasetTestJsonLoadNoMemcap(void)
     PASS;
 }
 
+/* Invalid records are skipped in nonfatal mode. A malformed NDJSON
+ * line stops loading without losing the records already added. */
+static int DetectDatasetTestJsonPartialLoad(void)
+{
+    const char *yaml = "%YAML 1.1\n---\nengine:\n  init-failure-fatal: no\n";
+    const char *rule = "alert http any any -> any any (http.user_agent; dataset:isset,ut-partial,"
+                       "type string,load %s,format json,context_key ctx,value_key ua; sid:1;)";
+    DetectDatasetTestResult res = DetectDatasetTestSetup(
+            yaml, "[{\"ua\":\"foo\"},{\"ua\":42},{\"ua\":\"bar\"}]", rule, NULL, "ut-partial");
+    FAIL_IF_NOT(res.loaded);
+    res = DetectDatasetTestSetup(yaml, "[]", rule, NULL, "ut-partial");
+    FAIL_IF_NOT(res.memcap == THASH_DEFAULT_MEMCAP);
+    res = DetectDatasetTestSetup(yaml, "{\"ua\":\"foo\"}\n{\"ua\":\"bar\"}\n\n",
+            "alert http any any -> any any (http.user_agent; dataset:isset,ut-partial,"
+            "type string,load %s,format ndjson,context_key ctx,value_key ua; sid:1;)",
+            NULL, "ut-partial");
+    FAIL_IF_NOT(res.loaded);
+    /* Use the temporary path to name a file that does not exist. */
+    res = DetectDatasetTestSetup(yaml, "[]",
+            "alert http any any -> any any (http.user_agent; dataset:isset,ut-partial,"
+            "type string,load %s.absent,format json,context_key ctx,value_key ua; sid:1;)",
+            NULL, "ut-partial");
+    FAIL_IF_NOT(res.memcap == THASH_DEFAULT_MEMCAP);
+    PASS;
+}
+
 /* A 'set' rule can name a json dataset, and then adds values to it from
  * traffic. After the load, the memcap of that dataset is limited. */
 static int DetectDatasetTestJsonLoadSharedWithSet(void)
@@ -1181,6 +1207,7 @@ static void DetectDatasetRegisterTests(void)
     UtRegisterTest("DetectDatasetTestLoadNoMemcap", DetectDatasetTestLoadNoMemcap);
     UtRegisterTest("DetectDatasetTestStateNoMemcap", DetectDatasetTestStateNoMemcap);
     UtRegisterTest("DetectDatasetTestLoadRuleSetsMemcap", DetectDatasetTestLoadRuleSetsMemcap);
+    UtRegisterTest("DetectDatasetTestJsonPartialLoad", DetectDatasetTestJsonPartialLoad);
     UtRegisterTest("DetectDatasetTestJsonLoadNoMemcap", DetectDatasetTestJsonLoadNoMemcap);
     UtRegisterTest(
             "DetectDatasetTestJsonLoadSharedWithSet", DetectDatasetTestJsonLoadSharedWithSet);

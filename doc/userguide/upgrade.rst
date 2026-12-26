@@ -126,6 +126,11 @@ Major Changes
 - The SMTP/MIME parser keeps at most 100 open multipart boundaries and 100
   attachment names per message, raising ``MIME_MAX_BOUNDARIES`` or
   ``MIME_MAX_ATTACHMENTS`` once per message when a body exceeds either.
+- Datasets using ``format json`` or ``format ndjson`` now accept at most 127
+  levels of JSON nesting, down from 2048. The limit applies to the whole
+  document, including parts outside of ``array_key``. A ``json`` file past the
+  limit is not loaded, and loading of an ``ndjson`` file stops at the first line
+  past it. See :ref:`datasets_json`.
 
 Logging Changes
 ~~~~~~~~~~~~~~~
