@@ -113,10 +113,10 @@ to get access to the network interfaces and set the *capabilities*
 required during runtime before it switches down to the configured
 user.
 
-Other Commands: Suricata-Update, SuricataSC
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Other Commands: Suricata-Rules, SuricataSC
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-With the previous permissions setup, ``suricata-update`` and
+With the previous permissions setup, ``suricata-rules`` and
 ``suricatasc`` can also be run without root or sudo. To allow a user
 to access these commands, add them to the ``suricata`` group.
 

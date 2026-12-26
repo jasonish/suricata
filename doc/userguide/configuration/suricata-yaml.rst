@@ -2954,7 +2954,7 @@ Rules
 Rule Files
 ~~~~~~~~~~
 
-Suricata by default is setup for rules to be managed by Suricata-Update with
+Suricata by default is setup for rules to be managed by suricata-rules with
 the following rule file configuration:
 
 .. code-block:: yaml
@@ -2963,11 +2963,11 @@ the following rule file configuration:
     rule-files:
       - suricata.rules
 
-A default installation of Suricata-Update will write out the rules to
+A default installation of suricata-rules will write out the rules to
 /var/lib/suricata/rules/suricata.rules.
 
-You may want to edit this section if you are not using Suricata-Update or want
-to add rule files that are not managed by Suricata-Update, for example:
+You may want to edit this section if you are not using suricata-rules or want
+to add rule files that are not managed by suricata-rules, for example:
 
 .. code-block:: yaml
 
@@ -3149,7 +3149,7 @@ the stats logs. To see the stats reported for the firewall mode, refer to :ref:`
      # toggle to enable firewall mode
      #enabled: no
      # Firewall rule file are in their own path and are not managed
-     # by Suricata-Update.
+     # by suricata-rules.
      #rule-path: /etc/suricata/firewall/
 
      # List of files with firewall rules. Order matters, files are loaded

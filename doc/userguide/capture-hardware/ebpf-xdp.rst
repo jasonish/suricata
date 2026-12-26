@@ -116,7 +116,7 @@ Compile and install Suricata
 To get Suricata source, you can use the usual ::
 
  git clone https://github.com/OISF/suricata.git
- cd suricata && ./scripts/bundle.sh
+ cd suricata
 
  ./autogen.sh
 
