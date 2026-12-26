@@ -4,7 +4,6 @@ AUTOMAKE_OPTIONS = foreign 1.4
 ACLOCAL_AMFLAGS = -I m4
 EXTRA_DIST = ChangeLog COPYING LICENSE suricata.yaml.in \
              threshold.config SECURITY.md \
-             $(SURICATA_UPDATE_DIR) \
 	     lua \
 	     acsite.m4 \
 	     scripts/generate-images.sh \
@@ -13,8 +12,7 @@ EXTRA_DIST = ChangeLog COPYING LICENSE suricata.yaml.in \
 	     scripts/docs-ubuntu-minimal-build.sh \
        scripts/evedoc.py \
 	     examples/plugins
-SUBDIRS = rust src plugins qa rules doc etc python ebpf \
-          $(SURICATA_UPDATE_DIR)
+SUBDIRS = rust src plugins qa rules doc etc ebpf
 DIST_SUBDIRS = $(SUBDIRS) examples/lib/simple examples/lib/custom \
 		examples/lib/live
 
@@ -44,16 +42,10 @@ install-conf:
 	install -m 770 -d "$(DESTDIR)$(e_sghcachedir)"
 
 install-rules:
-if INSTALL_SURICATA_UPDATE
-	LD_LIBRARY_PATH=$(libdir) $(DESTDIR)$(bindir)/suricata-update \
+	LD_LIBRARY_PATH=$(libdir) $(DESTDIR)$(bindir)/suricata-rules update \
 		--suricata $(DESTDIR)$(bindir)/suricata \
 		--suricata-conf $(DESTDIR)$(sysconfdir)/suricata/suricata.yaml \
 		--no-test --no-reload
-else
-	@echo ""
-	@echo "Warning: No rules will be downloaded as suricata-update"
-	@echo "   is not available: ${install_suricata_update_reason}"
-endif
 	@echo ""
 	@echo "You can now start suricata by running as root something like:"
 	@echo "  $(DESTDIR)$(bindir)/suricata -c $(DESTDIR)$(e_sysconfdir)suricata.yaml -i eth0"
@@ -62,7 +54,7 @@ endif
 	@echo "  LD_LIBRARY_PATH="$(DESTDIR)$(prefix)/lib" "$(DESTDIR)$(bindir)/suricata" -c "$(DESTDIR)$(e_sysconfdir)suricata.yaml" -i eth0"
 	@echo ""
 	@echo "The Emerging Threats Open rules are now installed. Rules can be"
-	@echo "updated and managed with the suricata-update tool."
+	@echo "updated and managed with the suricata-rules tool."
 	@echo ""
 	@echo "For more information please see:"
 	@echo "  https://docs.suricata.io/en/latest/rule-management/index.html"
