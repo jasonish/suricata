@@ -2430,7 +2430,7 @@ napatech:
     hashmode: hash5tuplesorted
 
 ##
-## Configure Suricata to load Suricata-Update managed rules.
+## Configure Suricata to load suricata-rules managed rules.
 ##
 
 default-rule-path: @e_defaultruledir@
@@ -2454,7 +2454,7 @@ firewall:
   #enabled: no
 
   # Firewall rule file are in their own path and are not managed
-  # by Suricata-Update.
+  # by suricata-rules.
   #rule-path: /etc/suricata/firewall/
 
   # List of files with firewall rules. Order matters, files are loaded

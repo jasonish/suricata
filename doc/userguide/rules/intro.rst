@@ -4,9 +4,9 @@ Rules Format
 Signatures play a very important role in Suricata. In most occasions
 people are using existing rulesets.
 
-The official way to install rulesets is described in :doc:`../rule-management/suricata-update`.
+The official way to install rulesets is described in :doc:`../rule-management/suricata-rules`.
 
-There are a number of free rulesets that can be used via suricata-update.
+There are a number of free rulesets that can be used via suricata-rules.
 To aid in learning about writing rules, the Emerging Threats Open ruleset
 is free and a good reference that has a wide range of signature examples.
 

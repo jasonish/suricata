@@ -2,15 +2,13 @@ Rule Management with Suricata-Update
 ====================================
 
 While it is possible to download and install rules manually, it is
-recommended to use a management tool for this. ``suricata-update`` is the
-official way to update and manage rules for Suricata.
+recommended to use a management tool for this. Suricata includes
+:doc:`suricata-rules <suricata-rules>` for this purpose. ``suricata-update`` is
+a separate tool that can be used instead.
 
-``suricata-update`` is bundled with Suricata and is normally installed
-with it. For instructions on installing manually, see http://suricata-update.readthedocs.io/en/latest/quickstart.html#install-suricata-update
-
-.. note:: ``suricata-update`` is bundled with Suricata version 4.1 and
-          later. It can be used with older versions as well. It will
-          have to be installed separately in that case.
+.. note:: ``suricata-update`` was bundled with Suricata 4.1 to 8.0. As of
+          Suricata 9.0 it has to be installed separately, see
+          http://suricata-update.readthedocs.io/en/latest/quickstart.html#install-suricata-update
 
 To download the Emerging Threats Open ruleset, it is enough to simply run:
 
