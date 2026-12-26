@@ -559,6 +559,9 @@ jobs:
 
   rpms:
     name: Build RPMs
+    # Disabled until the RPM packaging has been updated for
+    # suricata-rules replacing the bundled suricata-update.
+    if: false
     runs-on: ubuntu-latest
     container: ${{ matrix.container }}
     needs: [ubuntu-22-04-dist]
