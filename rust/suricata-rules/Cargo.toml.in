@@ -11,7 +11,7 @@ name = "suricata-rules"
 path = "src/main.rs"
 
 [dependencies]
-clap.workspace = true
+clap = { workspace = true, features = ["error-context"] }
 flate2.workspace = true
 libc.workspace = true
 lzma-rs.workspace = true

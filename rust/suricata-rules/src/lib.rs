@@ -13,6 +13,7 @@
 pub mod classification;
 pub mod cli;
 pub mod commands;
+pub mod compat;
 pub mod config;
 pub mod engine;
 pub mod error;
