@@ -84,6 +84,7 @@ pub mod decode;
 
 pub mod common;
 pub mod conf;
+pub mod datasets;
 pub mod jsonbuilder;
 #[macro_use]
 pub mod applayer;

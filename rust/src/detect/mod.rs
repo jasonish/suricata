@@ -19,7 +19,6 @@
 
 pub mod byte_extract;
 pub mod byte_math;
-pub mod datasets;
 pub mod entropy;
 pub mod error;
 pub mod float;
