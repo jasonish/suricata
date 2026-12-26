@@ -103,7 +103,7 @@
             echo "   Warning! Python not found."
             echo
             echo "   Python is required for additional tools like"
-            echo "   suricatasc, suricatactl and suricata-update."
+            echo "   suricatasc and suricatactl."
             echo "   It is also required when building from git."
             echo
             enable_python="no"
@@ -118,18 +118,6 @@
     if test "x$HAVE_PYTHON" != "xno"; then
         pymv="$($HAVE_PYTHON -c 'import sys; print(sys.version_info[[0]]);')"
     fi
-
-    AC_PATH_PROG(HAVE_WGET, wget, "no")
-    if test "$HAVE_WGET" = "no"; then
-        AC_PATH_PROG(HAVE_CURL, curl, "no")
-        if test "$HAVE_CURL" = "no"; then
-            echo
-            echo "   Warning curl or wget not found, you won't be able to"
-            echo "   download latest ruleset with 'make install-rules'"
-        fi
-    fi
-    AM_CONDITIONAL([HAVE_FETCH_COMMAND], [test "x$HAVE_WGET" != "xno" || test "x$HAVE_CURL" != "xno"])
-    AM_CONDITIONAL([HAVE_WGET_COMMAND], [test "x$HAVE_WGET" != "xno"])
 
     # Checks for libraries.
 
@@ -1520,56 +1508,12 @@
         AC_DEFINE([HAVE_NETMAP_V14],[1],(NETMAP API v14 support enabled))
   ])
 
-  # Suricata-Update.
-    AC_ARG_ENABLE([suricata-update], AS_HELP_STRING([--disable-suricata-update],
-        [Disable suricata-update]), [enable_suricata_update=$enableval],
-      [enable_suricata_update="yes"])
-
-    # Assume suricata-update will not be installed.
-    have_suricata_update="no"
-
-    if test "$enable_suricata_update" = "yes"; then
-        if test -f "$srcdir/suricata-update/setup.py"; then
-            have_suricata_update="yes"
-        fi
-    fi
-
-    if test "$have_suricata_update" = "yes"; then
-        if test "$enable_python" != "yes"; then
-            echo ""
-            echo "    Warning: suricata-update will not be installed as"
-            echo "        Python is not installed."
-            echo ""
-            echo
-        else
-            SURICATA_UPDATE_DIR="suricata-update"
-            AC_SUBST(SURICATA_UPDATE_DIR)
-            AC_CONFIG_FILES(suricata-update/Makefile)
-            AC_OUTPUT
-        fi
-    fi
-
     # Test to see if suricatactl (and suricatasc) can be installed.
     if test "x$enable_python" != "xyes"; then
         install_suricatactl="requires python"
     else
         install_suricatactl="yes"
     fi
-
-    # Test to see if suricata-update can be installed.
-    if test "x$have_suricata_update" != "xyes"; then
-        install_suricata_update="no, "
-        install_suricata_update_reason="not bundled"
-    elif test "x$enable_python" != "xyes"; then
-        install_suricata_update="no, "
-        install_suricata_update_reason="requires python"
-    else
-        install_suricata_update="yes"
-    fi
-
-    AM_CONDITIONAL([INSTALL_SURICATA_UPDATE],
-        [test "x$install_suricata_update" = "xyes"])
-    AC_SUBST([install_suricata_update_reason])
 
   # Check for libcap-ng
     case $host in
@@ -2582,7 +2526,6 @@ AC_CONFIG_FILES(rust/htp/Makefile rust/htp/Cargo.toml)
 AC_CONFIG_FILES(qa/Makefile qa/coccinelle/Makefile qa/ci/Makefile)
 AC_CONFIG_FILES(rules/Makefile doc/Makefile doc/userguide/Makefile)
 AC_CONFIG_FILES(suricata.yaml etc/Makefile etc/suricata.logrotate etc/suricata.service)
-AC_CONFIG_FILES(python/Makefile python/suricata/config/defaults.py)
 AC_CONFIG_FILES(ebpf/Makefile)
 AC_CONFIG_FILES(libsuricata-config)
 AC_CONFIG_FILES(examples/plugins/c-json-filetype/Makefile)
@@ -2643,7 +2586,6 @@ SURICATA_BUILD_CONF="Suricata Configuration:
   Python path:                             ${python_path}
   Install suricatactl:                     ${install_suricatactl}
   Install suricatasc:                      ${install_suricatactl}
-  Install suricata-update:                 ${install_suricata_update}${install_suricata_update_reason}
 
   Profiling enabled:                       ${enable_profiling}
   Profiling locks enabled:                 ${enable_profiling_locks}

@@ -15,8 +15,6 @@ on:
       - "etc/schema.json"
   workflow_dispatch:
     inputs:
-      SU_REPO:
-      SU_BRANCH:
       SV_REPO:
       SV_BRANCH:
 
@@ -151,7 +149,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xvf prep/suricata-update.tar.gz
       - run: tar xvf prep/suricata-verify.tar.gz
       - name: Configuring
         run: |
@@ -175,19 +172,8 @@ jobs:
         working-directory: rust
       - run: make install install-conf
       - run: suricatasc -h
-      - run: suricata-update -V
-      - run: suricata-update
       - run: suricata-rules -V
-      - run: suricata-rules update --force
-
-      - name: Check if Suricata-Update example configuration files are installed
-        run: |
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/disable.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/drop.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/enable.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/modify.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/threshold.in
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/update.yaml
+      - run: suricata-rules update
 
       - name: Test capture plugin
         working-directory: examples/plugins/ci-capture
@@ -365,7 +351,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xvf prep/suricata-update.tar.gz
       - run: tar xvf prep/suricata-verify.tar.gz
       - name: Configuring
         run: |
@@ -418,15 +403,7 @@ jobs:
         working-directory: rust
       - run: make install install-conf
       - run: suricatasc -h
-      - run: suricata-update -V
-      - name: Check if Suricata-Update example configuration files are installed
-        run: |
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/disable.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/drop.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/enable.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/modify.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/threshold.in
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/update.yaml
+      - run: suricata-rules -V
 
       - name: Test capture plugin
         working-directory: examples/plugins/ci-capture
@@ -560,7 +537,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xvf prep/suricata-update.tar.gz
       - run: tar xvf prep/suricata-verify.tar.gz
       - name: Build
         run: |
@@ -728,7 +704,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xvf prep/suricata-update.tar.gz
       - run: tar xvf prep/suricata-verify.tar.gz
       - uses: ./.github/actions/install-cbindgen
       - name: Configuring
@@ -738,7 +713,7 @@ jobs:
       - run: make -j ${{ env.CPUS }} check
       - run: make install
       - run: suricatasc -h
-      - run: suricata-update -V
+      - run: suricata-rules -V
 
   centos-stream9:
     name: CentOS Stream 9
@@ -817,15 +792,7 @@ jobs:
       - run: make install
       - run: make install-conf
       - run: suricatasc -h
-      - run: suricata-update -V
-      - name: Check if Suricata-Update example configuration files are installed
-        run: |
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/disable.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/drop.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/enable.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/modify.conf
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/threshold.in
-          test -e /usr/local/lib/suricata/python/suricata/update/configs/update.yaml
+      - run: suricata-rules -V
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: prep
@@ -834,7 +801,7 @@ jobs:
         run: test -e /usr/local/lib/suricata/ndpi.so
       - run: tar xf prep/suricata-verify.tar.gz
       - run: python3 ./suricata-verify/run.py -q --debug-failed
-      - run: suricata-update -V
+      - run: suricata-rules -V
       - run: suricatasc -h
       # Test build after clean.
       - run: make clean
@@ -910,7 +877,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xf prep/suricata-update.tar.gz
       - run: ./autogen.sh
       - run: RUSTC_WRAPPER="$(pwd)/scripts/rustc.py" ./configure --enable-warnings --disable-shared --enable-qa-simulation
         env:
@@ -1008,7 +974,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xf prep/suricata-update.tar.gz
       - run: ./autogen.sh
       - run: CC="clang" CFLAGS="$DEFAULT_CFLAGS -Wshadow" ./configure --disable-shared
       - run: make check
@@ -1037,7 +1002,7 @@ jobs:
       - run: test -e /usr/local/bin/libsuricata-config
       - run: test ! -e /usr/local/lib/libsuricata.so
       - run: make install
-      - run: suricata-update -V
+      - run: suricata-rules -V
       - run: suricatasc -h
       # Check compilation against systemd
       - run: src/suricata --build-info | grep -E "Systemd support:\s+yes" &> /dev/null
@@ -1105,7 +1070,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xf prep/suricata-update.tar.gz
       - run: ./autogen.sh
       - run: ./configure --enable-warnings --enable-debug --enable-qa-simulation --enable-unittests --disable-shared --enable-rust-strict --enable-hiredis --enable-nfqueue
         env:
@@ -1132,7 +1096,7 @@ jobs:
       - run: test -e /usr/local/bin/libsuricata-config
       - run: test ! -e /usr/local/lib/libsuricata.so
       - run: make install
-      - run: suricata-update -V
+      - run: suricata-rules -V
       - run: suricatasc -h
 
   # Build both C and Rust with AddressSanitizer, then run Suricata-Verify.
@@ -1153,7 +1117,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xf prep/suricata-update.tar.gz
       - run: tar xf prep/suricata-verify.tar.gz
       - name: Build and test with Rust ASAN
         run: ./qa/ci/rust-asan.sh
@@ -1227,7 +1190,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xf prep/suricata-update.tar.gz
       - run: tar xf prep/suricata-verify.tar.gz
       - run: mkdir /home/suricata/suricata
       - run: cp -a . /home/suricata/suricata
@@ -1368,7 +1330,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xf prep/suricata-update.tar.gz
       - run: tar xf prep/suricata-verify.tar.gz
       - run: ./autogen.sh
       - run: ./configure --enable-unittests --enable-coccinelle
@@ -2397,7 +2358,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xf prep/suricata-update.tar.gz
       - uses: ./.github/actions/install-cbindgen
       - run: ./autogen.sh
       # Exercise versioned Rust tools without adding their directory to PATH.
@@ -2428,7 +2388,7 @@ jobs:
       - run: test -e /usr/local/bin/libsuricata-config
       - run: test -e /usr/local/lib/libsuricata.so
       - run: test -e /usr/local/lib/$(readlink /usr/local/lib/libsuricata.so)
-      - run: suricata-update -V
+      - run: suricata-rules -V
       - run: suricatasc -h
 
   ubuntu-20-04-too-old-rust:
@@ -3024,7 +2984,6 @@ jobs:
           name: prep
           path: prep
       - uses: ./.github/actions/install-cbindgen
-      - run: tar xf prep/suricata-update.tar.gz
       - run: tar xf prep/suricata-verify.tar.gz
       - run: ./autogen.sh
       - run: CFLAGS="${DEFAULT_CFLAGS}" ./configure --enable-warnings --enable-unittests --enable-qa-simulation --enable-ebpf --enable-ebpf-build
@@ -3060,14 +3019,14 @@ jobs:
       - name: Running suricata-verify replay tests
         run: python3 ./suricata-verify/run.py --replay --debug-failed
       - run: make install
-      - run: suricata-update -V
+      - run: suricata-rules -V
       - run: suricatasc -h
 
   ubuntu-22-04-dist:
     name: Ubuntu 22.04 Dist Builder
     runs-on: ubuntu-latest
     container: ubuntu:22.04
-    needs: [prepare-deps, prepare-cbindgen]
+    needs: [prepare-cbindgen]
     env:
       RV: "1.89"
     steps:
@@ -3126,11 +3085,6 @@ jobs:
       - run: echo "/usr/lib/rust-${RV}/bin" >> $GITHUB_PATH
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: git config --global --add safe.directory /__w/suricata/suricata
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: prep
-          path: prep
-      - run: tar xf prep/suricata-update.tar.gz
       - uses: ./.github/actions/install-cbindgen
       - run: ./autogen.sh
       - run: CFLAGS="${DEFAULT_CFLAGS}" ./configure
@@ -3219,7 +3173,6 @@ jobs:
         run: curl https://sh.rustup.rs -sSf | sh -s -- --default-toolchain $(awk -F '"' '/^rust-version *=/ { print $2 }' rust/Cargo.toml.in) -y
       - run: echo "$HOME/.cargo/bin" >> $GITHUB_PATH
       - uses: ./.github/actions/install-cbindgen
-      - run: tar xf prep/suricata-update.tar.gz
       - run: tar xf prep/suricata-verify.tar.gz
       - run: ./autogen.sh
       - run: CFLAGS="${DEFAULT_CFLAGS}" ./configure --enable-warnings --enable-unittests --enable-debug --enable-qa-simulation --enable-geoip --enable-profiling --enable-profiling-locks --enable-dpdk --enable-ebpf --enable-ebpf-build
@@ -3238,7 +3191,7 @@ jobs:
       - name: Running suricata-verify
         run: python3 ./suricata-verify/run.py -q --debug-failed
       - run: make install
-      - run: suricata-update -V
+      - run: suricata-rules -V
       - run: suricatasc -h
 
   macos-latest:
@@ -3278,7 +3231,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xvf prep/suricata-update.tar.gz
       - name: Create Python virtual environment
         run: python3 -m venv ./testenv
       - name: Install PyYAML
@@ -3295,11 +3247,7 @@ jobs:
           . ./testenv/bin/activate
           python3 ./suricata-verify/run.py -q --debug-failed
       - run: CPATH="$HOMEBREW_PREFIX/include:$CPATH" LIBRARY_PATH="$HOMEBREW_PREFIX/lib:$LIBRARY_PATH" PATH="/opt/homebrew/opt/libtool/libexec/gnubin:$PATH" CFLAGS="${DEFAULT_CFLAGS}" make install
-      - name: Check Suricata-Update
-        run: |
-          . ./testenv/bin/activate
-          which suricata-update
-          python3 $(which suricata-update) -V
+      - run: suricata-rules -V
       - run: suricatasc -h
 
   freebsd-15-1:
@@ -3390,7 +3338,6 @@ jobs:
         with:
           name: prep
           path: prep
-      - run: tar xf prep/suricata-update.tar.gz
       - name: Npcap DLL
         run: |
           if ! test -e /npcap-bin; then
@@ -3417,7 +3364,7 @@ jobs:
           # need cwd in path due to npcap dlls (see above)
           PATH="$PATH:$(pwd)" python3 ./suricata-verify/run.py -q --debug-failed
       - run: make install
-      - run: suricata-update -V
+      - run: suricata-rules -V
 
   windows-msys2-ucrt64-libpcap:
     name: Windows MSYS2 UCRT64 (libpcap)
@@ -3476,7 +3423,7 @@ jobs:
           ./src/suricata -u -l .
           python3 ./suricata-verify/run.py -q --debug-failed
       - run: make install
-      - run: suricata-update -V
+      - run: suricata-rules -V
 
   windows-msys2-ucrt64-windivert:
     name: Windows MSYS2 UCRT64 (WinDivert)

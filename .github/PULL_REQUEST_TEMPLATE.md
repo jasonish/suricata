@@ -24,11 +24,9 @@ Describe changes:
 
 ### Provide values to any of the below to override the defaults.
 
-- To use a Suricata-Verify or Suricata-Update pull request,
+- To use a Suricata-Verify pull request,
   link to the pull request in the respective `_BRANCH` variable.
 - Leave unused overrides blank or remove.
 
 SV_REPO=
 SV_BRANCH=
-SU_REPO=
-SU_BRANCH=
