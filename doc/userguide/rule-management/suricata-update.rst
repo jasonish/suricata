@@ -3,11 +3,12 @@ Rule Management with Suricata-Update
 
 While it is possible to download and install rules manually, it is
 recommended to use a management tool for this. Suricata includes
-:doc:`suricata-rules <suricata-rules>` for this purpose. ``suricata-update`` is
-a separate tool that can be used instead.
+:doc:`suricata-rules <suricata-rules>` for this purpose.
 
-.. note:: ``suricata-update`` was bundled with Suricata 4.1 to 8.0. As of
-          Suricata 9.0 it has to be installed separately, see
+.. note:: The Python version of ``suricata-update`` was bundled with Suricata
+          4.1 to 8.0. As of Suricata 9.0 ``suricata-update`` is a link to
+          ``suricata-rules``, which accepts the commands in this chapter. To
+          use the Python version it has to be installed separately, see
           http://suricata-update.readthedocs.io/en/latest/quickstart.html#install-suricata-update
 
 To download the Emerging Threats Open ruleset, it is enough to simply run:

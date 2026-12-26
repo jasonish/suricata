@@ -172,11 +172,14 @@ Logging Changes
 Removals
 ~~~~~~~~
 
-- ``suricata-update`` is no longer bundled with Suricata, and the
-  ``--disable-suricata-update`` configure option has been removed. Use
-  ``suricata-rules update`` instead, which uses the same configuration, enabled
-  sources and output files. A ``suricata-update`` installed by an earlier
-  version is not removed when installing the new version from source. See
+- The Python version of ``suricata-update`` is no longer bundled with Suricata,
+  and the ``--disable-suricata-update`` configure option has been removed. It is
+  replaced by ``suricata-rules``, which uses the same configuration, enabled
+  sources and output files. ``suricata-update`` is now a link to
+  ``suricata-rules`` and still updates the rules when called without a command,
+  but the ``--yaml-fragment``, ``--sid-msg-map`` and ``--sid-msg-map-2`` options
+  are not supported. Installing from source replaces an existing
+  ``suricata-update`` in the same directory. See
   :doc:`rule-management/suricata-rules`.
 - The deprecated ``http-log`` output has been removed. Use ``eve-log``
   with the ``http`` event type for HTTP logging.

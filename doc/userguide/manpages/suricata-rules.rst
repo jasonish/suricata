@@ -235,6 +235,20 @@ check-versions
 
 Check if the version of Suricata is up to date, using the source index.
 
+SURICATA-UPDATE COMPATIBILITY
+-----------------------------
+
+This program is also installed as ``suricata-update``. When called by that
+name it accepts the command line of Suricata-Update:
+
+* The ``update`` command is used if there is no command.
+* The ``-s`` and ``--show-advanced`` options are accepted, but do nothing. Use
+  ``--help`` to include the less common options.
+* Long options can be abbreviated.
+
+The ``--yaml-fragment``, ``--sid-msg-map`` and ``--sid-msg-map-2`` options are
+not supported.
+
 FILES
 -----
 

@@ -8,8 +8,6 @@
 
 use std::process::ExitCode;
 
-use clap::Parser;
-
 use suricata_rules::cli::Cli;
 use suricata_rules::cli::Command;
 use suricata_rules::commands::check_versions::check_versions;
@@ -22,6 +20,7 @@ use suricata_rules::commands::manage_sources::remove_source;
 use suricata_rules::commands::update::dump_sample_configs;
 use suricata_rules::commands::update::update;
 use suricata_rules::commands::update_sources::update_sources;
+use suricata_rules::compat;
 use suricata_rules::config::Config;
 use suricata_rules::error::Result;
 use suricata_rules::log;
@@ -47,7 +46,7 @@ fn run(cli: &Cli) -> Result<bool> {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = compat::parse_args(std::env::args_os().collect()).unwrap_or_else(|err| err.exit());
     if cli.global.quiet {
         log::set_level(log::Level::Warning);
     } else if cli.global.verbose {

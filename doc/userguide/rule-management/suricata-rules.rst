@@ -11,7 +11,7 @@ are enabled:
 
     sudo suricata-rules update
 
-Unlike ``suricata-update`` nothing is updated without the ``update`` command.
+Nothing is updated without the ``update`` command.
 
 The new rules are tested with Suricata. If that fails the previous rules are
 restored.
@@ -36,10 +36,19 @@ sources and the output in ``/var/lib/suricata``, the configuration file
 ``enable.conf``, ``drop.conf`` and ``modify.conf``. An existing setup can be
 used without changes.
 
+The ``suricata-update`` command is still installed, as a link to
+``suricata-rules``. When called by that name the rules are updated if there is
+no other command, so existing scripts and scheduled jobs keep working:
+
+::
+
+    sudo suricata-update
+
 The differences are:
 
-- The ``update`` command is required to update the rules.
+- With ``suricata-rules`` the ``update`` command is required to update the
+  rules.
 - The ``--yaml-fragment``, ``--sid-msg-map`` and ``--sid-msg-map-2`` options are
-  not available.
-- There is no ``--show-advanced`` option, use ``--help`` instead of ``-h`` to
-  see all options.
+  not available with either name, and using them is an error.
+- Use ``--help`` instead of ``-h`` to see all options. The ``--show-advanced``
+  option is accepted by ``suricata-update``, but does nothing.
