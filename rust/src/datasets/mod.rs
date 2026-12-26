@@ -17,4 +17,5 @@
 
 //! Dataset loading.
 
+mod json;
 pub mod loader;
