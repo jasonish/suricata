@@ -8,11 +8,6 @@ on:
       - "etc/schema.json"
   pull_request:
   workflow_dispatch:
-    inputs:
-      SU_REPO:
-      SU_BRANCH:
-      SV_REPO:
-      SV_BRANCH:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -27,10 +22,6 @@ env:
   DEBIAN_FRONTEND: "noninteractive"
 
 jobs:
-
-  prepare-deps:
-    name: Prepare dependencies
-    uses: ./.github/workflows/prepare-deps.yml
 
   prepare-cbindgen:
     name: Prepare cbindgen
@@ -60,7 +51,7 @@ jobs:
     name: Ubuntu 22.04 Dist Builder
     runs-on: ubuntu-latest
     container: ubuntu:22.04
-    needs: [prepare-deps, prepare-cbindgen]
+    needs: [prepare-cbindgen]
     steps:
       # Cache Rust stuff.
       - name: Cache cargo registry
@@ -116,10 +107,6 @@ jobs:
       - run: git config --global --add safe.directory /__w/suricata/suricata
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: prep
-          path: prep
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
           name: cbindgen
           path: prep
       - name: Setup cbindgen
@@ -130,7 +117,6 @@ jobs:
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
       - name: Add Rust 1.89 to path
         run: echo "/usr/lib/rust-1.89/bin" >> $GITHUB_PATH
-      - run: tar xf prep/suricata-update.tar.gz
       - run: ./autogen.sh
       - run: CFLAGS="${DEFAULT_CFLAGS}" ./configure
       - run: make dist

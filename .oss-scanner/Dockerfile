@@ -27,8 +27,7 @@ RUN ./autogen.sh \
       --enable-nfqueue \
       --enable-nflog \
       --enable-dpdk \
-      --disable-gccmarch-native \
-      --disable-suricata-update
+      --disable-gccmarch-native
 
 # Fetch all dependencies, including test deps (if any).
 RUN cd rust && cargo fetch

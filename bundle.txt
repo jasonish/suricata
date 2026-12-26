@@ -1,6 +1,0 @@
-# Specify suricata-update requirements.
-#
-# Format:
-#
-#   name {repo} {branch|tag}
-suricata-update https://github.com/OISF/suricata-update master
