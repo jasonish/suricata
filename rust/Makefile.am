@@ -105,6 +105,8 @@ install-exec-local:
 	install -m 0755 $(RUST_SURICATA_LIBDIR)/suricatasc "$(DESTDIR)$(bindir)/suricatasc"
 	install -m 0755 $(RUST_SURICATA_LIBDIR)/suricatactl "$(DESTDIR)$(bindir)/suricatactl"
 	install -m 0755 $(RUST_SURICATA_LIBDIR)/suricata-rules "$(DESTDIR)$(bindir)/suricata-rules"
+	cd "$(DESTDIR)$(bindir)" && rm -f suricata-update && \
+		$(LN_S) suricata-rules suricata-update
 
 install-library:
 	$(MKDIR_P) "$(DESTDIR)$(libdir)"
@@ -115,6 +117,7 @@ uninstall-local:
 	rm -f "$(DESTDIR)$(bindir)/suricatasc"
 	rm -f "$(DESTDIR)$(bindir)/suricatactl"
 	rm -f "$(DESTDIR)$(bindir)/suricata-rules"
+	rm -f "$(DESTDIR)$(bindir)/suricata-update"
 
 clean-local:
 	rm -rf target gen
