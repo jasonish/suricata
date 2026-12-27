@@ -2011,21 +2011,22 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         if final_connect {
             state.logged = state.parser.count();
         }
-        if replay.log_frames && (websocket.is_some() || upgraded.is_some()) {
-            flow.protocol_switching = true;
-            state.upgrade_frames(flow, output)?;
-        }
-        flow.protocol_switching = connected || upgraded.is_some();
-        if connected && !final_connect { state.deliver_frames(flow, 0, None, rules, counts, output)?; }
-        state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
-        if state.frames.is_some() {
-            if connected && !final_connect {
-                output.complete_packet()?;
-                state.deliver_frames(flow, 1, None, rules, counts, output)?;
+        flow.with_protocol_flush(|flow| {
+            if replay.log_frames && (websocket.is_some() || upgraded.is_some()) {
+                state.upgrade_frames(flow, output)?;
             }
-            for s in flow.streams.iter_mut().flatten() { s.take_frame(); }
-        }
-        flow.protocol_switching = false;
+            flow.protocol_switching = connected || upgraded.is_some();
+            if connected && !final_connect { state.deliver_frames(flow, 0, None, rules, counts, output)?; }
+            state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
+            if state.frames.is_some() {
+                if connected && !final_connect {
+                    output.complete_packet()?;
+                    state.deliver_frames(flow, 1, None, rules, counts, output)?;
+                }
+                for s in flow.streams.iter_mut().flatten() { s.take_frame(); }
+            }
+            output.complete_packet()
+        })?;
         // HTP can leave the trailing line break of CONNECT in the input queue.
         for stream in flow.streams.iter_mut().flatten() {
             stream.feed(None, |data| data.iter().take_while(|b| matches!(b, b'\r' | b'\n')).count());
