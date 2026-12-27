@@ -4107,3 +4107,16 @@ were used for the following comparisons.
   Compare all logged fields with the usual flow ID labels and per-flow
   shutdown ordering. The v2462 packet comparison matched 256,040
   alerts and 1,186 flows in 622 replays.
+
+### 2026-12-27 · UDP and output registration (v2464–2466)
+
+On 1699232e2e and SV 4419875ec, the revised port check matched 5,480
+flows and 9,904 records in 888 comparisons. NTP, TFTP and SNMP now
+use the configured UDP port groups. The firewall and transaction
+paths use the same datagram selection. All 261 transport replays passed.
+
+The 178 output registration cases include 26 expected startup failures.
+Compare diagnostic severity, message, component and exit status, excluding
+C file and line numbers. The 354 destination configurations for 24
+protocols, 54 logging environment checks and 24 DNS version and startup
+checks also passed. v2466 passed 5,077 Rust tests and strict Clippy.

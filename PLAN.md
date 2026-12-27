@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · UDP ports and output registration
+
+- A clean local checkout of 8a4e3f1a62 passed 3,073 SV cases per engine
+  without skips and compared 2,208 application counter logs successfully.
+- 012a846073 adds UDP port groups for SNMP, NTP and TFTP. All 888
+  comparisons in check_probe_ports.py and 261 transport replays passed.
+- v2466 passed 5,077 Rust tests, strict Clippy and 178 output module
+  comparisons. Check YAML sequence types before initializing EVE
+  loggers and preserve the startup distinction between warnings and
+  fatal unknown modules. The inventory covers 125 focused checks.
+
 ### 2026-12-27 · PostgreSQL and StartTLS
 
 - v2459 (ab6a46bdad) passed 3,073 SV cases per engine. The subsequent

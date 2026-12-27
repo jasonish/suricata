@@ -51,19 +51,109 @@ impl FileOptions {
 }
 
 #[derive(Default)]
-pub(crate) struct EveTypes(BTreeMap<String, BTreeMap<usize, String>>);
+pub(crate) struct EveTypes {
+    names: BTreeMap<String, BTreeMap<usize, String>>,
+    missing_child: Option<String>,
+    invalid_lists: BTreeSet<String>,
+}
+
+// Some loggers are installed by protocol detection. Others only need a
+// configuration node, even when it has no children or disables parsing.
+fn registered(config: &BTreeMap<String, String>, name: &str) -> anyhow::Result<bool> {
+    Ok(match name {
+        "ntp" | "snmp" => super::transports(config, name)?[0].enabled(),
+        "pgsql" | "bittorrent-dht" => {
+            let key = format!("app-layer.protocols.{name}");
+            let prefix = format!("{key}.");
+            config.contains_key(&key) || config.range(prefix.clone()..).next()
+                .is_some_and(|(entry, _)| entry.starts_with(&prefix))
+        }
+        "alert" | "anomaly" | "arp" | "dcerpc" | "dhcp" | "dnp3" | "dns" | "doh2" |
+        "drop" | "enip" | "files" | "flow" | "frame" | "ftp" | "http" | "http2" |
+        "ike" | "ikev2" | "imap" | "krb5" | "ldap" | "llmnr" | "mdns" | "metadata" |
+        "modbus" | "mqtt" | "netflow" | "nfs" | "pop3" | "quic" | "rdp" | "rfb" |
+        "sip" | "smb" | "smtp" | "ssh" | "stats" | "stream" | "template" | "tftp" |
+        "tls" | "vars" | "websocket" => true,
+        _ => crate::template::names(config).any(|registered| registered == name),
+    })
+}
+
+fn fatal(config: &BTreeMap<String, String>, message: &str) -> anyhow::Result<()> {
+    super::diagnostic(config, &format!("Error: runmodes: {message}"))?;
+    Err(crate::Reported(message.to_owned()).into())
+}
+
+fn missing(config: &BTreeMap<String, String>, name: &str) -> anyhow::Result<()> {
+    let message = format!("No output module named {name}");
+    if super::flag(config, "engine.init-failure-fatal", false) {
+        return fatal(config, &message)
+    }
+    super::diagnostic(config, &format!("Warning: runmodes: {message}"))
+}
+
+pub(crate) fn validate_module(config: &BTreeMap<String, String>, name: &str) -> anyhow::Result<()> {
+    let notice = match name {
+        "fast" | "eve-log" | "alert-debug" | "syslog" | "tls-store" | "file-store" |
+        "stats" | "lua" | "tcp-data" | "http-body-data" | "pcap-log" => return Ok(()),
+        "file-log" => "file-log is no longer supported, use eve.files instead (see ticket #2376 for an explanation)",
+        "dns-log" => "dns-log is not longer available as of Suricata 5.0",
+        _ if name.starts_with("unified-") =>
+            "Unified1 is no longer supported, use Unified2 instead (see ticket #353 for an explanation)",
+        _ if name.starts_with("unified2-") => "Unified2 is no longer supported.",
+        _ => {
+            if let Some(sub) = name.strip_prefix("eve-log.") {
+                if registered(config, sub)? { return Ok(()) }
+            }
+            return missing(config, name)
+        }
+    };
+    super::diagnostic(config, &format!("Warning: runmodes: {notice}"))
+}
 
 impl EveTypes {
+    // Flattening loses the distinction between an empty YAML sequence
+    // and an empty mapping. Keep it until the destination is opened.
+    pub(super) fn from_root(root: &super::Node) -> Self {
+        let mut types = Self::default();
+        let Some(outputs) = root.children.get("outputs") else { return types };
+        for (index, item) in &outputs.children {
+            let Some(name) = &item.value else { continue };
+            let Some(module) = item.children.get(name) else {
+                types.missing_child.get_or_insert_with(|| name.clone());
+                continue
+            };
+            if name == "eve-log" && module.children.get("types").is_some_and(|node| !node.sequence) {
+                types.invalid_lists.insert(format!("outputs.{index}.eve-log"));
+            }
+        }
+        types
+    }
+
+    pub(crate) fn validate(&self, config: &BTreeMap<String, String>) -> anyhow::Result<()> {
+        if let Some(name) = &self.missing_child {
+            return fatal(config, &format!("Failed to lookup configuration child node: {name}"))
+        }
+        Ok(())
+    }
+
     pub(crate) fn report(&self, config: &BTreeMap<String, String>, prefix: &str,
                          dns: &mut crate::dns_eve::VersionNotices) -> anyhow::Result<()> {
         // The registration diagnostic precedes the enabled check.
         // Nested options and disabled loggers never become event types.
-        let Some(types) = self.0.get(prefix) else { return Ok(()) };
+        if self.invalid_lists.contains(prefix) {
+            return fatal(config, "output types should be a sequence")
+        }
+        let Some(types) = self.names.get(prefix) else { return Ok(()) };
         for (index, name) in types {
             if name == "ikev2" {
                 super::diagnostic(config, "Warning: runmodes: eve module 'ikev2' has been replaced by 'ike'")?;
             }
             super::diagnostic(config, &format!("Config: runmodes: enabling 'eve-log' module '{name}'"))?;
+            if !config.contains_key(&format!("{prefix}.types.{index}")) { continue }
+            if !registered(config, name)? {
+                missing(config, &format!("eve-log.{name}"))?;
+                continue
+            }
             if matches!(name.as_str(), "dns" | "doh2") {
                 dns.report(config, &format!("{prefix}.types.{index}.{name}"))?;
             }
@@ -72,8 +162,7 @@ impl EveTypes {
     }
 }
 
-pub(crate) fn select(config: &mut BTreeMap<String, String>) -> EveTypes {
-    let mut types = EveTypes::default();
+pub(crate) fn select(config: &mut BTreeMap<String, String>, types: &mut EveTypes) {
     let mut disabled = BTreeSet::new();
     for (key, name) in config.iter() {
         let Some(rest) = key.strip_prefix("outputs.") else { continue };
@@ -82,7 +171,7 @@ pub(crate) fn select(config: &mut BTreeMap<String, String>) -> EveTypes {
         let sub = match rest.split_once(".eve-log.types.") {
             Some((index, item)) if index.parse::<usize>().is_ok() => {
                 let Ok(i) = item.parse::<usize>() else { continue };
-                types.0.entry(format!("outputs.{index}.eve-log")).or_default().insert(i, name.clone());
+                types.names.entry(format!("outputs.{index}.eve-log")).or_default().insert(i, name.clone());
                 true
             }
             // A disabled stats.log can supply the legacy global stats
@@ -112,7 +201,32 @@ pub(crate) fn select(config: &mut BTreeMap<String, String>) -> EveTypes {
         }
         true
     });
-    types
+}
+
+#[test]
+fn preserve_eve_list_shape_and_parser_registration() {
+    let mut root = super::Node::default();
+    root.parse(r#"%YAML 1.1
+---
+outputs:
+  - eve-log: {enabled: yes, types: []}
+  - eve-log: {enabled: yes, types: {}}
+  - eve-log: {enabled: no, types: alert}
+  - fast
+"#, std::path::Path::new("."), 0).unwrap();
+    let types = EveTypes::from_root(&root);
+    assert_eq!(types.missing_child.as_deref(), Some("fast"));
+    assert!(!types.invalid_lists.contains("outputs.0.eve-log"));
+    assert!(types.invalid_lists.contains("outputs.1.eve-log"));
+    assert!(types.invalid_lists.contains("outputs.2.eve-log"));
+    let mut config = BTreeMap::new();
+    assert!(registered(&config, "snmp").unwrap());
+    assert!(!registered(&config, "pgsql").unwrap());
+    config.insert("app-layer.protocols.snmp.udp.enabled".into(), "no".into());
+    config.insert("app-layer.protocols.pgsql".into(), String::new());
+    assert!(!registered(&config, "snmp").unwrap());
+    assert!(registered(&config, "pgsql").unwrap());
+    assert!(!registered(&config, "missing").unwrap());
 }
 
 #[test]
@@ -125,7 +239,7 @@ outputs:
   - eve-log: {enabled: yes, types: [{files: {enabled: off, force-hash: [sha256], force-magic: yes}}]}
   - file-store: {enabled: yes, version: 2, force-hash: [sha1], force-magic: no}
 "#);
-    select(&mut config);
+    select(&mut config, &mut EveTypes::default());
     let first = FileOptions::from_config(&config);
     assert!(first.hashes.md5 && first.hashes.sha1 && !first.hashes.sha256);
     assert!(first.magic.is_none() && first.store && !first.forced);
@@ -152,7 +266,7 @@ outputs:
   - tls-store: {enabled: no}
   - stats: {enabled: no}
 "#);
-    select(&mut config);
+    select(&mut config, &mut EveTypes::default());
     assert_eq!(config["outputs.0.eve-log.types.0"], "alert");
     assert_eq!(config["outputs.0.eve-log.types.2"], "flow");
     for off in ["outputs.0.eve-log.types.1", "outputs.0.eve-log.types.3",

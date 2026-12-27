@@ -111,6 +111,7 @@ struct Node {
     value: Option<String>,
     fixed: bool,
     variable_names: bool,
+    sequence: bool,
     children: IndexMap<String, Node>,
     // A deprecated spelling inserted after a canonical key produces
     // an additional dump entry. Lookup still selects the first node.
@@ -141,6 +142,7 @@ impl Node {
     fn clear(&mut self) {
         if self.fixed { return }
         self.value = None;
+        self.sequence = false;
         self.duplicates.clear();
         self.children.retain(|_, child| {
             child.clear();
@@ -209,6 +211,7 @@ impl Node {
                 }
             }
             Value::Sequence(items) => {
+                self.sequence = true;
                 for (i, v) in items.iter().enumerate() {
                     // Move a pre-existing --set entry to its position
                     // in the file as the sequence is visited.
@@ -295,15 +298,21 @@ pub fn load(path: Option<&Path>, includes: &[PathBuf], settings: &[String], log_
     -> Result<IndexMap<String, Option<String>>> {
     let prepared = settings.iter().map(|s| crate::arguments::setting(s))
         .collect::<Result<Vec<_>, _>>().map_err(anyhow::Error::msg)?;
-    load_prepared(path, includes, &prepared, log_dir)
+    Ok(load_prepared(path, includes, &prepared, log_dir)?.values)
+}
+
+pub(crate) struct Prepared {
+    pub values: IndexMap<String, Option<String>>,
+    pub output_types: outputs::EveTypes,
 }
 
 pub(crate) fn load_prepared(path: Option<&Path>, includes: &[PathBuf], settings: &[String], log_dir: Option<&Path>)
-    -> Result<IndexMap<String, Option<String>>> {
+    -> Result<Prepared> {
     let root = read_root(path, includes, settings, log_dir)?;
-    let mut config = IndexMap::new();
-    root.flatten("", &mut config);
-    Ok(config)
+    let output_types = outputs::EveTypes::from_root(&root);
+    let mut values = IndexMap::new();
+    root.flatten("", &mut values);
+    Ok(Prepared { values, output_types })
 }
 
 /// The reference reloads the file under a new detection prefix. A
@@ -321,7 +330,7 @@ pub(crate) fn reload(path: &Path, includes: &[PathBuf], fixed_directory: bool,
     for include in includes {
         diagnostic(current, &format!("Config: detect: Reloading {}", include.display()))?;
     }
-    Ok(detection_settings(current, settings(loaded), fixed_directory))
+    Ok(detection_settings(current, settings(loaded.values), fixed_directory))
 }
 
 fn detection_settings(current: &BTreeMap<String, String>, loaded: BTreeMap<String, String>,
@@ -365,6 +374,7 @@ pub(crate) fn settings(values: IndexMap<String, Option<String>>) -> BTreeMap<Str
         // Preserve missing or YAML sequence values for startup validation.
         if key == "action-order" || key.starts_with("action-order.") || key == "reputation-files" ||
                 key == "app-layer.protocols.tls.no-reassemble" ||
+                matches!(key.as_str(), "app-layer.protocols.pgsql" | "app-layer.protocols.bittorrent-dht") ||
                 (key.starts_with("outputs.") && key.contains(".eve-log.types.") &&
                     (key.ends_with(".dns") || key.ends_with(".doh2"))) ||
                 key.starts_with("vars.address-groups.") || key.starts_with("vars.port-groups.") ||

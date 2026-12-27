@@ -196,6 +196,7 @@ impl<'a> Outputs<'a> {
     pub fn open(config: &BTreeMap<String, String>, input: Option<same_file::Handle>,
                 signals: &Signals, firewall: bool, origin: Origin,
                 extensions: Option<&'a mut crate::observe::OutputPlugins>, heartbeat: Option<Arc<Heartbeat>>) -> Result<Self> {
+        signals.eve_types.validate(config)?;
         let (modules, loggers) = match extensions {
             Some(plugins) => (Some(&mut plugins.destinations), plugins.loggers.as_ref()),
             None => (None, None),
@@ -224,8 +225,8 @@ impl<'a> Outputs<'a> {
             let get = |name: &str| config.get(&format!("{prefix}.{name}")).map(String::as_str);
             if matches!(get("enabled"), Some("false" | "no" | "0")) { continue }
             let target = crate::control::Target { kind, config, live: origin.live };
+            crate::config::outputs::validate_module(config, kind)?;
             if kind == "tls-log" {
-                crate::config::diagnostic(config, "Warning: runmodes: No output module named tls-log")?;
                 if config.iter().any(|(k, v)| v == "tls-store" && k.strip_prefix("outputs.")
                         .is_some_and(|index| index.parse::<usize>().is_ok())) { continue }
                 crate::config::diagnostic(config,

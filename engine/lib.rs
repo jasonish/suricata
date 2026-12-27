@@ -522,7 +522,8 @@ where
     if args.dump_config && !(args.dump_features || args.test || args.engine_analysis) {
         return report(config::dump(args.config.as_deref(), &args.include, &settings, None));
     }
-    let values = config::load_prepared(args.config.as_deref(), &args.include, &settings, None)?;
+    let config::Prepared { values, mut output_types } =
+        config::load_prepared(args.config.as_deref(), &args.include, &settings, None)?;
     #[cfg(unix)]
     let queued = args.unix_socket.is_some();
     #[cfg(not(unix))]
@@ -663,7 +664,8 @@ where
     #[cfg(unix)]
     if standalone && report_mode { config::apply_umask(&config)?; }
     let mut signals = control::Signals::default();
-    signals.eve_types = config::outputs::select(&mut config);
+    config::outputs::select(&mut config, &mut output_types);
+    signals.eve_types = output_types;
     config::startup(&mut config, args.verbosity)?;
     #[cfg(all(unix, not(any(target_os = "redox", target_os = "fuchsia", target_os = "solaris", target_os = "haiku"))))]
     if standalone && !args.dump_features && !args.dump_config { coredump::configure(&config, core_null)?; }

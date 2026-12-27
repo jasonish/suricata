@@ -1721,6 +1721,12 @@ closed file on subsequent body alerts.
 
 The paired verifier also runs the following focused comparisons.
 
+* check_output_modules.py checks enabled EVE types, active top-level
+  outputs, missing registrations, disabled entries and deprecated aliases.
+  It preserves status, severity, component and diagnostic text, excluding
+  source locations. YAML sequences are distinct from mappings even when
+  empty. The NTP and SNMP loggers require a detector, while pgsql and
+  bittorrent-dht register when the corresponding YAML node exists.
 * check_transport_modes.py exercises protocol enablement, detection-only
   mode, transport overrides and detection ports. It checks the protocol
   and transaction count of each flow and the ownership and packet
