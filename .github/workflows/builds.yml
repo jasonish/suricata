@@ -3430,6 +3430,38 @@ jobs:
           python3 ./suricata-verify/run.py -q --debug-failed
       - run: make install
       - run: suricata-rules -V
+      - name: Suricata-Rules unit tests
+        run: cd rust && cargo test --release -p suricata-rules-cli
+      - name: Suricata-Rules commands
+        run: |
+          # Not done by "make install". Required for the rules to be tested.
+          confdir="/c/Program Files/Suricata"
+          mkdir -p "$confdir"
+          cp suricata.yaml threshold.config etc/classification.config etc/reference.config "$confdir"
+          echo 'alert ip any any -> any any (msg:"one"; sid:9000001; rev:1;)' > source.rules
+          echo 'alert ip any any -> any any (msg:"two"; sid:9000002; rev:1;)' >> source.rules
+          echo 'alert http any any -> any any (msg:"three"; sid:9000003; rev:1;)' >> source.rules
+          echo 'alert ip any any -> any any (msg:"four"; sid:9000004; rev:1;)' > local.rules
+          echo '9000001' > disable.conf
+          echo 'group:local.rules' >> disable.conf
+          echo '9000002' > drop.conf
+          suricata-rules update-sources
+          suricata-rules list-sources --free
+          suricata-rules add-source local/test "file:///$(cygpath -m "$PWD")/source.rules"
+          suricata-rules list-enabled-sources | grep local/test
+          suricata-rules update --local local.rules --disable-conf disable.conf --drop-conf drop.conf
+          rules="$(cygpath "$LOCALAPPDATA")/suricata/rules/suricata.rules"
+          grep "^# alert .*sid:9000001;" "$rules"
+          grep "^drop .*sid:9000002;" "$rules"
+          grep "^alert .*sid:9000003;" "$rules"
+          grep "^# alert .*sid:9000004;" "$rules"
+          # By its other name, and without the filters.
+          suricata-update --local local.rules
+          grep "^alert .*sid:9000001;" "$rules"
+          grep "^alert .*sid:9000004;" "$rules"
+          suricata-rules disable-source local/test
+          suricata-rules enable-source local/test
+          suricata-rules remove-source local/test
 
   windows-msys2-ucrt64-windivert:
     name: Windows MSYS2 UCRT64 (WinDivert)
