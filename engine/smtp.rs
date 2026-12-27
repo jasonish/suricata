@@ -1111,7 +1111,7 @@ impl State {
                 self.bits.extend(rule.tx_set.iter().cloned());
                 rule.vars.apply(&mut flow.vars);
                 if !rule.application_action(Some(self.id), flow, counts, decision) || rule.noalert { continue }
-                if !flow.record_alert(dir == 1, counts) { continue }
+                if !flow.record_alert(rule.rank, dir == 1, counts) { continue }
                 output.smtp(Event { flow, state: self, number, frame: None, file: None, alert: Some((rule, dir != 0)) })?;
             }
         }

@@ -379,6 +379,7 @@ pub trait Sink {
     fn shutdown_cursor(&mut self, _: Option<u64>) -> io::Result<()> { Ok(()) }
     fn has_pending(&self) -> bool { false }
     fn rate_verdict(&mut self, _: u64, _: u64, _: Action) -> io::Result<()> { Ok(()) }
+    fn order_alerts(&mut self, _: &AlertOrder) -> io::Result<()> { Ok(()) }
     fn complete_packet(&mut self) -> io::Result<()> { Ok(()) }
     #[cfg(test)]
     fn replacement(&mut self, _: &[u8]) {}
@@ -490,11 +491,35 @@ pub trait Sink {
 // must never undo its action or a variable write.
 #[derive(Clone, Copy, PartialEq)]
 enum AlertSource {
+    Rendered,
     Packet,
     Dns,
     Raw,
     Http(usize, bool),
     Tls(usize),
+}
+
+/// Final packet order for loggers that buffered transaction alerts.
+/// The same signature can match several transactions. Retain the first
+/// N of its already ranked records at the queue boundary.
+#[derive(Default)]
+pub struct AlertOrder {
+    signatures: std::collections::BTreeMap<(u32, u32), (usize, usize)>,
+}
+
+impl AlertOrder {
+    pub(crate) fn apply<T>(&self, records: &mut Vec<T>,
+            mut entry: impl FnMut(&mut T) -> Option<((u32, u32), &mut usize)>) {
+        let mut remaining = self.signatures.clone();
+        records.retain_mut(|item| {
+            let Some((key, position)) = entry(item) else { return true };
+            let Some((rank, count)) = remaining.get_mut(&key) else { return true };
+            if *count == 0 { return false }
+            *count -= 1;
+            *position = *rank;
+            true
+        });
+    }
 }
 
 struct QueuedAlert {
@@ -785,6 +810,34 @@ impl AlertQueue {
 
     pub fn raw(&mut self, rank: usize, stats: &mut Stats) {
         self.insert(QueuedAlert { rank, blocked: false, source: AlertSource::Raw }, stats);
+    }
+
+    fn merge_rendered(&mut self, rendered: &[usize], rules: &[Rule], stats: &mut Stats,
+                      pass: Option<usize>) -> Option<AlertOrder> {
+        if let Some(rank) = pass {
+            let before = self.items.len();
+            self.items.retain(|item| item.rank <= rank);
+            stats.alerts -= (before - self.items.len()) as u64;
+        }
+        if rendered.is_empty() || pass.is_none() && self.items.is_empty() && rendered.len() <= self.limit {
+            return None
+        }
+        // The parser already charged each rendered alert. Reinsert it
+        // into the packet queue without repeating actions or side effects.
+        let mut order = AlertOrder::default();
+        stats.alerts -= rendered.len() as u64;
+        for &rank in rendered {
+            let rule = &rules[rank];
+            order.signatures.insert((rule.gid, rule.sid), (rank, 0));
+            if pass.is_none_or(|end| rank <= end) {
+                self.insert(QueuedAlert { rank, blocked: false, source: AlertSource::Rendered }, stats);
+            }
+        }
+        for item in &self.items {
+            let rule = &rules[item.rank];
+            order.signatures.entry((rule.gid, rule.sid)).or_insert((item.rank, 0)).1 += 1;
+        }
+        Some(order)
     }
 
     fn insert(&mut self, alert: QueuedAlert, stats: &mut Stats) {
@@ -2087,6 +2140,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
             }
             alerts.items.clear();
+            let overflow_before = counts.overflow;
+            let visible_before = counts.file_alerts();
             alerts.one_direction_http = None;
             alerts.http_anomalies.clear();
             alerts.http_transactions.clear();
@@ -3375,6 +3430,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             } else {
                 crate::rules::PacketInspection::All
             };
+            let mut packet_pass = None;
             for (index, rule) in selected.packet_candidates(&packet, reverse, inspection, &mut payload_candidates) {
                 if alerts.app_pass.is_some_and(|rank| index >= rank) { break }
                 if tracked.as_ref().is_some_and(|(flow, _)| flow.http2.as_ref().is_some_and(|state| state.passive_drop)) { break }
@@ -3462,6 +3518,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
                 if action == Action::Pass {
+                    packet_pass = Some(index);
                     if !rule.noalert && decision != Decision::Silent {
                         if rule.explicit_alert {
                             alerts.push(index, false, None, &mut counts);
@@ -3513,7 +3570,21 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     replay.tags.borrow_mut().install(&rules[index], flow, &packet);
                 }
             }
+            let order = tracked.as_mut().and_then(|(flow, _)| {
+                let rendered = &flow.app_alerts.rendered;
+                let order = alerts.merge_rendered(rendered, rules, &mut counts, packet_pass);
+                if packet_pass.is_some() {
+                    // A pass ends the alert walk before lower priority
+                    // matches can count toward the packet's alert limit.
+                    // A protocol switch can flush its own synthetic
+                    // packets before the wire signature pass.
+                    flow.alerted = alerted_before || counts.file_alerts() > visible_before;
+                    if alerts.items.len() < alerts.limit { counts.overflow = overflow_before; }
+                }
+                order
+            });
             for QueuedAlert { rank: index, blocked, source } in alerts.items.drain(..) {
+                if source == AlertSource::Rendered { continue }
                 let rule = &rules[index];
                 if let AlertSource::Tls(dir) = source {
                     if let Some((flow, _)) = &tracked {
@@ -3587,6 +3658,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         rule, tracked, dns, blocked, packet_vars: Some(&packet_vars) })?;
                 }
             }
+            if let Some(order) = order { output.order_alerts(&order)?; }
             if let (Some(tx), Some((flow, _))) = (alerts.datagram.take(), &mut tracked) {
                 if let Some(state) = &mut flow.ldap {
                     state.record_packet_alerts(tx.id, tx.alerts);
@@ -3740,8 +3812,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 crate::rdp::flush(flow, *reverse, Some(counts.packets), rules, output)?;
                 alerts.emit_app_logs(flow, rules, output, &mut counts)?;
-                if let Some(mut action) = flow.app_alerts.rate_verdict(ips) {
-                    if app_drop || drop_rule.is_some() { action = Action::Drop; }
+                let verdict = if ips && (app_drop || drop_rule.is_some()) {
+                    Some(Action::Drop)
+                } else {
+                    flow.app_alerts.rate_verdict(ips)
+                };
+                if let Some(action) = verdict {
                     output.rate_verdict(flow.public_id, counts.packets, action)?;
                 }
                 crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
@@ -3908,6 +3984,40 @@ pub(crate) fn test_run_source(capture: Source<impl BufRead>, rules: Vec<Rule>, v
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn competing_packet_alert_preserves_first_transaction_at_limit() {
+        let rules = [1, 2].map(|sid| Rule::parse(&format!(
+            "alert tcp any any -> any any (dsize:>0; sid:{sid};)")).unwrap());
+        let mut queue = AlertQueue::new(2);
+        let mut stats = Stats { alerts: 2, ..Default::default() };
+        queue.push(0, false, None, &mut stats);
+        let plan = queue.merge_rendered(&[1, 1], &rules, &mut stats, None).unwrap();
+        assert_eq!((stats.alerts, stats.overflow), (2, 1));
+        // Both outputs use the same selection. A non-alert record is
+        // never counted against the limit.
+        for _ in 0..2 {
+            let mut logs = vec![(2, 0, "new"), (2, 0, "old"), (0, 9, "frame"), (1, 0, "packet")];
+            plan.apply(&mut logs, |(sid, rank, _)| (*sid != 0).then_some(((1, *sid), rank)));
+            logs.sort_by_key(|entry| entry.1);
+            assert_eq!(logs, [(1, 0, "packet"), (2, 1, "new"), (0, 9, "frame")]);
+        }
+    }
+
+    #[test]
+    fn packet_pass_stops_lower_ranked_buffered_alerts() {
+        let rules = [1, 2, 3].map(|sid| Rule::parse(&format!(
+            "alert tcp any any -> any any (dsize:>0; sid:{sid};)")).unwrap());
+        let mut queue = AlertQueue::new(3);
+        let mut stats = Stats { alerts: 1, ..Default::default() };
+        queue.push(0, false, None, &mut stats);
+        queue.raw(2, &mut stats);
+        let plan = queue.merge_rendered(&[2], &rules, &mut stats, Some(1)).unwrap();
+        assert_eq!((stats.alerts, stats.overflow), (1, 0));
+        let mut logs = vec![(3, 0), (1, 0)];
+        plan.apply(&mut logs, |(sid, rank)| Some(((1, *sid), rank)));
+        assert_eq!(logs, [(1, 0)]);
+    }
 
     #[test]
     fn transactions_with_equal_rank_use_descending_ids() {

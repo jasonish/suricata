@@ -183,7 +183,14 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             alert: Signature::new(rule, item.blocked || flow.app_alerts.rate_drop(rule.rank)),
         };
         Self::encode(&mut self.record, &self.prefix, &record)?;
-        self.deliver_alert(None)?;
+        // A plain transport packet has completed inspection. Only
+        // defer it when merging earlier application records or loggers.
+        if self.packet_order.is_none() && !self.alert_verdict &&
+                !self.delivery.as_ref().is_some_and(|queue| queue.pending()) {
+            self.out.write_all(&self.record)?;
+        } else {
+            self.deliver_alert(None, Some((rule.gid, rule.sid)))?;
+        }
         Ok(true)
     }
 }

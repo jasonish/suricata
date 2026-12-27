@@ -1247,7 +1247,7 @@ impl State {
                             if let Some((_, queue)) = &mut packet {
                                 if !rule.tags.is_empty() { flow.pending_tags.push(index); }
                                 queue.tls(index, dir, blocked, counts);
-                            } else if flow.record_alert(dir != 0, counts) {
+                            } else if flow.record_alert(rule.rank, dir != 0, counts) {
                                 alerts.push((rule, blocked));
                             }
                         }

@@ -997,6 +997,7 @@ impl State {
             }
         }
         for (rank, std::cmp::Reverse(id), dir, source) in alerts {
+            if delivery.is_some() { flow.app_alerts.rendered.push(rank); }
             // The one-based ID published by the frame API is also the
             // zero-based index passed to the EVE enrichment lookup.
             let rule = &rules.rules[rank];

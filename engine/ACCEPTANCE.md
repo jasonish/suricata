@@ -3985,3 +3985,23 @@ incorrectly advanced that reply at capture shutdown. Reproduced with
 smtp-rset-starttls in check_transaction_bits.py, corrected in ec3bf32115
 and extended the checks to both directions. The complete transaction
 bit comparison passed again with 95,404 ordered alerts.
+
+### 2026-12-27 · Packet and application alert queue (v2442)
+
+On the Linux and SV revisions above, run `python3 -B
+engine/check_alert_queue.py REF RUST` from the source root with the
+release reference. The check varies the relative order of packet and
+application signatures. It uses limits of one, three and six and tests
+packet passes and drops at a limit of two. All 1,664 comparisons matched
+including the ordered EVE events, detection and IPS counters, 25,127
+overflows and 105,585 fast alerts. Check the fast log byte for byte.
+Use the same EVE relationship checks as check_protocol_packets.py and
+exclude the detection engine reload clock.
+
+The optimized Rust application replay matched the previous v2426
+differences or improved on variable IKE list ordering. The 1,829 inputs
+per mode produced 174,655 C and 174,656 Rust records in passive mode and
+191,888 each under simulated IPS. See target/recordsapp2442.json and
+target/recordsappips2442.json for the 29 and 26 remaining differences.
+The queue checks do not establish parity on earlier direct callbacks or
+on a group exceeding the EVE delivery byte bound.

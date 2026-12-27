@@ -10,9 +10,16 @@ use std::thread::{self, ThreadId};
 const MAX_RECORDS: usize = 4096;
 const MAX_BYTES: usize = 1 << 20;
 
+struct PacketRecord {
+    logger: usize,
+    rank: usize,
+    signature: Option<(u32, u32)>,
+    line: Vec<u8>,
+}
+
 #[derive(Default)]
 struct Packet {
-    packet_logs: Vec<((usize, usize), Vec<u8>)>,
+    packet_logs: Vec<PacketRecord>,
     files: Vec<Vec<u8>>,
     transactions: Vec<Vec<u8>>,
     // File and transaction loggers can complete multiple requests out
@@ -32,9 +39,9 @@ impl Packet {
         self.finish_transactions();
         // Packet logger order comes from the EVE types list. Within an
         // alert logger, use detection order with stable ties for one rule.
-        self.packet_logs.sort_by_key(|(key, _)| *key);
+        self.packet_logs.sort_by_key(|record| (record.logger, record.rank));
         // Preserve each line as one write for datagram destinations.
-        for line in self.packet_logs.drain(..).map(|(_, line)| line)
+        for line in self.packet_logs.drain(..).map(|record| record.line)
                 .chain(self.files.drain(..)).chain(self.transactions.drain(..)) {
             out.write_all(&line)?;
         }
@@ -46,10 +53,10 @@ impl Packet {
 // EVE file destinations can be shared between workers. Completing a
 // packet must never flush a different worker's partially logged packet.
 #[derive(Default)]
-pub(super) struct Delivery(HashMap<ThreadId, Packet>);
+pub(crate) struct Delivery(HashMap<ThreadId, Packet>);
 
 impl Delivery {
-    pub(super) fn pending(&self) -> bool {
+    pub(crate) fn pending(&self) -> bool {
         !self.0.is_empty() && self.0.contains_key(&thread::current().id())
     }
 
@@ -121,10 +128,21 @@ impl Delivery {
 
     pub(super) fn packet(&mut self, out: &mut impl Write, logger: usize, rank: usize,
                          line: &mut Vec<u8>) -> io::Result<()> {
+        self.packet_record(out, logger, rank, None, line)
+    }
+
+    pub(crate) fn packet_record(&mut self, out: &mut impl Write, logger: usize, rank: usize,
+            signature: Option<(u32, u32)>, line: &mut Vec<u8>) -> io::Result<()> {
         if let Some(packet) = self.reserve(out, line)? {
-            packet.packet_logs.push(((logger, rank), std::mem::take(line)));
+            packet.packet_logs.push(PacketRecord { logger, rank, signature, line: std::mem::take(line) });
         }
         Ok(())
+    }
+
+    pub(crate) fn order_alerts(&mut self, order: &crate::driver::AlertOrder) {
+        if let Some(packet) = self.0.get_mut(&thread::current().id()) {
+            order.apply(&mut packet.packet_logs, |record| Some((record.signature?, &mut record.rank)));
+        }
     }
 
     pub(super) fn transaction(&mut self, out: &mut impl Write, line: &mut Vec<u8>) -> io::Result<()> {
@@ -151,7 +169,7 @@ impl Delivery {
     // bounded queue on a rate change, before writing any datagrams.
     pub(super) fn rate_verdict(&mut self, prefix: &str, flow_id: u64, number: u64, action: &str) -> io::Result<()> {
         let Some(packet) = self.0.get_mut(&thread::current().id()) else { return Ok(()) };
-        for (_, line) in &mut packet.packet_logs {
+        for PacketRecord { line, .. } in &mut packet.packet_logs {
             let Some(json) = line.strip_prefix(prefix.as_bytes()) else { continue };
             let mut event: serde_json::Value = serde_json::from_slice(json)?;
             if event["event_type"] != "alert" || event["flow_id"] != flow_id ||
@@ -165,7 +183,7 @@ impl Delivery {
         Ok(())
     }
 
-    pub(super) fn complete(&mut self, out: &mut impl Write) -> io::Result<()> {
+    pub(crate) fn complete(&mut self, out: &mut impl Write) -> io::Result<()> {
         if let Some(mut packet) = self.0.remove(&thread::current().id()) {
             packet.drain(out)?;
         }

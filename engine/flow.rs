@@ -462,8 +462,9 @@ impl Flow {
             prior.action == crate::rules::Action::Pass && rank >= prior.rank)
     }
 
-    pub(crate) fn record_alert(&mut self, reverse: bool, counts: &mut crate::driver::Stats) -> bool {
+    pub(crate) fn record_alert(&mut self, rank: usize, reverse: bool, counts: &mut crate::driver::Stats) -> bool {
         if !self.app_alerts.record(reverse, self.alert_limit, counts) { return false }
+        self.app_alerts.rendered.push(rank);
         self.alerted = true;
         true
     }
@@ -1292,7 +1293,7 @@ impl Table {
         // packet time. The driver replaces it for a later timeout or drain.
         flow.timeout_time = time;
         flow.last_packet = id;
-        flow.app_alerts = Default::default();
+        flow.app_alerts.reset();
         flow.packets[dir] += 1;
         if let Some(policy) = self.policy.rate {
             flow.rate.get_or_insert_with(Box::default).update(policy, dir, time.timestamp(), size as u64);

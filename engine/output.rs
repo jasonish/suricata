@@ -331,7 +331,7 @@ impl<'a> Outputs<'a> {
                 let file = Log::open(path.clone(), input.clone(), signals, get, &heartbeat, target)
                     .with_context(|| path.display().to_string())?;
                 let compress = get("ipv6-compress").and_then(crate::config::boolean) == Some(true);
-                sinks.push(Box::new(Fast { file, compress }));
+                sinks.push(Box::new(Fast { file, compress, ips: origin.ips, delivery: Default::default() }));
                 continue
             }
             // EVE opens its destination before initializing the individual
@@ -441,6 +441,7 @@ impl Sink for Outputs<'_> {
     }
 
     dispatch!(shutdown_cursor, number: Option<u64>);
+    dispatch!(order_alerts, order: &crate::driver::AlertOrder);
     dispatch!(rate_verdict, flow_id: u64, number: u64, action: crate::rules::Action);
 
     fn complete_packet(&mut self) -> io::Result<()> {
@@ -648,6 +649,8 @@ impl Sink for Outputs<'_> {
 struct Fast {
     file: Log,
     compress: bool,
+    ips: bool,
+    delivery: crate::eve::PacketDelivery,
 }
 
 struct Certificates {
@@ -711,10 +714,12 @@ impl Fast {
             _ => "",
         };
         fn text(s: &str) -> &str { if s.is_empty() { "(null)" } else { s } }
-        writeln!(self.file, "{}  {action}[**] [{}:{}:{}] {} [**] [Classification: {}] [Priority: {}] {{{}}} {}:{} -> {}:{}",
+        let mut line = Vec::new();
+        writeln!(&mut line, "{}  {action}[**] [{}:{}:{}] {} [**] [Classification: {}] [Priority: {}] {{{}}} {}:{} -> {}:{}",
             crate::eve::fast_time(time), rule.gid, rule.sid, rule.rev,
             text(&rule.message), text(&rule.category), rule.priority, proto.name(),
-            print(addresses[0]), ports[0], print(addresses[1]), ports[1])
+            print(addresses[0]), ports[0], print(addresses[1]), ports[1])?;
+        self.delivery.packet_record(&mut self.file, 0, 0, Some((rule.gid, rule.sid)), &mut line)
     }
 }
 
@@ -727,11 +732,22 @@ impl Fast {
             ports.reverse();
         }
         let time = if number.is_some() || flow.protocol_switching { flow.packet_time } else { flow.timeout_time };
-        self.write(time, rule, flow.action == Some(Action::Drop), flow.proto, addresses, ports)
+        let blocked = self.ips && (flow.verdict() == Some(Action::Drop) ||
+            flow.ssh.as_ref().is_some_and(|state| state.packet_drop));
+        self.write(time, rule, blocked, flow.proto, addresses, ports)
     }
 }
 
 impl Sink for Fast {
+    fn has_pending(&self) -> bool { self.delivery.pending() }
+
+    fn order_alerts(&mut self, order: &crate::driver::AlertOrder) -> io::Result<()> {
+        self.delivery.order_alerts(order);
+        Ok(())
+    }
+
+    fn complete_packet(&mut self) -> io::Result<()> { self.delivery.complete(&mut self.file) }
+
     fn dns_timeout(&mut self, flow: &Flow, rule: &Rule, reverse: bool, _: u64, _: &crate::dns::Message) -> io::Result<()> {
         self.flow_alert(flow, rule, reverse, None)
     }
@@ -924,7 +940,10 @@ impl Sink for Fast {
 
     fn stats(&mut self, _: DateTime<Utc>, _: &Stats) -> io::Result<()> { Ok(()) }
     fn flow(&mut self, _: &Flow) -> io::Result<()> { Ok(()) }
-    fn flush(&mut self) -> io::Result<()> { self.file.flush() }
+    fn flush(&mut self) -> io::Result<()> {
+        self.complete_packet()?;
+        self.file.flush()
+    }
 }
 
 #[cfg(test)]

@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Packet and transaction alert limits
+
+- Merge the signature ranks of rendered application alerts with the
+  packet queue. Preserve transaction ties and packet actions at overflow.
+  Reuse the same selection for EVE and fast output. The focused check
+  matched 1,664 comparisons, 25,127 overflows and 105,585 fast log lines.
+- Snapshot v2442 passed 5,069 Rust tests, strict Clippy and 109 Python
+  tests. The two 1,829-input application comparisons introduced no new
+  record differences. Check output buffer limits and mixed application
+  priorities next.
+
 ### 2026-12-27 · SMTP transaction completion and shutdown
 
 - Local checkpoints on rust-rewrite/v1 include d8fa9e0c4b for parser
@@ -261,8 +272,6 @@ the case lists and comparison rules.
   and a completed connection. All 3,584 synthetic SMTP flows matched.
   The 70 SMTP SV cases, 622 protocol replays and 3,136 transaction bit
   comparisons passed. The workspace now has 5,067 passing Rust tests.
-- Continue matching packet-alert-max across packet and application
-  signatures that share a delivery.
 
 ### 2026-12-27 · FTP upgrades, paired rules and inspection groups
 

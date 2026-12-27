@@ -807,9 +807,16 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   match before completion. HTTP/1 inspection retains a bounded prefix and
   suppresses repeated matches. See the paired signatures section for
   additional protocols. Arbitrary paired payload rules remain open.
-- The packet alert queue ranks packet and HTTP/1 alerts and counts overflow.
-  Other transaction sources still emit separately. Actions can survive
-  alert truncation. Pass handling and transaction scope remain incomplete.
+- Packet and transaction matches compete for `packet-alert-max`. Some
+  parsers release the transaction before inspection of the packet ends.
+  Save the signature rank with its rendered records so the EVE and fast
+  loggers can apply the same ordering and cutoff. Truncating the queue
+  preserves rule side effects and inline verdicts. A packet pass stops
+  subsequent alerts. Synthetic shutdown packets have separate limits.
+  `check_alert_queue.py` compares small queues, repeated matches, passes
+  and drops with packet, transaction, hook and frame signatures in both
+  modes. Further testing should cover large output groups, competing parser
+  passes and alert callbacks that run before packet inspection ends.
 - `midstream.rs` implements initial pickup and policy selection, including
   simulated drops and rejects. TCP reassembly exceptions distinguish
   failure to obtain a segment from failure to extend the buffer.

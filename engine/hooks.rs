@@ -109,12 +109,21 @@ impl Transaction {
 #[derive(Default)]
 pub(crate) struct Alerts {
     used: [u8; 2],
+    // Some application loggers borrow a transaction that the parser
+    // retires before packet rules run. Keep its rank, not the transaction.
+    pub(crate) rendered: Vec<usize>,
     // Rate filters change the action on a match without modifying the
     // shared signature. Deferred HTTP records also need the transaction.
     rates: Vec<(usize, Option<usize>, crate::rules::Action)>,
 }
 
 impl Alerts {
+    pub(crate) fn reset(&mut self) {
+        self.used = [0; 2];
+        self.rendered.clear();
+        self.rates.clear();
+    }
+
     pub(crate) fn rate(&mut self, rank: usize, tx: Option<usize>, action: crate::rules::Action) {
         self.rates.push((rank, tx, action));
     }

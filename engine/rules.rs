@@ -3177,7 +3177,7 @@ impl Rule {
         if flow.transaction_passed(self.rank) { return false }
         let decision = self.application_decision(flow, reverse, counts);
         decision != Decision::Skip && self.application_action(Some(tx), flow, counts, decision) &&
-            !self.noalert && flow.record_alert(reverse, counts)
+            !self.noalert && flow.record_alert(self.rank, reverse, counts)
     }
 
     pub(crate) fn scoped_alert(&self, flow: &mut crate::flow::Flow, reverse: bool,
@@ -3198,7 +3198,7 @@ impl Rule {
 
     pub(crate) fn inspect_application(&self, flow: &mut crate::flow::Flow, reverse: bool,
                            counts: &mut crate::driver::Stats, tx: Option<usize>) -> bool {
-        self.apply_application(flow, reverse, counts, tx) && flow.record_alert(reverse, counts)
+        self.apply_application(flow, reverse, counts, tx) && flow.record_alert(self.rank, reverse, counts)
     }
 
     // Callers with a ranked alert queue account for the match on insertion.
@@ -3249,7 +3249,7 @@ impl Rule {
             counts.silent_pass += 1;
             return false
         }
-        flow.record_alert(reverse, counts)
+        flow.record_alert(self.rank, reverse, counts)
     }
 
     pub fn smb_frame(&self) -> Option<&'static str> {

@@ -25,6 +25,7 @@ pub(crate) fn format_ip(ip: std::net::IpAddr, compress: bool) -> String {
 
 mod clock;
 mod delivery;
+pub(crate) use delivery::Delivery as PacketDelivery;
 mod dns_log;
 mod transport;
 pub(crate) use clock::{fast_time, timestamp};
@@ -1248,11 +1249,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         Ok(())
     }
 
-    fn deliver_alert(&mut self, rank: Option<usize>) -> io::Result<()> {
-        let index = self.packet_order.as_ref().map(|s| s.alert)
-            .or_else(|| (self.alert_verdict || rank.is_some()).then_some(0));
-        if let (Some(queue), Some(index)) = (&mut self.delivery, index) {
-            queue.packet(&mut self.out, index, rank.unwrap_or_default(), &mut self.record)?;
+    fn deliver_alert(&mut self, rank: Option<usize>, signature: Option<(u32, u32)>) -> io::Result<()> {
+        if let Some(queue) = &mut self.delivery {
+            let index = self.packet_order.as_ref().map_or(0, |s| s.alert);
+            queue.packet_record(&mut self.out, index, rank.unwrap_or_default(), signature, &mut self.record)?;
         } else {
             self.out.write_all(&self.record)?;
         }
@@ -1311,10 +1311,14 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         }
         self.hooks.enrich(event)?;
         Self::encode(&mut self.record, &self.prefix, event)?;
-        if event["event_type"] == "alert" { return self.deliver_alert(rank) }
+        if event["event_type"] == "alert" {
+            let alert = &event["alert"];
+            let id = alert["gid"].as_u64().zip(alert["signature_id"].as_u64());
+            return self.deliver_alert(rank, id.map(|(gid, sid)| (gid as u32, sid as u32)))
+        }
         // JsonAlertLogger emits a tagged packet after the last alert,
         // at the same position in the configured list of packet loggers.
-        if event["event_type"] == "packet" { return self.deliver_alert(Some(usize::MAX)) }
+        if event["event_type"] == "packet" { return self.deliver_alert(Some(usize::MAX), None) }
         if let Some(queue) = &mut self.delivery {
             if let Some(index) = self.packet_order.as_ref().and_then(|s| s.logger(event)) {
                 queue.packet(&mut self.out, index, rank.unwrap_or_default(), &mut self.record)?;
@@ -1840,6 +1844,11 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         // A firewall accept can finish inspection before any transaction
         // or threat detection logger queues a serialized record.
         !self.pending_hooks.is_empty() || self.delivery.as_ref().is_some_and(delivery::Delivery::pending)
+    }
+
+    fn order_alerts(&mut self, order: &crate::driver::AlertOrder) -> io::Result<()> {
+        if let Some(queue) = &mut self.delivery { queue.order_alerts(order); }
+        Ok(())
     }
 
     fn complete_packet(&mut self) -> io::Result<()> {
