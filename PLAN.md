@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Repeated handshakes and SSH failure accounting
+
+- A longer flow lifetime can keep an earlier connection active during a
+  handshake on the same tuple. Preserve the original stream and apply the
+  reference inline stream decision. Count SSH when the second banner probe
+  fails before an inline verdict. The 39-case application window matrix
+  passed 1,248 pairs and 901,248 records at v2500.
+
 ### 2026-12-27 · TCP parser progress and segment reuse
 
 - Separate NFS record and file offsets, retain the SSH body required by

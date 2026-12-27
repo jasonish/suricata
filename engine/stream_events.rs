@@ -116,10 +116,8 @@ impl StreamEvents {
             Self::FIN_INVALID_ACK.0 | Self::FIN_OUT_OF_WINDOW.0 |
             Self::CLOSEWAIT_FIN_OUT_OF_WINDOW.0 | Self::CLOSEWAIT_PKT_BEFORE_LAST_ACK.0 |
             Self::LASTACK_ACK_WRONG_SEQ.0 |
-            Self::THREE_WRONG_SEQ_WRONG_ACK.0 |
-            Self::THREE_SYNACK_WITH_WRONG_ACK.0 | Self::EST_SYN_RESEND_DIFF_SEQ.0 |
-            Self::EST_SYNACK_RESEND_WITH_DIFF_SEQ.0 | Self::EST_SYNACK_RESEND_WITH_DIFF_ACK.0;
-        self.0 & mask != 0
+            Self::THREE_WRONG_SEQ_WRONG_ACK.0;
+        self.rejected_handshake() || self.0 & mask != 0
     }
 
     // A duplicate handshake on an established tuple keeps the
@@ -596,7 +594,9 @@ impl Session {
                 ("established", true, true) if !self.confirmed => return,
                 ("established", true, true) => E::EST_SYNACK_RESEND,
                 ("established", false, true) => E::EST_SYN_TOCLIENT,
-                ("established", false, false) if different_seq => E::EST_SYN_RESEND_DIFF_SEQ,
+                // The established-state handler compares the SYN's ACK
+                // field to the original client ISN for this diagnostic.
+                ("established", false, false) if us.isn().is_some_and(|n| n != ack) => E::EST_SYN_RESEND_DIFF_SEQ,
                 ("established", false, false) => E::EST_SYN_RESEND,
                 _ => E::SHUTDOWN_SYN_RESEND,
             };
@@ -746,6 +746,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn rejected_handshakes_are_inline_stream_errors() {
+        for event in [StreamEvents::EST_SYN_RESEND, StreamEvents::EST_SYN_RESEND_DIFF_SEQ,
+                StreamEvents::EST_SYNACK_RESEND, StreamEvents::EST_SYNACK_TOSERVER,
+                StreamEvents::EST_SYN_TOCLIENT, StreamEvents::SHUTDOWN_SYN_RESEND] {
+            assert!(event.rejected_handshake());
+            assert!(event.stream_error());
+        }
+        assert!(!StreamEvents::PKT_BAD_WINDOW_UPDATE.stream_error());
+    }
 
     #[test]
     fn event_names_include_legacy_aliases_without_duplicating_counters() {

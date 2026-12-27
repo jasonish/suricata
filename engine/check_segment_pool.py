@@ -61,7 +61,9 @@ def application_windows(reference, rust, root):
     # finishes. Exercise both consumers with and without detection, and
     # compare the packet logging the transaction as well as the counters.
     cases = (
-        "firewall/app-layer-protocol-unknown-tls-boundary", "http2-brotli-large",
+        "firewall/app-layer-protocol-unknown-tls-boundary",
+        # With long timeouts the next handshake lands on an established tuple.
+        "firewall/xbits-track-tx-after-firewall-exit", "http2-brotli-large",
         "imap", "mime/mime-dec-parse-full-msg-test01", "nfs-size-limit-zero",
         "nfs3-inorder-partial-completion", "nfs3-ooo-fill-completion",
         "nfs3-ooo-padded-ooo-write-recovery", "nfs3-split-inside-fill-completion",
@@ -69,8 +71,11 @@ def application_windows(reference, rust, root):
         "rfb-protocol-3.3", "rfb-protocol-3.8", "smtp", "smtp-attachment-md5",
         "smtp-bdat-last-next-mail", "smtp-bdat-multichunk-inspection",
         "smtp-file-data-01", "smtp-startssl", "smtp-url-base64",
-        "ssh-banner-only", "ssh-bypass-flush", "ssh-frames", "ssh-hassh",
-        "ssh-hassh-reassembled", "ssh-ids-drop-after-ready-failure", "ssh-newkeys",
+        "ssh-banner-only", "ssh-bypass-flush", "ssh-eve-invalid-banner",
+        "ssh-eve-invalid-record", "ssh-eve-invalid-record-ack", "ssh-frames",
+        "ssh-hassh", "ssh-hassh-reassembled", "ssh-ids-drop-after-ready-failure",
+        "ssh-long-banner-event", "ssh-lua-state-invalid-banner",
+        "ssh-lua-state-invalid-record", "ssh-newkeys",
         "tls-too-many-sans", "tls/tls13-draft14", "tls/tls13-draft18",
         "tls/tls13-draft19",
     )

@@ -4280,3 +4280,20 @@ inline inputs. Default reassembly memory matched across the two sets.
 See `target/segapp{,ips}2498.json` and `target/s8-segment_pool.log`.
 The broad disabled-detection run still has 29 and 27 record flags.
 Keep these distinct from the focused sweep with extended timeouts.
+
+### Repeated handshakes and SSH failure accounting · 2026-12-27
+
+The stock release pair on Linux x86_64 with SV `4419875ec` passed all
+197 segment setup comparisons and 1,248 application pairs at v2500.
+The additional captures cover repeated handshakes, SSH banner errors
+and partial records. See `target/s2500-segment_pool.log`. Rust passed
+5,089 tests and strict Clippy. The separate repeated C survey
+`survey.37po_gn_` under the v2490 checkout passed 3,386 with 85 skips.
+
+With 86,400-second TCP timeouts the single-session replay of
+`firewall/xbits-track-tx-after-firewall-exit` now records four stream
+drops in simulated inline mode. Under the normal timeouts there are
+three sessions and no drops on this replay. Preserve both scenarios.
+The C established-state diagnostic compares the bare SYN ACK field
+to the initial sequence number. Use the same test when selecting the
+stream event.

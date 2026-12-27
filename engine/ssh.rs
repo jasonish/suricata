@@ -618,6 +618,10 @@ fn process(flow: &mut Flow, delivery: (usize, Option<u32>, Option<u64>), rules: 
     }
     let banner_error = state.pending_banner_error && (valid || failed.is_some());
     if banner_error || failed.is_some() {
+        // An invalid peer banner still completes the second probe.
+        // Account for the recognized direction before inline policy
+        // can end the flow without a timeout inspection.
+        if banner_error { flow.detection.count_pending(counts); }
         counts.ssh_errors += 1;
         state.parser_error = true;
         if number.is_none() && !counts.ips {
