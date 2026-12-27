@@ -287,7 +287,8 @@ fn deliver(flow: &mut Flow, dir: usize, ack: Option<u32>, counts: &mut Stats) {
         let old = flow.transactions;
         let state = flow.mqtt.as_mut().unwrap();
         if state.stopped() { return }
-        stream.feed(ack, |bytes| state.consume(bytes, dir, &mut flow.transactions));
+        stream.feed_record(flow.raw.as_deref(), dir, ack,
+            |bytes| state.consume(bytes, dir, &mut flow.transactions));
         if state.stopped() {
             // The error transaction remains available for the anomaly
             // logger and detection. Only a successful parse increments
@@ -372,9 +373,10 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         return emit(flow, reverse, Some((counts.packets, true)), rules, counts, output)
     }
     let dir = usize::from(reverse);
+    let share = flow.borrow_inline(replay, dir) && !flow.mqtt.as_ref().unwrap().frames[dir].enabled;
     let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
     stream.observe("mqtt", replay, rules.rules);
-    stream.accept(packet);
+    stream.accept_delivery(flow.raw.as_deref(), dir, packet, share);
     if replay.inline {
         if let Some(edge) = stream.inline_edge(flow.progress[1-dir].last_ack()) {
             check_gap(flow, dir, edge, counts);

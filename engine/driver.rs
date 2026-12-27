@@ -2932,7 +2932,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     let new_transfer = flow.transfer.is_none();
                     let transfer = ftp_enabled && replay.expectations.attach(flow);
                     if new_transfer && transfer { counts.ftp_data_flows += 1; }
-                    let probing = !transfer && flow.pop3.is_none() && flow.telnet.is_none() && flow.websocket.is_none() && flow.krb.is_none() && flow.dcerpc.is_none() && flow.pgsql.is_none() && flow.rdp.is_none() && flow.rfb.is_none() && flow.nfs.is_none() && flow.ldap.is_none() && flow.enip.is_none() && flow.modbus.is_none() && flow.dnp3.is_none() && flow.template.is_none() && flow.imap.is_none() && flow.smb.is_none() && flow.ftp.is_none() && flow.sip.is_none() && flow.http2.is_none() && flow.http.is_none() &&
+                    let probing = !transfer && flow.mqtt.is_none() && flow.pop3.is_none() && flow.telnet.is_none() && flow.websocket.is_none() && flow.krb.is_none() && flow.dcerpc.is_none() && flow.pgsql.is_none() && flow.rdp.is_none() && flow.rfb.is_none() && flow.nfs.is_none() && flow.ldap.is_none() && flow.enip.is_none() && flow.modbus.is_none() && flow.dnp3.is_none() && flow.template.is_none() && flow.imap.is_none() && flow.smb.is_none() && flow.ftp.is_none() && flow.sip.is_none() && flow.http2.is_none() && flow.http.is_none() &&
                         flow.ssh.is_none() && flow.tls.is_none() && flow.smtp.is_none() &&
                         (flow.streams[dir].is_some() ||
                          (smtp && !*reverse && (matches!(flow.ports[1], 25 | 465 | 587 | 2525) ||

@@ -150,6 +150,7 @@ def application_windows(reference, rust, root):
     # The file tracker consumes partial reads and writes before the
     # complete NBSS record fits in the reassembly budget.
     smb = ("smb2-02", "smb2-05", "smb2-async-read", "smb2-ntlmssp-order")
+    records = ("mqtt-connect-rules", "mqtt-connect-rules-2", "mqtt-limit-1", "sip-body-large")
     configs = []
     for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb", "32kb"):
         # Measure retention through the last ACK and the shutdown drain.
@@ -202,7 +203,9 @@ flow-timeouts:
         grow = product(growth + smb, (root / "app-16kb.yaml", root / "app-32kb.yaml"), (True,), (None, empty))
         large = product(smb + ("filestore-filecontainer-smb",),
                         (root / "app-64kb.yaml", root / "app-128kb.yaml"), (True,), (None, empty))
-        totals = list(workers.map(pair, chain(regular, limited, files, inline, grow, large)))
+        split = product(records, (root / "app-64kb.yaml", root / "app-128kb.yaml"),
+                        (False, True), (None, empty))
+        totals = list(workers.map(pair, chain(regular, limited, files, inline, grow, large, split)))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 
 

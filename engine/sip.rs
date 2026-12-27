@@ -457,7 +457,10 @@ fn consume(flow: &mut Flow, input: Slice<'_>, delivery: &Delivery, rules: Select
 fn deliver(flow: &mut Flow, d: Delivery, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     if let Some(mut stream) = flow.streams[d.dir].take() {
         let mut result = Ok(());
-        stream.feed(d.ack, |bytes| {
+        // A split SIP body can be larger than an inspection chunk.
+        // Hold the borrowed window while consume updates the flow.
+        let shared = flow.raw.take_if(|raw| stream.inline_source(Some(raw), d.dir).is_some());
+        stream.feed_record(shared.as_deref(), d.dir, d.ack, |bytes| {
             let mut pos = 0;
             let wire = std::cell::OnceCell::new();
             while pos < bytes.len() {
@@ -470,6 +473,7 @@ fn deliver(flow: &mut Flow, d: Delivery, rules: Selection<'_>, counts: &mut Stat
             }
             pos
         });
+        if shared.is_some() { flow.raw = shared; }
         flow.streams[d.dir] = Some(stream);
         result?;
     }
@@ -506,9 +510,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         return Ok(valid)
     }
     flow.sip.as_mut().unwrap().closing = crate::frames::closes(flow, packet);
+    let share = flow.borrow_inline(replay, dir) && !flow.sip.as_ref().unwrap().capture;
     let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
     stream.observe("sip", replay, rules.rules);
-    stream.accept(packet);
+    stream.accept_delivery(flow.raw.as_deref(), dir, packet, share);
     if replay.inline {
         deliver(flow, Delivery { dir, ack: None, number }, rules, counts, output)?;
     } else if packet.header[13] & 16 != 0 {

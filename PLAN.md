@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Inline MQTT messages and SIP bodies
+
+- v2563 keeps split messages in the normalized TCP window. Stop
+  buffering a second MQTT probe after parser selection. Frame users
+  retain their existing data. All 5,105 tests, strict Clippy, 141
+  SIP, MQTT and SMB SV cases and 2,146 window pairs passed.
+- Block counts matched at 4, 16, 32, 64, 128 and 256 KiB over
+  1,469 inputs per limit. At 8 KiB compare three NFS cases, two
+  SMTP banners and one DCE/RPC request. Passive and full-record
+  differences are still tracked separately.
+
 ### 2026-12-27 · Sparse TCP compaction and confirmed file gaps
 
 - v2560 tracks the reference reservation for each disjoint run,

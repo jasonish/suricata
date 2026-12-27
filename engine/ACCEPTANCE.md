@@ -4555,3 +4555,27 @@ packet 4 after v2553. Reading the descriptor count and consecutive
 bytes from the backing window restored all 47 traces, 16 settings
 and 18 policy replays. All 76 stream rule comparisons passed.
 See target/s2564-reassembly.log and target/s2564-stream_settings.log.
+
+### Inline MQTT messages and SIP bodies · 2026-12-27
+
+The v2563 matrix uses the same reference, SV inputs and Linux
+features. It passed all 5,105 tests and strict Clippy, plus 197
+segment pool checks and 2,146 application pairs (1,189,578 records).
+The 32 new checks cover both modes, two memory budgets, and empty
+rules versus disabled detection. Matched 38 SIP, 54 MQTT and 49
+SMB cases (target/regroup2563.log), plus 1,512 MQTT frame replays
+and 1,216 SIP frame replays (target/framesub2563.log).
+
+| Cap | Pairs | Blocked counts differing | Record flags | Counter flags |
+| --- | ---: | ---: | ---: | ---: |
+| 4 KiB | 2,938 | 0 | 72 | 39 |
+| 8 KiB | 2,938 | 6 | 124 | 85 |
+| 16 KiB | 2,938 | 0 | 64 | 51 |
+| 32 KiB | 2,938 | 0 | 49 | 35 |
+| 64 KiB | 2,938 | 0 | 44 | 36 |
+| 128 KiB | 2,938 | 0 | 35 | 24 |
+| 256 KiB | 2,938 | 0 | 28 | 24 |
+
+See target/{low,k8,med,mid,k,h,k256}2563.jsonl. Record flags
+include run-dependent timestamps and flow retirement. Matching
+blocked counts does not imply matching individual packet verdicts.
