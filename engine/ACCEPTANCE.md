@@ -4483,3 +4483,22 @@ The v2545 pressure runs each cover 1,469 inputs twice. At 16 KiB
 82 pairs differed on records and 73 on counters including 13 blocked
 counts. At 32 KiB the same measures were 72, 64 and 19. Compare
 target/med2545.jsonl and target/mid2545.jsonl. No ASAN runs.
+
+### TCP buffer growth under pressure · 2026-12-27
+
+Using the pinned Linux builds and SV inputs above, v2551 passed
+197 segment pool checks and 2,070 paired application comparisons,
+covering 1,146,776 ordered records. The new 48 checks include a
+reset on a connection sharing its budget with later transfers.
+See target/s2551-segment_pool.log. Also matched 16 reassembly
+declarations, 18 policy replays, 47 TCP traces and 76 stream-rule
+replays. The full unit run passed 5,100 tests including 4,321 in
+the engine. Strict Clippy passed.
+
+The v2550 diagnostic run before adding the unit checks compares
+1,469 captures per mode and cap. At 16 KiB 72 pairs differed on
+records, 56 on counters and 3 on blocked counts. At 32 KiB these
+counts were 57, 44 and 6. No new blocked-count differences since
+v2545. See target/med2550.jsonl and target/mid2550.jsonl. Some
+flow retirement reasons vary across repeated reference runs. No
+ASAN checks.

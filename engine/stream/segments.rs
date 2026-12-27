@@ -117,6 +117,8 @@ impl Retained {
 // lengths and an absolute stream offset in the reference allocation.
 const REGION_HEADER: usize = 16 + 2 * size_of::<usize>();
 const PAGE: usize = 2048;
+const GAP_STEP: usize = 4096;
+const DENSE_STEP: usize = 1024 * 1024;
 
 struct Region {
     start: u64,
@@ -134,6 +136,9 @@ struct Side {
     base: Option<u32>,
     offset: u64,
     capacity: usize,
+    // After the first hole the streaming buffer tracks data blocks
+    // until its last live span is retired, even if the hole is filled.
+    has_blocks: bool,
     spans: BTreeSet<(u64, u64)>,
     extra: Option<Box<Extra>>,
 }
@@ -188,12 +193,38 @@ impl Side {
         let old = sparse[first..past].iter().map(Region::charge).sum::<usize>() +
             if primary { self.capacity } else { 0 };
         let size = capacity.checked_add(if primary { 0 } else { REGION_HEADER }).ok_or(Failure::Limit)?;
-        if new { self.regions_mut().try_reserve(1).map_err(|_| Failure::Buffer)?; }
         let usage = budget.usage.get();
         let windows = (usage.windows - old).checked_add(size).ok_or(Failure::Buffer)?;
-        if !budget.resize(Usage { windows, ..usage }, limit) { return Err(Failure::Buffer) }
+        // Grow a dense primary geometrically, then in 1 MiB steps.
+        // Out-of-order growth uses 4 KiB pages. Merged regions have
+        // already been sized exactly. Never extend into the next one.
+        let mut target = capacity;
+        if primary && past == 0 {
+            let dense = !self.has_blocks && sparse.is_empty() &&
+                left <= self.spans.last().map_or(self.offset, |&(_, end)| end);
+            let preferred = if dense {
+                self.capacity.saturating_add(self.capacity.min(DENSE_STEP))
+            } else {
+                capacity.next_multiple_of(GAP_STEP)
+            };
+            let mut ceiling = 1 << 30;
+            if limits.size != 0 {
+                let exempt = if dense { capacity } else { 0 };
+                ceiling = ceiling.min(exempt.saturating_add(limits.size as usize));
+            }
+            if let Some(next) = sparse.first() {
+                ceiling = ceiling.min((next.start - start) as usize);
+            }
+            target = target.max(preferred.min(ceiling / PAGE * PAGE));
+        }
+        if new { self.regions_mut().try_reserve(1).map_err(|_| Failure::Buffer)?; }
+        // A refusal of the speculative growth does not reject the
+        // segment if the minimum rounded allocation still fits.
+        let grown = target > capacity && windows.checked_add(target - capacity)
+            .is_some_and(|windows| budget.resize(Usage { windows, ..usage }, limit));
+        if !grown && !budget.resize(Usage { windows, ..usage }, limit) { return Err(Failure::Buffer) }
         if primary {
-            self.capacity = capacity;
+            self.capacity = if grown { target } else { capacity };
             if past != 0 { self.regions_mut().drain(..past); }
         } else {
             self.regions_mut().splice(first..past, [Region { start, capacity }]);
@@ -231,6 +262,17 @@ impl Side {
             let usage = budget.usage.get();
             budget.resize(Usage { windows: usage.windows - old + self.charge(), ..usage }, usize::MAX);
         }
+        if !self.has_blocks && self.capacity > DENSE_STEP {
+            let live = self.spans.last().map_or(0, |&(_, end)| end.saturating_sub(target) as usize);
+            let need = live.next_multiple_of(PAGE).max(PAGE);
+            if need <= self.capacity / 4 {
+                let usage = budget.usage.get();
+                let windows = usage.windows - self.capacity + 2 * need;
+                budget.resize(Usage { windows, ..usage }, usize::MAX);
+                self.capacity = 2 * need;
+            }
+        }
+        if self.spans.is_empty() { self.has_blocks = false; }
         self.base = Some(base.wrapping_add((target - self.offset) as u32));
         self.offset = target;
     }
@@ -348,6 +390,9 @@ impl Window {
         if let Err(failure) = side.reserve(span, &self.budget, limit) {
             self.budget.return_slots(1);
             return Insert { failure: Some(failure), overlap, duplicate }
+        }
+        if span.0 > side.spans.last().map_or(side.offset, |&(_, end)| end) {
+            side.has_blocks = true;
         }
         // Left and right edges must both be ordered. A nested span
         // would hide a longer segment from the next neighbour check.
@@ -579,6 +624,41 @@ mod tests {
         drop(window);
         assert_eq!(b.0.get(), SLOT);
         assert!(matches!(b.0.slots.acquire(), Allocation::Pooled));
+    }
+
+    #[test]
+    fn dense_growth_falls_back_to_the_minimum_reservation() {
+        for (limit, expected) in [(4 * PAGE, 4 * PAGE), (3 * PAGE, 3 * PAGE), (3 * PAGE - 1, 2 * PAGE)] {
+            let b = Budget::new(0, limit);
+            let mut window = Window::new(&b.0);
+            let side = &mut window.sides[0];
+            side.reserve((0, 4096), &b.0, limit).unwrap();
+            let result = side.reserve((0, 4097), &b.0, limit);
+            if expected == 2 * PAGE {
+                assert_eq!(result, Err(Failure::Buffer));
+            } else {
+                assert_eq!(result, Ok(()));
+            }
+            assert_eq!(side.capacity, expected);
+            assert_eq!(b.0.get(), expected);
+            drop(window);
+            assert_eq!(b.0.get(), 0);
+        }
+    }
+
+    #[test]
+    fn large_dense_buffers_grow_linearly_and_return_unused_pages() {
+        let b = Budget::new(0, usize::MAX);
+        let mut window = Window::new(&b.0);
+        let side = &mut window.sides[0];
+        side.base = Some(100);
+        let start = DENSE_STEP * 2;
+        side.reserve((0, start as u64), &b.0, b.2).unwrap();
+        side.reserve((0, start as u64 + 1), &b.0, b.2).unwrap();
+        assert_eq!(b.0.get(), start + DENSE_STEP);
+        side.slide(100 + start as u32 + 1, 0, &b.0);
+        assert_eq!(b.0.get(), 2 * PAGE);
+        assert_eq!(side.capacity, 2 * PAGE);
     }
 
     #[test]

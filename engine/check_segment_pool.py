@@ -139,8 +139,15 @@ def application_windows(reference, rust, root):
         "http2-compression-bug", "smtp-bug-5989", "imap-line-budget",
         "rule-hooks/http-body-hook-01",
     )
+    # The preferred growth and minimum reservation can straddle the
+    # limit. Keep both detection modes and a reset during a transfer.
+    growth = (
+        "base64-decode-5885", "bug-4953", "community-id-ipv6", "filestore-filecontainer-smb",
+        "http-sticky-location", "http-sticky-server", "ips-state-1", "lua/lua-transform-11-bug-8173",
+        "flow-tx-cnt", "http-sha256-drop-02", "imap-pipelined-fetch-sets", "smb-length-5770",
+    )
     configs = []
-    for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb"):
+    for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb", "32kb"):
         # Measure retention through the last ACK and the shutdown drain.
         # The background manager can otherwise retire an idle connection
         # during a PCAP clock jump, even on repeated reference runs.
@@ -156,7 +163,8 @@ flow-timeouts:
                 settings += f"    memcap: {cap}\n"
         path = root / f"app-{cap}.yaml"
         path.write_text(settings)
-        configs.append(path)
+        if cap != "32kb":
+            configs.append(path)
     empty = root / "empty.rules"
     empty.write_text("")
 
@@ -187,7 +195,8 @@ flow-timeouts:
         limited = product(pressure, (root / "app-4kb.yaml",), (False, True), (None, empty))
         files = product(transfers, (root / "app-16kb.yaml",), (False, True), (None, empty))
         inline = product(shared, (root / "app-16kb.yaml",), (True,), (None, empty))
-        totals = list(workers.map(pair, chain(regular, limited, files, inline)))
+        grow = product(growth, (root / "app-16kb.yaml", root / "app-32kb.yaml"), (True,), (None, empty))
+        totals = list(workers.map(pair, chain(regular, limited, files, inline, grow)))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 
 

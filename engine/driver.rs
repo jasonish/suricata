@@ -2354,8 +2354,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
                 if flow.inspection_dropped(ips) && packet.proto == Protocol::Tcp {
+                    // Stream cleanup returns descriptors on a previously
+                    // dropped flow. Its buffers stay until flow recycling.
                     if let Some(window) = &mut flow.session.segments { window.return_segments(); }
-                    crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
                 }
                 use crate::midstream::Policy as Midstream;
                 let pass_midstream = flow.session.slot.midstream_check && flow.midstream == Some(Midstream::Pass);
@@ -3882,7 +3883,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if let Some(action) = verdict {
                     output.rate_verdict(flow.public_id, counts.packets, action)?;
                 }
-                crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
+                // A rejected TCP state transition does not mark this
+                // packet as established for post-inspection pruning.
+                if !stream_drop {
+                    crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
+                }
             }
             if overlay_child && inner {
                 child_reject = tracked.as_ref().and_then(|(flow, _)| flow.packet_reject);

@@ -12,7 +12,7 @@ pub(crate) enum Failure { Memory, Regions, Limit, NoSegment, Buffer }
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
     pub(super) count: u16,
-    size: u32,
+    pub(super) size: u32,
     pub(super) gap: u32,
 }
 

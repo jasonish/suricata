@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · TCP buffer growth under pressure
+
+- v2551 doubles dense reservations up to 1 MiB and adds 1 MiB
+  thereafter. Retry the minimum allocation on refusal. Account for
+  out-of-order growth separately and shrink large drained buffers.
+  Rejected TCP state transitions leave the stream window intact.
+- Passed 5,100 tests, strict Clippy and 2,070 paired application
+  window checks. Across 1,469 inputs the blocked-count differences
+  fell from 13 to 3 at 16 KiB and from 19 to 6 at 32 KiB. Next
+  compare inline probe prefixes and partial SMB file delivery.
+
 ### 2026-12-27 · HTTP gap promotion and inline allocation failures
 
 - v2545 keeps out-of-order HTTP runs in the normalization window
