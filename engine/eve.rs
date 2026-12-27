@@ -1312,6 +1312,9 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         self.hooks.enrich(event)?;
         Self::encode(&mut self.record, &self.prefix, event)?;
         if event["event_type"] == "alert" {
+            if let (Some(queue), Some(packet)) = (&mut self.delivery, event["packet"].as_str()) {
+                queue.share_packet(packet);
+            }
             let alert = &event["alert"];
             let id = alert["gid"].as_u64().zip(alert["signature_id"].as_u64());
             return self.deliver_alert(rank, id.map(|(gid, sid)| (gid as u32, sid as u32)))

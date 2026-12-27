@@ -815,8 +815,13 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   subsequent alerts. Synthetic shutdown packets have separate limits.
   `check_alert_queue.py` compares small queues, repeated matches, passes
   and drops with packet, transaction, hook and frame signatures in both
-  modes. Further testing should cover large output groups, competing parser
-  passes and alert callbacks that run before packet inspection ends.
+  modes. Competing parser passes can displace earlier records. Keep
+  provisional alerts through the final packet decision even when other
+  records reach the 1 MiB or 4,096-record flush boundary. On the same
+  worker, share exact repeated packet data of at least 4 KiB and restore
+  it before writing each complete line. See `check_alert_pressure.py`.
+  Cross-group ordering of oversized transaction data and callbacks
+  invoked before the final packet decision still need separate testing.
 - `midstream.rs` implements initial pickup and policy selection, including
   simulated drops and rejects. TCP reassembly exceptions distinguish
   failure to obtain a segment from failure to extend the buffer.

@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Large EVE alert groups
+
+- After 3fc3240410, a packet pass could still leak alerts when the
+  attached packet bytes exceeded the normal output queue budget.
+  Preserve provisional records until the final verdict. Share repeated
+  packet bytes to limit memory consumption. The 18 new comparisons
+  passed, as did 5,073 Rust tests and strict Clippy on v2450.
+- Register check_alert_pressure.py after the v2447 full run. Check
+  parser-specific port list handling against the general probe parser.
+
 ### 2026-12-27 · Frame and transaction alert priority
 
 - FTP timeout correction ebde67b4d7 passed 5,786 frame replays from

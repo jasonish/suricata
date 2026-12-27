@@ -4033,3 +4033,24 @@ synthetic packets. The new run matched all 4,640 combined comparisons,
 82,233 overflows and 169,083 fast alerts. A separate large SIP record
 test with EVE packet data enabled still exposed premature writes above
 the 1 MiB delivery buffer. Run it separately when checking that bound.
+
+### 2026-12-27 · Large alert groups (v2450)
+
+Run `python3 -B engine/check_alert_pressure.py REF RUST`. Generate a
+single SIP OPTIONS request, attach its packet to EVE alerts and vary
+initial packet action, passive or inline inspection and queue limits
+1, 25 and 255. At 25 records a packet pass on 3fc3240410 wrote 17
+earlier application alerts before the final decision. Keep provisional
+alerts separate from the transaction flush budget. Share the repeated
+encoded packet by exact byte equality and reconstruct a full line per
+write. The 18 comparisons matched 1,124 fast alerts, 14,223,040 encoded
+packet bytes, ordered records and detection and IPS counters.
+
+For a memory spot check increase the SIP body to 4,300 lines with
+255 slots. A local debug build with the new buffering used 55 MiB
+peak RSS before sharing and 37 MiB after. Compared with the unshared
+implementation, the alert, pass and drop runs on a 3,100-line body
+produced byte-identical EVE records excluding final statistics. Two
+optimized runs per action with EVE redirected to /dev/null used
+19,212–20,092 KiB and 0.01–0.03 s with the larger body. These are
+single-packet diagnostics, separate from the installed swap series.

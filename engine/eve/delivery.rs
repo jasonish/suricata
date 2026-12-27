@@ -6,7 +6,9 @@ use std::io::{self, Write};
 use std::thread::{self, ThreadId};
 
 // One SMB parser flush can complete 1,024 handles, each with a
-// file, an anomaly and a transaction. The byte cap also applies.
+// file, an anomaly and a transaction. Apply this budget to ordinary
+// records. Alerts are subject to packet-alert-max and cannot be sent
+// until the packet verdict and signature order are final.
 const MAX_RECORDS: usize = 4096;
 const MAX_BYTES: usize = 1 << 20;
 
@@ -15,17 +17,46 @@ struct PacketRecord {
     rank: usize,
     signature: Option<(u32, u32)>,
     line: Vec<u8>,
+    attachment: Option<usize>,
+}
+
+impl PacketRecord {
+    // The packet field is base64 and can occur in hundreds of alerts.
+    // Share only exact bytes. Other records, including different payloads
+    // on an encapsulated packet, remain independent.
+    fn compact(&mut self, shared: &[u8]) {
+        self.attachment = None;
+        let Some(key) = shared.get(..32) else { return };
+        let Some(start) = memchr::memmem::find(&self.line, key) else { return };
+        if !self.line[start..].starts_with(shared) { return }
+        let mut line = Vec::with_capacity(self.line.len() - shared.len());
+        line.extend_from_slice(&self.line[..start]);
+        line.extend_from_slice(&self.line[start + shared.len()..]);
+        self.line = line;
+        self.attachment = Some(start);
+    }
+
+    fn bytes<'a>(&'a self, shared: &[u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
+        let Some(start) = self.attachment else { return &self.line };
+        scratch.clear();
+        scratch.extend_from_slice(&self.line[..start]);
+        scratch.extend_from_slice(shared);
+        scratch.extend_from_slice(&self.line[start..]);
+        scratch
+    }
 }
 
 #[derive(Default)]
 struct Packet {
     packet_logs: Vec<PacketRecord>,
+    shared: Vec<u8>,
     files: Vec<Vec<u8>>,
     transactions: Vec<Vec<u8>>,
     // File and transaction loggers can complete multiple requests out
     // of order in one compound SMB packet or NFS RPC segment.
     by_tx: Vec<((u64, u8), Vec<u8>)>,
     bytes: usize,
+    records: usize,
 }
 
 impl Packet {
@@ -41,11 +72,26 @@ impl Packet {
         // alert logger, use detection order with stable ties for one rule.
         self.packet_logs.sort_by_key(|record| (record.logger, record.rank));
         // Preserve each line as one write for datagram destinations.
-        for line in self.packet_logs.drain(..).map(|record| record.line)
-                .chain(self.files.drain(..)).chain(self.transactions.drain(..)) {
+        let mut scratch = Vec::new();
+        for record in self.packet_logs.drain(..) {
+            out.write_all(record.bytes(&self.shared, &mut scratch))?;
+        }
+        for line in self.files.drain(..).chain(self.transactions.drain(..)) {
             out.write_all(&line)?;
         }
         self.bytes = 0;
+        self.records = 0;
+        Ok(())
+    }
+
+    fn flush_group(&mut self, out: &mut impl Write) -> io::Result<()> {
+        // Even an oversized transaction must not publish tentative
+        // alerts. Keep their relative order for equal signature ranks.
+        let (held, ready) = std::mem::take(&mut self.packet_logs).into_iter()
+            .partition(|record| record.signature.is_some());
+        self.packet_logs = ready;
+        self.drain(out)?;
+        self.packet_logs = held;
         Ok(())
     }
 }
@@ -113,17 +159,22 @@ impl Delivery {
         let packet = self.0.entry(thread::current().id()).or_default();
         // Bound retained data for large payloads and pipelined messages.
         // On overflow emit this group before accepting further records.
-        let count = packet.packet_logs.len() + packet.files.len() +
-            packet.transactions.len() + packet.by_tx.len();
-        if count >= MAX_RECORDS || line.len() > MAX_BYTES - packet.bytes {
-            packet.drain(out)?;
+        if packet.records >= MAX_RECORDS || line.len() > MAX_BYTES - packet.bytes {
+            packet.flush_group(out)?;
         }
         if line.len() > MAX_BYTES {
             out.write_all(line)?;
             return Ok(None)
         }
+        packet.records += 1;
         packet.bytes += line.len();
         Ok(Some(packet))
+    }
+
+    pub(super) fn share_packet(&mut self, value: &str) {
+        if value.len() < 4096 { return }
+        let packet = self.0.entry(thread::current().id()).or_default();
+        if packet.shared.is_empty() { packet.shared.extend_from_slice(value.as_bytes()); }
     }
 
     pub(super) fn packet(&mut self, out: &mut impl Write, logger: usize, rank: usize,
@@ -133,9 +184,17 @@ impl Delivery {
 
     pub(crate) fn packet_record(&mut self, out: &mut impl Write, logger: usize, rank: usize,
             signature: Option<(u32, u32)>, line: &mut Vec<u8>) -> io::Result<()> {
-        if let Some(packet) = self.reserve(out, line)? {
-            packet.packet_logs.push(PacketRecord { logger, rank, signature, line: std::mem::take(line) });
-        }
+        // A logger can include a full packet in every alert. Crossing
+        // the transaction byte budget must not commit a partial verdict.
+        let packet = if signature.is_some() {
+            self.0.entry(thread::current().id()).or_default()
+        } else {
+            let Some(packet) = self.reserve(out, line)? else { return Ok(()) };
+            packet
+        };
+        let mut record = PacketRecord { logger, rank, signature, line: std::mem::take(line), attachment: None };
+        if signature.is_some() { record.compact(&packet.shared); }
+        packet.packet_logs.push(record);
         Ok(())
     }
 
@@ -169,16 +228,20 @@ impl Delivery {
     // bounded queue on a rate change, before writing any datagrams.
     pub(super) fn rate_verdict(&mut self, prefix: &str, flow_id: u64, number: u64, action: &str) -> io::Result<()> {
         let Some(packet) = self.0.get_mut(&thread::current().id()) else { return Ok(()) };
-        for PacketRecord { line, .. } in &mut packet.packet_logs {
+        let mut scratch = Vec::new();
+        for record in &mut packet.packet_logs {
+            let line = record.bytes(&packet.shared, &mut scratch);
             let Some(json) = line.strip_prefix(prefix.as_bytes()) else { continue };
             let mut event: serde_json::Value = serde_json::from_slice(json)?;
             if event["event_type"] != "alert" || event["flow_id"] != flow_id ||
                     event["pcap_cnt"].as_u64().is_some_and(|n| n != number) ||
                     event["verdict"]["action"] != "alert" { continue }
             event["verdict"]["action"] = action.into();
-            line.truncate(prefix.len());
-            serde_json::to_writer(&mut *line, &event)?;
-            line.push(b'\n');
+            record.line.clear();
+            record.line.extend_from_slice(prefix.as_bytes());
+            serde_json::to_writer(&mut record.line, &event)?;
+            record.line.push(b'\n');
+            record.compact(&packet.shared);
         }
         Ok(())
     }
@@ -395,6 +458,46 @@ mod tests {
         }
         delivery.complete(&mut out).unwrap();
         assert_eq!(out, [4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn shared_packets_round_trip_across_verdict_updates() {
+        let mut delivery = Delivery::default();
+        let mut out = Vec::new();
+        let data = "A".repeat(8192);
+        let other = "A".repeat(8191) + "B";
+        let mut expected = Vec::new();
+        for (sid, packet) in [(1, &data), (2, &other), (3, &data)] {
+            let mut event = serde_json::json!({"event_type":"alert", "flow_id":1,
+                "verdict":{"action":"alert"}, "packet":packet, "alert":{"signature_id":sid}});
+            let mut line = format!("prefix {event}\n").into_bytes();
+            delivery.share_packet(packet);
+            delivery.packet_record(&mut out, 0, 0, Some((1, sid)), &mut line).unwrap();
+            event["verdict"]["action"] = "drop".into();
+            writeln!(&mut expected, "prefix {event}").unwrap();
+        }
+        let logs = &delivery.0[&thread::current().id()].packet_logs;
+        assert!(logs[0].line.len() < 512 && logs[2].line.len() < 512);
+        assert!(logs[1].attachment.is_none());
+        delivery.rate_verdict("prefix ", 1, 1, "drop").unwrap();
+        delivery.complete(&mut out).unwrap();
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn tentative_alerts_survive_transaction_and_alert_byte_pressure() {
+        let mut delivery = Delivery::default();
+        let mut out = Vec::new();
+        for sid in 1..=3 {
+            delivery.packet_record(&mut out, 0, 0, Some((1, sid)),
+                &mut vec![sid as u8; MAX_BYTES / 2]).unwrap();
+        }
+        assert!(out.is_empty());
+        delivery.transaction(&mut out, &mut vec![4; MAX_BYTES + 1]).unwrap();
+        assert_eq!(out.len(), MAX_BYTES + 1);
+        delivery.complete(&mut out).unwrap();
+        assert_eq!(out.len(), MAX_BYTES + 1 + 3 * (MAX_BYTES / 2));
+        assert_eq!(out.last(), Some(&3));
     }
 
     #[test]
