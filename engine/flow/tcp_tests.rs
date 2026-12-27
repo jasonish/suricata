@@ -24,7 +24,7 @@ impl Conversation {
         let memory = self.table.policy.stream_memory.clone();
         let (flow, reverse) = self.table.track(&p, DateTime::UNIX_EPOCH, self.number, frame.len()).unwrap().unwrap();
         if !flow.invalid_fin && !flow.invalid_handshake && !flow.session.held_handshake && !flow.rejected_reset(&p) &&
-                !flow.session.events.contains(E::PKT_INVALID_TIMESTAMP) &&
+                !flow.session.keepalive_octet && !flow.session.events.contains(E::PKT_INVALID_TIMESTAMP) &&
                 !flow.session.repeated_fin(p.header[13]) && !flow.session.events.rejected_handshake() {
             let established = flow.tcp_state == "established" && flow.packet_established();
             let base = crate::stream::ack_base(flow, usize::from(!reverse), false);
@@ -42,6 +42,21 @@ impl Conversation {
         assert_eq!(self.send(1, b, a.wrapping_add(1), 18).tcp_state, "syn_recv");
         assert_eq!(self.send(0, a.wrapping_add(1), b.wrapping_add(1), 16).tcp_state, "established");
     }
+}
+
+#[test]
+fn one_octet_keepalive_is_not_a_new_stream_byte() {
+    let mut c = Conversation::new(&[]);
+    c.handshake(100, 500);
+    c.data(0, 101, 501, 24, b"data");
+    c.send(1, 501, 105, 16);
+    let probe = c.data(0, 104, 501, 16, b"a");
+    assert!(probe.session.keepalive_octet);
+    assert!(!probe.session.events.contains(E::PKT_SPURIOUS_RETRANSMISSION));
+    assert_eq!(probe.progress[0].next_seq(), Some(105));
+    let next = c.data(0, 105, 501, 16, b"b");
+    assert!(!next.session.keepalive_octet);
+    assert_eq!(next.progress[0].next_seq(), Some(106));
 }
 
 #[test]

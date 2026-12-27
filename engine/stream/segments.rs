@@ -576,8 +576,12 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     let greeting = dir == 1 && flow.smtp.is_some() && flow.detection.side_complete(0);
     // STARTTLS restarts the protocol probes. The plaintext up to
     // the parser cursor was already delivered before the switch.
-    let switched = flow.detection.started_as_smtp() || flow.websocket.is_some();
-    if !greeting && !switched && !flow.detection.side_complete(dir) { return }
+    let switched = flow.detection.started_as_smtp() || flow.websocket.is_some() || flow.connect_pending;
+    // An HTTP/2 server can send SETTINGS before the client preface
+    // selects the parser. The first response is already consumed.
+    let settings = dir == 1 && flow.http2.is_some() && flow.detection.side_complete(0) &&
+        flow.streams[dir].as_ref().is_some_and(|s| s.consumed != 0);
+    if !greeting && !switched && !settings && !flow.detection.side_complete(dir) { return }
     if flow.http2.as_ref().is_some_and(|s| s.skipped_probe(dir)) { return }
     let peer = &flow.progress[1 - dir];
     let Some(ack) = peer.last_ack() else { return };

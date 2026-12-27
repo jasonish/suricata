@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · TCP keepalives and acknowledged prefixes
+
+- At v2580 all 20,566 reassembly pressure runs agreed on accepted
+  and blocked totals. Counter flags fell from 288 to 208 and record
+  flags from 414 to 346 since v2565. The remaining differences
+  include HTTP and SMB accounting and passive transaction delivery.
+- Preserve packet inspection on a one-byte TCP keepalive without
+  queueing it. Align pruning on CONNECT, early HTTP/2 SETTINGS and
+  ICMP feedback. The v2581 regression suite matched 201 comparisons
+  and 2,258 application pairs. All 5,108 unit tests and Clippy passed.
+
 ### 2026-12-27 · TLS gap delivery and PostgreSQL transaction selection
 
 - v2577 handles the last acknowledged TLS hole at shutdown, skips

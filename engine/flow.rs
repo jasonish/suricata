@@ -1367,6 +1367,7 @@ impl Table {
         flow.session.reused = false;
         flow.session.held_handshake = false;
         flow.session.before_base = false;
+        flow.session.keepalive_octet = false;
         flow.session.ack_unseen = false;
         flow.session.events = Default::default();
         if !flow.bypassed && inspect(flow, reverse) && !packet.is_ipv4_error() {
@@ -1452,7 +1453,8 @@ impl Table {
                     (matches!(flow.tcp_state, "established" | "syn_recv") &&
                         flow.session.events.contains(StreamEvents::FIN_OUT_OF_WINDOW) &&
                         !flow.session.asynchronous);
-                if rejected || flow.session.events.contains(StreamEvents::PKT_INVALID_TIMESTAMP) {
+                if rejected || flow.session.keepalive_octet ||
+                        flow.session.events.contains(StreamEvents::PKT_INVALID_TIMESTAMP) {
                     flow.invalid_fin = false;
                     flow.invalid_handshake = false;
                 } else if orphan_reset || orphan_fin || (flow.midstream.is_some() && !self.policy.midstream && !self.policy.asynchronous) {

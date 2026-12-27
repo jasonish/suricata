@@ -189,6 +189,7 @@ pub struct Session {
     pub(crate) borrowed_probe: bool,
     pub(crate) raw_disabled_at_start: bool,
     pub(crate) ack_unseen: bool,
+    pub(crate) keepalive_octet: bool,
     pub(crate) overlap: bool,
     pub(crate) overlap_events: u8,
     pub(crate) before_base: bool,
@@ -657,7 +658,10 @@ impl Session {
             // The keep-alive probe can include one octet. It is identified
             // before checking whether the segment has been acknowledged.
             if size == 1 && !fin && us.wire_next() == Some(seq.wrapping_add(1)) &&
-                    us.last_ack() == Some(ack) { return }
+                    us.last_ack() == Some(ack) {
+                self.keepalive_octet = true;
+                return
+            }
             // A late segment can end inside a previously acknowledged
             // hole even when it starts at next_seq. Only segments before
             // the retained window skip state dispatch altogether.

@@ -4689,3 +4689,22 @@ and 27 inline inputs. The only changed comparisons from v2565
 were IKEv1 payload names on two inputs in both modes. Sorting
 those name sets alone removed the differences between the two
 Rust runs. See target/recordsapp{,ips}2577.json.
+
+### TCP keepalives and acknowledged prefixes · 2026-12-27
+
+A keepalive at the previous sequence number can carry one byte.
+Skip reassembly on this path while keeping packet inspection and
+the TCP event. The segment pool fixtures contrast the same byte
+at the next expected sequence number. An ICMP error associated
+with a TCP flow cannot advance its pruning cursor. On CONNECT,
+prune both sides of the synthetic flush. Release a consumed server
+SETTINGS prefix once the client has selected HTTP/2.
+
+The v2580 sweep of 1,469 inputs at seven limits in both modes
+finished without errors or differences in aggregate decisions.
+See target/windows2580all.json for 208 counter and 346 record
+flags. The six newly flagged pairs since v2565 differ only on
+flow end reason or timestamps. The eight SV groups passed 635
+executions. The v2581 segment pool check matched 201 comparisons
+and 2,258 window pairs with 1,230,198 records. All 5,108 unit
+tests and strict Clippy passed.

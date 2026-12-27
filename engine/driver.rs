@@ -2298,7 +2298,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if rule.action == Action::Pass { break }
                     }
                 }
-                if stream_events.contains(StreamEvents::PKT_INVALID_TIMESTAMP) ||
+                // A one-octet TCP keepalive still reaches packet rules
+                // but does not enter reassembly or an application parser.
+                if flow.session.keepalive_octet || stream_events.contains(StreamEvents::PKT_INVALID_TIMESTAMP) ||
                         flow.session.held_handshake || flow.session.before_base || flow.rejected_reset(&packet) || flow.early_peer_ack(&packet, *reverse) ||
                         (flow.session.previous == Some("closed") && flow.tcp_state == "closed" &&
                             flow.session.received_reset(usize::from(*reverse))) ||
@@ -3142,7 +3144,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 flow.http2.as_ref().is_some_and(|s| s.upgrade_pending && !s.passive_drop) {
                             Inspection::finish(&mut control.hosts).flush_pair(flow, *reverse ^ inline,
                                 selected, replay.guess_tx, &mut counts, output)?;
-                            if flow.websocket.is_some() {
+                            if flow.websocket.is_some() || flow.connect_pending {
                                 // The upgrade also delivered a synthetic
                                 // packet in the opposite direction.
                                 crate::stream::segments::prune(flow, usize::from(!*reverse), &replay);
@@ -3897,7 +3899,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 // A rejected TCP state transition does not mark this
                 // packet as established for post-inspection pruning.
-                if !stream_drop {
+                if !stream_drop && packet.proto == Protocol::Tcp {
                     crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
                 }
             }

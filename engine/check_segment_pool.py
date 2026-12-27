@@ -225,7 +225,12 @@ def application_windows(reference, rust, root):
                            (root / "app-16kb.yaml", root / "app-32kb.yaml"), (False, True), (None, empty))
         replies = product(("detect-ftp/ftp-mode-02",), (root / "app-4kb.yaml",), (False, True), (None, empty))
         final = product(terminal, (root / "app-8kb.yaml",), (False, True), (None, empty))
-        matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies, final)
+        # CONNECT flushes both directions. An ICMP message referring
+        # to the TCP flow cannot release acknowledged data on its own.
+        proxy = product(("bug-2482-01", "http2-basic"), (root / "app-8kb.yaml",), (True,), (None, empty))
+        icmp = product(("filestore-5408",), (root / "app-8kb.yaml",), (False, True), (None, empty))
+        matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
+                       final, proxy, icmp)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 
@@ -319,6 +324,21 @@ def check(reference, rust):
                 for slots in (0, 16):
                     pair(["--runmode", "single", "--set", key + "0",
                           "--set", f"stream.prealloc-sessions={slots}"])
+        # Keep the peer ACK and compare a one-byte continuation
+        # with a keepalive at the previous sequence number.
+        for probe in (False, True):
+            with fixture.open("wb") as f:
+                f.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+                write_stream(f, 0, 9001, [(0, 2, b""), (1, 18, b""), (0, 16, b""),
+                             (0, 24, b"data"), (1, 16, b""), (0, 16, b"a")])
+                if probe:
+                    # The sequence field begins four bytes into the
+                    # final TCP header. The payload is one byte.
+                    f.seek(-(20 - 4 + 1), 2)
+                    f.write(struct.pack(">I", 104))
+            for inline in (False, True):
+                pair(["--runmode", "single", "--set", key + "0",
+                      *(["--simulate-ips"] if inline else [])])
         burst(fixture, 260)
         for depth in (0, 1, 4, 5, 514, 1024, 1039, 1040):
             for cfg in (config, root / "alerts.yaml"):
