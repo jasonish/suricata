@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · FTP timeout frame order
+
+The v2438 comparison passed the two 3,073-case SV runs then stopped
+in check_frames.py. On an open FTP connection, emit the request frame
+on its timeout packet before the reply frame and unanswered transaction.
+Reproduced on three SV inputs and an additional synthetic exchange.
+The 41-case FTP subset passed on v2444, including both modes and stream
+size rules. The alert queue check brings the inventory to 121.
+
 ### 2026-12-27 · Packet and transaction alert limits
 
 - Merge the signature ranks of rendered application alerts with the

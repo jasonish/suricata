@@ -4005,3 +4005,17 @@ per mode produced 174,655 C and 174,656 Rust records in passive mode and
 target/recordsappips2442.json for the 29 and 26 remaining differences.
 The queue checks do not establish parity on earlier direct callbacks or
 on a group exceeding the EVE delivery byte bound.
+
+### 2026-12-27 · Open FTP transactions (v2444)
+
+The paired v2438 run stopped in the implicit frame checks on
+ftp/ftp-too-long-command-mid-slice with simulated IPS. Both stream
+frames had the correct fields but the reply preceded the request.
+Reproduced in two other cases and added an open connection with an
+unanswered HELP request to check_ftp_probes.py. The latter also showed
+that passive inspection sent reply alerts before the request frame.
+Separate the two timeout packets before the unanswered transaction.
+The 41 FTP inputs matched in both modes with logging and with a stream
+size signature. The extended check matched 1,280 flows, 1,016 FTP and
+336 SMTP records, 1,028 alerts, 1,502 frames, 864 anomalies and the
+selected counters. The upgrade, paired and SMTP shutdown checks passed.

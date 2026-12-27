@@ -612,7 +612,15 @@ pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut 
             (flow.packet_time, flow.packet_carry) = packet;
             flow.protocol_switching = false;
         } else {
-            if state.timeout_reply || state.pending_probe || inline && state.pending.iter().any(|tx| !tx.finished) {
+            let unanswered = state.pending.iter().any(|tx| !tx.finished);
+            if unanswered && !state.pending_probe && !state.timeout_reply {
+                // An open connection can still have both frames.
+                // The request timeout precedes the reply timeout that
+                // logs the unfinished transaction.
+                crate::frames::emit_stream(flow, 0, crate::frames::End::Timeout, rules.rules, counts, output)?;
+                output.complete_packet()?;
+            }
+            if state.timeout_reply || state.pending_probe || unanswered {
                 crate::frames::emit_stream(flow, 1, crate::frames::End::Timeout, rules.rules, counts, output)?;
             }
             state.emit(flow, None, None, rules, counts, output)?;

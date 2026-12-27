@@ -59,7 +59,14 @@ def fixture(path, port):
                 packets.extend([(side, 24, data), (1 - side, 16, b"")])
             packets.extend([(0, 17, b""), (1, 17, b""), (0, 16, b"")])
             write_stream(stream, i, server, packets, start=64 * i)
-    return i + 1
+        # End an established control connection before the last reply.
+        # Timeout must log both stream frames in request/response order.
+        packets = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
+        for side, data in [(1, b"220 FTP ready\r\n"), (0, b"FEAT\r\n"),
+                           (1, b"211 Features ready\r\n"), (0, b"HELP sample\r\n")]:
+            packets.extend([(side, 24, data), (1 - side, 16, b"")])
+        write_stream(stream, i + 1, port, packets, start=64 * (i + 1))
+    return i + 2
 
 
 def check(reference, rust):
