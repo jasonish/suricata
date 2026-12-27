@@ -27,6 +27,15 @@ To see which rulesets are available, and to enable one of them:
 
 See :doc:`../manpages/suricata-rules` for all commands and options.
 
+On Windows
+~~~~~~~~~~
+
+On Windows the enabled sources and the output are in
+``%LOCALAPPDATA%\suricata``, so ``suricata-rules`` can be used without
+administrator rights. Suricata does not look for rules there by default, so set
+``default-rule-path`` in ``suricata.yaml`` to the ``rules`` directory in it, or
+use the ``-S`` option of Suricata.
+
 Coming from suricata-update
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

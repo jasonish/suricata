@@ -200,6 +200,20 @@ impl Config {
         Ok(())
     }
 
+    fn default_data_directory(&self) -> PathBuf {
+        // On Windows the localstatedir of Suricata is that of the build
+        // environment, so use a directory of the user.
+        if cfg!(windows) {
+            if let Some(dir) = std::env::var_os("LOCALAPPDATA").filter(|dir| !dir.is_empty()) {
+                return Path::new(&dir).join("suricata");
+            }
+        }
+        match &self.build_info.localstatedir {
+            Some(dir) => dir.join("lib").join("suricata"),
+            None => DEFAULT_DATA_DIRECTORY.into(),
+        }
+    }
+
     /// Find the files and directories that are not configured, using the
     /// build information of Suricata if available.
     fn find_files(&mut self) {
@@ -217,10 +231,7 @@ impl Config {
         };
 
         if self.data_directory.as_os_str().is_empty() {
-            self.data_directory = match &self.build_info.localstatedir {
-                Some(dir) => dir.join("lib").join("suricata"),
-                None => DEFAULT_DATA_DIRECTORY.into(),
-            };
+            self.data_directory = self.default_data_directory();
             crate::info!("Using data-directory {}.", self.data_directory.display());
         }
 
@@ -375,6 +386,17 @@ mod test {
         assert_eq!(config.local, ["a", "d"]);
         assert_eq!(config.ignore, ["e"]);
         assert_eq!(config.output, Some("c".into()));
+    }
+
+    #[test]
+    fn test_default_data_directory() {
+        let mut config = Config::default();
+        config.build_info.localstatedir = Some("var".into());
+        let expected = match std::env::var_os("LOCALAPPDATA") {
+            Some(dir) if cfg!(windows) => Path::new(&dir).join("suricata"),
+            _ => "var/lib/suricata".into(),
+        };
+        assert_eq!(config.default_data_directory(), expected);
     }
 
     #[test]

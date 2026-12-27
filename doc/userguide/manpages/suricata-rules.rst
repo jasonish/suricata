@@ -30,8 +30,9 @@ These options can be used with all commands.
 .. option:: -D, --data-dir <DIRECTORY>
 
    Data directory, by default ``lib/suricata`` in the *localstatedir* of
-   Suricata, normally ``/var/lib/suricata``. Can also be set with the
-   environment variable ``DATA_DIRECTORY``.
+   Suricata, normally ``/var/lib/suricata``. On Windows the default is
+   ``%LOCALAPPDATA%\suricata``. Can also be set with the environment variable
+   ``DATA_DIRECTORY``.
 
 .. option:: -c, --config <FILENAME>
 
