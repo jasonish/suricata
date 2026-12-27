@@ -395,6 +395,7 @@ struct Decoder {
     // Intermediate TCP packets alone do not rerun frame signatures.
     required: usize,
     frame_update: bool,
+    skipped_probe: bool,
     next_frame: Option<u64>,
     raw_ready: bool,
     pending: Vec<Frame>,
@@ -728,6 +729,9 @@ impl State {
 
     fn parse(&mut self, dir: usize, data: &[u8], base: u64, counts: &mut Stats) -> usize {
         if !data.is_empty() && !self.seen[dir] {
+            // A forced DoH2 change sets both protocol labels. The peer
+            // never runs a TCP probe if its first delivery comes later.
+            self.decoders[dir].skipped_probe = self.doh2;
             self.seen[dir] = true;
             if self.seen[1-dir] && !self.doh2 { counts.h2_flows += 1; }
         }
@@ -823,6 +827,10 @@ impl State {
             offset += len;
         }
         offset
+    }
+
+    pub(crate) fn skipped_probe(&self, dir: usize) -> bool {
+        self.decoders[dir].skipped_probe
     }
 
     // Peer SETTINGS may be parsed before a client preface selects
@@ -1122,7 +1130,10 @@ impl State {
             }
             // Passive inspection can identify a peer's SETTINGS before
             // the client preface only on a configured responder port.
-            let ready = (self.final_ack && self.seen == [true; 2]) || tx.complete() || (self.doh2 && tx.sides.iter().all(|s| s.progress >= 2));
+            // A forced DoH2 change identifies both directions even
+            // when no response bytes made it to reassembly.
+            let ready = self.final_ack && (self.doh2 || self.seen == [true; 2]) ||
+                tx.complete() || self.doh2 && tx.sides.iter().all(|s| s.progress >= 2);
             let connection = tx.stream == 0 && (self.server_probe || counts.ips && self.seen[1]);
             if !tx.logged && ((self.prefaced && ready) || connection || delivery.is_none()) {
                 if !tx.log_disabled {

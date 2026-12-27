@@ -61,7 +61,10 @@ def application_windows(reference, rust, root):
     # finishes. Exercise both consumers with and without detection, and
     # compare the packet logging the transaction as well as the counters.
     cases = (
-        "bug-4571-05", "firewall/app-layer-protocol-unknown-tls-boundary",
+        "app-layer-protocol-exact", "bug-2512", "bug-4571-05",
+        "bug-9117-doh2-split-data", "detect-bidir-doh2-post-ips",
+        "detect-bidir-doh2-tc-fast-pattern", "doh2-xbits-track-tx",
+        "firewall/app-layer-protocol-unknown-tls-boundary",
         # With long timeouts the next handshake lands on an established tuple.
         "firewall/xbits-track-tx-after-firewall-exit", "http2-brotli-large",
         "imap", "issue-3341-tcphdr-01", "mime/mime-dec-parse-full-msg-test01",
@@ -80,6 +83,7 @@ def application_windows(reference, rust, root):
         "tcp-fastopen-10-syn-data-ignore", "tls-too-many-sans",
         "tls/tls-sni-renegotiation-terminality", "tls/tls13-draft14",
         "tls/tls13-draft18", "tls/tls13-draft19", "util-action-tests/util-action-03",
+        "websocket-compressed", "websocket-ping",
     )
     configs = []
     for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb"):

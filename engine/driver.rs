@@ -3108,6 +3108,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 flow.http2.as_ref().is_some_and(|s| s.upgrade_pending && !s.passive_drop) {
                             Inspection::finish(&mut control.hosts).flush_pair(flow, *reverse ^ inline,
                                 selected, replay.guess_tx, &mut counts, output)?;
+                            if flow.websocket.is_some() {
+                                // The upgrade also delivered a synthetic
+                                // packet in the opposite direction.
+                                crate::stream::segments::prune(flow, usize::from(!*reverse), &replay);
+                            }
                         }
                         // A client can send the HTTP/2 preface on the ACK
                         // delivering the upgrade response. The first flush

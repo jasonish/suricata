@@ -661,6 +661,9 @@ pub struct State {
     file_types: std::collections::BTreeMap<usize, [Option<std::sync::Arc<str>>; 2]>,
     last_file_packet: Option<u64>,
     response_prefix: Vec<u8>,
+    // HTP can wait for its peer without consuming the bytes offered
+    // by TCP. Retain them for the parser but release ACKed segments.
+    offered: [u64; 2],
     request_probe: RequestProbe,
     initial_request_gap: bool,
     delivered_request_gap: u32,
@@ -757,6 +760,10 @@ impl State {
 
     pub fn file_expired(&self, id: usize, number: Option<u64>) -> bool {
         self.inspected_files > id && self.last_file_packet != number
+    }
+
+    pub(crate) fn partial_progress(&self, dir: usize, consumed: u64) -> usize {
+        self.offered[dir].saturating_sub(consumed) as usize
     }
 
     // HTP resets the raw inspection minimum for each message. Once
@@ -998,7 +1005,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, file_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
+        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, file_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), offered: [0; 2], request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
     }
 
     fn drain_side(&mut self, flow: &mut Flow, dir: usize) {
@@ -1040,10 +1047,12 @@ impl State {
             }
             loop {
                 let mut wait_for_peer = false;
+                let base = stream.consumed;
                 stream.feed(ack, |data| {
                     let (result, consumed) = self.parser.feed(dir != 0, data);
                     if let Some(batch) = &mut self.frames { batch.sides[dir].updated |= consumed != 0; }
                     wait_for_peer = result == HtpStreamState::DATA_OTHER;
+                    if wait_for_peer { self.offered[dir] = base + data.len() as u64; }
                     if dir == 1 && self.response_prefix.len() < 16 {
                         let len = consumed.min(16 - self.response_prefix.len());
                         self.response_prefix.extend_from_slice(&data[..len]);

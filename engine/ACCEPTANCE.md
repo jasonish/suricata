@@ -4323,3 +4323,19 @@ The independent repeat in `target/varstock2490control.json` compared
 strict flags and 92 after projection. Of 61 projected C/Rust flags,
 55 involve cases also flagged by this control. This is case overlap
 only. Keep the individual field, order and relationship checks.
+
+### HTTP and protocol switch retention · 2026-12-27
+
+The Linux release reference and v2507 passed 197 segment setup checks
+and 1,664 window pairs on 52 captures. The new eight captures exercise
+HTTP DATA_OTHER, DoH2 before the server probe, final ACK delivery without
+a response, two simultaneous HTTP/2 sessions and WebSocket upgrades.
+See `target/s2507-segment_pool.log`. The same change passed 5,089 Rust
+tests and strict Clippy.
+
+Expanding the zero-preallocation comparison to a 4 KiB reassembly limit
+on all 1,469 captures in both modes flagged 199 event pairs, 66 passive
+and 133 simulated inline. One pair differed on the number of blocked
+packets and 1,350 on worker injections. Incomplete transactions after a
+reassembly drop account for several groups of inline differences. Keep
+`target/low2507.jsonl` as the baseline for this extended comparison.

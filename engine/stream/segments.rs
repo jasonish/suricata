@@ -418,6 +418,9 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
         return
     }
     if flow.session.segments.is_none() { return }
+    // The dropped flow can give back its descriptors on the next
+    // packet. Its streaming buffer remains charged until cleanup.
+    if flow.reassembly_error.is_some() && flow.action == Some(crate::rules::Action::Drop) { return }
     let encrypted = flow.skip_payload && flow.tls.is_some();
     if (flow.skip_payload && !encrypted) || flow.ssh.as_ref().is_some_and(|s| s.detect_end) {
         flow.session.segments = None;
@@ -432,7 +435,9 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     let greeting = dir == 1 && flow.smtp.is_some() && flow.detection.side_complete(0);
     // STARTTLS restarts the protocol probes. The plaintext up to
     // the parser cursor was already delivered before the switch.
-    if !greeting && !flow.detection.started_as_smtp() && !flow.detection.side_complete(dir) { return }
+    let switched = flow.detection.started_as_smtp() || flow.websocket.is_some();
+    if !greeting && !switched && !flow.detection.side_complete(dir) { return }
+    if flow.http2.as_ref().is_some_and(|s| s.skipped_probe(dir)) { return }
     let peer = &flow.progress[1 - dir];
     let Some(ack) = peer.last_ack() else { return };
     // The raw queue may retain history for inline retransmissions
@@ -444,7 +449,8 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
         if let Some(base) = stream.base_seq() {
             // The parser can retain a copy of an unfinished message
             // while the TCP segment descriptors are already reusable.
-            let parsed = if let Some(nfs) = &flow.nfs { nfs.file_progress(dir) }
+            let parsed = if let Some(http) = &flow.http { http.partial_progress(dir, stream.consumed) }
+                else if let Some(nfs) = &flow.nfs { nfs.file_progress(dir) }
                 else if let Some(smb) = &flow.smb { smb.file_progress(dir, stream.consumed) as usize }
                 else if let Some(ssh) = &flow.ssh { ssh.sides[dir].partial_progress }
                 else { 0 };

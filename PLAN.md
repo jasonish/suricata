@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · HTTP and protocol switch retention
+
+- Keep parser-owned HTTP bytes across a wait for the peer without
+  retaining their acknowledged segments. Track outstanding DNS-over-HTTP/2
+  probe state separately from the forced protocol label. Release HTTP
+  upgrade segments on the paired WebSocket flush. A flow dropped on
+  reassembly still owns its streaming buffer until cleanup. At v2507
+  all 1,664 pressure pairs and 903,730 events matched.
+
 ### 2026-12-27 · TCP reuse and worker cleanup
 
 - Queue a replaced tuple for post-packet cleanup and keep its reservations
