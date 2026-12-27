@@ -1344,9 +1344,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         // alerts. Switching parsers resets directional detection.
         if !state.greeted { flow.detection.fail_response(); }
         state.hook_pending = [true; 2];
-        flow.protocol_switching = true;
-        state.inspect(flow, None, rules, counts, output)?;
-        flow.protocol_switching = false;
+        flow.with_protocol_flush(|flow| state.inspect(flow, None, rules, counts, output))?;
         // Close the old protocol's synthetic packet before reporting
         // directional detection on the packet which changed protocols.
         output.complete_packet()?;

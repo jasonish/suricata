@@ -513,13 +513,14 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     if state.starttls {
         // Finish the old parser in the two detect/log deliveries. A
         // negotiated TLS connection owns a new transaction namespace.
-        flow.protocol_switching = true;
-        for direction in 0..2 {
-            crate::frames::finish_upgrade(flow, direction, rules.rules, counts, output)?;
-            state.emit(flow, Some(direction), None, rules, counts, output)?;
-            output.complete_packet()?;
-        }
-        flow.protocol_switching = false;
+        flow.with_protocol_flush(|flow| -> io::Result<()> {
+            for direction in 0..2 {
+                crate::frames::finish_upgrade(flow, direction, rules.rules, counts, output)?;
+                state.emit(flow, Some(direction), None, rules, counts, output)?;
+                output.complete_packet()?;
+            }
+            Ok(())
+        })?;
         flow.ftp = None;
         flow.transactions = 0;
         flow.detection.starttls(crate::app_proto::App::Ftp, counts);

@@ -606,10 +606,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
         flow.imap_tls = state.state_data.started_tls;
         // Stop payload inspection on the next packet. The ACK
         // carrying the transition still satisfies wire-size tests.
-        flow.protocol_switching = true;
         state.state_data.hold_transition = replay.guess_tx;
-        state.inspect(flow, dir, rules, counts, output, None)?;
-        flow.protocol_switching = false;
+        flow.with_protocol_flush(|flow| state.inspect(flow, dir, rules, counts, output, None))?;
+        output.complete_packet()?;
         if replay.guess_tx && state.transactions.back().is_some_and(|tx| tx.tx_id == state.tx_id) {
             if let Some(tx) = state.transactions.pop_back() { flow.switch_imap(tx); }
         }

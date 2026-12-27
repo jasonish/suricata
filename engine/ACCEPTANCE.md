@@ -4054,3 +4054,15 @@ produced byte-identical EVE records excluding final statistics. Two
 optimized runs per action with EVE redirected to /dev/null used
 19,212–20,092 KiB and 0.01–0.03 s with the larger body. These are
 single-packet diagnostics, separate from the installed swap series.
+
+### 2026-12-27 · IMAP COMPRESS delivery (v2451–2452)
+
+The v2447 paired SV runs passed all 3,073 cases per engine. In
+check_frames.py, imap-compress with PDU and stream rules and a limit
+of one produced 88 records in C and 87 in Rust. The wire limit had
+replaced separate limits on two synthetic packets. Preserve and restore
+the wire queue and packet decision around protocol changes. The 560
+IMAP pairs matched 204,616 records and 63,133 frame alerts. FTP
+upgrades, port probing, SMTP shutdown and the paired signature suite
+passed. A Rust test covers competition in both directions followed by
+another match on the triggering packet.

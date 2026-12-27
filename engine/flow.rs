@@ -453,6 +453,20 @@ impl Flow {
         self.parser_failed = true;
     }
 
+    /// Retiring a parser runs detection on synthetic packets for the
+    /// two directions. Resume the triggering packet's queue and verdict
+    /// after both deliveries, keeping changes to the flow itself.
+    pub(crate) fn with_protocol_flush<T>(&mut self, inspect: impl FnOnce(&mut Self) -> T) -> T {
+        let alerts = std::mem::take(&mut self.app_alerts);
+        let action = self.packet_action.take();
+        let switching = std::mem::replace(&mut self.protocol_switching, true);
+        let result = inspect(self);
+        self.protocol_switching = switching;
+        self.packet_action = action;
+        self.app_alerts = alerts;
+        result
+    }
+
     pub(crate) fn verdict(&self) -> Option<crate::rules::Action> {
         self.packet_action.as_ref().map(|d| d.action).or(self.action)
     }
@@ -2510,6 +2524,26 @@ mod tests {
         assert!(reverse);
         assert_eq!((f.id, f.state(), f.bytes), (1, "new", [42, 70]));
         assert_eq!(table.total, 2);
+    }
+
+    #[test]
+    fn transition_keeps_directional_and_wire_alert_limits_independent() {
+        let mut flow = crate::legacy::tcp_flow(143);
+        flow.alert_limit = 1;
+        flow.app_alerts.reset();
+        let mut counts = crate::driver::Stats::default();
+        assert!(flow.record_alert(3, false, &mut counts));
+        flow.with_protocol_flush(|flow| {
+            assert!(flow.protocol_switching);
+            for reverse in [false, true] {
+                assert!(flow.record_alert(4, reverse, &mut counts));
+                assert!(!flow.record_alert(5, reverse, &mut counts));
+            }
+        });
+        assert!(!flow.protocol_switching);
+        assert!(!flow.record_alert(6, true, &mut counts));
+        assert_eq!(flow.app_alerts.rendered.as_ref().unwrap().ranks, [3]);
+        assert_eq!((counts.alerts, counts.overflow, flow.app_alerts.overflow), (3, 3, 1));
     }
 
     #[test]

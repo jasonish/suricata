@@ -561,23 +561,20 @@ impl<'a> Inspection<'a> {
         // The two synthetic packets have separate alert limits
         // and rate decisions. Only flow actions survive across
         // deliveries or affect later wire packets.
-        let wire_action = flow.packet_action.take();
-        let wire_alerts = std::mem::take(&mut flow.app_alerts);
-        flow.protocol_switching = true;
-        for direction in [first, !first] {
-            if flow.pgsql_tls || flow.pop3_tls {
-                crate::frames::finish_upgrade(flow, usize::from(direction), selected.rules, counts, output)?;
+        flow.with_protocol_flush(|flow| -> io::Result<()> {
+            for direction in [first, !first] {
+                if flow.pgsql_tls || flow.pop3_tls {
+                    crate::frames::finish_upgrade(flow, usize::from(direction), selected.rules, counts, output)?;
+                }
+                crate::stream::protocol_flush(flow, direction, selected, counts, output)?;
+                self.protocol_flush(flow, direction, selected.rules, guess_tx, counts, output)?;
+                output.complete_packet()?;
+                if flow.passive_drop || flow.action.is_some() { break }
+                flow.packet_action = None;
+                flow.app_alerts = Default::default();
             }
-            crate::stream::protocol_flush(flow, direction, selected, counts, output)?;
-            self.protocol_flush(flow, direction, selected.rules, guess_tx, counts, output)?;
-            output.complete_packet()?;
-            if flow.passive_drop || flow.action.is_some() { break }
-            flow.packet_action = None;
-            flow.app_alerts = Default::default();
-        }
-        flow.protocol_switching = false;
-        flow.packet_action = wire_action;
-        flow.app_alerts = wire_alerts;
+            Ok(())
+        })?;
         flow.finish_flush_guess();
         Ok(())
     }
