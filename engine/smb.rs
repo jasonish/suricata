@@ -140,6 +140,7 @@ pub struct State {
     // requiring TCP to keep the original segment descriptors alive.
     partial_file: [bool; 2],
     file_end: [Option<usize>; 2],
+    file_tail: [Option<files::Tail>; 2],
     last_version: u8,
     files: files::Files,
     pipes: pipes::Pipes,
@@ -518,7 +519,8 @@ impl State {
             max_tx: settings.max_tx, stopped: false, expired_request: false,
             hooks: hooks::Hooks::new(rules, settings.max_tx),
             frames: frames::Frames::new(log_frames, inline, rules), gaps: Default::default(), last_ack: [None; 2],
-            delivered: [0; 2], partial_file: [false; 2], file_end: [None; 2], last_version: 0,
+            delivered: [0; 2], partial_file: [false; 2], file_end: [None; 2],
+            file_tail: [None, None], last_version: 0,
             files: files::Files::new(settings, budget),
             inspected: Default::default(), pipes: pipes::Pipes::new(settings), negotiated: None,
             outstanding: Vec::new(), completed_pipe: None, guess_tx: false, completed: None, pending: Default::default(), dialect: None,
@@ -741,8 +743,8 @@ impl State {
     fn consume(&mut self, dir: usize, start: u64, mut data: &[u8],
                packet: &mut files::Inspection<'_, impl Sink>) -> io::Result<usize> {
         if self.stopped { return Ok(data.len()) }
-        // Until the complete NBSS record is available, reassembly keeps
-        // the original prefix. A duplicate ACK delivers no new file data.
+        // A duplicate ACK delivers no new file data, even when the
+        // parser still needs the original NBSS header.
         let end = start + data.len() as u64;
         if end <= self.delivered[dir] { return Ok(0) }
         self.delivered[dir] = end;
@@ -764,6 +766,15 @@ impl State {
                     head: &gap.head, gap: gap.missing, tail: &data[..gap.remaining] });
             }
             data = &data[gap.remaining..];
+        }
+        if let Some(mut tail) = self.file_tail[dir].take() {
+            let used = self.files.continue_file(dir, &mut tail, data, packet)?;
+            self.report_event(packet, tail.version)?;
+            if tail.left() > 0 {
+                self.file_tail[dir] = Some(tail);
+                return Ok(initial)
+            }
+            data = &data[used..];
         }
         // A successful partial file transfer claims exactly its
         // remaining file bytes. The next NBSS header can therefore
@@ -837,12 +848,24 @@ impl State {
         if data.len() >= 512 {
             if let Ok((_, record)) = nbss_records::parse_nbss_record_partial(data) {
                 if record.is_smb() {
-                    if let Some((_, r)) = parse(record.data, &mut None) {
+                    if let Some((rest, r)) = parse(record.data, &mut None) {
                         let remaining = (record.length as usize).saturating_sub(record.data.len());
                         self.last_version = r.version;
-                        let left = self.files.partial(&r, packet, self.dialect.as_deref(), self.negotiated, remaining)?;
-                        self.file_end[dir] = left.map(|n| data.len() + n);
+                        let tail = self.files.partial(&r, packet, self.dialect.as_deref(), self.negotiated, remaining)?;
                         self.report_event(packet, r.version)?;
+                        self.file_end[dir] = None;
+                        if let Some(tail) = tail {
+                            if tail.left() < remaining {
+                                self.file_end[dir] = Some(data.len() + tail.left());
+                            } else if tail.streamable && dir == usize::from(r.status.is_some()) &&
+                                    rest.is_empty() && self.frames.is_none() {
+                                // The complete remainder belongs to this file.
+                                // Frame inspection and compounds still need
+                                // the NBSS header when the record completes.
+                                self.file_tail[dir] = Some(tail);
+                                return Ok(initial)
+                            }
+                        }
                         // File reads and writes expose their declared frames
                         // as soon as the parser has the partial record.
                         if remaining != 0 && matches!((r.version, r.command, dir),
@@ -900,7 +923,11 @@ impl State {
             self.partial_file[dir] = false;
             // A gap can fall between messages or interrupt a single
             // declared NBSS record. Do not feed its tail as another PDU.
-            let prefix = if let Some(gap) = self.gaps[dir].take() {
+            let prefix = if let Some(mut tail) = self.file_tail[dir].take() {
+                self.files.interrupt_file(dir, &mut tail, gap_len);
+                if tail.left() > 0 { self.file_tail[dir] = Some(tail); }
+                None
+            } else if let Some(gap) = self.gaps[dir].take() {
                 Some((gap.remaining.saturating_sub(before.len()), Vec::new()))
             } else if let Ok((_, record)) = nbss_records::parse_nbss_record_partial(before) {
                 if let Some((_, r)) = parse(record.data, &mut None) {

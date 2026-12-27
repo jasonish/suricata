@@ -147,6 +147,9 @@ def application_windows(reference, rust, root):
         "flow-tx-cnt", "http-sha256-drop-02", "imap-pipelined-fetch-sets", "smb-length-5770",
         "dns/dns-truncated-rname", "stream-tcp-straddle-ips",
     )
+    # The file tracker consumes partial reads and writes before the
+    # complete NBSS record fits in the reassembly budget.
+    smb = ("smb2-02", "smb2-05", "smb2-async-read", "smb2-ntlmssp-order")
     configs = []
     for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb", "32kb"):
         # Measure retention through the last ACK and the shutdown drain.
@@ -196,8 +199,10 @@ flow-timeouts:
         limited = product(pressure, (root / "app-4kb.yaml",), (False, True), (None, empty))
         files = product(transfers, (root / "app-16kb.yaml",), (False, True), (None, empty))
         inline = product(shared, (root / "app-16kb.yaml",), (True,), (None, empty))
-        grow = product(growth, (root / "app-16kb.yaml", root / "app-32kb.yaml"), (True,), (None, empty))
-        totals = list(workers.map(pair, chain(regular, limited, files, inline, grow)))
+        grow = product(growth + smb, (root / "app-16kb.yaml", root / "app-32kb.yaml"), (True,), (None, empty))
+        large = product(smb + ("filestore-filecontainer-smb",),
+                        (root / "app-64kb.yaml", root / "app-128kb.yaml"), (True,), (None, empty))
+        totals = list(workers.map(pair, chain(regular, limited, files, inline, grow, large)))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 
 

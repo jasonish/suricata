@@ -4518,3 +4518,21 @@ numbers of pairs with record differences are 77, 74, 56, 55 and
 40. Counters differ on 44, 56, 42, 49 and 32 pairs. See the low,
 med, mid, k and h 2553 JSONL files under target. These diagnostic
 runs include shutdown timing and file retirement differences.
+
+### Streaming SMB file records · 2026-12-27
+
+v2556 passed 197 segment pool checks and 2,114 application
+comparisons with 1,189,348 ordered records. The new 36 pairs cover
+SMB1 and SMB2 file transfers. All 53 SMB inputs at five caps have
+matching blocked counts. v2557 advances through a confirmed gap
+without retaining an entire tail. The six affected SMB captures
+retained matching blocked counts in the 16–128 KiB rerun. In
+passive mode, observed values still diverge after a failed insert.
+At 32 KiB smb2-02 reports two gaps in Rust and 13 in C. Check the
+first slide after a sparse insertion before comparing later files.
+
+Both versions matched 49 SMB SV cases, 12 chained comparisons and
+27 transaction comparisons (37,379 SMB, 599 anomaly, 751 fileinfo
+and 94 flow records). v2557 passed all 5,103 unit tests including
+4,324 engine tests and strict Clippy. See target/s2556-*.log,
+target/s2557-smb_transactions.log and target/regroup2557.log.
