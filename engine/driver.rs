@@ -1198,6 +1198,11 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             flow.raw = None;
         }
     }
+    // A stream policy can end an inline flow before a transaction
+    // completes. The worker still owns it, but there is no timeout
+    // inspection to deliver unfinished transactions to the loggers.
+    let reassembly_drop = flow.action == Some(Action::Drop) && matches!(flow.reassembly_error,
+        Some(ParserPolicy::DropFlow | ParserPolicy::Reject | ParserPolicy::RejectBoth));
     if flow.smb.is_some() {
         crate::smb::finish(&mut flow, selected, counts, output)?;
         // A one-sided parser may be done without any detection
@@ -1205,7 +1210,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         let uninspected = flow.session.asynchronous && !replay.detection_enabled &&
             !flow.detection.side_complete(0) && !flow.needs_reassembly();
         if flow.detection.side_complete(1) ||
-                (!reset_before_parse && !uninspected && !flow.smb.as_ref().is_some_and(|s| s.stopped)) {
+                (!reassembly_drop && !reset_before_parse && !uninspected &&
+                 !flow.smb.as_ref().is_some_and(|s| s.stopped)) {
             counts.smb_flows += 1;
         }
         counts.smb_tx += flow.transactions;
@@ -1251,23 +1257,20 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         if failed_change { flow.transactions = 0; }
         counts.http_errors += u64::from(http.parser_error);
     }
-    crate::mqtt::finish(&mut flow, selected, counts, output)?;
-    crate::pgsql::drain(&mut flow);
-    crate::rdp::finish(&mut flow, rules, counts, output)?;
-    // The reassembly policy can terminate an inline flow before a
-    // transaction completes. There is no timeout packet to deliver
-    // a partial RFB transaction or close an NFS file in that case.
-    let reassembly_drop = flow.action == Some(Action::Drop) && matches!(flow.reassembly_error,
-        Some(ParserPolicy::DropFlow | ParserPolicy::Reject | ParserPolicy::RejectBoth));
-    if !reassembly_drop { crate::rfb::finish(&mut flow, rules, counts, output)?; }
-    crate::dcerpc::finish(&mut flow, rules, counts, output)?;
-    if !reassembly_drop { crate::nfs::finish(&mut flow, selected, counts, output)?; }
-    crate::pop3::finish(&mut flow, rules, counts, output)?;
-    crate::telnet::finish(&mut flow, rules, counts, output)?;
-    crate::krb::finish(&mut flow, rules, counts, output)?;
-    crate::ldap::finish(&mut flow, rules, counts, output)?;
-    crate::enip::finish(&mut flow, rules, counts, output)?;
-    crate::modbus::finish(&mut flow, rules, counts, output)?;
+    if !reassembly_drop {
+        crate::mqtt::finish(&mut flow, selected, counts, output)?;
+        crate::pgsql::drain(&mut flow);
+        crate::rdp::finish(&mut flow, rules, counts, output)?;
+        crate::rfb::finish(&mut flow, rules, counts, output)?;
+        crate::dcerpc::finish(&mut flow, rules, counts, output)?;
+        crate::nfs::finish(&mut flow, selected, counts, output)?;
+        crate::pop3::finish(&mut flow, rules, counts, output)?;
+        crate::telnet::finish(&mut flow, rules, counts, output)?;
+        crate::krb::finish(&mut flow, rules, counts, output)?;
+        crate::ldap::finish(&mut flow, rules, counts, output)?;
+        crate::enip::finish(&mut flow, rules, counts, output)?;
+        crate::modbus::finish(&mut flow, rules, counts, output)?;
+    }
     crate::dnp3::finish(&mut flow, rules, counts, output)?;
     crate::template::finish(&mut flow, rules, counts, output)?;
     crate::imap::finish(&mut flow, rules, counts, output)?;
@@ -1279,7 +1282,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             output.complete_packet()?;
         }
     }
-    crate::pgsql::finish(&mut flow, rules, counts, output)?;
+    if !reassembly_drop { crate::pgsql::finish(&mut flow, rules, counts, output)?; }
     // An unresolved leading hole has no parser cursor to advance.
     // A normal EOF revisits it once after the last ACK, or for the
     // first time in inline mode where the ACK carried no payload.

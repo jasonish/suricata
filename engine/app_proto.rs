@@ -320,6 +320,10 @@ impl Detection {
             App::Imap => counts.imap_flows += 1,
             App::Mqtt => counts.mqtt_flows += 1,
             App::Ssh => counts.ssh_flows += 1,
+            App::Dcerpc => counts.dcerpc_flows[1] += 1,
+            App::Enip => counts.enip_flows[1] += 1,
+            App::Modbus => counts.modbus_flows += 1,
+            App::Pop3 => counts.pop3_flows += 1,
             App::Krb => counts.krb_flows[1] += 1,
             App::Dns => counts.dns_flows[crate::dns::Kind::Dns.counter(1)] += 1,
             App::Llmnr => counts.dns_flows[crate::dns::Kind::Llmnr.counter(1)] += 1,
@@ -921,7 +925,8 @@ mod tests {
         d.count_pending(&mut counts);
         assert_eq!(counts.tls, 1);
 
-        for app in [App::Rdp, App::Rfb, App::Ldap, App::Pgsql] {
+        for app in [App::Rdp, App::Rfb, App::Ldap, App::Pgsql, App::Dcerpc, App::Enip,
+                App::Modbus, App::Pop3] {
             let mut d = Detection { current: app, sides: [app, App::Unknown], ..Default::default() };
             d.defer_counter(app);
             d.account_tcp(&mut counts);
@@ -929,6 +934,8 @@ mod tests {
             d.count_pending(&mut counts);
         }
         assert_eq!((counts.rdp_flows, counts.rfb_flows), (1, 1));
+        assert_eq!((counts.dcerpc_flows, counts.enip_flows), ([0, 1], [0, 1]));
+        assert_eq!((counts.modbus_flows, counts.pop3_flows), (1, 1));
         assert_eq!((counts.ldap_flows, counts.pgsql_flows), ([0, 1], 1));
 
         let mut d = Detection::default();

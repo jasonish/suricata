@@ -419,7 +419,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
               rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     let tcp = flow.proto == Protocol::Tcp;
     let mut state = flow.enip.take().unwrap_or_else(|| {
-        counts.enip_flows[usize::from(tcp)] += 1;
+        if tcp && !settings.detect_only {
+            flow.detection.defer_counter(crate::app_proto::App::Enip);
+        } else {
+            counts.enip_flows[usize::from(tcp)] += 1;
+        }
         let stream = tcp && (replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("enip")));
         let frame_kinds = (!replay.log_frames).then(|| {
             let mut kinds: Vec<_> = rules.iter().filter_map(Rule::enip_frame).collect();

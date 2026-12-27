@@ -629,6 +629,13 @@ impl State {
             return true
         }
         if self.inline && !self.fatal_alert { return true }
+        // A client can reach encrypted records after the server's
+        // first data failed reassembly. The transaction logger still
+        // needs its EOF delivery even on a fully ACKed close.
+        if !self.inline && !self.no_logger && !self.logged && !self.fatal_alert &&
+                flow.reassembly_error.is_some() && self.sides[1].phase < Phase::Data {
+            return true
+        }
         self.data_at_close || flow.app_error.is_some() ||
             !self.sides.iter().any(|s| s.phase >= Phase::Data || s.alert) ||
             (0..2).any(|i| flow.session.received_reset(i)) ||
@@ -1714,6 +1721,12 @@ mod tests {
         state.fatal_alert = true;
         assert_eq!(work(&state, &flow), [false, false]);
         state.inline = false;
+        assert_eq!(work(&state, &flow), [false, false]);
+        state.fatal_alert = false;
+        state.sides[1].phase = Phase::Certificate;
+        flow.reassembly_error = Some(crate::flow::ParserPolicy::Ignore);
+        assert_eq!(work(&state, &flow), [true, true]);
+        state.logged = true;
         assert_eq!(work(&state, &flow), [false, false]);
         state.data_at_close = true;
         assert_eq!(work(&state, &flow), [true, true]);

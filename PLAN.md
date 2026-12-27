@@ -247,6 +247,18 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Low-memory shutdown and shared inline history
+
+- Keep the worker queue separate from timeout delivery to a dropped
+  parser. Defer four TCP protocol counters until directional detection
+  or EOF. Preserve TLS logger work after a partial server exchange.
+- Share the acknowledged prefix of an incomplete message when inline
+  detection needs only retransmission normalization. Retain the parser
+  copy and account for every remaining queue.
+- v2516 passed 5,090 unit tests, strict Clippy, 197 pool checks and
+  1,792 application window pairs. All 1,469 low-memory inline replays
+  matched accepted and blocked counts. See engine/ACCEPTANCE.md.
+
 ### 2026-12-27 · HTTP and protocol switch retention
 
 - Keep parser-owned HTTP bytes across a wait for the peer without

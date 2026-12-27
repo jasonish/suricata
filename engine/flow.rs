@@ -238,7 +238,6 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     // A firewall verdict suppresses further inspection on the worker.
     // It does not change ownership of a session with pending TCP work.
     if flow.proto != Protocol::Tcp || flow.bypassed || flow.tcp_state == "none" { return false }
-    if flow.reassembly_error.is_some() && flow.action == Some(crate::rules::Action::Drop) { return false }
     if flow.raw.as_ref().is_some_and(|raw| raw.awaiting_edge(flow, dir)) { return true }
     if flow.tcp_state == "syn_sent" && !flow.session.asynchronous { return false }
     let side = flow.streams[dir].as_ref();
@@ -1796,6 +1795,11 @@ mod tests {
         p.header = &[0; 20];
         let (flow, _) = table.track(&p, DateTime::UNIX_EPOCH, 1, 40).unwrap().unwrap();
         flow.tcp_state = "established";
+        flow.action = Some(crate::rules::Action::Drop);
+        flow.reassembly_error = Some(ParserPolicy::DropFlow);
+        assert!(flow.needs_reassembly());
+        flow.action = None;
+        flow.reassembly_error = None;
         flow.firewall.blocked = true;
         let flow = table.shutdown(Flow::needs_reassembly).unwrap().0.next().unwrap();
         assert!(!flow.recycle);

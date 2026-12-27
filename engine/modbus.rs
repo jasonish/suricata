@@ -332,7 +332,11 @@ impl State {
 pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settings, replay: &Replay,
               rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
     let mut state = flow.modbus.take().unwrap_or_else(|| {
-        counts.modbus_flows += 1;
+        if settings.ports.parse {
+            flow.detection.defer_counter(crate::app_proto::App::Modbus);
+        } else {
+            counts.modbus_flows += 1;
+        }
         Box::new(State { stopped: !settings.ports.parse, ..State::default() })
     });
     let mut ok = true;

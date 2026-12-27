@@ -389,7 +389,7 @@ impl Stream {
 
     // Inline inspection normalizes a conflicting retransmission to bytes
     // already forwarded. Leave the packet untouched when the bytes agree.
-    fn normalize(&self, seq: u32, input: &[u8], pruned: usize) -> Option<Vec<u8>> {
+    fn normalize(&self, seq: u32, input: &[u8], pruned: usize, prefix: &[u8]) -> Option<Vec<u8>> {
         let next = self.next?;
         let mut data = None;
         let mut overlap = |base: u32, retained: &[u8]| {
@@ -404,7 +404,9 @@ impl Stream {
         };
         for (base, bytes) in self.queued.iter().rev() { overlap(*base, bytes); }
         let retained = &self.bytes[pruned..];
-        overlap(next.wrapping_sub(retained.len() as u32), retained);
+        let start = next.wrapping_sub(retained.len() as u32);
+        if !prefix.is_empty() { overlap(start.wrapping_sub(prefix.len() as u32), prefix); }
+        overlap(start, retained);
         data
     }
 
@@ -914,9 +916,37 @@ struct Window {
     logged: usize,
     inline_end: Option<usize>,
     raw_progress: usize,
+    shared: usize,
 }
 
 impl Window {
+    // With raw detection disabled the inline window is still used to
+    // normalize retransmissions. An incomplete application message can
+    // hold the same bytes. Keep just one copy of the acknowledged prefix.
+    fn app_offset(&self, app: &Stream) -> Option<usize> {
+        if app.inline_view || app.stopped || self.stream.stopped { return None }
+        let offset = self.stream.base_seq()?.wrapping_sub(app.base_seq()?);
+        (app.consumed + u64::from(offset) == self.stream.consumed).then_some(offset as usize)
+    }
+
+    fn share_prefix(&mut self, app: &Stream, ack: u32) {
+        let count = self.scanned.min(self.stream.available(Some(ack)));
+        if count == 0 { return }
+        let Some(offset) = self.app_offset(app) else { return };
+        if !app.bytes.get(offset..).is_some_and(|s| s.starts_with(&self.stream.bytes[..count])) {
+            return
+        }
+        self.stream.discard(count);
+        self.scanned -= count;
+        self.base += count;
+        self.shared += count;
+    }
+
+    fn prefix<'a>(&self, app: &'a Stream) -> Option<&'a [u8]> {
+        let end = self.app_offset(app)?;
+        app.bytes.get(end.saturating_sub(self.shared)..end)
+    }
+
     // Inline inspection may see a run past a hole well before the hole is
     // filled. Use the same byte ordering as the queue, without advancing the
     // reassembly cursor or exposing a discontinuity to application parsers.
@@ -1070,7 +1100,10 @@ impl Inspection {
         let acked = flow.progress[1-dir].last_ack().map_or(0, |ack| side.stream.available(Some(ack)));
         let pruned = side.raw_progress.saturating_sub(side.base)
             .saturating_sub(side.chunk).min(acked).min(app);
-        let rewrite = |start, bytes: &[u8]| side.stream.normalize(start, bytes, pruned);
+        let prefix = if side.shared != 0 && pruned == 0 {
+            flow.streams[dir].as_ref().and_then(|s| side.prefix(s)).unwrap_or_default()
+        } else { &[] };
+        let rewrite = |start, bytes: &[u8]| side.stream.normalize(start, bytes, pruned, prefix);
         if let Some(urgent) = &flow.urgent {
             urgent.normalize(dir, seq, packet.payload, rewrite)
         } else {
@@ -1088,7 +1121,7 @@ impl Inspection {
 
     fn new(budget: &Budget, inline: bool, chunk: [usize; 2]) -> Self {
         Self {
-            sides: std::array::from_fn(|dir| Window { chunk: chunk[dir], urgent_cursor: 0, stream: budget.stream(), ack: None, base: 0, scanned: 0, logged: 0, inline_end: None, raw_progress: 0 }),
+            sides: std::array::from_fn(|dir| Window { chunk: chunk[dir], urgent_cursor: 0, stream: budget.stream(), ack: None, base: 0, scanned: 0, logged: 0, inline_end: None, raw_progress: 0, shared: 0 }),
             inline,
             syn: [None; 2],
             triggered: [false; 2],
@@ -1170,6 +1203,7 @@ impl Inspection {
         side.stream.discard(discard);
         side.base += discard;
         side.scanned = available - discard;
+        side.shared = side.shared.min(history.saturating_sub(available));
         Ok(())
     }
 
@@ -1324,6 +1358,12 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
         raw.syn[dir] = Some(seq);
     }
     let side = &mut raw.sides[dir];
+    if replay.inline && flow.session.disable_raw && !replay.check_overlap &&
+            !flow.session.asynchronous && !output.streaming(false) && !packet.payload.is_empty() {
+        if let (Some(app), Some(ack)) = (&flow.streams[dir], flow.progress[1-dir].last_ack()) {
+            side.share_prefix(app, ack);
+        }
+    }
     let queued = side.stream.queued.len();
     let replay_segment = replay.inline && side.stream.retransmission(packet);
     if flags & 4 == 0 {
@@ -1437,6 +1477,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_inline_prefix_survives_retransmission_and_partial_consumption() {
+        let budget = Budget::new(0, 10);
+        let mut raw = Inspection::new(&budget, true, [16; 2]);
+        let side = &mut raw.sides[0];
+        let mut app = budget.stream();
+        for stream in [&mut app, &mut side.stream] {
+            stream.push(u32::MAX - 2, b"abcde");
+        }
+        side.scanned = 5;
+        side.share_prefix(&app, 1);
+        assert_eq!((side.base, side.scanned, budget.0.get()), (4, 1, 6));
+        side.stream.push(2, b"fg");
+        app.push(2, b"fg");
+        assert_eq!(budget.0.get(), 10);
+        assert_eq!(side.stream.pending(), b"efg");
+        let prefix = side.prefix(&app).unwrap();
+        assert_eq!(side.stream.normalize(0, b"12345", 0, prefix).unwrap(), b"defg5");
+        app.feed(None, |_| 3);
+        assert_eq!(side.prefix(&app), Some(&b"d"[..]));
+        app.feed(None, |_| 2);
+        assert!(side.prefix(&app).is_none());
+        drop((app, raw));
+        assert_eq!(budget.0.get(), 0);
+    }
+
+    #[test]
     fn inline_application_borrows_and_resumes_unfinished_bytes() {
         let frames = crate::legacy::tcp_exchange(443, &[(false, b"abcde"), (false, b"fg")]);
         let first = Packet::decode(101, &frames[3], false).unwrap();
@@ -1499,8 +1565,8 @@ mod tests {
         let mut stream = Budget::default().stream();
         stream.push(u32::MAX - 1, b"abcd");
         stream.push(5, b"xy");
-        assert_eq!(stream.normalize(0, b"ab123vu8", 0).unwrap(), b"cd123xy8");
-        assert!(stream.normalize(0, b"cd123xy8", 0).is_none());
+        assert_eq!(stream.normalize(0, b"ab123vu8", 0, &[]).unwrap(), b"cd123xy8");
+        assert!(stream.normalize(0, b"cd123xy8", 0, &[]).is_none());
     }
 
     #[test]
@@ -1553,8 +1619,8 @@ mod tests {
     fn retransmission_straddling_the_application_cursor() {
         let mut stream = Budget::default().stream();
         stream.push(1000, b"completeincomplete");
-        assert_eq!(stream.normalize(1004, b"abcd1234", 8).unwrap(), b"abcdinco");
-        assert!(stream.normalize(1004, b"abcd", 8).is_none());
+        assert_eq!(stream.normalize(1004, b"abcd1234", 8, &[]).unwrap(), b"abcdinco");
+        assert!(stream.normalize(1004, b"abcd", 8, &[]).is_none());
     }
 
     #[test]

@@ -4339,3 +4339,24 @@ and 133 simulated inline. One pair differed on the number of blocked
 packets and 1,350 on worker injections. Incomplete transactions after a
 reassembly drop account for several groups of inline differences. Keep
 `target/low2507.jsonl` as the baseline for this extended comparison.
+
+### Low-memory shutdown and shared inline history · 2026-12-27
+
+With the same C 1699232e2e release, SV 4419875ec and Linux host, v2516
+passed 197 pool checks and 1,792 window pairs covering 922,712 records.
+The window test now checks flow.wrk.flows_injected in addition to TCP,
+application, exception policy and IPS counters. The 24 extra 4 KiB
+captures exercise parser shutdown, both with and without detection.
+The long TCP case tests all eight configurations. With reassembly limited
+to 4 KiB and zero preallocation both builds first block packet 12 of 86
+in that inline replay. The unit case covers a retransmission across the
+shared prefix, TCP sequence wrap and partial parser consumption.
+
+The broader Linux replay of 1,469 captures in both modes with the same
+4 KiB limit and 24-hour TCP timeouts completed with all inline accept and
+block totals matching. Relative to v2507 the worker injection differences
+fell from 1,350 to 11. The v2516 run flagged 58 counter comparisons and
+109 event comparisons, 66 passive and 43 inline. All inline differences
+in that run affected flow and drop records. Scheduling can change the
+flow subset between runs. See target/s2516-segment_pool.log and
+target/low2516.jsonl. All 5,090 Rust tests and strict Clippy passed.

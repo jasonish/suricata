@@ -17,7 +17,7 @@ impl Inline {
 
     fn step(&mut self, seq: u32, data: &[u8], expected: &[u8], ack: u32) {
         let side = &mut self.window;
-        let edit = side.stream.normalize(seq, data, 0);
+        let edit = side.stream.normalize(seq, data, 0, &[]);
         side.stream.push(seq, edit.as_deref().unwrap_or(data));
         let mut buffer = Vec::new();
         let offset = seq.wrapping_sub(self.start) as usize;

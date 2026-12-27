@@ -1,6 +1,6 @@
 """Compare the TCP segment pool on startup and during ordinary stream delivery."""
 from concurrent.futures import ThreadPoolExecutor
-from itertools import product
+from itertools import chain, product
 from pathlib import Path
 import json
 import struct
@@ -80,10 +80,24 @@ def application_windows(reference, rust, root):
         "ssh-hassh", "ssh-hassh-reassembled", "ssh-ids-drop-after-ready-failure",
         "ssh-long-banner-event", "ssh-lua-state-invalid-banner",
         "ssh-lua-state-invalid-record", "ssh-newkeys",
-        "tcp-fastopen-10-syn-data-ignore", "tls-too-many-sans",
+        "tcp-fastopen-10-syn-data-ignore",
+        "threshold/detection_filter-ids-alert-tcp-stream-long", "tls-too-many-sans",
         "tls/tls-sni-renegotiation-terminality", "tls/tls13-draft14",
         "tls/tls13-draft18", "tls/tls13-draft19", "util-action-tests/util-action-03",
         "websocket-compressed", "websocket-ping",
+    )
+    # Hit the reassembly cap while a transaction or directional flow
+    # counter is still pending. The worker can retire the session without
+    # delivering an EOF packet to the parser.
+    pressure = (
+        "dcerpc/dce-gap-handling", "dcerpc/dcerpc-ctxids", "dcerpc-tcp-short-header",
+        "enip-alert", "icmp-error-dcerpc-log", "ldap-add", "ldap-compare",
+        "ldap-extended", "modbus", "modbus-read-registers-length", "mqtt-connect-rules",
+        "mqtt-events-unassigned-msgtype", "mqtt5-pub-qos2", "mqtt-frames-xpdu",
+        "nfs4-gss-none-read", "pgsql/pgsql-7263-max-responses-01",
+        "pgsql/pgsql-5000-query-results", "pgsql/pgsql-upgrade-tls",
+        "pop3-02-bug-7709", "pop3-03-bug-7709", "smb1-02", "smb2-async-read",
+        "smb-length-5770", "smb2-09-trunc-file-logging",
     )
     configs = []
     for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb"):
@@ -108,7 +122,8 @@ flow-timeouts:
         with path.open() as f:
             stats = next(row["stats"] for row in map(json.loads, f) if row["event_type"] == "stats")
         return {k: v for k, v in flatten(stats)
-                if k.startswith(("app_layer.", "tcp.", "exception_policy.", "ips."))}
+                if k.startswith(("app_layer.", "tcp.", "exception_policy.", "ips.")) or
+                k == "flow.wrk.flows_injected"}
 
     def pair(args):
         case, config, inline, rules = args
@@ -126,7 +141,9 @@ flow-timeouts:
         return left
 
     with ThreadPoolExecutor(max_workers=4) as workers:
-        totals = list(workers.map(pair, product(cases, configs, (False, True), (None, empty))))
+        regular = product(cases, configs, (False, True), (None, empty))
+        limited = product(pressure, (root / "app-4kb.yaml",), (False, True), (None, empty))
+        totals = list(workers.map(pair, chain(regular, limited)))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 
 

@@ -633,8 +633,13 @@ pub fn probe(packet: &Packet) -> bool {
 pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
               rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     let mut state = flow.dcerpc.take().unwrap_or_else(|| {
-        counts.dcerpc_flows[usize::from(packet.proto == Protocol::Tcp)] += 1;
-        let mode = replay.dcerpc[usize::from(packet.proto == Protocol::Tcp)];
+        let tcp = packet.proto == Protocol::Tcp;
+        let mode = replay.dcerpc[usize::from(tcp)];
+        if tcp && mode != crate::config::ParserMode::Detect {
+            flow.detection.defer_counter(crate::app_proto::App::Dcerpc);
+        } else {
+            counts.dcerpc_flows[usize::from(tcp)] += 1;
+        }
         let stream_frames = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("dcerpc"));
         Box::new(State { stopped: mode == crate::config::ParserMode::Detect,
             log_frames: replay.log_frames, inline: replay.inline,

@@ -50,7 +50,7 @@ impl Harness {
             header[18..20].copy_from_slice(&ptr.to_be_bytes());
         }
         let edit = if self.inline {
-            self.state.normalize(self.dir, seq, data, |start, payload| self.stream.normalize(start, payload, 0))
+            self.state.normalize(self.dir, seq, data, |start, payload| self.stream.normalize(start, payload, 0, &[]))
         } else { None };
         self.modified = edit.is_some();
         self.wire = edit.unwrap_or_else(|| data.to_vec());

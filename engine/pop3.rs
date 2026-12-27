@@ -182,7 +182,11 @@ pub struct Event<'a> {
 pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settings,
               replay: &Replay, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     let mut state = flow.pop3.take().unwrap_or_else(|| {
-        counts.pop3_flows += 1;
+        if settings.ports.parse {
+            flow.detection.defer_counter(crate::app_proto::App::Pop3);
+        } else {
+            counts.pop3_flows += 1;
+        }
         let mut state = State::new();
         state.limit = settings.limit;
         state.guess_tx = replay.guess_tx;
@@ -226,6 +230,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         }
     }
     if state.tls {
+        flow.detection.count_pending(counts);
         flow.pop3_tls = true;
         state.inspect(flow, None, reverse, rules, counts, output)?;
         flow.transactions = 0;
