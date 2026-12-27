@@ -2941,12 +2941,39 @@ SMTP can hold a partial MIME body line up to 64 KiB. The TCP stream
 retains unresolved commands and possible multipart delimiters.
 
 check_segment_pool.py combines startup and descriptor tests with the
-application replay profile. Each of 11 captures runs with the defaults,
-zero preallocation, and six reassembly caps at zero preallocation.
-Each setting exercises IDS and simulated IPS with detection disabled
-and with an empty rules file. The check compares event contents and
-relationships with audit_records.py and the complete tcp, app_layer,
-ips and exception_policy counter subtrees with audit_counters.py.
+application replay profile. The main matrix covers the defaults, zero
+preallocation, and six reassembly caps with zero preallocation. Each
+setting exercises IDS and simulated IPS with detection disabled and
+with an empty rules file. Smaller matrices cover additional transfers,
+probes and cap boundaries. Compare event contents and relationships with
+audit_records.py and the tcp, app_layer, ips and exception_policy counter
+subtrees with audit_counters.py. To keep the last ACK and the shutdown
+drain in the same trace, this check uses day-long TCP and UDP timeouts.
+
+For a wider survey, save the directories printed by the two application
+replays. Use the same original survey and unmodified input files.
+
+```sh
+python3 -B engine/replay_corpus.py "$survey" "$ref" "$rust" --applications
+python3 -B engine/replay_corpus.py "$survey" "$ref" "$rust" --applications --simulate-ips
+python3 -B engine/audit_windows.py "$passive" "$inline" "$ref" "$rust" --out target/windows.json
+```
+
+The last command checks both saved inventories, skips known empty inputs
+and uses the union of captures with tcp.segment_from_pool on either build
+and fewer than 20,000 reference decoder.pkts in the same profile. It
+verifies input digests, sets only the TCP timeouts to a day and replays
+both modes at 4, 8, 16, 32, 64, 128 and 256 KiB with zero preallocation.
+This keeps the historical survey separate from the focused UDP setting.
+Use --limit to change the exclusive packet bound, --cap to select a limit
+in KiB and --index to select an input. The last two options may repeat.
+Detection is disabled unless --empty-rules is supplied. Set TMPDIR for
+temporary replay logs. The report preserves build digests, the selected
+inventory, event counts, changed fields, counter values and replay errors.
+The flow.wrk.flows_injected prefix includes its maximum. Values and
+counts are ordered reference then Rust. Errors fail the run. Add --strict
+to also fail on differences. Check the event comparison for individual
+drop packets even when the aggregate verdict counters agree.
 
 ### HTTP CONNECT and packet transaction guesses
 

@@ -66,6 +66,21 @@ app-layer:
 """
 
 
+def window_config(cap, *, retain_udp=False):
+    # Do not let a PCAP clock jump retire the connection before its last ACK.
+    settings = APPLICATIONS + """
+flow-timeouts:
+  tcp: {new: 86400, established: 86400, closed: 86400}
+"""
+    if retain_udp:
+        settings += "  udp: {new: 86400, established: 86400}\n"
+    if cap != "default":
+        settings += "\nstream:\n  reassembly:\n    segment-prealloc: 0\n"
+        if cap != "auto":
+            settings += f"    memcap: {cap}\n"
+    return settings
+
+
 def source(survey, path):
     command = path.with_name("cmdline")
     if not command.is_file():

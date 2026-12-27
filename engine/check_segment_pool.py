@@ -12,7 +12,7 @@ from audit_counters import flatten
 from audit_records import compare
 from check_frames import capture_path
 from check_protocol import write_stream
-from replay_corpus import APPLICATIONS, replay
+from replay_corpus import replay, window_config
 from check_reassembly import project, setup
 from check_stream_settings import sequential
 
@@ -160,19 +160,8 @@ def application_windows(reference, rust, root):
     configs = []
     regular_caps = ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb")
     for cap in (*regular_caps, "8kb", "32kb"):
-        # Measure retention through the last ACK and the shutdown drain.
-        # The background manager can otherwise retire an idle connection
-        # during a PCAP clock jump, even on repeated reference runs.
         # Keep UDP carriers alive for the same interval as inner TCP.
-        settings = APPLICATIONS + """
-flow-timeouts:
-  tcp: {new: 86400, established: 86400, closed: 86400}
-  udp: {new: 86400, established: 86400}
-"""
-        if cap != "default":
-            settings += "\nstream:\n  reassembly:\n    segment-prealloc: 0\n"
-            if cap != "auto":
-                settings += f"    memcap: {cap}\n"
+        settings = window_config(cap, retain_udp=True)
         path = root / f"app-{cap}.yaml"
         path.write_text(settings)
         if cap in regular_caps:

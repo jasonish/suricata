@@ -4619,3 +4619,22 @@ with event differences. These include flow retirement, linked
 FTP transfers and passive SMB file gaps. The ordinary application
 profile flagged 29 passive and 26 inline captures. See
 target/recordsapp{,ips}2565.json and target/*2565.jsonl.
+
+### Reproducible reassembly pressure survey · 2026-12-27
+
+Use the passive and simulated IPS application directories
+target/flows.e8n2repn and target/flows.4ceyy6bw from v2193 with
+the unmodified reference and v2565. The saved segment surveys
+included captures where only the Rust build used a descriptor.
+The union across both builds and both modes selected the same
+1,469 indices, in order. One header-only PCAP failed as expected
+on both executables in both source replays.
+
+The independent 8 KiB repeat in target/windows2565base.json
+completed 2,938 pairs with 79 counter and 118 record flags.
+Seventeen comparisons differed from the previous run. Keep
+timing, ordering and worker differences in the report so they
+can be checked against independent repeats. Both accepted and
+blocked totals still matched. All 116 Python tests passed.
+The v2565 NFS, SMTP and DCE/RPC frame checks completed, as did
+353 file metadata and 268 file selection comparisons.

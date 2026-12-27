@@ -247,6 +247,12 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Reproducible reassembly pressure survey
+
+- Run engine/audit_windows.py on both saved application replays.
+  The same inventory selected 1,469 captures from 1,829 inputs.
+  See engine/README.md for the selection rule and focused repeats.
+
 ### 2026-12-27 · Inline RPC and SMTP probes
 
 - v2565 borrows inline NFS replies and DCE/RPC input from the raw
