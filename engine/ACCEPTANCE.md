@@ -1,0 +1,3789 @@
+# Staged checks on 2026-12-24
+
+Linux 7.3.9-arch1-1 x86_64, rustc 1.100.1, GCC 16.2.1.
+Suricata 1699232e2e7565f30823dbc2964ce0639dc382a1 and SV
+4419875ec20d86ac1291ff84addab489aa38870a. The latest paired SV and optimized comparison used
+scripts/build.sh release --no-asan in a private clone of the same source.
+Keep build-info alongside the measurements.
+
+**Survey totals.** For the SV revision above the C release survey
+target/survey.hv5uvf62 has 3,386 passes and 85 skips. Rust's strict
+survey has 3,375 passes and 96 skips. Historical entries below which
+attribute 3,375 passes and 96 skips to C refer to the shared cases.
+The 11 other passes require LIBNET1.1 and are checked separately under
+engine/verify.sh. See the [native dependency audit](NATIVE.md) for
+the standalone release checks.
+
+From the repository root, substitute the output paths from check_build.sh
+and check_release.py for the local examples below. The live checks need
+Linux user and network namespaces with a private loopback device.
+
+```sh
+ref=$PWD/target/reference-release-1699232e2e/src/suricata
+build=$PWD/target/source.pcBOaVDO/source/target/debug
+python3 -B engine/check_release.py "$build"
+export SURICATA_BIN_DIR=$PWD/target/release.ke0j6amh/installed/bin
+python3 -B engine/check_swap.py "$ref" "$build"
+python3 -B engine/check_daemon.py "$SURICATA_BIN_DIR/suricatasc" "$SURICATA_BIN_DIR/suricata" "$ref"
+python3 -B engine/check_socket.py target/reference-1699232e2e/rust/target/debug/suricatasc
+unshare --user --map-root-user --net python3 -B engine/check_live.py "$ref"
+unshare --user --map-root-user --net python3 -B engine/check_affinity.py "$ref"
+ORIGINAL_NET_NS=$(readlink /proc/self/ns/net) unshare --user --map-root-user --net python3 -B engine/check_nfq.py "$ref" "$SURICATA_BIN_DIR/suricata"
+```
+
+target/swap.m_erk5o4 contains the private deployment and results.json.
+The test executes the packaged unit command directly. Systemd and the
+installed service are untouched. The same executable path, configuration,
+rules, input and output paths serve both binaries. One warmup precedes
+five measured runs per build in alternating order. Every run checks
+160,000 packets in 200 flows and 20,000 alerts including signature fields,
+endpoints, timestamps, packet numbers, flow relationships and counters.
+
+| Median | Reference | Rust |
+| --- | ---: | ---: |
+| End to end seconds | 0.191 | 0.180 |
+| Packets per second | 838,278 | 886,980 |
+| Peak RSS in KiB | 50,568 | 9,380 |
+| Configuration test seconds | 0.0281 | 0.0069 |
+
+These results cover one synthetic offline UDP workload. The configuration
+test is a startup proxy. Neither measure predicts sustained live throughput
+or memory use under a production ruleset.
+
+target/live.hxeijua0 covered explicit loopback pcap, BPF, failed and
+successful reloads, reopen and termination. target/nfq.mycurhix recorded
+allow, block, allow on both builds. target/daemon.og1dy478 covered detached
+startup, PID selection and shutdown. target/socket.kg009j6_ covered queued
+replay with both clients. A real service upgrade, multi-interface traffic,
+production inline behavior and broader downstream acceptance remain open.
+
+## Follow-up on 2026-12-24
+
+The clean build target/source.C64aWG46 passed 1,338 tests.
+target/release.zzvdy43f passed CLI, shared and static client checks.
+target/live.k01epsu7 passed capture filters, reload including rollback,
+reopen and shutdown in the private loopback namespace. Both builds
+returned allowed, blocked, allowed in target/nfq.y5pi1rda.
+target/socket.a5tcwtbc passed queued replay and replacement checks.
+target/daemon.0xyf5_00 passed YAML and command-line PID checks.
+These results precede the PCAP output and TCP checksum keyword changes.
+
+## PCAP logging, anomaly and TCP event checks on 2026-12-24
+
+target/source.7PcZROsW passed 1,341 tests and target/release.zh0zz6_0
+passed the staged CLI, shared and static C client checks. The matched
+release reference was target/reference-release-1699232e2e. The checks
+used private network namespaces and temporary directories.
+
+- target/live.ucpjne8s passed pcap, AF_PACKET, interface selection, filter,
+  failed and successful reload, reopen and shutdown checks.
+- target/nfq.isowc5wr returned allowed, blocked, allowed on each build.
+- target/socket.bmzypo6t passed both command clients and queued replay.
+- target/daemon.uauvuq65 passed PID configuration and override checks.
+- target/embed.Gw7b1E8a passed the plugin and embedding checks.
+
+These checks preceded the change to continue HTTP parsing on an SSH
+response. No production binaries, services or network rules were changed.
+
+After the HTTP parser change, target/source.HFaQ2Ar6 passed 1,341 tests
+and target/release.m35578h0 passed CLI and both C linkage checks. The
+same isolated checks passed in target/live.nc7g03nx, target/nfq.wt_q3lfy,
+target/socket.pru_f85q and target/daemon.2dtqier8. The NFQ sequence was
+allowed, blocked, allowed on both builds. target/embed.D2dlTfMn and
+target/workers.iatagjo4 passed the embedding and worker checks.
+
+### Lua and protocol detection
+
+The clean build at target/source.nDvdsA82 passed 1,350 tests. Its
+installation at target/release.yuz9bolw passed CLI, shared and static
+C client checks. The static embedding archive includes vendored Lua.
+target/embed.1MCIebFU exercised the C and C++ examples and plugins.
+The loopback capture, inline, queue and daemon checks passed in
+target/live.5x6g2u71, target/nfq.dg527jfw, target/socket.gkb3vacs and
+target/daemon.0wauganp. NFQ allowed, blocked and allowed the same three
+packets on both builds. target/paired225.log records the offline checks.
+
+In target/swap.g5encnhq both binaries processed 160,000 packets and
+reported 20,000 alerts per replay. The median reference and Rust rates
+were 865,125 and 788,658 packets per second. Median peak RSS was
+50,556 and 11,616 KiB. Median configuration test time was 31.4 and
+9.5 ms. Other test runs were active on the host. These figures describe
+this local comparison only.
+
+## HTTP/2 and DoH2 on 2026-12-24
+
+The clean source snapshot target/source.ZW2ysbNv built without configure
+and passed 1,425 Rust tests. The staged CLI, shared and static C clients
+passed in target/release.gu4rd1b1 and the embedding and plugin checks
+passed in target/embed.GwMFrDu6. These checks preceded the final hook
+validation, NFS metadata and worker accounting fixes in the 2,469-case
+comparison under target/compare.ViGbSsXp.
+
+- target/live.ng2qjy68 passed AF_PACKET, pcap, BPF, interface selection,
+  successful reload, rollback, reopen and shutdown on private loopback.
+- target/nfq.kty82x05 returned allowed, blocked, allowed on each build.
+- target/socket.ulytnkw9 passed queued replay and both command clients.
+- target/daemon.9ew7u62z passed configured and overridden PID checks.
+
+target/swap.tw7v5atj used the same 160,000 packets and 20,000 alerts per
+run. With other tests running concurrently the reference and Rust medians
+were 819,634 and 732,190 packets/s, 50,452 and 12,272 KiB peak RSS and
+30.9 and 11.1 ms for configuration testing. These figures describe a
+shared development host and a single workload.
+
+### Link decoder and worker recheck
+
+target/compare.eGCtW7hn compared 2,490 SV cases per build, including
+21 additional link-layer cases. EVE, counter, CLI and capability
+comparisons passed. The default anomaly logger now limits output to
+application events. target/workers.trimsxzv verified per-flow events,
+shutdown timestamps and checksum settings for single and autofp.
+
+### DCE/RPC and SMB metadata recheck
+
+target/compare.GszS4NOR compared 2,519 SV cases per build with zero
+case failures or skips. Both builds skipped 22 conditional checks.
+DCE/RPC reset handling now waits for both FINs before a final ACK can
+drain the stream. SMB session comparisons include NTLMSSP fields.
+
+### SMB transfers and file inspection
+
+target/compare.hUBVNYwh compared 2,558 SV cases per build with zero
+case failures or skips. Both builds skipped 22 conditional checks.
+The release and Rust binaries matched on the selected file content,
+SMB frame, metadata and magic checks. The survey in target/survey.zqppvhxd
+passes all 67 targeted SMB cases. It does not gate full EVE parity.
+
+### TLS and deployment recheck
+
+target/compare.CcbcPv1n compared 2,590 SV cases per build with zero
+case failures or skips. Each build skipped 22 conditional checks.
+The TLS tests include the byte content of six PEM chains with their
+metadata, per-direction frame IDs and payloads, bypass decisions and
+live handshake changes. target/source.9sAAPROd passed 1,446 tests with
+one ignored doctest. target/release.zsxwggbu passed staged CLI and C
+client checks. Capture, inline, queue and service results are in
+target/live.1mqahjdm, target/nfq.4v5p4tvy, target/socket.bm97gjd9 and
+target/daemon.7zmjlns8.
+
+### Flow, HTTP and NFS recheck
+
+target/compare.eHUmSqkN compared 2,644 SV cases per build with 22
+conditional checks skipped on each side. All case and event comparisons
+passed. The NFS group covers 95 of 123 focused cases. The other 28
+are outside this group, including cases with delivery time, closure,
+chunk count and metadata differences. target/nfs334frames.log records
+the subsequent NFS frame comparison. target/survey.dtdkyqsl contains
+the 3,014 passes, 285 failures, 95 skips and 77 deferred cases.
+
+The earlier six alternating runs under target/swap.o82msa4w used staged
+build zsxwggbu. Both binaries handled 160,000 packets and emitted
+20,000 alerts per run. Median throughput was 648,864 packets/s for
+the reference and 636,865 for Rust. Median peak RSS was 50,808 and
+12,696 KiB, and median configuration check time was 34.8 and 12.4 ms.
+The shared machine was also compiling code. Treat these as local
+measurements with substantial run-to-run variance.
+
+### 2026-12-24 · Packet detection and transforms
+
+Linux 7.3.9-arch1-1 x86_64, rustc 1.100.1 and GCC 16.2.1. Release
+1699232e2e and SV 4419875ec. See target/compare.XM0rR4XO/build-info.txt
+for build flags. target/paired392.log passed 2,693 cases per binary with
+30 conditional subtests omitted per binary. The broader Rust survey
+target/survey.ctovtb5v recorded 3,072 passes, 227 failures, 95 skips and
+77 deferred. This is still a subset of the operator contract.
+
+The clean, unconfigured copy target/source.DWvrfK1s passed bare
+`cargo build` at opt-level 3, binary inventory and bare `cargo test`
+(1,517 passed, one ignored doctest). target/order391-lint and
+target/py392.log passed Clippy and 28 Python tests. target/unit.oZ96rKqZ
+recorded 2,834 C registrations (2,833 distinct names), 1,188 of 1,478
+matching Rust harness names excluding docs and 1 of 4 matching doctest
+names. Name matches require further review. The list does not count as
+legacy execution. The legacy Rust check passed in target/legacy-check.PawYukMi.
+
+target/release.sp8m57xh passed the staged CLI, shared and static C clients.
+target/embed.XzF0AZhy checked embedding and plugins. Staged checks passed
+in target/workers.61jgzyph, target/live.t80m7v4o, target/nfq.x635tesb,
+target/socket.0e9wes4f and target/daemon.5did44sp, covering local replay,
+isolated live capture, inline decisions, control, reload and shutdown.
+
+target/swap.yaf1lsy4 replayed 160,000 packets for 20,000 alerts per run.
+After warmup, five alternating runs had median throughput of 842,451
+packets/s for the reference and 761,220 for Rust. Median peak RSS was
+50,612 and 12,952 KiB and configuration test time was 28.4 and 10.3 ms.
+This shared host also ran the tail of the paired verification. Timing
+is workload specific.
+
+### 2026-12-24 · Keyword inventory and inline changes
+
+On the same Linux x86_64 host, target/compare.osPYfPoB/build-info.txt
+records the reference 1699232e2e build and SV 4419875ec. See
+target/paired414.log for 2,697 paired passes and target/survey.z6n8bbiq
+for the offline survey. The clean source target/source.YaKopVmk built
+the optimized release manifest, passed 1,530 tests with one ignored
+doctest, staged target/release.bvl5bsrw and passed the client checks.
+The isolated tests passed in target/live.4ejgnm7s, target/socket.y5ndh590
+and target/daemon.ehqf2j8f. target/nfq.ilwm2ity matched five verdicts,
+masked marks and IPS counters (three accepted, one blocked and one
+replaced). Both builds reported the edit but neither delivered the
+modified datagram. Linux nfqnl_mangle restricts this path in noninitial
+user namespaces. Delivery remains unverified. Rust unit tests cover
+payload, checksum and netlink serialization.
+
+target/swap.3pxg3su3 used 160,000 packets and 20,000 matching alerts
+per run. After warmup the five alternating runs had median throughput
+of 664,833 packets/s for the reference and 686,034 for Rust, peak RSS
+of 50,264 and 13,068 KiB and configuration test time of 35.4 and
+12.7 ms. The comparison suite was active on the same host. Treat these
+numbers as observations for this workload.
+
+### 2026-12-24 · Decoder and TCP event recheck
+
+target/paired435.log and target/compare.pWZJcI9u/build-info.txt record
+2,732 paired passes, zero case skips, 34 conditional subtests skipped
+per build, and 271 matched TCP records in the new group. This run
+used the pinned release reference and SV revisions above. The first
+comparison exposed SMB transaction accounting after a reset and the
+relative order of firewall drops and TCP anomalies. Both were fixed
+and checked again. target/survey.w3lvqv2p recorded 3,102 passes,
+197 failures, 95 skips and 77 deferred. See its TSV for per-case status.
+This is an offline checkpoint. Live replacement and sanitizer coverage
+are separate.
+
+### 2026-12-24 · Application event and HTTP output recheck
+
+target/compare.3zkqBFXE/build-info.txt and target/paired464.log record
+2,780 passing cases per build with 34 conditional subtest skips and
+zero case skips. Both builds used the pinned release and SV revisions.
+The 48 new pairs include 11 older rule sets, 22 HTTP event and logging
+cases, six analysis reports, four TLS cases, three FTP cases, one
+link case and a gapped pipeline file-store check. Comparison caught
+differences in replay timestamp handling, HTTP header inspection and
+event delivery. Shared dataset tests also needed deterministic worker
+ordering. All 28 Python tests passed in target/py466.log. The shared
+range parser checked against the legacy Rust test build in
+target/legacy-check.PawYukMi/check466.log.
+
+The preceding wider run in target/survey.i5q4_tp0 recorded 3,147 passes,
+152 failures, 95 skips and 77 deferred. See the TSV for individual
+reasons. The wider run uses the Rust binary alone. This checkpoint
+does not repeat the live or sanitizer runs.
+
+### 2026-12-24 · Payload, configuration and DNS comparison
+
+target/compare.19sE9CHC/build-info.txt records Linux 7.3.9-arch1-1 x86_64,
+rustc 1.100.1, reference 1699232e2e and SV 4419875ec. The release comparison
+in target/paired481.log passed 2,824 cases per engine, zero failed or
+skipped cases and 35 conditional subtest skips per engine. The packet,
+protocol, frame, data store, hashing, CLI and inventory checks passed.
+Inventory agreement includes 431/431 keyword definitions, 33/33 app
+protocols, 51/51 rule protocols, 90/118 frames, 75/177 hooks and 17/61
+runmodes. Matching inventory entries do not establish runtime equivalence.
+All 28 Python unit tests passed. The shared DNS probe also compiled with
+the legacy tests in target/legacy-check.PawYukMi/check478.log.
+
+The Rust-only run in target/survey.ezvt8qmj recorded 3,186 passes,
+113 failures, 95 skips and 77 deferred cases. Individual dispositions
+are in results.tsv. The separate targeted replay in target/dev481.log
+passed 45 cases including all five non-alerts file retention fixtures.
+The reference passed those five in target/del481-ref.log. The fixture
+with a silent pass still differs in detect.alert count. Defer sanitizer
+work until after the port.
+
+### 2026-12-24 · Encapsulation and file output comparison
+
+The pinned release 1699232e2e and SV 4419875ec passed 2,856 cases
+per executable in target/paired503.log. There were no failed or skipped
+cases and 35 conditional subchecks skipped on each side. Build details
+are in target/compare.OSYsk4aD/build-info.txt. The same run verified
+the CLI, data files and registration inventory. Keyword descriptions
+match 431/431. Frames remain at 90/118, hooks at 75/177 and runmodes
+at 17/61. Protocol lists match 51/51 and 33/33. Registration counts
+do not establish complete runtime behavior.
+
+target/link503-unit recorded 1,563 passed and one ignored.
+target/link503-lint passed with warnings denied. The comparator suite
+passed 30 tests. The offline Rust survey in target/survey.jyf43f2x
+recorded 3,291 passes, 75 failures, 95 skips and 10 deferred cases.
+Individual reasons are in results.tsv. The independently reviewed
+67 hook cases passed in target/hooks490-ref and target/hook499-rust.
+The 426 focused cases in target/que502.log include memory accounting
+and inline tunnel verdicts. Logical memory counters measure different
+allocation strategies. The release swap and live checks still need a
+fresh run after the next changes.
+
+### 2026-12-24 · Full survey and compressed output
+
+On Linux 7.3.9-arch1-1 x86_64 with rustc 1.100.1 and GCC 16.2.1, the
+release reference at 1699232e2e7565f30823dbc2964ce0639dc382a1 and the
+Rust worktree passed 2,989 SV pairs at
+4419875ec20d86ac1291ff84addab489aa38870a. Both skipped 35 conditional
+subtests and zero entire cases. See target/paired537.log and
+target/compare.e72ZVihS/build-info.txt. ET Open loaded 35,606 rules with
+the same two warnings. The CLI matched 431 keyword definitions, all
+33 application and 51 rule protocol lines, 75/177 hook lines, 90/118
+frame lines and 17/61 runmode lines. The worktree passed 1,574 Cargo
+tests with one ignored in target/fw537-unit, Clippy in target/fw537-lint
+and 32 Python tests in target/python537.log.
+
+Run engine/survey.py from the worktree with the default binary and again
+with --source target/reference-release-1699232e2e. Both used -j 8 and
+--private-tmp inside a network-isolated namespace with a new /tmp mount.
+Counts include reviewed setup, FIFO reload and absolute path cases.
+Individual dispositions and build reports are in results.tsv and versions.txt.
+
+| Full survey | Passed | Skipped | Failed | Deferred |
+| --- | ---: | ---: | ---: | ---: |
+| target/survey.y9ith0xd, reference | 3,387 | 84 | 0 | 0 |
+| target/survey.0efwatu4, Rust | 3,376 | 95 | 0 | 0 |
+
+Only LIBNET1.1 differs in the two sets of skipped tests. A preliminary
+survey in target/survey.q3x8sn0c using a copied binary missed six source
+checks and is superseded. The survey checks SV expectations. The paired
+subset checks additional event contents and relationships.
+
+Host liblz4 1.11.1 gives the same rotation as the reference on the proxy
+capture. The bundled 1.10.0 library moved a boundary by 3,288 input
+bytes on this host and changed the retained ring. Use the system library.
+Compare the LZ4 frame settings and decompressed packet bytes. Normalize
+only the already documented checksums on reference proxy pseudo packets.
+The write-error fixture requires a single diagnostic and no capture files.
+Profiling measures real operation counts with monotonic nanoseconds on
+Rust. No timing values are compared. This checkpoint predates the next
+staged deployment and does not establish full compatibility.
+
+### 2026-12-24 · PCAP filters and reject verdicts
+
+target/paired545.log passed 3,001 pairs and all postchecks with 42
+conditional subtest skips per side. See target/compare.NIu4Ci6a/build-info.txt.
+The regular offline survey in target/survey.t7ckks3d passed 3,376 with
+95 skips and no failures or deferrals. For 11 PCAP reject workloads
+the paired run overrides SV's LIBNET1.1 prerequisite only on Rust.
+Live response transmission remains outside that evidence. The other
+84 skips are shared with target/survey.y9ith0xd.
+
+After this run the live comparisons added pcap and AF_PACKET autofp
+capture in target/live.i5yq2c2u. Both builds passed BPF, failed reload
+rollback, successful reload, rotation and orderly exit in a private
+loopback namespace. target/workers.h54rxvzp passed worker accounting
+including the PostgreSQL result set after a global pressure correction.
+
+### 2026-12-24 · libhtp profiles
+
+At 1699232e2e with SV 4419875ec, target/paired577.log passed all 3,001
+cases per side and all postchecks. Build details are in
+target/compare.2Baylse6/build-info.txt. The paired HTTP replay used
+the same offline input, rules and YAML on both sides. One body rule
+originally fired three packets late at the request limit. The recheck
+also confirmed the differing effects of offset and depth when a body
+inspection window moves. The regular Rust survey at target/survey.kx_59v47
+passed 3,376 with 95 skipped and no failures or deferrals. The separate
+legacy Rust build passed 670 HTP tests.
+
+### 2026-12-24 · Multiple capture devices
+
+Use an empty network namespace for each test. The multiple-device check
+adds a temporary veth pair entirely within that namespace and sends UDP
+on loopback and through the pair. It has no external route.
+
+```sh
+export SURICATA_BIN_DIR=$PWD/target/frames/debug
+ref=$PWD/target/reference-release-1699232e2e/src/suricata
+PARENT_NETNS=$(readlink /proc/self/ns/net) unshare --user --map-root-user --net python3 -B engine/check_multidevice.py "$ref"
+unshare --user --map-root-user --net python3 -B engine/check_live.py "$ref"
+unshare --user --map-root-user --net python3 -B engine/check_affinity.py "$ref"
+```
+
+target/multidev.ccnquyqw matched AF_PACKET and pcap with workers and autofp,
+including bare and repeated arguments and rejection in single mode. Different
+BPF filters on the two devices admitted three datagrams each. Check interface
+names on alerts and flows, packet and drop counts, per-device worker or
+receiver names and decoder counts. Poll frequency varies with scheduling.
+Both builds must report data readiness and zero poll and send errors.
+target/live.p0bupa6v and target/affinity.ndw8d7ak passed reload, rollback,
+reopen, shutdown, two-reader and idle expiration checks. These used the
+development binary with the same reference and platform as the paired
+offline runs. They do not measure line rate or physical link recovery.
+
+### DNS, SSH and one-sided capture on 2026-12-25
+
+The release comparison in target/compare.SDkyCiqt passed 3,066 cases per
+build, 42 version-dependent subtest skips each and all postchecks.
+target/protocol.vh__d5t0 checked full and depth-limited detection plus
+four UDP DNS association configurations. The comparison includes DNS
+flow tuples, directional protocol names and transaction counts where
+logged. One-sided HTTP and IMAP captures check application counters, TCP
+state and asymmetric sessions. For SSH, compare timeout packet times to
+the corresponding flow expiry before removing the worker clock. Keep
+wire timestamps, packet numbers and alert associations. The release
+reference remains pinned to 1699232e2e, SV to 4419875ec.
+
+target/survey.07lmnvik passed 3,376 cases with 95 skipped, no failures
+and no deferrals. target/audit632.json records remaining EVE differences
+against target/survey.y9ith0xd, including 20 alert delivery differences.
+The source build passed 1,612 Cargo tests, with one ignored doctest, and
+41 Python tests. This is a worktree run, distinct from staged release
+testing.
+
+### HTTP exchanges and test inventory on 2026-12-25
+
+Both target/compare.mv8zuxf8 and target/compare.i49qAiHK passed 3,070
+cases per build with 42 version-dependent subtest skips each and all
+postchecks. The release reference is 1699232e2e and SV is 4419875ec.
+The HTTP exchange check includes CONNECT tunnels closed before the
+response and before inner protocol detection. For bug-2482-01 compare
+worker-dependent pseudo-packet times to the expiry of their own flow.
+
+The corrected survey counts cases with all checks skipped as skipped.
+This changes pgsql-80x-default-notice on both binaries. Earlier survey
+tables counted the OK printed by the runner. Five optional debug
+hooks were classified before SV ran. Every remaining batch now has
+its counts verified against the runner.
+
+| Survey | Passed | Skipped | Failed | Deferred |
+| --- | ---: | ---: | ---: | ---: |
+| target/survey.hv5uvf62, reference | 3,386 | 85 | 0 | 0 |
+| target/survey._n3pmlh8, Rust | 3,375 | 96 | 0 | 0 |
+
+The 11 extra skips require LIBNET. target/audit647.json records the
+remaining differences across main EVE files, including 14 delivery
+differences and no signature ID, action or count differences. The
+later target/http649.log passed 1,047 cases. A separate inspection
+matched HTTP/2 constant fields and split HTTP/1 header alerts by packet.
+The long device name check in target/multidev.sxg5uq1a passed both builds
+on private loopback and a virtual Ethernet pair for six capture modes.
+
+The subsequent native worktree passed 1,681 Cargo tests with one ignored
+doctest, Clippy and 46 Python tests. target/unit.efB2JR4U covers 91
+Rust moves including a shifted ignored doctest. The legacy C runner
+registered 2,834 tests with 2,833 unique names. The first three direct
+C mappings cover UtilMiscParseSizeStringTest01, UtilMiscParseSizeStringTest02
+and UtilMiscShortenStringTest01. Legacy Rust compilation with tests
+passed in target/legacy-check.PawYukMi/check651.log.
+
+### Protocol and alert comparisons on 2026-12-25
+
+The comparison in engine/check_protocol.py checks repeated MQTT 5
+topics and indexed keywords with eight limit configurations. It also
+checks full TLS and VLAN alert records as multisets. The flow IDs are
+local to each run. Both sides must map IDs uniquely to the same flow
+keys including endpoints and start time. All other alert fields remain
+in the comparison. The TLS workload spans about 94 seconds. Both
+engines receive TCP new and closed timeouts of 300 seconds to keep
+the reference timeout sweep from splitting connections inconsistently
+at the default 60 seconds. This check does not establish parity of
+expiry scheduling. target/protocol.4v5l6d6f matched 8,632 TLS and nine
+VLAN alerts. The separate event-order groups in target/paired674.log
+passed, including the seven groups that exposed a queue flushing
+regression during development.
+
+target/audit674.json covers main EVE logs from the 3,375 shared survey
+passes. Counts, signature IDs and actions agree. Differences by case
+include delivery 11, alert metadata 5, event totals 144, anomaly 77,
+protocol 59, file metadata 41 and traffic 10. These groups overlap.
+The 170 log presence differences include reference startup creating
+empty log files. The 96 cases outside the shared passes include 11
+requiring LIBNET in the reference. Replaying those offline with forced
+prerequisites tests rejection decisions only.
+
+### Library and plugin checks on 2026-12-25
+
+target/embed.bXmoo9k4 ran engine/check_embed.sh against the Cargo build.
+The custom host checked seven frames, six alerts, three blocks, two
+rate changes, one edit and a masked mark. The isolated C live example
+in target/live-host.tt7hrmxe delivered three alerts each on loopback
+and a private veth. Its capture includes additional nonmatching traffic.
+The CLI, C and C++ hosts passed logger delivery to regular and plugin
+destinations and duplicate field error cleanup. Command comparisons
+replace the stats publication and last_reload timestamps only after
+parsing them and checking their order. Other serialized bytes, including
+non-stats timestamps, must match.
+
+engine/check_protocol_plugin.py compared the external altemplate parser
+to the native template parser on the same SV input. It substitutes the
+registered protocol name in JSON keys and values. The records, order,
+alerts on packets 7 and 9 and all other fields agree. The port override,
+split and pipelined input, two transaction IDs, exclusions and counters
+passed in both single and autofp modes. See engine/INTEGRATIONS.md for
+the scope of the new interfaces.
+
+### Clean host and module staging on 2026-12-25
+
+Same revisions and platform as above. target/source.dWdsJP3F passed
+bare build, manifest, optimization, library symbol and harness checks.
+Bare tests passed 1,949 with one ignored. target/release.oq0p0tzg checked
+the staged command and worker libraries, C++ clients and external examples.
+target/live-host.dfa_gmbj and target/live-host.cshomlco passed static
+and shared live host checks in private user and network namespaces.
+
+The staged target/release.anrc48zx passed multidev.ysplxlfx,
+live.wuxzc_ar, affinity.mqt3kw53, socket.hq4vof16 and daemon.bskzy6fn.
+nfq.4dwkcqm4 matched decisions, marks and counters but neither engine
+delivered the modified datagram in the private namespace. The packet
+host test checked the replacement bytes separately. Privileged NFQUEUE
+delivery on a deployment host remains unverified.
+
+target/swap.ygv5ebk5 ran the clean build against the release reference
+with one warmup and five measured runs per build. Both processed
+160,000 packets and produced 20,000 alerts. Reference medians were
+848,829 packets/s, 50,568 KiB peak RSS and 30.0 ms for configuration
+testing. Rust medians were 646,372 packets/s, 15,204 KiB and 12.4 ms.
+This short synthetic offline workload includes startup. It does not
+measure sustained live throughput or packet loss.
+
+### Header groups and application limits on 2026-12-25
+
+The pinned builds in target/compare.rvrDNL0z passed the paired 3,070
+cases and postchecks, including engine/check_headers.py. This comparison
+preserves packet number, signature ID, action, direction, both addresses,
+both ports and multiplicity. The input has 35 packets including both IP
+families, port zero and both unsigned maximum addresses. The 111 isolated
+exit checks include invalid signatures, excessive nesting and used and
+unused YAML variables. See target/audit721.json and target/survey.dah69jfw.
+
+Later, target/native740-unit and target/native740-lint passed. The full
+inventory is in target/unit.ILGQK7gw. The 280 cases in target/native726.log
+include the shared DNP3 and SMB parsers and the MIME changes. The 208
+cases in target/pg740.log cover SMTP, SWF, DNP3, LDAP, RDP and PostgreSQL.
+The lists overlap. In target/lrun737b.log, engine/check_ldap.py compares
+11 single-flow captures including split messages, open requests, timeout,
+queue and response limits. It verifies one common flow ID per capture
+before dropping only that ID from alert, anomaly and transaction records.
+All fields and record order agree for 22 alerts, 12 anomalies and 22 LDAP
+records. It separately compares the detected protocol, LDAP TCP transaction
+count and parser error count.
+
+### Legacy registrations and protocol configuration on 2026-12-25
+
+On the same Linux x86_64 comparison host, target/compare.S9yasuET
+compares 1699232e2e (release without ASAN) with the optimized Cargo
+build on rust-rewrite/v1 at SV 4419875ec2. target/paired776.log has
+3,070 passes and zero failures or skipped cases on each side with 42
+version-specific subtest skips each. engine/check_rule_protocols.py
+checks 743 registration and option results, including global and
+transport overrides and detector aliases. Compare 965 DNP3 alerts by
+packet, transaction, signature, protocol, direction, action and endpoints.
+Check each capture has a single alert flow ID before discarding it.
+
+target/survey.rva8x2kh has 3,375 passes, 96 skips and zero failures.
+Against target/survey.hv5uvf62, target/audit776.json agrees on main
+alert IDs, counts and actions for all 3,375 shared passes. Differences
+overlap across delivery (11), alert metadata (5), events (144), fileinfo
+metadata (41), protocol (59), traffic (10), anomalies (77) and log
+presence (170). The reference ran 11 additional LIBNET cases. Keep
+the offline reject checks separate from actual packet injection.
+
+target/unit.Uw9uRrn3 maps all 1,482 Rust registrations, 1,340 by
+harness and name and 142 by reviewed moves and adaptations. 419 of
+2,834 C registrations have ports. target/alt776-unit has 2,271 Cargo
+passes, zero ignored. Clippy passed with warnings denied and
+target/python776.log recorded 49 Python passes. target/emb764.log
+covers both plugin languages, C and C++ clients, IPv6 compression,
+duration parsing and file hash callbacks. The isolated reference
+adapter test in target/legacy-check.PawYukMi/test759.log passed 818.
+
+### 2026-12-25 · Transport modes, IP routing and flow options
+
+Same Linux host, release reference 1699232e2e and SV 4419875ec.
+target/compare.FgV5qMPX and target/compare.XBDUb8gm each passed all
+3,070 selected cases on both engines. There were no case skips and
+42 version-specific subtest skips per side. The latter also matched
+674 flow declarations and 313 alerts, 338 ip_proto declarations and
+172 alerts, and 221 transport and protocol comparisons. See the build
+information inside each directory for features and revisions.
+
+The transport checks use 44 captures under five configurations and
+an additional DNP3 port check. They compare event counts per flow,
+application labels, transaction counts and associated alert details.
+They exclude stats, file information, anomalies and event order.
+The reference may have no logger after a parser is disabled. These
+replays use normal initialization, so fatal startup parity for disabled
+loggers remains a separate question. The packet rule checks and their
+flow ID substitutions are described in engine/README.md.
+
+target/survey.mkm95dd7 passed 3,375 cases with 96 skips.
+target/audit816.json compared all shared passes. The single-mode
+stream timeout change resolved the delivery difference for
+issue-8835-pcap-log-oversize-segment. Remaining differences by case
+are 10 delivery, 5 alert metadata, 59 protocol, 10 traffic, 41 file
+metadata, 77 anomaly, 144 event and 170 log presence. These groups
+overlap. A passing SV result alone cannot establish EVE parity.
+
+The next flow variable comparison in target/variables823.log passed
+508 declarations and 115 ordered alerts with metadata. target/var821.log
+passed 100 affected SV cases. target/alt822-unit passed 2,402 Cargo
+tests, none ignored. target/alt822-lint and target/python824.log passed
+Clippy with warnings denied and 49 Python tests. target/unit.YRK22Z4E
+lists 548 ports and 2,286 remaining C registrations, with all 1,482
+Rust registrations accounted for.
+
+### 2026-12-25 · Rule compilation and offline dispatch
+
+The same release reference, host and SV checkout as above were used.
+target/app831.log matched 951 protocol declarations and 153 alerts.
+target/ct848.log matched 344 content declarations, 257 compiled
+rules and 63 alerts. target/fp865.log matched 493 fast pattern
+declarations, 27 text and JSON reports and 83 alerts. See the packet
+rule comparison section of engine/README.md for normalizations.
+
+target/paired867.log passed all 3,070 SV cases per engine. The
+subsequent event check found late HTTP logging in four urgent data
+cases. TCP windows now use the captured sequence space and the byte
+queues use adjusted sequence numbers. target/urg874compare.log matched
+all ten urgent replays against the same reference with packet numbers
+and counters. target/auto874.log passed all 13 affected cases, including
+the large NFS transfers with the shared stream budget. target/mw874.log
+compared single and autofp, including Teredo and fragmented tunnels.
+target/stats874.log checked stats outputs and 12 worker configurations.
+Only counts and workload totals are compared in that matrix. The
+per-worker traffic split depends on the flow hash.
+
+target/alt873-unit and target/alt873-lint passed 2,595 tests, none
+ignored, and Clippy with warnings denied. target/python874.log passed
+49 tests. target/unit.y0XQnrk1 has 735 direct C ports, 2,099 outstanding
+and all 1,482 Rust registrations accounted for.
+
+## 2026-12-25 · Shutdown, rule loading and release checks
+
+The Linux x86_64 run used kernel 7.3.9-arch1-1, rustc 1.100.1, GCC
+16.2.1, reference 1699232e2e7565f30823dbc2964ce0639dc382a1 and
+SV 4419875ec20d86ac1291ff84addab489aa38870a. The release comparison
+uses target/reference-release-1699232e2e. Sanitizer follow-up is deferred.
+See target/compare.e9HlTS8C and the survey versions.txt for feature data.
+
+The clean staged build target/source.qJMcDuGZ passed bare cargo build,
+cargo test and optimization checks with 2,611 tests and none ignored.
+The ordering fixture is included in the clean source list. Staged
+target/release.4nstidnn passed CLI, static, shared, C++ and plugin
+checks. target/emb885.log rechecked the clients and protocol registration.
+Private network namespaces passed multi-device capture, affinity, idle
+expiry, filter, reload, reopen and shutdown under target/multidev.7c5j4p4s,
+target/affinity.hgu9kqyd and target/live.sht35r1d. Static and shared live
+clients passed under target/live-host.tm_u7n3o and target/live-host.y2ub28sv.
+Queued replay, command clients, daemon PID handling and shutdown passed
+under target/socket.1yd8820_ and target/daemon._4hkbm60. NFQUEUE decisions
+matched under target/nfq.b871z7zh. Replacement delivery was unavailable
+for both engines in this namespace and remains unverified.
+
+In the private swap test the same 160,000 input packets produced 20,000
+ordered alerts. One warmup preceded five measured runs per binary.
+Rates include startup. Peak RSS is in KiB. These are local measurements
+of this stage, with no agreed performance threshold.
+
+| Patterns | C packets/s | Rust packets/s | C RSS | Rust RSS | Output |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 840895 | 636218 | 50900 | 15632 | target/swap.pjppyiw_ |
+| 1024 | 790581 | 641748 | 53420 | 17828 | target/swap.sr9y1_uz |
+
+The subsequent parser and TCP changes passed 2,691 Cargo tests and
+Clippy with warnings denied under target/alt893-unit and target/alt893-lint.
+target/python883.log passed 50 tests. target/paired887.log passed 3,073
+SV cases on each build and the extended event comparison. A subsequent
+protocol check exposed a premature ACK that prevented TLS inspection.
+target/protocol892.log matched all 8,632 complete TLS alerts after the
+TCP change. target/dir894b.log matched 333 declarations and 20 ordered
+alerts. target/revision893.log matched all 24 rule loading comparisons.
+
+## December 25 · HTTP and SMTP inspection
+
+The Linux reference, SV revision and toolchain are unchanged from the
+preceding run. target/paired895.log and target/paired904.log passed
+3,073 cases per engine under target/compare.qyvcyn7O and
+target/compare.b2KiRpv7. No case skipped or failed. Each engine skipped
+42 version-specific subtests. target/survey.wntzvjsz processed 3,471
+cases with 3,375 passes and 96 skips. In target/audit904.json the
+shared passes still differ in delivery (5 cases), alert metadata (4),
+anomaly (77), events (142), file metadata (39), log presence (170),
+protocol (57) and traffic (10). Categories overlap.
+
+The next worktree checks passed 505 direction declarations and 29
+alerts in target/dir911.log, 160 SMTP and filestore declarations,
+1,424 ordered alerts and 12 stored files in target/smcheck914.log,
+and 426 SV cases in target/sv914.log. The SMTP checks bind variable
+flow IDs to their owning tuples, retain packet and transaction identity
+and compare attachment metadata and stored bytes separately. They
+cover the file-store enabled and disabled cases on smtp-file-data-01
+and bug-3616-smtp. target/http914.log covers HTTP profile, multipart
+and trailer tests. target/alt914-unit passed 3,173 tests with no ignored
+tests, target/alt914-lint passed with warnings denied and target/python914.log
+passed all 50 checks. target/unit.bcA9hAcI maps 1,302 C registrations.
+The remaining 1,532 are pending, separate from the legacy Rust tests.
+
+### 2026-12-25 · Session, recipient and rule tests
+
+The paired run in target/compare.SjlPwScv passed 3,073 cases per engine
+with 42 version-specific subtest skips on each side. See target/paired914.log
+for the postchecks and the comparison directory for build settings.
+The subsequent survey target/survey.oljilv4y passed 3,375, skipped 96
+and failed none. Against target/survey.hv5uvf62 the audit in target/audit921.json
+still shows differences in 5 cases for delivery, 4 for alert file metadata,
+77 for anomalies, 142 for event counts, 39 for fileinfo metadata, 170 for
+log presence, 57 for protocol and 10 for traffic. These categories overlap.
+
+target/rcpt917.log compares 30 SMTP recipient-limit replays. Both PCRE
+loader probes agreed on all declarations in target/pccli918.log and
+target/pcp918.log. target/co921.log matched 424 content declarations,
+257 compiled rules and 122 alerts. Original payload fixtures cover
+negative distance bounds, cursor preservation and retry counts.
+target/flow934.log matched 674 flow declarations and 313 alerts, and
+123 TCP session declarations and 1,078 alerts. target/sv934.log passed
+993 cases. target/alt934-unit passed 3,477 tests, target/alt934-lint
+passed with warnings denied and target/python934.log passed 50 tests.
+target/unit.mftwzztH accounts for 1,606 of 2,834 C registrations and
+all 1,482 original Rust tests, including the 142 renamed or moved tests.
+
+### 2026-12-25 · UDP pressure, exception policies and threshold decisions
+
+The same Linux release reference and SV checkouts as above passed
+3,073 cases per build in `target/compare.aUDgg5qO` before this change.
+The previous run had one extra zero-time reference shutdown alert on
+ruletype-firewall-95. Ten default, ten autofp and four single-worker
+replays agreed with Rust. The unchanged comparison then passed.
+
+`target/flowmem957.log` compares six reservation settings, 18 policy
+combinations and 100,001 ordered alerts. With hash-size 1, prealloc 0
+and memcap 32,768 the 600 packet replay keeps 110 flows and handles
+270 packets without a flow. On the full input the defaults give 99,190
+flows over time, 2,433 untracked packets and 33,554,248 bytes in both
+engines. `target/check957.log` checks 173 declarations, 666 alerts for
+inline keywords and 1,820 for external directives including the same
+400 blocked packets. See `engine/README.md` for the projections.
+`target/alt953-unit` passed 3,554 tests, `target/alt953-lint` is clean,
+`target/python957.log` passed 50, and `target/unit.T8SDkc74` leaves
+1,154 C registrations. The pressure survey `target/survey.oys4hva5`
+passed 3,375 cases with 96 skips. `target/audit946.json` has four
+delivery differences, down from five. The four depend on the order of
+flows sharing state. Single-worker replays in `target/probe935` matched.
+
+### 2026-12-25 · Packet and stream unit cases
+
+On the same Linux release reference and SV checkout, the flow and
+threshold comparison `target/compare.zJmSDEqB` passed 3,073 per side.
+`target/survey.wyvoicfx` passed 3,375 with 96 skips. `target/audit957.json`
+recorded four delivery, four alert metadata, 77 anomaly, 142 event, 39
+file metadata, 170 log presence, 57 protocol and ten traffic differences.
+Groups overlap.
+
+After the decoder and reassembly changes, `target/reasm977.log` passed
+401 cases. The earlier `target/urg973.log` had three failures on
+`tcp-urgp-02-drop-ips`, `tcp-urgp-07-oob-exceed-limit` and
+`tcp/issue-8978-urgent-default-oob-limit-ips`. Marking a gap for
+a dropped data segment restored HTTP recovery. `target/urg974.log`
+passed the same 156 cases. `target/alt977-unit` passed 3,810 with no
+ignored tests. `target/alt977-lint` passed with warnings denied.
+`target/unit.RUeJiGTw` accounts for 1,932 C registrations and all legacy
+Rust registrations. The 902 remaining C cases still need review.
+
+### 2026-12-25 · Reassembly and per-packet diagnostics
+
+The C release at 1699232e2e and SV 4419875ec on the same Linux host
+passed the paired set in `target/compare.ZlLvki84` with 6,146 passes.
+The independent `target/survey.gdlqzt1s` and `target/survey.lyhvjk3o`
+runs passed 3,375 cases each with the same 96 skips. Audit 988 reports
+4 delivery, 4 alert metadata, 77 anomaly, 140 event, 38 file metadata,
+170 log presence, 57 protocol and 10 traffic differences. These are
+overlapping categories. In particular, the packet comparison exposed
+an extra failed probe on a 16-byte request after shutdown. The corrected
+replay in `target/fin991b-rust` keeps that protocol unknown.
+
+`engine/check_reassembly.py` compares 16 declarations, 18 IDS and IPS
+policy runs, and 47 TCP records. It checks ordered alerts, sequence-space
+sizes, reasons, verdicts, flow totals, IPS decisions and counters.
+For TCP records only the allocator capacity is compared as a bound
+instead of an exact value. Each allocation must cover the data and
+deferred prefix. All other fields within `stream_tcp` and the packet
+counts match. `target/pcap990.log` passed 21 PCAP tests. The unit count
+in `target/alt990-unit` is 3,876 with none ignored. The 39 additional
+streaming-buffer cases exercise Rust equivalents of the storage and
+allocation contracts, without assuming a C tree or C struct layout.
+
+### 2026-12-25 · Session handling and application detection
+
+On Linux with release reference 1699232e2e and SV 4419875ec,
+`target/compare.nd3U4a2A` passed 3,073 per side and the strict checks.
+`target/survey.8wal2up1` and `target/survey.n6_dx29v` passed 3,375 each,
+with 96 skips. Audit 1007 records four delivery, four alert metadata,
+77 anomaly, 140 event, 38 file metadata, 170 log presence, 56 protocol
+and ten traffic differences. The categories overlap.
+
+`target/placement1011.log` matched the receiver and three worker masks,
+priorities, packet and alert counts, and eight stack-size declarations
+and starts. `target/stats1011.log` covers twelve worker profiles.
+`target/compare.NNWViF6K` exposed a missed reassembly limit after a
+change to text protocol detection. Retaining undecided data restored
+the event and all 47 traces in `target/reassembly1018.log`. Prefix
+retention also required skipping NetBIOS setup before checking SMB.
+`target/p1019.log` passed 1,316 after the fix. The independent
+`target/survey.orfqdzy6` passed 3,375 with 96 skips. Audit 1019 has
+79 anomaly, 59 protocol and 36 file metadata differences. The other
+counts are unchanged from audit 1007.
+
+`target/dns1020.log` passed 698 after separating DNS probe allocation
+from confirmation. `target/hh1021.log` passed eight HTTP cases after
+excluding short prefixes, ACKs over missing data and discarded requests
+from the one-direction failure decision. `target/appprot1021.log` matched
+ten TCP sessions, 56 method probes and 128 default and reassigned port
+probes. The Rust suite passed 4,061 tests in `target/alt1021-unit` with Clippy
+clean in `target/alt1021-lint`. The unit inventory is `target/unit.ow4I4Mim`. For
+AppLayerProtoDetectTest15 the Rust test checks the 22 actual C
+registrations. The reference sets the success flag before comparing
+against a stale table that includes unrelated directions and depths.
+`target/python1020.log` passed 50 tests.
+
+### 2026-12-25 · Host state, replacement and queued captures
+
+Linux 7.3.9-arch1-1 x86_64, rustc 1.100.1, GCC 16.2.1. Compared
+the optimized Cargo development profile to the release C build
+`target/reference-release-1699232e2e` without ASAN at
+`1699232e2e7565f30823dbc2964ce0639dc382a1` with SV
+`4419875ec20d86ac1291ff84addab489aa38870a`. The earlier debug
+ASAN issues remain deferred. Paired run `target/compare.kWx7GUyK`
+passed 3,073 cases on each side. The comparison includes 96 reputation
+rules with 189 alerts, 129 bit declarations with 680 alerts and 241
+transport configurations. Host comparisons retain packet timestamps
+and directions and check ownership via a unique tuple per flow.
+`target/survey.dy1y1c_8` matched the C status for 3,375 passes and 96
+skips. `target/audit1030.json` records overlapping case counts of
+4 delivery, 4 alert metadata, 78 anomaly, 139 events, 36 file metadata,
+170 log presence, 54 protocol and 10 traffic differences.
+
+The following changes passed 1,031 HTTP and inline SV cases and 37
+tenant and encapsulation cases. The replacement tests re-inspect the
+actual driver verdict and check TCP or UDP checksums before delivery.
+`check_tenants.py` matched 24 combinations of direct selection, VLANs,
+default policy and run mode. Its six unique source ports identify flows,
+and each alert must link to the right flow ID. `check_directory.py`
+matched both engines in `target/directory.0ng5wp2x`. Both command
+clients passed `check_socket.py` against Rust in `target/socket.9spy2agq`.
+
+Run `python3 -B engine/check_queue.py target/reference-release-1699232e2e/src/suricata target/debug/suricata`
+where Unix sockets work. `target/queue.bhvvsohx` matched two finite
+jobs including tenant ownership, deletion and retention. Rust also
+interrupted a continuous directory job and processed the next tenant.
+The non-ASAN C engine failed with SIGSEGV during reset on the interrupted
+job in `target/queue.y6it7yd0/0/log`. The interrupt sequence remains
+a Rust-only regression. All file removal tests use temporary copies.
+`target/alt1034-unit` passed 4,201 tests and Clippy passed with warnings
+denied. `target/python1034.log` passed 50 harness tests.
+
+### 2026-12-25 · Reassembly, configuration and transfer records
+
+With the reference and SV revisions in PLAN.md, `target/compare.V28icJgP`
+passed 3,073 cases per build. The HTTP/1 file group compared 2,329
+records in 502 tests. The paired probes matched 57 metadata declarations
+and 3,780 alerts, 28 tag declarations and 64 tagged packets, 32
+base64_decode declarations and 46 alerts, 12 worker configurations,
+96 FTP control records, 33 host policy configurations and 52 UDP
+payloads. The fragment probe checks the bytes after reassembly in both
+single and autofp, including a BSD tie following a trim.
+
+`target/survey.zd06_c0l` exposed a missed dotted variable override.
+After fixing this and porting the YAML reader, `target/ycli1048c.log`
+matched 46 CLI statuses and 140 lines of ordered dumps. The comparison
+excludes reference Info, Notice and Warning lines. `target/fch1048c.log`
+matched 32 FTP data records with explicit parent and flow checks.
+`target/alt1048c-unit` passed 4,443 tests, Clippy passed with warnings
+denied and `target/python1048.log` passed 52 harness tests.
+
+`target/survey.z92o_l42` passed 3,375, skipped 96 and failed zero.
+Compare with the same 3,375 reference passes in `target/survey.hv5uvf62`.
+`target/audit1048.json` reports case counts by overlapping category.
+There are 170 log-presence, 77 event-count, 23 fileinfo metadata, 16
+protocol, 16 anomaly, 11 traffic, four delivery and one alert metadata
+differences. An empty FTP transfer in a shared SIP capture accounted
+for 13 resolved cases in each of four categories. The audit covers more
+than the paired event assertions.
+
+### 2026-12-25 · Startup and named tables
+
+On the same Linux x86-64 host, base 1699232e2e and SV 4419875ec,
+`target/paired1055.log` and `target/compare.d1OJm7dq` show 3,073 passes
+on each release comparison side, zero whole-case skips and zero failures.
+The new diagnostics check omits the reference revision and date in the
+banner, the reader thread name on the final capture report and separate
+flow-manager and recycler thread counts. Those duties run on Rust
+workers. It compares the file and inspection totals at Info level and
+excludes other verbose initialization steps. Notice, Warning and Error
+are checked in order. The case list includes invalid configuration and
+rule failures. No sanitizer claim is made.
+
+`target/survey.6bb_gztt` and `target/survey.hv5uvf62` each passed 3,375
+and skipped 96. The overlapping differences in `target/audit1055.json`
+are 11 main log presence, 77 event counts, 23 fileinfo metadata, 16
+protocol, 16 anomaly, eight flow traffic, four delivery and one alert
+metadata. A subsequent run in `target/boot1057-rust` matched the 11 log
+presence outcomes. `target/options1057.log` passed 144 cases and
+`target/meta1058.log` passed 332. `target/apps1060.log` passed 393.
+The extended FTP comparison uses acknowledged data. With unacknowledged
+data at EOF, repeated C runs differed on whether a transaction alerted.
+
+### 2026-12-25 · Protocol inference, logging and header buffers
+
+The release reference and native engine passed the paired suite in
+target/compare.5P7FF8us. check_packet_buffers matched 441 declarations
+and 36 alerts. check_inferred_protocol matched 189 declarations and 156
+alerts. check_app_protocol matched 951 declarations and 153 alerts.
+check_logging_environment matched 54 combinations. check_recipients
+matched the 30 envelope replays, removing only the SMTP debug source
+location. Environment comparisons omit revision stamps and native debug
+locations. At Info level compare the rule and threshold totals, excluding
+internal initialization traces. Lua script locations use the real script
+stack. A malformed output filter aborted the non-ASAN C release in an
+isolated configuration test. Only the native diagnostic is tested for
+that input.
+
+The full survey in target/survey.m1ju66gt matched the pass/skip sets of
+target/survey.hv5uvf62. target/audit1069.json has no missing or extra EVE
+logs, with differences on eight traffic summaries, sixteen protocol
+summaries, four delivery sets, sixteen anomaly sets, 23 file metadata
+sets, one alert metadata set and 77 event sets. Categories overlap.
+This is not record-level parity yet.
+
+### Resource settings and plugin tests on 2026-12-25
+
+At the same source revisions and non-ASAN release reference,
+target/compare.hxW2FRvR passed all 3,073 cases per build and follow-ups.
+target/survey.qnlwb06o matched the 3,375 passes and 96 skips in
+target/survey.hv5uvf62. target/audit1081.json repeated the outstanding
+differences in target/audit1069.json. Passing the SV checks alone does
+not establish equal output records.
+
+Separate paired checks matched 12 core limit settings and diagnostics,
+16 Ethernet history replays, 24 regular log configurations with idle
+rotation and flush checks, and 37 detection settings with 248 alerts.
+The migrated packet keyword module matched 1,600 ordered packet
+decisions. target/kw.DqvF5Gj7 also checked a rejected and an accepted
+tenant reload, VLAN selection and separate logger and destination counts
+for each queued job. The keyword checks target the new API only.
+
+## Independent Cargo build and deployment on 2026-12-25
+
+The platform, source and SV revisions above are unchanged. The separate
+optimized reference is target/reference-release-1699232e2e. The recorded
+unit inventory uses that revision with DEBUG, UNITTESTS and the features
+in engine/legacy/registrations.tsv. The inventory check reads the
+previously generated lists without executing the sanitizer build.
+
+engine/check_build.sh created target/source.BQa94ReD. Both bare Cargo
+commands passed with no src/ application, Makefiles, configure, config.status
+or legacy Rust manifest templates. The manifest check found optimized
+builds of all four binaries. All 4,757 listed tests passed and the
+embedding library exported the expected symbols. The 2,834 C registrations
+include one duplicate name. Of the 1,482 Rust cases, 1,340 have identical
+harness and case names, and 142 have explicit migrations. A separate run
+of 818 original adapter tests also passed.
+
+target/release.ib51wcqz passed staging, archival, CLI and migrated plugin
+checks and shared, static and C++ clients. The private network checks
+used that staged release and the optimized C engine.
+
+| Check | Evidence |
+| --- | --- |
+| Multiple interfaces, pcap and AF_PACKET | target/multidev.jbg1x2iz |
+| Reload, rollback, reopen and shutdown | target/live.rblwmcga |
+| Worker affinity, periodic stats, expiry and control | target/affinity.3y1c3dmb |
+| Inline NFQUEUE decisions | target/nfq.vu_yjg5x |
+| Queued replay, both control clients and ruleset changes | target/socket.pbc2y24j |
+| Detached process and PID overrides | target/daemon._5x4qjoq |
+| Static and shared live host capture | target/live-host.boozb81m and target/live-host.bmkl942c |
+
+The namespace cannot deliver NFQUEUE payload replacement with either
+engine. The host service and network were left untouched. Loading a
+kernel eBPF program has not been verified. The four reference objects
+were opened without attaching them. These deployment checks precede
+the later flow orientation, timeout and HTTP diagnostic changes.
+
+### Protocol inventories and delivery on 2026-12-25
+
+Same host, base and SV revisions as above. The release reference in
+target/reference-release-1699232e2e used the non-ASAN build. The optimized
+Cargo build in target/frames ran the focused checks.
+
+- target/inv-1122.nvnGcoxv and target/checkinv1122.log cover 24 list
+  comparisons, 401 loadable declarations and 431 keyword definitions.
+  Run mode coverage is still a subset, 25 of 61 reference lines.
+- target/survey.n_n42xi5 and target/audit1119.json recorded 3,375 shared
+  passes and 96 skips. No traffic or signature differences remained.
+  Outside the assertions the audit flagged event counts in 72 cases,
+  file metadata in 23, protocol and anomaly data in 12 each, delivery
+  in four and alert metadata in one.
+- target/hp1124.log matched 2,712 ordered hook alerts in 58 replays.
+  target/fp1124.log checked 19 frame replays, including the DCE/RPC
+  transaction records interleaved with alerts and frames. The earlier
+  comparison in target/compare.gZ6k3taP passed both sets of SV assertions
+  but caught DCE/RPC transaction logging ahead of frame alerts.
+- target/st1124.log passed 595 related SV cases. The remaining audit
+  differences need independent follow-up. target/unit.4junxpkm confirmed
+  4,766 registered tests passed, including all legacy migrations. Strict
+  Clippy and 55 Python tests also passed.
+
+### 2026-12-25 · Directional hooks, SMTP and packet limits
+
+Using the same Linux release reference and SV revisions as above,
+target/paired1130.log and target/compare.90Z9zQEE passed 3,073 SV
+cases per build and all follow-up comparisons. The earlier run in
+target/compare.6ghQMtVA caught a second transport check on HTTP
+candidates selected by the shared port group. The replay now matches
+all 505 direction declarations and 29 alerts. The repeated full survey
+in target/survey.84i0u0gc and target/audit1130.json had the same
+differences and skips as target/audit1119.json.
+
+The subsequent target/hp1136.log passed 12,019 alerts on 183 replays
+across the 36 advertised protocols. This includes 6,039 SMTP alerts in
+52 replays of 48 unmodified SV captures. Check the README for timeout
+ordering and timestamp handling. target/unit.fic3z47u verified all
+4,773 Cargo tests, including the legacy migrations. Strict Clippy and
+55 Python tests also passed. These checks use the optimized local build,
+separate from the earlier clean deployment.
+
+### 2026-12-25 · Linux startup, queue ownership and capture
+
+The same Linux reference and SV revisions apply. target/paired1136.log
+and target/compare.9Ao8JTX1 recorded 3,073 cases per build and all later
+checks passed. target/compare.CErubm83 repeated the paired passes, then
+found an intermittent smtp-errors timer difference. In 36 reference
+replays in target/hookrepeat.mlwu9cap, all 2,340 alert bodies and the wire
+sequence agreed. Eight alerts in four runs used an asynchronous timeout
+without a capture index. An additional 48 runs with long timeouts in
+target/hookrepeat.r2utr2_m matched the complete 65 records. See the README
+for the comparison rules. target/hp1157.log matched 12,084 alerts over
+184 replays. target/survey.v3tw5tn1 passed 3,375 with 96 skips and the
+audit1150.json differences were unchanged from audit1136.json.
+
+- target/checkinv1144.log matched the complete 61-line run mode list,
+  per-build support labels, 401 declarations and 431 keywords.
+  target/cli1150.log covers queue ranges, repeated -q, mixed -i and
+  --af-packet, explicit and missing interfaces and configuration dumps.
+- target/live.0cdwjsrb passed all eight live configurations per build,
+  including automatic control socket activation and service readiness.
+  target/install1156.log verified the relocated CLI and client with
+  an installed classification, implicit YAML and two readiness addresses.
+- target/nfq.9kqj4dl2 matched single and multiple queues, ordered workers,
+  autofp, incomplete batches, repeat and route marks in private namespaces.
+  Both builds still skipped replacement delivery. target/xdp.czugwovu
+  reached UMEM creation on loopback and veth. The 16 MiB region exceeded
+  the 8 MiB locked-memory limit. Both returned ENOBUFS. The libxdp ring
+  unit test ran in memory. Live AF_XDP packet delivery remains unverified.
+- target/land1156.log matched four process-limit and six Landlock access
+  configurations and preserved an existing external dataset across save.
+  target/unit.j79hsa08 reconciled all 4,785 Cargo tests. The previous
+  registry check covered 4,784 before the Landlock configuration test.
+
+### 2026-12-25 · Installation, replay and transaction decisions
+
+The Linux x86_64 comparison used 7.3.9-arch1-1, rustc 1.100.1, GCC 16.2.1,
+Suricata 1699232e2e7565f30823dbc2964ce0639dc382a1 built in release mode
+without ASAN and SV 4419875ec20d86ac1291ff84addab489aa38870a. Build options
+are in target/compare.EBDnnhnZ/build-info.txt. These are local run names.
+
+- target/paired1157.log passed 3,073 cases on each build and the follow-up
+  checks. target/survey.5zdlytkc passed 3,375 with 96 skips and zero
+  failures. target/audit1157.json tracks extra event differences outside
+  the assertions. A passing SV verdict alone cannot establish equivalence.
+- target/source.mprKyD49 built four optimized binaries and ran 4,785 tests.
+  The adapter suite passed 818 tests in target/legacy-check.PawYukMi.
+  target/noxdp1157-check compiled all targets without libxdp.
+  target/release.yoz_dv9j passed relocation, archive, plugin and static
+  and shared library checks. Both linked live examples passed. Private
+  capture, multiple interfaces, placement, queues, socket and daemon
+  checks passed within the platform limits above.
+- target/swap.5pu0jxjp replayed 160,000 packets over 200 flows with 20,000
+  matching ordered alerts. Five-run median rates were 843,956 packets/s
+  for C and 388,352 for Rust. Peak RSS was 50,716 and 16,472 KiB. Startup
+  was 29.854 and 12.153 ms respectively. With 1,024 patterns the rates
+  were 798,417 and 383,642 packets/s and peak RSS was 53,316 and 18,500
+  KiB in target/swap.64tuilst. These measurements predate the datagram,
+  timestamp and writer changes. They do not establish a throughput target.
+- The Cargo version floor follows the locked dependencies. Rust 1.85
+  rejected the graph in target/msrv1158.log. Rust 1.89 passed 4,785 tests
+  in target/msrv89-test.log. Sphinx built HTML and man pages in
+  target/doc1158. All 400 keyword links and 399 rule examples passed with
+  the native binary after repairing seven examples that also failed in C.
+- target/transaction-actions.fp0f379g compared 48 DNS and SSH cases and
+  233 records. target/nfq.yuoeszcq verified two separate inline policies
+  with both binaries, each accepting two datagrams and blocking one.
+  target/unit.9el0r14d reconciled 4,788 tests including the timestamp cases.
+  target/alt1168-lint passed strict Clippy.
+
+### 2026-12-25 · Capture policy, host state, SMB and staged SV
+
+Same reference, SV checkout and host as the preceding Linux run. The
+implementation changes are uncommitted in rust-rewrite/v1. Recorded runs
+use the release reference in target/reference-release-1699232e2e. Each
+survey stores its revisions, platform and build information in versions.txt.
+
+- target/capture-diagnostics.zvxo7msg compared 16 directory, host-mode
+  and checksum cases. The sample includes valid and invalid TCP packets
+  at the automatic checksum decision boundary. target/pass-logs.ktqxfvds
+  covered 34 pass decisions on 15 captures. All 11 reject SV cases passed.
+  The reassembly policy check also covers exception pass-flow handling.
+- target/host-limits.ymmvcuhg covered 25 host and IP-pair configurations.
+  The budgets charge the reference x86-64 layout and independently recycle
+  old entries. target/pcap-ring.ujik1c6r checked 30 restarts including
+  numeric collision suffixes, LZ4, file replacement and directory input.
+- target/smb-tx.i4seu0s6 compared 14 SMB configurations including explicit
+  and absent detection ports, long timeouts and RPC stub caps. It matched
+  15,156 transactions, 284 file events, 269 anomalies and 57 flows. The
+  default timer comparison checks event time against the corresponding
+  flow, excluding the timer packet number and absolute time across builds.
+  The long timeout comparison retains both. The large single-flow replay
+  now matches 2,251 SMB1 records and 37 file events.
+- target/compare.YD6mN9Uj passed 3,073 SV cases per build. In the additional
+  hostbits checker the C reference changed two IP-pair decisions in autofp.
+  target/hosts1204.log repeats that fixture against the C single-worker
+  result. Both binaries matched in 15 of 15 single-worker runs. Rust
+  matched in all 60 autofp runs. C matched in 58, differing on packet 5
+  once and packets 2 and 6 once. Keep the strict paired check. A dedicated
+  test now fixes the expected deadline at exactly 2.400000 seconds after
+  a first set at 0.400000 seconds and a second set at 1.200000 seconds.
+- target/survey.wo_sahwz passed 3,375 cases and skipped 96.
+  target/audit1195.json records 15 cases with event differences, including
+  six anomaly and nine protocol cases. Four cases differ in delivery,
+  19 in file metadata and one in alert metadata. There are no remaining
+  signature or traffic differences in this comparison. Groups may overlap.
+  Staging the Cargo binary and the SV source probes separately in
+  target/survey.lhh4xhwd gives exactly the same 3,471 case dispositions.
+  Strict mode fails unaccounted, deferred and failed cases.
+- target/alt1200-unit passed 4,799 tests. target/alt1200-lint passed
+  strict Clippy. target/python1201.log passed 60 runner tests. The separate
+  documented Lua registration test passed in target/dig1201-unit. Three
+  independent loopback namespaces in target/isolated1201.log exercised
+  live capture, affinity and NFQUEUE without a reference binary. Inline
+  replacement delivery still needs the previously noted kernel support.
+- On this Linux host the x86_64-pc-windows-gnu target linked the four
+  executables and the workspace test binaries against Npcap SDK 1.06
+  Lib/x64/wpcap.lib. See target/winlink1198.log and target/wintest1200.log.
+  No Windows runtime result is implied. The default static musl target
+  type-checked with warnings about omitted shared libraries. It does
+  not establish full embedding or shared-plugin support.
+
+### 2026-12-25 · Wire decisions, application statistics and shipped files
+
+The comparison remains on Linux 7.3.9-arch1-1 x86_64 with Rust 1.100.1,
+Suricata 1699232e2e7565f30823dbc2964ce0639dc382a1 and SV
+4419875ec20d86ac1291ff84addab489aa38870a. Use the release reference in
+target/reference-release-1699232e2e. See target/compare.gAXWKVUq/build-info.txt
+and target/survey.ld5e7x0q/versions.txt for both feature reports. This is
+the uncommitted rust-rewrite/v1 tree. ASAN checks remain deferred.
+
+- target/compare.90Z9zQEE passed 3,073 cases per engine and the follow-up
+  checks. The 510 firewall cases now compare ordered protocol, file and
+  stream records, including timestamps, delivery packets and flow identity.
+  Region capacity can differ but must cover consecutive and deferred data.
+  Reused flow IDs require a unique packet and corresponding flow. The
+  comparator rejects ambiguous associations. target/r1209.log checked
+  16 reassembly declarations, 18 policies and 47 TCP traces.
+- target/shipped1229.log matched the 473 active rules in all 33 distribution
+  files with the optional parsers enabled, plus 36 CLI and YAML rule-loading
+  cases. Both staged and installed copies are checked. target/evt1237.log
+  matched 185 ordered records (including 101 file records), 23 flows,
+  application statistics and five decoder threshold modes. The new tests
+  include MIME bounds, SIP, malformed datagrams, FTP names and ENIP
+  transaction limits. target/legacy-check.PawYukMi/test1227.log passed
+  818 legacy adapter tests.
+- Registration, detection-only modes and transport-specific counters now
+  follow the configured parsers. TCP accounts for reversed probes,
+  incomplete peer detection, failed upgrades, parser failures and stream
+  gaps. A dropped transaction may still have a visible ID. An aborted
+  parser delivery need not advance the cumulative transaction counter.
+  SMB closes unanswered pipe calls at the server reassembly depth, including
+  when a filestore match reapplies the configured TCP depth. Enabling SMB
+  EVE for filestore-filecontainer-smb produced 2,183 transactions and 37
+  file records on each build in target/cmds.0beNLv4k.
+- All 3,375 shared passes and 96 skips matched between the C survey in
+  target/survey.hv5uvf62 and the staged Rust run in target/survey.ld5e7x0q.
+  target/audit1246.json compared 2,399 application counter trees without
+  excluding zero counters or normalizing any values. No differences in
+  those trees, signature outcomes or traffic counts. Ten cases differed
+  in event counts, six in anomalies, four in protocols, 16 in file metadata,
+  one in alert file metadata and four in delivery. Groups overlap.
+  target/f1248.log retested 343 cases after the FTP, SMTP, SSLv2 and
+  CONNECT changes. Three protocol and two anomaly differences cleared.
+- target/compare.gAXWKVUq passed the 3,073 paired SV cases per build.
+  The additional comparison found ten TLS connection state changes from
+  tracking encrypted streams past the last inspected record. An uninspected
+  wire edge must not constrain the peer's ACK. target/exchange1249.log
+  retested all ten exchange cases against the same C run. All matched.
+- target/ftp-workers.8_49mkjj repeated sip-request-line. The mixed SIP
+  capture includes a PASV transfer immediately closed without file data
+  after a 550 RETR reply. Depending on which connection is expired first,
+  C may classify that flow or retire the control session's expectation.
+  C counted one ftp_data and one failed_tcp in 4/6 single and 11/20
+  autofp runs. The other runs counted neither. Rust consistently counted
+  both. The paired comparison admits the alternate C result only for the
+  same empty connection with the same endpoints, times, packet counts,
+  bytes and flags, the same negotiation and failure, and matching
+  directional labels and counters in a second C log. All other counters
+  must match directly. target/app1250.log matched 2,208 paired logs with
+  three such cross-checks. The survey audit still reports raw differences.
+- target/alt1248-unit passed 4,811 Rust tests and target/alt1248-lint
+  passed Clippy with warnings denied. target/python1250.log passed 64
+  Python tests. Debian 13 i686 passed 4,807 tests in target/ial1247.log
+  before the last three Rust tests were added. See [CI.md](CI.md) for
+  the job mapping. Local container results do not certify hosted runners.
+
+### 2026-12-25 · TCP probe boundaries, ranged files and local log consumers
+
+The platform and source revisions are unchanged from the header. The
+release reference remains the non-ASAN build. target/paired1250.log in
+target/compare.75e0H1ki passed 3,073 SV tests per binary, 2,208 paired
+application counter trees and the follow-up checks. These measurements
+predate the range and socket work. The later comparisons use the same
+references. The priority is still to finish the port before sanitizer
+follow-up.
+
+- On POSIX, survey.py --strict now stages etc/schema.json and requires
+  active validation. Do not treat earlier Rust surveys missing the schema
+  as schema passes. target/survey.ekd78h2k (development checks) and
+  target/survey.gchanrdn (optimized build, before the unified range table)
+  each passed 3,375 cases and skipped 96. Against target/survey.hv5uvf62,
+  target/audit1274.json matched the 2,399 final application counter trees,
+  all signature, protocol, traffic, anomaly and file metadata projections.
+  The remaining event count difference was verbose engine records in
+  datasets-absolute-allowed. The audit counts Config and Perf messages
+  about differing worker, allocator and internal initialization details.
+- target/delivery.5t22xo01 ran datasets-pcrexform, datasets-lua-01,
+  subslice-01 and detection_filter-ids-by-flow-vs-by-src with the same
+  inputs and configuration for both engines. The one-worker runs matched
+  the alert signatures, packet, endpoints, transaction, direction and
+  attached file sizes and states. Ten autofp repeats produced 2, 10, 5
+  and 3 distinct C assignments respectively. Rust produced one assignment
+  each. Exact C and Rust assignments overlapped except for the 43 Lua
+  alerts, where all ten C runs differed from one another. The alert
+  metadata difference in subslice was the association with the connection
+  closing the range. Keep the raw multi-worker differences visible.
+- check_detection_sessions.py adds 504 one-sided TCP captures across
+  default and reassigned ports. Compare directed endpoints, packet counts,
+  application labels and the full application flow counter map. A missing
+  inverse probe, response-only parser and acknowledged reset prefix have
+  different outcomes. target/fr1269.log passed all 20 focused cases,
+  including both accepted server reset variants. The later TLS checks
+  exercise both SSLv2 record lengths and repeated record diagnostics.
+- target/so1273.log verified 12 local Unix output cases. Compare fast text,
+  EVE order, packet numbers and flow relationships, and stats snapshots.
+  Confirm one datagram per record and compare local EVE with a regular
+  file from the same run. Missing and replaced receivers, and rejected
+  threaded socket configurations are covered. No system listener or
+  external collector is used. target/el1272.log and target/le1271.log
+  passed 54 engine logging cases and 54 environment combinations.
+- The Rust test YAML now sets the global stats defaults used by the C
+  distribution. This keeps the legacy stats.log warning restricted to
+  legacy configurations. target/et1276.log verified both ET Open warnings.
+  target/paired1276.log passed 6,146 SV invocations and the 2,208 paired
+  application counter checks. A later modbus cap-3 hook differed at alert
+  86 in packet number and timestamp. target/hook1276re.log passed the
+  complete hook suite. In target/hookmod.4r5_wazn, all 25 runs per engine
+  reported 89 alerts and the same shutdown cursor at packet 99.
+- target/rh1282.log passed 12 HTTP range inspection scenarios, 192 file
+  and sidecar comparisons and a 90,112-byte HTTP/2 object. Single mode
+  compares complete file metadata, IDs, signature IDs, delivery packets,
+  directions and flow bindings. With autofp, verify the closing flow and
+  packet locally, then compare the complete bytes and stable attributes.
+  Ignore independently allocated storage IDs and the closing transaction
+  across workers. Missing objects, sidecars or broken IDs still fail.
+  target/fr1279.log passed 1,107 HTTP, file and Lua cases. target/alt1282-unit
+  passed 4,819 Rust tests. Strict Clippy and 65 Python tests also passed.
+
+### 2026-12-25 · Worker ownership and Ethernet forwarding
+
+- target/compare.NzaEZqom and target/paired1282.log completed the paired
+  run, including 3,073 cases per engine and 2,208 default counter checks.
+  target/survey.1llbu405 and target/audit1282.json agreed with the
+  3,375 passing cases, 96 skips and 2,399 application counters in the
+  release survey. After changing TCP worker selection the same comparisons
+  held in target/survey.388e7ero and target/audit1286.json. The four
+  delivery differences, one alert metadata difference and verbose
+  dataset startup logs were unchanged.
+- target/fw1286.log checked 30 threaded FTP runs and 128 HTTP flows
+  between one address pair. Compare all events per flow, preserve
+  order within each flow, map IDs to endpoints and bind transfers to
+  the logged parent. Check the shutdown clock against observed flow starts
+  and ends. Both directions must use one writer per flow. Use single-mode
+  C as the reference for complete transfers. C autofp can deliver data
+  before the control ACK. Across three C autofp samples of each active and
+  passive upload and download, the transfer record count ranged from
+  zero to two. Single mode reported three in each case. target/st1286.log
+  checked 12 reader configurations. target/hr1286.log repeated all
+  multi-flow range inspections and storage checks.
+- target/paired1286.log completed all paired SV and application counters.
+  A subsequent Modbus hook check again differed at alert 86 in pcap_cnt
+  and timestamp. target/hookmod.bqaiodj_ preserved 176 C runs and 54
+  native runs with packet-alert-max=3. All 54 native and 168 reference
+  runs delivered the four timeout alerts at packet 99. Eight reference
+  runs expired the connection with no packet index. Only their position
+  among wire alerts, timestamp and lack of a packet number changed.
+  engine/check_hooks.py now requires an identical reference execution
+  in that situation and also checks expiry-at-eof.
+- target/packet-copy.wxhg8sm3 matched both directions for workers with
+  one and two threads per interface and autofp with one reader per
+  interface. Two internal veth pairs join two private network namespaces.
+  Disable UDP TX offload on the disposable endpoints so completed wire
+  checksums reach both receivers. Each tap run forwarded all four packets.
+  Each IPS run accepted two and blocked two by signature, preserving one
+  flow for the allowed request and reply. Check observed datagrams, input
+  interfaces, action, flow associations, directional counts, bytes, full
+  application and IPS counters, kernel counts, send errors and loss.
+  The Rust worker path holds the original frame across dispatch. libpcap
+  selects ring layout and provides the already bound peer descriptor.
+  Pair setup requires reciprocal devices and equal thread counts.
+  Mixed IPS and tap/IDS configurations are rejected, even when the
+  reference falls back to IDS. Device loss and recovery, physical NIC
+  offloads and line-rate behavior need separate validation.
+
+```sh
+export PARENT_NETNS=$(readlink /proc/self/ns/net)
+unshare --user --map-root-user --net python3 -B engine/check_packet_copy.py \
+    target/reference-release-1699232e2e/src/suricata target/frames/debug/suricata
+```
+
+The optional reference can be omitted in CI. With no arguments the script
+runs the native checks against SURICATA_BIN_DIR or target/debug.
+target/alt1291-unit passed 4,823 tests and target/alt1291-lint passed
+strict Clippy. target/python1293.log passed 66 Python tests.
+
+### Operator options and memory budgets, December 25
+
+Same Linux x86-64 release reference 1699232e2e and SV 4419875ec.
+The reference was built without ASAN. The worktree remains uncommitted.
+
+- target/compare.CwvE7lYr and target/paired1301.log completed 3,073 cases on
+  each build and all paired helpers. The inventory records 83 option forms
+  and 629 stock configuration nodes. All 789 parsing cases, 10 closed-pipe
+  reports, 16 ordered dumps and seven effective file and filter selections
+  passed. target/packet-copy.7yywivq9 repeated all six tap and IPS cases.
+- target/clicity.HugZydl0 adds 32 rule and threshold startup cases and two
+  replays that require one valid signature to fire and two rejected rules
+  to be counted. The reference permits a later override of fatal validation.
+  It skips threshold validation without any signature files. A missing
+  threshold file produces a warning, even during configuration testing.
+- target/settings1306b.log passed 65 settings and 25 ordered replays with
+  threshold counters. The reference charges 64 bytes per hash row and 168
+  bytes per threshold record on this build. At 256 rows and 1,000 reserved
+  trackers the minimum is 184,384 bytes. A distinct-port bitmap fits at
+  192,576. The checks exercise both sides of these boundaries and the
+  256-entry cache limit. With a 200-source workload and space for two
+  bitmaps, both engines counted 198 failed bitmap allocations.
+- target/survey.5t0mdy1h and target/audit1305.json passed the same 3,375
+  cases and skipped the same 96 as target/survey.hv5uvf62. The application
+  trees matched in 2,399 logs. Four delivery differences, one associated
+  alert metadata difference and one diagnostic log difference remain as
+  described above. The workspace passed 4,832 Rust tests and strict Clippy.
+
+The coverage table describes where to check a setting. Full equivalence
+remains open for deployment-specific options, including active reject
+transmission, host-specific features and unsupported output combinations.
+Under heavy threshold pressure the reference may discard a tracker in a
+different order. Memory charges reflect the paired 64-bit Linux layout.
+The memory accounting constants on 32-bit targets need separate validation.
+
+### 2026-12-25 · Resource limits, field coverage and flow performance
+
+Same Linux host, release reference 1699232e2e and SV 4419875ec as above.
+The local branch is rust-rewrite/v1. No ASAN run is counted here.
+
+- target/compare.612PaoJW passed 3,073 cases on each side and all 2,208
+  paired application counter checks. target/frr1309.log covers 10 startup
+  cases, 72 fragment pool replays and six timed lookups. target/xff1311.log
+  covers 72 EVE and stored HTTP file comparisons. The settings checks
+  matched 65 startup cases and 31 replays. configuration-cases.tsv
+  records 629 template nodes. Of 378 leaf paths, 311 have runtime pointers,
+  59 are inactive in this build, seven are partial and one is metadata.
+- The inventory covers 36 application protocols, 401 loadable frame and
+  hook declarations, 431 keyword definitions and 61 runmode lines.
+  target/inv1318.t9MFAFbp checked the standalone engine. Set preserve_order
+  directly on its serde_json dependency. Relying on suricatasc to enable it
+  changed field order in a package-only build.
+- target/survey.kiekbsfr and target/audit1315.json passed 3,375 shared
+  cases, skipped the same 96 and matched all 2,399 app_layer trees.
+  target/records1319.json is the first whole-record diagnostic. Of 1,263,914
+  reference and 1,263,826 Rust non-stats records, 339 cases had content
+  differences. Seven additional cases differed in ID relationships and
+  81 in order within an ID. This broader check includes diagnostic logs,
+  capture times and paths. It requires follow-up even when SV passes.
+- target/ptime1318.log timed nine alternating runs after warmup on CPU 10
+  with the 160,000 packet service workload. The Rust baseline median was
+  309.3 ms and the updated build took 246.3 ms. This isolates the flow
+  admission, expiry and EVE changes. Use check_swap.py for a staged C and
+  Rust comparison. It reports launch to first complete alert as observed
+  by a reader polling at 0.5 ms intervals, configuration test time,
+  peak RSS, throughput and offline packet loss. Compare every alert in
+  order and each final flow by its ID in order of first alert. IDs are
+  local to a run. Shutdown order among different flows may vary.
+
+## Session limits, EVE delivery and native boundaries
+
+The host, compiler, source revisions and release reference at the top of
+this document apply. Local working copies include uncommitted changes.
+The reference uses release optimization without ASAN. ASAN work is
+deferred until after the port.
+
+- target/paired1350.log and target/compare.ja2Uz3vQ record 3,073 passes
+  per build and all 2,208 application counter trees equal. This includes
+  the 11 offline rejects. The protocol checker compared 743 declarations
+  and 965 DNP3 alert deliveries. Flow alert state now reflects DNP3
+  transaction hits, with independent per-direction alert limits.
+- target/eptest1359.log matched 259 replay pairs and 56 startup rejections.
+  Added per-worker TCP stream reserves, shared cap accounting, session
+  failure policy and inherited midstream actions. A disallowed pickup
+  does not install TCP flags, state or reassembly regions. With pickup
+  enabled the reference registers the pass-flow midstream counter even
+  when the master policy supplies another action. The 32-bit slot charges
+  still need a runtime reference check on corresponding C targets.
+- The defrag limit checker keeps all 72 ordinary replays and six timed
+  lookups. In two timed cases the reference's final tracker count can
+  reflect whether the last retirement was included before shutdown.
+  In 32 runs each, 28 included it and four did not. Rust consistently
+  includes it. Check that exact range only in those cases.
+- target/source.eFu7hPAz built without the historical engine, configure,
+  Autotools or generated Rust manifests. The optimized bare build and
+  4,846 tests passed. Cargo reported 412 project inputs and 149,513 Rust
+  source lines. The AF_XDP adapter and header accounted for 150 lines
+  and its C test 57 more. That gives 99.86% Rust with test code included.
+  target/release._psq9tns passed staging, plugin cleanup and the shared,
+  static and C++ client tests. Production HTP now forbids unsafe code.
+- target/survey.7ak8ddpl passed the shared cases. target/audit1356.json
+  matched all 2,399 final application counter trees. target/records1356.json
+  reports 291 cases with record differences, one with ID associations,
+  three with within-flow order, four with order on reused IDs and eight
+  with linked-flow order. target/survey.ithgy575 repeated the C release.
+  target/crepeat1359.json records 162 C-to-C differences including 151
+  cases also flagged against Rust. Overlap alone does not establish that
+  a Rust difference is benign. Keep comparing the changed fields.
+- Subsequent focused runs passed 236 NFS, SMB and policy cases, 929
+  HTTP/TLS and related cases, 141 mail cases and 225 HTTP/2 and firewall
+  cases. These exercise transaction order, paths from HTP, TLS over
+  HTTP CONNECT, URLs extracted from decoded attachments and inspection
+  of request headers before response data arrives at shutdown.
+
+## Packet delivery and event comparison on 2026-12-26
+
+Source, SV, Linux and toolchain are as above. This comparison uses the
+non-ASAN C release. Keep the sanitizer checks separate for follow-up.
+Where the configured reference prefix is absent, provide the original
+classification.config and reference.config at that prefix inside a private
+mount namespace. This leaves the operator files and the host unchanged.
+
+- target/survey.49vjem67 passed 3,375 cases and skipped 96. Compared
+  with target/survey.hv5uvf62, target/audit1386.json matched all 2,399
+  final application counter trees. target/records1386.json flagged 188
+  content differences, one association, four shared-ID order differences
+  and eight linked-flow order differences. No other within-flow order
+  differences were isolated. Of the 201 flagged cases, 54 had no flag
+  in the repeated reference run. This comparison retains every timestamp.
+- Changes include request and response EOF order, HTTP/2 frame selectors,
+  file closure at HTTP limits, stream alert payloads and packet metadata,
+  LDAP and IMAP gap handling, TLS stream diagnostics, frame delivery and
+  SMB transaction lifetime. The replay clock now accounts for untracked
+  traffic assigned across worker queues. A separate SMB comparison
+  (target/smb1392.log) checked 14 cases, 15,156 SMB records, 269 anomalies,
+  284 file records and 57 flows.
+- target/ord1394.log passed 231 focused cases after the SYN/ACK and TLS
+  changes. Rechecking threshold-rule-flow-backoff removed six spurious
+  encrypted handshake diagnostics. Logging packet indices and timeout
+  reasons in that case still differ. Use separate output trees for SV
+  cases with identical basenames. The full survey does this automatically.
+
+### File delivery and repeat comparisons, 2026-12-26
+
+Same reference 1699232e2e7565f30823dbc2964ce0639dc382a1, release
+without ASAN, SV 4419875ec20d86ac1291ff84addab489aa38870a, Linux
+7.3.9-arch1-1 x86_64, Rust 1.100.1 and GCC 16.2.1. Use the installed
+reference data or mount its configuration, classification and reference
+files privately for the paired checks. The absolute-path survey uses
+an isolated /tmp and disabled networking.
+
+* Against C target/survey.hv5uvf62, target/survey.bu797zs_ passed 3,375
+  and skipped 96 with all 2,399 application counter trees matching.
+  target/records1398.json flagged 177 cases. Of 1,263,914 C and
+  1,263,826 Rust non-stats records, the count difference came from
+  dataset diagnostics. Changes include TLS 1.3 early data, the first
+  response file on a retransmission, HTTP EOF direction after a reset
+  and escaping raw HTTP, multipart and NFS filenames.
+* target/var1398.json retained all 177 flags and found 111 after the
+  secondary comparison in audit_variation.py. Comparing the same C
+  run to target/survey.ithgy575 flagged 162 cases and left 102
+  (target/varrepeat1399.json). Single-mode runs on a focused selection
+  had 215 shared passes and 136 strict flags, 128 after projection
+  (target/varsingle1394.json). These counts cannot be subtracted to
+  measure parity. Inspect packet sources, logger contents, reasons,
+  parent and transaction associations and delivery order independently.
+* Subsequently matched 18 capture diagnostics, 15 SMB comparisons
+  including the five files in smb2-file-hash-vbs-attachment, 25 Lua
+  configurations and 27 Lua replays. EVE pcap_filename now follows
+  each input including shutdown records. SMB allocates the logged
+  file ID on first inspection. HTP distinguishes rule visibility of
+  request line flags from anomaly delivery at the header update.
+* target/cli1409.log matched 789 argument cases, ten closed-pipe reports
+  and 16 ordered configuration dumps. The MTU comparison removes the
+  source location from that diagnostic and keeps interface and value.
+  target/inv1409.log matched 431 keywords and 61 runmode lines.
+  target/eng1409.log and target/env1409.log matched 54 configurations
+  each. Errors use stderr and warnings use stdout. The CLI avoids
+  duplicating an already reported rule failure. Rust retains restricted
+  Lua host access. An interface MTU lookup does not enable active reject
+  transmission.
+
+### NIC settings, shutdown ordering and TCP replay, 2026-12-26
+
+Same 1699232e2e C release without ASAN, SV 4419875ec, x86_64 Linux
+7.3.9-arch1-1 and compilers as above. The first startup diagnostic
+change repeated a firewall error on stderr. All 13 affected cases passed
+after routing failures through the same reported-error path as packet
+rules. Clean target/source.QHNwKcrb passed the release build, archive
+version and dependency checks, bare tests and export audit. The native
+audit recognizes only the exact development metadata inputs and checks
+the format of SOURCE-REVISION. The Python suite passed 84 tests.
+
+* target/offload.o07t0ze4 compared features before, during and after
+  eight PCAP and AF_PACKET runs on isolated veth pairs. Both builds
+  agreed for missing, yes, no and invalid settings. A previously
+  disabled feature stayed off. Two Rust startup failures after setup
+  restored the original features. Reproduce from the worktree with
+  PARENT_NETNS set to the current network namespace link as shown in
+  engine/README.md, adding both binaries to check_offload.py.
+  target/multidev._ex_liio, target/live.dedvegx0, target/affinity.ahhiq0b0
+  and target/packet-copy.8km4el9u passed multi-device, reload, affinity,
+  idle expiry and six AF_PACKET tap and IPS configurations.
+* target/survey.crza18re flagged 173 cases with four shared-ID ordering
+  differences. target/survey.2nvlfa11 flagged 169 after lookup and
+  shutdown changes. The final protocol ordering adjustment preserves
+  the mixed UDP, ICMP and TCP unit case. In target/survey.gek72etj,
+  3,375 cases passed and 96 skipped. All 2,399 application-layer
+  counter trees agreed. target/records1415.json retained 171 flags
+  across 1,263,914 C and 1,263,826 Rust non-stats records. No missing
+  outputs, within-flow or shared-ID order changes. There were 163
+  content differences, seven linked-flow order differences and one
+  relationship difference. target/var1415.json retained 98 cases after
+  projection. The four alert delivery cases and one metadata case
+  remain in target/audit1415.json. The C repeats also varied at these
+  shared dataset, file range and threshold decisions.
+* target/frag-rep1414.log records 40 runs per binary and mode (single
+  and autofp) with max-frags=2, after one paired C run sampled no
+  retired trackers. All 160 repeats reported three manager timeouts,
+  197040 bytes and the same two alerts. The check remains strict.
+* target/raw1415.log matched 76 TCP rule replays with raw inspection
+  toggled, chunk sizes 1 through 4096, and ordered or out-of-order
+  data. target/reass1415.log passed 16 declarations, 18 policy replays
+  and 47 traces. target/except1415b.log matched 295 replay decisions
+  and 60 startup rejections, including separate stream.drop-invalid
+  and stream.inline settings. The Rust tests and strict Clippy passed.
+
+### TCP reservations and SMB lookup eviction, 2026-12-26
+
+Reference 1699232e2e7565f30823dbc2964ce0639dc382a1, release without
+ASAN, and SV 4419875ec20d86ac1291ff84addab489aa38870a on x86_64
+Linux 7.3.9-arch1-1, rustc 1.100.1 and GCC 16.2.1. The preceding
+optimized paired run in target/paired1415.log passed 3,073 cases per
+build. For the following focused checks the Rust executable used the
+target/frames development build with engine optimization disabled.
+
+* check_segment_pool.py matched 197 startup, allocation and delivery
+  comparisons. The first implementation held segments too long in
+  bug-9342. After ACK pruning the replay agrees on 12,240 bytes,
+  725 pool allocations and two cache hits. Survey 1rsexpnm passed
+  3,375 with 96 skips. All 2,399 application counter trees matched.
+  Of 1,263,914 reference records, Rust had 88 fewer engine messages
+  in datasets-absolute-allowed. The strict audit flagged 165 cases,
+  99 after the separate variation analysis, with no within-flow or
+  shared-ID ordering flags. Repeat run ithgy575 against hv5uvf62
+  flagged 162 and 102 respectively. Keep the raw and reduced results.
+* check_flow_report.py matched 106 startup reports. The exception suite
+  matched 351 replays and 60 startup rejections. Checksum and directory
+  coverage added 22 comparisons. The two logging suites passed 54 each.
+* check_smb_transactions.py matched 27 pairs in smb-tx.ffop64xe, with
+  37,379 SMB, 599 anomaly, 751 file and 94 flow records. The suite
+  exercises capacity one for each cache on SMB1 and SMB2 and capacity
+  two for selected tables. The long trace uses extended TCP timeouts
+  to compare packet numbers, timestamps, trigger and transaction ID
+  through shutdown. In addition 110 unmodified SV cases passed.
+  The one-entry DCE/RPC fragment setting did not change this corpus.
+  Separate runs without the SV transfer settings showed differences
+  on smb-length-5786 and smb1-ooo-read-queue. Keep these separate
+  from the unchanged SV baseline.
+
+### Startup reports, scheduling and shared state on 2026-12-26
+
+The native Linux x86-64 comparison uses reference 1699232e2e and
+SV 4419875ec as above, with ASAN deferred. These results use the
+unmodified SV files. Run the additional Python comparisons from the
+source root, passing the C release and Rust executable in that order.
+
+* check_flow_report.py matched 137 startup reports. check_transport_modes.py
+  matched 261 cases including configured ports and delayed delivery of
+  compatibility hellos. check_rule_report.py matched 87 ordered reports
+  covering reputation loading, settings and signature grouping. Performance
+  messages count logical groups. The per-buffer comparisons cover the
+  built-ins and selected HTTP, DNS and TLS buffers. Extend them before
+  assuming parity for other protocols, frame buffers or transforms.
+* check_scheduler.py compares 30 configurations, including invalid names
+  during configuration testing. It checks the file owning each direction
+  across 384 TCP handshakes. File numbers and hashes vary. Compare the
+  number of owners per port and across FTP ports. check_log_rotation.py
+  compares seven heartbeat intervals and 24 file settings, including idle
+  rotation and flushing. check_engine_logging.py and
+  check_logging_environment.py matched 54 cases each.
+* check_workers.py checks four workers against ordered replay. It validates
+  the time bits of every flow label and maps the process-specific hash by
+  all flow records carrying that ID. It keeps parent links and per-ID
+  event order. Recursive tunnels can have indistinguishable flow records
+  without child or parent links. Count each occurrence. Compare the
+  dynamic memory counters after checking and subtracting each worker's
+  session, segment and cache reserves. Compare total acquisitions because
+  only the retiring worker can reuse a local slot. check_segment_pool.py
+  tests cache and pool acquisitions separately. Validate the common
+  shutdown clock and wall times as described in engine/README.md.
+* check_dataset_limits.py matched 55 declarations, 3,430 ordered alerts
+  and two ordered saved sets. With four workers and three copies per DNS
+  name, require one insertion alert per new key and a matching DNS and flow
+  ID. C can flush flow records on a separate thread. Compare saved entries
+  as a multiset after each restart. Both releases retained 512 entries,
+  then added 64. The winning packet can vary by schedule.
+* check_threshold_workers.py matched 22 comparisons eight times, plus
+  three runs with the optimized binary. Check per-worker reports, summed
+  cache counters and allocation gauges. When different workers compete
+  for the same window or the final free bitmap, compare alerts per SID
+  after validating every packet and tuple. Four 8 KiB bitmaps fit the
+  limited replay. Both builds reported 196 allocation failures. At a
+  three-second window, the C release alone suppressed 358 to 400 packets
+  in 15 concurrent runs and exactly 400 in 15 ordered runs. At four
+  seconds the concurrent cache occupancy also varied under load. Compare
+  exact expiry in single mode and use windows longer than the trace
+  for the worker accounting checks. The in-memory table uses FIFO
+  replacement under pressure. Reference bucket-dependent eviction can
+  select a different tracker.
+* check_shared_hosts.py publishes one update through a FIFO before sending
+  128 other DNS flows. Require all 257 alerts and 128 tagged packets, plus
+  the DNS and packet links in the correct worker file, in single mode and
+  on four workers. check_host_limits.py matched 25 configurations.
+  check_hostbits.py matched 129 declarations and 680 alerts.
+* Before scheduler and heartbeat logging, target/survey.raiq3ww7 passed
+  3,375 cases, skipped 96 and failed none. target/audit1457.json had
+  matching application counters for all 2,399 available logs. Against
+  target/survey.hv5uvf62, the full comparison counted 1,263,914 C and
+  1,263,908 Rust non-stats records. The six missing engine messages were
+  in datasets-absolute-allowed. target/records1457.json flagged 172 cases,
+  seven linked-flow ordering differences, one relationship difference,
+  and no within-flow or shared-ID ordering differences. The projection
+  in target/var1457.json retained 99 cases. These differences remain
+  visible even when the test assertions pass.
+
+### Flow maintenance and capture boundaries on 2026-12-26
+
+Linux x86-64, rust-rewrite/v1 at 1699232e2e with local changes, same C
+release, compiler versions and SV 4419875ec as above. The reference
+uses the release build without ASAN. The staged runs keep the installed
+reference data in a private mount namespace. No host installation changed.
+
+* target/paired1481.log and target/compare.2eocPTkH show 3,073 passes
+  per release, no whole-case skips and matching application counters in
+  2,208 logs. The paired runner includes check_flow_maintenance.py.
+  It tests 41 settings and file layouts with 200 bidirectional UDP flows,
+  800 alerts, 200 flow summaries and 400 directional records when all
+  four types are enabled. Check the set of thread names, sorted file
+  counts and total work. Assignment of a particular flow to an FR thread
+  can differ. Keep flow and netflow records together in their original
+  order. Check all alert packet numbers and IDs before comparing records
+  by client port. The FTP check now distinguishes a closed flow's FR file
+  from the packet worker that owned its transactions. The log comparison
+  includes FM and FR counts.
+* target/aflive1478.log records 26 checks inside an isolated network
+  namespace. Both binaries processed live traffic with immediate and
+  delayed rule activation. The checks include failed and successful
+  reloads, reopen and shutdown. target/queue.mbofwysy passed both
+  finite tenant replays. Rust also drained the continuous replay after
+  interrupt. The previously recorded C reset issue is still excluded.
+* target/survey.7zzhbcpe passed 3,375 and skipped 96. With reference
+  target/survey.hv5uvf62 all 2,399 application counter trees and all
+  event counts matched. The 1,263,914 non-stats records per engine had
+  166 strict differences, including one relationship and seven linked
+  order differences. None changed the order within an individual or
+  shared flow ID. The documented projection retained 99 cases.
+  target/audit1478.json lists five delivery differences and one alert
+  metadata difference. A second C replay in target/diagnostics1481cc.json
+  also differed on five deliveries. The sets overlap only partly.
+  Use ordered fixtures to distinguish shared-state races from a
+  repeatable difference.
+* After that comparison, target/cap1487.log passed 12 filter and empty
+  input pairs, three Rust single-mode errors, 22 checksum and directory
+  pairs and six mixed-link directory pairs. The latter check 128 flows
+  across raw IP and Ethernet files in both orders and with deletion off,
+  on and restricted to quiet files. The C filename at alert log time may
+  be unknown or already refer to the next input. Require the actual
+  packet's file on Rust and the final filename on shutdown for both.
+  An explicit single-mode filtered replay exited 1 on both binaries.
+  C waited for a 61-second startup timeout. Rust reports failure without
+  that delay. On both, deletion was applied only when configured.
+* target/alt1486-unit passed 4,881 Rust tests and target/alt1486-lint
+  passed strict Clippy. Test the default SV configuration separately
+  from survey.py --single. The latter changes tests that specify neither
+  a custom command nor a runmode. Its failures are diagnostic results.
+
+## Threaded flow comparison and HTTP limits on 2026-12-26
+
+Same Linux host, revisions and uninstrumented C release as above. The
+incremental Rust comparisons below use target/frames/debug/suricata.
+Performance measurements use a separate optimized release.
+
+* target/survey.1chcpy5n passed 3,375 and skipped 96 under
+  --config target/reference-release-1699232e2e/suricata.yaml. This was
+  after the inline TLS and ordered worker fixes, before HTTP accounting.
+  All 2,399 application trees matched. target/recordsstock1502.json
+  compared 1,263,914 non-stats records on each side. No missing record
+  sets, within-flow or shared-ID order changes. The 168 flagged cases
+  include 160 content differences, seven linked-flow order differences
+  and one relationship difference. target/varstock1502.json retains
+  95 after projection. The repeat C run flagged 162 and retained 102.
+  Similar counts do not establish equivalence on an individual case.
+* survey.py --single changed 3,283 invocations. C in target/survey.wogna9rh
+  passed 3,380 and skipped 85. Rust in target/survey.abfalc8n passed 3,369
+  and skipped 96. Both failed bpf-command-line, lua-output-http-03,
+  nfs-tx-eviction-file-release, stream-async-6063-cli-03 and firewall
+  cases 166 and 167. This diagnostic changes runmode assumptions including
+  packet numbers, worker count and empty input handling. It is separate
+  from the unchanged suite. target/varallsingle1486.json flagged 141
+  and retained 103. target/siprepeat1487.log records 12 repeats each
+  of sip-content-length, sip-user-agent and sip-request-line. Alert totals
+  matched at 9, 40 and 18. C independently varied on the packet 691
+  anomaly, including absent or unnumbered records. Rust reported 691.
+* check_flow_maintenance.py compared 41 settings with 200 UDP flows, two
+  400-flow idle and shutdown cases and ownership of 294 tunnel, CONNECT
+  and direct TLS flows. target/mai1502.log and target/inline1502.log
+  passed after inline EOF handling changed. The latter covers 648 SV
+  cases. target/flow_memory1500.log includes 100,001 alerts, six flow
+  budgets, 18 policies and 2,433 flowless packets. The stats, host,
+  threshold, shared-host, segment pool and reassembly checks also passed.
+* replay_corpus.py target/survey.hv5uvf62 with the two binaries and -j 6
+  produced target/flows.mgil4vvu. It takes only the capture filenames
+  from passing cases, deduplicates by SHA-256, disables detection, selects
+  single mode and writes threaded flow and stats files. Both exited 1 on
+  the 24-byte global header from content-incomplete-hex-t-version-7-init-errors-fatal.
+  All 1,828 other captures succeeded. target/flowfiles1508.json compared
+  106,829 flow records per build with 179 flagged inputs. The comparison
+  preserves wire orientation, VLAN, start time, duplicate ordinal, ID
+  partitions, parents and file roles. Only the numeric ID labels are
+  replaced. target/statsflow1508.json retains missing and zero counters
+  separately. No timing normalization is applied to that report.
+* target/rng1507.log matched 78 memory and range cases, 12 inspection
+  and storage cases, 192 files with sidecars and 90,112 HTTP/2 DATA
+  bytes. The 64-bit reference charged 64 bytes per hash row and 152 per
+  entry. A 20-byte delayed block required a total of 236 bytes with one
+  row and one slot. An incomplete range retained a 2,096-byte HTTP
+  stream in either order. The tests compare fatal malformed limits, file
+  sizes, protocol labels, transaction counts, policies, allocation errors
+  and memory stats. target/ord1507.log passed 1,026 focused SV cases.
+  target/alt1508-unit passed 4,885, strict Clippy passed and
+  target/python1509.log passed 89 comparison and helper tests.
+
+## Stream statistics and control changes on 2026-12-26
+
+These checks use the same Linux x86_64 release and SV revisions as the
+preceding comparison. The uninstalled C data files were available in a
+private mount namespace. All PCAP operations used offline inputs.
+The earlier debug reference sanitizer failures remain deferred.
+
+* target/flows.27myz3aa replayed 1,829 distinct inputs. Both programs
+  returned an error for the empty capture and published its final stats.
+  All other captures returned success. The full decoder subtrees matched,
+  including zero-valued and absent counters. This does not test wall-clock
+  equality. The Rust empty-file error is immediate. The C release waited
+  about a minute. check_capture_diagnostics.py also covers filters, invalid
+  inputs and multi-worker totals.
+* target/paired1516.log exposed 20 missing protocol-only TLS alerts
+  across five connections. target/pro1518b.log matched all 8,632 alerts
+  after preserving the last to-client inspection at EOF. A later
+  single/AutoFP comparison caught three missing raw link headers on
+  fragmented IPv6. target/workers.4dytxt4i matched all ten inputs.
+* target/survey.k7dpjkcd passed 3,375, skipped 96 and compared 2,399
+  application counter trees. target/recordsstock1518.json compared
+  1,263,914 non-stats records per build. There were 168 strict flags,
+  100 after projection. This run exposed a PostgreSQL flow label change.
+  target/pg1524-rust matched that input after separating the sender
+  position of a pure ACK from the data available to the parser.
+  target/tcp-stats.opmkv37m matched eight TCP fields on 18 inputs.
+  target/statsflow1524.json still shows protocol flush, segment reuse
+  and overlap differences among the 276 focused inputs.
+* target/memcap-socket.sil5ltc4 matched 72 replies in active directory
+  replay and the effect of lowering and raising HTTP admission on file
+  output. target/dataset-socket.uican489 matched 79 replies including
+  typed mutations, invalid keys, two state dumps and two complete EVE
+  alerts. Both alerts refer to one flow on packet two. Only the generated
+  numeric flow ID was replaced after checking that relationship.
+  target/socket.zg2nmzhf reused the entry and changed limits across failed
+  and successful rule reloads with both suricatasc clients.
+* target/flow-socket.zf4e9eyq matched 15 replies per mode on both engines
+  using get-flow-stats-by-id. Seven UDP IDs sampled from 200 active flows
+  and one ICMP ID were taken from each build's own EVE output. Every
+  lookup checked both packet totals, both byte totals and age.
+* A separate C Unix queue probe exited on signal 11 during idle memcap-list
+  in target/mprobe1512.log. The paired limit test uses an active replay.
+  The C continuous queue interruption limitation in target/queue.y6it7yd0
+  also remains. The active tests do not establish idle reference behavior.
+
+### 2026-12-26 · Tenant changes and work remaining on closed streams
+
+Same Linux x86-64 release reference at 1699232e2e and SV at 4419875ec.
+These are uncommitted Rust changes in rust-rewrite/v1. The corpus
+and socket checks used the local Rust test binary. The optimized run
+uses a separate source snapshot.
+
+* target/compare.O6xsikUR passed all 3,073 shared cases per build,
+  including comparison of 2,208 application counter trees, before
+  the tenant and retirement changes.
+* target/tenant-socket.1a0562mp matched 71 replies per run and compared
+  54 alerts for single mode with VLAN and 42 for four AutoFP workers
+  with a direct tenant. The checks include failed replacement, repeated
+  operations, path reuse, handler changes, statistics and fallback.
+  target/tenants1525.log matched the 24 static selection checks.
+* target/fmem1528.log compared six budgets, 18 IDS and IPS policies
+  and 100,001 alerts, including 2,433 packets without a flow.
+  target/fmaint1529.log matched the 41 configuration checks and the
+  owner of 294 flows. target/stats.vaxd03n1 includes two managers and
+  three recyclers. The spare batch, pressure calculation, scan counts
+  and queue depths describe this implementation. Hash placement and
+  scheduling still affect the counters.
+* target/compare.JyLS1g5L caught a Fast Open regression in the stream
+  comparator even though SV passed. A retry can leave the SYN data
+  on the previous connection. The inline TLS parser already has that
+  transaction, while passive reassembly waits for acknowledgment.
+  After separating these paths, target/stream1542-rust matched all 33
+  stream cases against their reference records. target/eof1541-rust
+  passed 1,594 selected SV tests. target/tcp-stats.nktx48pi matched
+  eight TCP counters on 18 captures and transaction counts and three
+  retirement counters on 34 captures.
+* target/flows.ot66idrd replayed all 1,829 inputs with the minimal
+  flow and stats configuration. One empty capture had the expected
+  nonzero status in each build. There were no unexpected exits.
+  target/statsflow1542.json matched all decoder fields and both worker
+  counts for flows needing work and packets injected. Differences
+  remain in 893 final samples, including scan timing, pool and cache
+  reuse, overlap and application counters. target/flowfiles1542.json
+  found 106,829 records per build and 55 inputs with differences, down
+  from 143 in target/flowfiles1530.json. The comparison retains owner,
+  timestamp and expiration reason. It also reports protocol labels,
+  TCP state, exception policy and transaction counts.
+* The workspace check passed 4,894 Rust tests including documentation
+  examples, 89 Python tests and Clippy with warnings denied.
+
+## Passive counters and offline IPS comparison, 2026-12-26
+
+These runs use Linux x86_64, the same 1699232e2e release reference
+without ASAN and SV 4419875ec. Rust development snapshots use the
+same revision with local changes. The flow directories contain each
+binary's digest and build information, the input manifest, settings,
+source survey and raw EVE files. These are behavioral comparisons.
+Use release builds for the timing comparison.
+
+* target/compare.HrYqZuPS reached the worker comparison. Spare batches,
+  hash scans and queue depths vary with flow ownership. check_workers.py
+  checks the initial spare total by adding back owner reservations,
+  verifies manager samples against their components and bounds the
+  queue averages by the observed maxima and retired flow counts.
+  It still compares the resulting events, flow accounting and fast log.
+  target/workers.tmcv8fip passed all ten captures and checksum modes.
+* target/compare.GndLAgti caught a missing HTTP count on a reset with
+  an outstanding raw rule. The next pass includes that inspection in
+  the EOF decision. target/tcp-stats.osw6okh5 compared eight TCP counters
+  in 18 captures, retirement and transaction counters in 34, plus
+  application counters and ordered parser anomalies with and without
+  --simulate-ips in 11. The SMB check found a duplicate anomaly after
+  an interrupted file transfer. A fatal header now drains outstanding
+  transactions on the packet that stopped the parser.
+* target/survey.86cwqukj passed 3,375 and skipped 96. The release
+  reference survey is target/survey.hv5uvf62. The final application
+  trees matched in all 2,399 logs, as did all 2,400 decoder trees.
+  Both have 1,263,914 non-stats records. target/recordsstock1555.json
+  flagged 165 cases, with 101 remaining after the existing projection
+  in target/varstock1555.json. target/auditstock1555.json retains the
+  alert metadata difference and five cases with delivery differences.
+* target/flows.tsb7tlq3 compared all 1,829 distinct inputs. Both
+  engines returned 1 for the one empty capture and 0 elsewhere.
+  target/statsflow1555.json found no decoder or application difference.
+  Worker injection and pending inspection totals also matched.
+  907 samples still differ in other fields, including manager work,
+  cached objects and stream accounting. target/flowfiles1555.json
+  compared 106,829 records per build and flagged 41 captures. These
+  include 38 expiration reasons, 18 timestamps and seven owners.
+  Two captures differ on exception policies, including the reference
+  marking stream_midstream on UDP. The large threshold case differs
+  in emergency state and the grouping of shared IDs.
+* Adding --simulate-ips to the same replay command selects the inline
+  profile and records it in profile.json. target/flows.ouoa58zg is
+  the initial run. Both read the same inputs and produced 106,829 flow
+  records. target/statsflowips1550.json flagged 24 inputs on application
+  counters and nine on app-layer drop reasons. Replaying with the new
+  gap and exception handling matched the app-layer drop reason across
+  all inputs in target/focusi1557. Stream drops and packet results
+  still need comparison. target/gap1556.log and target/err1557.log
+  passed 352 and 582 selected SV cases respectively.
+
+## Passive and inline delivery on the clean Cargo build, 2026-12-26
+
+Linux 7.3.9-arch1-1 x86_64, rustc 1.100.1 and GCC 16.2.1.
+The source and SV revisions and the non-ASAN reference are as above.
+The clean build target/source.8DRbSSpy contains the uncommitted port
+at 1699232e2e before the tenant changes. target/clean1583.log passed
+the optimized manifest, legacy inventory, native dependency and export
+checks. Bare cargo test passed all 4,897 registered tests. The workspace
+also passed Clippy with warnings denied and 89 Python tests.
+
+* The paired run in target/compare.3GzUIBBW exposed SMTP upgrade and
+  stream anomaly ordering differences. target/recheck1572.log repeated
+  both affected groups and compared the extended application results.
+  target/compare.zsGtunJs caught an FTP line without any stored response
+  raising a truncation event. The event now requires a stored line.
+  A blank response still completes a transaction. Inline delivery of
+  a split SMB2 pipe request keeps the RPC call and reports the truncated
+  request. Other pipes still resume at the next record. An unfinished
+  NFS read can wait for timeout after the last client ACK in inline mode.
+* target/smbftp1578.log passed 664 SV cases. target/http1583.log passed
+  1,998 including confirmed gaps, CONNECT and protocol changes.
+  target/tcp-stats.etff9wcy compared 20 application inputs in both
+  modes, 31 IPS inputs with drop-invalid enabled and disabled, eight
+  inputs with per-flow protocol, transaction and gap checks, 18 TCP
+  and 34 shutdown inputs. The drop comparison retains order, duplicates,
+  wire packet numbers, packet source, direction, VLANs, ports, verdicts,
+  header fields and reasons.
+* The complete distinct capture runs used replay_corpus.py with detection
+  disabled and the same 1,829 input manifest. Both rejected the same
+  empty capture and there were no other nonzero exits. Each produced
+  106,829 flow records in each mode. target/required1583.json and
+  target/requiredips1583.json passed all decoder, application, TCP gap
+  and simulated IPS counter checks. These checks do not compare live
+  packet loss, rule decisions or inline modifications to the wire.
+
+| Mode | Raw paired input directory | Captures with other counter differences | Captures with flow differences |
+| --- | --- | ---: | ---: |
+| Passive | target/flows.7l0kgwde | 912 | 43 |
+| Simulated IPS | target/flows.1v5h3idz | 953 | 113 |
+
+See target/flowfiles1583.json and target/flowfilesips1583.json. The
+flow reports no longer flag transaction counts, protocol labels or
+gap flags. They include worker ownership (7 and 80), expiration reason
+(40 and 39), time (17 and 19) and exception annotations. A capture
+may appear in several categories. The passive worker injection totals
+matched. The inline totals differed on 144 inputs. Other counter
+differences include pool and cache activity, scan timing, overlapping
+segments, pseudo packets and process memory.
+
+## Tenant reload, decision and file-store comparisons on 2026-12-26
+
+The Linux machine, release reference 1699232e2e and SV 4419875ec are
+unchanged. The Rust builds use uncommitted changes on rust-rewrite/v1.
+The reference is built without ASAN. Stock runs use its suricata.yaml
+and read-only data files in a private mount namespace.
+
+* target/tenant1585.log matched 24 selector cases, including stacked
+  VLANs, direct replay, shared datasets, host bits, conflicting definitions
+  and decoder alerts. target/tenant-socket.n9zwanea matched 75 replies
+  for each selector. The FIFO recorded 84 alerts with single-worker
+  VLAN selection and 78 with AutoFP direct selection. Failed reloads
+  retained the prior group and its shared data.
+* target/compare.Dwn4nZvb stopped in check_hooks.py on smb2-01.
+  A rejected retransmission can trigger inspection of already parsed
+  transactions without contributing bytes or an ACK to the stream.
+  target/hooks1589.log matched the sequences of 969, 454 and 875 SMB
+  alerts with the default limit, one and three. The same separation
+  moved all four tls-fingerprint-alert matches to packet 15.
+* target/flow_memory1588.log, target/fragment_limits1588.log,
+  target/exceptions1588.log and target/flow_report1588.log include
+  100,001 ordered alerts, 96 fragment replays, 351 exception replays,
+  60 rejected configurations and 137 startup reports. The built-in
+  IPS memory policy can drop a packet before flow creation without
+  charging an explicit per-packet policy counter.
+* The 12 store cases in target/filestore1595-rust passed. Compared
+  stored content and metadata with target/compare.Dwn4nZvb/store-reference
+  in target/fscomp1595.log. target/decisions._gz4pndo covered eight
+  file-store configurations and 3,130 ordered records on 20 inputs.
+  Concurrent open-file counts can vary with buffering. See engine/README.md.
+* target/alt1595-unit and target/alt1595-lint passed 4,900 tests and
+  Clippy with warnings denied. target/python1595.log passed 89 tests.
+  target/survey.4d033xqn passed 3,375 cases with 96 skips. Comparing
+  target/survey.hv5uvf62, all 2,399 application trees matched.
+  target/statsstock1595.json compared 2,400 final stats pairs. Another
+  975 pairs had no stats. The detect.alert, alerts_suppressed, overflow,
+  firewall, local bypass, file-store and pcap-log counters matched.
+  The remaining IPS difference was the outer GRE verdict in
+  bug-2576-02-ips. target/recordsstock1595.json compared 1,263,914
+  records per side, flagged 173 cases and found no missing event files.
+  target/varstock1595.json still flagged 100 cases after the documented
+  projection. Delivery flags include shared datasets, distinct threshold
+  ports, subslice-01 and detection_filter-ids-by-flow-vs-by-src.
+
+The GRE replay in target/m1591.5ysinrzq compared sixteen combinations
+of logging config, loaded rules, checksum mode and scheduler. Both
+engines logged the inner stream error on the detailed runs. C charges
+the root when it is returned to the packet pool, while a child can
+still be running on another worker. On twelve reference repetitions
+per setting in target/m1591.k5a37a8_, single mode and a 0.01 thread
+ratio accepted 16 of 17 packets every time. At 0.25 the same reference
+accepted 17 on ten runs and 16 on two. Default AutoFP accepted 17 in
+all twelve. Keep Rust's deterministic dispatch of the child and root
+together. Do not infer a live packet loss rate from the simulated
+capture counters. check_decisions.py compares the ordered single-mode
+results without removing any verdict fields.
+
+### 2026-12-26 · TCP counters, timeout and flow accounting
+
+On the Linux host and revisions above, target/compare.RDg8mH5e
+(v1605, local changes, optimized default Cargo profile) passed 3,073
+selected SV cases on each engine with zero skips. All 2,208 paired
+application counter sets matched. The full strict Rust survey at
+target/survey.gpwpbnog passed 3,375 with 96 skips. Across the shared
+survey, target/auditstock1605.json has 2,399 matching application
+counter trees. target/recordsstock1605.json records 1,263,914
+non-stats entries per side with 166 flagged comparisons. The existing
+projection for timestamps on synthetic events, private paths and IKE
+set order leaves 102 flags. Keep the strict output. Independent C
+runs also vary. The remaining comparisons include distinct threshold
+timing and the tls-extra-alert flow end reason.
+
+The threaded captures at target/flows.n_t_mosc and target/flows.h8kjdytf
+each cover 1,829 unique inputs and 106,829 flow records per engine.
+TCP counters other than memory, pool and cache fields agree, as do
+stream, application, decoder and IPS totals per input. Inline shutdown
+work still differed in v1605. Replaying both modes in target/focus1610
+and target/focusi1610 matched both flows_evicted_needs_work and
+flows_evicted_pkt_inject as well. Flow end times, reasons, worker
+partition and recycling can differ. See the strict reports in
+target/flowfiles1605.json and target/flowfilesips1605.json.
+
+The extended check_tcp_counters.py run in target/tcp-stats.bg2xxn0k
+compared 64 inputs in both modes and 1,318 ordered detect/log packets.
+Its 17 shutdown cases in both modes agreed on 39 timeout packets and
+54 transactions. The v1617 replay with --applications is a separate
+baseline. The paired captures in target/flows.79b7e1fl and
+target/flows.n70_8vhs had 1,828 comparable inputs and one empty
+capture each. Counter checks include that capture. Record comparisons
+report its status separately. These runs exposed differences in
+sparse file logging, multiple decoder events on one transaction and
+inline DNP3 after gaps that were invisible to the flow-only run.
+
+### 2026-12-26 · File logging, detection and TLS delivery
+
+On the same host and revisions, the v1636 --applications runs in
+target/flows.xbfjdvr9 and target/flows.w3y7mcf7 compared 1,829 captures
+per mode. Each includes the empty capture with exit 1 on both builds.
+The output totals for 1,828 paired successes were 174,656 passive and
+191,888 inline non-stats records per engine. Per-input application,
+decoder, stream, non-allocation TCP, IPS and flow worker shutdown work
+and packet counts agreed. The strict field reports in
+target/recordsapp1636.json and target/recordsappips1636.json flagged
+54 and 56 inputs respectively. These include cleanup timing, synthetic
+packet indices, linked flow order, IKE payload set order and exception
+metadata. Numeric flow IDs are replaced by associations in the
+comparator. Repeating the reference also changes the reported policy
+on some flows in the two http-sticky captures. The v1639 follow-up
+retained oversized microsecond fractions on DNS wire events and
+deferred incomplete inline SSH handshakes to EOF.
+
+The v1637 optimized survey in target/survey.s99lda2d passed 3,375
+cases with 96 skips. All 2,399 application counter sets matched the
+release reference. target/compare.W4LuGe3I passed 3,073 SV cases per
+side, then the stream comparator stopped on tcp-fastopen-10-syn-data-ignore.
+target/recordsstock1637.json had one extra stream_tcp record on Rust
+and 173 flagged comparisons. target/varstock1637.json had 101 flags
+after the existing projection. The two threaded runs at
+target/flows.swie08q7 and target/flows.mn5uil0a each had 106,829 flow
+records per side with 41 differing captures. Both matched the required
+counters, including shutdown work and injected packets.
+
+In target/df-trial.fn9xtom2 each distinct port rule triggered on
+packet two in all three single-worker runs per engine. With default
+scheduling both engines triggered on either packet one or two across
+13 runs each. The ordered check_decisions.py comparison now includes
+both port directions with and without duplicate ports. It passed
+3,132 ordered records across 24 cases in target/decisions.h1y3dqpb.
+For tls-extra-alert both flows ended at shutdown on C in all 13
+default runs and on Rust in 12 of 13. Both single-worker runs agreed
+on every repeat.
+
+The focused v1639 application check in target/applications.ab3z118_
+matched 35,493 records on 118 inputs per mode with five pairs requiring
+the flow end projection described in README.md. This is a different
+profile from the full capture sweep. The v1652 TLS check in
+target/tls-tx.lsmp63_u matched 77 shutdown packets with detection
+and 94 without, across 18 captures in both modes. A separate set of
+51 captures with closed TLS sessions also matched the reference
+directions with detection enabled in each mode. Keep source, direction
+and packet count in the stream comparison.
+
+## 2026-12-26 · Application delivery and installed replay
+
+Same reference, SV revision, compiler and host as above. The non-ASAN
+release and Rust passed all 3,073 selected cases each in
+target/compare.jaqbgbty (target/paired1660.log). They agreed on all
+2,208 application counter sets. SMB chained operations retain the
+parent transaction while an opposite-direction signature group still
+needs it. The passive DCE/RPC completion check considers the final ACK
+in either direction and separates stream.inline from simulated IPS.
+The application check compared 35,536 events on 118 captures, including
+12 additional pairs for depth and inline overrides. Two of 248 pairs
+used the existing flow retirement projection.
+
+The clean build at target/source.nSffNXVj passed bare Cargo builds
+and 4,912 unit tests, including 4,143 in the application. The staged
+CLI and shared, static and C++ clients passed in target/release.3mtos7cz
+after two corrections to the tests. Client runs assign dense labels
+to the low 32 bits of flow IDs and parent IDs, retaining the capture
+time bits and reusing the labels across records. The protocol plugin
+requires one flow across all related events. The keyword test checks
+a global reload, then uses the tenant command for failed and successful
+tenant replacement.
+
+With the stock release configuration, target/survey.5mynkpcl passed
+3,375 cases and skipped 96. All 2,399 application counter trees agreed.
+The strict comparison found 1,263,914 records on each side. See
+target/recordsstock1669.json for the 166 flagged cases and
+target/varstock1669.json for the 97 cases still flagged after projection.
+The 29 cases flagged outside the two C runs' differing case set were
+timestamp fields. The full report retains the threshold-cache-bounded
+relationship flag and ordering differences across flows. A shared case
+with C variation can still have a repeatable implementation difference.
+
+The plain transport alert path borrows packet fields when no additional
+enrichment or hook is needed. A smaller flow key, boxed live entries,
+and avoiding redundant lookups on cached packets improved single-core
+median throughput from 600,634 to 782,700 packets/s with 200 flows,
+and from 300,987 to 392,115 with 10,000 flows in the interleaved local
+runs (target/pps1668.log and target/pps1668w.log). The following
+service checks use the clean build and alternate C and Rust. Each row
+uses one warm-up and five measurements per side. All runs delivered
+160,000 packets, 20,000 alerts and the expected relationships with
+zero reported loss. Times are medians in milliseconds. RSS is KiB.
+The host also ran verification jobs, so these are development samples.
+
+| Flows / rules | target directory | C / Rust packets/s | C / Rust peak RSS | C / Rust first alert | C / Rust config test |
+| --- | --- | --- | --- | --- | --- |
+| 200 / 1 | swap.5g4v3pij | 847,449 / 774,507 | 50,656 / 18,560 | 28.10 / 6.99 | 29.78 / 14.81 |
+| 200 / 1,024 | swap.krt8e6za | 797,048 / 780,223 | 53,416 / 20,580 | 39.48 / 9.98 | 40.42 / 16.65 |
+| 10,000 / 1 | swap.c82iuz18 | 663,942 / 374,174 | 53,532 / 22,976 | 30.13 / 7.56 | 29.10 / 14.37 |
+
+### Lua and dataset control
+
+The v1676 focused SV replay passed 186 cases with zero skips. The
+30 reputation probes in target/rep.6lgydeqz matched on rule status
+and alerts. The permanent check_dataset_limits.py compares plain and
+scored files under both keywords and YAML, including invalid comparisons,
+the bounds of the score range and exact packet associations.
+target/luas1682.log covers 25 Lua settings, 27 rule replays and four
+output configurations. target/dataset-socket.s0rntg9g matched 82
+socket responses, persisted values, two rule alerts and the same
+Lua handle before and after a failed and a successful rule replacement.
+target/socket.xcfyv8ih verifies queued rollback, activation and shutdown.
+The non-ASAN C build stopped with signal 11 in a separate Lua output
+check on a JSON-backed set (target/lua-settings.1bc1vnr8). Leave that
+reference issue separate. Rust keeps structured contexts intact and
+declines the key-only insert. No sanitizer result is claimed here.
+
+## 2026-12-26 · Compact flow ownership and inspection lists
+
+Local versions below use the Linux release reference and SV revisions
+at the top of this file. The v1686 snapshot in target/compare.rQKab2iX
+passed all 3,073 selected cases per build. All 2,208 application
+counter trees and 35,536 application records across 248 pairs matched
+under the documented comparisons. The two retirement projections
+remain in effect. target/paired1686.log includes 82 dataset socket
+replies, the tenant tests in single and autofp, and both 15-reply
+flow socket comparisons.
+
+The v1691 Rust-only comparison alternated warmed optimized builds on
+CPU 3. The 200-flow sample in target/pps1691.log rose from 768,264 to
+784,212 packets/s across five measured runs. The 10,000-flow sample
+in target/pps1691w.log rose from 387,694 to 539,634 across six. These
+are medians over 160,000 packets. The revised table keeps the current
+compact entry with its worker and postpones extending scheduled expiry.
+The idle, memory pressure, pass logging and policy comparisons in
+target/flow1691-*.log matched, including 100,001 ordered alerts and
+2,433 flowless packets. target/activity1692.log checks both full and
+compact expiration against a separate 960-flow timeline.
+
+The application replays in target/flows.j3qkgjho and target/flows.auqwnb_d
+covered 1,829 inputs each in passive and simulated inline modes. The
+strict reports target/recordsapp1691.json and target/recordsappips1691.json
+flagged 55 and 56 cases respectively. Each had nine cases with linked
+flow ordering differences and zero with within-flow reordering. The
+sip-method capture contributed one extra anomaly and changes to
+ftp_data and failed_tcp flow counts in each mode. The same Rust
+output and those C counts occurred in the earlier v1652 comparison.
+Keep both results visible when comparing worker schedules.
+
+The v1709 working tree passed 4,917 Rust tests and 96 Python tests
+with clean Clippy. target/field1708sv.log records 427 passes and
+zero skips. target/transforms.h6k3nng1 contains 93 HTTP, DNS and
+TLS cases with complete alert comparisons and 87 accepted rule
+reports. Only the random part of flow IDs is relabelled. The cases
+exercise original and transformed data, multiple decoders, relative
+bounds, repeated selectors, dataset and reputation tests and invalid
+chains. target/inspection-reports.d1llorqu checks 540 declarations.
+Both builds accepted the same 478 and emitted equal rules.json objects
+for them. The two groups run separately to check list registration
+order, including reuse of a transformed buffer by later signatures.
+
+## 2026-12-26 · DNP3 probes and tenant configuration
+
+Same Linux release reference and SV revisions as above. The v1710
+snapshot in target/compare.55E2rltF passed 3,073 SV cases per build,
+including the ordered transform and inspection report checks. The
+2,208 comparable application counter trees and 35,536 records in
+248 application comparisons agreed with the existing projections.
+
+target/flows.8dfovlsd and target/flows.b2x3snp3 each exercised
+1,829 captures with application logging enabled, including one empty
+input. The strict audit flagged 53 passive and 57 simulated inline
+cases in target/recordsapp1710.json and target/recordsappips1710.json.
+Each had nine differences in order between related flows and zero
+within flows. Rust produced 174,656 and 191,888 records respectively,
+one more than C in each. The additional anomaly and the ftp_data
+and failed_tcp counters occurred on the same sip-method input as
+before. The Rust output matches the earlier Rust replay, and both
+counter values have also appeared on C. Decoder, TCP, nonallocation
+stream, simulated IPS and worker eviction counters matched.
+
+Of 121 exploratory DNP3 replays, 42 differed when a split header
+was the first data in one direction. Reassembly now precedes the
+per-direction decision. A non-scalar detection port node also
+registers the statistics group. target/dnp3-detection.q9q2twoe
+records 170 passing comparisons with port lists, ranges, nonmatching
+controls, bytewise delivery, split points through 23 bytes and
+response-only traffic. The check compares DNP3 counters and all
+non-stats records with flow IDs relabelled. The 79 targeted SV cases
+passed in target/dn1712.log.
+
+target/tenant-startup.3h3zw0yj contains 264 paired startup checks,
+including 124 rejected configurations. The check compares exit
+status, ordered warnings and errors for detection and configuration
+with source locations stripped, plus tenant assignments in alerts
+and flow records. Nonfatal errors can skip an invalid file. A
+duplicate ID stops further loads and preserves the original tenant.
+Test mode can succeed without a selector. The worker requires one.
+The loader count is validated, with parallel loading still open.
+target/tenant-socket.7lgsjo2u also checks runtime changes in single
+and autofp modes. target/ten1717sv.log records 37 SV passes.
+The v1721 worktree passed 4,921 Rust tests, Clippy and 96 Python tests.
+
+## 2026-12-26 · Transport content and input dispatch
+
+Reference 1699232e2e in release mode without ASAN, SV 4419875ec on
+Linux 7.3.9-arch1-1 x86_64, rustc 1.100.1 and GCC 16.2.1. Test output
+paths identify local runs and can be removed by a target cleanup.
+
+The v1722 pair (compare.zGMMnFsA) passed 3,073 cases on each side with
+no skips. 2,208 final application counter trees and 35,536 ordered app
+records matched. The staged stock survey r7ze0qjb passed 3,375 and
+skipped 96 against hv5uvf62 with 3,386 passes and 85 skips. All 2,399
+shared application counter trees matched. The full stock audit compared
+1,263,914 events per build. It flagged 167 cases for record differences,
+one for associations and seven for order across flows. 98 remained after
+the repeat-reference comparison. No within-flow order differences were
+reported in the linked-order group.
+
+On each of 1,829 inputs in qx1nc4zu and gbkv1mw5, offline decoder,
+TCP gap, application and stream counters matched after excluding
+allocation counters. Each profile had one expected empty-input failure.
+Of 106,829 flows per build, the audit flagged differences on 43 and 42
+inputs respectively. Application replay in mt1ejv3d and 3pshhztx
+compared 174,656 and 191,888 events per build in passive and inline
+modes. The audit flagged 53 and 55 inputs respectively. These remain
+open checks beyond the passing SV assertions.
+
+check_file_dispatch.py compared 24 replays in dispatch.t2b1vnyv.
+check_stream_content.py compared 4,669 ordered alerts across 64 replays
+in stream-content.agl77xy6. The detector-only flowint tests use the
+payload frames without establishing a TCP session, as in the original
+unit tests. The expected counters are unchanged. v1736 passed 4,922 Rust
+tests and Clippy with warnings denied. The Python suite passed 96 tests
+at v1724. The v1732 snapshot passed all 6,146 SV invocations. Its
+subsequent auxiliary checks stopped during a target cleanup. A new
+reference was built at the same revision with the local suricata-update
+sources and release --no-asan settings.
+
+### 2026-12-26 · ET Open, HTTP inspection and TCP diagnostics
+
+Same Linux x86_64 revisions and toolchain as above. v1749 in
+target/compare.5iHj3yyq passed 3,073 SV cases on each build. Its
+target/et-open.e3iwrhj6 run loaded all 35,606 rules and replayed 2,299
+packets from 61 captures in each mode. Passive results matched for 132
+packet alerts and eight timeout alerts. Seven timeout records had
+different timer positions. Repeated C runs also vary on the time,
+file and packet current when the timer fires. All 263 inline alerts
+matched and there were no inline timeout alerts. check_etopen.py
+keeps the original log and reports this variation. The stream-content
+matrix passed 94 replays with 4,816 ordered alerts.
+
+An exploratory second selection in target/et1722 used the stock
+configuration with the same ET Open ruleset. The 122-file Ethernet
+group had 2,131 packets and three alerts. In the larger group, 1,093
+of 1,095 files completed with 20,878 packets and 146 alerts. Two
+captures ended in read errors on both sides. v1746 matched wire alerts
+and linked the same timeout alerts with 14 timer position differences.
+Single-run elapsed times were 2.52 s and 1.32 s on the first group,
+2.42 s and 6.63 s on the second, C then Rust. These runs guided
+profiling. Use repeated installed runs for a release comparison.
+
+v1759 passed 4,924 Rust tests including 4,155 engine tests, Clippy with
+warnings denied and 96 Python tests. The focused v1756 SV run passed
+957 cases and skipped tls-ja3s-requires. v1757 matched the 47 reassembly
+traces, 24 decision cases, 261 transport replays, 24 file dispatch
+checks and both TCP content matrices. The v1759 TCP comparisons in
+target/tcp-stats.19s4nyus and target/trace-test.jge03r4f cover upgraded
+HTTP/2 and all six urgent policy combinations. check_tcp_counters.py
+compares 96 detailed urgent records and the entire PCAP written by
+each of eight upgrade replays. A rejected TCP header produces one
+stream record with IP fields and an empty session when stream.all is
+enabled. The synthetic packets keep a link to a real flow even when
+the detect/log flush precedes its first inline wire record.
+
+### 2026-12-26 · Full records and repeated runs
+
+Same Linux release reference and SV revisions as above. The v1759
+stock comparison in target/survey.30kvzmtb and target/survey.5mzy3gl3
+had 3,375 shared passes. recordsstock1759.json counted 1,263,911 C and
+1,263,914 Rust non-stats records and flagged 164 cases. varstock1759.json
+retains 100 after known timing variations. Keep the strict result.
+Three application trees differed among 2,399 pairs. Two repeated
+single-worker comparisons of 101 cases, including bug-2576-02-ips,
+passed the SV assertions. The C-only comparison csing1763.json
+reproduced variable failed_tcp and ftp_data counts on sip-content-type,
+sip-request-line and sip-uri. IPS counts agreed in single mode. The
+GRE packet and child share a Rust worker. The asynchronous C replay
+can account for the verdict before both finish.
+
+On 1,829 inputs in target/flows.wc3rsqns and target/flows.hr0sxqm5,
+the passive and simulated inline comparisons each skipped the known
+empty input. All required counters in required1759.json and
+requiredips1759.json matched, including TCP gaps, flow injections and
+evictions needing reassembly. Keep timing and pool usage separate.
+The application profiles in target/flows.flvk41rz and
+target/flows.rh3iug3e counted 174,656 and 191,888 records respectively
+on each side, with 54 and 55 flagged cases. Flow retirement, timestamps,
+transaction packet numbers and exception metadata remain visible.
+In two http-sticky cases C logged an exception policy on a different
+flow after recycling. FLOW_RECYCLE in src/flow-util.h does not clear
+applied_exception_policy, set by src/util-exception-policy.c. Keep the
+Rust policy local to its flow.
+
+### 2026-12-26 · Group searches and packet capture workers
+
+The exploratory 20,878-packet replay above took 2.68 seconds under
+perf on v1766. The optimized build with endpoint and DNS groups
+matched all 146 alerts, including 14 timeout alerts whose positions
+differed. v1767 passed 1,500 targeted SV cases after staging the Lua
+documentation and registration sources used by lua-hashlib-doc-names.
+The paired application check matched 35,536 records over 118 captures
+and 248 replay pairs. Four pairs had variable flow retirement.
+
+v1771 passed 4,929 Rust tests, including 4,159 engine tests and a
+cross-thread LZ4 frame test. Clippy passed with warnings denied.
+target/sv1771.log records 120 SV passes. The Python suite passed 96.
+check_pcap_workers.py passed eight consecutive comparisons of the C
+release and optimized Rust. Each uses 1,600 packets in 200 flows on
+four workers. The four configurations write 1,600, 800, 600 and 300
+packets respectively. The check compares ordered bytes per flow, the
+number and identity of owners, profile operation counts, aggregate and
+per-worker statistics, restart recovery and five startup errors. It
+allows different hashes, OS thread IDs, file creation times and lock
+durations. The older ring check still covers 30 restarts in single mode.
+
+### 2026-12-26 · Tenant queues and detection reload
+
+Same Linux x86_64 platform, SV and release reference as above.
+target/tenant-startup.en7nb2wh passed 264 paired startup and replay
+checks including 124 rejections. Five additional configurations check
+seven tenants on one, two, three, the default four and eight loaders.
+Compare every DL queue's complete sequence of module names, levels
+and messages independently. Cross-thread interleaving is variable.
+The Rust implementation creates threads for nonempty queues for the
+duration of a batch. The reference keeps the pool running.
+
+target/tenant-socket.c9egq3d8 matched 75 replies per run and 84, 78
+and 84 alerts respectively in single VLAN, AutoFP direct and AutoFP
+VLAN mode. The last run checks assignments across registration and
+reload with two loaders. It checks consistent order between adjacent
+stats and time replies before comparing by ID across builds, since
+C inserts reports in completion order. A duplicate registration
+consumes a slot. An invalid YAML registration never reaches a queue.
+target/dataset-socket.04esgqg4 matched 82 replies, state files, alerts
+and Lua handles across reloads.
+
+target/reload-rule.he4djhup matched seven attempts and 36 alerts per
+mode. Single mode changed directories, rule files and a port group.
+AutoFP pinned the directory via --set and changed a --include file.
+A malformed YAML reload kept the preceding rules and timestamp.
+Removing all files activated an empty group. Both binaries kept the
+original EVE destination and conf-get response. In a separate probe
+target/reload-rule.yt5ces_w the C release exited during a reload with
+--init-errors-fatal after a renamed rule file no longer matched.
+Rust keeps the last good generation on failed reloads. Treat this
+as an operational difference.
+
+v1780 passed 320 targeted SV cases. v1784 passed 4,933 Rust tests
+including 4,163 engine tests, and Clippy with warnings denied. v1785
+passed 96 Python tests. The feature inventory now covers 95 focused
+checks including the PCAP workers and rule reload checks.
+
+### 2026-12-26 · EVE transaction logger registration
+
+The v1773 comparison in target/compare.AUOWRaMR passed 3,073 cases on
+both builds and completed the focused checks. The v1791 comparison in
+target/eve-destinations._m29rs__ used the same C release, reference
+revision 1699232e2e and SV 4419875ec. Each of 24 captures has parser
+anomalies when its protocol logger is active. The test replays them
+with single mode, no rules, no checksum enforcement and --no-random.
+All records matched in 354 pairs. Flow IDs are numbered on first use
+with one mapping shared by both files. Only flow-only files are sorted
+by endpoint tuple and flow start, since independent connections can
+retire in different orders. No field or transaction event is removed.
+
+These include Lua file and transaction registrations, tls-log fallback,
+disabled EVE settings with invalid subordinate values, different logger
+orders and unrelated outputs. The earlier v1788 tests matched 35,536
+application records in 248 pairs and 261 transport replays. The v1790
+stats test covers an absent global stats section and disabled stats.log.
+467 focused SV cases passed. Cargo test passed 4,934 tests including
+4,164 engine tests. Clippy passed with warnings denied. The v1791 Python
+suite passed 96 tests.
+
+### 2026-12-26 · Startup logs, HTTP field alerts and analysis files
+
+On the same pinned C release and SV revision, v1796 matched 137 startup
+reports and 951 protocol declarations. The extended logging comparison
+covers 54 log configurations and 28 startup sequences. It compares the
+output inventory and normalizes the build revision and elapsed time.
+Thread creation can interleave with EOF, so the checker compares that
+notice separately. These sequences disable stacktrace-on-signal. Rust
+keeps the operating system's fatal signal handling.
+
+v1806 in target/http-fields.qdqu7t_d compared 4,192 alerts in order.
+The same 11 captures ran with five groups of field tests in both modes,
+with packet-alert-max 250 and single-threaded replay. Only the per-run
+tuple hash in the flow ID is relabeled. Time bits, packet numbers,
+direction, transaction IDs, stream IDs, metadata and event order are
+compared. The HTTP/2 focused SV run passed 250 cases.
+
+v1812 in target/analysis-files.m3mqfa_b compared all seven report sets.
+Of 1,911 declarations 1,517 loaded, 261 produced warnings and 394 were
+rejected. The reference writes rejection records to the fast pattern
+file when both reports are enabled. JSON comparisons preserve array and
+record order. The check parses and excludes only the date line in each
+text report. All 109 pattern lists matched including transformed views,
+depth derived from size constraints, multiplicity and pattern flags.
+The wider protocol inventory still needs packet and transaction checks.
+The focused v1812 SV run passed 403 cases. The incremental workspace run
+passed 4,936 Rust tests, including 4,166 engine
+tests. Clippy passed with warnings denied and 96 Python tests passed.
+
+### 2026-12-26 · Protocol-qualified packet detection
+
+The v1825 comparison in target/protocol-packets.iagckavu used the
+v1824 optimized binary and pinned non-ASAN 1699232e2e reference with
+SV 4419875ec. All 19,068 alert records and 118 flow records matched in
+82 passive and simulated IPS replays. Single mode used --no-random,
+--init-errors-fatal, -k none and packet-alert-max 250. Compare the
+global order of wire and detect/log alerts and every record within a
+flow. Independent flow shutdown order depends on the hash table walk.
+Only the low 32 bits of flow IDs are relabeled with check_host.flow_labels
+after ordering the flow inventory by start, endpoints and transport.
+
+Cases include h2c, SMTP, PostgreSQL and LDAP upgrades, resets before
+the first command is acknowledged, shared DCE/RPC and SMB matches,
+and UDP transaction metadata limits of zero, one and the default four.
+The separate optional TCP guessing probe in target/mproto1824g.log
+showed additional missing metadata for SSH, MQTT, PostgreSQL, DNS and
+HTTP upgrades. The feature inventory covers 99 focused checks.
+
+### 2026-12-26 · Packet alert metadata, analysis and paired replay
+
+The pinned non-ASAN 1699232e2e reference and v1825 candidate each passed
+3,073 paired SV 4419875ec cases (target/paired1825.log). Extended comparison
+caught a missing HTTP frame direction, decoded contents before pkt_data
+and LLMNR packet and transaction ordering. target/recheck1831.log passed
+on the original outputs with the affected groups rerun at v1829, v1830
+and v1831 respectively. It compared 2,208 application counter trees.
+A second PostgreSQL direction probe was missing in transport mode checks.
+All 261 comparisons passed after the correction (mat1845-transport_modes).
+The follow-up checks from DNP3 detection through the inventory passed
+in paired1825more.log. This is a composite result pending a fresh run.
+
+engine/check_protocol_packets.py matched 75,950 ordered alerts, including
+1,091 guessed transactions, and 358 full flow records across 258 passive
+and simulated IPS runs (target/protocol-packets.75zb8nvz). This includes
+HTTP/1 sequential and pipelined requests and coalesced responses, HTTP/2,
+STARTTLS, ACKs, stream shutdown, TLS logger selection and budgets of zero,
+one and four. The optional PostgreSQL password probe is a known difference.
+The reference may include credentials on a guessed packet even with the
+password logger disabled. Rust retains the configured redaction. Do not
+print credentials or normalize them away in release comparisons.
+
+v1846 matched 1,490 inspection and 1,517 ordered JSON reports, all 109
+pattern lists in seven modes, 743 rule protocol cases, 965 DNP3 cases
+and 951 application protocol declarations with 153 alerts. v1848 passed
+4,939 Rust tests (4,169 engine), strict Clippy and 96 Python tests.
+
+### 2026-12-26 · Per-direction packet metadata
+
+With the non-ASAN release at 1699232e2e7565f30823dbc2964ce0639dc382a1,
+SV 4419875ec20d86ac1291ff84addab489aa38870a, and the v1858 optimized
+binary, target/protocol-packets.abrfj00y matched all 610 passive and
+simulated IPS pairs, including 248,452 ordered packet alerts and 1,146
+flow records. 20,579 alerts named guessed transactions. The comparison
+reuses the single mode command line and flow labels described above.
+The IKEv1 payload list comes from a HashSet in rust/src/ike/ikev1.rs.
+Its order varied in repeated C runs in mproto1843, mproto1846 and
+mproto1848. Only that list is sorted. Proposals, alerts and all other
+arrays remain ordered. Two Rust-only PostgreSQL runs checked four
+redacted password packet alerts per mode and no password key.
+
+The 352 additional pairs cover UDP limits, NFS, IMAP literals, COMPRESS,
+STARTTLS, POP3, WebSocket upgrades, DNP3, Modbus, EtherNet/IP, Kerberos,
+RDP, RFB, TCP SIP, template messages and the datagram parsers. A separate
+nfs3-procedure probe combines packets dated 1999 and 2019. Two unrelated
+UDP flows time out in the C manager and reach shutdown in Rust. A separate
+multi-flow modbus capture has variable timeout versus shutdown reasons
+in repeated C runs. Keep these differences visible in the survey.
+
+The full strict survey in target/survey.fpgfx3l5 passed 3,375 cases and
+skipped 96, with no failures. The skipped LIBNET1.1 group has separate
+offline coverage. Against target/survey.30kvzmtb, recordsstock1858.json
+has 152 cases differing in records, one in relationships and seven in
+linked-flow order, with no within-flow or shared-ID reordering. Of 160
+flagged cases, 101 remain in varstock1858.json including 46 engine
+messages and 36 timeout reasons. All 2,400 decoder counter comparisons
+passed. Three of 2,399 application trees differed on the SIP replays
+already noted. No strict comparison ignores these differences.
+
+## 2026-12-26 · Protocol decisions through v1883
+
+Same revisions and release settings as above. The v1861 untracked
+prefilter retained 146 ordered ET Open alert identities on 20,878
+packets, with differences in timer metadata and the capture cursor.
+184 selected SV tests passed. The v1859 extended comparison stopped on
+NFS shutdown packet accounting. Replayed 115 NFS inputs in both modes,
+with detection disabled or an NFS signature and with or without NFS/file
+logging. All 920 pairs matched the worker, flow, transaction and alert
+counts after the cursor changes. check_tcp_counters.py keeps a 64-pair
+subset. Rechecked the full packet matrix at v1871, with 610 matches.
+
+v1873 added 816 protocol action pairs, 4,873 alerts and 1,464 flows.
+The HTTP/1 and HTTP/2 follow-up compared 400 paired runs with IP, TCP
+and transaction signatures, explicit alerting, silent rules and verdict
+logging. Ordered alerts, drops, flow records, detection and IPS counters
+matched. Remove only the engine reload timestamp from those counters.
+Normalize flow IDs with check_host.flow_labels, compare wire order
+globally and timeout events within the flow. 1,430 selected SV cases
+passed at v1876.
+
+The next extended run stopped on bug-8333-iprep despite its SV assertions
+passing. The implicit pass no longer consumes the whole flow. On the
+encrypted transition, the parser flushes each direction with detect/log
+packet semantics. The reputation case again had 42 detections and zero
+blocked packets. The encrypted SSH extension matched 7,588 packet
+alerts, 24 guesses and 40 flows across 12 pairs and another 1,106
+alerts and 240 flows in 72 action pairs. 4,941 Rust tests and strict
+Clippy passed. The build tree was cleared during the SSH work. Recreate
+historical run directories from the commands, using a separate reference
+build. The non-ASAN comparison remains the acceptance baseline.
+
+### Application decisions and frame replays · 2026-12-26
+
+Reference 1699232e2e7565f30823dbc2964ce0639dc382a1, release without
+ASAN, SV 4419875ec20d86ac1291ff84addab489aa38870a, x86_64 Linux
+7.3.9-arch1-1, GCC 16.2.1 and Rust 1.100.1. Rebuilt the reference
+from a detached copy and restored its source files required by SV.
+The four affected tests (tls-ja3s-requires and the three EVE alert
+metadata tests) were also run separately after the restore.
+
+The regular surveys in target/stockC1902.log and target/stock1907.log
+passed 3,386 and 3,375 cases respectively. They skipped 85 and 96.
+The paired run includes the 11 extra offline LIBNET tests. Across
+3,375 shared passes, auditstock1907 reported 162 strict differences on
+1,263,912 C and 1,263,914 Rust non-stats records. There were 156
+content differences and six linked ordering differences. No identifier
+relationship differences were reported. The diagnostic comparison
+retained 99 cases, including 46 with engine messages and 35 with flow
+reasons. Decoder counters matched across 2,400 cases. Application
+counters differed on sip-protocol and sip-uri, where C repeats also
+vary. The simulated decision difference on bug-2576-02-ips remains
+sensitive to the C run mode. These results precede the SMB preview fix.
+
+v1902 paired 622 packet replays (256,040 alerts, 20,603 guesses,
+1,186 flows), 888 action replays (5,979 alerts, 1,704 flows), 48 DNS
+and SSH action pairs (233 records) and 24 decision replays (3,132
+records). In check_application_actions.py both signatures must load.
+Keep the original multi-year EtherNet/IP capture intact and extend
+its timeout on both sides. Compare ordered events and final detection
+and IPS counters, excluding the reload clock. v1905 passed 1,960 pairs
+with 41,159 records. Enabling the EVE frame logger on the frame subset
+added 30 pairs with 2,489 records at v1909.
+
+Both builds passed all 3,073 paired SV cases in target/compare.vDm4Nwuz
+(v1910). The field comparison caught smtp-bdat-pipelined-next-mail.
+Replaying the 70 SMTP cases at v1915 and using that group with the
+other v1910 groups passed the extended comparator including 2,208
+application counter logs. This was a focused recheck.
+
+In target/mat1921-frames.log the five SMB frame captures matched in
+both logger configurations, including segmented records, gaps and
+retransmissions. The paired runs set TCP new and closed timeouts to
+500 seconds to keep independent timers out of the trace. Compare
+all fields in wire order and the shutdown records in order per flow,
+since hash bucket traversal differs. The default timeout survey remains
+separate. The SMTP matrix uses an identical command rule, the original
+captures and simulated inline and passive mode. Of 102 pairs, 101
+matched exactly. All 4,413 records were checked. In passive smtp-errors
+the reference reports a command at offset 791 with length 2^64 − 791
+when the usable stream edge is zero. Rust emits length zero. The test
+checks that specific record and every other field, reporting the
+difference separately. This is an observable compatibility difference.
+
+### 2026-12-26 · HTTP/2 frames and unexpected signal diagnostics
+
+target/paired1921.log finished on the pinned release reference and SV
+revisions in PLAN.md. Both builds passed 3,073 SV cases with no failures
+or skips. The extended checks passed, including 2,208 application counter
+logs. Later changes below use the same release reference and platform.
+
+The 39 HTTP/2 and DoH2 cases ran in passive and simulated inline mode with
+stream rules, section rules, the two sets together, and each individual
+set without frame logging. The additional comparisons cover packet limits
+of three, offsets, anchored content, negation, buffer size and an incomplete
+70,000-byte DATA frame. The TCP closed timeout is 500 seconds on both sides
+to avoid a timer sweep between sessions in http2-diff-host-auth. Compare
+all selected records in wire order and timeout records in order per flow.
+A timeout-only flow has no stable first-seen index. Compare whole groups
+after removing that index, preserving membership, order and multiplicity.
+target/mat1936-frames.log matched 406 pairs, 407,311 records and 58,716
+frame alerts. The v1931 action checks also matched the 1,990 application
+pairs including IPS counters and 43,648 ordered records.
+
+In v1938, libunwind 1.8.3 on Linux x86_64 enabled the local stack walker.
+target/mat1938-engine_logging.log matched 54 configurations and 37 complete
+startup sequences, including default, explicit enable and opt-out in test,
+single and AutoFP mode. Tests verified formatting from a live local context,
+truncation and handler restoration in a child process. They did not trigger
+a fatal signal. The fatal path writes to standard error directly, so custom
+log destinations and formats can differ from the reference. The independent
+build in target/packet-min1938.log tested the adapter without either
+libunwind or libxdp. ASAN follow-up remains deferred.
+
+### Installed queue and stock replay follow-up (v1939–1956)
+
+Same pinned x86_64 Linux release and SV as above. target/paired1941.log
+passed 3,073 cases per build with zero failures and skips. It compared
+2,208 application counter trees and 431 keyword definitions. ET Open
+loaded 35,606 rules. The 2,299-packet check matched 132 passive packet
+alerts plus eight timeout alerts and 263 inline alerts. Seven passive
+timer positions differed. Forty catalog checks exercised missing, empty,
+malformed and large entries and directory paths with both startup modes
+and fatal initialization settings. Configuration test and analysis do not
+handle the first invalid reference identically.
+
+The installed Linux queue check used the shipped process limit, confirmed
+zero RLIMIT_NPROC and the same maintenance thread IDs across two jobs.
+It also exercised reload failure and recovery, data sets, counters and
+shutdown. The tenant check matched 225 replies. The v1951 grouped TCP
+shutdown check matched 55 replay pairs and 168 timeouts. The v1952 stock
+survey (C a_m7153f, Rust 6t17zzk0) passed 3,386 and 3,375 respectively,
+with 85 and 96 skips and no failures. All 2,400 decoder trees matched.
+Two of 2,399 application trees differed on SIP inputs in fields which
+also vary across C runs. Flow worker injection differences fell from 265
+to 41 captures, packet injection eviction differences from 151 to 54
+and recycler differences from 281 to 56.
+
+Strict comparison of 1,263,912 C and 1,263,914 Rust non-stats records
+flagged 159 record groups, one relationship and six linked groups.
+A secondary diagnostic separating exact output paths, elapsed times
+and same-thread order left 54 record groups, one relationship, six
+linked groups and four thread-order flags. Keep the strict totals.
+Four runs per build of threshold-cache-bounded each had 100,001 alerts,
+811 without a flow and 99,190 distinct tracked tuples. Public identifiers
+were reused by one or two pairs of distinct tuples at varying positions.
+v1954 matched 54 logging configurations and 83 startup sequences including
+999, 1,000 and 1,001 packets in single and AutoFP.
+
+A local throughput check used the first 250,000 packets of each of two
+operator captures, the SV ET Open rules, pinned release YAML, single mode,
+disabled checksum checks, fixed chunk sizes and Unix commands off. Timing
+includes startup and output. Each row is a single sample, not a release
+threshold. No private inputs or output records are included.
+
+| Build | urlhaus-no-offload (s) | fixed (s) | First sample alerts | SID 2000418 |
+| --- | ---: | ---: | ---: | ---: |
+| C release | 5.024 | 4.874 | 1,726 | 343 |
+| Rust before TLS index | 51.448 | 35.484 | 1,729 | 346 |
+| Rust with TLS index | 33.439 | 31.488 | 1,729 | 346 |
+
+Both Rust runs produced the identical ordered sequence of signature IDs
+and packet counts. Relative to C, 14 missing and 17 extra alert positions
+all belonged to SID 2000418. The second sample produced no alerts on
+either build. v1956 passed 4,949 Rust tests and Clippy with warnings
+denied. ASAN work remains deferred.
+
+### ET Open timing and stream delivery (v1957–1966)
+
+The v1956 snapshot completed target/paired1956.log with 6,146 SV passes
+across the pinned pair, zero failures and zero skips. For the same two
+large inputs as above, indexing DNS text transforms reduced the second
+replay from 31.488 to 6.126 seconds. The HTTP/1 body index reduced the
+first to 17.897 seconds. Neither step changed the ordered Rust alerts.
+Forcing large DFA tables in a separate experiment increased memory by
+about 170 MiB with little speed benefit. The default retains bounded
+per-field compilation with scalar fallback.
+
+The SID 2000418 difference also occurred with only that rule loaded.
+The mismatch came from HTTP body callbacks releasing acknowledged raw
+data below the normal chunk size. The ordinary raw matcher must resume
+at its last progress. A separate parser frame update must leave that
+cursor alone. Eight paired HTTP body fixtures matched 44 ordered alerts
+and all nine urgent-data cases passed after the latter correction. Both
+builds recorded 239 matching flows for SID 2000418 on the first
+sample, including all 343 alert coordinates. No alert occurred on the
+second sample.
+
+The first single-trial run of engine/bench_etopen.py on the v1965 Linux
+build produced target/benchet1965.jsonl. Timing includes configuration
+and rule compilation. Memory is GNU time maximum RSS for each process.
+
+| Prefix, 250,000 packets | Bytes | C seconds | Rust seconds | C KiB | Rust KiB | Packet alerts | Timeout alerts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| urlhaus-no-offload | 282,845,846 | 3.5828 | 14.5381 | 859,040 | 265,716 | 1,724 | 2 |
+| fixed | 32,630,840 | 3.4719 | 5.3405 | 859,744 | 246,088 | 0 | 0 |
+
+All packet and timeout alerts matched after labeling generated flow IDs
+and separating the two variable timeout timestamps. Cross-flow timer
+interleaving changed between C runs. One C run reproduced the complete
+Rust ordering. The separate full-record audit still reports flow times,
+retirement reasons, policy and TCP gap fields. Seven generated response
+filename comparisons and four queued-file end cases pass. The larger
+sample now agrees on file names, sizes and truncation. No private traffic
+is needed for these regression tests.
+
+The v1963 workspace run passed 4,953 tests and Clippy. Paired application
+replay covered 1,829 distinct inputs, including one empty input per mode.
+For 1,828 nonempty inputs the passive builds each wrote 174,656 non-stats
+records and the simulated IPS builds each wrote 191,888. Both modes have
+56 strict flags. The v1965 strict stock survey (0yan81wq) passed 3,375,
+skipped 96 and failed zero. All 2,400 decoder trees matched. The two
+application tree differences were sip-protocol and sip-uri. Across
+1,263,912 C and 1,263,914 Rust non-stats records, the strict check flagged
+160 record groups, one relationship and six linked orders. The secondary
+diagnostic left 53 record groups, one relationship and six linked orders.
+Thirty-six of those 53 groups included flow retirement reason changes.
+Keep the strict result visible.
+
+### 2026-12-26 · Inline and passive ET Open comparisons
+
+On x86_64 Linux with Rust 1.100.1, the pinned non-ASAN release
+1699232e2e7565f30823dbc2964ce0639dc382a1 and SV
+4419875ec20d86ac1291ff84addab489aa38870a, the v1973 optimized Cargo
+build completed all twelve comparisons. Use engine/bench_etopen.py
+with --packets 250000 --repeat 3 and repeat with --inline. The two
+local inputs were urlhaus-no-offload.pcap and fixed.pcap, in that
+order. Logs are target/benchet1973-{passive,inline}.jsonl. All runs
+loaded 35,606 rules. The median includes startup, replay and exit.
+The memory columns are maximum RSS in KiB from GNU time. Compilation
+and tests shared the host during part of this run.
+
+| Mode | Frame bytes | Packet alerts | Timer alerts | C seconds | Rust seconds | C KiB | Rust KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Passive | 282845846 | 1724 | 2 | 3.4334 | 5.7226 | 860324 | 276316 |
+| Passive | 32630840 | 0 | 0 | 3.5400 | 4.5464 | 860172 | 249884 |
+| Simulated IPS | 282845846 | 1863 | 0 | 4.1856 | 8.2483 | 859800 | 274276 |
+| Simulated IPS | 32630840 | 0 | 0 | 3.3765 | 4.3382 | 860360 | 249232 |
+
+All ordered wire alerts, normalized timer alerts, flow links, packet
+and byte totals, rule loads and inline counters matched. Both timer
+coordinates differed on every applicable trial. The inline SID 2015744
+delay involved a negated header that had held back body inspection
+until message completion. check_http_config.py adds 12 paired streaming
+profiles with ten rules each. The timing comparison accepts no speed
+threshold. The operator throughput requirement remains open.
+
+v1969 passed 3,375 stock tests, skipped 96, and failed zero in
+target/survey.xuk39tun. The strict audit counted 1,263,912 C and
+1,263,914 Rust non-stats records and flagged 159 record groups and
+six linked flow orders. No relationship or within-flow order mismatch
+remained. The secondary check retained 57 flags, including 36 record
+groups with flow reason differences. The two SIP counter differences
+remain. Both v1970 replays matched the required worker retirement,
+transport, decoder, application and IPS counters across 1,829 inputs.
+Each side emitted 106,829 flows. Forty passive and 43 simulated IPS
+captures differed. In the application profiles v1971 reported 53 and
+54 strict flags with the same record totals as v1963. The one empty
+pcap returns status 1 on both engines.
+
+v1977 matched 49,070 records from 124 captures in 260 paired runs
+under check_application_records.py. Four pairs used the existing flow
+retirement comparison. For the two http-sticky captures the completed
+file is logged on the first eligible server packet, even when TCP
+ignores an established ACK update. A FIN rejected before transaction
+logging cannot trigger this delivery. Request EOF anomalies precede
+a pending response file. For smb1-write-queue-cnt-write-and-close only,
+the final eight packet times are zero. TmThreadsGetMinimalTimestamp
+uses the last sampled nonzero clock. Sixteen C runs observed 200,
+400 and 1000 microseconds after the epoch. The focused check requires
+synthetic timestamps to be one of this input's 19 nonzero packet
+times and preserves the zone. Wire timestamps remain exact. The full
+corpus comparison does not apply this projection.
+
+The v1977 workspace passed 4,962 Rust tests, Clippy with -D warnings
+and 102 Python tests. Repeated four-worker capture, file dispatch,
+FTP, threshold sharing and the standard ET Open comparisons passed.
+
+### 2026-12-26 · ET Open with packet-linked EVE comparison
+
+v1991, optimized Cargo, x86_64 Linux, Rust 1.100.1, GCC 16.2.1,
+release reference 1699232e2e7565f30823dbc2964ce0639dc382a1 without
+ASAN, SV 4419875ec20d86ac1291ff84addab489aa38870a. The v1992
+engine/bench_etopen.py comparison uses the same two local captures
+and options as v1973. The logs are target/benchet1991-{passive,inline}.jsonl.
+Three pairs per row alternate run order on the same host. The seconds
+columns are medians including startup and shutdown. KiB is maximum
+RSS across the three runs. The paired SV harness was active.
+
+| Mode | Frame bytes | Packet records | Wire alerts | Timer alerts | C seconds | Rust seconds | C KiB | Rust KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Passive | 282845846 | 2831 | 1724 | 2 | 3.3201 | 3.3045 | 860128 | 283636 |
+| Passive | 32630840 | 249700 | 0 | 0 | 3.4344 | 3.9226 | 859988 | 252996 |
+| Simulated IPS | 282845846 | 2972 | 1863 | 0 | 4.1777 | 3.5775 | 860064 | 283048 |
+| Simulated IPS | 32630840 | 249700 | 0 | 0 | 3.3241 | 3.9052 | 860292 | 254800 |
+
+Every comparison matched. The packet stream contains every event with
+pcap_cnt except stream timeout events. Keep the high timestamp bits of
+flow_id and parent_id. Label their low 32-bit tags in first-seen order
+across event types, preserving shared tags, array order and every other
+JSON value. The separate timer alert comparison found two different
+coordinates on each applicable run. This check does not compare flow
+records without packet numbers or all stats. The independent strict
+survey still covers those. The DNS replay linked 249,700 events to
+1,970 flows. Before and after DNS map allocation changes the serialized
+DNS events were byte-identical after renumbering the IDs. Single-mode
+replay elapsed time does not bound live latency or establish an agreed
+throughput target.
+
+The scoped v1988 matrix matched 622 packet comparisons (256,040 ordered
+alerts), 888 protocol action replays (5,979 alerts, 1,704 flows), 493
+fast pattern declarations, 37 detection profiles, SMTP file checks,
+192 HTTP range files, the ET Open sample and 32 alerts over overlapping
+6 KiB HTTP windows. The unit checks include boundary-spanning literals,
+directional ports, a changed transaction on one connection and rule
+replacement with unchanged body bytes.
+
+### 2026-12-26 · Destination timeouts, packet settings and log files
+
+The v1993–1999 comparisons use release 1699232e2e and the same Linux
+host and SV revision as the ET Open timings. Run the paired Python
+checks with the release binary first and the Rust binary second.
+
+- check_fragment_limits.py matched ten startup settings, 96 pool
+  replays, six timed lookups and 36 destination timeouts for IPv4 and
+  IPv6 across single and AutoFP. The last group covers network order,
+  duplicate prefixes, host exceptions and sub-second boundaries.
+  check_fragment_counts.py matched six replays and check_fragment_policy.py
+  matched 52 UDP payloads across 13 policies.
+- check_flow_report.py matched 147 startup reports. check_decisions.py
+  matched nine TLS settings, including both no-reassemble paths and
+  the encryption-handling override, plus 3,132 ordered alerts, anomalies
+  and drops across 24 cases.
+- check_settings.py matched 82 settings and 39 ordered replays.
+  check_file_dispatch.py matched 24 short reads and directory cases.
+  check_flow_maintenance.py matched thread ownership over 294 flows,
+  41 settings and the 200- and 400-flow checks.
+- check_log_rotation.py launches children with a known inherited
+  umask. All 14 EVE and fast log creation modes matched along with 24
+  log settings, seven heartbeat intervals and idle rotation and flushing.
+- v1999 passed 4,194 engine unit tests, the other workspace tests,
+  Clippy across all targets with warnings denied and 103 Python tests.
+  These comparisons use the release reference without ASAN.
+
+### 2026-12-26 · Passive Linux packet rings
+
+The comparison uses the same release reference, SV revision and Linux
+host listed at the top of this file. All link changes were inside
+disposable user and network namespaces without outside connectivity.
+Run each test in a fresh namespace. With no binary arguments the same
+checks exercise the Rust build in CI.
+
+```sh
+ref=target/reference-release-1699232e2e/src/suricata
+export PARENT_NETNS=$(readlink /proc/self/ns/net)
+unshare --user --map-root-user --net python3 -B engine/check_packet_ring.py "$ref" target/debug/suricata
+unshare --user --map-root-user --net python3 -B engine/check_packet_recovery.py "$ref"
+```
+
+- v2018 target/packet-ring.28adgiep compared 11 V2 and V3 settings.
+  Each process inspected 96 UDP frames. The kernel saw 192 loopback
+  frames or 96 incoming veth frames with zero drops. Ring dimensions
+  matched the perf logs and the actual shared socket mappings in
+  /proc. Both builds reported VmLck zero on this kernel even with
+  MAP_LOCKED. These runs check the request and successful mapping.
+  They do not establish physical page residency or hardware timestamps.
+- Short snapshots in single-reader workers and AutoFP retained 9,216
+  bytes, 96 invalid packets and 96 afpacket.trunc_pkt events, each
+  alert with in_iface and no IP tuple. A malformed per-device integer
+  triggered the same diagnostic and retried the default interface.
+- target/packet-recovery.kwb25d2f and target/packet-recovery.28x2dora
+  matched the initial and final flow ID relationship, filters and
+  counters across link loss. Single and workers delivered eight frames
+  each. AutoFP delivered nine on two interfaces, including one loopback
+  packet while the other device was down. Starting down then opening
+  on carrier recovery delivered four. The control socket remained usable.
+  The first worker test exposed reverse rejoin order on Rust. Recovery
+  now uses the original member positions. The Rust-only CI checks
+  repeated in target/packet-ring.x_h5zd__ and target/packet-recovery.nfqp8k7u.
+- target/multidev.knnw_25t matched six configurations. The v2014 live
+  run target/live.8hcqcev2 matched 13 signal and delayed-detection
+  checks and target/affinity.tbgoehfy covered 24 flows per case with
+  periodic counts and idle expiry. The 100 ms wait replaced repeated
+  5 ms sleeps on passive rings. During delayed activation, commands
+  queued during poll are applied before taking the first available frame.
+  Poll totals depend on wakeups and scheduling.
+- An early C run with an 18-frame V2 loopback ring delivered only nine
+  of the intended packets. An 8 KiB single-block V3 ring also sometimes
+  missed packets during retirement. The paired wraparound checks use
+  incoming veth traffic and multiple V3 blocks. Loopback duplication
+  is checked independently. Neither small-ring observation establishes
+  lossless operation under load. Copy mode retains the libpcap path.
+
+### 2026-12-26 · Clean build, DNS replay and application filters
+
+Linux 7.3.9-arch1-1 x86_64, GCC 16.2.1, rustc 1.100.1. Reference
+1699232e2e7565f30823dbc2964ce0639dc382a1, release without ASAN.
+SV 4419875ec20d86ac1291ff84addab489aa38870a. The clean v2020 run
+in target/source.zuUBrDZT built the four optimized executables and
+passed 4,976 tests including 4,197 engine tests. The native source
+audit reported 99.82% Rust. Packaging and the static and shared clients
+passed in target/release.blxrg41g. Both builds passed the 3,073 paired
+cases in target/paired2020.log.
+
+The separate schema-checked survey in target/survey.mdhskxft passed
+3,375 and skipped 96 under Rust. The C release passed 3,386 and skipped
+85. The paired harness covers the additional 11 offline LIBNET cases.
+target/recordsstock2020.json flags 167 shared cases (160 record
+differences, one relationship and six linked-flow order differences).
+target/auditstock2020.json flags two of 2,399 application counter trees.
+On 24 repeats of sip-method/sip.pcap the two corresponding C counters
+were both zero in 20 runs and both one in four runs. Rust consistently
+reported both as one. Retain the mismatches in strict comparisons.
+
+v2025 uses borrowed DNS questions, answers and groupings, direct buffered
+serialization for ordinary v3 output and lazy context for packet alerts.
+The 67 DNS SV cases passed. Both modes preserved all 249,700 DNS events
+on the DNS input relative to v1991 after replacing flow identifiers.
+The following repeats use engine/bench_etopen.py, the same normalization
+as v1991, 35,606 rules and two 250,000-packet prefixes. Each row gives
+the median seconds from three alternating pairs and maximum RSS in KiB.
+All pairs matched. See target/benchet2025-{passive,inline}.jsonl.
+
+| Mode | Frame bytes | Packet records | Wire alerts | Timer alerts | C seconds | Rust seconds | C KiB | Rust KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Passive | 282845846 | 2831 | 1724 | 2 | 3.4126 | 3.4171 | 860288 | 284596 |
+| Passive | 32630840 | 249700 | 0 | 0 | 3.5052 | 2.6438 | 859820 | 255484 |
+| Simulated IPS | 282845846 | 2972 | 1863 | 0 | 4.4097 | 3.7654 | 859940 | 283784 |
+| Simulated IPS | 32630840 | 249700 | 0 | 0 | 3.5315 | 2.6479 | 860076 | 255432 |
+
+v2033 passed 4,200 engine tests and workspace Clippy with warnings
+denied. With the optimized build, check_application_thresholds.py
+matched 1,184 paired replays, 19,293 ordered events and 9,327 suppressed
+alerts. It uses check_application_actions.replay and the same flow-ID and
+reload-time normalization. A global default, a generator default, an exact
+override, suppression, in-rule filters and three rate changes exercise
+74 inputs in both modes. The v2030 action checks matched 1,990 application
+and 888 protocol comparisons plus 48 DNS and SSH comparisons. Scope
+includes conditional actions on the same packet and synthetic packets.
+Keep ordinary stream timing and further combinations under review.
+
+### 2026-12-26 · TCP content and packet masks
+
+v2047 uses the same Linux reference at 1699232e2e and SV 4419875ec as
+the v2020 report. The optimized Cargo executable passed the following
+separate comparisons against the non-ASAN release.
+
+| Check | Pairs | Comparison |
+| --- | ---: | --- |
+| stream_boundaries | 454 | 22,507 ordered stream and packet alerts, 844 flows |
+| stream_actions | 744 | 8,818 ordered records, 72 suppressed alerts, detection and IPS counters |
+| protocol_packets | 622 | 256,040 ordered alerts, 20,603 guessed transactions, 1,186 flows |
+| stream_settings | 76 | stream, packet-only and ordinary TCP rules |
+| stream_content | 94 + 8 | 4,816 content alerts and 44 HTTP body-triggered alerts |
+| transport_modes | 261 | transport selection, transactions and decisions |
+| decisions | 24 | 3,132 ordered alerts, anomalies and drops |
+
+See target/{act,reg,other}2047-*.log. The boundary comparison runs
+208 pairs with raw literals and 208 with an established flow test, a
+size test and a stream literal. Another 32 remove the raw group on
+encrypted and compressed connections. Six compare packet fallback on
+segments outside reassembly. The ENIP capture spans several years.
+Twenty C repeats with the ordinary timeout produced five combinations
+of expiry and shutdown. The boundary check uses the same 410,000,000
+second timeout on both sides to isolate stream behavior. Flow reasons
+remain part of the comparison. Normalization follows check_protocol_packets
+for packet and flow IDs, wire order and per-flow order at shutdown.
+Action checks also remove the rule reload timestamp using
+check_application_actions. They keep each signature's action distinct
+from the final packet verdict. Counts above overlap the same inputs.
+
+The test build passed 4,200 engine tests, the other workspace tests,
+103 Python tests and Clippy with warnings denied. check_features.py
+found 56 features, 36 parsers, 94 SV lists and 104 focused checks.
+
+### 2026-12-26 · Compact UDP, release build and deterministic IDs
+
+The Linux release reference remains 1699232e2e, SV 4419875ec, Rust
+1.100.1 on x86_64. For the compact UDP changes, target/measure2048.log
+used a 320,000 packet, 10,000 flow workload from check_swap.py. It
+alternated binaries for five measured rounds with the same installed
+configuration and checked 40,000 ordered alerts and final flows on each
+run, with no lost packets. The only command changes were the binary
+and temporary workload paths. This was a development comparison.
+
+| Binary | Median seconds | Median peak KiB |
+| --- | ---: | ---: |
+| C | 0.38748 | 53592 |
+| Rust before slot reuse | 0.59944 | 25312 |
+| Rust with slot reuse | 0.56355 | 25780 |
+
+In the subsequent paired runs in target/measure2049.log and
+target/measure2050.log, moving the pending flow into the table reduced
+0.56086 to 0.54350 seconds. Passing its fields by reference reduced
+0.54671 to 0.53662 seconds. These are comparisons within each run.
+
+The clean v2054 source build in target/source.Hf4yH96X contained
+451 local inputs, 167,498 Rust lines, 241 C and header lines and 57
+C test lines. Rust accounted for 99.82% including test code. Root Cargo
+built all release executables and passed 4,983 tests. The audit reconciled
+2,834 C registrations and 142 moved Rust tests. The staged release in
+target/release.ci55f0bl passed CLI, shared, static, C++ and plugin checks.
+The separate parser build in target/legacy-check.LFK1U2Yc passed 818
+library tests with the older workspace features. Normal compilation does
+not require the historical build.
+
+The matching release YAML surveys in target/survey.a_m7153f and
+target/survey.tsyx1a6p passed 3,386 C and 3,375 Rust cases and skipped
+85 and 96 respectively. target/varstock2054release.json compared
+1,263,912 C and 1,263,914 Rust records in shared passes. It flagged 161
+content, one relationship and six linked order cases. Its diagnostic
+projection retained 61. The two differing application trees in 2,399
+pairs were the variable SIP counters. Do not use target/varstock2054.json
+for this comparison. Its runs used different default YAML files.
+
+Before the row changes the v2054 application replays flagged 53 captures
+per mode, including nine linked order changes, on 1,828 nonempty inputs.
+The one empty input returned status 1 on both versions. The passive SIP
+counter variation remained. All simulated IPS counters matched. The
+threaded flow replays each counted 106,829 records per side, with
+39 passive and 41 simulated IPS captures differing. Retain all strict
+flags in the audit. The capture clock, final thread and flow reason are
+separate from traffic counters.
+
+v2058 replayed the same passive inputs and compared numeric IDs by
+oriented tuple, VLAN and start time. All 106,829 matched under
+--no-random, including the original timestamp in transform-base64-7296.
+See target/flow-labels-2058.mgg3y0sg. check_flow_maintenance.py now
+checks IDs on the targeted threaded replays as well. The 343 flows
+matched, as did the 41 management settings, six budgets, 18 resource
+and ten master policies. The output-eve-anomaly-packethdr capture
+repeatedly had 15 worker expirations in C and one in the earlier Rust
+build. Both now had 15. On flowbits-prefilter-14-multigroup, C had 23,
+Rust had 14 and the reference manager counts varied. The packet
+worker and the scheduled manager can take different entries first.
+See target/expiry.i1ijifbq and target/expiry.mriaoekg.
+
+The initial lightweight YAML gave the C DNS logger no configuration
+node. Ten v2 checks failed in target/survey.whgctrja. The active
+version code and test mapping were corrected together. The 24 explicit
+configuration comparisons in target/dns-logging.ik18273l matched 96 DNS
+records including their packet positions and the registration messages.
+The alert and anomaly order fix matched the 51 decoder and seven anomaly
+cases against the earlier reference and passed the extended comparison
+in target/recompare2056. The standalone PCAP check covered 30 restarts
+and the idle workers of shared and multi-file rings.
+
+### 2026-12-26 · Worker order, RFB and tagged packet records
+
+Same x86_64 Linux release comparison as v2054, C 1699232e2e and
+SV 4419875ec. The v2065 threaded profiles in target/flows.m0zvhoty
+and target/flows.j6tt059e checked 1,829 inputs per mode. Both engines
+rejected the single empty input. All 106,829 flow IDs and parent links
+matched in each mode with --no-random. Full comparisons flagged 41
+passive and 40 inline captures, including 39 and 37 with a different
+flow end reason, 15 and 16 with differing timestamps, and seven per
+mode with a different writer. Fields overlap. The pressure tests keep
+accounting for detached compact flows until their worker drains them.
+The separate maintenance, scheduler and PCAP checks exercise row
+collisions, numeric identifiers and file membership.
+
+v2071 passed 4,214 engine tests, the other workspace tests and Clippy
+with warnings denied. In target/flows.d04kiqsu and target/flows.rxwu7bsw
+the application profile matched all 174,656 passive and 191,888 inline
+record counts and relationships over 1,828 successful input pairs.
+The audit found no order changes within flows, among linked flows or
+within engine threads. Full records differed on 44 passive and 45
+inline captures. Of those, 38 and 39 differed in flow end reason.
+Other fields include timeout coordinates, IKE payload set order and
+two cases per mode with an exception policy on a different flow.
+All decoder, application, reassembly gap and IPS counters matched.
+The entire counter tree differed on 418 and 373 inputs, including
+recycler queue lengths, sweeps, segment cache use and memory counters.
+Keep these visible in target/{records,stats}app{,ips}2071.json.
+
+The RFB comparisons in check_frames.py use both detection modes, a
+fixed flow seed, nonrandom stream chunks and TCP timeouts of 50,000
+seconds. They compare all records in order with numeric IDs intact.
+Twelve inputs and 14 rule and configuration combinations produced
+78,504 matching records, including 74,710 frame alerts and 3,234
+standalone frames. The HTTP/2 and DoH2 comparisons still matched
+407,311 records. The one bounded SMTP length exception remains.
+A separate regression in target/paired2060.log placed a tagged packet
+before a queued alert. v2072 passed all 28 tag declarations, 30 replay
+pairs and 64 tagged packet records after storing the packet with the
+alert logger at its last position.
+
+### LDAP stream delivery and limits (v2073–2080)
+
+The v2080 comparison used the same Linux host and reference revisions
+as v2071. The 22 inputs in engine/ldap-cases.txt each ran in both modes
+against 11 configurations. engine/check_frames.py compares the full
+ordered event lists without removing IDs, payloads or preview fields.
+The 484 matching comparisons contained 4,242 records, 1,241 frame alerts
+and 2,223 standalone frames. The limits of 16, 32 and 64 bytes cover
+oversized requests and responses, the following transactions and StartTLS.
+The application action replay matched 43,648 ordered events and counters
+in 1,990 comparisons. The separate application record suite matched
+49,070 records in 260 pairs, including four with variable flow retirement.
+
+The archived v2071 comparison in target/paired2071.log was built before
+the tagged packet fix. It stopped at check_tags.py after passing the SV
+cases. target/tail2072.log covers the remainder independently on v2072.
+target/wide2080-*.log includes the repeated tag check, protocol packets,
+protocol actions, application actions, application records, LDAP and
+the frame suites.
+
+### TLS and MQTT frame comparisons (v2090 and v2096)
+
+On the Linux host and reference revisions above, the v2090 run in
+target/compare.B2XHM64o passed the 44-input TLS comparison in
+engine/check_frames.py. It compares 24 rule, logger and alert limit
+combinations in passive and simulated inline mode. All 2,112 event
+lists matched, totaling 203,031 records, 75,510 frame alerts and
+124,545 standalone frames. The v2096 MQTT comparison in
+target/mqttframes2096.log matched 1,512 pairs across 54 inputs, 40,557
+records, 14,035 frame alerts and 20,114 standalone frames. Both suites
+use the LDAP and RFB frame settings and compare the complete event
+order, numeric IDs, cursor, timestamp, direction, transaction references,
+length, preview and action. Neither strips fields.
+
+MQTT uses the common EVE frame writer, with a parsed inspection edge,
+a received length and an acknowledged preview. Incomplete messages
+can trigger inline inspection of the previously consumed prefix.
+Comparisons include max-msg-length of 16 bytes, 32 bytes and 64 KiB, final ACK versus timeout, a skipped reply, empty PDUs,
+position-sensitive matches and one-alert limits in both rule orders.
+The independent v2095 MQTT action replay passed 60 application, 20
+frame and two logger comparisons.
+
+### SSH record delivery · 2026-12-27
+
+target/sshframes2101.log matched 828 pairs across the 23 SSH cases
+in engine/ssh-cases.txt, including 4,344 frame alerts and 5,636 standalone
+frames in 11,026 records. The same paired frame settings and full event
+comparison apply. The suite covers the PDU, header, data and stream
+separately and together, window positions, logging on and off, one-alert
+limits, HASSH and bypass. A repeated header while waiting for key
+exchange data keeps its frame IDs. In bypass mode the SSH stream ends
+at the parsed transition even if more bytes are already queued.
+The v2100 decision replay compared 3,132 records in 24 cases. Transaction
+actions matched 233 records in 48 comparisons and the hook checks passed.
+
+### IMAP frame delivery and empty stream regions · 2026-12-27
+
+target/paired2090.log passed all 3,073 paired SV cases on the same
+pinned builds and inputs described above. target/imapframes2115.log
+matched 204,616 records in 560 paired replays, including 63,133 alerts
+with frames and 130,438 standalone frames. The comparison in
+engine/check_frames.py covers IMAP PDU and stream rules, positions,
+directions, logging, response and transaction limits in passive and
+simulated inline modes. It includes split literals, gaps, COMPRESS,
+upgrades and protocol detection collisions. target/imsv2113.log passed
+the 25 focused SV cases.
+
+target/smtpframes2107.log matched all 4,413 records across 102 pairs
+without the earlier smtp-errors exception. IMAP and SMTP serialize the
+reference unsigned length when the end of an empty stream region
+precedes its frame offset. The reported length at offset 791 is
+2^64 − 791. This calculation only applies to the EVE field. It never
+controls memory use or the bytes available for inspection.
+
+### HTTP/1 frame delivery and CONNECT · 2026-12-27
+
+On the same Linux x86-64 host at reference 1699232e2e and SV 4419875ec,
+v2127 matched 419,475 EVE records across 1,320 paired replays, including
+44,988 frame alerts and 345,480 standalone frames (httpframes2127.log).
+The 60 cases include CONNECT, multiple requests and responses on one
+flow, detection collisions, partial uploads, confirmed gaps and inline
+header delivery. engine/check_frames.py runs request and response
+together, the stream alone, both groups, logging on and off, one-alert
+limits in both rule orders, startswith, endswith and offset/depth.
+Compare every field and wire record in order. For packets sourced
+from stream flow timeout, group by numeric flow ID and compare each
+flow in order. This allows independent hash buckets to drain in a
+different order. The 69 focused SV cases passed at v2124.
+
+The mixed proxy capture also exercises DNS preview truncation, TLS
+parser progress, deferred records on a reset and an incomplete record
+at reassembly depth. tlsframes2127.log matched 2,112 pairs, 203,031
+records, 75,510 frame alerts and 124,545 standalone frames. Neither
+the per-frame preview limit nor a truncated EVE payload changes the
+wire length of a complete message. Cargo tests and Clippy were run on
+the worktree. The frame comparisons used the unoptimized engine and
+the release C binary restored from the pinned build after target cleanup.
+
+### SIP frames · 2026-12-27
+
+On Linux x86-64 with reference 1699232e2e and SV 4419875ec, v2132
+matched 249,370 records, including 41,822 frame alerts and 180,444
+standalone frames, over 1,216 paired replays (sipframes2132.log).
+The 38 cases cover datagrams and TCP, including split messages,
+multiple messages per slice, incomplete tails, header and body
+offsets, logging disabled and alert limits. The comparison checks
+wire order and groups independently scheduled timeout records by flow.
+All 38 SV cases passed. Separate action and logging checks matched
+136 application, 66 frame and 22 logger records. All 5,006 Rust
+tests and all-target Clippy with warnings denied passed.
+
+### DNS and LLMNR frames · 2026-12-27
+
+On Linux x86-64 with reference 1699232e2e and SV 4419875ec, v2134
+matched 944 DNS replays (22,962 records, 7,384 frame alerts, 6,090
+standalone frames) and 112 LLMNR replays (536 records, 194 frame alerts
+and 150 standalone frames). dnsframes2134.log covers 59 DNS and seven
+LLMNR inputs in passive and inline modes, with PDU and stream rules,
+logging on and off and both declaration orders under packet-alert-max=1.
+Focused checks matched 157 frame and 32 logger records. The 70 SV cases
+passed at v2133, before the EVE change to preserve first-direction
+detection failures on UDP alerts. The 5,006 Rust tests and all-target
+Clippy with warnings denied passed at v2134.
+
+### WebSocket, EtherNet/IP and Telnet · 2026-12-27
+
+Linux x86-64, reference 1699232e2e and SV 4419875ec. The frame
+comparisons below retain complete records, numeric IDs, delivery order
+and alert limits in passive and simulated inline runs.
+
+| Protocol | Build | Paired replays | Records | Frame alerts | Standalone frames |
+| --- | --- | ---: | ---: | ---: | ---: |
+| WebSocket | v2139 | 384 | 18,003 | 2,399 | 10,600 |
+| HTTP/1 recheck | v2139 | 1,320 | 419,475 | 44,988 | 345,480 |
+| EtherNet/IP | v2141 | 384 | 3,850 | 1,320 | 2,002 |
+| Telnet | v2143 | 40 | 6,984 | 2,584 | 4,400 |
+
+All four WebSocket cases, eight EtherNet/IP cases and one Telnet case
+passed SV. The focused action and logging checks matched 212, 11,465
+and 1,020 records respectively. Details are in websocketframes2139.log,
+httpframes2139.log, enipframes2141.log and telnetframes2143.log.
+WebSocket payload limits from four to 32 bytes exercise skip accounting
+and frames that are still open at EOF. The EtherNet/IP cases cover
+multiple items in one PDU, bsize without content and truncated UDP
+previews. The Telnet input includes an unterminated final line.
+At v2144 all 5,009 Rust tests and Clippy with warnings denied passed.
+
+### DCE/RPC, Kerberos and SMB frame delivery · 2026-12-27
+
+Linux x86-64, reference release 1699232e2e, SV 4419875ec2,
+same compiler and build configuration as the December 27 stream checks.
+At v2150 check_frames.py compared the 50 capture-backed DCE/RPC cases
+in both modes. The remaining SV case is configuration only. All 353,800
+events matched, including 39,311 frame alerts and 309,241 frames.
+A further 1,050 comparisons on 35 smaller captures matched 85,137
+records, including 31,535 frame alerts and 43,912 frames. Compare
+numeric flow identifiers, wire order and order within a flow. Independent
+flows can drain in different orders at timeout. Check both the first
+parser delivery and the retry, depth limits, opposing traffic and
+header-only messages. The focused DCE/RPC hook, frame and logger
+checks compared 212, 146 and 58 records respectively.
+
+Kerberos matched 944 records in 64 comparisons, including 372 frame
+alerts and 228 frames. The hook check matched 739 records. The
+inventory check preserved the reference list. SMB passed ten frame
+replays with previews bounded by acknowledgment and pending pipe
+writes retained across deliveries. See dcerpcframes2150.log,
+krbframes2150.log and smbframes2150.log. The three SV groups
+passed all 108 cases. All 5,009 Rust tests and all-target Clippy with
+warnings denied passed before adding the next frame regressions.
+
+### RPC and NFS frames · 2026-12-27
+
+Linux x86-64, reference release 1699232e2e, SV 4419875ec2, same
+toolchain as the December 27 stream comparisons. At v2161, run
+`check_frames.py` with both binaries. The NFS group matched 738
+replays of all 123 NFS inputs with RPC PDU, stream and combined rules
+in passive and simulated inline mode. It compared 735,647 complete
+records including 131,840 alerts and 552,198 frames. In six runs
+(issue-9194-nfs-xdr-pad-read), independent flows drained in a different
+order on shutdown. Numeric IDs, wire order and per-flow order matched.
+A further 480 runs on 16 captures exercised individual and combined
+child frames, disabled logging and both rule orders with one alert
+allowed per packet. All 49,066 events matched, including 7,936 frame
+alerts and 35,820 frames. See nfsframes2161.log.
+
+Regression cases include a split CREATE response that consumes two
+frame IDs, an incomplete compound reply at timeout, file bytes handed
+off before the entire RPC record arrives, loss inside a file, a full
+259-slot frame list and fragmented UDP. The inline second READ after
+a closed file now reports zero chunks in nfs3-read-toolarge. Preserve
+the previous tracker through ACK-only packets. The normal SV run
+passed all 123 NFS cases. The Rust run passed 5,013 tests and all-target
+Clippy with warnings denied. The focused application checks compared
+178 hook, 94 frame and 46 logger records per logger run.
+
+### Implicit TCP frame inspection · 2026-12-27
+
+Linux x86_64, v2168 against the non-ASAN reference at 1699232e2e,
+SV 4419875ec. The implicit_frames section of check_frames.py runs
+149 protocol and capture combinations in passive and simulated IPS
+modes. Frame logging alone, stream content with and without logging,
+starts-with, size and negated rules apply throughout. Both types of
+application header selectors apply except for DNP3, where C requires
+the TCP header. The 2,280 pairs in implicitframes2168.log match all
+47,411 records, including 27,285 alerts with frames and 18,030 standalone
+frames. Keep numeric IDs and packet order and compare independent
+shutdown flows separately. Keep the same baseline loggers in both
+engines and leave application transaction loggers off in this matrix.
+
+The TCP stream follows parser updates, including late detection, gaps,
+upgrades, long FTP lines and resets. The HTTP response-first request
+and CONNECT regression run matched 419,475 events in 1,320 pairs.
+All 110 selected SV cases, 5,013 Rust tests and all-target Clippy with
+warnings denied passed. The 72 default selector checks and 44 checks
+each with parsers enabled and in detection-only mode matched the
+reference exit codes.
+
+### SMB stream and record inspection · 2026-12-27
+
+Linux x86_64, v2175 with reference 1699232e2e built without ASAN and
+SV 4419875ec. In smbframes2175.log the existing five frame fixtures
+passed with logging on and off. The new 49-case matrix in smb_frames
+has 14 configurations in passive and simulated inline modes. It
+matched 2,097,870 events over 1,372 pairs, including 286,577 alerts
+and 1,811,293 frame logs. No pairs differed in raw order in the
+separate runs of each rule group. The permanent comparator permits
+independent flows to expire in different orders. It retains numeric
+IDs, wire order and each flow's timeout order.
+
+The cases cover NBSS and SMB2, both rule orders at packet-alert-max
+one, active detection with no frame logging, partial PDUs, gaps and
+SMB transaction pressure. Preserve the first three frame slots when
+extending the dynamic list to 256. Consecutive ACKs for the same PDU
+can release several inspections for one packet. Emit each matching
+rule once per frame and packet. Inline inspection can match the same
+offset again while it remains in the next window. Both NFS passes
+matched 784,713 events. All 49 SMB SV tests passed at v2172. The v2175
+unit run passed 5,014 tests and all-target Clippy with warnings denied.
+
+### Frame sizes and raw SMTP history · 2026-12-27
+
+Linux x86_64, reference release 1699232e2e without ASAN, SV 4419875ec.
+In target/sizeframes2192.log the two engines agreed on all 942 valid
+and 12 invalid declarations from 106 selectors in 19 protocols.
+358 paired replays matched 71,323 records, including 12,086 frame
+alerts and 59,169 frame logs. HTTP/1 parser completion, gap delivery
+and frame-only alerts on partial messages need independent tests.
+
+The v2193 paired run passed both sets of 3,073 SV cases. The separate
+record comparator caught a missing preview in smtp-long-DATA-line-02-frames.
+The raw matcher, file tracker and frame inspector may retain different
+prefixes. Keep the bytes until all three have released them. v2204
+passed all 70 SMTP cases. Replacing that group in the comparison output
+and repeating --extended matched all 2,208 application counter logs.
+
+target/smtpframes2204.log matched 102 command pairs and 4,413 records,
+4,200 pairs with the full 70-case list and 382,199 records, 360 file
+and depth pairs with 96,810 records and eight mixed pairs with 208
+records. The larger runs compare numeric flow IDs, preserve order per
+flow on independent shutdowns and set TCP timeouts to 50,000 seconds
+to keep the manager from changing the packet which logs a flow. The
+two long DATA line cases use the original SV rules. The minimum sizes
+are 0, 1,024, 4,096 and 65,536 with a 4,096 byte window. Both sides
+use identical settings. v2205 passed 5,017 Rust tests including two new
+tests for frame retention, all-target Clippy and 104 Python tests.
+
+### Trigger packets, frame windows and alert order · 2026-12-27
+
+Same Linux host, non-ASAN C release 1699232e2e7565f30823dbc2964ce0639dc382a1
+and SV 4419875ec20d86ac1291ff84addab489aa38870a. The v2226 and v2227
+development builds used a local optimization override for the engine.
+These runs measure correctness only. The new packet variants enable all
+four alert byte fields. They use passive and simulated inline replay
+and run with and without a frame logger. The catalog covers 106 selectors
+in 19 protocols. Counts include overlapping cases with different rules.
+
+| Run | Pairs | Records | Frame alerts | Frame logs |
+| --- | ---: | ---: | ---: | ---: |
+| target/sizeframes2227.log, packet variants | 716 | 83,449 | 24,144 | 59,169 |
+| target/httpframes2227.log, packet variants | 720 | 142,369 | 12,754 | 129,555 |
+| target/smtpframes2226.log, packet variants | 1,120 | 74,470 | 53,802 | 20,588 |
+| target/httpframes2227.log, other variants | 1,320 | 419,475 | 44,988 | 345,480 |
+
+All matched. Within a flow the comparison preserves delivery order
+and numeric IDs. Independent flows can finish in different orders at
+shutdown. TCP timeouts of 50,000 seconds isolate the frame comparisons
+from background expiry. SMTP also repeated the previous 4,670 comparisons
+and the size catalog repeated its 358 pairs. v2229 passed 4,243 engine
+tests and 779 tests in other components. Strict Clippy and 104 Python
+checks passed.
+
+The HTTP comparison caught a problem when an expired transaction and
+a live transaction both triggered the same frame rule on one packet.
+Both deliveries now use its detection rank. The stable tie preserves
+newest transaction first. A separate file log check found missing packet
+and flow variables when the file was serialized before packet inspection
+finished. The queue now collects the variables before writing the log.
+
+### Flow management and NFS shutdown · 2026-12-27
+
+Compared on the same Linux host against the non-ASAN release at
+1699232e2e7565f30823dbc2964ce0639dc382a1, with SV at
+4419875ec20d86ac1291ff84addab489aa38870a. Development binaries with
+a local engine optimization override are for correctness checks only.
+The v2240 single-worker audit repeated the v2193 application profile
+on all 1,829 unique inputs. Each mode uses the original reference logs.
+
+| Application records | C | Rust | Inputs differing on flow reason, before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Passive | 174,655 | 174,656 | 39 | 26 |
+| Simulated IPS | 191,888 | 191,888 | 38 | 24 |
+
+The extra passive SIP anomaly occurs in repeated C runs too. The reason
+counts use the full-record audit's field comparison. Identity checks
+use oriented tuples, VLAN, start and occurrence, since public IDs can
+collide. Replayed 47 passive and 46 inline inputs with differences 13
+more times on C. With the original logs included, 10 passive inputs
+and 9 inline inputs still have at least one flow reason outside all 14
+reference runs. On flowbits-prefilter-14-multigroup alone, this affects
+118 passive and 778 inline flows out of 2,001. Keep the differences in
+the report. Neither a single C run nor a wall-clock Rust poll gives a
+stable ordering. See target/recordsapp2240.json, recordsappips2240.json
+and timeout-repeat2240.log.
+
+v2244 used only the shared worker clock at shutdown and rechecked the
+45 maintenance settings, two 400-flow replays and the TCP suite. When
+NFS detection is enabled, request inspection must see a completed READ
+even when the file logger has already advanced. The request-map
+eviction fixture now delivers 72 alerts in simulated IPS with no file
+or NFS logger. All 984 replay pairs matched on the original timeout
+defaults, including alert totals, timeout direction and ports, TCP and
+UDP transaction counts and the two worker eviction counters.
+
+### HTTP byte-range budgets and lifetime · 2026-12-27
+
+With the HTTP/1 memcap set to one byte the old Rust HTTP/2 replay
+logged the two 20-byte pieces but missed the complete 40-byte file.
+v2248 matched the complete transfer in either order. The expanded
+check_http_ranges.py compared 78 HTTP/1 and 44 HTTP/2 budget settings
+and transfer orders, four path and filename pairs, 16 idle expiry cases,
+12 detection and storage cases, 192 files and sidecars and 90,112 bytes
+of HTTP/2 data. With a four-second timeout, an unrelated packet just
+before the exact deadline keeps a partial download. A packet just after
+it releases both the delayed bytes and any HTTP/1 stream allocation.
+v2248 passed 4,247 engine tests, 779 component tests and strict Clippy.
+
+In the mixed http2-range capture the two versions share a download.
+All 18 reference AutoFP runs on this host reported 2,096 bytes of
+http.memuse after delivering six files. All 18 single-worker runs
+reported zero. Rust releases the charge with the final consumer and
+reports zero in both modes. This also affects subslice/subslice-01,
+which reuses the capture. Keep this discrepancy visible. The opening
+and completing parser can differ with worker scheduling.
+
+### TCP limits, inline delivery and expiry · 2026-12-27
+
+Same host, 1699232e2e release and SV 4419875ec as the flow timing
+study above. Used development binaries for correctness. The first
+policy sweep found 54 differences when every segment allocation failed
+and 16 more involving pass-flow and missing sessions. A refused insert
+must leave wire sequence tracking intact without advancing a protocol
+probe. Applied session and midstream policies in packet order even on
+a FIN or reset when no new TCP state was available. v2273 matched 776
+replays, 153 invalid settings, 197 segment comparisons, 76 stream rule
+pairs, 16 reassembly declarations, 18 policy pairs and 47 traces.
+
+The expanded segment check compared 352 application replay pairs and
+895,268 records. Compared all events apart from stats using the ordinary
+flow-ID mapping. Packet indices, timestamps, event order within a flow
+and file information remain significant. Compared all counters under
+tcp, app_layer, ips and exception_policy. HTTP/2, NFS, RDP, RFB, SMTP
+and TLS use unmodified inputs from SV. Caps range from 4 KiB to 1 MiB.
+v2273 passed. The focused checks also found these differences.
+
+- At 16 KiB a duplicate inline buffer stopped tls-too-many-sans after
+  13 accepted packets instead of 15. A partial MIME line stopped
+  smtp-file-data-01 at 73 instead of 98. Both verdict streams now match.
+- Matching counters alone missed 18 extra RFB and NFS records across
+  the original small-cap sweep. The inline drop ends those transactions
+  without a timeout log. Passive RFB can log the error on a wire packet.
+- In three TLS 1.3 draft captures the peer still needed a parser callback
+  after raw inspection ended. Transferring unfinished bytes restored
+  the reference timestamps and packet numbers. The original frame
+  checks matched 2,112 TLS, 336 RFB and 64 implicit RDP replays.
+  The SMTP checks matched 102 ordinary, 4,200 frame, 1,120 packet,
+  360 depth and eight mixed pairs.
+
+The enip-keywords input crosses several years in 776 packets. v2240
+expired one flow while 14 reference runs kept all four until shutdown.
+Allowing one batch for manager startup fixed this case. v2273 matched
+256,040 ordered packet alerts and 1,186 flows in 622 protocol pairs.
+Across the repeated C samples from the earlier study, v2264 reduced
+the number of inputs with a reason outside all 14 reference runs
+from 10 to seven in IDS and from nine to seven in simulated IPS. The
+differences still include 43 and 628 flows on flowbits-prefilter-14-multigroup
+respectively. See target/to2264.log. v2274 passed 4,254 engine tests,
+779 component tests and strict Clippy.
+
+### Conditional PCAP and stream windows · 2026-12-27
+
+On the Linux reference above, v2280 and the non-ASAN C release matched
+632 single-worker comparisons in target/pcap-history.fb3w1sp_. The check
+compares all filenames and PCAP file bytes (7,021 records), EVE alert
+timestamps, directions, packet sources, packet numbers, transaction IDs,
+pcap_log statistics and TCP segment pool and cache counts. The cases
+exercise wire, raw and URI matches, tag and alert logging, split requests
+and responses, 0 to 32,768 byte HTTP minima, three stream chunk sizes,
+tied timestamps, FIN and EOF with or without an ACK. Repeat with
+engine/check_pcap_history.py. The 4 AutoFP replays, 30 ring restarts
+and 76 stream settings cases also passed. The earlier v2279 build
+matched 197 segment allocation cases, all 895,268 events in the 352
+application window pairs and 776 policy runs with 153 invalid startups.
+v2280 passed 4,256 engine and 779 component tests and strict Clippy.
+
+With the v2193 reference logs and unchanged input manifests, v2280
+replayed 1,829 captures per mode. Passive event totals were 174,655 C
+and 174,656 Rust. Both had 191,888 in simulated IPS. The full comparison
+still found fields differing on 32 and 29 captures respectively,
+including flow reasons on 24 and 21. TCP statistics differed only in
+session and segment pool and cache counts. Segment pool counts differed
+on 66 and 29 captures (absolute sums of 101 and 90). These results
+exclude detection rules. See target/recordsapp2280.json and
+target/recordsappips2280.json. An additional long-timeout experiment
+using 2,000,000,000 seconds logged one extra closed file in Rust on
+transform-base64-7296. That experiment changes flow grouping and does
+not describe the stock timeouts.
+
+### 2026-12-27 · Spare capacity and the manager clock
+
+Linux x86-64, reference 1699232e2e release without sanitizers, SV
+4419875ec. The v2295 comparison in engine/check_flow_memory.py matched
+six spare pool sizes, two forced admission cases, six budgets, 18
+resource policies, ten master policies and 100,001 ordered alerts.
+On threshold-cache-bounded, both single-worker builds picked a forced
+victim in row 12166 and refused 2,433 flow allocations. The rotating
+search evaluated 17,032 rows. In one reference IPS run a busy lock took
+the place of a rejection (one busy and 11,412 rejected, versus zero
+and 11,413). Partition-local state and concurrent locks remain relevant.
+
+The v2290 manager passed 1,184 application threshold pairs, 22 worker
+threshold cases, 1,990 application action pairs, 744 stream action
+pairs and 260 application record pairs (two with variable retirement).
+v2295 matched 632 conditional PCAP pairs and 622 protocol packet replays.
+At default timeouts the C release retired two idle flows before shutdown
+on 19 of 20 tls13-draft19 runs with 16 KiB of reassembly memory. A
+one-day TCP timeout kept them until shutdown on all 20 runs. The segment
+window test now uses this timeout for both builds and retains the
+complete record and counter checks. The corpus uses the defaults.
+
+Against the v2193 C logs on 1,829 captures per mode, v2295 had 174,656
+passive events against 174,655 (variable SIP anomaly) and 191,888 each
+in simulated IPS. Differences remain on 30 and 26 inputs, including
+flow retirement reasons on 20 and 17. Comparing per-flow reasons on
+the v2290 schedule with 14 reference samples left two passive flows
+on two inputs and three inline on two. Another 24 samples per selected
+input and mode reproduced three of those five. One flow per mode on
+lua-transform-10-bug-8173 remained outside the observed set. This is
+a sampling exercise, not a pass criterion. Changing the initial poll
+by byte volume moved variation to a different capture and was discarded.
+TCP allocation counts from the segment pool differed on 67 and 28
+captures, with absolute differences summing to 102 and 89. Other TCP
+differences were limited to session and segment cache or pool counts.
+See target/recordsapp2295.json and target/recordsappips2295.json.
+
+All 4,260 engine tests, 779 component tests, 104 Python tests and
+strict Clippy passed. In target/compare.jsmsXckR both builds passed
+3,073 paired SV cases and the auxiliary comparisons through inventory.
+An edit to the running script changed its offsets and the shell exited
+2 after inventory. This attempt does not count as a clean script run.
+
+### 2026-12-27 · Clean source and installed survey, v2295
+
+Linux 7.3.9-arch1-1 x86-64, rustc 1.100.1, GCC 16.2.1, C release
+1699232e2e without sanitizers, SV 4419875ec. target/source.piaynsrP
+passed the bare Cargo build, all four binaries, 5,039 tests, registration
+reconciliation and native audits. The archive had 456 local inputs,
+172,506 Rust lines, 241 C/header lines and 57 C test lines (99.83% Rust
+including tests). target/release.xzf0zns2 passed staged installation,
+C and C++ packet, flow, DNS and EVE consumption, static and shared
+linking and plugin failure cleanup.
+
+The installed binaries passed the private network and IPC checks.
+target/multidev.hez_ryb4 exercised the two-device capture modes.
+target/live.ssmpzeqe checked filtering, reload rollback, publication,
+reopen and shutdown. target/affinity.fjxfxuza checked 24 bidirectional
+flows, idle expiry, periodic statistics and socket shutdown.
+target/nfq.7icyawco checked delivery, verdicts, marks and counters.
+The existing namespace restriction on replacement still applies.
+target/socket.9u4ci7m9 and target/daemon.4opl303f cover queued replay,
+rule replacement, command clients and PID overrides. No system service
+or host interface was changed.
+
+Under the unmodified reference configuration the strict Rust survey
+target/survey.io45pw94 passed 3,375 of 3,471 and skipped 96, compared
+with 3,386 and 85 for C in target/survey.rtvrs3j9. The 11 additional
+LIBNET cases are included in the paired offline suite. No case failed.
+The complete survey comparisons are target/statsstock2295.json,
+target/auditstock2295.json and target/varstock2295.json.
+
+* Of 2,399 application counter trees, four differed on the previously
+  variable SIP capture. Rust counted one more ftp_data and failed_tcp
+  flow on sip-content-length, sip-response-line, sip-stat-msg and
+  sip-via. No decoder counter changes. Of 2,400 final statistics pairs
+  2,277 differed across 36 fields including last_reload, uptime,
+  manager, recycler and allocation counters. The mixed-range cases
+  retain the 2,096-byte reference difference described above.
+* The full-record audit compared 1,263,910 C and 1,263,914 Rust events.
+  There were 169 strict flags and 60 after the diagnostic projection,
+  including 37 with flow retirement differences and eight with linked
+  FTP flow ordering differences. Keep the strict report. The projection
+  is for diagnosis only. The delivery audit flagged datasets-lua-01,
+  bug-6942-6887-defrag-eth-ip-gre-ppp-ip-udp-data,
+  detection_filter-distinct-srcport, subslice-01 and
+  detection_filter-ids-by-flow-vs-by-src. The delivery differences
+  include packet selection in multithreaded runs.
+
+### 2026-12-27 · Endpoint and stream output, v2307
+
+On the same Linux release pair (1699232e2e, SV 4419875ec), the optimized
+port passed check_eve_addresses.py with 156 pairs and 11,856 EVE records.
+Each pair compares two simultaneous EVE outputs plus the complete fast,
+TCP data and HTTP body logs. Vary Ethernet headers per packet, VLAN,
+IPv6 compression, DNS versions, transaction and packet alerts, and
+metadata. The forwarded IPv6 address stays in its original spelling.
+The fast path and the enriched path still agree byte for byte in unit
+tests. Separately v2303 matched 4,796 records on all 67 DNS, local DNS,
+transaction, error and v2 cases with both versions, both Ethernet
+settings and both verdict modes (536 pairs).
+
+check_stream_logging.py matched 588 pairs, 4,674 files and 65,412,900
+bytes. It covers ordinary and HTTP data with and without a final ACK or
+FIN, partial acknowledgements, inspection depth, raw settings, stream
+rule groups and disabled detection. It checks each text log and all raw
+files. Fixing the hash seed with --no-random preserves the shutdown
+order of responses on different flows. With a random seed either order
+occurred in C on the IPv6 test.
+
+At byterange.timeout=0 the C single-worker release could retire an
+incomplete range before the last sample. In 32 repetitions of the
+second HTTP/2 block it released 20 bytes twice. In 32 repetitions of
+each HTTP/1 block it released the parser allocation three times each.
+check_http_ranges.py now advances the clock one second on another
+connection for zero-timeout checks. All 320 additional reference
+samples agreed with Rust on that sequence. The one-day timeout in the
+segment test and the explicit clock step here are local to those checks.
+
+v2307 passed all 5,039 unit tests, 104 Python tests and strict Clippy.
+On 1,829 application replays per mode against the original C sample the
+event totals remain 174,655 versus 174,656 passive and 191,888 each
+inline. Full-record flags affect 29 passive and 26 inline captures.
+TCP allocation deltas are unchanged from v2295.
+
+### 2026-12-27 · Clean service replay and application transitions
+
+The non-sanitized x86_64 Linux baseline remains 1699232e2e with SV
+4419875ec and Rust 1.100.1. Full build identifiers and measurements
+are in [COMPATIBILITY.md](COMPATIBILITY.md). target/paired2295.log
+finished the full paired script with no errors. The v2308 clean archive,
+staged package, stock survey and ten service swaps use target/clean2308.log,
+target/release2308.log, target/stock2308rust.log and target/perf2308-*.log.
+See target/survey.iydzfais/results.tsv for individual outcomes.
+
+engine/check_connect.py uses SV bug-2482-01 with the same six TCP, HTTP,
+TLS, detection and packet-size rules in each engine. Retain the wire and
+detect/log sequence, then check the complete records in each flow including
+timeout order. Use the stable flow labels from check_protocol_packets.py.
+The TCP new and closed timeouts are 500 seconds and --no-random fixes
+the inspection windows. Compare guessing off and limits 0, 1, 4, 16 and
+255 in passive and simulated IPS. target/connect.jilgc26q passed all 12
+pairs with 186,684 alerts, 34,558 guesses and 3,180 final flow records.
+
+- On a successful CONNECT, data from the old exchange cannot identify the
+  tunneled protocol. The response can first arrive on an EOF delivery.
+  The synthetic rule checks precede the packet completing that response.
+  Only keep the last parser for attribution while guessing is enabled
+  and the new protocol is undecided. The request stays at header progress
+  while the response cursor advances. WebSocket has the opposite behavior.
+- Use the server record version even while the first server message is
+  incomplete. A second FIN alone cannot advance both TLS directions to
+  finished. A reset updates its own direction. In passive mode the peer's
+  unacknowledged data is drained at timeout. The SMTP detection case in
+  check_tcp_counters.py also needs the TLS flow count on reset. Keep the
+  counter even when there is no notification on a subsequent packet.
+- v2318 passed 5,041 Rust tests, 107 Python tests and strict Clippy. The
+  release replay of 1,829 inputs per mode reported 174,655 C and 174,656
+  Rust records in passive mode and 191,888 on each side in simulated IPS.
+  The respective full-record flags cover 29 and 26 inputs, including
+  20 and 17 with different flow retirement reasons. The subsequent
+  reset notification change passed both application counter modes for
+  smtp-tls-protodetect, bug-2482-01 and bug-7851-01.
+
+### 2026-12-27 · Transport record preparation
+
+- In v2321 the flow recycler can own an encoded line for a plain UDP or
+  TCP record. Paths with callbacks, enrichment, policy or special fields
+  retain the mutable event. The direct and general encoders are compared
+  byte for byte in engine/eve/transport.rs. Application records also avoid
+  constructing a flow object that would be immediately discarded.
+- Both modes retained the v2318 counts and full-record flags on 1,829
+  inputs in target/recordsapp2321.json and target/recordsappips2321.json.
+  The IPv6 output check matched 156 pairs and 11,856 EVE records with
+  three text logs. All 12 CONNECT pairs passed.
+- Preliminary timing in target/timestudy.h67ydvze compared v2318 to
+  v2321, pinned to core 3 for five alternating rounds after warmup.
+  Median elapsed seconds fell from 0.783 to 0.728 for the mixed 10,000
+  flow workload and from 0.814 to 0.779 in simulated IPS. UDP took
+  0.312 vs 0.296 at 10,000 flows and 0.230 vs 0.231 at 200 flows.
+  Peak resident memory increased by about 1 to 2 MiB. Compared the fast
+  logs, ordered non-flow events, flow records after sorting and selected
+  counters. Another suite was running on the host. Use the independent
+  staged comparison for release decisions. Removed an inlining trial
+  that did not give a consistent further improvement.
+
+### 2026-12-27 · File callbacks and storage, v2335
+
+- v2319 completed engine/verify.sh --compare in target/compare.qsSGOoMo.
+  Each side passed 3,073 tests with zero failures and skips. The run
+  included 108 focused checks. The file metadata comparison was added
+  afterwards. The active stock YAML had 312 wired, 59 inactive, six
+  partial and one metadata setting.
+- The v2334 development build passed all 5,045 Rust tests and strict
+  Clippy. With the v2335 checker, 235 file metadata pairs matched 1,426
+  EVE records including 174 alerts, 626 file callbacks, 232 sidecars
+  and 184 published objects. Compare the ordered records, every Lua
+  field, the relative names and parsed sidecars, and the bytes and
+  SHA256 names of published objects. Both processes use the same local
+  magic database. Reproduce with the captures in verify/master and the
+  synthetic inputs generated in check_file_metadata.py.
+- The reference can leave a 17-byte unpublished write under filestore/tmp
+  in nfs3-01. Rust has no such temporary file after shutdown. Compare
+  only published objects. For short truncated shares the sidecar can
+  precede forced type lookup by EVE. Compare each channel independently
+  and retain the difference between channels. The three NFS inputs
+  also run with --disable-detection.
+- The generic file.magic replay on output-eve-ftp-data previously
+  produced 46 alerts instead of 19 because 27 HTTP NOTIFY bodies were
+  treated as uploads. For SMTP, the first 758 bytes could determine
+  the type at packet 28 while the larger data window waited until
+  packet 91. For SMB do not perform a final type lookup for a rule on
+  an unfinished short transfer when inspection ends.
+- Expiry verification now independently checks the native HTTP memory
+  release and the 20-byte delayed range block. In 300 paired clock
+  probes seven reference samples still held that block after expiry.
+  When the entire reference sample equals the last pre-expiry result,
+  record it and allow two more reference samples. Require exact equality
+  to the one native sample. Any other difference fails immediately.
+  Repeated all 16 expiry cases 15 times after this change.

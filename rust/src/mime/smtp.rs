@@ -482,68 +482,13 @@ const MAX_LINE_LEN: u32 = 998; // Def in RFC 2045, excluding CRLF sequence
 const MAX_ENC_LINE_LEN: usize = 76; /* Def in RFC 2045, excluding CRLF sequence */
 const MAX_HEADER_NAME: usize = 75; /* 75 + ":" = 76 */
 const MAX_HEADER_VALUE: usize = 2000; /* Default - arbitrary limit */
-const MAX_BOUNDARY_LEN: usize = 254;
-// Maximum number of headers stored per message section, besides the first
-// of each header name the decoder reads, or the EVE email log reads
-const MAX_MIME_HEADERS: usize = 100;
-/* Maximum number of URLs stored per message. Further URLs are dropped;
- * the max-urls event is raised once per message. */
-const MAX_MIME_URLS: usize = 1000;
-/* Maximum number of open MIME boundaries and of attachment names kept per
- * message: a nested body pushes one boundary per Content-Type that only a
- * closing delimiter pops, and every named part adds one. */
-const MAX_MIME_BOUNDARIES: usize = 100;
-const MAX_MIME_ATTACHMENTS: usize = 100;
+#[path = "limits.rs"]
+mod limits;
+use limits::*;
 
-// The headers the decoder reads: their value is read in full up to
-// MIME_PROCESSED_HEADER_VALUE_MIN, so that a boundary or a filename past the
-// stored limit is still seen.
-const MIME_TO_PROCESS_NAMES: [&[u8]; 3] = [
-    b"content-type",
-    b"content-transfer-encoding",
-    b"content-disposition",
-];
-
-fn mime_smtp_header_name_to_process(name: &[u8]) -> bool {
-    MIME_TO_PROCESS_NAMES
-        .iter()
-        .any(|n| mime::slice_equals_lowercase(name, n))
-}
-
-// The names the EVE email log reads, from email_fields[] in
-// src/output-json-email-common.c plus the from/to/cc it opens with.
-const MIME_EMAIL_NAMES: [&[u8]; 19] = [
-    b"from",
-    b"to",
-    b"cc",
-    b"reply-to",
-    b"bcc",
-    b"message-id",
-    b"subject",
-    b"x-mailer",
-    b"user-agent",
-    b"received",
-    b"x-originating-ip",
-    b"in-reply-to",
-    b"references",
-    b"importance",
-    b"priority",
-    b"sensitivity",
-    b"organization",
-    b"content-md5",
-    b"date",
-];
-
-// The names kept past the per-section cap: the ones the decoder reads and the
-// ones the email keywords and log fields read.
 fn mime_smtp_retained_header_name(name: &[u8]) -> bool {
-    mime_smtp_header_name_to_process(name)
-        || MIME_EMAIL_NAMES
-            .iter()
-            .any(|n| mime::slice_equals_lowercase(name, n))
+    retained_header_slot(name).is_some()
 }
-
-const MIME_PROCESSED_HEADER_VALUE_MIN: usize = 64 * 1024;
 
 // Append to a header value, keeping at most the processing limit for the
 // headers the decoder reads, and the stored value limit for the others.

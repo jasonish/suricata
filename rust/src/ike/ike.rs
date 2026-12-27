@@ -25,85 +25,19 @@ use crate::applayer::*;
 use crate::core::{self, *};
 use crate::direction::Direction;
 use crate::flow::Flow;
-use crate::ike::ikev1::{handle_ikev1, IkeV1Header, Ikev1Container};
+use crate::ike::ikev1::{handle_ikev1, Ikev1Container};
 use crate::ike::ikev2::{handle_ikev2, Ikev2Container};
 use crate::ike::parser::*;
 use nom8::Err;
 use std;
-use std::collections::HashSet;
+pub use super::fields::{IkeHeaderWrapper, IkePayloadWrapper};
 use std::ffi::CString;
 use suricata_sys::sys::{
     AppLayerParserState, AppProto, SCAppLayerParserConfParserEnabled,
     SCAppLayerProtoDetectConfProtoDetectionEnabled, SCAppLayerRegisterParserAlias,
 };
 
-#[derive(AppLayerEvent)]
-pub enum IkeEvent {
-    MalformedData,
-    NoEncryption,
-    WeakCryptoEnc,
-    WeakCryptoPrf,
-    WeakCryptoDh,
-    WeakCryptoAuth,
-    WeakCryptoNoDh,
-    WeakCryptoNoAuth,
-    InvalidProposal,
-    UnknownProposal,
-    PayloadExtraData,
-    MultipleServerProposal,
-}
-
-pub struct IkeHeaderWrapper {
-    pub spi_initiator: String,
-    pub spi_responder: String,
-    pub maj_ver: u8,
-    pub min_ver: u8,
-    pub msg_id: u32,
-    pub flags: u8,
-    pub ikev1_transforms: Vec<Vec<SaAttribute>>,
-    pub ikev2_transforms: Vec<IkeV2Transform>,
-    pub ikev1_header: IkeV1Header,
-    pub ikev2_header: IkeV2Header,
-}
-
-impl Default for IkeHeaderWrapper {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl IkeHeaderWrapper {
-    pub fn new() -> Self {
-        Self {
-            spi_initiator: String::new(),
-            spi_responder: String::new(),
-            maj_ver: 0,
-            min_ver: 0,
-            msg_id: 0,
-            flags: 0,
-            ikev1_transforms: Vec::new(),
-            ikev2_transforms: Vec::new(),
-            ikev1_header: IkeV1Header::default(),
-            ikev2_header: IkeV2Header {
-                init_spi: 0,
-                resp_spi: 0,
-                next_payload: IkePayloadType::NoNextPayload,
-                maj_ver: 0,
-                min_ver: 0,
-                exch_type: IkeExchangeType(0),
-                flags: 0,
-                msg_id: 0,
-                length: 0,
-            },
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct IkePayloadWrapper {
-    pub ikev1_payload_types: Option<HashSet<u8>>,
-    pub ikev2_payload_types: Vec<IkePayloadType>,
-}
+pub use super::events::IkeEvent;
 
 #[derive(Default)]
 pub struct IKETransaction {
@@ -221,9 +155,14 @@ impl IKEState {
                 }
 
                 if isakmp_header.maj_ver == 1 {
-                    return handle_ikev1(self, current, isakmp_header, direction);
+                    return if handle_ikev1(self, current, isakmp_header, direction).is_ok() {
+                        AppLayerResult::ok()
+                    } else {
+                        AppLayerResult::err()
+                    };
                 } else if isakmp_header.maj_ver == 2 {
-                    return handle_ikev2(self, current, isakmp_header, direction);
+                    handle_ikev2(self, current, isakmp_header, direction);
+                    return AppLayerResult::ok();
                 } else {
                     return AppLayerResult::err();
                 }

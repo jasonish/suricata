@@ -15,22 +15,13 @@
  * 02110-1301, USA.
  */
 
-use crate::detect::uint::{detect_parse_uint_bitflags, DetectBitflagModifier, DetectUintData};
-
+use crate::detect::uint::DetectUintData;
 use std::ffi::CStr;
 
-#[repr(u16)]
-#[derive(EnumStringU16)]
-#[allow(non_camel_case_types)]
-pub enum Ipv4FragBits {
-    R = 0x8000,
-    D = 0x4000,
-    M = 0x2000,
-}
-
-fn detect_ipv4_fragbits(s: &str) -> Option<DetectUintData<u16>> {
-    detect_parse_uint_bitflags::<u16, Ipv4FragBits>(s, DetectBitflagModifier::Equal, true)
-}
+#[path = "fragbits_native.rs"]
+mod native;
+pub use native::Ipv4FragBits;
+use native::detect_ipv4_fragbits;
 
 #[no_mangle]
 pub unsafe extern "C" fn SCDetectIpv4FragbitsParse(
@@ -44,16 +35,4 @@ pub unsafe extern "C" fn SCDetectIpv4FragbitsParse(
         }
     }
     return std::ptr::null_mut();
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn fragbits_parse() {
-        let ctx = detect_ipv4_fragbits("M").unwrap();
-        assert_eq!(ctx.arg1, 0x2000);
-        assert!(detect_ipv4_fragbits("G").is_none());
-    }
 }

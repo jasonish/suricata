@@ -1,0 +1,1317 @@
+//! Ordered packet and application hooks for offline firewall simulation.
+use crate::decode::Packet;
+use crate::driver::{DropEvent, Sink, Stats};
+use crate::flow::Flow;
+use crate::rules::{Action, Rule};
+use anyhow::{bail, ensure, Context, Result};
+use std::{collections::BTreeMap, io, path::Path};
+use suricata_htp::native::View;
+
+mod analysis;
+#[cfg(test)]
+mod legacy;
+
+type Config = BTreeMap<String, String>;
+
+pub(crate) const HTTP: [[&str; 6]; 2] = [
+    ["request_started", "request_line", "request_headers", "request_body", "request_trailer", "request_complete"],
+    ["response_started", "response_line", "response_headers", "response_body", "response_trailer", "response_complete"],
+];
+pub(crate) const TLS: [[&str; 5]; 2] = [
+    ["client_started", "client_hello", "client_cert", "client_data", "client_finished"],
+    ["server_started", "server_hello", "server_cert", "server_data", "server_finished"],
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Protocol { Ftp, Transfer, Dns, Dnp3, Snmp, Ntp, Smtp, Imap, Http, Tls, Ssh, H2Stream, H2Global, DohStream, DohGlobal }
+
+pub(crate) const SSH: [[&str; 3]; 2] = [
+    ["request_banner", "request_kex", "request_session"],
+    ["response_banner", "response_kex", "response_session"],
+];
+
+pub(crate) const SMTP: [[&str; 3]; 2] = [
+    ["request_started", "request_data", "request_complete"],
+    ["response_started", "response_data", "response_complete"],
+];
+
+pub(crate) const IMAP: [[&str; 2]; 2] = [
+    ["request_in_progress", "request_complete"], ["response_in_progress", "response_complete"],
+];
+
+pub(crate) const H2_STREAM: [[&str; 5]; 2] = [
+    ["request_started", "request_headers", "request_data", "request_closed", "request_complete"],
+    ["response_started", "response_headers", "response_data", "response_closed", "response_complete"],
+];
+pub(crate) const H2_GLOBAL: [[&str; 2]; 2] = [
+    ["request_started", "request_complete"], ["response_started", "response_complete"],
+];
+
+pub(crate) fn validate_state(names: &[&str], value: &str) -> Result<(usize, char)> {
+    let (mode, state) = match value.chars().next() {
+        Some(mode @ ('<' | '>')) => (mode, value[1..].trim()),
+        _ => ('=', value),
+    };
+    let index = names.iter().position(|s| *s == state).context("unknown app-layer-state")?;
+    ensure!(mode != '>' || index + 1 < names.len(),
+        "app-layer-state: state '{state}' is not below the completion state for mode '>'");
+    ensure!(mode != '<' || index != 0,
+        "app-layer-state: state '{state}' is the starting state, it can never match for mode '<'");
+    Ok((index, mode))
+}
+
+#[test]
+fn state_bounds() {
+    assert_eq!(validate_state(&TLS[0], "<client_hello").unwrap(), (1, '<'));
+    assert_eq!(validate_state(&TLS[1], "server_cert").unwrap(), (2, '='));
+    assert!(validate_state(&TLS[1], "client_cert").is_err());
+    assert!(validate_state(&HTTP[0], ">request_complete").is_err());
+    assert!(validate_state(&SMTP[1], "<response_started").is_err());
+}
+
+impl Protocol {
+    fn parse(name: &str) -> Result<Self> {
+        Ok(match name {
+            "http" | "http1" => Self::Http,
+            "ftp" => Self::Ftp,
+            "ftp-data" => Self::Transfer,
+            "dns" => Self::Dns,
+            "dnp3" => Self::Dnp3,
+            "snmp" => Self::Snmp,
+            "ntp" => Self::Ntp,
+            "smtp" => Self::Smtp,
+            "imap" => Self::Imap,
+            "tls" => Self::Tls,
+            "ssh" => Self::Ssh,
+            "http2:stream" => Self::H2Stream,
+            "http2:global" => Self::H2Global,
+            "doh2:stream" => Self::DohStream,
+            "doh2:global" => Self::DohGlobal,
+            _ => bail!("unsupported firewall application {name}"),
+        })
+    }
+
+    fn names(self, dir: usize) -> &'static [&'static str] {
+        match self { Self::Imap => &IMAP[dir], Self::Smtp => &SMTP[dir], Self::Http => &HTTP[dir], Self::Tls => &TLS[dir], Self::Ssh => &SSH[dir],
+            Self::H2Stream | Self::DohStream => &H2_STREAM[dir], Self::Ftp | Self::Transfer | Self::Dns | Self::Dnp3 | Self::Snmp | Self::Ntp | Self::H2Global | Self::DohGlobal => &H2_GLOBAL[dir] }
+    }
+
+    fn name(self) -> &'static str {
+        match self { Self::Ftp => "ftp", Self::Transfer => "ftp-data", Self::Dns => "dns", Self::Dnp3 => "dnp3", Self::Snmp => "snmp", Self::Ntp => "ntp", Self::Smtp => "smtp", Self::Imap => "imap", Self::Http => "http", Self::Tls => "tls", Self::Ssh => "ssh",
+            Self::H2Stream => "http2:stream", Self::H2Global => "http2:global",
+            Self::DohStream => "doh2:stream", Self::DohGlobal => "doh2:global" }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scope { Packet, Hook, Flow, Tx }
+
+struct Policy {
+    pass: Option<Scope>,
+    bypass: bool,
+    block: bool,
+    reject: Option<crate::verdict::Reject>,
+    scope: Scope,
+    alert: bool,
+    text: String,
+}
+
+impl Policy {
+    fn parse(text: &str, alert: bool) -> Result<Self> {
+        let mut parts = text.split(',');
+        let primary = parts.next().unwrap();
+        let mut alert = alert;
+        let mut pass = None;
+        if primary.starts_with("config:") { bail!("'config' is not a valid default policy action") }
+        let (name, scope) = primary.split_once(':').context("expected firewall action:scope")?;
+        let reject = crate::verdict::Reject::parse(name);
+        let block = match name {
+            _ if reject.is_some() => true,
+            "accept" => false, "drop" => true,
+            _ => bail!("unsupported firewall action {name}"),
+        };
+        for part in parts {
+            if part == "alert" { alert = true; continue }
+            let secondary = part.split_once(':').unwrap_or((part, scope));
+            ensure!(secondary.0 == "pass" && pass.is_none(), "unsupported firewall action {part}");
+            ensure!(!block, "'pass' is only supported as a secondary action for 'accept'");
+            ensure!(matches!(secondary.1, "packet" | "flow"), "invalid action scope '{}' in action 'pass'", secondary.1);
+            pass = Some(if secondary.1 == "flow" { Scope::Flow } else { Scope::Packet });
+        }
+        let scope = match scope {
+            "tx" if !block => Scope::Tx,
+            "packet" => Scope::Packet,
+            "flow" => Scope::Flow,
+            "hook" if !block => Scope::Hook,
+            _ => bail!("unsupported firewall scope {scope}"),
+        };
+        Ok(Self { pass, bypass: false, block, reject, scope, alert, text: format!("{text}{}", if alert && !text.split(',').any(|p| p == "alert") { ",alert" } else { "" }) })
+    }
+
+    fn load(config: &Config, paths: &[&str], fallback: &str) -> Result<Self> {
+        for path in paths {
+            let key = format!("firewall.policies.{path}");
+            if let Some(action) = config.get(&format!("{key}.0")) {
+                let mut text = action.clone();
+                for i in 1..=3 {
+                    let Some(next) = config.get(&format!("{key}.{i}")) else { break };
+                    text.push(',');
+                    text.push_str(next);
+                }
+                let policy = Self::parse(&text, false)?;
+                ensure!(policy.scope != Scope::Packet || !paths[0].starts_with("app."),
+                    "{key}: action scope (\"packet\") is not valid. Valid scopes: flow/tx/hook");
+                ensure!(policy.scope != Scope::Tx || path.starts_with("app."),
+                    "{key}: action scope (\"tx\") is not valid. Valid scopes: packet/hook/flow");
+                return Ok(policy);
+            }
+        }
+        Self::parse(fallback, false)
+    }
+}
+
+enum Hook {
+    PreFlow,
+    PreStream,
+    Packet { first: bool },
+    App { protocol: Protocol, dir: usize, index: usize, prior: bool },
+}
+
+impl Hook {
+    // The native walk visits each firewall entry once per state. A
+    // lower-bound hook covers its own state and every prior state. After
+    // checking the current state, only later hooks can defer its default.
+    fn covers(&self, state: usize) -> bool {
+        matches!(self, Hook::App { prior: true, index, .. } if state <= *index)
+    }
+}
+
+struct Entry {
+    source: String,
+    hook: Hook,
+    policy: Policy,
+    rule: Rule,
+}
+
+impl Entry {
+    fn parse(line: &str, config: &Config, analysis: bool, dir: &Path, catalog: &mut crate::rules::Catalog) -> Result<Self> {
+        let (action, rest) = line.split_once(char::is_whitespace).context("missing firewall action")?;
+        let (selector, tail) = rest.trim_start().split_once(char::is_whitespace).context("missing rule header")?;
+        let (name, hook) = selector.rsplit_once(':').context("expected explicit firewall hook")?;
+        let (action, alert) = if let Some(action) = action.strip_suffix(",alert") {
+            (action, true)
+        } else {
+            (action, tail.split_once('(').is_some_and(|(_, opts)| opts.split(';').any(|v| v.trim() == "alert")))
+        };
+        if matches!(action, "config" | "config:packet") && hook == "pre_flow" {
+            let (header, options) = tail.split_once('(').context("missing config options")?;
+            let options = options.strip_suffix(')').context("missing closing parenthesis")?;
+            let mut disabled = false;
+            let mut kept = Vec::new();
+            for option in crate::rules::rule_options(options) {
+                if let Some(value) = option.strip_prefix("config:") {
+                    let terms = value.split(',').flat_map(str::split_whitespace).collect::<Vec<_>>();
+                    ensure!(!disabled && terms == ["tracking", "disable", "type", "flow", "scope", "packet"],
+                        "unsupported pre_flow configuration");
+                    disabled = true;
+                } else { kept.push(option); }
+            }
+            ensure!(disabled, "missing pre_flow tracking configuration");
+            let text = format!("alert {name} {header}({};)", kept.join("; "));
+            let mut rule = Rule::compile_hook(&text, config, dir, analysis, catalog, None)?;
+            rule.config_action = true;
+            rule.noalert = !alert;
+            let policy = Policy { pass: None, bypass: false, block: false, reject: None, scope: Scope::Packet, alert,
+                text: action.to_string() };
+            return Ok(Self { hook: Hook::PreFlow, rule, policy, source: line.to_string() })
+        }
+        if hook == "pre_flow" {
+            let rule = Rule::compile(&format!("alert {name} {tail}"), config)?;
+            let scope = action.split_once(':').context("missing action scope")?.1;
+            ensure!(matches!(scope, "packet" | "hook"),
+                "rule {}: action scope (\"{scope}\") is not valid for the \"pre_flow\" hook. Valid scopes: packet/hook", rule.sid);
+        }
+        if let Some((_, opts)) = tail.split_once('(') {
+            for opt in crate::rules::rule_options(opts) {
+                let key = opt.split(':').next().unwrap().trim();
+                match key {
+                    "replace" => bail!("keyword 'replace' is not supported in firewall mode"),
+                    "detection_filter" | "threshold" => bail!("keyword '{key}' is not supported with firewall rules"),
+                    _ => {}
+                }
+            }
+        }
+        let parts = tail.split_once('(').and_then(|(header, opts)| opts.strip_suffix(')').map(|s| (header, s)));
+        let cleaned;
+        let mut bypass = false;
+        let tail = if let Some((header, opts)) = parts.filter(|(_, opts)| crate::rules::rule_options(opts).any(|v| v == "bypass")) {
+            ensure!(action.split(',').next() == Some("accept:flow"),
+                "keyword 'bypass' is only supported in firewall rules with 'accept:flow'");
+            bypass = true;
+            let options = crate::rules::rule_options(opts).filter(|v| *v != "bypass").collect::<Vec<_>>();
+            cleaned = format!("{header}({};)", options.join("; "));
+            &cleaned
+        } else { tail };
+        let mut policy = Policy::parse(action, alert)?;
+        if let Some(suffix) = policy.text.strip_prefix("reject:") {
+            policy.text = format!("rejectsrc:{suffix}");
+        }
+        policy.bypass = bypass;
+        let hook = match hook {
+            "pre_flow" => Hook::PreFlow,
+            "pre_stream" => Hook::PreStream,
+            "flow_start" | "all" | "filter" => Hook::Packet { first: hook == "flow_start" },
+            state => {
+                let protocol = Protocol::parse(name)?;
+                let prior = state.starts_with('<');
+                let state = state.strip_prefix('<').unwrap_or(state);
+                let state = match (protocol, state) {
+                    (Protocol::Imap, "request_started") => "request_in_progress",
+                    (Protocol::Imap, "response_started") => "response_in_progress",
+                    (Protocol::Ssh, "request_started") => "request_banner",
+                    (Protocol::Ssh, "response_started") => "response_banner",
+                    _ => state,
+                };
+                let (dir, index) = (0..2).find_map(|dir| protocol.names(dir).iter()
+                    .position(|s| *s == state).map(|i| (dir, i))).with_context(||
+                        format!("protocol \"{name}\" does not support hook \"{state}\""))?;
+                if let Some((_, opts)) = parts {
+                    for value in crate::rules::rule_options(opts).filter_map(|o| o.strip_prefix("app-layer-state:")) {
+                        validate_state(protocol.names(dir), value.trim())?;
+                    }
+                }
+                Hook::App { protocol, dir, index, prior }
+            }
+        };
+        ensure!(policy.scope != Scope::Tx || matches!(hook, Hook::App { .. }),
+            "transaction scope requires an application hook");
+        let name = name.split(':').next().unwrap();
+        let request = matches!(hook, Hook::App { protocol: Protocol::Http | Protocol::H2Stream | Protocol::DohStream, dir: 0, .. });
+        // A Lua predicate on an explicit TLS phase must run with the
+        // transaction rather than as an unrestricted packet script.
+        let header = if matches!(hook, Hook::App { protocol: Protocol::Tls, .. }) &&
+                parts.is_some_and(|(_, opts)| crate::rules::rule_options(opts).any(|o| o.starts_with("lua:"))) {
+            selector.strip_prefix("tls:<").map(|s| format!("tls:{s}")).unwrap_or_else(|| selector.to_string())
+        } else { name.to_string() };
+        let mut rule = Rule::compile_hook(&format!("alert {header} {tail}"), config, dir, analysis, catalog,
+            matches!(hook, Hook::App { .. }).then_some(request))?;
+        if let Hook::App { protocol, .. } = hook {
+            match protocol {
+                Protocol::DohStream | Protocol::H2Stream => rule.validate_h2_hook(config, false)?,
+                Protocol::DohGlobal | Protocol::H2Global => rule.validate_h2_hook(config, true)?,
+                _ => {}
+            }
+        }
+        if analysis { rule.noalert = !policy.alert; }
+        ensure!(rule.script.is_none() || matches!(hook, Hook::App { protocol: Protocol::Tls, .. }),
+            "unsupported firewall lua script");
+        ensure!(rule.threshold.is_none(), "unsupported firewall threshold");
+        ensure!(rule.hosts.is_empty(), "unsupported firewall hostbits");
+        Ok(Self { hook, policy, rule, source: line.to_string() })
+    }
+}
+
+pub struct Firewall {
+    pub after_detection: bool,
+    pub has_pre_flow: bool,
+    pre_stream: Option<Policy>,
+    entries: Vec<Entry>,
+    packet: Policy,
+    defaults: BTreeMap<String, Policy>,
+    app_alert: Rule,
+    packet_alert: Rule,
+}
+
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Counters {
+    accepted: u64,
+    blocked: u64,
+    rejected: u64,
+    discarded_alerts: u64,
+    drop_reason: BTreeMap<&'static str, u64>,
+    #[serde(skip)]
+    frame: Option<(u64, bool)>,
+}
+
+#[derive(Default, PartialEq)]
+pub struct State {
+    pub app_error: bool,
+    pub pass_flow: bool,
+    pub pass_packet: bool,
+    pub td_packet_drop: bool,
+    pub td_drop_reason: Option<&'static str>,
+    pub hook_drop_reason: Option<&'static str>,
+    pub accepted: bool,
+    pub blocked: bool,
+    pub http_td_limit: Option<usize>,
+    http_pending: [Option<(usize, usize)>; 2],
+    tls_pending: [bool; 2],
+    tls_inspected: [Option<usize>; 2],
+    pub http_accepted: std::collections::BTreeSet<usize>,
+    pub http_bits: BTreeMap<usize, std::collections::BTreeSet<String>>,
+    accepted_tx: Option<(Protocol, usize)>,
+    pub(crate) skip_app: bool,
+    stream_end: bool,
+    pub timeout: bool,
+    ssh_flushed: bool,
+    next: [usize; 2],
+    tx: [usize; 2],
+}
+
+#[derive(Clone, Copy)]
+pub enum Message<'a> {
+    Dns(u64, &'a crate::dns::Message),
+    Dnp3(&'a crate::dnp3::Transaction),
+    Datagram(&'a crate::datagram::Message),
+}
+
+#[derive(Clone, Copy)]
+pub struct Event<'a> {
+    pub flow: &'a Flow,
+    pub packet: &'a Packet<'a>,
+    pub reverse: bool,
+    pub number: Option<u64>,
+    pub rule: &'a Rule,
+    pub hook: &'a str,
+    pub policy: &'a str,
+    pub blocked: bool,
+    pub verdict_drop: bool,
+    pub protocol: Option<&'static str>,
+    pub message: Option<Message<'a>>,
+    pub imap: Option<crate::imap::Inspection<'a>>,
+    pub tx: Option<usize>,
+}
+
+pub struct Decision<'a> {
+    policy: &'a Policy,
+    rule: &'a Rule,
+    hook: String,
+    tx: Option<usize>,
+    default: bool,
+    applied: bool,
+    message: Option<Message<'a>>,
+    imap: Option<crate::imap::Inspection<'a>>,
+}
+
+impl Decision<'_> {
+    // A pre-stream bypass skips detection after the current packet has
+    // updated TCP. Subsequent packets skip both through flow.bypassed.
+    pub fn stops_stream(&self) -> bool { self.policy.block }
+
+    pub fn apply(&self, flow: &mut Flow, packet: &Packet, reverse: bool, counts: &mut Stats,
+             output: &mut impl Sink) -> io::Result<bool> {
+        self.apply_verdict(flow, packet, reverse, counts, output, self.policy.block)
+    }
+
+    fn apply_verdict(&self, flow: &mut Flow, packet: &Packet, reverse: bool, counts: &mut Stats,
+                     output: &mut impl Sink, verdict_drop: bool) -> io::Result<bool> {
+        let blocked = self.policy.block;
+        if let Some(reject) = self.policy.reject { flow.packet_reject = Some(reject); }
+        match self.policy.pass {
+            Some(Scope::Flow) => flow.firewall.pass_flow = true,
+            Some(Scope::Packet) => flow.firewall.pass_packet = true,
+            _ => {}
+        }
+        if self.policy.scope == Scope::Flow {
+            if blocked {
+                flow.firewall.blocked = true;
+                // EOF decisions apply to the flow summary after pending
+                // transactions have been delivered to the loggers.
+                if !flow.firewall.timeout { flow.action = Some(Action::Drop); }
+            } else { flow.firewall.accepted = true; }
+        }
+        if self.policy.bypass && !packet.is_error() {
+            flow.bypassed = true;
+            if packet.context.gre.is_none() { counts.bypass_starts += 1; }
+        }
+        if !self.applied { self.rule.vars.apply(&mut flow.vars); }
+        if self.policy.alert {
+            // A pre-stream packet drop leaves the alert on the packet
+            // for the regular firewall detection pass. Both passes
+            // account the queue, but the output stage runs once.
+            counts.alerts += if self.hook == "packet:pre_stream" && blocked &&
+                self.policy.scope == Scope::Packet { 2 } else { 1 };
+            flow.alerted = true;
+            output.firewall(Event { flow, packet, reverse, number: (!flow.firewall.stream_end).then_some(counts.packets), rule: self.rule,
+                hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
+                protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
+                else if let Some(protocol) = flow.datagram { Some(protocol.name()) }
+                else if flow.ssh.is_some() || packet.payload.starts_with(b"SSH-") { Some("ssh") }
+                else if flow.tls.is_some() { Some("tls") }
+                else if flow.http.is_some() { Some("http") }
+                else if !blocked && packet.proto == crate::decode::Protocol::Tcp {
+                    if packet.payload.starts_with(&[22, 3]) { Some("tls") }
+                    else if crate::http::looks_like_http(packet.payload) { Some("http") }
+                    else { None }
+                } else { None } })?;
+        }
+        if blocked && !flow.firewall.timeout {
+            if self.policy.scope == Scope::Flow {
+                crate::ssh::flush(flow, Some(counts.packets), output)?;
+            }
+            let (reason, counter) = if self.hook == "packet:pre_stream" && !self.default {
+                ("firewall pre stream hook", "pre_stream_hook")
+            } else { match (self.default, self.tx) {
+                (false, _) => ("firewall rules", "rules"),
+                (true, None) => ("firewall default packet policy", "default_packet_policy"),
+                (true, Some(_)) => ("firewall default app policy", "default_app_policy"),
+            }};
+            flow.firewall.hook_drop_reason = Some(reason);
+            counts.firewall.decide(counter, self.policy.reject.is_some());
+            let first = self.policy.scope == Scope::Flow && !std::mem::replace(&mut flow.drop_logged[usize::from(reverse)], true);
+            output.dropped(DropEvent { timestamp_carry: flow.end_carry, reject: None, time: flow.end, number: counts.packets, packet,
+                tracked: Some((flow, reverse)), rule: self.policy.alert.then_some(self.rule),
+                first: first || !self.default, tx: self.tx, reason: Some(reason) })?;
+        }
+        Ok(blocked)
+    }
+}
+
+impl Counters {
+    pub fn blocked(&self) -> u64 { self.blocked + self.rejected }
+
+    pub fn block(&mut self, reason: &'static str) { self.decide(reason, false); }
+
+    pub fn decide(&mut self, reason: &'static str, reject: bool) {
+        let Some((_, blocked)) = &mut self.frame else { return };
+        if *blocked { return }
+        *blocked = true;
+        self.accepted -= 1;
+        if reject { self.rejected += 1; } else { self.blocked += 1; }
+        *self.drop_reason.entry(reason).or_default() += 1;
+    }
+
+    pub fn start(&mut self, number: u64) {
+        // Tunnels can evaluate both the child and its carrier. Capture
+        // statistics have one final verdict per wire packet.
+        if self.frame.is_some_and(|(previous, _)| previous == number) { return }
+        self.frame = Some((number, false));
+        if self.drop_reason.is_empty() {
+            for name in ["rules", "flow_drop", "pre_stream_hook", "pre_flow_hook", "default_packet_policy", "default_app_policy"] {
+                self.drop_reason.insert(name, 0);
+            }
+        }
+        self.accepted += 1;
+    }
+}
+
+enum Application<'a> {
+    Ftp(&'a crate::ftp::Transaction),
+    Transfer(&'a crate::ftp::data::Transfer),
+    Http(View<'a>, Option<&'a crate::ranges::Complete>),
+    Smtp(&'a crate::smtp::State),
+    H2(&'a crate::http2::Transaction),
+    Tls(&'a crate::tls::State),
+    Ssh(&'a crate::ssh::State),
+}
+
+impl<'a> Application<'a> {
+    fn for_tx(flow: &'a Flow, tx: usize) -> Option<Self> {
+        Some(if let Some(state) = &flow.ftp {
+            let tx = state.pending.iter().find(|t| t.id == tx)?;
+            Application::Ftp(tx)
+        } else if let Some(transfer) = &flow.transfer {
+            Application::Transfer(transfer)
+        } else if let Some(state) = &flow.smtp {
+            Application::Smtp(state)
+        } else if let Some(state) = &flow.http2 {
+            Application::H2(&state.transactions[&tx])
+        } else if let Some(state) = &flow.http {
+            let view = state.transaction(tx)?;
+            Application::Http(view, state.whole(tx))
+        } else if let Some(state) = &flow.ssh {
+            Application::Ssh(state)
+        } else {
+            Application::Tls(flow.tls.as_deref()?)
+        })
+    }
+
+    fn progress(&self, dir: usize, closed: bool) -> usize {
+        match self {
+            Self::Ftp(tx) => usize::from(dir == 0 || tx.finished),
+            Self::Transfer(tx) => usize::from(tx.closed || tx.reverse != (dir == 1)),
+            Self::Smtp(state) => state.progress[dir],
+            Self::H2(tx) => tx.sides[dir].progress,
+            Self::Http(tx, _) => {
+                let (req, resp) = tx.progress();
+                if dir == 0 { req as usize } else { resp as usize }
+            }
+            Self::Tls(state) => state.progress(dir, closed),
+            Self::Ssh(state) => state.sides[dir].progress(),
+        }
+    }
+
+    fn matches(&self, rule: &Rule, flow: &Flow, dir: usize) -> bool {
+        if rule.header.proto.is_some_and(|p| p != flow.proto) { return false }
+        match self {
+            Self::Ftp(tx) => rule.matches_ftp(flow, tx, dir),
+            Self::Transfer(tx) => rule.matches_transfer(flow, tx, dir == 1),
+            Self::Smtp(state) => rule.matches_smtp(flow, state, dir),
+            Self::H2(tx) => rule.matches_h2(flow, tx, dir, flow.http2.as_ref().is_some_and(|state| state.doh2)),
+            Self::Http(tx, whole) => {
+                let uploads = crate::multipart::report(*tx, flow.http_limits[0]);
+                let extra = crate::http::ExtraEvents::collect(*tx, uploads.as_ref().map_or(0, |(_, w)| *w));
+                let parts = uploads.as_ref().map(|(parts, _)| parts.as_slice());
+                let swf = flow.http.as_ref().and_then(|s| s.swf);
+                rule.matches_http(flow, *tx, dir != 0, None, &Default::default(), crate::http::Inspection { whole: *whole, swf, extra, parts, file_data: None, body_start: 0 })
+            }
+            Self::Ssh(_) => !rule.ssh_record() && rule.matches_ssh(flow, dir),
+            Self::Tls(state) => rule.matches_tls(flow, state, dir, false),
+        }
+    }
+}
+
+fn check_policy_names(config: &Config, errors: &mut Vec<String>) {
+    let mut seen = std::collections::BTreeSet::new();
+    for path in config.keys() {
+        let Some((proto, rest)) = path.strip_prefix("firewall.policies.app.").and_then(|s| s.split_once('.')) else { continue };
+        let key = rest.split('.').next().unwrap();
+        if key == "default-policy" || !seen.insert((proto, key)) { continue }
+        let hint = match (proto, key) {
+            ("tls", "client-in-progress") => "client-started",
+            ("tls", "client-hello-done") => "client-hello",
+            ("tls", "client-cert-done") => "client-cert",
+            ("tls", "client-handshake-done") => "client-data",
+            ("tls", "server-in-progress") => "server-started",
+            ("tls", "server-hello-done" | "server-handshake-done") => "server-data",
+            ("tls", "server-cert-done") => "server-cert",
+            ("ssh", "request-in-progress" | "request-banner-wait-eol") => "request-banner",
+            ("ssh", "response-in-progress" | "response-banner-wait-eol") => "response-banner",
+            ("ssh", "request-banner-done") => "request-kex",
+            ("ssh", "response-banner-done") => "response-kex",
+            ("ssh", "request-finished") => "request-session",
+            ("ssh", "response-finished") => "response-session",
+            _ => "",
+        };
+        let message = format!("firewall policy: key '{key}' under firewall.policies.app.{proto} matches no {proto} state");
+        if !hint.is_empty() {
+            errors.push(format!("{message}: a state previously named '{key}' was renamed to '{hint}' in this release - use the new name"));
+        } else if proto == "http2" {
+            let section = rest.split('.').nth(1).is_some_and(|s| s.parse::<usize>().is_err());
+            if section && !matches!(key, "stream" | "global") {
+                println!("Warning: detect-parse: firewall policy: sub-state section '{key}' under firewall.policies.app.http2 matches no http2 sub-state and is ignored");
+            } else if !section {
+                println!("Warning: detect-parse: {message} and is ignored");
+            }
+        } else if let Ok(protocol) = Protocol::parse(proto) {
+            let state = key.replace('-', "_");
+            if !(0..2).any(|dir| protocol.names(dir).contains(&state.as_str()) || H2_GLOBAL[dir].contains(&state.as_str())) {
+                println!("Warning: detect-parse: {message} and is ignored");
+            }
+        }
+    }
+}
+
+impl Firewall {
+    pub fn load(paths: &[std::path::PathBuf], config: &Config, analysis: bool, strict: Option<&str>,
+                keywords: &crate::keywords::Extensions) -> Result<Self> {
+        let mut entries = Vec::new();
+        let mut catalog = crate::rules::Catalog::load(config, strict)?;
+        catalog.keywords.clone_from(keywords);
+        let mut errors = Vec::new();
+        for path in paths {
+            let input = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+            let mut pending = String::new();
+            for (index, line) in input.lines().map(str::trim_end).enumerate() {
+                let line = if pending.is_empty() { line.trim_start() } else { line };
+                if line.is_empty() && pending.is_empty() { continue }
+                if line.starts_with('#') { continue }
+                if let Some(part) = line.strip_suffix('\\') {
+                    pending.push_str(part);
+                    continue;
+                }
+                pending.push_str(line);
+                // The reference accepts an option list terminated by
+                // its final semicolon. Keep the original for firewall.json.
+                let mut source = None;
+                if pending.trim_end().ends_with(';') && pending.contains('(') {
+                    source = Some(pending.clone());
+                    pending.push(')');
+                }
+                match Entry::parse(&pending, config, analysis, path.parent().unwrap_or(Path::new(".")), &mut catalog) {
+                    Ok(mut entry) => {
+                        if let Some(source) = source { entry.source = source; }
+                        entries.push(entry);
+                    }
+                    Err(e) => {
+                        let rule = source.as_deref().unwrap_or(&pending);
+                        errors.push(format!("Error: detect-parse: {e:#}\nError: detect: error parsing signature \"{rule}\" from file {} at line {}",
+                            path.display(), index + 1));
+                    }
+                }
+                pending.clear();
+            }
+            ensure!(pending.is_empty(), "unfinished rule in {}", path.display());
+        }
+        check_policy_names(config, &mut errors);
+        if let Some(action) = config.get("firewall.policies.packet.pre-flow.0") {
+            if let Some((_, scope)) = action.split_once(':') {
+                if !matches!(scope, "packet" | "hook") {
+                    errors.push(format!("firewall.policies.packet.pre-flow: action scope (\"{scope}\") is not valid. Valid scopes: packet/hook"));
+                }
+            }
+        }
+        let packet = Policy::load(config, &["packet.filter", "packet.default-policy", "default-policy"], "drop:packet");
+        if let Err(e) = &packet { errors.push(e.to_string()); }
+        if analysis || !errors.is_empty() {
+            let summary = format!("Info: detect: {} rule files processed. {} rules successfully loaded, {} rules failed, 0 rules skipped", paths.len(), entries.len(), errors.len());
+            for error in &mut errors {
+                if !error.starts_with("Error: ") { error.insert_str(0, "Error: detect: "); }
+            }
+            let messages = errors.join("\n");
+            if errors.is_empty() {
+                crate::rules::log_load(config, &summary)?;
+            } else {
+                crate::rules::log_load(config, &format!("{messages}\n{summary}"))?;
+                return Err(crate::Reported(messages).into());
+            }
+        }
+        crate::threshold::validate_firewall(config, &entries.iter().map(|e| (e.rule.gid, e.rule.sid)).collect())?;
+        let packet = packet?;
+        let mut defaults = BTreeMap::new();
+        for protocol in [Protocol::Ftp, Protocol::Transfer, Protocol::Dns, Protocol::Dnp3, Protocol::Snmp, Protocol::Ntp, Protocol::Smtp, Protocol::Imap, Protocol::Http, Protocol::Tls, Protocol::Ssh, Protocol::H2Stream, Protocol::H2Global, Protocol::DohStream, Protocol::DohGlobal] {
+            let name = match protocol { Protocol::Ftp | Protocol::Transfer | Protocol::Dns | Protocol::Dnp3 | Protocol::Snmp | Protocol::Ntp | Protocol::Imap => protocol.name(), Protocol::Smtp => "smtp", Protocol::Http => "http1", Protocol::Tls => "tls", Protocol::Ssh => "ssh", Protocol::DohStream | Protocol::DohGlobal => "doh2", _ => "http2" };
+            for dir in 0..2 {
+                for state in protocol.names(dir) {
+                    let key = format!("{}:{state}", protocol.name());
+                    let legacy = state.replace("_in_progress", "_started").replace("client_", "request_").replace("server_", "response_").replace("_finished", "_complete");
+                    let section = protocol.name().replace(':', ".");
+                    let paths = [&format!("app.{section}.{}", state.replace('_', "-"))[..],
+                        &format!("app.{name}.{}", state.replace('_', "-")),
+                        &format!("app.{name}.{}", legacy.replace('_', "-")),
+                        &format!("app.{section}.default-policy"),
+                        &format!("app.{name}.default-policy"), "app.default-policy", "default-policy"];
+                    defaults.insert(key, Policy::load(config, &paths, "drop:flow")?);
+                }
+            }
+        }
+        let default_rule = |name, sid| Rule::compile(&format!(
+            "alert ip any any -> any any (msg:\"SURICATA FW default {name} policy\"; sid:{sid}; rev:1;)"), config);
+        let after_detection = entries.iter().any(|entry|
+            (matches!(entry.hook, Hook::Packet { .. }) && (entry.rule.tests_protocol() ||
+                entry.policy.block && entry.policy.scope == Scope::Packet)) ||
+            matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal | Protocol::DohStream, .. }));
+        let has_pre_flow = entries.iter().any(|e| matches!(e.hook, Hook::PreFlow));
+        let pre_stream = entries.iter().any(|e| matches!(e.hook, Hook::PreStream)).then(||
+            Policy::load(config, &["packet.pre-stream", "packet.default-policy", "default-policy"],
+                "accept:hook")).transpose()?;
+        Ok(Self { after_detection, has_pre_flow, pre_stream, entries, packet, defaults, packet_alert: default_rule("packet", 2201000)?,
+            app_alert: default_rule("app", 2201001)? })
+    }
+
+    pub fn len(&self) -> usize { self.entries.len() }
+
+    pub fn ssh_frames(&self, direction: usize) -> impl Iterator<Item=&Rule> {
+        self.entries.iter().filter_map(move |entry| {
+            let Hook::App { protocol: Protocol::Ssh, dir, .. } = entry.hook else { return None };
+            (direction == dir && entry.rule.ssh_record()).then_some(&entry.rule)
+        })
+    }
+
+    pub fn uses_ja3(&self) -> bool {
+        self.entries.iter().any(|entry| entry.rule.uses_ja3())
+    }
+
+    pub fn http_magic(&self, reverse: bool) -> Option<std::sync::Arc<str>> {
+        self.entries.iter().find_map(|entry| entry.rule.http_magic(reverse))
+    }
+
+    pub fn http_raw_headers(&self) -> bool {
+        self.entries.iter().any(|entry| entry.rule.http_raw_headers())
+    }
+
+    pub fn default_packet_drop(&self) -> bool { self.packet.block }
+
+    /// The shutdown flush traverses packet policy without a flow, wire
+    /// tuple or verdict. It contributes only to the detection counters.
+    pub fn shutdown(&self, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        if self.packet.alert && !self.packet.block {
+            counts.alerts += 1;
+            output.firewall_shutdown(&self.packet_alert)?;
+        }
+        Ok(())
+    }
+
+    pub fn save_datasets(&self, no_random: bool) -> Result<()> {
+        crate::rules::save_datasets(self.entries.iter().map(|e| &e.rule), no_random)
+    }
+
+    pub fn pre_flow(&self, packet: &Packet, wire: &crate::decoder_events::Wire, reassembled: bool,
+                    counts: &mut Stats, output: &mut impl Sink, rules: &[Rule]) -> io::Result<Option<bool>> {
+        let Some(entry) = self.entries.iter().find(|entry| matches!(entry.hook, Hook::PreFlow) &&
+            entry.rule.matches(packet, None, None)) else { return Ok(None) };
+        if entry.policy.alert {
+            counts.alerts += 1;
+            output.alert(crate::driver::Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                time: wire.time, frame: wire.frame, link: wire.link, number: wire.number,
+                packet, reassembled, dns: None, blocked: entry.policy.block, rule: &entry.rule, tracked: None,
+                pre_flow: Some(("packet:pre_flow", &entry.policy.text)), packet_vars: None,
+            })?;
+        }
+        if entry.rule.config_action {
+            // Disabling tracking still leaves the packet filter and
+            // stateless threat detection active for this packet.
+            return self.untracked(packet, wire, reassembled, counts, output, rules).map(Some)
+        }
+        if !entry.policy.block { return Ok(None) }
+        counts.firewall.start(counts.packets);
+        counts.firewall.decide("pre_flow_hook", entry.policy.reject.is_some());
+        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time: wire.time, number: wire.number, packet,
+            tracked: None, rule: Some(&entry.rule), first: true,
+            tx: None, reason: Some("firewall pre flow hook") })?;
+        Ok(Some(true))
+    }
+
+    /// Stateless protocols still traverse the packet filter even when
+    /// they never enter the flow table.
+    pub fn untracked(&self, packet: &Packet, wire: &crate::decoder_events::Wire, reassembled: bool,
+                     counts: &mut Stats, output: &mut impl Sink, rules: &[Rule]) -> io::Result<bool> {
+        counts.firewall.start(counts.packets);
+        let selected = self.entries.iter().find(|e|
+            matches!(e.hook, Hook::Packet { first: false }) && e.rule.matches(packet, None, None));
+        let (policy, rule) = selected.map_or((&self.packet, &self.packet_alert), |e| (&e.policy, &e.rule));
+        if policy.alert {
+            counts.alerts += 1;
+            output.alert(crate::driver::Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                time: wire.time, frame: wire.frame, link: wire.link, number: wire.number,
+                packet, reassembled, dns: None, blocked: policy.block, rule, tracked: None,
+                pre_flow: Some(("packet:filter", &policy.text)), packet_vars: None,
+            })?;
+        }
+        if policy.block {
+            let (reason, counter) = if selected.is_some() { ("firewall rules", "rules") }
+                else { ("firewall default packet policy", "default_packet_policy") };
+            counts.firewall.decide(counter, policy.reject.is_some());
+            output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time: wire.time, number: wire.number, packet, tracked: None,
+                rule: policy.alert.then_some(rule), first: true, tx: None, reason: Some(reason) })?;
+            return Ok(true)
+        }
+        Ok(policy.pass.is_none() && crate::driver::untracked(packet, *wire, rules.into(), &mut Vec::new(), counts, output)?)
+    }
+
+    pub fn before_stream(&self, flow: &Flow, packet: &Packet, reverse: bool) -> Option<Decision<'_>> {
+        let fallback = self.pre_stream.as_ref()?;
+        if flow.firewall.accepted || flow.bypassed { return None }
+        let entry = self.entries.iter().find(|e| matches!(e.hook, Hook::PreStream) &&
+            e.rule.matches(packet, Some((flow, reverse)), None));
+        let (policy, rule) = entry.map_or((fallback, &self.packet_alert), |e| (&e.policy, &e.rule));
+        if entry.is_none() && !policy.block && !policy.alert { return None }
+        Some(Decision { applied: false, policy, rule, message: None, imap: None, hook: "packet:pre_stream".into(),
+            tx: None, default: entry.is_none() })
+    }
+
+    fn packet_entry(&self, flow: &Flow, packet: &Packet, reverse: bool) -> Option<&Entry> {
+        self.entries.iter().find(|entry| {
+            let Hook::Packet { first } = entry.hook else { return false };
+            (!first || flow.packets.iter().sum::<u64>() == 1) &&
+                entry.rule.matches(packet, Some((flow, reverse)), None)
+        })
+    }
+
+    pub fn packet(&self, flow: &mut Flow, packet: &Packet, reverse: bool, counts: &mut Stats,
+                  output: &mut impl Sink) -> io::Result<bool> {
+        if flow.firewall.accepted { return Ok(false) }
+        let entry = self.packet_entry(flow, packet, reverse);
+        let (policy, rule) = entry.map_or((&self.packet, &self.packet_alert), |e| (&e.policy, &e.rule));
+        flow.firewall.skip_app = policy.scope == Scope::Packet;
+        if policy.pass.is_some() { flow.firewall.td_packet_drop = false; }
+        Decision { applied: false, policy, rule, message: None, imap: None, hook: "packet:filter".into(), tx: None, default: entry.is_none() }
+            .apply_verdict(flow, packet, reverse, counts, output, policy.block || flow.firewall.td_packet_drop)
+    }
+
+    // NewKeys in both directions closes cleartext inspection. The stream
+    // engine delivers the opposite side first, then the current side, before
+    // the wire packet. Only the current session hook is still pending.
+    pub fn ssh_end(&self, flow: &mut Flow, packet: &Packet, reverse: bool, counts: &mut Stats,
+                   output: &mut impl Sink) -> io::Result<bool> {
+        if flow.firewall.ssh_flushed || flow.firewall.accepted ||
+                !flow.ssh.as_ref().is_some_and(|s| s.sides.iter().all(|side| side.new_keys)) {
+            return Ok(false)
+        }
+        // A blocked triggering packet belongs to the wire direction. Let
+        // packet() apply that policy without delivering an opposite-side EOF.
+        if self.after_detection &&
+                self.packet_entry(flow, packet, reverse).map_or(self.packet.block, |e| e.policy.block) {
+            return Ok(false)
+        }
+        flow.firewall.ssh_flushed = true;
+        flow.firewall.stream_end = true;
+        let mut end = *packet;
+        end.payload = &[];
+        std::mem::swap(&mut end.src, &mut end.dst);
+        end.ports.swap(0, 1);
+        let blocked = self.packet(flow, &end, !reverse, counts, output)? || {
+            end = *packet;
+            end.payload = &[];
+            self.packet(flow, &end, reverse, counts, output)?
+        };
+        let mut blocked = blocked;
+        if !blocked && !flow.firewall.skip_app && !flow.firewall.accepted {
+            let next = flow.firewall.next;
+            let mut queue = Vec::new();
+            self.transaction(flow, reverse, (Protocol::Ssh, 0), &mut queue);
+            flow.firewall.next = next;
+            for (_, decision) in queue {
+                if decision.apply(flow, &end, reverse, counts, output)? {
+                    blocked = true;
+                    break
+                }
+            }
+        }
+        flow.firewall.stream_end = false;
+        Ok(blocked)
+    }
+
+    pub fn message(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
+                   message: Message<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+        if flow.firewall.accepted || flow.firewall.skip_app { return Ok(false) }
+        let (protocol, id) = match message {
+            Message::Dns(id, _) => (Protocol::Dns, id),
+            Message::Dnp3(tx) => (Protocol::Dnp3, tx.tx_num - 1),
+            Message::Datagram(tx) => {
+                let protocol = match tx.protocol {
+                    crate::datagram::Protocol::Ntp => Protocol::Ntp,
+                    crate::datagram::Protocol::Snmp => Protocol::Snmp,
+                    crate::datagram::Protocol::Dht => return Ok(false),
+                };
+                (protocol, flow.transactions - 1)
+            }
+        };
+        let dir = usize::from(reverse);
+        // DNP3 can hand off a partial application fragment. Inspect the
+        // available data at the initial hook and defer completion.
+        let complete = !matches!(message, Message::Dnp3(tx) if !tx.done);
+        if flow.firewall.accepted_tx == Some((protocol, id as usize)) { return Ok(false) }
+        for (step, name) in protocol.names(dir).iter().enumerate() {
+            if step > 0 && !complete { break }
+            let mut deferred = false;
+            let entry = self.entries.iter().find(|entry| {
+                let Hook::App { protocol: app, dir: side, index, .. } = entry.hook else { return false };
+                if app != protocol || side != dir || !entry.rule.header.flow_matches(flow, reverse) { return false }
+                deferred |= entry.hook.covers(step + 1);
+                index == step && match message {
+                    Message::Dns(_, msg) => entry.rule.matches(packet, Some((flow, reverse)), Some(msg)),
+                    Message::Datagram(tx) => entry.rule.matches_datagram(flow, tx, reverse),
+                    Message::Dnp3(tx) => entry.rule.matches_dnp3(flow, tx),
+                }
+            });
+            if deferred && entry.is_none() { continue }
+            let hook = format!("{}:{name}", protocol.name());
+            let (policy, rule) = entry.map_or((&self.defaults[&hook], &self.app_alert), |e| (&e.policy, &e.rule));
+            let decision = Decision { applied: false, policy, rule, hook, tx: Some(id as usize), message: Some(message), imap: None, default: entry.is_none() };
+            if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
+            if policy.scope == Scope::Tx { flow.firewall.accepted_tx = Some((protocol, id as usize)); }
+            if policy.scope != Scope::Hook { break }
+        }
+        Ok(false)
+    }
+
+    fn imap(&self, state: &crate::imap::ImapState, flow: &mut Flow, packet: &Packet, reverse: bool,
+            counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+        let dir = usize::from(reverse);
+        for (tx, frames) in state.pending(dir) {
+            let id = tx.map(|tx| (tx.tx_id - 1) as usize);
+            if id.is_some_and(|id| flow.firewall.accepted_tx == Some((Protocol::Imap, id))) { continue }
+            let complete = tx.is_some_and(|tx| tx.progress()[dir]);
+            for (index, name) in IMAP[dir].iter().enumerate().take(1 + usize::from(complete)) {
+                let mut deferred = false;
+                let mut frame = None;
+                let entry = self.entries.iter().find(|entry| {
+                    let Hook::App { protocol: Protocol::Imap, dir: side, index: step, .. } = entry.hook else { return false };
+                    if side != dir || !entry.rule.header.flow_matches(flow, reverse) { return false }
+                    deferred |= entry.hook.covers(index + 1);
+                    if step != index { return false }
+                    if entry.rule.imap_frame() {
+                        frame = frames.iter().copied().find(|f| f.reverse == reverse &&
+                            entry.rule.matches_imap(flow, tx, reverse, Some(&f.bytes)));
+                        frame.is_some()
+                    } else { tx.is_some() && entry.rule.matches_imap(flow, tx, reverse, None) }
+                });
+                if entry.is_none() && (deferred || tx.is_none()) { continue }
+                let hook = format!("imap:{name}");
+                let (policy, rule) = entry.map_or((&self.defaults[&hook], &self.app_alert), |e| (&e.policy, &e.rule));
+                let decision = Decision { applied: false, policy, rule, hook, tx: id, message: None,
+                    imap: Some(crate::imap::Inspection { tx, frame }), default: entry.is_none() };
+                // Hook accepts are resolved newest transaction first. A successful
+                // final hook terminates the packet verdict, including when the
+                // latest pipelined transaction was already inspected.
+                if !policy.block && policy.scope == Scope::Hook && tx.is_some_and(|t| !state.latest(t)) {
+                    rule.vars.apply(&mut flow.vars);
+                    continue;
+                }
+                if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
+                if policy.scope == Scope::Tx {
+                    flow.firewall.accepted_tx = id.map(|id| (Protocol::Imap, id));
+                    break;
+                }
+                if policy.scope != Scope::Hook { return Ok(false) }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Advance incomplete transactions at EOF. A policy can still
+    /// decide the flow, but there is no wire packet to drop or count.
+    pub fn finish(&self, flow: &mut Flow, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        if flow.firewall.accepted || flow.firewall.blocked || flow.firewall.skip_app ||
+                flow.bypassed || flow.action.is_some() || flow.invalid_fin ||
+                (flow.http.is_none() && flow.tls.is_none()) {
+            return Ok(())
+        }
+        let closed = flow.state() == "closed";
+        if closed && !(self.packet.alert && !self.packet.block && flow.tls.is_some()) {
+            return Ok(())
+        }
+        flow.firewall.stream_end = true;
+        flow.firewall.timeout = true;
+        if closed {
+            // The final server-side timeout can still log packet policy
+            // after the transaction has reached its terminal state.
+            let packet = flow.endpoint_packet(true);
+            self.packet(flow, &packet, true, counts, output)?;
+        }
+        for dir in 0..2 {
+            if closed { break }
+            if let Some(state) = &mut flow.tls {
+                state.sides[dir].finish();
+            }
+            let packet = flow.endpoint_packet(dir == 1);
+            let dropped = self.application(flow, &packet, dir == 1, counts, output)?;
+            // EOF on each side is an independent pseudo packet.
+            if flow.firewall.accepted || (dropped && flow.tls.is_none()) { break }
+        }
+        flow.firewall.timeout = false;
+        flow.firewall.stream_end = false;
+        Ok(())
+    }
+
+    pub fn application(&self, flow: &mut Flow, packet: &Packet, reverse: bool, counts: &mut Stats,
+                       output: &mut impl Sink) -> io::Result<bool> {
+        flow.firewall.http_td_limit = None;
+        if flow.firewall.accepted || flow.firewall.skip_app { return Ok(false) }
+        if packet.payload.is_empty() && flow.state() != "closed" && !flow.firewall.timeout { return Ok(false) }
+        let dir = usize::from(reverse);
+        if let Some(state) = flow.imap.take() {
+            let verdict = self.imap(&state, flow, packet, reverse, counts, output);
+            flow.imap = Some(state);
+            return verdict;
+        }
+        if let Some(state) = &flow.ftp {
+            let ids = state.pending.iter().filter(|t| t.updated).map(|t| t.id).collect::<Vec<_>>();
+            for tx in ids {
+                let mut queue = Vec::new();
+                self.transaction(flow, reverse, (Protocol::Ftp, tx), &mut queue);
+                for (_, decision) in queue {
+                    if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
+                    if flow.firewall.accepted { return Ok(false) }
+                }
+            }
+            return Ok(false)
+        }
+        if let Some(state) = &flow.http2 {
+            let ids = state.transactions.values().filter(|tx| tx.stream != 0 || tx.origin == dir)
+                .map(|tx| (match (state.doh2, tx.stream == 0) {
+                    (false, true) => Protocol::H2Global, (true, true) => Protocol::DohGlobal,
+                    (false, false) => Protocol::H2Stream, (true, false) => Protocol::DohStream,
+                }, tx.id))
+                .collect::<Vec<_>>();
+            // Drops take effect immediately. Accepted transactions compete in
+            // rule order, with the newest tx winning ties for the same rule.
+            let mut queue = Vec::new();
+            for target in ids {
+                self.transaction(flow, reverse, target, &mut queue);
+                if let Some(drop) = queue.last().filter(|d| d.1.policy.block) {
+                    return drop.1.apply(flow, packet, reverse, counts, output);
+                }
+            }
+            // Defaults reached on global transactions participate before
+            // stateful stream matches on the same packet.
+            if let Some((_, selected)) = queue.iter().min_by_key(|(rank, d)|
+                    (!(d.default && d.hook.starts_with("doh2:global:")), *rank, std::cmp::Reverse(d.tx))) {
+                for (_, decision) in queue.iter().filter(|(_, d)| d.tx == selected.tx) {
+                    if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
+                }
+            }
+            return Ok(false);
+        }
+        let (protocol, tx) = if let Some(state) = &flow.smtp {
+            if !state.started { return Ok(false) }
+            // Envelope commands and replies can revisit the initial hook.
+            if packet.payload.is_empty() { return Ok(false) }
+            if flow.firewall.next[dir] <= 1 && self.entries.iter().any(|entry| matches!(entry.hook,
+                Hook::App { protocol: Protocol::Smtp, dir: d, index: 0, .. } if d == dir)) {
+                if state.progress[dir] == 0 && dir == 0 && !state.accepted.is_empty() { return Ok(false) }
+                // A streaming DATA callback can retry a pending predicate
+                // without repeating a completed envelope decision.
+                let streaming = dir == 0 && state.progress[0] != 0 && state.progress[1] != 0 &&
+                    self.entries.iter().any(|entry| matches!(entry.hook,
+                        Hook::App { protocol: Protocol::Smtp, dir: 0, index: 1, prior: true }));
+                if !streaming { flow.firewall.next[dir] = 0; }
+            }
+            (Protocol::Smtp, state.id)
+        } else if let Some(state) = &flow.http {
+            // Resolve the whole pipeline before committing an accept. A
+            // later transaction can still drop this packet or flow.
+            let mut queue = Vec::new();
+            for id in state.pending(dir) {
+                self.transaction(flow, reverse, (Protocol::Http, id), &mut queue);
+                if let Some((_, drop)) = queue.last().filter(|(_, d)| d.policy.block) {
+                    if queue.iter().any(|(_, d)| d.policy.bypass) {
+                        return drop.apply(flow, packet, reverse, counts, output);
+                    }
+                    break;
+                }
+            }
+            // Bypass suppresses detection from that transaction onwards
+            // even if an earlier flow accept wins the final verdict.
+            flow.firewall.http_td_limit = queue.iter().find(|(_, d)| d.policy.bypass).and_then(|(_, d)| d.tx);
+            for (_, decision) in queue {
+                if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
+                if flow.firewall.accepted || decision.policy.scope == Scope::Packet {
+                    // A queued bypass suppresses IPS inspection on this
+                    // packet even when a previous accept keeps the flow active.
+                    if flow.firewall.http_td_limit.is_some() && !flow.bypassed {
+                        counts.bypass_starts += 1;
+                    }
+                    if decision.default && decision.policy.scope == Scope::Flow {
+                        flow.firewall.http_td_limit = decision.tx;
+                    }
+                    return Ok(false)
+                }
+            }
+            return Ok(false)
+        } else if flow.transfer.is_some() {
+            (Protocol::Transfer, 0)
+        } else if let Some(state) = &flow.ssh {
+            if packet.payload.is_empty() || state.sides[dir].protocol.is_empty() { return Ok(false) }
+            // A record can arrive after the transaction has left its
+            // banner hook. Frame inspection follows the record itself.
+            if !state.firewall_frames.is_empty() {
+                for entry in &self.entries {
+                    let Hook::App { protocol: Protocol::Ssh, dir: side, index, .. } = entry.hook else { continue };
+                    let rule = &entry.rule;
+                    if side != dir || !state.firewall_frames.contains_key(&(rule.gid, rule.sid)) ||
+                            !rule.matches_ssh(flow, dir) { continue }
+                    let decision = Decision { applied: false, policy: &entry.policy, rule, message: None,
+                        imap: None, hook: format!("ssh:{}", SSH[dir][index]), tx: Some(0), default: false };
+                    return decision.apply(flow, packet, reverse, counts, output);
+                }
+            }
+            (Protocol::Ssh, 0)
+        } else if flow.tls.is_some() {
+            if packet.payload.is_empty() && packet.header.get(13).is_some_and(|f| f & 1 != 0) { return Ok(false) }
+            let closed = flow.state() == "closed";
+            let state = flow.tls.as_mut().unwrap();
+            // Only the current direction has received EOF. The peer can
+            // still be in its data hook until its timeout packet arrives.
+            if closed { state.sides[dir].finish(); }
+            let progress = state.progress(dir, false);
+            if progress == 0 && state.sides[dir].alert && state.sides[dir].record_complete {
+                return Ok(false)
+            }
+            if flow.firewall.timeout && state.sides.iter().any(|side| side.alert) &&
+                    (0..2).all(|d| state.record_version(d) == 0) {
+                // An alert-only exchange never crossed the initial
+                // handshake hook. Apply the default at teardown.
+                let hook = format!("tls:{}", TLS[dir][0]);
+                let policy = &self.defaults[&hook];
+                return Decision { applied: false, policy, rule: &self.app_alert, message: None, imap: None, hook, tx: Some(0), default: true }
+                    .apply(flow, packet, reverse, counts, output);
+            }
+            // A hook runs both on entry and when the parser leaves that
+            // state. Incomplete record fragments do not advance inspection.
+            // If an LTE rule is waiting for more data at the current
+            // hook, the preceding hook has already finished.
+            let pending = std::mem::take(&mut flow.firewall.tls_pending[dir]);
+            let next = &mut flow.firewall.next[dir];
+            let side = &state.sides[dir];
+            let repeated = (progress == 2 && *next == 3 && side.record_complete) ||
+                (progress == 3 && *next == 4 && (side.data || side.cipher_change || side.record_complete));
+            let inspected = flow.firewall.tls_inspected[dir];
+            if !pending && *next > 0 && *next < TLS[dir].len() &&
+                    inspected != Some(*next - 1) && (progress >= *next || repeated) {
+                *next -= 1;
+            }
+            (Protocol::Tls, 0)
+        } else { return Ok(false) };
+        let mut queue = Vec::new();
+        self.transaction(flow, reverse, (protocol, tx), &mut queue);
+        // A TD packet drop owns the alert and drop record. Advance the
+        // parser hooks anyway, retaining an independent firewall flow drop.
+        if protocol == Protocol::Tls && flow.firewall.td_packet_drop {
+            if let Some((_, decision)) = queue.iter().find(|(_, d)| d.policy.block) {
+                if decision.policy.scope == Scope::Flow {
+                    flow.firewall.blocked = true;
+                    flow.action = Some(Action::Drop);
+                }
+                let (reason, counter) = if decision.default {
+                    ("firewall default app policy", "default_app_policy")
+                } else { ("firewall rules", "rules") };
+                counts.firewall.decide(counter, decision.policy.reject.is_some());
+                flow.firewall.td_drop_reason = Some(reason);
+            }
+            return Ok(false)
+        }
+        let verdict_drop = queue.iter().any(|(_, decision)| decision.policy.block);
+        for (_, decision) in queue {
+            if decision.apply_verdict(flow, packet, reverse, counts, output, verdict_drop)? { return Ok(true) }
+        }
+        Ok(false)
+    }
+
+    fn transaction<'a>(&'a self, flow: &mut Flow, reverse: bool, (protocol, tx): (Protocol, usize),
+                       queue: &mut Vec<(usize, Decision<'a>)>) {
+        let dir = usize::from(reverse);
+        if flow.firewall.tx[dir] != tx {
+            flow.firewall.tx[dir] = tx;
+            flow.firewall.next[dir] = 0;
+        }
+        if flow.firewall.accepted_tx == Some((protocol, tx)) ||
+                (protocol == Protocol::Http && flow.firewall.http_accepted.contains(&tx)) { return }
+        let states = protocol.names(dir);
+        loop {
+            let index = if let Some(state) = &flow.http2 {
+                state.transactions[&tx].next[dir]
+            } else { flow.firewall.next[dir] };
+            if index >= states.len() { return }
+            let Some(app) = Application::for_tx(flow, tx) else { return };
+            let progress = if protocol == Protocol::Http &&
+                    (flow.firewall.timeout || flow.flags[dir] & 4 != 0) {
+                states.len() - 1
+            } else { app.progress(dir, flow.state() == "closed") };
+            if protocol == Protocol::Http {
+                if let Some((id, last)) = flow.firewall.http_pending[dir] {
+                    if id == tx && last < progress && index == last + 1 {
+                        flow.firewall.next[dir] = last;
+                        flow.firewall.http_pending[dir] = None;
+                        continue
+                    }
+                }
+            }
+            if index > progress { return }
+            let mut pending = false;
+            let mut matched = None;
+            let mut future = false;
+            let mut first = None;
+            for (rank, entry) in self.entries.iter().enumerate() {
+                let Hook::App { protocol: proto, dir: direction, index: level, prior } = entry.hook else { continue };
+                let outer = matches!((protocol, proto), (Protocol::DohStream, Protocol::H2Stream) |
+                    (Protocol::DohGlobal, Protocol::H2Global));
+                if (proto != protocol && !outer) || direction != dir || level < index { continue }
+                if proto == Protocol::DohGlobal { continue }
+                if prior { first = Some(first.map_or(level, |n: usize| n.min(level))); }
+                if !entry.rule.header.flow_matches(flow, reverse) { continue }
+                if level > index { future |= entry.hook.covers(index); continue }
+                if protocol == Protocol::Http && !entry.rule.http_bits_match(flow, tx) { continue }
+                if protocol == Protocol::Http && progress < entry.rule.http_ready() {
+                    pending = true;
+                    continue;
+                }
+                let Some(app) = Application::for_tx(flow, tx) else { return };
+                if let Application::Smtp(state) = &app {
+                    if state.accepted.contains(&(entry.rule.gid, entry.rule.sid)) { continue }
+                }
+                if app.matches(&entry.rule, flow, dir) {
+                    if let Some(script) = &entry.rule.script {
+                        // Keep the parser separate while Lua updates the flow.
+                        let Some(state) = flow.tls.take() else { continue };
+                        let hit = script.matches(&entry.rule, Some(flow), crate::lua::Event::Tls(&state));
+                        flow.tls = Some(state);
+                        if !hit { continue }
+                    }
+                    matched = Some((rank, entry));
+                    break;
+                }
+                // While DATA is open a partial LTE match defers its siblings.
+                if matches!(protocol, Protocol::Smtp | Protocol::Tls) && prior && progress == index && index + 1 < states.len() && entry.rule.has_app_test() {
+                    if protocol == Protocol::Tls { flow.firewall.tls_pending[dir] = true; }
+                    return;
+                }
+                if protocol == Protocol::Tls {
+                    // Version checks before the hello completes can still
+                    // resolve on a later segment. A strict SNI hook needs
+                    // an explicit fallback for incomplete records.
+                    pending |= index + 1 < states.len() && entry.rule.tests_tls_version() && (progress < 2 || progress == index);
+                    continue
+                }
+                pending |= entry.rule.has_app_test() && index + 1 < states.len() &&
+                    (progress == index ||
+                     (matches!(protocol, Protocol::H2Stream | Protocol::DohStream) && index < 2 && progress == 3));
+            }
+            if pending && matched.is_none() { return }
+            if let Some(state) = &mut flow.http2 {
+                state.transactions.get_mut(&tx).unwrap().next[dir] += 1;
+            } else {
+                flow.firewall.next[dir] += 1;
+            }
+            if matched.is_none() && future { continue }
+            let selected = matched.and_then(|(_, entry)| match entry.hook {
+                Hook::App { protocol, .. } => Some(protocol), _ => None,
+            }).unwrap_or(protocol);
+            let hook = format!("{}:{}", selected.name(), states[first.unwrap_or(index).min(states.len() - 1)]);
+            let (rank, policy, rule) = matched.map_or((usize::MAX, &self.defaults[&hook], &self.app_alert),
+                |(rank, e)| (rank, &e.policy, &e.rule));
+            if protocol == Protocol::Tls && matched.is_some() && rule.has_app_test() {
+                flow.firewall.tls_inspected[dir] = Some(index);
+            }
+            if protocol == Protocol::Http && matched.is_some() && index == progress &&
+                    index + 1 < states.len() && policy.scope == Scope::Hook && !rule.vars.empty() {
+                // A rule that sets a flowbit at a partially parsed hook
+                // runs again when the parser leaves it, before later hooks
+                // inspect the bit.
+                flow.firewall.http_pending[dir] = Some((tx, index));
+            }
+            if policy.scope == Scope::Tx {
+                if let Some(state) = &mut flow.http2 {
+                    state.transactions.get_mut(&tx).unwrap().next = [H2_STREAM[0].len(); 2];
+                } else if protocol == Protocol::Http {
+                    flow.firewall.http_accepted.insert(tx);
+                } else {
+                    flow.firewall.accepted_tx = Some((protocol, tx));
+                }
+            }
+            // Following hooks must see the effects of earlier matches
+            // even when alert order is decided after the whole sweep.
+            rule.vars.apply(&mut flow.vars);
+            if protocol == Protocol::Http { rule.set_http_bits(flow, tx); }
+            if let Some(tx) = flow.ftp.as_mut().and_then(|s| s.pending.iter_mut().find(|t| t.id == tx)) {
+                tx.bits.extend(rule.tx_set.iter().cloned());
+            }
+            if let Some(state) = &mut flow.smtp {
+                state.bits.extend(rule.tx_set.iter().cloned());
+                if rule.has_app_test() && matched.is_some() { state.accepted.insert((rule.gid, rule.sid)); }
+            }
+            queue.push((rank, Decision { applied: true, policy, rule, message: None, imap: None, hook, tx: Some(tx), default: matched.is_none() }));
+            if policy.block || policy.scope != Scope::Hook { return }
+        }
+    }
+}
+
+#[test]
+fn reject_is_a_block_with_an_independent_counter() {
+    let policy = Policy::parse("rejectboth:flow,alert", false).unwrap();
+    assert!(policy.block && policy.scope == Scope::Flow && policy.alert);
+    assert_eq!(policy.reject, Some(crate::verdict::Reject::Both));
+    let mut stats = crate::driver::Stats::default();
+    stats.firewall.start(1);
+    stats.firewall.start(1);
+    assert_eq!(stats.firewall.accepted, 1);
+    stats.firewall.decide("rules", true);
+    stats.firewall.start(2);
+    stats.firewall.decide("rules", false);
+    assert_eq!(stats.firewall.rejected, 1);
+    assert_eq!(stats.firewall.blocked, 1);
+    assert_eq!(stats.firewall.blocked(), 2);
+}
+
+#[test]
+fn secondary_pass_preserves_firewall_scope() {
+    let policy = Policy::parse("accept:hook,pass:flow,alert", false).unwrap();
+    assert!(policy.scope == Scope::Hook && policy.pass == Some(Scope::Flow));
+    assert!(policy.alert && !policy.block);
+    let policy = Policy::parse("accept:packet,pass", false).unwrap();
+    assert!(policy.pass == Some(Scope::Packet));
+    for invalid in ["drop:packet,pass:flow", "accept:hook,pass", "accept:flow,pass,pass:packet"] {
+        assert!(Policy::parse(invalid, false).is_err());
+    }
+}

@@ -23,7 +23,7 @@ use suricata_sys::sys::{
 
 use crate::applayer::{self, *};
 use crate::bittorrent_dht::parser::{
-    parse_bittorrent_dht_packet, BitTorrentDHTError, BitTorrentDHTRequest, BitTorrentDHTResponse,
+    parse_bittorrent_dht_packet, Packet,
 };
 use crate::core::{ALPROTO_UNKNOWN, IPPROTO_UDP};
 use crate::direction::Direction;
@@ -43,12 +43,7 @@ pub enum BitTorrentDHTEvent {
 #[derive(Default)]
 pub struct BitTorrentDHTTransaction {
     tx_id: u64,
-    pub request_type: Option<String>,
-    pub request: Option<BitTorrentDHTRequest>,
-    pub response: Option<BitTorrentDHTResponse>,
-    pub error: Option<BitTorrentDHTError>,
-    pub transaction_id: Vec<u8>,
-    pub client_version: Option<Vec<u8>>,
+    pub packet: Packet,
 
     tx_data: AppLayerTxData,
 }
@@ -95,25 +90,14 @@ impl BitTorrentDHTState {
         return tx;
     }
 
-    fn is_dht(input: &[u8]) -> bool {
-        if input.len() > 5 {
-            match &input[0..5] {
-                b"d1:ad" | b"d1:rd" | b"d2:ip" | b"d1:el" => true,
-                _ => false,
-            }
-        } else {
-            false
-        }
-    }
-
     pub fn parse(&mut self, input: &[u8], _direction: Direction) -> AppLayerResult {
-        if !Self::is_dht(input) {
+        if !super::parser::is_dht(input) {
             return AppLayerResult::ok();
         }
         let mut tx = self.new_tx(_direction);
         let mut status = AppLayerResult::ok();
 
-        if let Err(_e) = parse_bittorrent_dht_packet(input, &mut tx) {
+        if let Err(_e) = parse_bittorrent_dht_packet(input, &mut tx.packet) {
             status = AppLayerResult::err();
             tx.set_event(BitTorrentDHTEvent::MalformedPacket);
             SCLogDebug!("BitTorrent DHT Parsing Error: {}", _e);
@@ -210,7 +194,7 @@ unsafe extern "C" fn tx_get_alstate_progress(
 
     // Transaction is done if we have a request, response, or error since
     // a new transaction is created for each received packet
-    if tx.request.is_some() || tx.response.is_some() || tx.error.is_some() {
+    if tx.packet.complete() {
         return 1;
     }
     return 0;

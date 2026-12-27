@@ -15,6 +15,7 @@
  * 02110-1301, USA.
  */
 
+include!("native/strip_whitespace.rs");
 use crate::detect::SIGMATCH_NOOPT;
 use suricata_sys::sys::{
     DetectEngineCtx, DetectEngineThreadCtx, InspectionBuffer, SCDetectHelperTransformRegister,
@@ -31,20 +32,6 @@ unsafe extern "C" fn strip_whitespace_setup(
     _de: *mut DetectEngineCtx, s: *mut Signature, _raw: *const std::os::raw::c_char,
 ) -> c_int {
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_STRIP_WHITESPACE_ID, ptr::null_mut());
-}
-
-fn strip_whitespace_transform_do(input: &[u8], output: &mut [u8]) -> u32 {
-    let mut nb = 0;
-    for (i, o) in input
-        .iter()
-        .filter(|c| !matches!(*c, b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r' | b' '))
-        .zip(output)
-    {
-        *o = *i;
-        nb += 1;
-    }
-    // do not use faster copy_from_slice because input and output may overlap (point to the same data)
-    return nb as u32;
 }
 
 unsafe extern "C" fn strip_whitespace_transform(
@@ -73,12 +60,7 @@ unsafe extern "C" fn strip_whitespace_validate(
     content: *const u8, len: u16, _ctx: *const c_void,
 ) -> bool {
     let input = build_slice!(content, len as usize);
-    for &c in input {
-        if matches!(c, b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r' | b' ') {
-            return false;
-        }
-    }
-    return true;
+    strip_whitespace_validate_do(input)
 }
 
 #[no_mangle]
@@ -104,29 +86,8 @@ pub unsafe extern "C" fn DetectTransformStripWhitespaceRegister() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_strip_whitespace_transform() {
-        let buf = b" A B C D ";
-        let mut out = vec![0; buf.len()];
-        let exp = b"ABCD";
-        assert_eq!(
-            strip_whitespace_transform_do(buf, &mut out),
-            exp.len() as u32
-        );
-        assert_eq!(&out[..exp.len()], exp);
-
-        let buf = b"EFGH";
-        let mut out = vec![0; buf.len()];
-        let exp = b"EFGH";
-        assert_eq!(
-            strip_whitespace_transform_do(buf, &mut out),
-            exp.len() as u32
-        );
-        assert_eq!(&out[..exp.len()], exp);
-
+#[test]
+fn test_in_place() {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"I  \t J");
         let mut out = vec![0; buf.len()];
@@ -143,5 +104,4 @@ mod tests {
             exp.len() as u32
         );
         assert_eq!(&still_buf[..exp.len()], b"IJ");
-    }
 }

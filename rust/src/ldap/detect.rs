@@ -490,20 +490,6 @@ unsafe extern "C" fn ldap_detect_responses_result_code_setup(
     return 0;
 }
 
-fn get_ldap_result_code(response: &LdapMessage) -> Option<u32> {
-    return match &response.protocol_op {
-        ProtocolOp::BindResponse(resp) => Some(resp.result.result_code.0),
-        ProtocolOp::SearchResultDone(resp) => Some(resp.result_code.0),
-        ProtocolOp::ModifyResponse(resp) => Some(resp.result.result_code.0),
-        ProtocolOp::AddResponse(resp) => Some(resp.result_code.0),
-        ProtocolOp::DelResponse(resp) => Some(resp.result_code.0),
-        ProtocolOp::ModDnResponse(resp) => Some(resp.result_code.0),
-        ProtocolOp::CompareResponse(resp) => Some(resp.result_code.0),
-        ProtocolOp::ExtendedResponse(resp) => Some(resp.result.result_code.0),
-        _ => None,
-    };
-}
-
 unsafe extern "C" fn ldap_detect_responses_result_code_match(
     _de: *mut DetectEngineThreadCtx, _f: *mut Flow, _flags: u8, _state: *mut c_void,
     tx: *mut c_void, _sig: *const Signature, ctx: *const SigMatchCtx,

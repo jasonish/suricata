@@ -20,7 +20,7 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{self, parse_macro_input, DeriveInput};
 
-pub fn derive_app_layer_event(input: TokenStream) -> TokenStream {
+pub fn derive_app_layer_event(input: TokenStream, native: bool) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     let name = input.ident;
 
@@ -45,6 +45,38 @@ pub fn derive_app_layer_event(input: TokenStream) -> TokenStream {
             }
         }
         _ => panic!("AppLayerEvent can only be derived for enums"),
+    }
+
+    if native {
+        return quote! {
+            impl #name {
+                pub fn from_id(id: u8) -> Option<Self> {
+                    match id {
+                        #( #event_ids => Some(Self::#fields), )*
+                        _ => None,
+                    }
+                }
+
+                pub fn as_u8(&self) -> u8 {
+                    match self { #( Self::#fields => #event_ids, )* }
+                }
+
+                pub fn as_str(&self) -> &'static str {
+                    match self { #( Self::#fields => #event_names, )* }
+                }
+
+                pub fn to_cstring(&self) -> &'static str {
+                    match self { #( Self::#fields => #event_cstrings, )* }
+                }
+
+                pub fn from_string(s: &str) -> Option<Self> {
+                    match s {
+                        #( #event_names => Some(Self::#fields), )*
+                        _ => None,
+                    }
+                }
+            }
+        }.into();
     }
 
     // If we're being used from within Suricata we have to reference the internal name space with
@@ -131,15 +163,18 @@ pub fn transform_name(in_name: &str) -> String {
 
 /// Parse the event name from the "name" attribute.
 ///
-/// For example:
-/// ```ignore
-/// #[derive(AppLayerEvent)]
+/// ```
+/// use suricata_derive::NativeAppLayerEvent;
+///
+/// #[derive(NativeAppLayerEvent)]
 /// pub enum FtpEvent {
 ///    #[name("request_command_too_long")]
 ///    FtpEventRequestCommandTooLong,
 ///    #[name("response_command_too_long")]
 ///    FtpEventResponseCommandTooLong,
 /// }
+/// assert_eq!(FtpEvent::FtpEventRequestCommandTooLong.as_str(), "request_command_too_long");
+/// assert_eq!(FtpEvent::from_string("response_command_too_long").unwrap().as_u8(), 1);
 /// ```
 fn parse_name(attrs: &[syn::Attribute]) -> Option<syn::LitStr> {
     for attr in attrs {

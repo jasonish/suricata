@@ -279,10 +279,11 @@ pub fn sip_take_line(i: &[u8]) -> IResult<&[u8], Option<String>> {
     Ok((i, Some(line.into())))
 }
 
-pub fn sip_headers_complete(i: &[u8]) -> bool {
-    take_until::<_, _, Error<&[u8]>>("\r\n\r\n")
-        .parse(i)
-        .is_ok()
+pub const SIP_TCP_MAX_HEADERS_LEN: usize = 65536;
+
+pub fn sip_headers_end(i: &[u8]) -> Option<usize> {
+    let (_, headers) = take_until::<_, _, Error<&[u8]>>("\r\n\r\n").parse(i).ok()?;
+    Some(headers.len() + 4)
 }
 
 pub fn parse_headers(mut input: &[u8]) -> IResult<&[u8], (SipHeaders, bool)> {

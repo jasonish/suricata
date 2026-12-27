@@ -17,6 +17,8 @@
 
 // Author: Zach Kelly <zach.kelly@lmco.com>
 
+use num_derive::FromPrimitive;
+
 /// converts a locale identifier into a locale name
 /// <https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-lcid/70feba9f-294e-491e-b6eb-56532684c37f>
 pub fn lcid_to_string(lcid: u32, default: &str) -> String {

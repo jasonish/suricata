@@ -1,0 +1,4 @@
+/websocket
+/websocket-compressed
+/websocket-control-frag
+/websocket-ping

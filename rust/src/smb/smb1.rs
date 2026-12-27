@@ -32,99 +32,7 @@ use crate::smb::smb_status::*;
 
 use nom8::Err;
 
-// https://msdn.microsoft.com/en-us/library/ee441741.aspx
-pub const SMB1_COMMAND_CREATE_DIRECTORY: u8 = 0x00;
-pub const SMB1_COMMAND_DELETE_DIRECTORY: u8 = 0x01;
-pub const SMB1_COMMAND_OPEN: u8 = 0x02;
-pub const SMB1_COMMAND_CREATE: u8 = 0x03;
-pub const SMB1_COMMAND_CLOSE: u8 = 0x04;
-pub const SMB1_COMMAND_FLUSH: u8 = 0x05;
-pub const SMB1_COMMAND_DELETE: u8 = 0x06;
-pub const SMB1_COMMAND_RENAME: u8 = 0x07;
-pub const SMB1_COMMAND_QUERY_INFORMATION: u8 = 0x08;
-pub const SMB1_COMMAND_SET_INFORMATION: u8 = 0x09;
-pub const SMB1_COMMAND_READ: u8 = 0x0a;
-pub const SMB1_COMMAND_WRITE: u8 = 0x0b;
-pub const SMB1_COMMAND_LOCK_BYTE_RANGE: u8 = 0x0c;
-pub const SMB1_COMMAND_UNLOCK_BYTE_RANGE: u8 = 0x0d;
-pub const SMB1_COMMAND_CREATE_TEMPORARY: u8 = 0x0e;
-pub const SMB1_COMMAND_CREATE_NEW: u8 = 0x0f;
-pub const SMB1_COMMAND_CHECK_DIRECTORY: u8 = 0x10;
-pub const SMB1_COMMAND_PROCESS_EXIT: u8 = 0x11;
-pub const SMB1_COMMAND_SEEK: u8 = 0x12;
-pub const SMB1_COMMAND_LOCK_AND_READ: u8 = 0x13;
-pub const SMB1_COMMAND_WRITE_AND_UNLOCK: u8 = 0x14;
-pub const SMB1_COMMAND_LOCKING_ANDX: u8 = 0x24;
-pub const SMB1_COMMAND_TRANS: u8 = 0x25;
-pub const SMB1_COMMAND_ECHO: u8 = 0x2b;
-pub const SMB1_COMMAND_WRITE_AND_CLOSE: u8 = 0x2c;
-pub const SMB1_COMMAND_OPEN_ANDX: u8 = 0x2d;
-pub const SMB1_COMMAND_READ_ANDX: u8 = 0x2e;
-pub const SMB1_COMMAND_WRITE_ANDX: u8 = 0x2f;
-pub const SMB1_COMMAND_TRANS2: u8 = 0x32;
-pub const SMB1_COMMAND_TRANS2_SECONDARY: u8 = 0x33;
-pub const SMB1_COMMAND_FIND_CLOSE2: u8 = 0x34;
-pub const SMB1_COMMAND_TREE_DISCONNECT: u8 = 0x71;
-pub const SMB1_COMMAND_NEGOTIATE_PROTOCOL: u8 = 0x72;
-pub const SMB1_COMMAND_SESSION_SETUP_ANDX: u8 = 0x73;
-pub const SMB1_COMMAND_LOGOFF_ANDX: u8 = 0x74;
-pub const SMB1_COMMAND_TREE_CONNECT_ANDX: u8 = 0x75;
-pub const SMB1_COMMAND_QUERY_INFO_DISK: u8 = 0x80;
-pub const SMB1_COMMAND_NT_TRANS: u8 = 0xa0;
-pub const SMB1_COMMAND_NT_TRANS_SECONDARY: u8 = 0xa1;
-pub const SMB1_COMMAND_NT_CREATE_ANDX: u8 = 0xa2;
-pub const SMB1_COMMAND_NT_CANCEL: u8 = 0xa4;
-pub const SMB1_COMMAND_NONE: u8 = 0xff;
-
-pub fn smb1_command_string(c: u8) -> String {
-    match c {
-        SMB1_COMMAND_CREATE_DIRECTORY => "SMB1_COMMAND_CREATE_DIRECTORY",
-        SMB1_COMMAND_DELETE_DIRECTORY => "SMB1_COMMAND_DELETE_DIRECTORY",
-        SMB1_COMMAND_OPEN => "SMB1_COMMAND_OPEN",
-        SMB1_COMMAND_CREATE => "SMB1_COMMAND_CREATE",
-        SMB1_COMMAND_CLOSE => "SMB1_COMMAND_CLOSE",
-        SMB1_COMMAND_FLUSH => "SMB1_COMMAND_FLUSH",
-        SMB1_COMMAND_DELETE => "SMB1_COMMAND_DELETE",
-        SMB1_COMMAND_RENAME => "SMB1_COMMAND_RENAME",
-        SMB1_COMMAND_QUERY_INFORMATION => "SMB1_COMMAND_QUERY_INFORMATION",
-        SMB1_COMMAND_SET_INFORMATION => "SMB1_COMMAND_SET_INFORMATION",
-        SMB1_COMMAND_READ => "SMB1_COMMAND_READ",
-        SMB1_COMMAND_WRITE => "SMB1_COMMAND_WRITE",
-        SMB1_COMMAND_LOCK_BYTE_RANGE => "SMB1_COMMAND_LOCK_BYTE_RANGE",
-        SMB1_COMMAND_UNLOCK_BYTE_RANGE => "SMB1_COMMAND_UNLOCK_BYTE_RANGE",
-        SMB1_COMMAND_CREATE_TEMPORARY => "SMB1_COMMAND_CREATE_TEMPORARY",
-        SMB1_COMMAND_CREATE_NEW => "SMB1_COMMAND_CREATE_NEW",
-        SMB1_COMMAND_CHECK_DIRECTORY => "SMB1_COMMAND_CHECK_DIRECTORY",
-        SMB1_COMMAND_PROCESS_EXIT => "SMB1_COMMAND_PROCESS_EXIT",
-        SMB1_COMMAND_SEEK => "SMB1_COMMAND_SEEK",
-        SMB1_COMMAND_LOCK_AND_READ => "SMB1_COMMAND_LOCK_AND_READ",
-        SMB1_COMMAND_WRITE_AND_UNLOCK => "SMB1_COMMAND_WRITE_AND_UNLOCK",
-        SMB1_COMMAND_LOCKING_ANDX => "SMB1_COMMAND_LOCKING_ANDX",
-        SMB1_COMMAND_ECHO => "SMB1_COMMAND_ECHO",
-        SMB1_COMMAND_WRITE_AND_CLOSE => "SMB1_COMMAND_WRITE_AND_CLOSE",
-        SMB1_COMMAND_OPEN_ANDX => "SMB1_COMMAND_OPEN_ANDX",
-        SMB1_COMMAND_READ_ANDX => "SMB1_COMMAND_READ_ANDX",
-        SMB1_COMMAND_WRITE_ANDX => "SMB1_COMMAND_WRITE_ANDX",
-        SMB1_COMMAND_TRANS => "SMB1_COMMAND_TRANS",
-        SMB1_COMMAND_TRANS2 => "SMB1_COMMAND_TRANS2",
-        SMB1_COMMAND_TRANS2_SECONDARY => "SMB1_COMMAND_TRANS2_SECONDARY",
-        SMB1_COMMAND_FIND_CLOSE2 => "SMB1_COMMAND_FIND_CLOSE2",
-        SMB1_COMMAND_TREE_DISCONNECT => "SMB1_COMMAND_TREE_DISCONNECT",
-        SMB1_COMMAND_NEGOTIATE_PROTOCOL => "SMB1_COMMAND_NEGOTIATE_PROTOCOL",
-        SMB1_COMMAND_SESSION_SETUP_ANDX => "SMB1_COMMAND_SESSION_SETUP_ANDX",
-        SMB1_COMMAND_LOGOFF_ANDX => "SMB1_COMMAND_LOGOFF_ANDX",
-        SMB1_COMMAND_TREE_CONNECT_ANDX => "SMB1_COMMAND_TREE_CONNECT_ANDX",
-        SMB1_COMMAND_QUERY_INFO_DISK => "SMB1_COMMAND_QUERY_INFO_DISK",
-        SMB1_COMMAND_NT_TRANS => "SMB1_COMMAND_NT_TRANS",
-        SMB1_COMMAND_NT_TRANS_SECONDARY => "SMB1_COMMAND_NT_TRANS_SECONDARY",
-        SMB1_COMMAND_NT_CREATE_ANDX => "SMB1_COMMAND_NT_CREATE_ANDX",
-        SMB1_COMMAND_NT_CANCEL => "SMB1_COMMAND_NT_CANCEL",
-        _ => {
-            return (c).to_string();
-        }
-    }
-    .to_string()
-}
+pub use super::commands1::*;
 
 // later we'll use this to determine if we need to
 // track a ssn per type
@@ -1403,24 +1311,7 @@ fn smb1_response_record_generic(state: &mut SMBState, r: &SmbRecord, events: Vec
 mod tests {
     use super::*;
 
-    // WRITE_ANDX payload: declares 20 bytes, carries 10 (the 51-byte shape
-    // with 20 carried is pinned by the layout test in smb1_records).
-    const WRITE_ANDX_BLOB: &str =
-        "0eff000000014000000000ff00000008001400000014003f000000000014004142434445464748494a";
-
-    // READ_ANDX response payload: declares 20, carries 18, no padding
-    // (data_offset 54 == 36 + 2 * wct, bcc == data_len_low).
-    fn read_response_blob() -> Vec<u8> {
-        let mut b = vec![9u8, 0xfe, 0x00, 0x00, 0x00];
-        b.extend_from_slice(&[0u8; 6]);
-        b.extend_from_slice(&20u16.to_le_bytes());
-        b.extend_from_slice(&54u16.to_le_bytes());
-        b.extend_from_slice(&0u32.to_le_bytes());
-        b.extend_from_slice(&[0u8; 6]);
-        b.extend_from_slice(&20u16.to_le_bytes());
-        b.extend_from_slice(b"ABCDEFGHIJKLMNOPQR");
-        b
-    }
+    include!("andx_samples.rs");
 
     // Pipe records are DCERPC, not file data: the pipe arms must set rejected
     // so the trailing set_file_left guard does not arm a promise for them

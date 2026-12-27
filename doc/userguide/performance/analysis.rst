@@ -179,8 +179,7 @@ folder that could be enabled for testing to spot specific traffic issues. Those
 are found the **rules** and you should start with **decoder-events.rules**,
 **stream-events.rules** and **app-layer-events.rules**.
 
-It can also be helpful to use :doc:`rule-profiling` and/or
-:doc:`packet-profiling` to find problematic rules or traffic pattern. This is
-achieved by compiling Suricata with **--enable-profiling** but keep in mind
-that this has an impact on performance and should only be used for
-troubleshooting.
+On builds with profiling support, :doc:`rule-profiling` and
+:doc:`packet-profiling` can help identify expensive rules or traffic
+patterns. Profiling affects throughput and should be used for
+troubleshooting. The Cargo distribution has profiling disabled.

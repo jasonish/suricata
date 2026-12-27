@@ -534,19 +534,19 @@ have fit because of leading zeros or blanks.
 
   alert tcp any any -> any any \
 	 (msg:"Byte_Test Example - Num = Value"; \
-	 content:"\|00 01 00 02\|"; byte_test:2,=,0x01,0;)
+	 content:"\|00 01 00 02\|"; byte_test:2,=,0x01,0; sid:1;)
 
 .. container:: example-rule
 
   alert tcp any any -> any any \
 	 (msg:"Byte_Test Example - Num = Value relative to content"; \
-	 content:"\|00 01 00 02\|"; byte_test:2,=,0x03,2,relative;)
+	 content:"\|00 01 00 02\|"; byte_test:2,=,0x03,2,relative; sid:1;)
 
 .. container:: example-rule
 
   alert tcp any any -> any any \
 	 (msg:"Byte_Test Example - Num != Value"; content:"\|00 01 00 02\|"; \
-	 byte_test:2,!=,0x06,0;)
+	 byte_test:2,!=,0x06,0; sid:1;)
 
 .. container:: example-rule
 
@@ -558,7 +558,7 @@ have fit because of leading zeros or blanks.
 
   alert tcp any any -> any any \
 	 (msg:"Byte_Test Example - Lowest bit is set"; \
-	 content:"\|00 01 00 02\|"; byte_test:2,&,0x01,12,relative;)
+	 content:"\|00 01 00 02\|"; byte_test:2,&,0x01,12,relative; sid:1;)
 
 .. container:: example-rule
 
@@ -713,20 +713,20 @@ have fit because of leading zeros or blanks.
 
   alert tcp any any -> any any \
 	(msg:"Byte_Jump Example"; \
-	content:"Alice"; byte_jump:2,0; content:"Bob";)
+	content:"Alice"; byte_jump:2,0; content:"Bob"; sid:1;)
 
 .. container:: example-rule
 
   alert tcp any any -> any any \
 	(msg:"Byte_Jump Multiple Jumps"; \
-	byte_jump:2,0; byte_jump:2,0,relative; content:"foobar"; distance:0; within:6;)
+	byte_jump:2,0; byte_jump:2,0,relative; content:"foobar"; distance:0; within:6; sid:1;)
 
 .. container:: example-rule
 
   alert tcp any any -> any any \
 	(msg:"Byte_Jump From the End -8 Bytes"; \
 	byte_jump:0,0, from_end, post_offset -8; \
-	content:"\|6c 33 33 74\|"; distance:0 within:4;)
+	content:"\|6c 33 33 74\|"; distance:0; within:4; sid:1;)
 
 
 byte_extract

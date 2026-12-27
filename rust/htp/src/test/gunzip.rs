@@ -34,21 +34,14 @@ impl Test {
         // The default bomb limit may be slow in some development environments causing tests to fail.
         cfg.compression_options.set_time_limit(u32::MAX);
         let cfg = Box::leak(Box::new(cfg));
-        let mut connp = ConnectionParser::new(cfg);
+        let connp = ConnectionParser::new(cfg);
 
         let expected = Bstr::from("The five boxing wizards jump quickly.");
-        let tx = connp.request_mut().unwrap() as *mut Transaction;
         Test {
             connp,
             expected,
-            decompressor: Decompressor::new_with_callback(
-                HtpContentEncoding::Gzip,
-                Box::new(move |data: Option<&[u8]>| {
-                    let data = ParserData::from(data);
-                    GUnzip_decompressor_callback(unsafe { &mut *tx }, &data);
-                    Ok(data.len())
-                }),
-                Default::default(),
+            decompressor: Decompressor::with_encoding(
+                HtpContentEncoding::Gzip, Default::default(),
             )
             .unwrap(),
         }
@@ -69,8 +62,13 @@ impl Test {
         filepath.push(filename);
 
         let data = std::fs::read(filepath).map_err(|_| TestError::Io(()))?;
+        let tx = self.connp.request_mut().unwrap();
         self.decompressor
-            .decompress(&data)
+            .decompress(&data, |data| {
+                let data = ParserData::from(data);
+                GUnzip_decompressor_callback(tx, &data);
+                Ok(data.len())
+            })
             .map(|_| ())
             .map_err(|_| TestError::Htp(()))
     }

@@ -3,62 +3,27 @@
 Installation
 ============
 
-Before Suricata can be used it has to be installed. Suricata can be installed
-on various distributions using binary packages: :ref:`install-binary-packages`.
-
-For people familiar with compiling their own software, the `Source method` is
-recommended.
-
-Advanced users can check the advanced guides, see :ref:`install-advanced`.
+This branch builds the Rust application from source. The
+:ref:`binary package instructions <install-binary-packages>` describe
+published releases. Check the build information and supported features
+of your chosen release before replacing a running service.
 
 Source
 ------
 
-Installing from the source distribution files gives the most control over the Suricata installation.
+Start at the repository root. For a source distribution, first follow
+:doc:`verifying-source-files`. Use Rust and Cargo 1.89 or newer. Check
+both versions when the distribution supplies multiple toolchains.
 
-The Suricata source distribution files should be verified before building
-the source, see :doc:`verifying-source-files`.
+.. code-block:: sh
 
-Basic steps using the Suricata 8.0.3 release as example::
+    rustc --version
+    cargo --version
 
-    tar xzvf suricata-8.0.3.tar.gz
-    cd suricata-8.0.3
-    ./configure
-    make
-    make install
-
-This will install Suricata into ``/usr/local/bin/``, use the default
-configuration in ``/usr/local/etc/suricata/`` and will output to
-``/usr/local/var/log/suricata``
-
-
-Common configure options
-^^^^^^^^^^^^^^^^^^^^^^^^
-
-.. option:: --disable-gccmarch-native
-
-    Do not optimize the binary for the hardware it is built on. Add this 
-    flag if the binary is meant to be portable or if Suricata is to be used in a VM.
-
-.. option:: --prefix=/usr/
-
-    Installs the Suricata binary into /usr/bin/. Default ``/usr/local/``
-
-.. option:: --sysconfdir=/etc
-
-    Installs the Suricata configuration files into /etc/suricata/. Default ``/usr/local/etc/``
-
-.. option:: --localstatedir=/var
-
-    Setups Suricata for logging into /var/log/suricata/. Default ``/usr/local/var/log/suricata``
-
-.. option:: --enable-geoip
-
-    Enables GeoIP support for detection.
-
-.. option:: --enable-dpdk
-
-    Enables `DPDK <https://www.dpdk.org/>`_ packet capture method.
+The workspace needs a C toolchain for native dependencies, including
+libpcap and PCRE2. Linux builds detect libxdp 1.2 or newer through
+pkg-config. Install its development headers and libbpf before building
+if you need AF_XDP. Python 3.11 or newer is required for Linux packaging.
 
 Dependencies and compilation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -90,20 +55,15 @@ CentOS, AlmaLinux, RockyLinux, Fedora, etc
 
 .. note:: The following instructions require ``sudo`` to be installed.
 
-To install all minimal dependencies, it is required to enable extra package
-repository in most distros. You can enable it possibly by
-one of the following ways::
+AlmaLinux and Rocky Linux may need an additional repository for
+development packages. Enable the one matching your release.
 
-    sudo dnf -y update
-    sudo dnf -y install epel-release dnf-plugins-core
-    # AlmaLinux 8 / RockyLinux 8
+.. code-block:: sh
+
+    # Version 8
     sudo dnf config-manager --set-enabled powertools
-    # AlmaLinux 9 / RockyLinux 9
-    sudo dnf config-manager --set-enable crb
-    # Oracle Linux 8
-    sudo dnf config-manager --set-enable ol8_codeready_builder
-    # Oracle Linux 9
-    sudo dnf config-manager --set-enable ol9_codeready_builder
+    # Version 9 or 10
+    sudo dnf config-manager --set-enabled crb
 
 .. literalinclude:: ../../scripts/docs-almalinux9-minimal-build.sh
     :caption: Minimal dependencies for RPM-based distributions
@@ -119,49 +79,63 @@ For building and installing from source on Windows, see :doc:`install/windows`.
 Compilation
 """""""""""
 
-Follow these steps from your Suricata directory::
+The default Cargo profile optimizes the application and places the
+executables under ``target/debug/``. Run the workspace tests separately
+from Suricata-Verify.
 
-    ./configure # you may want to add additional parameters here
-    # ./configure --help to get all available parameters
-    # j is for adding concurrency to make; the number indicates how much 
-    # concurrency so choose a number that is suitable for your build system
-    make -j8 
-    make install # to install your Suricata compiled binary
-    # make install-full - installs configuration and rulesets as well
+.. code-block:: sh
 
-Rust support
-""""""""""""
+    cargo build
+    cargo test
+    target/debug/suricata --build-info
+    logdir=$(mktemp -d)
+    target/debug/suricata -T -c engine/suricata.yaml -l "$logdir"
 
-  Rust packages can be found in package managers but some distributions
-  don't provide Rust or provide outdated Rust packages.
-  In case of insufficient version you can install Rust directly
-  from the Rust project itself at https://rust-lang.org/tools/install/.
+The executables are ``suricata``, ``suricatactl``, ``suricatasc`` and
+``libsuricata-config``. The development tree uses the separate
+Suricata-Update distribution for rule management. Preserve your existing
+rules, configuration, service options and rule update process.
 
-Auto-Setup
-^^^^^^^^^^
+Linux installation and packaging
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-You can also use the available auto-setup features of Suricata:
+Stage a complete image in a new directory. The example installs to a
+private prefix so that you can try the binaries without changing the
+system installation. A pre-existing staging directory is rejected.
 
-::
+.. code-block:: sh
 
-    ./configure && make && sudo make install-conf
+    work=$(mktemp -d)
+    prefix="$work/installed"
+    python3 -B engine/package.py --prefix "$prefix" --destdir "$work/image"
+    mv "$work/image$prefix" "$prefix"
+    "$prefix/bin/suricata" --build-info
+    "$prefix/bin/suricata" -T -c "$prefix/etc/suricata/suricata.yaml" \
+        -S "$prefix/share/suricata/rules/decoder-events.rules"
 
-*make install-conf* would do the regular "make install" and then it would automatically
-create/setup all the necessary directories and ``suricata.yaml`` for you.
+This first check uses a rule file shipped with the package. After you
+install your deployment's rules at the paths in ``suricata.yaml``, run
+the check again without ``-S`` to test the configured rule set.
 
-::
+For a distribution package, set the final prefix to ``/usr``. The
+archive contains ``/usr/bin``, the embedding libraries and headers,
+the systemd unit, log rotation policy, configuration in
+``/etc/suricata``, state in ``/var/lib/suricata`` and logs in
+``/var/log/suricata``.
 
-    ./configure && make && sudo make install-rules
+.. code-block:: sh
 
-*make install-rules* would do the regular "make install" and then it would automatically
-download and set up the latest ruleset from Emerging Threats available for Suricata.
+    python3 -B engine/package.py --prefix /usr --destdir "$work/root" \
+        --archive "$work/suricata-root.tar.gz"
+    tar tzf "$work/suricata-root.tar.gz"
 
-::
-
-    ./configure && make && sudo make install-full
-
-*make install-full* would combine everything mentioned above (install-conf and install-rules)
-and will present you with a ready-to-run (configured and set-up) Suricata.
+Other prefixes, including the default ``/usr/local``, keep configuration
+and state below that prefix. Use your package manager to deploy the image.
+On upgrade, retain local files, test the actual service arguments with
+``-T`` and keep a copy of the previous binaries for rollback. Existing
+C plugin and embedding clients require rebuilding against
+``include/suricata/suricata-rust.h``. The migration examples are in
+``examples/plugins`` and ``examples/lib``.
 
 .. _install-binary-packages:
 
@@ -205,9 +179,5 @@ without compiling from source.
 Advanced Installation
 ---------------------
 
-If you are using Ubuntu, you can follow
+For a checkout with local changes, see
 :doc:`devguide/codebase/installation-from-git`.
-
-For other various installation guides for installing from GIT and for other operating
-systems, please check (bear in mind that those may be somewhat outdated):
-https://redmine.openinfosecfoundation.org/projects/suricata/wiki/Suricata_Installation

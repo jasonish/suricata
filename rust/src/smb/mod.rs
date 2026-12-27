@@ -22,6 +22,9 @@ pub mod smb_records;
 #[rustfmt::skip]
 pub mod smb_status;
 pub mod dcerpc_records;
+mod commands1;
+mod commands2;
+mod wire;
 pub mod nbss_records;
 pub mod ntlmssp_records;
 pub mod smb1_records;

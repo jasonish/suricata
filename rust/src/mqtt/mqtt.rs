@@ -48,29 +48,7 @@ static mut MQTT_MAX_TX: usize = 1024;
 
 static mut MQTT_MAX_MSGS: usize = 1024;
 
-pub(super) const MQTT_MAX_PROPERTIES: usize = 256;
-
-fn msg_has_too_many_properties(op: &MQTTOperation) -> bool {
-    match op {
-        MQTTOperation::CONNECT(c) => c.properties_truncated,
-        MQTTOperation::CONNACK(c) => c.properties_truncated,
-        MQTTOperation::PUBLISH(c) => c.properties_truncated,
-        MQTTOperation::PUBACK(c)
-        | MQTTOperation::PUBREC(c)
-        | MQTTOperation::PUBREL(c)
-        | MQTTOperation::PUBCOMP(c) => c.properties_truncated,
-        MQTTOperation::SUBSCRIBE(c) => c.properties_truncated,
-        MQTTOperation::SUBACK(c) => c.properties_truncated,
-        MQTTOperation::UNSUBSCRIBE(c) => c.properties_truncated,
-        MQTTOperation::UNSUBACK(c) => c.properties_truncated,
-        MQTTOperation::AUTH(c) => c.properties_truncated,
-        MQTTOperation::DISCONNECT(c) => c.properties_truncated,
-        MQTTOperation::UNASSIGNED
-        | MQTTOperation::PINGREQ
-        | MQTTOperation::PINGRESP
-        | MQTTOperation::TRUNCATED(_) => false,
-    }
-}
+include!("limits.rs");
 
 pub(super) static mut ALPROTO_MQTT: AppProto = ALPROTO_UNKNOWN;
 

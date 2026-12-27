@@ -15,6 +15,7 @@
  * 02110-1301, USA.
  */
 
+include!("native/http_headers.rs");
 use crate::detect::SIGMATCH_NOOPT;
 use suricata_sys::sys::{
     DetectEngineCtx, DetectEngineThreadCtx, InspectionBuffer, SCDetectHelperTransformRegister,
@@ -32,25 +33,6 @@ unsafe extern "C" fn header_lowersetup(
     _de: *mut DetectEngineCtx, s: *mut Signature, _raw: *const std::os::raw::c_char,
 ) -> c_int {
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_HEADER_LOWER_ID, ptr::null_mut());
-}
-
-fn header_lowertransform_do(input: &[u8], output: &mut [u8]) {
-    let mut state_value = false; // false in name, true in value
-    for (i, o) in input.iter().zip(output.iter_mut()) {
-        if !state_value {
-            if (*i) == b':' {
-                state_value = true;
-                *o = *i;
-            } else {
-                *o = (*i).to_ascii_lowercase();
-            }
-        } else {
-            *o = *i;
-            if (*i) == b'\n' {
-                state_value = false;
-            }
-        }
-    }
 }
 
 unsafe extern "C" fn header_lowertransform(
@@ -100,24 +82,6 @@ unsafe extern "C" fn strip_pseudo_setup(
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_STRIP_PSEUDO_ID, ptr::null_mut());
 }
 
-fn strip_pseudo_transform_do(input: &[u8], output: &mut [u8]) -> u32 {
-    let mut nb = 0;
-    let mut inb = 0;
-    let same = std::ptr::eq(output.as_ptr(), input.as_ptr());
-    for subslice in input.split_inclusive(|c| *c == b'\n') {
-        if !subslice.is_empty() && subslice[0] != b':' {
-            if same {
-                output.copy_within(inb..inb + subslice.len(), nb);
-            } else {
-                output[nb..nb + subslice.len()].copy_from_slice(subslice);
-            }
-            nb += subslice.len();
-        }
-        inb += subslice.len();
-    }
-    return nb as u32;
-}
-
 unsafe extern "C" fn strip_pseudo_transform(
     _det: *mut DetectEngineThreadCtx, buffer: *mut InspectionBuffer, _ctx: *const c_void,
 ) {
@@ -160,35 +124,8 @@ pub unsafe extern "C" fn DetectTransformStripPseudoHeadersRegister() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_header_lowertransform() {
-        let buf = b"Header1: Value1\nheader2:Value2\n";
-        let mut out = vec![0; buf.len()];
-        header_lowertransform_do(buf, &mut out);
-        assert_eq!(out, b"header1: Value1\nheader2:Value2\n");
-    }
-
-    #[test]
-    fn test_strip_pseudo_transform() {
-        let buf = b"Header1: Value1\n:method:get\nheader2:Value2\n";
-        let mut out = vec![0; buf.len()];
-        let nb = strip_pseudo_transform_do(buf, &mut out);
-        assert_eq!(&out[..nb as usize], b"Header1: Value1\nheader2:Value2\n");
-        let buf = b":method:get";
-        let mut out = vec![0; buf.len()];
-        let nb = strip_pseudo_transform_do(buf, &mut out);
-        assert_eq!(nb, 0);
-        let buf = b"Header1: Value1\n:method:get";
-        let mut out = vec![0; buf.len()];
-        let nb = strip_pseudo_transform_do(buf, &mut out);
-        assert_eq!(&out[..nb as usize], b"Header1: Value1\n");
-        let buf = b":method:get\nheader2:Value2";
-        let mut out = vec![0; buf.len()];
-        let nb = strip_pseudo_transform_do(buf, &mut out);
-        assert_eq!(&out[..nb as usize], b"header2:Value2");
+#[test]
+fn test_in_place() {
         let mut buf = Vec::new();
         buf.extend_from_slice(
             b"Header1: Value1\n:method:get\nheader2:Value2\n:scheme:https\nheader3:Value3\n",
@@ -200,5 +137,4 @@ mod tests {
             &still_buf[..nb as usize],
             b"Header1: Value1\nheader2:Value2\nheader3:Value3\n"
         );
-    }
 }

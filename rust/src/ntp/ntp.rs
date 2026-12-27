@@ -99,25 +99,12 @@ impl NTPState {
     ///
     /// Returns 0 if successful, or -1 on error
     fn parse(&mut self, i: &[u8], direction: Direction) -> i32 {
-        match parse_ntp(i) {
-            Ok((_, ref msg)) => {
-                // SCLogDebug!("parse_ntp: {:?}",msg);
-                let tx = match msg {
-                    NtpPacket::V3(p) => {
-                        let mut tx = self.new_tx(direction, p.ref_id);
-                        tx.version = 3;
-                        tx.mode = p.mode.0;
-                        tx.stratum = p.stratum;
-                        tx
-                    }
-                    NtpPacket::V4(p) => {
-                        let mut tx = self.new_tx(direction, p.ref_id);
-                        tx.version = 4;
-                        tx.mode = p.mode.0;
-                        tx.stratum = p.stratum;
-                        tx
-                    }
-                };
+        match super::message::parse(i) {
+            Ok((_, msg)) => {
+                let mut tx = self.new_tx(direction, u32::from_be_bytes(msg.reference));
+                tx.version = msg.version;
+                tx.mode = msg.mode;
+                tx.stratum = msg.stratum;
                 self.transactions.push(tx);
                 0
             }
@@ -331,17 +318,10 @@ pub unsafe extern "C" fn SCRegisterNtpParser() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::request::REQ;
 
     #[test]
     fn test_ntp_parse_request_valid() {
-        // A UDP NTP v4 request, in client mode
-        const REQ: &[u8] = &[
-            0x23, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x57,
-            0xab, 0xc3, 0x4a, 0x5f, 0x2c, 0xfe,
-        ];
-
         let mut state = NTPState::new();
         assert_eq!(0, state.parse(REQ, Direction::ToServer));
     }

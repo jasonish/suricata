@@ -28,7 +28,6 @@
 use std;
 use std::collections::VecDeque;
 use std::ffi::{self, CString};
-use std::str;
 
 use nom8::error::{make_error, ErrorKind};
 use nom8::{Err, Needed};
@@ -116,65 +115,9 @@ pub extern "C" fn SCSmbInit(context: &'static mut SuricataFileContext) {
     }
 }
 
-pub const SMB_SRV_ERROR: u16 = 1;
-pub const SMB_SRV_BADPW: u16 = 2;
-pub const SMB_SRV_BADTYPE: u16 = 3;
-pub const SMB_SRV_ACCESS: u16 = 4;
-pub const SMB_SRV_BADUID: u16 = 91;
-
-pub fn smb_srv_error_string(c: u16) -> String {
-    match c {
-        SMB_SRV_ERROR => "SRV_ERROR",
-        SMB_SRV_BADPW => "SRV_BADPW",
-        SMB_SRV_BADTYPE => "SRV_BADTYPE",
-        SMB_SRV_ACCESS => "SRV_ACCESS",
-        SMB_SRV_BADUID => "SRV_BADUID",
-        _ => {
-            return (c).to_string();
-        }
-    }
-    .to_string()
-}
-
-pub const SMB_DOS_SUCCESS: u16 = 0;
-pub const SMB_DOS_BAD_FUNC: u16 = 1;
-pub const SMB_DOS_BAD_FILE: u16 = 2;
-pub const SMB_DOS_BAD_PATH: u16 = 3;
-pub const SMB_DOS_TOO_MANY_OPEN_FILES: u16 = 4;
-pub const SMB_DOS_ACCESS_DENIED: u16 = 5;
-
-pub fn smb_dos_error_string(c: u16) -> String {
-    match c {
-        SMB_DOS_SUCCESS => "DOS_SUCCESS",
-        SMB_DOS_BAD_FUNC => "DOS_BAD_FUNC",
-        SMB_DOS_BAD_FILE => "DOS_BAD_FILE",
-        SMB_DOS_BAD_PATH => "DOS_BAD_PATH",
-        SMB_DOS_TOO_MANY_OPEN_FILES => "DOS_TOO_MANY_OPEN_FILES",
-        SMB_DOS_ACCESS_DENIED => "DOS_ACCESS_DENIED",
-        _ => {
-            return (c).to_string();
-        }
-    }
-    .to_string()
-}
-
-pub const NTLMSSP_NEGOTIATE: u32 = 1;
+pub use crate::smb::auth::{NTLMSSP_AUTH, NTLMSSP_NEGOTIATE};
 #[cfg(feature = "debug")]
-pub const NTLMSSP_CHALLENGE: u32 = 2;
-pub const NTLMSSP_AUTH: u32 = 3;
-
-#[cfg(feature = "debug")]
-pub fn ntlmssp_type_string(c: u32) -> String {
-    match c {
-        NTLMSSP_NEGOTIATE => "NTLMSSP_NEGOTIATE",
-        NTLMSSP_CHALLENGE => "NTLMSSP_CHALLENGE",
-        NTLMSSP_AUTH => "NTLMSSP_AUTH",
-        _ => {
-            return (c).to_string();
-        }
-    }
-    .to_string()
-}
+pub use crate::smb::auth::{ntlmssp_type_string, NTLMSSP_CHALLENGE};
 
 #[derive(Default, Eq, PartialEq, Debug, Clone)]
 pub struct SMBVerCmdStat {
@@ -294,29 +237,7 @@ impl SMBVerCmdStat {
     }
 }
 
-/// "The FILETIME structure is a 64-bit value that represents the number of
-/// 100-nanosecond intervals that have elapsed since January 1, 1601,
-/// Coordinated Universal Time (UTC)."
-#[derive(Eq, PartialEq, Debug, Clone)]
-pub struct SMBFiletime {
-    ts: u64,
-}
-
-impl SMBFiletime {
-    pub fn new(raw: u64) -> Self {
-        Self { ts: raw }
-    }
-
-    /// inspired by Bro, convert FILETIME to secs since unix epoch
-    pub fn as_unix(&self) -> u32 {
-        if self.ts > 116_444_736_000_000_000_u64 {
-            let ts = self.ts / 10000000 - 11644473600;
-            ts as u32
-        } else {
-            0
-        }
-    }
-}
+pub use super::wire::*;
 
 #[derive(Debug)]
 pub enum SMBTransactionTypeData {
@@ -1095,32 +1016,8 @@ impl SMBState {
     }
 
     pub fn get_service_for_guid(&mut self, guid: &[u8]) -> (&'static str, bool) {
-        let (name, is_dcerpc) = match self.guid2name_cache.get(guid) {
-            Some(n) => {
-                let mut s = n.as_slice();
-                // skip leading \ if we have it
-                if s.len() > 1 && s[0] == 0x5c_u8 {
-                    s = &s[1..];
-                }
-                match str::from_utf8(s) {
-                    Ok("PSEXESVC") => ("PSEXESVC", false),
-                    Ok("svcctl") => ("svcctl", true),
-                    Ok("srvsvc") => ("srvsvc", true),
-                    Ok("atsvc") => ("atsvc", true),
-                    Ok("lsarpc") => ("lsarpc", true),
-                    Ok("samr") => ("samr", true),
-                    Ok("spoolss") => ("spoolss", true),
-                    Ok("winreg") => ("winreg", true),
-                    Ok("suricata::dcerpc") => ("unknown", true),
-                    Err(_) => ("MALFORMED", false),
-                    Ok(&_) => {
-                        SCLogDebug!("don't know {}", String::from_utf8_lossy(n));
-                        ("UNKNOWN", false)
-                    }
-                }
-            }
-            _ => ("UNKNOWN", false),
-        };
+        let (name, is_dcerpc) = self.guid2name_cache.get(guid)
+            .map_or(("UNKNOWN", false), |n| pipe_service(n));
         SCLogDebug!("service {} is_dcerpc {}", name, is_dcerpc);
         (name, is_dcerpc)
     }

@@ -15,8 +15,8 @@ In Suricata, the logging priority order is:
 * Config
 * Debug
 
-.. note:: Debug logging will only work if Suricata was compiled with
-          ``--enable-debug``.
+.. note:: Check ``Debug output enabled`` in ``suricata --build-info``
+          before selecting debug logging.
 
 Setup
 *****

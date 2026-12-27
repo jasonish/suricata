@@ -19,5 +19,6 @@
 
 // written by Clément Galland <clement.galland@epita.fr>
 
+mod parser;
 pub mod log;
 pub mod tftp;

@@ -21,7 +21,6 @@
 // TODO: Custom error type, as we have bencode and nom errors, and may have an our application
 // specific errors as we finish off this parser.
 
-use crate::bittorrent_dht::bittorrent_dht::BitTorrentDHTTransaction;
 use bendy::decoding::{Decoder, Error, FromBencode, Object, ResultExt};
 use nom8::bytes::complete::take;
 use nom8::number::complete::be_u16;
@@ -338,8 +337,28 @@ impl FromBencode for BitTorrentDHTError {
     }
 }
 
+#[derive(Default)]
+pub struct Packet {
+    pub request_type: Option<String>,
+    pub request: Option<BitTorrentDHTRequest>,
+    pub response: Option<BitTorrentDHTResponse>,
+    pub error: Option<BitTorrentDHTError>,
+    pub transaction_id: Vec<u8>,
+    pub client_version: Option<Vec<u8>>,
+}
+
+impl Packet {
+    pub fn complete(&self) -> bool {
+        self.request.is_some() || self.response.is_some() || self.error.is_some()
+    }
+}
+
+pub fn is_dht(input: &[u8]) -> bool {
+    input.len() > 5 && matches!(&input[..5], b"d1:ad" | b"d1:rd" | b"d2:ip" | b"d1:el")
+}
+
 pub fn parse_bittorrent_dht_packet(
-    bytes: &[u8], tx: &mut BitTorrentDHTTransaction,
+    bytes: &[u8], tx: &mut Packet,
 ) -> Result<(), Error> {
     // Try to parse with a `max_depth` of three.
     //
@@ -446,7 +465,6 @@ pub fn parse_bittorrent_dht_packet(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::direction::Direction;
     use test_case::test_case;
 
     #[test_case(
@@ -577,7 +595,7 @@ mod tests {
         expected_error: Option<BitTorrentDHTError>, expected_transaction_id: Vec<u8>,
         expected_client_version: Option<Vec<u8>>,
     ) {
-        let mut tx = BitTorrentDHTTransaction::new(Direction::ToServer);
+        let mut tx = Packet::default();
         parse_bittorrent_dht_packet(encoded, &mut tx).unwrap();
         assert_eq!(request_type, tx.request_type);
         assert_eq!(expected_request, tx.request);
@@ -638,7 +656,7 @@ mod tests {
         "test parse bittorrent dht packet err 10"
     )]
     fn test_parse_bittorrent_dht_packet_err(encoded: &[u8], expected_error: &str) {
-        let mut tx = BitTorrentDHTTransaction::new(Direction::ToServer);
+        let mut tx = Packet::default();
         let err = parse_bittorrent_dht_packet(encoded, &mut tx).unwrap_err();
         assert_eq!(expected_error, err.to_string());
     }

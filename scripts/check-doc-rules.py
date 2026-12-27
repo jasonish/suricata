@@ -9,6 +9,7 @@ and try to load them with Suricata, outputing invalid rules
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -68,7 +69,7 @@ def collect_container_body(lines: List[str], start_idx: int) -> Tuple[str, int]:
 
 
 def extract_rules_from_rst(path: Path) -> Iterator[Tuple[str, int]]:
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = path.read_text(encoding="utf-8").expandtabs().splitlines()
     i = 0
 
     while i < len(lines):
@@ -90,16 +91,14 @@ def iter_rst_files(path: Path) -> Iterable[Path]:
 
 
 def resolve_suricata_bin(repo_root: Path, configured: Optional[str]) -> Path:
-    candidates = [repo_root / "src" / "suricata", repo_root / "suricata"]
-
-    # First check for local repo, as there may be patches to test.
-    # Then look for the Path option.
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
-
     if configured:
         return Path(configured)
+
+    target = Path(os.environ.get("CARGO_TARGET_DIR", repo_root / "target"))
+    for profile in ("debug", "release"):
+        candidate = target / profile / "suricata"
+        if candidate.is_file():
+            return candidate
 
     in_path = shutil.which("suricata")
     if in_path:
@@ -174,7 +173,7 @@ def main() -> int:
     parser.add_argument(
         "--suricata-yaml",
         default=None,
-        help="Path to suricata.yaml (default: <repo>/suricata.yaml)",
+        help="Path to suricata.yaml (default: <repo>/scripts/docrules/docrules.yaml)",
     )
     args = parser.parse_args()
 

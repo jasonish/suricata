@@ -15,9 +15,7 @@
  * 02110-1301, USA.
  */
 
-use crate::detect::uint::detect_parse_uint_with_unit;
 use crate::detect::SIGMATCH_OPTIONAL_OPT;
-use flate2::bufread::{GzDecoder, ZlibDecoder};
 use suricata_sys::sys::{
     DetectEngineCtx, DetectEngineThreadCtx, InspectionBuffer, SCDetectHelperTransformRegister,
     SCDetectSignatureAddTransform, SCInspectionBufferCheckAndExpand, SCInspectionBufferInPlace,
@@ -25,62 +23,14 @@ use suricata_sys::sys::{
 };
 
 use std::ffi::CStr;
-use std::io::Read;
 use std::os::raw::{c_int, c_void};
 
 static mut G_TRANSFORM_GUNZIP_ID: c_int = 0;
 static mut G_TRANSFORM_ZLIB_DEFLATE_ID: c_int = 0;
 
-#[derive(Debug, PartialEq)]
-struct DetectTransformDecompressData {
-    max_size: u32,
-}
-
-const DEFAULT_MAX_SIZE: u32 = 1024;
-// 16 MiB
-const ABSOLUTE_MAX_SIZE: u32 = 16 * 1024 * 1024;
-
-fn decompress_parse_do(s: &str) -> Option<DetectTransformDecompressData> {
-    let mut max_size_parsed = None;
-    for p in s.split(',') {
-        let kv: Vec<&str> = p.split(' ').collect();
-        if kv.len() != 2 {
-            SCLogError!("Bad key value for decompress transform {}", p);
-            return None;
-        }
-        match kv[0] {
-            "max-size" => {
-                if max_size_parsed.is_some() {
-                    SCLogError!("Multiple max-size values for decompress transform");
-                    return None;
-                }
-                if let Ok((_, val)) = detect_parse_uint_with_unit::<u32>(kv[1]) {
-                    if val == 0 {
-                        SCLogError!("max-size 0 for decompress transform would always produce an empty buffer");
-                        return None;
-                    } else if val > ABSOLUTE_MAX_SIZE {
-                        SCLogError!("max-size is too big > {}", ABSOLUTE_MAX_SIZE);
-                        return None;
-                    }
-                    max_size_parsed = Some(val);
-                } else {
-                    SCLogError!("Invalid max-size value for decompress transform {}", kv[1]);
-                    return None;
-                }
-            }
-            _ => {
-                SCLogError!("Unknown key for decompress transform {}", kv[0]);
-                return None;
-            }
-        }
-    }
-    let max_size = if let Some(val) = max_size_parsed {
-        val
-    } else {
-        DEFAULT_MAX_SIZE
-    };
-    return Some(DetectTransformDecompressData { max_size });
-}
+#[path = "native/decompress.rs"]
+mod native;
+use native::*;
 
 unsafe fn decompress_parse(raw: *const std::os::raw::c_char) -> *mut c_void {
     if raw.is_null() {
@@ -112,14 +62,6 @@ unsafe extern "C" fn gunzip_setup(
         decompress_free(de, ctx);
     }
     return r;
-}
-
-fn gunzip_transform_do(input: &[u8], output: &mut [u8]) -> Option<u32> {
-    let mut gz = GzDecoder::new(input);
-    return match gz.read(output) {
-        Ok(n) => Some(n as u32),
-        _ => None,
-    };
 }
 
 pub type DecompressFn = fn(input: &[u8], output: &mut [u8]) -> Option<u32>;
@@ -194,14 +136,6 @@ unsafe extern "C" fn zlib_deflate_setup(
     return r;
 }
 
-fn zlib_deflate_transform_do(input: &[u8], output: &mut [u8]) -> Option<u32> {
-    let mut gz = ZlibDecoder::new(input);
-    return match gz.read(output) {
-        Ok(n) => Some(n as u32),
-        _ => None,
-    };
-}
-
 unsafe extern "C" fn zlib_deflate_transform(
     _det: *mut DetectEngineThreadCtx, buffer: *mut InspectionBuffer, ctx: *const c_void,
 ) {
@@ -248,25 +182,5 @@ pub unsafe extern "C" fn DetectTransformZlibDeflateRegister() {
         if G_TRANSFORM_ZLIB_DEFLATE_ID < 0 {
             SCLogWarning!("Failed registering transform zlib_deflate");
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_decompress_parse() {
-        assert!(decompress_parse_do("keywithoutvalue").is_none());
-        assert!(decompress_parse_do("unknown 1").is_none());
-        assert!(decompress_parse_do("max-size 0").is_none());
-        assert!(decompress_parse_do("max-size 1,max-size 1").is_none());
-        assert!(decompress_parse_do("max-size toto").is_none());
-        assert_eq!(
-            decompress_parse_do("max-size 1MiB"),
-            Some(DetectTransformDecompressData {
-                max_size: 1024 * 1024
-            })
-        );
     }
 }

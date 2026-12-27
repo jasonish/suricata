@@ -401,57 +401,18 @@ pub fn http2_frames_get_header_first_value(
     return Err(());
 }
 
-#[derive(Debug, PartialEq)]
-enum Http2Header<'a> {
-    Single(&'a [u8]),
-    Multiple(Vec<u8>),
-}
+include!("headers.rs");
 
 fn http2_frames_get_header_value<'a>(
     tx: &'a HTTP2Transaction, direction: Direction, name: &str,
 ) -> Option<Http2Header<'a>> {
-    let mut found = 0;
-    let mut vec = Vec::new();
-    let mut single = None;
     let frames = if direction == Direction::ToServer {
         &tx.frames_ts
     } else {
         &tx.frames_tc
     };
-    let mut repeated = HTTP2RepeatedHeaders::default();
-
-    for frame in frames {
-        if let Some(blocks) = http2_header_blocks(frame) {
-            for block in blocks.iter() {
-                if block.name() == name.as_bytes() {
-                    if repeated.add(block) {
-                        continue;
-                    }
-                    if found == 0 {
-                        single = Some(Http2Header::Single(block.value()));
-                        found = 1;
-                    } else if found == 1 {
-                        if let Some(Http2Header::Single(s)) = single {
-                            vec.extend_from_slice(s);
-                        }
-                        vec.extend_from_slice(b", ");
-                        vec.extend_from_slice(block.value());
-                        found = 2;
-                    } else {
-                        vec.extend_from_slice(b", ");
-                        vec.extend_from_slice(block.value());
-                    }
-                }
-            }
-        }
-    }
-    if found == 0 {
-        return None;
-    } else if found == 1 {
-        return single;
-    } else {
-        return Some(Http2Header::Multiple(vec));
-    }
+    let blocks = frames.iter().filter_map(http2_header_blocks).flatten();
+    http2_join_header(blocks, name.as_bytes())
 }
 
 // we mutate the tx to cache req_line
@@ -558,64 +519,6 @@ pub unsafe extern "C" fn SCHttp2TxGetHost(
         return 1;
     }
     return 0;
-}
-
-// returns a tuple with the value and its size
-fn http2_normalize_host(ve: Http2Header) -> Http2Header {
-    let vs = match &ve {
-        Http2Header::Single(v) => v,
-        Http2Header::Multiple(v) => v.as_slice(),
-    };
-    let start = match vs.iter().position(|&x| x == b'@') {
-        Some(i) => i + 1,
-        None => 0,
-    };
-    let end = match &vs[start..]
-        .iter()
-        .rev()
-        .position(|&x| x == b':' || x == b']')
-    {
-        Some(j) => {
-            if vs[vs.len() - 1 - j] == b']' {
-                vs.len()
-            } else {
-                vs.len() - 1 - j
-            }
-        }
-        None => vs.len(),
-    };
-    return match ve {
-        Http2Header::Single(v) => {
-            let mut need_transform = false;
-            for c in v.iter().take(end).skip(start) {
-                if c.is_ascii_uppercase() {
-                    need_transform = true;
-                    break;
-                }
-            }
-            if need_transform {
-                let mut vec: Vec<u8> = Vec::with_capacity(end - start);
-                for c in v.iter().take(end).skip(start) {
-                    vec.push(c.to_ascii_lowercase());
-                }
-                Http2Header::Multiple(vec)
-            } else {
-                Http2Header::Single(&v[start..end])
-            }
-        }
-        Http2Header::Multiple(mut v) => {
-            if end < v.len() {
-                v.truncate(end);
-            }
-            if start > 0 {
-                v.drain(0..start);
-            }
-            for e in &mut v {
-                e.make_ascii_lowercase();
-            }
-            Http2Header::Multiple(v)
-        }
-    };
 }
 
 fn http2_get_host(tx: &HTTP2Transaction) -> Option<Http2Header<'_>> {
@@ -812,26 +715,6 @@ fn http2_header_iscookie(direction: Direction, hname: &[u8]) -> bool {
         }
     }
     return false;
-}
-
-fn http2_header_trimspaces(value: &[u8]) -> &[u8] {
-    let mut start = 0;
-    let mut end = value.len();
-    while start < value.len() {
-        if value[start] == b' ' || value[start] == b'\t' {
-            start += 1;
-        } else {
-            break;
-        }
-    }
-    while end > start {
-        if value[end - 1] == b' ' || value[end - 1] == b'\t' {
-            end -= 1;
-        } else {
-            break;
-        }
-    }
-    return &value[start..end];
 }
 
 #[no_mangle]
@@ -1081,51 +964,9 @@ pub unsafe extern "C" fn SCHttp2TxAddHeader(
 }
 
 #[cfg(test)]
-mod tests {
+mod tx_tests {
 
     use super::*;
-
-    #[test]
-    fn test_http2_normalize_host() {
-        let buf0 = "aBC.com:1234".as_bytes();
-        let r0 = http2_normalize_host(Http2Header::Single(buf0));
-        assert_eq!(r0, Http2Header::Multiple("abc.com".as_bytes().to_vec()));
-        let buf1 = "oisf.net".as_bytes();
-        let r1 = http2_normalize_host(Http2Header::Single(buf1));
-        assert_eq!(r1, Http2Header::Single("oisf.net".as_bytes()));
-        let buf2 = "localhost:3000".as_bytes();
-        let r2 = http2_normalize_host(Http2Header::Single(buf2));
-        assert_eq!(r2, Http2Header::Single("localhost".as_bytes()));
-        let buf3 = "user:pass@localhost".as_bytes();
-        let r3 = http2_normalize_host(Http2Header::Single(buf3));
-        assert_eq!(r3, Http2Header::Single("localhost".as_bytes()));
-        let buf4 = "user:pass@localhost:123".as_bytes();
-        let r4 = http2_normalize_host(Http2Header::Single(buf4));
-        assert_eq!(r4, Http2Header::Single("localhost".as_bytes()));
-
-        let buf5 = "[2001:db8::5]:443".as_bytes();
-        let r5 = http2_normalize_host(Http2Header::Single(buf5));
-        assert_eq!(r5, Http2Header::Single("[2001:db8::5]".as_bytes()));
-        let buf6 = "[2001:db8::5]".as_bytes();
-        let r6 = http2_normalize_host(Http2Header::Single(buf6));
-        assert_eq!(r6, Http2Header::Single("[2001:db8::5]".as_bytes()));
-        let buf7 = "user@[2001:db8::5]".as_bytes();
-        let r7 = http2_normalize_host(Http2Header::Single(buf7));
-        assert_eq!(r7, Http2Header::Single("[2001:db8::5]".as_bytes()));
-    }
-
-    #[test]
-    fn test_http2_header_trimspaces() {
-        let buf0 = "nospaces".as_bytes();
-        let r0 = http2_header_trimspaces(buf0);
-        assert_eq!(r0, "nospaces".as_bytes());
-        let buf1 = " spaces\t".as_bytes();
-        let r1 = http2_header_trimspaces(buf1);
-        assert_eq!(r1, "spaces".as_bytes());
-        let buf2 = " \t".as_bytes();
-        let r2 = http2_header_trimspaces(buf2);
-        assert_eq!(r2, "".as_bytes());
-    }
 
     #[test]
     fn test_http2_frames_get_header_value() {

@@ -1,0 +1,510 @@
+//! FTP control connection transactions. Replies stay with their command
+//! through preliminary responses and multiline server banners.
+#[path = "../rust/src/ftp/parser.rs"]
+mod parser;
+#[path = "../rust/src/ftp/response_native.rs"]
+mod response;
+pub mod data;
+
+use crate::decode::Packet;
+use crate::driver::{Replay, Sink, Stats};
+use crate::flow::Flow;
+use crate::rules::{Rule, Selection};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, VecDeque};
+use std::io;
+
+#[derive(Clone, Copy)]
+pub struct Settings {
+    detection_only: bool,
+    line: usize,
+    max_tx: usize,
+    preliminary: usize,
+    cap: usize,
+}
+
+impl Settings {
+    pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<Self> {
+        let read = |key: &str, default: usize| -> anyhow::Result<usize> {
+            let Some(value) = config.get(&format!("app-layer.protocols.ftp.{key}")) else { return Ok(default) };
+            let parsed = match key {
+                "memcap" => crate::conf::get_memval(value).ok().and_then(|n| n.try_into().ok()),
+                "max-line-length" => crate::conf::get_memval(value).ok().map(|n| n as u32 as usize),
+                _ => value.parse::<u32>().ok().map(|n| n as usize),
+            };
+            if let Some(n) = parsed.filter(|&n| n > 0) { return Ok(n) }
+            crate::rules::log_load(config, &format!("Warning: ftp: Invalid value {value} for ftp.{key}; defaulting to {default}"))?;
+            Ok(default)
+        };
+        let detection_only = config.get("app-layer.protocols.ftp.enabled").is_some_and(|v| v == "detection-only");
+        Ok(Self { detection_only, line: read("max-line-length", 4096)?.min(262144),
+            max_tx: read("max-tx", 1024)?.min(4096),
+            preliminary: read("max-preliminary-responses", 16)?,
+            cap: read("memcap", 67108864)?.min(2097152) })
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    pub(crate) pending: VecDeque<Transaction>,
+    discard: [bool; 2],
+    raw_ready: bool,
+    retained: usize,
+    stopped: bool,
+    tx_limit: bool,
+    port: Option<(u16, bool)>,
+    active_request: Option<Option<u16>>,
+    settings: Option<Settings>,
+    detecting: bool,
+}
+
+#[derive(Default)]
+pub struct Transaction {
+    pub id: usize,
+    pub updated: bool,
+    pub bits: std::collections::BTreeSet<String>,
+    pub command: Option<&'static str>,
+    request_line: Vec<u8>,
+    pub port_payload: Vec<u8>,
+    pub codes: Vec<String>,
+    pub replies: Vec<String>,
+    pub proposed_port: Option<u16>,
+    pub port: Option<u16>,
+    transfer: Option<(u16, bool)>,
+    pub failed: bool,
+    reported: usize,
+    pub events: Vec<&'static str>,
+    truncated: [bool; 2],
+    pub finished: bool,
+    logged: bool,
+    inspected: [bool; 2],
+    hook_pending: [bool; 2],
+    preliminary: usize,
+    size: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct Event<'a> {
+    pub flow: &'a Flow,
+    pub tx: &'a Transaction,
+    pub number: Option<u64>,
+    pub alert: Option<(&'a Rule, bool)>,
+}
+
+pub fn probe_request(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"USER ") ||
+        bytes.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"FEAT")) ||
+        bytes.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"PORT "))
+}
+
+pub fn command(line: &[u8]) -> Option<&'static str> {
+    let first = line.split(u8::is_ascii_whitespace).next()?;
+    ["PORT", "EPRT", "AUTH_TLS", "PASV", "EPSV", "RETR", "STOR", "ABOR", "ACCT",
+     "ALLO", "APPE", "CDUP", "CHMOD", "CWD", "DELE", "HELP", "IDLE", "LIST", "MAIL",
+     "MDTM", "MKD", "MLFL", "MLSD", "MODE", "MRCP", "MRSQ", "MSAM", "MSND", "MSOM",
+     "NLST", "NOOP", "PASS", "PWD", "QUIT", "REIN", "REST", "RMD", "RNFR", "RNTO",
+     "SITE", "SIZE", "SMNT", "STAT", "STOU", "STRU", "SYST", "TYPE", "UMASK", "USER"]
+        .into_iter().find(|v| first.eq_ignore_ascii_case(v.as_bytes()))
+}
+
+impl Transaction {
+    pub fn argument(&self) -> &[u8] {
+        let Some(cmd) = self.command else { return &[] };
+        let line = self.request_line.strip_suffix(&[0]).unwrap_or_default();
+        line.get(cmd.len()..).unwrap_or_default().trim_ascii()
+    }
+
+    // The command_data rule buffer begins after one separator and
+    // includes the trailing NUL. EVE and transfer names use argument().
+    pub fn command_data(&self) -> Option<&[u8]> {
+        self.request_line.get(self.command?.len() + 1..).filter(|v| !v.is_empty())
+    }
+
+    pub fn mode(&self) -> Option<&'static str> {
+        match self.command {
+            Some("PORT" | "EPRT") if self.port.is_some() => Some("active"),
+            Some("PORT" | "EPRT" | "EPSV" | "PASV") => Some("passive"),
+            _ => None,
+        }
+    }
+
+    pub fn metadata(&self) -> Value {
+        let mut data = json!({"reply_received": if self.finished { "yes" } else { "no" },
+            "reply_truncated": self.truncated[1]});
+        if let Some(cmd) = self.command {
+            data["command"] = json!(cmd);
+            if !self.argument().is_empty() {
+                data["command_data"] = json!(String::from_utf8_lossy(self.argument()));
+                data["command_truncated"] = json!(self.truncated[0]);
+            }
+        }
+        if !self.codes.is_empty() { data["completion_code"] = json!(self.codes); }
+        if !self.replies.is_empty() { data["reply"] = json!(self.replies); }
+        if let Some(port) = self.port {
+            data["dynamic_port"] = json!(port);
+        }
+        if let Some(mode) = self.mode() { data["mode"] = json!(mode); }
+        data
+    }
+
+    fn request(&mut self, line: &[u8]) {
+        self.command = command(line);
+        if let Some(cmd) = self.command {
+            self.request_line.reserve_exact(line.len() + 1);
+            self.request_line.extend_from_slice(line);
+            self.request_line.push(0);
+            self.proposed_port = match cmd {
+                "PORT" => parser::ftp_active_port(line).ok(),
+                "EPRT" => parser::ftp_active_eprt(line).ok(),
+                _ => None,
+            }.map(|v| v.1);
+        }
+    }
+
+    fn response(&mut self, line: &[u8], preliminary: bool, truncated: bool) {
+        if !preliminary { self.finished = true; }
+        let text = String::from_utf8_lossy(line);
+        let Some((code, reply)) = response::parse_response_line(&text) else { return };
+        // An empty reply completes its transaction but has no
+        // response line on which to record a truncation event.
+        if truncated {
+            self.truncated[1] = true;
+            self.events.push("response_command_too_long");
+        }
+        if preliminary { self.preliminary += 1; }
+        if !code.is_empty() { self.codes.push(code.to_string()); }
+        if !reply.is_empty() { self.replies.push(reply.to_string()); }
+        if let Some((_, port)) = match self.command {
+            Some("PASV") => parser::ftp_pasv_response(line).ok(),
+            Some("EPSV") => parser::ftp_epsv_response(line).ok(),
+            _ => None,
+        } { self.port = Some(port); }
+    }
+}
+
+impl State {
+    fn feed(&mut self, dir: usize, data: &[u8], settings: Settings, next: &mut u64) -> usize {
+        let mut offset = 0;
+        let mut last_reply = None;
+        while offset < data.len() && !self.stopped {
+            let rest = &data[offset..];
+            let lf = rest.iter().position(|b| *b == b'\n');
+            if self.discard[dir] {
+                // The first overlong slice was consumed as a truncated
+                // line. Keep the tail pending until its actual delimiter.
+                let Some(end) = lf else { break };
+                self.discard[dir] = false;
+                offset += end + 1;
+                continue;
+            }
+            let n = lf.map_or(rest.len(), |v| v + 1);
+            let truncated = n >= settings.line;
+            if lf.is_none() && !truncated { break }
+            self.discard[dir] = lf.is_none();
+            let line = &rest[..n.min(settings.line)];
+            let line = line.strip_suffix(b"\n").unwrap_or(line);
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            // Trim before accounting and parsing the active data port.
+            // Keep the whitespace after a reply code for the 1xx check.
+            let line = if dir == 0 { line.trim_ascii_end() } else { line };
+            offset += n;
+            // Consume the entire line (including an overlong tail)
+            // before deciding whether it creates a transaction.
+            if dir == 0 && command(line).is_none() {
+                self.active_request = None;
+                continue;
+            }
+            if dir == 0 { self.raw_ready = true; }
+            let index = if dir == 1 {
+                // Until the other direction has inspected a completed
+                // transaction, subsequent reply lines still belong to it.
+                self.pending.iter().position(|t| !t.finished).or(last_reply)
+                    .or_else(|| self.detecting.then(|| self.pending.len().checked_sub(1)).flatten())
+            } else { None };
+            let index = index.unwrap_or(self.pending.len());
+            let preliminary = dir == 1 && matches!(line,
+                [b'1', b'0'..=b'9', b'0'..=b'9', b' ' | b'\t'..=b'\r', ..]);
+            // Dropped lines must neither consume the transaction budget
+            // nor prevent us from storing the eventual completion reply.
+            if preliminary {
+                if let Some(tx) = self.pending.get_mut(index).filter(|t| t.preliminary >= settings.preliminary) {
+                    if !tx.events.contains(&"too_many_preliminary_responses") {
+                        tx.events.push("too_many_preliminary_responses");
+                    }
+                    if truncated && !tx.events.contains(&"response_command_too_long") {
+                        tx.events.push("response_command_too_long");
+                    }
+                    tx.updated = true;
+                    tx.hook_pending[dir] = true;
+                    last_reply = Some(index);
+                    continue;
+                }
+            }
+            // ftpbounce may also carry raw content checks on the PORT line.
+            let port_payload = if dir == 0 && command(line) == Some("PORT") {
+                &rest[..n.min(settings.line)]
+            } else { &[] };
+            let size = if dir == 1 && self.active_request == Some(None) { 0 } else {
+                line.len() + port_payload.len() + 16 + usize::from(index == self.pending.len()) * 96
+            };
+            if index == self.pending.len() && self.pending.len() >= settings.max_tx &&
+                    self.pending.iter().filter(|tx| !tx.finished).count() >= settings.max_tx {
+                if let Some(first) = self.pending.iter_mut().find(|tx| !tx.finished) {
+                    first.events.push("too_many_transactions");
+                    first.updated = true;
+                    first.hook_pending = [true; 2];
+                    first.inspected = [false; 2];
+                    first.finished = true;
+                }
+                self.tx_limit = true;
+                self.stopped = true;
+                break
+            }
+            if self.retained + size > settings.cap {
+                if dir == 0 && self.retained + 96 <= settings.cap {
+                    self.pending.push_back(Transaction { id: *next as usize, command: command(line), failed: true, ..Default::default() });
+                    *next += 1;
+                }
+                self.stopped = true;
+                break;
+            }
+            if index == self.pending.len() {
+                self.pending.push_back(Transaction { id: *next as usize, ..Default::default() });
+                *next += 1;
+            }
+            let tx = &mut self.pending[index];
+            self.retained += size;
+            tx.updated = true;
+            tx.hook_pending[dir] = true;
+            tx.size += size;
+            if dir == 0 {
+                if truncated {
+                    tx.truncated[0] = true;
+                    tx.events.push("request_command_too_long");
+                }
+                tx.request(line);
+                tx.port_payload = port_payload.to_vec();
+                self.active_request = matches!(tx.command, Some("PORT" | "EPRT")).then_some(tx.proposed_port);
+                // RETR, STOR and APPE require at least one byte after the
+                // command separator. A missing name leaves the port pending.
+                if matches!(tx.command, Some("RETR" | "STOR" | "APPE")) && line.len() < 6 {
+                    tx.events.push("file_without_name");
+                } else if matches!(tx.command, Some("RETR" | "STOR" | "STOU" | "APPE" | "LIST" | "NLST" | "MLSD")) {
+                    tx.transfer = self.port.take();
+                    if tx.transfer.is_none() { tx.events.push("file_before_port"); }
+                }
+            } else {
+                last_reply = Some(index);
+                self.raw_ready |= !preliminary;
+                // The port negotiation belongs to the most recent command,
+                // even when this reply completes an older pipelined request.
+                if let Some(port) = self.active_request {
+                    let Some(port) = port else { tx.finished = true; continue };
+                    tx.port = Some(port);
+                }
+                tx.response(line, preliminary, truncated);
+                if let (Some(port), Some(mode)) = (tx.port, tx.mode()) { self.port = Some((port, mode == "active")); }
+            }
+        }
+        if self.stopped { data.len() } else { offset }
+    }
+
+    fn emit(&mut self, flow: &mut Flow, delivery: Option<(usize, u64)>, rules: Selection<'_>,
+            counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let number = delivery.map(|v| v.1);
+        // FTP marks the updated direction explicitly. A greeting has
+        // only a response, and a preliminary reply can be inspected
+        // before the command receives its final completion code.
+        let hooks = rules.ftp().any(|r| r.header.ftp && r.hook().is_some());
+        if hooks {
+            for dir in 0..2 {
+                if delivery.is_some_and(|v| v.0 != dir) { continue }
+                for rule in rules.ftp().filter(|r| r.header.ftp && r.hook().is_some()) {
+                    for tx in self.pending.iter_mut().rev().filter(|t| t.hook_pending[dir]) {
+                        if dir == 1 && !tx.finished && rule.hook() != Some(0) { continue }
+                        if !rule.matches_ftp(flow, tx, dir) { continue }
+                        tx.bits.extend(rule.tx_set.iter().cloned());
+                        if rule.transaction_alert(flow, dir == 1, counts, tx.id) {
+                            output.ftp(Event { flow, tx, number, alert: Some((rule, dir == 1)) })?;
+                        }
+                    }
+                }
+                for tx in &mut self.pending { tx.hook_pending[dir] = false; }
+            }
+        }
+        for tx in &mut self.pending {
+            for dir in 0..2 {
+                if delivery.is_some_and(|v| v.0 != dir) || tx.inspected[dir] { continue }
+                if dir == 1 && !tx.finished && !tx.events.contains(&"too_many_preliminary_responses") && delivery.is_some() { continue }
+                tx.inspected[dir] = true;
+                if tx.command.is_none() { continue }
+                for rule in rules.ftp() {
+                    if rule.hook().is_some() { continue }
+                    if !rule.matches_ftp(flow, tx, dir) ||
+                            !rule.transaction_alert(flow, dir == 1, counts, tx.id) { continue }
+                    output.ftp(Event { flow, tx, number, alert: Some((rule, dir == 1)) })?;
+                }
+            }
+        }
+        for tx in &mut self.pending {
+            for name in &tx.events[tx.reported..] {
+                output.anomaly(flow, number, delivery.is_some_and(|v| v.0 == 1), "ftp", name, tx.id)?;
+            }
+            tx.reported = tx.events.len();
+            if !tx.logged && (tx.finished || delivery.is_none()) {
+                tx.logged = true;
+                output.ftp(Event { flow, tx, number, alert: None })?;
+            }
+        }
+        while self.pending.front().is_some_and(|t| t.logged && t.inspected == [true, true] &&
+                (!hooks || t.hook_pending == [false; 2])) {
+            self.retained -= self.pending.pop_front().unwrap().size;
+        }
+        Ok(())
+    }
+}
+
+pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
+              rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let dir = usize::from(reverse);
+    let state = flow.ftp.get_or_insert_with(|| {
+        flow.detection.defer_counter(crate::app_proto::App::Ftp);
+        Box::default()
+    });
+    let previous = flow.transactions;
+    if replay.ftp.detection_only { return Ok(()) }
+    let mut state = std::mem::take(state.as_mut());
+    // A standalone response (including the greeting) skips request
+    // inspection. Its packet alerts have now consumed the transaction.
+    while state.pending.front().is_some_and(|tx| tx.logged &&
+            tx.command.is_none() && tx.inspected[1]) {
+        state.retained -= state.pending.pop_front().unwrap().size;
+    }
+    state.detecting = flow.action == Some(crate::rules::Action::Pass) ||
+        rules.rules.iter().any(|r| r.ftp_response(flow));
+    state.settings = Some(replay.ftp);
+    let active = !state.stopped;
+    let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
+    stream.observe("ftp", replay, rules.rules);
+    stream.accept(packet);
+    let side = if replay.inline { dir } else { 1 - dir };
+    if side == 0 && flow.streams[0].as_ref().is_some_and(|s| {
+        let bytes = s.pending();
+        bytes.contains(&b'\n') && !probe_request(bytes) && command(bytes).is_none()
+    }) && flow.transactions <= 1 && !flow.detection.failed_request() {
+        flow.detection.fail_request();
+        output.packet_anomaly(flow, counts.packets, reverse, "ftp", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
+    }
+    if let Some(stream) = &mut flow.streams[side] {
+        let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
+        stream.feed(ack, |bytes| state.feed(side, bytes, replay.ftp, &mut flow.transactions));
+        // Unknown commands and preliminary responses keep the raw
+        // window open for the next complete exchange.
+        if std::mem::take(&mut state.raw_ready) && !replay.inline {
+            if let Some(raw) = &mut flow.raw { raw.trigger(side); }
+        }
+    }
+    for tx in &mut state.pending {
+        if let Some((port, active)) = tx.transfer.take() {
+            replay.expectations.insert(flow, tx, port, active);
+        }
+    }
+    // A failed parser call does not credit transactions created
+    // during that call. The memory budget has a separate counter.
+    if active && state.tx_limit {
+        counts.ftp_errors += 1;
+        flow.parser_failure(counts, "ftp");
+    } else {
+        counts.ftp_tx += flow.transactions - previous;
+        if active && state.stopped {
+            counts.ftp_memcap += 1;
+            replay.ftp_failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    if !replay.firewall { state.emit(flow, Some((dir, counts.packets)), rules, counts, output)?; }
+    **flow.ftp.as_mut().unwrap() = state;
+    Ok(())
+}
+
+pub fn after_firewall(flow: &mut Flow, reverse: bool, rules: Selection<'_>, counts: &mut Stats,
+                      output: &mut impl Sink) -> io::Result<()> {
+    let Some(mut state) = flow.ftp.take() else { return Ok(()) };
+    state.emit(flow, Some((usize::from(reverse), counts.packets)), rules, counts, output)?;
+    for tx in &mut state.pending { tx.updated = false; }
+    flow.ftp = Some(state);
+    Ok(())
+}
+
+pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
+    if flow.firewall.blocked { return }
+    if let Some(state) = &mut flow.ftp {
+        if let Some(settings) = state.settings {
+            let previous = flow.transactions;
+            let active = !state.stopped;
+            for (dir, stream) in flow.streams.iter_mut().enumerate() {
+                if let Some(stream) = stream {
+                    stream.feed(None, |bytes| state.feed(dir, bytes, settings, &mut flow.transactions));
+                }
+            }
+            if active && state.tx_limit { counts.ftp_errors += 1; }
+            else { counts.ftp_tx += flow.transactions - previous; }
+        }
+    }
+}
+
+pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
+    if let Some(mut state) = flow.ftp.take() {
+        state.emit(flow, None, rules, counts, output)?;
+        flow.ftp = Some(state);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod legacy;
+
+#[test]
+fn required_file_name_precedes_port_consumption() {
+    let settings = Settings::load(&BTreeMap::new()).unwrap();
+    let mut state = State { port: Some((2121, true)), ..Default::default() };
+    let mut next = 0;
+    let commands = b"RETR\r\nSTOR \r\nAPPE\r\nRETR item.txt\r\nSTOU\r\nLIST\r\n";
+    assert_eq!(state.feed(0, commands, settings, &mut next), commands.len());
+    for tx in state.pending.iter().take(3) { assert_eq!(tx.events, ["file_without_name"]); }
+    assert_eq!(state.pending[3].transfer, Some((2121, true)));
+    for tx in state.pending.iter().skip(4) { assert_eq!(tx.events, ["file_before_port"]); }
+}
+
+#[test]
+fn invalid_active_port_skips_reply_metadata_but_consumes_the_line() {
+    let settings = Settings { line: 16, ..Settings::load(&BTreeMap::new()).unwrap() };
+    let mut state = State::default();
+    let mut next = 0;
+    state.feed(0, b"PORT bad\r\n", settings, &mut next);
+    let line = b"500 Invalid port argument\r\n";
+    assert_eq!(state.feed(1, line, settings, &mut next), line.len());
+    assert!(state.pending[0].finished);
+    assert!(!state.pending[0].truncated[1]);
+    assert!(state.pending[0].events.is_empty());
+    state.feed(0, b"NOOP\r\n", settings, &mut next);
+    state.feed(1, b"200 OK\r\n", settings, &mut next);
+    assert!(state.pending[1].finished);
+}
+
+#[test]
+fn blank_replies_complete_a_transaction_without_storing_a_line() {
+    let settings = Settings { line: 8, ..Settings::load(&BTreeMap::new()).unwrap() };
+    let mut state = State::default();
+    let mut next = 0;
+    state.feed(0, b"PWD\r\n", settings, &mut next);
+    state.feed(1, b"        tail\r\n", settings, &mut next);
+    assert!(state.pending[0].finished);
+    assert!(state.pending[0].events.is_empty());
+    assert!(!state.pending[0].truncated[1]);
+    state.feed(1, b"\r\n", settings, &mut next);
+    assert_eq!(next, 2);
+    assert!(state.pending[1].finished);
+    assert!(state.pending[1].codes.is_empty());
+    assert!(state.pending[1].replies.is_empty());
+}

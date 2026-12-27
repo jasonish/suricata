@@ -17,8 +17,7 @@
 
 use super::huffman;
 use crate::common::nom7::bits;
-use crate::detect::uint::{detect_parse_uint, DetectUintData};
-use crate::http2::http2::{HTTP2DynTable, HTTP2_MAX_TABLESIZE};
+use super::table_limit;
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
 use nom7::bits::streaming::take as take_bits;
 use nom7::bytes::complete::tag;
@@ -31,23 +30,31 @@ use nom7::sequence::tuple;
 use nom7::{Err, IResult};
 use std::fmt;
 use std::rc::Rc;
-use std::str::FromStr;
 
-#[repr(u8)]
-#[derive(EnumStringU8, Clone, Copy, PartialEq, Eq, FromPrimitive, Debug)]
-// parse GOAWAY, not GO_AWAY
-#[suricata(enum_string_style = "UPPERCASE")]
-pub enum HTTP2FrameType {
-    Data = 0,
-    Headers = 1,
-    Priority = 2,
-    RstStream = 3,
-    Settings = 4,
-    PushPromise = 5,
-    Ping = 6,
-    GoAway = 7,
-    WindowUpdate = 8,
-    Continuation = 9,
+pub struct HTTP2DynTable {
+    pub table: Vec<HTTP2FrameHeaderBlock>,
+    pub current_size: usize,
+    pub max_size: usize,
+    pub limit: u32,
+    pub overflow: u8,
+}
+
+impl Default for HTTP2DynTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HTTP2DynTable {
+    pub fn new() -> Self {
+        Self {
+            table: Vec::with_capacity(64),
+            current_size: 0,
+            limit: table_limit(),
+            max_size: 4096, //default value
+            overflow: 0,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq, Debug)]
@@ -76,26 +83,6 @@ pub fn http2_parse_frame_header(i: &[u8]) -> IResult<&[u8], HTTP2FrameHeader> {
             stream_id,
         },
     ))
-}
-
-#[repr(u32)]
-#[derive(EnumStringU32, Clone, Copy, PartialEq, Eq, FromPrimitive, Debug)]
-#[suricata(enum_string_style = "LOG_UPPERCASE")]
-pub enum HTTP2ErrorCode {
-    NoError = 0,
-    ProtocolError = 1,
-    InternalError = 2,
-    FlowControlError = 3,
-    SettingsTimeout = 4,
-    StreamClosed = 5,
-    FrameSizeError = 6,
-    RefusedStream = 7,
-    Cancel = 8,
-    CompressionError = 9,
-    ConnectError = 10,
-    EnhanceYourCalm = 11,
-    InadequateSecurity = 12,
-    Http11Required = 13,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -439,7 +426,7 @@ fn http2_parse_headers_block_literal_incindex<'a>(
                 //in case of overflow, best effort is to keep first headers
                 if dyn_headers.overflow > 0 {
                     if dyn_headers.overflow == 1 {
-                        if dyn_headers.current_size <= (unsafe { HTTP2_MAX_TABLESIZE } as usize) {
+                        if dyn_headers.current_size <= (dyn_headers.limit as usize) {
                             //overflow had not yet happened
                             dyn_headers.table.push(headcopy);
                         } else {
@@ -557,10 +544,10 @@ fn http2_parse_headers_block_dynamic_size<'a>(
             toremove += 1;
         }
         dyn_headers.table.drain(0..toremove);
-        if maxsize2 <= unsafe { HTTP2_MAX_TABLESIZE.into() } {
+        if maxsize2 <= u64::from(dyn_headers.limit) {
             dyn_headers.overflow = 0;
         }
-    } else if maxsize2 > unsafe { HTTP2_MAX_TABLESIZE.into() } {
+    } else if maxsize2 > u64::from(dyn_headers.limit) {
         //mark potential overflow
         dyn_headers.overflow = 1;
     }
@@ -745,7 +732,7 @@ pub fn http2_parse_frame_continuation<'a>(
 }
 
 #[repr(u16)]
-#[derive(Clone, Copy, PartialEq, Eq, FromPrimitive, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, num_derive::FromPrimitive, Debug)]
 pub enum HTTP2SettingsId {
     HeaderTableSize = 1,
     EnablePush = 2,
@@ -783,28 +770,6 @@ impl std::str::FromStr for HTTP2SettingsId {
     }
 }
 
-pub struct DetectHTTP2settingsSigCtx {
-    pub id: HTTP2SettingsId,                //identifier
-    pub value: Option<DetectUintData<u32>>, //optional value
-}
-
-pub fn http2_parse_settingsctx(i: &str) -> nom8::IResult<&str, DetectHTTP2settingsSigCtx> {
-    use nom8::branch::alt as alt8;
-    use nom8::bytes::complete::{is_a as is_a8, is_not as is_not8};
-    use nom8::combinator::{
-        complete as complete8, map_opt as map_opt8, opt as opt8, rest as rest8,
-    };
-    use nom8::Parser;
-
-    let (i, _) = opt8(is_a8(" ")).parse(i)?;
-    let (i, id) = map_opt8(alt8((complete8(is_not8(" <>=")), rest8)), |s: &str| {
-        HTTP2SettingsId::from_str(s).ok()
-    })
-    .parse(i)?;
-    let (i, value) = opt8(complete8(detect_parse_uint)).parse(i)?;
-    Ok((i, DetectHTTP2settingsSigCtx { id, value }))
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct HTTP2FrameSettings {
     pub id: HTTP2SettingsId,
@@ -838,7 +803,7 @@ pub fn doh_extract_request(i: &[u8]) -> IResult<&[u8], Vec<u8>> {
 mod tests {
 
     use super::*;
-    use crate::detect::uint::DetectUintMode;
+    use super::super::HTTP2FrameType;
 
     #[test]
     fn test_http2_parse_header() {
@@ -953,123 +918,6 @@ mod tests {
             }
             Err(Err::Error(err)) | Err(Err::Failure(err)) => {
                 panic!("Result should not be an error: {:?}.", err);
-            }
-        }
-    }
-
-    /// Simple test of some valid data.
-    #[test]
-    fn test_http2_parse_settingsctx() {
-        let s = "SETTINGS_ENABLE_PUSH";
-        let r = http2_parse_settingsctx(s);
-        match r {
-            Ok((rem, ctx)) => {
-                assert_eq!(ctx.id, HTTP2SettingsId::EnablePush);
-                assert!(ctx.value.is_none());
-                assert_eq!(rem.len(), 0);
-            }
-            Err(e) => {
-                panic!("Result should not be an error {:?}.", e);
-            }
-        }
-
-        //spaces in the end
-        let s1 = "SETTINGS_ENABLE_PUSH ";
-        let r1 = http2_parse_settingsctx(s1);
-        match r1 {
-            Ok((rem, ctx)) => {
-                assert_eq!(ctx.id, HTTP2SettingsId::EnablePush);
-                if ctx.value.is_some() {
-                    panic!("Unexpected value");
-                }
-                assert_eq!(rem.len(), 1);
-            }
-            Err(e) => {
-                panic!("Result should not be an error {:?}.", e);
-            }
-        }
-
-        let s2 = "SETTINGS_MAX_CONCURRENT_STREAMS  42";
-        let r2 = http2_parse_settingsctx(s2);
-        match r2 {
-            Ok((rem, ctx)) => {
-                assert_eq!(ctx.id, HTTP2SettingsId::MaxConcurrentStreams);
-                match ctx.value {
-                    Some(ctxval) => {
-                        assert_eq!(ctxval.arg1, 42);
-                    }
-                    None => {
-                        panic!("No value");
-                    }
-                }
-                assert_eq!(rem.len(), 0);
-            }
-            Err(e) => {
-                panic!("Result should not be an error {:?}.", e);
-            }
-        }
-
-        let s3 = "SETTINGS_MAX_CONCURRENT_STREAMS 42-68";
-        let r3 = http2_parse_settingsctx(s3);
-        match r3 {
-            Ok((rem, ctx)) => {
-                assert_eq!(ctx.id, HTTP2SettingsId::MaxConcurrentStreams);
-                match ctx.value {
-                    Some(ctxval) => {
-                        assert_eq!(ctxval.arg1, 42);
-                        assert_eq!(ctxval.mode, DetectUintMode::DetectUintModeRange);
-                        assert_eq!(ctxval.arg2, 68);
-                    }
-                    None => {
-                        panic!("No value");
-                    }
-                }
-                assert_eq!(rem.len(), 0);
-            }
-            Err(e) => {
-                panic!("Result should not be an error {:?}.", e);
-            }
-        }
-
-        let s4 = "SETTINGS_MAX_CONCURRENT_STREAMS<54";
-        let r4 = http2_parse_settingsctx(s4);
-        match r4 {
-            Ok((rem, ctx)) => {
-                assert_eq!(ctx.id, HTTP2SettingsId::MaxConcurrentStreams);
-                match ctx.value {
-                    Some(ctxval) => {
-                        assert_eq!(ctxval.arg1, 54);
-                        assert_eq!(ctxval.mode, DetectUintMode::DetectUintModeLt);
-                    }
-                    None => {
-                        panic!("No value");
-                    }
-                }
-                assert_eq!(rem.len(), 0);
-            }
-            Err(e) => {
-                panic!("Result should not be an error {:?}.", e);
-            }
-        }
-
-        let s5 = "SETTINGS_MAX_CONCURRENT_STREAMS > 76";
-        let r5 = http2_parse_settingsctx(s5);
-        match r5 {
-            Ok((rem, ctx)) => {
-                assert_eq!(ctx.id, HTTP2SettingsId::MaxConcurrentStreams);
-                match ctx.value {
-                    Some(ctxval) => {
-                        assert_eq!(ctxval.arg1, 76);
-                        assert_eq!(ctxval.mode, DetectUintMode::DetectUintModeGt);
-                    }
-                    None => {
-                        panic!("No value");
-                    }
-                }
-                assert_eq!(rem.len(), 0);
-            }
-            Err(e) => {
-                panic!("Result should not be an error {:?}.", e);
             }
         }
     }

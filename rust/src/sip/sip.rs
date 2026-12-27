@@ -51,8 +51,6 @@ pub enum SIPFrameType {
 }
 // app-layer-frame-documentation tag end: FrameType enum
 
-const SIP_TCP_MAX_HEADERS_LEN: usize = 65536;
-
 #[derive(AppLayerEvent)]
 pub enum SIPEvent {
     InvalidData,
@@ -181,7 +179,7 @@ impl SIPState {
         } else {
             0
         };
-        if sip_headers_complete(&start[from..]) {
+        if sip_headers_end(&start[from..]).is_some() {
             *scanned = 0;
             return None;
         }

@@ -11,20 +11,9 @@ packets take to be processed. It is a way to figure out why certain
 packets are being processed quicker than others, and this way a good
 tool for developing Suricata.
 
-Update Suricata by following the steps from :ref:`Installation from GIT`. Start
-at the end at
-
-::
-
-  cd suricata/suricata
-  git pull
-
-And follow the described next steps. To enable packet profiling, make
-sure you enter the following during the configuring stage:
-
-::
-
-  ./configure --enable-profiling
+Check the profiling support in ``suricata --build-info``. The Cargo release
+has packet profiling disabled. The examples below describe a reference
+build with packet profiling enabled.
 
 Find a folder in which you have pcaps. If you do not have pcaps yet,
 you can get these with Wireshark. See `Sniffing Packets with Wireshark

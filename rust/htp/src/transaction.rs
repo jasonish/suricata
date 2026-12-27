@@ -1,7 +1,6 @@
 use crate::{
     bstr::Bstr,
-    c_api::transaction::htp_tx_get_user_data,
-    config::{Config, HtpUnwanted},
+    config::{ConfigRef, HtpUnwanted},
     connection_parser::ParserData,
     decompressors::{Decompressor, HtpContentEncoding},
     error::Result,
@@ -24,7 +23,8 @@ use std::str::FromStr;
 /// This structure is used to pass transaction data (for example
 /// request and response body buffers) to callbacks.
 pub struct Data<'a> {
-    /// Transaction pointer.
+    pub(crate) tx_index: usize,
+    #[cfg(any(test, not(feature = "native-only")))]
     tx: *mut Transaction,
     /// Ref to the parser data.
     data: &'a ParserData<'a>,
@@ -32,11 +32,17 @@ pub struct Data<'a> {
 
 impl<'a> Data<'a> {
     /// Construct a new Data.
-    pub(crate) fn new(tx: *mut Transaction, data: &'a ParserData<'a>) -> Self {
-        Self { tx, data }
+    pub(crate) fn new(tx: &mut Transaction, data: &'a ParserData<'a>) -> Self {
+        Self {
+            tx_index: tx.index,
+            #[cfg(any(test, not(feature = "native-only")))]
+            tx,
+            data,
+        }
     }
 
     /// Returns the transaction associated with the Data.
+    #[cfg(any(test, not(feature = "native-only")))]
     pub(crate) fn tx(&self) -> *mut Transaction {
         self.tx
     }
@@ -78,9 +84,9 @@ pub(crate) enum HtpTransferCoding {
     Invalid,
 }
 
-/// Enumerates the possible server personalities.
+/// Result of parsing the server response status code.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub(crate) enum HtpResponseNumber {
+pub enum HtpResponseNumber {
     /// Default
     Unknown,
     /// Could not resolve response number
@@ -304,7 +310,7 @@ pub struct Transaction {
     /// The logger structure associated with this transaction
     pub(crate) logger: Logger,
     /// The configuration structure associated with this transaction.
-    pub(crate) cfg: &'static Config,
+    pub(crate) cfg: ConfigRef,
     /// The user data associated with this transaction.
     pub(crate) user_data: Option<Box<dyn Any>>,
     // Request fields
@@ -376,6 +382,34 @@ pub struct Transaction {
     /// has been seen over TCP; request_entity_len contains length after
     /// de-chunking and decompression.
     pub(crate) request_entity_len: u64,
+    #[cfg(feature = "native-only")]
+    pub(crate) events: Vec<crate::log::HtpLogCode>,
+    #[cfg(feature = "native-only")]
+    pub(crate) pending_line_flags: u8,
+    #[cfg(feature = "native-only")]
+    pub(crate) warning_limit: Option<usize>,
+    #[cfg(feature = "native-only")]
+    pub(crate) frame_end: [Option<usize>; 2],
+    #[cfg(feature = "native-only")]
+    pub(crate) frames: [Option<Box<crate::native::Frame>>; 2],
+    #[cfg(feature = "native-only")]
+    pub(crate) trailers: [bool; 2],
+    #[cfg(feature = "native-only")]
+    pub(crate) memory: Option<Box<crate::native::memory::Transfer>>,
+    #[cfg(feature = "native-only")]
+    pub(crate) raw_headers: [Option<Box<crate::native::RawHeaders>>; 2],
+    #[cfg(feature = "native-only")]
+    pub(crate) body_prefix: [Vec<u8>; 2],
+    #[cfg(feature = "native-only")]
+    pub(crate) last_body_start: [usize; 2],
+    #[cfg(feature = "native-only")]
+    pub(crate) file_interrupted: [bool; 2],
+    #[cfg(feature = "native-only")]
+    pub(crate) file_omitted: [Option<u64>; 2],
+    #[cfg(feature = "native-only")]
+    pub(crate) contiguous: [Option<usize>; 2],
+    #[cfg(feature = "native-only")]
+    pub(crate) overflow: [bool; 2],
     /// Parsed request headers.
     pub(crate) request_headers: Headers,
     /// Request transfer coding. Can be one of UNKNOWN (body presence not
@@ -600,13 +634,15 @@ impl std::fmt::Debug for Transaction {
     }
 }
 
+#[cfg(any(test, not(feature = "native-only")))]
 impl Drop for Transaction {
     fn drop(&mut self) {
         if self.user_data.is_none() {
             return;
         }
         if let Some(cb) = self.cfg.hook_tx_destroy {
-            unsafe { cb(htp_tx_get_user_data(self)) };
+            let data = self.user_data::<*mut libc::c_void>().copied().unwrap_or(std::ptr::null_mut());
+            unsafe { cb(data) };
         }
     }
 }
@@ -614,9 +650,9 @@ impl Drop for Transaction {
 impl Transaction {
     /// Construct a new transaction.
     pub(crate) fn new(
-        cfg: &'static Config, logger: &Logger, index: usize, req: bool,
+        cfg: ConfigRef, logger: &Logger, index: usize, _req: bool,
     ) -> Option<Self> {
-        let mut tx = Self {
+        let tx = Self {
             logger: logger.clone(),
             cfg,
             user_data: None,
@@ -634,6 +670,34 @@ impl Transaction {
             partial_normalized_uri: None,
             request_message_len: 0,
             request_entity_len: 0,
+            #[cfg(feature = "native-only")]
+            events: Vec::new(),
+            #[cfg(feature = "native-only")]
+            pending_line_flags: 0,
+            #[cfg(feature = "native-only")]
+            warning_limit: None,
+            #[cfg(feature = "native-only")]
+            frame_end: [None; 2],
+            #[cfg(feature = "native-only")]
+            frames: [None, None],
+            #[cfg(feature = "native-only")]
+            trailers: [false; 2],
+            #[cfg(feature = "native-only")]
+            memory: None,
+            #[cfg(feature = "native-only")]
+            raw_headers: [None, None],
+            #[cfg(feature = "native-only")]
+            body_prefix: Default::default(),
+            #[cfg(feature = "native-only")]
+            last_body_start: [0; 2],
+            #[cfg(feature = "native-only")]
+            file_interrupted: [false; 2],
+            #[cfg(feature = "native-only")]
+            file_omitted: [None; 2],
+            #[cfg(feature = "native-only")]
+            contiguous: [None; 2],
+            #[cfg(feature = "native-only")]
+            overflow: [false; 2],
             request_headers: Headers::with_capacity(32),
             request_transfer_coding: HtpTransferCoding::Unknown,
             request_content_encoding: HtpContentEncoding::None,
@@ -677,8 +741,11 @@ impl Transaction {
             request_header_parser: HeaderParser::new(Side::Request),
             response_header_parser: HeaderParser::new(Side::Response),
         };
-        if let Some(cb) = cfg.hook_tx_create {
-            let r = unsafe { cb(req) };
+        #[cfg(any(test, not(feature = "native-only")))]
+        let mut tx = tx;
+        #[cfg(any(test, not(feature = "native-only")))]
+        if let Some(cb) = tx.cfg.hook_tx_create {
+            let r = unsafe { cb(_req) };
             if r.is_null() {
                 return None;
             }

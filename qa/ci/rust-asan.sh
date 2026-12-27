@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build with Rust and C ASAN.
+# Build the Rust workspace with ASAN.
 
 set -eux
 set -o pipefail
@@ -21,84 +21,23 @@ export CARGO_BUILD_TARGET="${CARGO_BUILD_TARGET:=x86_64-unknown-linux-gnu}"
 # Default to all CPUs unless already set.
 : "${CPUS:=$(nproc --all)}"
 
-CFLAGS=(
-    -Wall
-    -Wextra
-    -Werror
-    -Wno-unused-parameter
-    -Wno-unused-function
-    -g
-    -fno-omit-frame-pointer
-    -fsanitize=address
-)
-
-LDFLAGS=(
-    -fsanitize=address
-)
-
-RUSTFLAGS=(
+flags=(
     -Zsanitizer=address
     -Cforce-frame-pointers=yes
 )
 
-export ac_cv_func_realloc_0_nonnull=yes
-export ac_cv_func_malloc_0_nonnull=yes
+sh qa/ci/cargo-deps.sh binutils libasan file-libs lz4 jq python3-pyyaml
+tar xzf prep/suricata-verify.tar.gz
+curl -fLsS https://sh.rustup.rs -o rustup.sh
+sh rustup.sh -y --default-toolchain "nightly-${NIGHTLY}" --profile minimal
+. "$HOME/.cargo/env"
 
-dnf -y install \
-    autoconf \
-    automake \
-    awk \
-    cbindgen \
-    curl \
-    diffutils \
-    file-devel \
-    gcc \
-    gcc-c++ \
-    git \
-    jq \
-    jansson-devel \
-    libasan \
-    libtool \
-    libyaml-devel \
-    libnfnetlink-devel \
-    libnetfilter_queue-devel \
-    libnet-devel \
-    libcap-ng-devel \
-    libpcap-devel \
-    make \
-    pcre2-devel \
-    pkgconfig \
-    python3-yaml \
-    which \
-    xz-devel \
-    zlib-devel
-
-# Nightly is required for -Zsanitizer=address.
-curl https://sh.rustup.rs -sSf | sh -s -- --default-toolchain nightly-${NIGHTLY} --profile minimal -y
-. "${HOME}/.cargo/env"
-
-if [ -f ./autogen.sh ]; then
-    ./autogen.sh
-fi
-
-CFLAGS="${CFLAGS[@]}" LDFLAGS="${LDFLAGS[@]}" \
-    ./configure --enable-warnings --enable-debug --enable-unittests --disable-shared
-
-RUSTFLAGS="${RUSTFLAGS[@]}" make -j "${CPUS}"
-
-# Check that the Rust is built with ASAN.
-lib="rust/target/${CARGO_BUILD_TARGET}/debug/libsuricata_rust.a"
-nm -C "${lib}" > rust-asan-symbols.txt
+export RUSTFLAGS="${flags[*]}"
+cargo build --locked --features debug -j "$CPUS"
+binary="target/$CARGO_BUILD_TARGET/debug/suricata"
+nm -C "$binary" > rust-asan-symbols.txt
 grep -q __asan_report_load1 rust-asan-symbols.txt
-
-./src/suricata --build-info
-./src/suricata -u -l .
-
-# Only disable leak detection here, there are leaks in the Rust unit tests, to
-# be investigated.
-(cd rust && \
-    ASAN_OPTIONS="detect_leaks=0" RUSTFLAGS="${RUSTFLAGS[@]}" \
-    cargo test --workspace --all-targets)
-
-SURICATASC=./rust/target/${CARGO_BUILD_TARGET}/debug/suricatasc \
-    python3 ./suricata-verify/run.py -q --debug-failed
+"$binary" --build-info
+# Retain the historical unit-test-only leak exception.
+ASAN_OPTIONS=detect_leaks=0 cargo test --locked --workspace --all-targets -j "$CPUS"
+python3 -B engine/survey.py --verify suricata-verify --binary "$binary" --strict --private-tmp

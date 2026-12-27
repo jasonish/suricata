@@ -1,32 +1,11 @@
 Endace DAG
 ==========
 
-Suricata comes with native Endace DAG card support. This means Suricata can use the *libdag* interface directly, instead of a libpcap wrapper (which should also work).
+The direct Endace DAG capture backend is unavailable in the Cargo build.
+Use ``suricata --build-info`` to check for DAG support. Offline ERF replay
+and direct capture are separate features.
 
-Steps:
-
-Configure with DAG support:
-
-::
-
-  ./configure --enable-dag --prefix=/usr --sysconfdir=/etc --localstatedir=/var
-  make
-  sudo make install
-
-Results in:
-
-::
-
-  Suricata Configuration:
-    AF_PACKET support:                       no
-    PF_RING support:                         no
-    NFQueue support:                         no
-    IPFW support:                            no
-    DAG enabled:                             yes
-    Napatech enabled:                        no
-
-
-Start with:
+The following startup example requires a reference build with DAG enabled.
 
 ::
 

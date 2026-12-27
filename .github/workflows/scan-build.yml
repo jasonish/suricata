@@ -50,52 +50,11 @@ jobs:
           path: ~/.cargo
           key: scan-build
 
-      - name: Install system packages
-        run: |
-          apt update
-          apt -y install \
-                libpcre2-dev \
-                build-essential \
-                autoconf \
-                automake \
-                cargo \
-                cbindgen \
-                dpdk-dev \
-                gcc-16 \
-                git \
-                libtool \
-                libpcap-dev \
-                libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
-                libcap-ng-dev \
-                libcap-ng0 \
-                libmagic-dev \
-                libnetfilter-log-dev \
-                libnetfilter-queue-dev \
-                libnetfilter-queue1 \
-                libnfnetlink-dev \
-                libnfnetlink0 \
-                libnuma-dev \
-                libhiredis-dev \
-                libhyperscan-dev \
-                libjansson-dev \
-                libevent-dev \
-                libevent-pthreads-2.1-7 \
-                liblz4-dev \
-                make \
-                python3-yaml \
-                rustc \
-                software-properties-common \
-                zlib1g \
-                zlib1g-dev
+      - run: apt update && apt -y install git
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: git config --global --add safe.directory /__w/suricata/suricata
-      - run: ./scripts/bundle.sh
-      - run: ./autogen.sh
-      - run: ./configure --enable-warnings --enable-dpdk --enable-nfqueue --enable-nflog --enable-debug-validation
+      - run: sh qa/ci/cargo-deps.sh gcc-16 cargo libbpf-dev libxdp-dev
+      - run: cargo build --locked --features debug-validate
         env:
           CC: gcc-16
           CFLAGS: "-fanalyzer -Werror"
           SURICATA_LUA_SYS_CFLAGS: ""
-      - run: make

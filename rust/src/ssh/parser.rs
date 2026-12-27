@@ -63,7 +63,7 @@ impl MessageCode {
 
 #[inline]
 fn is_not_lineend(b: u8) -> bool {
-    return b != 10 && b != 13;
+    b != 10 && b != 13
 }
 
 //may leave \r at the end to be removed

@@ -14,10 +14,10 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA
  * 02110-1301, USA.
  */
-use crate::dcerpc::dcerpc::{
+use super::wire::{
     BindCtxItem, DCERPCBind, DCERPCBindAck, DCERPCBindAckResult, DCERPCHdr, DCERPCRequest, Uuid,
 };
-use crate::dcerpc::dcerpc_udp::DCERPCHdrUdp;
+use super::wire::DCERPCHdrUdp;
 use nom8::bytes::streaming::take;
 use nom8::combinator::cond;
 use nom8::multi::count;
@@ -258,6 +258,21 @@ pub(super) fn parse_dcerpc_request(
         first_request_seen: 1,
     };
     Ok((i, req))
+}
+
+/// Probe input to see if it looks like DCERPC.
+pub(super) fn probe(input: &[u8]) -> (bool, bool) {
+    match parse_dcerpc_header(input) {
+        Ok((_, hdr)) => {
+            let is_request = hdr.hdrtype == 0x00 || hdr.hdrtype == 0x0e;
+            let is_dcerpc = hdr.rpc_vers == 0x05
+                && hdr.rpc_vers_minor == 0x00
+                && hdr.packed_drep[0] & 0xee == 0
+                && hdr.packed_drep[1] <= 3;
+            (is_dcerpc, is_request)
+        }
+        Err(_) => (false, false),
+    }
 }
 
 #[cfg(test)]

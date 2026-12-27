@@ -1,0 +1,19 @@
+[package]
+name = "suricata-embed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+suricata = { path = "../.." }
+humantime = "~2.4.0"
+md-5 = "0.10.6"
+sha1 = "0.10"
+sha2 = "0.11"
+hex = "0.4"

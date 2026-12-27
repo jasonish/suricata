@@ -1,0 +1,74 @@
+"""Compare tag lifetimes, encoded wire packets and parent flows."""
+from ipaddress import ip_address
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+from check_packet_rules import check_declarations, signature
+
+
+def declarations():
+    for scope in ["host", "session"]:
+        for tail in ["", ",1", ",dest", ",1,bytes,src", ",0,packets", ",3,packets,dst",
+                     ",+3,packets", ",-1,seconds", ",2,minutes", ", 3 , packets , dst",
+                     ",257,packets", ",4294967296,seconds", ",4,packets,other", ",2,bytes,dst,dst"]:
+            yield signature("udp", f"tag:{scope}{tail};")
+
+
+def fixture(path, session):
+    pairs = [(5, 1), (5, 1), (5, 9), (5, 9), (1, 9), (1, 11), (5, 11)]
+    with path.open("wb") as out:
+        out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+        for i, (src, dst) in enumerate(pairs):
+            if session:
+                src, dst = (1, 5) if i in (4, 5) else (5, 1)
+            ether = bytes.fromhex("0011223344550011223344660800")
+            data = b"mark" if i == 0 else b"also" if i == 3 else b"next"
+            udp = struct.pack(">HHHH", 20000 + src, 20000 + dst, 12, 0) + data
+            ip = struct.pack(">BBHHHBBH", 0x45, 0, 32, i, 0, 64, 17, 0)
+            addresses = ip_address(f"192.0.2.{src}").packed + ip_address(f"192.0.2.{dst}").packed
+            packet = ether + ip + addresses + udp
+            out.write(struct.pack(">IIII", 1700000000 + i * 2, 0, len(packet), len(packet)))
+            out.write(packet)
+
+
+def run(binary, root):
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        result = subprocess.run([binary, "-c", "engine/suricata.yaml", "-S", root / "test.rules",
+                                 "-l", tmp, "-r", root / "input.pcap", "--runmode", "single",
+                                 "--init-errors-fatal", "-k", "none"], capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, (binary, result.stderr)
+        with (Path(tmp) / "eve.json").open() as f:
+            rows = list(map(json.loads, f))
+    owners = {e["flow_id"]: (e["src_ip"], e["dest_ip"]) for e in rows if e["event_type"] == "flow"}
+    assert len(owners) == len(set(owners.values()))
+    return [(e["event_type"], e.get("pcap_cnt"), e["timestamp"], owners[e["flow_id"]],
+             e["src_ip"], e["dest_ip"], e.get("src_port"), e.get("dest_port"),
+             e.get("packet"), e.get("packet_info"), e.get("alert", {}).get("signature_id"))
+            for e in rows if e["event_type"] in ["alert", "packet"]]
+
+
+def main(reference, native):
+    cases = packets = 0
+    with tempfile.TemporaryDirectory(dir="target") as tmp:
+        root = Path(tmp)
+        count = check_declarations(reference, native, root, declarations)
+        for scope, side in [("host", "src"), ("host", "dst"), ("session", None)]:
+            fixture(root / "input.pcap", scope == "session")
+            for spec in ["3,packets", "138,bytes", "137,bytes", "8,seconds", "0,packets"]:
+                for repeat in [False, True]:
+                    trigger = 'pcre:"/mark|also/";' if repeat else 'content:"mark";'
+                    tag = f"tag:{scope},{spec}" + (f",{side}" if side else "")
+                    (root / "test.rules").write_text(signature("udp", f"{trigger} {tag};"))
+                    before, after = [run(binary, root) for binary in [reference, native]]
+                    assert before and before == after, (tag, repeat, before, after)
+                    packets += sum(row[0] == "packet" for row in before)
+                    cases += 1
+    print(f"Matched {count} tag declarations, {cases} replays and {packets} tagged packet records")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

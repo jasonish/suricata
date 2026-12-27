@@ -1,0 +1,611 @@
+//! Logical reservations for the per-worker TCP segment pool. Payload
+//! storage is charged independently as the reassembly window grows.
+use super::{Budget, Failure, Retained, Usage};
+use crate::decode::Packet;
+use crate::driver::{Replay, Stats};
+use crate::flow::Flow;
+use crate::memory::Allocation;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use anyhow::{Context, Result};
+
+// TcpSegment uses four native pointers and 24 bytes of packed fields.
+// Conditional PCAP storage adds a timestamp, two lengths, a pointer
+// and the initial 64-byte packet header allocation.
+pub(crate) const SLOT: usize = 24 + 4 * size_of::<usize>();
+const HEADER: usize = (16 + size_of::<usize>()).next_multiple_of(align_of::<u64>()) + 64;
+const EXHAUSTED: &str = "failed to setup/expand stream segment pool. Expand stream.reassembly.memcap?";
+
+pub(crate) fn load(config: &BTreeMap<String, String>) -> Result<usize> {
+    let Some(value) = config.get("stream.reassembly.segment-prealloc") else { return Ok(2048) };
+    value.parse::<u32>().map(|v| v as usize)
+        .with_context(|| format!("segment-prealloc of {value} is invalid"))
+}
+
+pub(crate) fn allocation(slots: usize, workers: usize, headers: bool, limit: usize) -> Result<usize> {
+    let size = if headers { SLOT + HEADER } else { SLOT };
+    slots.checked_mul(workers).and_then(|n| n.checked_mul(size))
+        .filter(|bytes| *bytes <= limit).context(EXHAUSTED)
+}
+
+impl Budget {
+    // The coordinator has already reserved all parallel workers' slots
+    // together. Attribute this worker's share to its own memory sample.
+    pub(crate) fn preallocate(&self, slots: usize, workers: usize, headers: bool) -> Result<()> {
+        let bytes = allocation(slots, workers, headers, self.limit())?;
+        debug_assert_eq!(self.0.get(), 0);
+        self.0.usage.set(Usage { fixed: bytes, ..Usage::default() });
+        self.0.slot_size.set(if headers { SLOT + HEADER } else { SLOT });
+        self.0.slots.preallocate(slots * workers);
+        Ok(())
+    }
+
+    fn acquire(&self, counts: &mut Stats) -> Result<(), Failure> {
+        match self.0.slots.acquire() {
+            Allocation::Cached => counts.segment_cache += 1,
+            Allocation::New if !self.0.reserve_fixed(self.0.slot_size.get().max(SLOT), self.2) => {
+                counts.segment_denied += 1;
+                return Err(Failure::NoSegment)
+            }
+            _ => counts.segment_pool += 1,
+        }
+        Ok(())
+    }
+
+    // One descriptor per accepted TCP segment, independent of how many
+    // consumers (protocol, raw detection, alert payload) read its data.
+    pub(crate) fn track_segment(&self, flow: &mut Flow, dir: usize, p: &Packet,
+                                depth: usize, different: bool, counts: &mut Stats) -> bool {
+        let flags = p.header[13];
+        // Only Fast Open can queue SYN data. A repeated FIN in the
+        // terminal states and a rejected CLOSE_WAIT retransmission
+        // do not insert a new segment into the reassembly tree.
+        if p.payload.is_empty() || flags & 4 != 0 || flow.ssh.as_ref().is_some_and(|s| s.detect_end) ||
+                flags & 2 != 0 && (!flow.session.fast_open || flow.session.ignored_syn_data) ||
+                flow.session.repeated_fin(flags) ||
+                flow.session.stopped[dir] || flow.progress[dir].at_depth() {
+            return true
+        }
+        let seq = u32::from_be_bytes(p.header[4..8].try_into().unwrap())
+            .wrapping_add(u32::from(flags & 2 != 0));
+        let first = flow.progress[dir].isn().map_or(seq, |v| v.wrapping_add(1));
+        // Reject the entire segment crossing the depth limit, before
+        // allocating a descriptor. The driver reports the transition.
+        let len = p.payload.len();
+        if depth != 0 {
+            if flow.progress[dir].past_depth(seq, len, depth) { return true }
+            let base = flow.session.segments.as_ref().and_then(|w| w.sides[dir].base).unwrap_or(first);
+            if seq.wrapping_add(len as u32).wrapping_sub(base) as i32 <= 0 { return true }
+        }
+
+        if let Err(why) = self.acquire(counts) {
+            self.0.failure.set(Some(why));
+            return false
+        }
+        let window = flow.session.segments.get_or_insert_with(|| Box::new(Window::new(&self.0)));
+        let result = window.insert(dir, first, seq, len, self.2);
+        flow.session.overlap = result.overlap;
+        if result.overlap {
+            counts.segment_overlap += 1;
+            // An exact duplicate has its own normalization path. The
+            // counter records differences found on neighbouring spans.
+            if different && !result.duplicate { counts.overlap_diff += 1; }
+        }
+        if let Some(failure) = result.failure {
+            if failure == Failure::Buffer {
+                if result.overlap { counts.overlap_failed += 1; }
+                else { counts.insert_failed += 1; }
+            }
+            self.0.failure.set(Some(failure));
+            return false
+        }
+        true
+    }
+}
+
+impl Retained {
+    fn return_slots(&self, count: usize) {
+        let freed = self.slots.release(count);
+        if freed > 0 { self.release_fixed(freed * self.slot_size.get().max(SLOT)); }
+    }
+}
+
+// Each region beyond the embedded primary has two pointers, two
+// lengths and an absolute stream offset in the reference allocation.
+const REGION_HEADER: usize = 16 + 2 * size_of::<usize>();
+const PAGE: usize = 2048;
+
+struct Region {
+    start: u64,
+    capacity: usize,
+}
+
+impl Region {
+    fn end(&self) -> u64 { self.start + self.capacity as u64 }
+    fn charge(&self) -> usize { self.capacity + REGION_HEADER }
+}
+
+#[derive(Default)]
+struct Side {
+    // Sequence at the left edge and its monotonically increasing offset.
+    base: Option<u32>,
+    offset: u64,
+    capacity: usize,
+    spans: BTreeSet<(u64, u64)>,
+    extra: Option<Box<Extra>>,
+}
+
+// In-order TCP without conditional PCAP logging needs neither container.
+#[derive(Default)]
+struct Extra {
+    sparse: Vec<Region>,
+    saved: BTreeMap<(u64, u64), crate::pcap_log::Saved>,
+}
+
+impl Side {
+    fn regions(&self) -> &[Region] {
+        self.extra.as_ref().map_or(&[], |extra| &extra.sparse)
+    }
+
+    fn regions_mut(&mut self) -> &mut Vec<Region> {
+        &mut self.extra.get_or_insert_with(Default::default).sparse
+    }
+
+    fn charge(&self) -> usize {
+        self.capacity + self.regions().iter().map(Region::charge).sum::<usize>()
+    }
+
+    // Keep the common in-order path allocation free. A segment close
+    // enough to two regions can bridge them. Compute the reservation
+    // before modifying either region so a refusal leaves both intact.
+    fn reserve(&mut self, (left, right): (u64, u64), budget: &Retained, limit: usize)
+            -> Result<(), Failure> {
+        let end = self.offset + self.capacity as u64;
+        if right <= end { return Ok(()) }
+        let limits = budget.limits.get();
+        let gap = u64::from(limits.gap);
+        let primary = left <= end + gap;
+        let sparse = self.regions();
+        let first = if primary { 0 } else { sparse.partition_point(|r| r.end() + gap < left) };
+        let mut past = sparse.partition_point(|r| r.start <= right + gap);
+        let new = !primary && first == past;
+        if new && sparse.len() + 1 >= usize::from(limits.count) {
+            return Err(Failure::Regions)
+        }
+        let start = if primary { self.offset } else if new { left } else { left.min(sparse[first].start) };
+        let mut stop = if first == past { right } else { right.max(sparse[past - 1].end()) };
+        let mut capacity = (stop - start).next_multiple_of(PAGE as u64);
+        // Rounding a growth up to a page can touch another region.
+        while let Some(r) = sparse.get(past).filter(|r| r.start < start + capacity) {
+            stop = stop.max(r.end());
+            capacity = (stop - start).next_multiple_of(PAGE as u64);
+            past += 1;
+        }
+        let capacity = usize::try_from(capacity).map_err(|_| Failure::Limit)?;
+        let old = sparse[first..past].iter().map(Region::charge).sum::<usize>() +
+            if primary { self.capacity } else { 0 };
+        let size = capacity.checked_add(if primary { 0 } else { REGION_HEADER }).ok_or(Failure::Limit)?;
+        if new { self.regions_mut().try_reserve(1).map_err(|_| Failure::Buffer)?; }
+        let usage = budget.usage.get();
+        let windows = (usage.windows - old).checked_add(size).ok_or(Failure::Buffer)?;
+        if !budget.resize(Usage { windows, ..usage }, limit) { return Err(Failure::Buffer) }
+        if primary {
+            self.capacity = capacity;
+            if past != 0 { self.regions_mut().drain(..past); }
+        } else {
+            self.regions_mut().splice(first..past, [Region { start, capacity }]);
+        }
+        Ok(())
+    }
+
+    fn slide(&mut self, edge: u32, keep: usize, budget: &Retained) {
+        let Some(base) = self.base else { return };
+        let step = edge.wrapping_sub(base) as i32;
+        if step <= 0 || step as usize <= keep { return }
+        // The buffer can advance into a segment. Its descriptor stays
+        // until the entire segment is before the new left edge.
+        let target = self.offset + (step as usize - keep) as u64;
+        let before = self.spans.len();
+        while let Some(&span) = self.spans.first().filter(|(_, end)| *end <= target) {
+            self.spans.pop_first();
+            if let Some(extra) = &mut self.extra { extra.saved.remove(&span); }
+        }
+        budget.return_slots(before - self.spans.len());
+        // After crossing a confirmed hole the first remaining region
+        // may replace the primary. Return its separate header too.
+        if !self.regions().is_empty() {
+            let old = self.charge();
+            if target >= self.offset + self.capacity as u64 {
+                let retired = self.regions().partition_point(|r| r.end() <= target);
+                self.regions_mut().drain(..retired);
+                self.capacity = if self.regions().first().is_some_and(|r| r.start <= target) {
+                    self.regions_mut().remove(0).capacity
+                } else { 0 };
+            }
+            if let Some(next) = self.regions().first() {
+                self.capacity = self.capacity.min((next.start - target) as usize);
+            }
+            let usage = budget.usage.get();
+            budget.resize(Usage { windows: usage.windows - old + self.charge(), ..usage }, usize::MAX);
+        }
+        self.base = Some(base.wrapping_add((target - self.offset) as u32));
+        self.offset = target;
+    }
+}
+
+struct Insert {
+    failure: Option<Failure>,
+    overlap: bool,
+    duplicate: bool,
+}
+
+pub(crate) struct Window {
+    budget: Rc<Retained>,
+    sides: [Side; 2],
+}
+
+impl Window {
+    fn new(budget: &Rc<Retained>) -> Self {
+        Self { budget: Rc::clone(budget), sides: Default::default() }
+    }
+
+    pub(crate) fn pending(&self) -> bool { self.sides.iter().any(|s| !s.spans.is_empty()) }
+
+    pub(crate) fn before_base(&self, dir: usize, end: u32) -> bool {
+        self.sides[dir].base.is_some_and(|base| end.wrapping_sub(base) as i32 <= 0)
+    }
+
+    pub(crate) fn reverse(&mut self) { self.sides.swap(0, 1); }
+
+    pub(crate) fn save(&mut self, dir: usize, packet: &Packet,
+                       capture: impl FnOnce() -> Option<crate::pcap_log::Saved>) {
+        let side = &mut self.sides[dir];
+        let Some(base) = side.base else { return };
+        let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap())
+            .wrapping_add(u32::from(packet.header[13] & 2 != 0));
+        let start = i64::from(seq.wrapping_sub(base) as i32);
+        let end = start + packet.payload.len() as i64;
+        if end <= 0 { return }
+        let span = (side.offset + start.max(0) as u64, side.offset + end as u64);
+        if !side.spans.contains(&span) { return }
+        let saved = &mut side.extra.get_or_insert_with(Default::default).saved;
+        if let std::collections::btree_map::Entry::Vacant(slot) = saved.entry(span) {
+            if let Some(frame) = capture() { slot.insert(frame); }
+        }
+    }
+
+    pub(crate) fn saved(&self, dir: usize) -> impl Iterator<Item = (&crate::pcap_log::Saved, usize)> {
+        let side = &self.sides[dir];
+        side.extra.iter().flat_map(|extra| &extra.saved).map(move |(&(start, end), saved)| {
+            (saved, end.saturating_sub(start.max(side.offset)) as usize)
+        })
+    }
+
+    // Inline normalization can restore bytes from more than one
+    // retained segment. Count each changed neighbour and the combined
+    // overlap report. A duplicate has only its own comparison.
+    pub(crate) fn inline_events(&self, dir: usize, seq: u32, wire: &[u8], restored: &[u8]) -> u8 {
+        let side = &self.sides[dir];
+        let Some(base) = side.base else { return 0 };
+        let start = side.offset as i64 + i64::from(seq.wrapping_sub(base) as i32);
+        let end = start + wire.len() as i64;
+        if end <= 0 { return 0 }
+        let span = (start.max(0) as u64, end as u64);
+        if side.spans.contains(&span) { return 1 }
+        // Normalization restores each byte at most once. Visit the
+        // nearest predecessor first, then move through later spans in
+        // order. Earlier spans cannot extend past the predecessor.
+        let mut events = 0;
+        let mut cursor = span.0;
+        let previous = side.spans.range(..span).next_back();
+        for &(left, right) in previous.into_iter().chain(side.spans.range(span..)) {
+            if left >= span.1 { break }
+            if right <= cursor { continue }
+            let from = (left.max(cursor) as i64 - start) as usize;
+            cursor = right.min(span.1);
+            let to = (cursor as i64 - start) as usize;
+            if wire[from..to] != restored[from..to] {
+                events += 1;
+                if events == 14 { break }
+            }
+            if cursor == span.1 { break }
+        }
+        if events == 0 { 0 } else { events + 1 }
+    }
+
+    fn insert(&mut self, dir: usize, first: u32, seq: u32, len: usize, limit: usize) -> Insert {
+        let side = &mut self.sides[dir];
+        let base = *side.base.get_or_insert(first);
+        let start = i64::from(seq.wrapping_sub(base) as i32);
+        let end = start + len as i64;
+        if end <= 0 {
+            self.budget.return_slots(1);
+            return Insert { failure: None, overlap: false, duplicate: false }
+        }
+
+        // Check the immediate neighbours in TCP sequence order. An
+        // exact retransmission also uses the overlap insertion path.
+        let span = (side.offset + start.max(0) as u64, side.offset + end as u64);
+        let next = side.spans.range(span..).next().copied();
+        let duplicate = next == Some(span);
+        let previous = side.spans.range(..span).next_back().copied();
+        let overlap = next.is_some_and(|(left, _)| left < span.1) ||
+            previous.is_some_and(|(_, right)| right > span.0);
+
+        if let Err(failure) = side.reserve(span, &self.budget, limit) {
+            self.budget.return_slots(1);
+            return Insert { failure: Some(failure), overlap, duplicate }
+        }
+        // Left and right edges must both be ordered. A nested span
+        // would hide a longer segment from the next neighbour check.
+        if duplicate || previous.is_some_and(|(_, right)| right > span.1) {
+            self.budget.return_slots(1);
+        } else {
+            let mut freed = 0;
+            while let Some(v) = side.spans.range(span..).next().copied().filter(|v| v.1 < span.1) {
+                side.spans.remove(&v);
+                if let Some(extra) = &mut side.extra { extra.saved.remove(&v); }
+                freed += 1;
+            }
+            if freed > 0 { self.budget.return_slots(freed); }
+            side.spans.insert(span);
+        }
+        Insert { failure: None, overlap, duplicate }
+    }
+
+    // A drop on a previous packet stops further TCP inspection. The
+    // session still owns its buffers until it is recycled.
+    pub(crate) fn return_segments(&mut self) {
+        for side in &mut self.sides {
+            self.budget.return_slots(side.spans.len());
+            side.spans.clear();
+            if let Some(extra) = &mut side.extra { extra.saved.clear(); }
+        }
+    }
+
+    pub(crate) fn clear(&mut self, dir: usize) {
+        let side = std::mem::take(&mut self.sides[dir]);
+        self.budget.return_slots(side.spans.len());
+        let usage = self.budget.usage.get();
+        self.budget.resize(Usage { windows: usage.windows - side.charge(), ..usage }, usize::MAX);
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.clear(0);
+        self.clear(1);
+    }
+}
+
+// Prune after inspection and alert output. Retain a partial segment
+// through its final byte and hold every segment during protocol pickup.
+pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
+    // Exhausted protocol probes have no more use for reassembly
+    // when the raw consumer is also disabled. Prune only the side
+    // being processed, after packet rules and logging have run.
+    // DetectRunPostGetFirstRuleGroup can disable raw inspection on
+    // just one direction even if the ruleset includes stream matches.
+    let raw_done = flow.session.disable_raw || flow.raw.as_ref().is_some_and(|r| !r.raw_group[dir]);
+    if (flow.detection.failed() || flow.app_error.is_some()) && raw_done && !replay.check_overlap &&
+            !replay.log_frames && !replay.budget.has_frame_rules() && replay.payload_limit == 0 {
+        super::stop_reassembly(flow, dir);
+        return
+    }
+    if flow.session.segments.is_none() { return }
+    let encrypted = flow.skip_payload && flow.tls.is_some();
+    if (flow.skip_payload && !encrypted) || flow.ssh.as_ref().is_some_and(|s| s.detect_end) {
+        flow.session.segments = None;
+        return
+    }
+    if flow.progress[dir].at_depth() || flow.session.stopped[dir] {
+        flow.session.segments.as_mut().unwrap().clear(dir);
+        return
+    }
+    if !flow.detection.side_complete(dir) { return }
+    let peer = &flow.progress[1 - dir];
+    let Some(ack) = peer.last_ack() else { return };
+    // The raw queue may retain history for inline retransmissions
+    // beyond the raw inspection cursor. It cannot delay the application
+    // when no raw inspection was requested.
+    let Some(mut edge) = flow.progress[dir].prune_edge(ack) else { return };
+    if let Some(stream) = flow.streams[dir].as_ref()
+        .filter(|s| !encrypted && !s.stopped && !s.reached && !s.tail_only) {
+        if let Some(base) = stream.base_seq() {
+            // The parser can retain a copy of an unfinished message
+            // while the TCP segment descriptors are already reusable.
+            let parsed = if let Some(nfs) = &flow.nfs { nfs.file_progress(dir) }
+                else if let Some(smb) = &flow.smb { smb.file_progress(dir, stream.consumed) as usize }
+                else { 0 };
+            let cursor = base.wrapping_add(parsed.min(stream.pending().len()) as u32);
+            if (cursor.wrapping_sub(edge) as i32) < 0 { edge = cursor; }
+        }
+    }
+    if !encrypted && replay.raw_enabled && !flow.session.disable_raw {
+        // Stream signatures can be enabled in just one direction.
+        // The other side is released at the application cursor.
+        if let Some(raw) = flow.raw.as_ref().filter(|r| r.raw_group[dir]).map(|r| &r.sides[dir]) {
+            if let Some(base) = raw.stream.base_seq() {
+                let progress = if replay.inline { raw.raw_progress.saturating_sub(raw.chunk) } else { raw.base };
+                let keep = flow.http.as_ref().filter(|_| flow.tcp_state != "closed" && flow.app_error.is_none())
+                    .map_or(0, |http| http.raw_depth(dir));
+                let cursor = base.wrapping_sub(raw.base as u32).wrapping_add(progress.saturating_sub(keep) as u32);
+                if (cursor.wrapping_sub(edge) as i32) < 0 { edge = cursor; }
+            }
+        }
+    }
+    let keep = if !replay.inline && replay.check_overlap {
+        let size = peer.window().0;
+        if size == 0 { 4096 } else { size as usize }
+    } else { 0 };
+    let window = flow.session.segments.as_mut().unwrap();
+    window.sides[dir].slide(edge, keep, &window.budget);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_and_queues_share_capacity_but_fixed_allocations_do_not() {
+        let limit = 2 * SLOT + 2048;
+        let used = crate::memory::Pool::new(limit);
+        let _preallocated = used.claim(2 * SLOT).unwrap();
+        let a = Budget::shared(0, &used);
+        let b = Budget::shared(0, &used);
+        let mut counts = Stats::default();
+        for budget in [&a, &b] {
+            budget.preallocate(1, 1, false).unwrap();
+            budget.acquire(&mut counts).unwrap();
+        }
+        let mut first = Window::new(&a.0);
+        let mut second = Window::new(&b.0);
+        assert!(first.insert(0, 1, 1, 2, limit).failure.is_none());
+        assert_eq!(used.used(), limit);
+        assert!(a.0.reserve(1024, limit));
+        assert!(a.retain(1).is_none());
+        assert!(second.insert(1, 1, 1, 2, limit).failure.is_some());
+        assert_eq!(used.used(), limit);
+        assert_eq!(a.acquire(&mut counts), Err(Failure::NoSegment));
+        drop(first);
+        assert_eq!(used.used(), limit - 1024);
+        a.0.release(1024);
+        b.acquire(&mut counts).unwrap();
+        assert!(second.insert(1, 1, 1, 2, limit).failure.is_none());
+        assert_eq!(used.used(), limit);
+        second.reverse();
+        second.clear(0);
+        assert_eq!(used.used(), 2 * SLOT);
+        assert_eq!((counts.segment_pool, counts.segment_cache, counts.segment_denied), (2, 1, 1));
+    }
+
+    #[test]
+    fn dropped_session_reuses_slots_without_releasing_windows() {
+        let b = Budget::new(0, usize::MAX);
+        let mut counts = Stats::default();
+        let mut window = Window::new(&b.0);
+        for dir in 0..2 {
+            b.acquire(&mut counts).unwrap();
+            assert!(window.insert(dir, 1, 1, 20, b.2).failure.is_none());
+        }
+        assert!(window.pending());
+        window.return_segments();
+        window.return_segments();
+        assert!(!window.pending());
+        assert_eq!(b.0.slots.cached(), 2);
+        assert_eq!(b.0.get(), 2 * (PAGE + SLOT));
+        drop(window);
+        assert_eq!(b.0.get(), 2 * SLOT);
+    }
+
+    #[test]
+    fn sparse_reservations_reuse_merge_and_promote() {
+        let b = Budget::new(0, usize::MAX);
+        let mut limits = b.0.limits.get();
+        limits.gap = 100;
+        limits.count = 2;
+        b.set_limits(limits);
+        let mut window = Window::new(&b.0);
+        let side = &mut window.sides[0];
+        side.base = Some(100);
+        side.reserve((0, 8), &b.0, b.2).unwrap();
+        let two = PAGE * 2 + REGION_HEADER;
+        assert_eq!(side.reserve((4096, 4100), &b.0, two - 1), Err(Failure::Buffer));
+        assert_eq!(b.0.get(), PAGE);
+        assert!(side.regions().is_empty());
+        side.reserve((4096, 4100), &b.0, two).unwrap();
+        side.reserve((4100, 4200), &b.0, two).unwrap();
+        assert_eq!(side.reserve((8192, 8200), &b.0, b.2), Err(Failure::Regions));
+        assert_eq!(b.0.get(), two);
+        assert_eq!(side.reserve((8, 4096), &b.0, two), Err(Failure::Buffer));
+        assert_eq!(side.charge(), two);
+        side.reserve((8, 4096), &b.0, b.2).unwrap();
+        assert_eq!(side.capacity, 3 * PAGE);
+        assert!(side.regions().is_empty());
+        side.reserve((8192, 8200), &b.0, b.2).unwrap();
+        side.slide(8292, 0, &b.0);
+        assert!(side.regions().is_empty());
+        assert_eq!(b.0.get(), PAGE);
+        drop(window);
+        assert_eq!(b.0.get(), 0);
+    }
+
+    #[test]
+    fn inline_reports_each_changed_range_once() {
+        let b = Budget::new(0, usize::MAX);
+        let mut window = Window::new(&b.0);
+        let mut counts = Stats::default();
+        for seq in [1, 5] {
+            b.acquire(&mut counts).unwrap();
+            window.insert(0, 1, seq, 4, b.2);
+        }
+        assert_eq!(window.inline_events(0, 1, b"abcd", b"1234"), 1);
+        assert_eq!(window.inline_events(0, 3, b"abcd", b"1234"), 3);
+        assert_eq!(window.inline_events(0, 3, b"ab34", b"1234"), 2);
+        b.acquire(&mut counts).unwrap();
+        window.insert(0, 1, 3, 4, b.2);
+        // The nearest predecessor has already restored both octets.
+        assert_eq!(window.inline_events(0, 4, b"xy", b"12"), 2);
+        assert_eq!(window.inline_events(0, 4, b"12", b"12"), 0);
+    }
+
+    #[test]
+    fn nested_spans_do_not_hide_later_overlaps() {
+        let b = Budget::new(0, usize::MAX);
+        let mut window = Window::new(&b.0);
+        let mut counts = Stats::default();
+        for (seq, len, overlap) in [(10, 100, false), (20, 10, true),
+                                    (70, 20, true), (100, 20, true), (1, 130, true)] {
+            b.acquire(&mut counts).unwrap();
+            let result = window.insert(0, 1, seq, len, b.2);
+            assert!(result.failure.is_none() && !result.duplicate);
+            assert_eq!(result.overlap, overlap);
+        }
+        assert_eq!(window.sides[0].spans.iter().copied().collect::<Vec<_>>(), [(0, 130)]);
+        b.acquire(&mut counts).unwrap();
+        let result = window.insert(0, 1, 1, 130, b.2);
+        assert!(result.duplicate && result.overlap);
+        assert_eq!(window.sides[0].spans.len(), 1);
+        window.clear(0);
+        assert_eq!(b.0.slots.cached(), 3);
+    }
+
+    #[test]
+    fn wrapped_segments_wait_for_complete_ack_and_reuse_cache() {
+        let b = Budget::new(0, usize::MAX);
+        let mut window = Window::new(&b.0);
+        let mut counts = Stats::default();
+        let first = u32::MAX - 2;
+        for (seq, overlap) in [(first, false), (5, false), (1, false), (1, true)] {
+            b.acquire(&mut counts).unwrap();
+            let result = window.insert(0, first, seq, 4, b.2);
+            assert!(result.failure.is_none());
+            assert_eq!(result.overlap, overlap);
+        }
+        let slots = &b.0.slots;
+        assert_eq!(slots.cached(), 1);
+        window.sides[0].slide(0, 0, &b.0);
+        assert_eq!(slots.cached(), 1);
+        window.sides[0].slide(9, 4, &b.0);
+        assert_eq!(slots.cached(), 3);
+        assert_eq!(window.sides[0].base, Some(5));
+        drop(window);
+        assert_eq!(slots.cached(), 4);
+        assert_eq!(b.usage().0, 4 * SLOT);
+        for _ in 0..70 { b.acquire(&mut counts).unwrap(); }
+        b.0.return_slots(70);
+        assert_eq!(slots.cached(), 64);
+        assert_eq!(b.usage().0, 70 * SLOT);
+    }
+
+    #[test]
+    fn exact_segment_reservations() {
+        for headers in [false, true] {
+            let limit = (SLOT + if headers { HEADER } else { 0 }) * 10;
+            assert_eq!(allocation(5, 2, headers, limit).unwrap(), limit);
+            assert!(allocation(5, 2, headers, limit - 1).is_err());
+            assert_eq!(allocation(0, 2, headers, 1).unwrap(), 0);
+            assert!(allocation(usize::MAX, 2, headers, usize::MAX).is_err());
+        }
+    }
+}

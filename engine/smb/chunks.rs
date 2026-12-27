@@ -1,0 +1,197 @@
+//! SMB file chunks have their own offsets, independent of TCP sequence numbers.
+//! Only contiguous bytes can be inspected, hashed or written to a file.
+use crate::filetracker::{Queue, Limits as QueueLimits};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub(super) size: usize,
+    pub(super) queue: QueueLimits,
+}
+
+#[derive(Clone, Copy)]
+pub struct Settings {
+    pub(super) limits: [Limits; 2],
+    pub(super) max_tx: usize,
+    pub(super) guid_cache: usize,
+    pub(super) read_cache: usize,
+    pub(super) tree_cache: usize,
+    pub(super) fragment_cache: usize,
+    pub(super) session_cache: usize,
+    pub(super) stub_size: usize,
+    pub(super) depth: usize,
+}
+
+impl Settings {
+    pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<Self> {
+        let empty = BTreeMap::new();
+        let config = if crate::config::transports(config, "smb")?[1].enabled() { config } else { &empty };
+        let read = |key: &str, default| -> anyhow::Result<usize> {
+            Ok(crate::config::size::protocol_limit(config, &format!("smb.{key}"), default)? as usize)
+        };
+        let limits = |dir: &str| -> anyhow::Result<Limits> {
+            Ok(Limits {
+                size: read(&format!("max-{dir}-size"), 16 << 20)?,
+                queue: QueueLimits {
+                    bytes: read(&format!("max-{dir}-queue-size"), 64 << 20)?,
+                    chunks: read(&format!("max-{dir}-queue-cnt"), 64)?,
+                },
+            })
+        };
+        let count = |name: &str, default| -> anyhow::Result<usize> {
+            let Some(value) = config.get(&format!("app-layer.protocols.smb.{name}")) else { return Ok(default) };
+            if let Ok(n) = value.parse::<std::num::NonZeroUsize>() { return Ok(n.get()) }
+            let message = if name == "max-tx" { "Invalid value for smb.max-tx".to_owned() }
+                else { format!("Invalid {name} value") };
+            crate::config::diagnostic(config, &format!("Error: smb: {message}"))?;
+            Ok(default)
+        };
+        let max_tx = count("max-tx", 1024)?;
+        let guid_cache = count("max-guid-cache-size", 1024)?;
+        let read_cache = count("max-read-offset-cache-size", 128)?;
+        let tree_cache = count("max-tree-cache-size", 512)?;
+        let fragment_cache = count("max-dcerpc-frag-cache-size", 128)?;
+        let session_cache = count("max-session-cache-size", 512)?;
+        let depth = crate::config::size::parser_depth(config, "smb")?.unwrap_or(0);
+        let mut stub_size = 1 << 20;
+        if let Some(value) = config.get("app-layer.protocols.smb.dcerpc.max-stub-size") {
+            match crate::conf::get_memval(value) {
+                Ok(size) if size > 0 => stub_size = size as u32 as usize,
+                _ => crate::rules::log_load(config, "Error: Invalid max-stub-size value")?,
+            }
+        }
+        Ok(Self { limits: [limits("write")?, limits("read")?], max_tx, depth, stub_size,
+            guid_cache, read_cache, tree_cache, fragment_cache, session_cache })
+    }
+
+    pub(crate) fn report(&self, log: &mut Vec<String>) {
+        for (direction, limit) in [("read", self.limits[1]), ("write", self.limits[0])] {
+            log.push(format!("Config: smb: {direction}: max record size: {}, max queued chunks {}, max queued size {}",
+                limit.size, limit.queue.chunks, limit.queue.bytes));
+        }
+        log.push(format!("Config: smb: guid: max cache size: {}", self.guid_cache));
+    }
+}
+
+// Shared across all SMB flows handled by one worker. A file relinquishes
+// its charge when closed, rejected, expired or discarded by the flow table.
+#[derive(Clone, Default)]
+pub struct Budget(Rc<Cell<usize>>);
+
+const MAX_BYTES: usize = 128 << 20;
+
+pub(super) struct Chunks {
+    budget: Budget,
+    data: Vec<u8>,
+    queued: Queue,
+    stopped: bool,
+}
+
+impl Drop for Chunks {
+    fn drop(&mut self) {
+        let used = &self.budget.0;
+        used.set(used.get() - self.data.len() - self.queued.bytes);
+    }
+}
+
+impl Chunks {
+    pub fn new(budget: Budget) -> Self {
+        Self { budget, data: Vec::new(), queued: Queue::default(), stopped: false }
+    }
+
+    pub fn bytes(&self) -> &[u8] { &self.data }
+    pub fn incomplete(&self) -> bool { self.stopped || self.queued.bytes != 0 }
+
+    pub fn check(&self, offset: u64, len: usize, read: bool, limit: Limits) -> Option<&'static str> {
+        if self.stopped || offset <= self.data.len() as u64 { return None }
+        self.queued.check(read, limit.queue, offset, len).err()
+    }
+
+    pub fn append(&mut self, offset: u64, bytes: &[u8], read: bool, limit: Limits) -> Option<&'static str> {
+        if self.stopped || bytes.is_empty() { return None }
+        let end = self.data.len() as u64;
+        let used = &self.budget.0;
+        if let Some(event) = self.check(offset, bytes.len(), read, limit) { return Some(event) }
+        let mut retained = used.get();
+        if let Err(event) = self.queued.append(&mut self.data, offset, bytes, &mut retained, MAX_BYTES) {
+            self.stopped = true;
+            return Some(event)
+        }
+        used.set(retained);
+        if self.queued.over_limit(limit.queue) {
+            self.stopped = true;
+            used.set(used.get() - self.queued.clear());
+            return Some("truncated_file_data")
+        }
+        (offset < end).then_some("file_overlap")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: Limits = Limits { size: 1024, queue: QueueLimits { bytes: 8, chunks: 2 } };
+
+    fn backstops(values: &[(&str, &str)]) -> [QueueLimits; 2] {
+        let config = values.iter().map(|(key, value)|
+            (format!("app-layer.protocols.smb.max-{key}"), value.to_string())).collect();
+        Settings::load(&config).unwrap().limits.map(|limit| limit.queue.backstop())
+    }
+
+    #[test]
+    fn test_ooo_queue_backstop_thresholds() {
+        assert_eq!(backstops(&[]).map(|l| l.bytes), [67108864; 2]);
+        let custom = [("read-queue-size", "4096"), ("write-queue-size", "8192")];
+        assert_eq!(backstops(&custom).map(|l| l.bytes), [8192, 4096]);
+        let disabled = [("read-queue-size", "0"), ("write-queue-size", "0")];
+        assert_eq!(backstops(&disabled).map(|l| l.bytes), [1 << 30; 2]);
+    }
+
+    #[test]
+    fn test_ooo_queue_backstop_cnt_thresholds() {
+        assert_eq!(backstops(&[]).map(|l| l.chunks), [64; 2]);
+        let custom = [("read-queue-cnt", "16"), ("write-queue-cnt", "32")];
+        assert_eq!(backstops(&custom).map(|l| l.chunks), [32, 16]);
+        let disabled = [("read-queue-cnt", "0"), ("write-queue-cnt", "0")];
+        assert_eq!(backstops(&disabled).map(|l| l.chunks), [1024; 2]);
+    }
+
+    #[test]
+    fn backward_write_preserves_the_unseen_tail() {
+        let budget = Budget::default();
+        let mut data = Chunks::new(budget.clone());
+        assert_eq!(data.append(0, b"abc", false, LIMIT), None);
+        assert_eq!(data.append(1, b"XYdef", false, LIMIT), Some("file_overlap"));
+        assert_eq!(data.bytes(), b"abcdef");
+        assert_eq!(budget.0.get(), 6);
+        drop(data);
+        assert_eq!(budget.0.get(), 0);
+    }
+
+    #[test]
+    fn drain_at_limit_and_release_redundant_bytes() {
+        let budget = Budget::default();
+        let mut data = Chunks::new(budget.clone());
+        assert_eq!(data.append(5, b"fg", true, LIMIT), None);
+        assert_eq!(data.append(2, b"cdef", true, LIMIT), None);
+        assert_eq!(data.append(9, b"h", true, LIMIT), Some("read_queue_cnt_exceeded"));
+        assert_eq!(data.append(8, b"ijk", true, LIMIT), Some("read_queue_size_exceeded"));
+        assert_eq!(data.append(0, b"ab", true, LIMIT), None);
+        assert_eq!(data.bytes(), b"abcdefg");
+        assert!(!data.incomplete());
+        assert_eq!(budget.0.get(), 7);
+    }
+
+    #[test]
+    fn sparse_offsets_never_extend_the_prefix() {
+        let budget = Budget::default();
+        let mut data = Chunks::new(budget.clone());
+        assert_eq!(data.append(1 << 48, b"later", false, LIMIT), None);
+        assert_eq!(data.append(1 << 48, b"again", false, LIMIT), Some("write_queue_size_exceeded"));
+        assert!(data.bytes().is_empty());
+        assert_eq!(data.append(u64::MAX, b"x", false, LIMIT), Some("truncated_file_data"));
+        drop(data);
+        assert_eq!(budget.0.get(), 0);
+    }
+}

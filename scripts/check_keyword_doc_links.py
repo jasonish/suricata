@@ -139,10 +139,11 @@ def parse_args():
             "against generated HTML files."
         )
     )
+    target = os.environ.get("CARGO_TARGET_DIR", "target")
     parser.add_argument(
         "--suricata-bin",
-        default="./src/suricata",
-        help="Path to suricata binary (default: suricata in PATH)",
+        default=os.path.join(target, "debug", "suricata"),
+        help="Path to suricata binary (default: cargo build output)",
     )
     parser.add_argument(
         "--html-dir",

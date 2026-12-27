@@ -21,7 +21,7 @@ use crate::conf::conf_get;
 use crate::core::{ALPROTO_UNKNOWN, IPPROTO_TCP};
 use crate::flow::Flow;
 use nom8 as nom;
-use nom8::{AsChar, Parser};
+use super::parser::probe;
 use std;
 use std::collections::VecDeque;
 use std::ffi::CString;
@@ -234,22 +234,6 @@ impl TemplateState {
     }
 }
 
-/// Probe for a valid header.
-///
-/// As this template protocol uses messages prefixed with the size
-/// as a string followed by a ':', we look at up to the first 10
-/// characters for that pattern.
-fn probe(input: &[u8]) -> nom::IResult<&[u8], ()> {
-    let size = std::cmp::min(10, input.len());
-    let (rem, prefix) = nom::bytes::complete::take(size).parse(input)?;
-    nom::sequence::terminated(
-        nom::bytes::complete::take_while1(|c: u8| c.is_dec_digit()),
-        nom::bytes::complete::tag(":"),
-    )
-    .parse(prefix)?;
-    Ok((rem, ()))
-}
-
 // C exports.
 
 /// C entry point for a probing parser.
@@ -421,73 +405,4 @@ pub unsafe extern "C" fn SCRegisterTemplateParser() {
     }
 }
 
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn test_probe() {
-        assert!(probe(b"1").is_err());
-        assert!(probe(b"1:").is_ok());
-        assert!(probe(b"123456789:").is_ok());
-        assert!(probe(b"0123456789:").is_err());
-    }
-
-    #[test]
-    fn test_incomplete() {
-        let mut state = TemplateState::new();
-        let buf = b"5:Hello3:bye";
-
-        let r = state.parse_request(&buf[0..0]);
-        assert_eq!(
-            r,
-            AppLayerResult {
-                status: 0,
-                consumed: 0,
-                needed: 0
-            }
-        );
-
-        let r = state.parse_request(&buf[0..1]);
-        assert_eq!(
-            r,
-            AppLayerResult {
-                status: 1,
-                consumed: 0,
-                needed: 2
-            }
-        );
-
-        let r = state.parse_request(&buf[0..2]);
-        assert_eq!(
-            r,
-            AppLayerResult {
-                status: 1,
-                consumed: 0,
-                needed: 3
-            }
-        );
-
-        // This is the first message and only the first message.
-        let r = state.parse_request(&buf[0..7]);
-        assert_eq!(
-            r,
-            AppLayerResult {
-                status: 0,
-                consumed: 0,
-                needed: 0
-            }
-        );
-
-        // The first message and a portion of the second.
-        let r = state.parse_request(&buf[0..9]);
-        assert_eq!(
-            r,
-            AppLayerResult {
-                status: 1,
-                consumed: 7,
-                needed: 3
-            }
-        );
-    }
-}
+include!("template_tests.rs");

@@ -22,4 +22,7 @@
 pub mod detect;
 pub mod log;
 pub mod lua;
+mod message;
 pub mod ntp;
+#[cfg(test)]
+mod request;

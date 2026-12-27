@@ -1,0 +1,8 @@
+/bug-8278-krb5-01
+/bug-8278-krb5-02
+/bug-8278-krb5-03
+/krb5-kerberoasting
+/krb5-krb5_msg_type
+/krb5-krb5_msg_type-enum
+/krb5-probing
+/krb5-request-frag-log

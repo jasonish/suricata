@@ -1,0 +1,5946 @@
+#[cfg(test)]
+mod legacy;
+mod direction;
+mod frame_options;
+mod inference;
+mod requires;
+pub(crate) mod flow_options;
+mod ip;
+mod rpc;
+mod pcre;
+mod catalog;
+mod tenants;
+pub(crate) use catalog::Catalog;
+pub(crate) mod dataset;
+pub(crate) mod analysis;
+mod groups;
+pub(crate) use groups::startup as report_groups;
+mod prefilter;
+mod plugin;
+pub(crate) use prefilter::{BodyHistory, HttpBody, Compiled, FinalInspection, PacketInspection, Selection};
+mod sequence;
+mod settings;
+mod spm;
+mod content;
+mod bytes;
+pub(crate) use bytes::Values as ByteValues;
+
+mod encoded;
+mod text;
+use crate::detect::transforms::xor;
+use crate::detect::transforms::subslice::{parse_subslice, subslice_apply, DetectTransformSubsliceData as Slice};
+
+mod ordered;
+use ordered::{Step, Transforms};
+
+use crate::header::Header;
+use crate::threshold::Decision;
+use std::collections::BTreeMap;
+use crate::decode::{Packet, Protocol};
+use anyhow::{bail, ensure, Context, Result};
+use std::path::Path;
+
+pub(crate) type Comparison = crate::uint::DetectUintData<u64>;
+
+impl<T: Into<u64>> crate::uint::DetectUintData<T> {
+    pub(crate) fn widen(self) -> Comparison {
+        Comparison { arg1: self.arg1.into(), arg2: self.arg2.into(), mode: self.mode }
+    }
+}
+
+impl Comparison {
+    pub(crate) fn equal(value: u64) -> Self {
+        Self { arg1: value, arg2: 0, mode: crate::uint::DetectUintMode::DetectUintModeEqual }
+    }
+
+    pub(crate) fn parse_bound(s: &str, max: u64) -> Result<Self> {
+        use crate::uint::detect_parse_uint;
+        // Validation depends on the keyword's wire width, including the
+        // maximum legal operand of strict comparisons and bit masks.
+        let comparison = match max {
+            255 => detect_parse_uint::<u8>(s).map(|(_, n)| n.widen()),
+            65535 => detect_parse_uint::<u16>(s).map(|(_, n)| n.widen()),
+            4294967295 => detect_parse_uint::<u32>(s).map(|(_, n)| n.widen()),
+            _ => detect_parse_uint::<u64>(s).map(|(_, n)| n),
+        }.ok().with_context(|| format!("invalid integer comparison {s}"))?;
+        ensure!(comparison.arg1 <= max && comparison.arg2 <= max, "number too large");
+        Ok(comparison)
+    }
+
+    fn parse(s: &str) -> Result<Self> {
+        Self::parse_bound(s, 255)
+    }
+
+    pub(crate) fn matches(&self, n: u64) -> bool {
+        crate::uint::detect_match_uint(self, n)
+    }
+}
+
+pub(crate) fn window_scale(data: &[u8]) -> Option<u8> {
+    tcp_option(data, 3, 3).map(|v| v[0].min(14))
+}
+
+pub(crate) use crate::decode::tcp_option;
+
+#[derive(Clone, Copy)]
+enum Buffer {
+    PgsqlQuery,
+    DceStub,
+    FileMagic,
+    Smb(&'static str),
+    DceFrame(&'static str),
+    IpHeader(bool),
+    Address(bool),
+    Ldap(crate::ldap::Buffer),
+    EnipFrame(&'static str),
+    EnipName(bool),
+    RfbName,
+    RfbFrame,
+    Nfs,
+    NfsName,
+    Dnp3,
+    Template,
+    Imap(&'static str),
+    Datagram(&'static str),
+    Ftp(&'static str),
+    Email(&'static str),
+    Mqtt(&'static str),
+    Sip(&'static str),
+    Ssh(crate::ssh::Buffer),
+    Tls(crate::tls::Buffer),
+    Telnet(&'static str),
+    Websocket(crate::websocket::Part),
+    Ike(crate::ike::Buffer),
+    Krb(bool),
+    Quic(crate::quic::Field),
+    Http(crate::http::Buffer),
+    Payload,
+    SctpData,
+    Header(Option<Protocol>),
+    Dns(crate::dns_detect::Buffer),
+}
+
+impl Buffer {
+    fn transformable(self) -> bool {
+        matches!(self, Self::Http(_) | Self::Sip(_) | Self::Email(_) | Self::Dns(_) |
+            Self::Ssh(_) | Self::Tls(_) | Self::Ike(_) | Self::Krb(_) | Self::Websocket(_))
+    }
+}
+
+struct Extraction {
+    source: Box<str>,
+    pattern: suricata_pcre::Regex,
+}
+
+impl PartialEq for Extraction {
+    fn eq(&self, other: &Self) -> bool { self.source == other.source }
+}
+
+// A size test bound to a repeated record has to see the exact bytes
+// inspected by its contents. Keep its source position for rule analysis.
+struct RecordSize {
+    test: Comparison,
+    position: usize,
+}
+
+impl RecordSize {
+    fn matches(&self, len: u64) -> bool { self.test.matches(len) }
+}
+
+struct Content {
+    shifts: Option<Box<spm::Shifts>>,
+    attempts: u32,
+    minimum_calls: u32,
+    inspection_group: Option<usize>,
+    view_order: usize,
+    // A repeated file.data selector starts a separate inspection buffer.
+    file_instance: usize,
+    replacement: Option<std::sync::Arc<[u8]>>,
+    rawbytes: bool,
+    fast_pattern: bool,
+    fast_slice: Option<(u16, u16)>,
+    explicit_prefilter: bool,
+    only: bool,
+    offset_set: bool,
+    decoded_size: Option<Box<RecordSize>>,
+    side: Option<bool>,
+    modifiers: Option<Box<sequence::Modifiers>>,
+    following: Vec<Content>,
+    literal_pcre: bool,
+    pattern: Option<Box<suricata_pcre::Regex>>,
+    transforms: Transforms,
+    negative: bool,
+    or_absent: bool,
+    buffer: Buffer,
+    bytes: Vec<u8>,
+    offset: usize,
+    depth: Option<usize>,
+    nocase: bool,
+    start: bool,
+    end: bool,
+}
+
+fn last_literal(conditions: &mut [Condition]) -> Option<&mut Content> {
+    conditions.iter_mut().rev().find_map(|condition| match condition {
+        Condition::Content(c) if !c.bytes.is_empty() && !c.literal_pcre => Some(c),
+        _ => None,
+    })
+}
+
+impl Content {
+    fn parse(value: &str, buffer: Buffer) -> Result<Self> {
+        let negative = value.starts_with('!');
+        let bytes = content::parse(value)?;
+        Ok(Self { negative, ..Self::new(buffer, bytes) })
+    }
+
+    fn new(buffer: Buffer, bytes: Vec<u8>) -> Self {
+        Self { shifts: None, attempts: settings::DEFAULT_LIMIT - 1, minimum_calls: 0, inspection_group: None, view_order: 0,
+            file_instance: 0, replacement: None, rawbytes: false, fast_pattern: false, fast_slice: None, explicit_prefilter: false, only: false, offset_set: false, decoded_size: None, side: None, modifiers: None, following: Vec::new(), literal_pcre: false, pattern: None, transforms: Transforms::default(),
+            negative: false, or_absent: false, buffer, bytes, offset: 0, depth: None, nocase: false, start: false, end: false }
+    }
+
+    fn matches(&self, data: &[u8]) -> bool {
+        self.matches_with_bytes(data, &mut ByteValues::default())
+    }
+
+    fn fast_bytes(&self) -> &[u8] {
+        match self.fast_slice {
+            Some((offset, length)) => &self.bytes[usize::from(offset)..usize::from(offset) + usize::from(length)],
+            None => &self.bytes,
+        }
+    }
+
+    fn matches_with_bytes(&self, data: &[u8], values: &mut ByteValues) -> bool {
+        self.matches_at(data, 0, values)
+    }
+
+    fn matches_at(&self, data: &[u8], base: usize, values: &mut ByteValues) -> bool {
+        let data = self.transforms.apply_with_values(data, values);
+        sequence::window_matches(self, &data, base, values)
+    }
+
+    fn matches_frame(&self, frame: &suricata_htp::native::Frame, values: &mut ByteValues) -> bool {
+        self.matches_frame_from(frame, 0, values)
+    }
+
+    fn matches_frame_from(&self, frame: &suricata_htp::native::Frame, cursor: usize,
+            values: &mut ByteValues) -> bool {
+        if !frame.retained() { return false }
+        // The inspection cursor indexes retained bytes. Absolute
+        // offsets include all missing ranges before the current block.
+        let mut start = cursor;
+        let mut missing = 0;
+        for &(end, gap) in frame.gaps.iter().chain([&(frame.data.len(), 0)]) {
+            if start < end && (!self.start || start + missing == 0) &&
+                    (!self.end || end == frame.data.len()) &&
+                    self.matches_at(&frame.data[start..end], start + missing, values) != self.negative {
+                return !self.negative
+            }
+            start = start.max(end);
+            missing += gap;
+        }
+        self.negative
+    }
+
+    fn matches_window(&self, data: &[u8], base: usize, new: &std::ops::Range<usize>) -> bool {
+        if self.minimum_calls >= self.attempts { return false }
+        let from = self.offset.saturating_sub(base).max((new.start + 1).saturating_sub(self.bytes.len()));
+        let to = self.depth.map_or(data.len(), |d| self.offset.saturating_add(d).saturating_sub(base).min(data.len()));
+        let Some(slice) = data.get(from..to) else { return false };
+        spm::search(slice, &self.bytes, self.nocase, self.shifts.as_deref()).take_while(|i| from + i < new.end).any(|i| {
+            (!self.start || base + from + i == 0) && (!self.end || from + i + self.bytes.len() == data.len())
+        })
+    }
+}
+
+const PHASES: [&str; 3] = ["setup", "established", "closing"];
+
+fn session_phases(value: &str) -> Result<u8> {
+    ensure!(value.len() <= 32, "tcp.session argument too long ({} > 32)", value.len());
+    let mut mask = 0;
+    for phase in value.split(',') {
+        let bit = 1 << PHASES.iter().position(|s| *s == phase)
+            .with_context(|| format!("tcp.session: unknown token \"{phase}\""))?;
+        ensure!(mask & bit == 0, "tcp.session: duplicate token \"{phase}\"");
+        mask |= bit;
+    }
+    Ok(mask)
+}
+
+fn session_matches(mask: u8, state: &str, established: bool) -> bool {
+    let phase = if established { 2 } else { 1 };
+    mask & phase != 0 || (mask & 4 != 0 && matches!(state,
+        "fin_wait1" | "fin_wait2" | "time_wait" | "last_ack" | "close_wait" | "closing"))
+}
+
+use crate::detect::flow::{self as counts, DetectFlowDir as FlowDirection};
+
+impl FlowDirection {
+    fn parse(v: &str) -> Result<Self> {
+        counts::detect_parse_flow_direction(v.trim()).ok().filter(|(rest, _)| rest.is_empty())
+            .map(|(_, dir)| dir).context("invalid flow counter direction")
+    }
+
+    fn matches(&self, flags: [bool; 2]) -> bool {
+        match self {
+            Self::DETECT_FLOW_TOSERVER => flags[0],
+            Self::DETECT_FLOW_TOCLIENT => flags[1],
+            Self::DETECT_FLOW_TOEITHER => flags[0] || flags[1],
+            Self::DETECT_FLOW_TOBOTH => flags[0] && flags[1],
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::DETECT_FLOW_TOSERVER => "toserver",
+            Self::DETECT_FLOW_TOCLIENT => "toclient",
+            Self::DETECT_FLOW_TOEITHER => "either",
+            Self::DETECT_FLOW_TOBOTH => "both",
+        }
+    }
+}
+
+fn flow_count(key: &str, value: &str) -> Result<Condition> {
+    let direction = key.split_once('_').map(|(_, suffix)| FlowDirection::parse(suffix)).transpose()?;
+    if key.starts_with("flow.bytes") {
+        let (_, test) = match direction {
+            Some(dir) => counts::detect_parse_flow_bytes_dir(value, dir),
+            None => counts::detect_parse_flow_bytes(value),
+        }.ok().context("invalid flow byte count")?;
+        Ok(Condition::FlowCount { bytes: true, dir: test.dir, count: test.byte_data })
+    } else {
+        let (_, test) = match direction {
+            Some(dir) => counts::detect_parse_flow_pkts_dir(value, dir),
+            None => counts::detect_parse_flow_pkts(value),
+        }.ok().context("invalid flow packet count")?;
+        Ok(Condition::FlowCount { bytes: false, dir: test.dir, count: test.pkt_data.widen() })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LengthKeyword { Buffer, Uri }
+
+struct Entropy {
+    test: crate::detect::entropy::DetectEntropyData,
+    transforms: Transforms,
+    name: &'static str,
+}
+
+impl Entropy {
+    fn matches(&self, flow: Option<&crate::flow::Flow>, bytes: &[u8]) -> bool {
+        if bytes.is_empty() { return false }
+        let Some((value, matched)) = self.test.evaluate(&self.transforms.apply(bytes)) else { return false };
+        if let Some(flow) = flow {
+            let mut values = flow.vars.entropy.borrow_mut();
+            if let Some(entry) = values.iter_mut().find(|(name, _)| *name == self.name) {
+                entry.1 = value;
+            } else {
+                values.push((self.name, value));
+            }
+        }
+        matched
+    }
+}
+
+struct Variable {
+    packet: bool,
+    name: String,
+    bytes: Vec<u8>,
+}
+
+impl Variable {
+    fn parse(packet: bool, value: &str) -> Result<Self> {
+        let (name, pattern) = value.rsplit_once(',').context("expected variable name and content")?;
+        ensure!(!name.is_empty() && (packet || (name.len() < 64 && pattern.len() < 64)),
+            "invalid variable match");
+        let quoted;
+        let text = if pattern.starts_with('"') { pattern } else {
+            quoted = format!("\"{pattern}\"");
+            &quoted
+        };
+        let bytes = Content::parse(text, Buffer::Payload)?.bytes;
+        Ok(Self { packet, name: name.into(), bytes })
+    }
+
+    fn matches(&self, flow: Option<&crate::flow::Flow>, packet: Option<&crate::variables::PacketVars>) -> bool {
+        let vars = flow.map(|f| &f.vars);
+        let data = if self.packet {
+            packet.and_then(|p| p.get(&self.name))
+                .or_else(|| vars?.packet.as_ref()?.get(&self.name))
+        } else {
+            vars.and_then(|v| v.strings.get(&self.name))
+        };
+        data.is_some_and(|d| spm::offsets(d, &self.bytes, false).next().is_some())
+    }
+}
+
+enum Condition {
+    Entropy(Buffer, Box<Entropy>),
+    Elephant(FlowDirection, bool),
+    Dataset(Buffer, dataset::Test),
+    FlowStart,
+    Session(u8),
+    AnalysisTest(&'static str),
+    Mqtt(crate::mqtt::Field),
+    PgsqlEvent(String),
+    SshEvent(&'static str),
+    SshSize(Comparison),
+    SshBufferSize(crate::ssh::Buffer, Comparison, Transforms),
+    FrameSize(Buffer, Comparison),
+    DceIface(crate::dcerpc::detect::DCEIfaceData),
+    DceOp(crate::dcerpc::detect::DCEOpnumData),
+    DceSize(Comparison),
+    EnipSize(&'static str, Comparison),
+    RfbEvent(&'static str),
+    QuicEvent(&'static str),
+    RfbType(crate::uint::DetectUintData<u32>),
+    RfbResult(crate::uint::DetectUintData<u32>),
+    RfbSize(Comparison),
+    Nfs(crate::nfs::Field),
+    Pop3(&'static str),
+    Websocket(crate::websocket::Field),
+    Ike(crate::ike::Field),
+    Krb(crate::krb::Field),
+    Ldap(crate::ldap::Field),
+    Enip(crate::enip::Field),
+    Modbus(crate::modbus::Field),
+    Dnp3(crate::dnp3::Field),
+    ImapEvent(u8),
+    DatagramSize(&'static str, Comparison),
+    DatagramAbsent(&'static str),
+    Datagram(crate::datagram::Field),
+    Dhcp(crate::dhcp::Field),
+    FtpMode(bool),
+    FtpReceived(bool),
+    FtpPort(Comparison),
+    FtpEvent(String),
+    SipEvent(crate::sip::ParseEvent),
+    SmtpEvent(String),
+    HeaderPattern { response: bool, pattern: suricata_pcre::Regex, capture: Option<String> },
+    FileHash(FileHash),
+    HttpEvent(crate::http::EventCode),
+    Http2(crate::http2::Test),
+    Version(u16),
+    SslVersion(crate::tls::Versions),
+    SslState(crate::tls::HandshakeTest),
+    TlsEvent(crate::tls::Diagnostic),
+    TlsState(usize, usize, char),
+    ChainLength(Comparison),
+    CertValidity(crate::tls::Validity),
+    EmailSize(&'static str, Comparison),
+    BufferSize(crate::http::Buffer, Comparison, Transforms, LengthKeyword),
+    HttpAbsent(crate::http::Buffer),
+    Ip(ip::Field),
+    Rpc(rpc::Call),
+    EngineEvent(String),
+    Variable(Variable),
+    IgmpType(Comparison),
+    Sctp(crate::sctp::Field),
+    FileSize(Option<bool>, Comparison),
+    Dns(crate::dns_detect::Field),
+    DnsAbsent(crate::dns_detect::Buffer),
+    Reverse(bool),
+    Established(bool),
+    TlsSize(crate::tls::Buffer, RecordSize, Transforms),
+    DnsSize(crate::dns_detect::Buffer, RecordSize, Transforms),
+    FlowAge(crate::uint::DetectUintData<u32>),
+    DetectionEvent(crate::app_proto::Event),
+    FlowCount { bytes: bool, dir: FlowDirection, count: Comparison },
+    Flags(crate::uint::DetectUintData<u8>),
+    WindowScale(Comparison),
+    Mss(crate::uint::DetectUintData<u16>),
+    Window(crate::uint::DetectUintData<u16>),
+    Ack(crate::uint::DetectUintData<u32>),
+    Seq(crate::uint::DetectUintData<u32>),
+    Size(Comparison),
+    Ttl(Comparison),
+    Template(crate::uint::DetectUintData<u8>),
+    Plugin(Box<plugin::Test>),
+    IpOption(Option<u8>),
+    VlanCount(Comparison),
+    Vlan(crate::uint::DetectUintArrayData<u16>),
+    Type(Comparison),
+    Code(Comparison),
+    Id(crate::uint::DetectUintData<u16>),
+    Sequence(crate::uint::DetectUintData<u16>),
+    Content(Content),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action { Pass, Drop, Alert }
+
+impl Action {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Drop => "drop",
+            Self::Alert => "alert",
+        }
+    }
+}
+
+pub use crate::stream_events::StreamEvents;
+
+// Fixed when the complete rule group is installed. Keep separate
+// widths for passive inspection and simulated or live IPS actions.
+struct StreamPlan {
+    width: [Option<usize>; 2],
+    compound: bool,
+    bounded: bool,
+}
+
+pub struct Rule {
+    stream_plan: Option<StreamPlan>,
+    detection: std::sync::Arc<settings::Settings>,
+    // An application name in the header can constrain a raw stream rule
+    // without selecting a transaction buffer.
+    pub(crate) app_payload: bool,
+    // A protocol name in a packet signature does not imply a
+    // transaction test. Resolve this once after parsing the options.
+    http_packet: bool,
+    tls_packet: bool,
+    packet_app: Option<crate::app_proto::App>,
+    pub script: Option<crate::lua::Script>,
+    app_phase: Option<usize>,
+    h2_global: Option<bool>,
+    pub tags: Vec<crate::tag::Tag>,
+    pub tenant: Option<u32>,
+    pub action: Action,
+    pub reject: Option<crate::verdict::Reject>,
+    protocol_prefilter: bool,
+    stream_prefilter: bool,
+    smb_version: Option<u8>,
+    smb_event: Option<String>,
+    pub mark: crate::verdict::Mark,
+    replaces: bool,
+    pub config_action: bool,
+    pub disable_tx_log: bool,
+    pub explicit_alert: bool,
+    pub noalert: bool,
+    pub bypass: bool,
+    pub pre_stream: bool,
+    pub suppress: Vec<crate::threshold::Suppress>,
+    pub threshold: Option<crate::threshold::Filter>,
+    pub scope: Option<bool>,
+    pub tx_set: Vec<String>,
+    tx_required: Vec<String>,
+    pub hosts: Vec<crate::hostbits::Operation>,
+    pub stream_events: StreamEvents,
+    pub decode_event: Option<String>,
+    pub ftp_command: Option<String>,
+    ftp_bounce: bool,
+    pub filestore: bool,
+    pub store_scope: Option<StoreScope>,
+    pub tls_store: bool,
+    pub magic_file: Option<std::sync::Arc<str>>,
+    legacy_magic: bool,
+    rawbytes_pcre: bool,
+    fast_pattern_only: bool,
+    pub tls_frame: Option<&'static str>,
+    pub nfs_frame: Option<&'static str>,
+    pub ssh_frame: Option<&'static str>,
+    pub smtp_frame: Option<&'static str>,
+    smtp_base64: bool,
+    frame_filter: Option<frame_options::Selector>,
+    pub dns_frame: bool,
+    pub frame: Option<crate::http2::Section>,
+    pub(crate) rank: usize,
+    pub gid: u32,
+    pub priority: i32,
+    pub(crate) header: Header,
+    pub sid: u32,
+    pub rev: u32,
+    pub message: String,
+    pub category: String,
+    pub vars: crate::variables::Operations,
+    pub target: Option<bool>,
+    pub references: Vec<String>,
+    pub metadata: BTreeMap<String, Vec<String>>,
+    pub(crate) source: Option<String>,
+    captures: Option<Box<crate::variables::Captures>>,
+    conditions: Vec<Condition>,
+}
+
+pub(crate) fn rule_options(input: &str) -> impl Iterator<Item = &str> {
+    let mut escaped = false;
+    input.trim_end().split_terminator(move |ch| {
+        let split = ch == ';' && !escaped;
+        escaped = ch == '\\';
+        split
+    }).map(str::trim)
+}
+
+// ByteExtractStringUint32 accepts a decimal prefix up to 23 bytes
+// including the sign and trailing text. SID and rev also reject zero.
+fn signature_number(value: &str) -> Result<u32> {
+    ensure!(value.len() <= 23, "signature number too long");
+    let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let len = unsigned.bytes().take_while(u8::is_ascii_digit).count();
+    let number = unsigned[..len].parse::<u64>()?;
+    Ok(u32::try_from(if value.starts_with('-') { number.wrapping_neg() } else { number })?)
+}
+
+fn signature_priority(value: &str) -> Result<i32> {
+    ensure!(!value.is_empty() && value.len() < 128 && value.bytes().all(|c| c.is_ascii_digit()),
+        "invalid priority");
+    // The reference stores the result of strtol in a signed int.
+    Ok(value.parse::<i64>().unwrap_or(i64::MAX) as i32)
+}
+
+fn quoted_message(s: &str) -> Result<String> {
+    let text = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).context("expected quoted text")?;
+    let mut result = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => result.push(chars.next().context("unsupported rule escape")?),
+            c => result.push(c),
+        }
+    }
+    Ok(result)
+}
+
+impl Condition {
+    // A protocol qualifier selects a detected flow. These conditions
+    // still operate on the packet and do not require a transaction.
+    fn packet_test(&self) -> bool {
+        matches!(self, Self::Reverse(_) | Self::Established(_) | Self::Size(_) |
+            Self::Flags(_) | Self::Ttl(_) | Self::Ip(_) | Self::IpOption(_) |
+            Self::Seq(_) | Self::Ack(_) | Self::Mss(_) | Self::Window(_) | Self::WindowScale(_) |
+            Self::AnalysisTest("flow") |
+            Self::Vlan(..) | Self::VlanCount(_) | Self::FlowAge(_) | Self::FlowCount { .. } |
+            Self::Content(Content { buffer: Buffer::Address(_) | Buffer::Header(_) |
+                Buffer::IpHeader(_), .. }) | Self::Dataset(Buffer::Address(_), _))
+    }
+
+    fn header_instance(&self) -> Option<bool> {
+        let field = match self {
+            Self::Content(Content { buffer: Buffer::Http(field), .. }) |
+            Self::Dataset(Buffer::Http(field), _) | Self::Entropy(Buffer::Http(field), _) |
+            Self::BufferSize(field, ..) | Self::HttpAbsent(field) => *field,
+            _ => return None,
+        };
+        match field {
+            crate::http::Buffer::RequestHeader => Some(false),
+            crate::http::Buffer::ResponseHeader => Some(true),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct StoreScope {
+    pub directions: [bool; 2],
+    pub flow: bool,
+}
+
+impl StoreScope {
+    fn parse(options: &str) -> Result<Option<Self>> {
+        if options.is_empty() { return Ok(None) }
+        // DetectFilestoreSetup accepts up to three bounded words. An
+        // unrecognized word leaves the corresponding default unchanged.
+        let options = options.to_ascii_lowercase();
+        let mut fields = options.split(',').map(str::trim);
+        ensure!(fields.clone().count() <= 3 && fields.clone().all(|v|
+            (1..32).contains(&v.len()) && v.bytes().all(|b| (b'A'..=b'z').contains(&b))),
+            "invalid filestore options");
+        let direction = match fields.next() {
+            Some("both") => Some([true, true]),
+            Some("to_server" | "request") => Some([true, false]),
+            Some("to_client" | "response") => Some([false, true]),
+            _ => None,
+        };
+        let flow = match fields.next() {
+            // File scope always marks the matching file by id, even
+            // when the packet direction differs from the option.
+            Some("file") => return Ok(None),
+            Some("flow" | "ssn") => true,
+            Some("tx") => false,
+            _ if direction.is_some() => false,
+            _ => return Ok(None),
+        };
+        let directions = direction.unwrap_or([true, true]);
+        Ok(Some(Self { directions, flow }))
+    }
+}
+
+impl Rule {
+    #[cfg(test)]
+    pub(crate) fn parse(line: &str) -> Result<Self> {
+        Self::compile(line, &BTreeMap::new())
+    }
+
+    pub(crate) fn compile(line: &str, vars: &BTreeMap<String, String>) -> Result<Self> {
+        Self::compile_at(line, vars, Path::new("."), false, &mut Catalog::load(vars, None)?)
+    }
+
+    pub(crate) fn compile_at(line: &str, vars: &BTreeMap<String, String>, dir: &Path, analysis: bool,
+                             catalog: &mut Catalog) -> Result<Self> {
+        Self::compile_hook(line, vars, dir, analysis, catalog, None)
+    }
+
+    pub(crate) fn compile_hook(line: &str, vars: &BTreeMap<String, String>, dir: &Path,
+                               analysis: bool, catalog: &mut Catalog, firewall_request: Option<bool>) -> Result<Self> {
+        let request = firewall_request.unwrap_or(false);
+        let (header, options) = line.split_once('(').context("missing options")?;
+        let (action, header) = header.trim().split_once(char::is_whitespace).context("missing action")?;
+        let (action, scope) = match action.split_once(':') {
+            Some((name, scope @ ("flow" | "packet"))) if matches!(name, "drop" | "pass") ||
+                    crate::verdict::Reject::parse(name).is_some() => (name, Some(scope == "flow")),
+            _ => (action, None),
+        };
+        let config_action = matches!(action, "config" | "config:packet");
+        let reject = crate::verdict::Reject::parse(action);
+        let action = match action {
+            _ if reject.is_some() => Action::Drop,
+            "alert" | "config" | "config:packet" => Action::Alert, "drop" => Action::Drop, "pass" => Action::Pass,
+            _ => bail!("unsupported action {action}"),
+        };
+        let smtp_port = header.split_whitespace().next() == Some("tcp") &&
+            matches!(header.split_whitespace().last(), Some("25" | "587" | "2525"));
+        let hook = header.trim_start().strip_prefix("tcp:pre_stream")
+            .filter(|tail| tail.starts_with(char::is_whitespace));
+        let pre_stream = hook.is_some();
+        let flow_start = header.trim_start().split_once(char::is_whitespace).and_then(|(name, rest)| {
+            let proto = name.strip_suffix(":flow_start")?;
+            matches!(proto, "tcp" | "ip" | "udp" | "icmp" | "icmpv6" | "sctp").then(|| format!("{proto} {rest}"))
+        });
+        let mut app_phase = None;
+        let mut h2_global = None;
+        let phase = header.split_once(char::is_whitespace).and_then(|(proto, rest)| match proto {
+            name if name.starts_with("http2:") || name.starts_with("doh2:") => {
+                let (name, phase) = name.split_once(':')?;
+                let (scope, phase) = phase.split_once(':')?;
+                let global = match scope { "global" => true, "stream" => false, _ => return None };
+                let (dir, index) = (0..2).find_map(|dir| {
+                    let phases: &[&str] = if global { &crate::firewall::H2_GLOBAL[dir] }
+                        else { &crate::firewall::H2_STREAM[dir] };
+                    phases.iter().position(|p| *p == phase).map(|pos| (dir, pos))
+                })?;
+                h2_global = Some(global);
+                app_phase = Some(index);
+                Some((name, dir == 1, rest))
+            }
+            name if name.starts_with("http1:") => {
+                let (_, phase) = name.split_once(':')?;
+                let (side, stage) = phase.split_once('_')?;
+                let reverse = match side { "request" => false, "response" => true, _ => return None };
+                app_phase = Some(match stage {
+                    "started" => 1,
+                    "line" => 2,
+                    "headers" => 3,
+                    "body" => 4,
+                    "trailer" => 5,
+                    "complete" => 6,
+                    _ => return None,
+                });
+                Some(("http1", reverse, rest))
+            }
+            _ => {
+                let (name, phase) = proto.split_once(':')?;
+                let (dir, index) = crate::inventory::hook_index(name, phase)?;
+                app_phase = Some(index);
+                Some((name, dir == 1, rest))
+            }
+        });
+        let normalized = hook.map(|tail| format!("tcp{tail}")).or_else(|| flow_start.clone())
+            .or_else(|| phase.map(|(name, _, rest)| format!("{name} {rest}")));
+        let header = normalized.as_deref().unwrap_or(header);
+        let name = header.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+        let generic_ip = matches!(name.as_str(), "ip" | "ip4" | "ip6" | "ipv4" | "ipv6");
+        let mut parsed = Header::parse(header, vars)?;
+        // tcp.session requires a packet. An application header restricts
+        // the flow protocol but does not select a transaction or buffer.
+        if parsed.proto.is_none_or(|p| p == Protocol::Tcp) && parsed.stream.is_none() &&
+                !parsed.plain_tcp && !parsed.paired && normalized.is_none() &&
+                !matches!(name.as_str(), "arp" | "ether" | "pkthdr" | "mdns") &&
+                rule_options(options).any(|s| s.split_once(':').is_some_and(|(key, _)|
+                    key.trim().eq_ignore_ascii_case("tcp.session"))) {
+            if generic_ip {
+                parsed.proto = Some(Protocol::Tcp);
+            } else {
+                let test = crate::app_proto::Test::parse_with(&format!("{name},final"), &[], vars)?;
+                let (_, endpoints) = header.trim_start().split_once(char::is_whitespace).context("missing endpoints")?;
+                parsed = Header::parse(&format!("tcp {endpoints}"), vars)?;
+                parsed.protocols.push(test);
+            }
+        }
+        let frame_filter = frame_options::bind(&mut parsed, &name, header, options, vars)?;
+        let inferred_at = inference::infer(&mut parsed, &name, generic_ip, options)?;
+        let header = parsed;
+        let proto = header.proto;
+        // SigParseBasics removes all trailing delimiters. The loader
+        // diagnoses missing parentheses, but the option list still
+        // needs its final unescaped semicolon.
+        let options = options.trim_end_matches(|ch: char| ch == ')' || ch.is_ascii_whitespace());
+        if !options.strip_suffix(';').is_some_and(|body|
+                !body.ends_with('\\')) {
+            return Err(content::invalid("detect-parse", r#"no terminating ";" found"#))
+        }
+        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, decode_event: None, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: None, mark: Default::default(), replaces: false, config_action, disable_tx_log: false, explicit_alert: false, noalert: config_action, bypass: false, pre_stream, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
+        if flow_start.is_some() { rule.conditions.push(Condition::FlowStart); }
+        if let Some((_, reverse, _)) = phase { rule.conditions.push(Condition::Reverse(reverse)); }
+        if rule.header.pkthdr && action == Action::Pass { rule.noalert = true; }
+        let mut explicit_message = false;
+        let mut explicit_priority = false;
+        let mut classified = false;
+        let mut byte_names = Vec::new();
+        let mut byte_widths = Vec::new();
+        let mut dynamic_prefilter = false;
+        let mut flow_seen = false;
+        let mut smtp_request = false;
+        let mut flow_direction = phase.map(|(_, reverse, _)| reverse);
+        let mut buffer = Buffer::Payload;
+        let mut file_instance = 0;
+        let mut side = None;
+        let mut tls_buffers = Vec::new();
+        let mut transforms = Transforms::default();
+        let mut pending = false;
+        let mut frame_seen = false;
+        let mut or_absent = false;
+        let mut datasets: Vec<(Buffer, dataset::Test)> = Vec::new();
+        let mut decoder: Option<Content> = None;
+        let mut decoded_size = None;
+        for (position, option) in rule_options(options).enumerate() {
+            if option.is_empty() { return Err(content::invalid("detect-parse", "unknown rule keyword ''.")) }
+            // Keyword names are case-insensitive, their arguments are not.
+            let key = option.split_once(':').map_or(option, |(key, _)| key);
+            let normalized;
+            let option = if key.bytes().any(|b| b.is_ascii_uppercase()) {
+                normalized = format!("{}{}", key.to_ascii_lowercase(), &option[key.len()..]);
+                normalized.as_str()
+            } else { option };
+            let option = crate::keywords::canonical(option).unwrap_or(option);
+            let shortened;
+            let option = if let Some(("frame", arg)) = option.split_once(':') {
+                if frame_filter.is_some() {
+                    ensure!(!pending && !frame_seen && rule.conditions.iter().all(|c|
+                        matches!(c, Condition::Reverse(_) | Condition::Established(_))), "expected one frame selector");
+                    frame_seen = true;
+                    buffer = Buffer::Payload;
+                    pending = true;
+                    continue
+                }
+                let arg = arg.trim();
+                let local = if rule.header.mqtt { arg.strip_prefix("mqtt.") }
+                    else if rule.header.sip { arg.strip_prefix("sip.") }
+                    else { None };
+                if let Some(local) = local {
+                    shortened = format!("frame:{local}");
+                    shortened.as_str()
+                } else if arg == "stream" && rule.header.http && rule.header.http_version != Some(2) {
+                    "frame:http1.stream"
+                } else if arg == "pdu" && rule.header.imap {
+                    "frame:imap.pdu"
+                } else if let Some(dns) = rule.header.dns.filter(|_| arg == "pdu") {
+                    shortened = format!("frame:{}.pdu", dns.name());
+                    shortened.as_str()
+                } else { option }
+            } else { option };
+            let (option, direction) = match option.split_once(':') {
+                Some((name, arg)) if arg.trim().is_empty() && !direction::selector(name.trim()) &&
+                        crate::http::Buffer::parse(name.trim()).is_some() => (name.trim(), None),
+                Some((name, arg)) if direction::selector(name.trim()) => {
+                    if flow_seen && flow_direction.is_none() {
+                        return Err(content::invalid("detect-parse", "contradictory directions"))
+                    }
+                    let (direction, _) = direction::setup(arg, true, rule.header.paired,
+                        &mut flow_direction, &mut rule.conditions)?;
+                    (name.trim(), direction)
+                }
+                Some((name, _)) if crate::tls::Buffer::parse(name.trim()).is_some() ||
+                        crate::http::Buffer::parse(name.trim()).is_some() => {
+                    return Err(content::invalid("detect-parse",
+                        format!("unexpected option to {} keyword: '{}'", name.trim(), name.trim())))
+                }
+                _ => (option, None),
+            };
+            if matches!(option.split(':').next(), Some("ssh.protoversion" | "ssh.softwareversion")) {
+                bail!("ssh.softwareversion is obsolete, use now ssh.software");
+            }
+            if matches!(option, "tls_cert_valid" | "tls_cert_expired") {
+                ensure!(proto == Some(Protocol::Tcp), "certificate validity requires TLS");
+                rule.header.tls = true;
+                rule.conditions.push(Condition::CertValidity(
+                    crate::tls::Validity::Expired(option == "tls_cert_expired")));
+                continue;
+            }
+            if option == "file.magic" || option.starts_with("filemagic:") {
+                ensure!(rule.header.smb || rule.header.http || rule.header.plain_tcp ||
+                    rule.header.transfer || rule.header.smtp || rule.header.nfs,
+                    "file magic requires a file-capable protocol");
+                if rule.header.plain_tcp && !rule.header.smb { rule.header.http = true; }
+                rule.magic_file = Some(vars.get("magic-file").map_or("", String::as_str).into());
+                if let Some(value) = option.strip_prefix("filemagic:") {
+                    ensure!(!pending || matches!(buffer, Buffer::FileMagic), "sticky buffer without content");
+                    let mut content = Content::parse(value.trim(), Buffer::FileMagic)?;
+                    content.bytes.make_ascii_lowercase();
+                    content.nocase = true;
+                    content.side = side;
+                    rule.legacy_magic = true;
+                    rule.conditions.push(Condition::Content(content));
+                    pending = false;
+                } else {
+                    ensure!(!pending, "sticky buffer without content");
+                    buffer = Buffer::FileMagic;
+                    side = direction;
+                    pending = true;
+                }
+                continue;
+            }
+            if option == "filestore" || option.starts_with("filestore:") {
+                ensure!(!rule.filestore && action == Action::Alert && (rule.header.nfs || rule.header.smb ||
+                    rule.header.transfer || rule.header.smtp ||
+                    (proto == Some(Protocol::Tcp) && (rule.header.http || rule.header.plain_tcp))),
+                    "expected a file-capable protocol for filestore");
+                if let Some(options) = option.strip_prefix("filestore:") {
+                    let scope = StoreScope::parse(options)?;
+                    ensure!(scope.is_none() || rule.header.http || rule.header.plain_tcp || rule.header.smtp,
+                        "directional filestore requires HTTP or SMTP");
+                    rule.store_scope = scope;
+                }
+                rule.filestore = true;
+                continue;
+            }
+            if option == "base64_decode" && rule.smtp_frame.is_some() {
+                ensure!(!rule.smtp_base64, "duplicate base64_decode");
+                rule.smtp_base64 = true;
+                continue;
+            }
+            if option == "base64_data" {
+                if rule.smtp_base64 { continue }
+                let source = decoder.as_ref().context("base64_data requires base64_decode")?;
+                buffer = source.buffer;
+                side = source.side;
+                file_instance = source.file_instance;
+                transforms = source.transforms.clone();
+                pending = true;
+                continue;
+            }
+            let (key, args) = option.split_once(':').unwrap_or((option, ""));
+            // A match on the original sticky buffer may be followed by
+            // its first transformed view. Once that view has been used,
+            // a new chain requires another explicit selector.
+            let can_transform = pending || transforms.is_empty();
+            if matches!(key, "gunzip" | "zlib_deflate") {
+                ensure!(can_transform && buffer.transformable(), "expected a sticky inspection buffer");
+                transforms.push(Step::Expand(encoded::Compression::parse(key, args.trim())?))?;
+                pending = true;
+                continue;
+            }
+            if matches!(key, "base64_decode" | "from_base64") {
+                let legacy = key == "base64_decode";
+                let settings = encoded::Settings::parse(args.trim(), legacy)?;
+                if legacy && matches!(buffer, Buffer::Payload) {
+                    if let Some(Condition::Content(c)) = rule.conditions.last() {
+                        if matches!(c.buffer, Buffer::Http(_)) { buffer = c.buffer; side = c.side; }
+                    }
+                }
+                ensure!(((can_transform && buffer.transformable()) || (legacy && matches!(buffer, Buffer::Http(_) | Buffer::Dns(_))) ||
+                    rule.smtp_frame.is_some() ||
+                    (legacy && matches!(buffer, Buffer::Payload) && (rule.header.smtp || !rule.app_protocol()))) &&
+                    transforms.decode.is_none(), "unsupported Base64 buffer or transform chain");
+                if legacy {
+                    // base64_decode is an inspection operation. Only
+                    // base64_data switches the target for later content.
+                    decoder.get_or_insert_with(|| {
+                        let mut source = Content::new(buffer, Vec::new());
+                        source.side = side;
+                        source.file_instance = file_instance;
+                        source.transforms = transforms.clone();
+                        source.transforms.decode = Some(settings);
+                        source
+                    });
+                    pending = false;
+                } else {
+                    transforms.push(Step::Decode(settings))?;
+                    pending = true;
+                }
+                continue;
+            }
+            if option == "pkt_data" && !pending {
+                transforms = Transforms::default();
+                buffer = Buffer::Payload;
+                side = None;
+                continue;
+            }
+            if matches!(option, "tls.store" | "tls_store") {
+                ensure!(proto == Some(Protocol::Tcp) && !rule.tls_store, "expected TCP for TLS certificate storage");
+                rule.header.tls = true;
+                rule.tls_store = true;
+                continue
+            }
+            if option == "alert" { rule.explicit_alert = true; rule.noalert = false; continue }
+            if matches!(option, "ip.src" | "ip.dst") && (rule.header.http || rule.header.dns.is_some() || !rule.app_protocol()) {
+                ensure!(!pending, "unused sticky buffer");
+                buffer = Buffer::Address(option == "ip.src");
+                transforms = Transforms::default();
+                pending = true;
+                continue;
+            }
+            if let Some(transform) = text::Transform::parse(option) {
+                ensure!(can_transform && buffer.transformable(), "expected a text buffer");
+                transforms.push(Step::Text(transform))?;
+                pending = true;
+                continue;
+            }
+            if option == "pkt_data" && rule.header.tftp { buffer = Buffer::Payload; continue }
+            if option == "ftpbounce" && proto == Some(Protocol::Tcp) {
+                rule.header.ftp = true;
+                rule.ftp_bounce = true;
+                continue;
+            }
+            if rule.header.transfer && matches!(option, "file.data" | "file_data" | "file.name") {
+                ensure!(!pending, "missing FTP data content");
+                buffer = Buffer::Ftp(if option == "file.name" { "name" } else { "data" });
+                pending = true;
+                continue;
+            }
+            if let Some(field) = ["ftp.command", "ftp.command_data", "ftp.reply", "ftp.completion_code"]
+                    .into_iter().find(|v| option == *v) {
+                ensure!(rule.header.ftp && !pending, "expected FTP buffer");
+                buffer = Buffer::Ftp(field);
+                pending = true;
+                continue;
+            }
+            if matches!(option, "smtp.helo" | "smtp.mail_from" | "smtp.rcpt_to") {
+                ensure!(rule.header.smtp && !pending, "expected SMTP envelope buffer");
+                smtp_request = true;
+                transforms = Transforms::default();
+                buffer = Buffer::Email(if option == "smtp.helo" { "smtp.helo" } else if option == "smtp.mail_from" { "smtp.mail_from" } else { "smtp.rcpt_to" });
+                pending = true;
+                continue;
+            }
+            if let Some(key) = ["from", "to", "cc", "subject", "date", "message_id", "x_mailer", "received", "url", "body_md5"]
+                .into_iter().find(|key| option.strip_prefix("email.") == Some(*key)) {
+                ensure!(rule.header.smtp && !pending, "expected SMTP buffer");
+                smtp_request = true;
+                transforms = Transforms::default();
+                buffer = Buffer::Email(match key { "x_mailer" => "x-mailer", "message_id" => "message-id", k => k });
+                pending = true;
+                continue;
+            }
+            if rule.header.mqtt {
+                if let Some(field) = crate::mqtt::buffer(option) {
+                    ensure!(!pending, "expected MQTT content");
+                    buffer = Buffer::Mqtt(field);
+                    pending = true;
+                    continue;
+                }
+                if let Some(field) = crate::mqtt::Field::parse(option)? {
+                    rule.conditions.push(Condition::Mqtt(field));
+                    continue;
+                }
+            }
+            if rule.header.pgsql && option == "pgsql.query" {
+                ensure!(!pending, "expected query content");
+                buffer = Buffer::PgsqlQuery;
+                pending = true;
+                continue;
+            }
+            let smb_field = match option {
+                "file.data" | "file_data" if rule.header.smb => Some("data"),
+                "file.name" if rule.header.smb => Some("filename"),
+                "smb.ntlmssp_user" => Some("user"),
+                "smb.ntlmssp_domain" => Some("domain"),
+                "smb.share" | "smb_share" => Some("share"),
+                "smb.named_pipe" | "smb_named_pipe" => Some("named_pipe"),
+                _ => None,
+            };
+            if let Some(field) = smb_field {
+                ensure!(!pending && (rule.header.smb || rule.header.plain_tcp), "expected SMB protocol");
+                rule.header.smb = true;
+                buffer = Buffer::Smb(field);
+                pending = true;
+                continue;
+            }
+            if matches!(option, "dcerpc.stub_data" | "dce_stub_data") {
+                ensure!(!pending && (rule.header.dcerpc || rule.header.smb || rule.header.plain_tcp), "expected DCE/RPC protocol");
+                rule.header.dcerpc = true;
+                buffer = Buffer::DceStub;
+                pending = true;
+                continue;
+            }
+            if option == "websocket.payload" {
+                ensure!(!pending, "unused sticky buffer");
+                transforms = Transforms::default();
+                pending = true;
+                rule.header.websocket = true;
+                buffer = Buffer::Websocket(crate::websocket::Part::Payload);
+                continue;
+            }
+            if option.starts_with("ike.") && !option.contains(':') {
+                ensure!(!pending, "unused sticky buffer");
+                transforms = Transforms::default();
+                pending = true;
+                rule.header.ike = true;
+                buffer = Buffer::Ike(crate::ike::Buffer::parse(option)?);
+                continue;
+            }
+            if matches!(option, "krb5.cname" | "krb5.sname") {
+                ensure!(!pending, "unused sticky buffer");
+                transforms = Transforms::default();
+                pending = true;
+                rule.header.krb = true;
+                buffer = Buffer::Krb(option == "krb5.cname");
+                continue;
+            }
+            if option.starts_with("ldap.") && !option.contains(':') {
+                ensure!(!pending, "unused sticky buffer");
+                transforms = Transforms::default();
+                pending = true;
+                rule.header.ldap = true;
+                buffer = Buffer::Ldap(crate::ldap::Buffer::parse(option)?);
+                continue;
+            }
+            if rule.header.enip && (option.starts_with("frame:") || matches!(option, "enip.product_name" | "enip.service_name")) {
+                ensure!(!pending, "unused sticky buffer");
+                buffer = match option {
+                    "enip.product_name" | "enip.service_name" => Buffer::EnipName(option == "enip.product_name"),
+                    "frame:enip.hdr" => Buffer::EnipFrame("hdr"),
+                    "frame:enip.data" => Buffer::EnipFrame("data"),
+                    "frame:enip.pdu" => Buffer::EnipFrame("pdu"),
+                    "frame:enip.cip" => Buffer::EnipFrame("cip"),
+                    "frame:enip.enip.item" => Buffer::EnipFrame("enip.item"),
+                    _ => bail!("unsupported ENIP frame"),
+                };
+                pending = true;
+                continue;
+            }
+            if rule.header.rfb && matches!(option, "rfb.name" | "frame:pdu" | "frame:rfb.pdu") {
+                ensure!(!pending, "expected RFB content");
+                buffer = if option == "rfb.name" { Buffer::RfbName } else { Buffer::RfbFrame };
+                pending = true;
+                continue;
+            }
+            if rule.header.nfs && matches!(option, "file.data" | "file_data" | "file.name") {
+                ensure!(!pending, "expected NFS content");
+                buffer = if option == "file.name" { Buffer::NfsName } else { Buffer::Nfs };
+                pending = true;
+                continue;
+            }
+            if let Some(name) = option.strip_suffix(".buffer").filter(|&name|
+                    name == "template" || crate::template::registered(vars, name).is_some()) {
+                ensure!(rule.header.template.as_deref() == Some(name) && !pending, "expected a {name} rule");
+                buffer = Buffer::Template;
+                pending = true;
+                continue;
+            }
+            if option == "dnp3.data" {
+                ensure!(rule.header.dnp3 && !pending, "expected DNP3 rule");
+                buffer = Buffer::Dnp3;
+                pending = true;
+                continue;
+            }
+            if matches!(option, "imap.request" | "imap.response" | "frame:imap.pdu") {
+                ensure!(proto == Some(Protocol::Tcp) && !pending, "expected IMAP buffer");
+                rule.header.imap = true;
+                buffer = Buffer::Imap(match option {
+                    "imap.request" => "request", "imap.response" => "response", _ => "pdu",
+                });
+                pending = true;
+                continue;
+            }
+            if let Some(proto) = rule.header.datagram {
+                use crate::datagram::{Field, Protocol};
+                if proto == Protocol::Snmp && matches!(option, "snmp.version" | "snmp.pdu_type" | "snmp.trap_type") {
+                    bail!("invalid formatting or malformed option to {option} keyword: '{option}'")
+                }
+                if let Some(size) = option.strip_prefix("bsize:") {
+                    let Buffer::Datagram(key) = buffer else { bail!("expected datagram field") };
+                    rule.conditions.push(Condition::DatagramSize(key, Comparison::parse_bound(size.trim(), u64::MAX)?));
+                    pending = false;
+                    continue;
+                }
+                if option == "absent" && pending {
+                    let Buffer::Datagram(key) = buffer else { bail!("expected datagram field") };
+                    rule.conditions.push(Condition::DatagramAbsent(key));
+                    pending = false;
+                    continue;
+                }
+                if let Some(field) = Field::parse(proto, option)? {
+                    rule.conditions.push(Condition::Datagram(field));
+                    continue;
+                }
+                let field = match (proto, option) {
+                    (Protocol::Ntp, "ntp.reference_id") => Some("reference_id"),
+                    (Protocol::Snmp, "snmp.community") => Some("community"),
+                    (Protocol::Snmp, "snmp.usm") => Some("usm"),
+                    (Protocol::Snmp, "snmp.trap_oid") => Some("trap_oid"),
+                    (Protocol::Snmp, "snmp.trap_address") => Some("trap_address"),
+                    _ => None,
+                };
+                if let Some(field) = field {
+                    ensure!(!pending, "missing datagram content");
+                    buffer = Buffer::Datagram(field);
+                    pending = true;
+                    continue;
+                }
+            }
+            if rule.header.dhcp {
+                if let Some(field) = crate::dhcp::Field::parse(option)? {
+                    rule.conditions.push(Condition::Dhcp(field));
+                    continue;
+                }
+            }
+            if rule.header.sip {
+                if let Some(field) = crate::sip::field(option) {
+                    ensure!(!pending, "expected SIP content");
+                    transforms = Transforms::default();
+                    buffer = Buffer::Sip(field);
+                    pending = true;
+                    continue;
+                }
+                if let Some(event) = option.strip_prefix("app-layer-event:sip.").and_then(crate::sip::ParseEvent::parse) {
+                    rule.conditions.push(Condition::SipEvent(event));
+                    continue;
+                }
+            }
+            if let Some(field) = crate::ssh::Buffer::parse(option) {
+                ensure!(proto == Some(Protocol::Tcp) && !pending, "expected SSH or TCP buffer");
+                ensure!(!option.starts_with("ssh.hassh") || !matches!(
+                    vars.get("app-layer.protocols.ssh.hassh").map(String::as_str), Some("no" | "false")),
+                    "hassh support is not enabled");
+                rule.header.ssh = true;
+                transforms = Transforms::default();
+                buffer = Buffer::Ssh(field);
+                pending = true;
+                continue;
+            }
+            if let Some(field) = crate::quic::Field::parse(option).filter(|_| rule.header.quic || option.starts_with("quic.")) {
+                ensure!(proto == Some(Protocol::Udp) && !pending, "expected QUIC or UDP buffer");
+                match field {
+                    crate::quic::Field::Ja3(..) => ensure!(!matches!(
+                        vars.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("no" | "false" | "0")),
+                        DisabledFingerprint("ja3")),
+                    crate::quic::Field::Ja4 => ensure!(!matches!(
+                        vars.get("app-layer.protocols.tls.ja4-fingerprints").map(String::as_str), Some("no" | "false" | "0")),
+                        DisabledFingerprint("ja4")),
+                    _ => {}
+                }
+                rule.header.quic = true;
+                buffer = Buffer::Quic(field);
+                pending = true;
+                continue;
+            }
+            let selector = option;
+            if let Some(field) = crate::tls::Buffer::parse(selector) {
+                ensure!(direction.is_none() || field.direction().is_none() || field.direction() == direction,
+                    "incompatible TLS buffer direction");
+                side = direction;
+                if matches!(field, crate::tls::Buffer::Ja4) {
+                    ensure!(rule.header.tls, "rule contains conflicting protocols");
+                    ensure!(!matches!(vars.get("app-layer.protocols.tls.ja4-fingerprints").map(String::as_str),
+                        Some("no" | "false" | "0")), DisabledFingerprint("ja4"));
+                }
+                ensure!((proto == Some(Protocol::Tcp) || (proto.is_none() && matches!(field, crate::tls::Buffer::Ja4 | crate::tls::Buffer::Ja3(..))))
+                    && !pending, "expected TLS or TCP buffer");
+                ensure!(!matches!(field, crate::tls::Buffer::Ja3(..)) || !matches!(
+                    vars.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("no" | "false" | "0")),
+                    DisabledFingerprint("ja3"));
+                if !matches!(field, crate::tls::Buffer::Certs | crate::tls::Buffer::AltName | crate::tls::Buffer::Alpn) {
+                    if tls_buffers.contains(&(field, direction)) {
+                        let message = format!("Warning: detect: duplicate instance for {} in '{line}'", field.name());
+                        log_load(vars, &message)?;
+                    } else {
+                        tls_buffers.push((field, direction));
+                    }
+                }
+                rule.header.tls = true;
+                buffer = Buffer::Tls(field);
+                transforms = Transforms::default();
+                pending = true;
+                continue;
+            }
+            if (rule.header.smtp || smtp_port) && matches!(option, "file.data" | "file_data" | "file.name") {
+                rule.header.smtp = true;
+                smtp_request |= direction.is_none();
+                ensure!(!pending, "unused sticky buffer");
+                transforms = Transforms::default();
+                buffer = Buffer::Email(if option == "file.name" { "file.name" } else { "file.data" });
+                pending = true;
+                continue;
+            }
+            if let Some(mut field) = crate::http::Buffer::parse(selector) {
+                if field == crate::http::Buffer::Start {
+                    ensure!(rule.header.http_version != Some(2), "http.start requires HTTP/1");
+                    rule.header.http_version = Some(1);
+                }
+                file_instance = if matches!(selector, "file.data" | "file_data") {
+                    rule.conditions.len() + 1
+                } else { 0 };
+                if matches!(selector, "file.data" | "file_data") &&
+                        (direction == Some(false) || (direction.is_none() && request) || (direction.is_none() &&
+                         rule.conditions.iter().any(|c| matches!(c, Condition::Reverse(false))))) {
+                    field = crate::http::Buffer::Upload;
+                }
+                ensure!(direction.is_none() || field.direction().is_none() || field.direction() == direction,
+                    "incompatible HTTP buffer direction");
+                side = direction;
+                ensure!(!pending && (rule.header.http || !rule.app_protocol()),
+                    "conflicting HTTP inspection buffer");
+                if matches!(field, crate::http::Buffer::Message(_) | crate::http::Buffer::Stream) {
+                    ensure!(field != crate::http::Buffer::Stream || rule.action == Action::Alert,
+                        "only alert actions supported on HTTP/1 stream frames");
+                    ensure!(rule.header.http_version != Some(2), "expected HTTP/1 frame");
+                    rule.header.http_version = Some(1);
+                }
+                if option.starts_with("http2.") { rule.header.http_version = Some(2); }
+                rule.header.http = true;
+                if matches!(option, "http_method" | "http_uri" | "http_raw_uri" | "http_host" |
+                    "http_header" | "http_raw_header" | "http_stat_msg" | "http_client_body" | "http_server_body" | "http_raw_host" | "http_user_agent" | "http_stat_code" | "http_cookie") {
+                    let Some(Condition::Content(content)) = rule.conditions.last_mut() else {
+                        bail!("legacy HTTP modifier requires content");
+                    };
+                    ensure!(!content.rawbytes, "rawbytes cannot be combined with HTTP modifiers");
+                    ensure!(rule.header.http_version != Some(2), "legacy HTTP modifier requires HTTP/1");
+                    rule.header.http_version = Some(1);
+                    content.buffer = Buffer::Http(field);
+                    buffer = Buffer::Payload;
+                } else {
+                    transforms = Transforms::default();
+                    buffer = Buffer::Http(field);
+                    pending = true;
+                }
+                continue;
+            }
+            if option == "absent" && pending {
+                if let Buffer::Dns(field) = buffer {
+                    rule.conditions.push(Condition::DnsAbsent(field));
+                    pending = false;
+                    continue;
+                }
+            }
+            if pending && (option == "absent" || option.split_once(':').is_some_and(|(name, arg)|
+                    name == "absent" && arg.trim() == "or_else")) {
+                let Buffer::Http(field) = buffer else { bail!("expected HTTP buffer") };
+                ensure!(!rule.header.paired && !or_absent,
+                    "unsupported absent condition");
+                if option == "absent" {
+                    rule.conditions.push(Condition::HttpAbsent(field));
+                    pending = false;
+                } else {
+                    or_absent = true;
+                }
+                continue;
+            }
+            if option == "bypass" {
+                ensure!(matches!(proto, None | Some(Protocol::Tcp | Protocol::Udp)) &&
+                    matches!(action, Action::Alert | Action::Pass) && !rule.bypass,
+                    "expected TCP or UDP bypass");
+                rule.bypass = true;
+                continue;
+            }
+            if option == "sameip" {
+                rule.conditions.push(Condition::Ip(ip::Field::SameIp));
+                continue;
+            }
+            if option == "noalert" {
+                rule.noalert = true;
+                continue;
+            }
+            if option == "prefilter" {
+                ensure!(!matches!(rule.conditions.last(), Some(Condition::Session(_))),
+                    "prefilter is not supported for tcp.session");
+                if flow_seen && rule.conditions.iter().all(|c| matches!(c, Condition::Reverse(_))) &&
+                        rule.header.protocols.is_empty() && rule.header.sizes.is_empty() {
+                    ensure!(rule.header.flow.required(), "no flow test to prefilter");
+                    if !analysis { continue }
+                }
+                if analysis && rule.header.protocols.is_empty() && rule.header.sizes.is_empty() {
+                    let hint = match rule.conditions.last() {
+                        Some(Condition::Ttl(_)) => Some("prefilter:ttl"),
+                        Some(Condition::Established(_) | Condition::AnalysisTest("flow")) => Some("prefilter:flow"),
+                        _ => None,
+                    };
+                    if let Some(hint) = hint {
+                        rule.conditions.push(Condition::AnalysisTest(hint));
+                        continue
+                    }
+                }
+                if let Some(Condition::Elephant(_, explicit)) = rule.conditions.last_mut() {
+                    *explicit = true;
+                    continue
+                }
+                if !rule.header.sizes.is_empty() && rule.conditions.last().is_none_or(|c| !matches!(c, Condition::Content(_))) {
+                    rule.stream_prefilter = true;
+                    continue
+                }
+                if let Some(test) = rule.header.protocols.last() {
+                    test.prefilter()?;
+                    rule.protocol_prefilter = true;
+                }
+            }
+            if option == "prefilter" || key == "fast_pattern" {
+                ensure!(key != "fast_pattern" || !transforms.decode.is_some_and(|d| d.legacy),
+                    "fast_pattern cannot be used with base64_data");
+                if transforms.dynamic() {
+                    dynamic_prefilter = true;
+                    continue;
+                }
+                // A size or PCRE test after the literal does not change
+                // which pattern can be selected for the prefilter.
+                if key == "fast_pattern" && args.trim().is_empty() {
+                    ensure!(!rule.conditions.iter().any(|c| matches!(c, Condition::Content(c) if c.fast_pattern)),
+                        "multiple fast_pattern modifiers");
+                }
+                if let Some(content) = last_literal(&mut rule.conditions) {
+                    content::fast_pattern(content, args.trim(), option == "prefilter")?;
+                    rule.fast_pattern_only |= content.only;
+                } else {
+                    ensure!(option == "prefilter" && (!rule.conditions.is_empty() || rule.protocol_prefilter ||
+                        flow_seen || rule.vars.reads_flow() || !rule.header.reputation.is_empty() ||
+                        !rule.stream_events.empty() || rule.decode_event.is_some()), "prefilter requires a preceding test");
+                }
+                continue;
+            }
+            if let Some((kind, field)) = crate::dns_detect::Buffer::parse(option) {
+                ensure!(!pending &&
+                    ((rule.header.doh2 && kind == crate::dns::Kind::Dns) || rule.header.dns == Some(kind) || (rule.header.dns.is_none() &&
+                    !rule.app_protocol() && matches!(proto, None | Some(Protocol::Tcp | Protocol::Udp)))),
+                    "expected matching DNS protocol and content");
+                if !rule.header.doh2 { rule.header.dns = Some(kind); }
+                buffer = Buffer::Dns(field);
+                transforms = Transforms::default();
+                pending = true;
+                continue;
+            }
+            if matches!(option, "ipv4.hdr" | "ipv6.hdr") {
+                ensure!(!pending && !rule.app_protocol(), "expected packet header buffer");
+                buffer = Buffer::IpHeader(option == "ipv6.hdr");
+                pending = true;
+                transforms = Transforms::default();
+                continue;
+            }
+            if option == "sctp.chunk_data" && proto == Some(Protocol::Sctp) {
+                ensure!(!pending, "expected content");
+                buffer = Buffer::SctpData;
+                transforms = Transforms::default();
+                pending = true;
+                continue;
+            }
+            if matches!(option, "ether.hdr" | "icmpv4.hdr" | "icmpv6.hdr" | "tcp.hdr" | "udp.hdr" | "sctp.hdr" | "igmp.hdr") {
+                // The protocol qualifier may be broader than a sticky
+                // buffer. Keep the buffer's own protocol through inspection.
+                let kind = match option {
+                    "icmpv4.hdr" => Some(Protocol::Icmp),
+                    "icmpv6.hdr" => Some(Protocol::Icmp6),
+                    "sctp.hdr" => Some(Protocol::Sctp),
+                    "igmp.hdr" => Some(Protocol::Igmp),
+                    "tcp.hdr" => Some(Protocol::Tcp),
+                    "udp.hdr" => Some(Protocol::Udp),
+                    _ => None,
+                };
+                ensure!(name != "tcp-stream" && (generic_ip || kind.is_none() || proto == kind ||
+                    option == "sctp.hdr" || (name == "icmp" && kind == Some(Protocol::Icmp6))),
+                    "wrong sticky buffer for protocol");
+                ensure!(!pending, "expected content");
+                buffer = Buffer::Header(kind);
+                transforms = Transforms::default();
+                pending = true;
+                continue;
+            }
+            if matches!(option, "startswith" | "endswith" | "nocase" | "rawbytes") {
+                let content = last_literal(&mut rule.conditions)
+                    .with_context(|| format!("{option} requires content"))?;
+                match option {
+                    "rawbytes" => {
+                        ensure!(matches!((buffer, content.buffer), (Buffer::Payload, Buffer::Payload)) &&
+                            !content.rawbytes && content.transforms == Transforms::default(),
+                            "rawbytes requires an unmodified payload buffer");
+                        content.rawbytes = true;
+                    }
+                    "startswith" => {
+                        ensure!(!(content.only || content.fast_pattern && content.negative),
+                            "startswith conflicts with fast_pattern");
+                        content.start = true;
+                    }
+                    "endswith" => content.end = true,
+                    _ => content.nocase = true,
+                }
+                continue;
+            }
+            if option == "pcrexform" {
+                bail!("invalid formatting or malformed option to pcrexform keyword: 'pcrexform'");
+            }
+            let (name, value) = option.split_once(':').with_context(|| format!("expected keyword:value for {option}"))?;
+            let v = value.trim();
+            let event;
+            let (name, v) = if name.trim() == "engine-event" {
+                ensure!(!rule.header.pkthdr, "protocol 'pkthdr' is for decoder-events only");
+                event = v.to_ascii_lowercase();
+                if let Some(name) = event.strip_prefix("decoder.") {
+                    ensure!(crate::decoder_events::supported(name), "unsupported decoder event {name}");
+                    rule.conditions.push(Condition::EngineEvent(name.to_owned()));
+                    continue;
+                }
+                ("stream-event", event.strip_prefix("stream.").context("unknown engine event")?)
+            } else { (name, v) };
+            match name.trim() {
+                "app-layer-event" if matches!(v, "tls.certificate_missing_element" |
+                        "tls.certificate_unknown_element" | "tls.certificate_invalid_string") => {
+                    let message = format!("app-layer-event keyword no longer supports event \"{v}\"");
+                    ensure!(!catalog.strict_events, "{message}");
+                    return Err(RetiredEvent(message).into())
+                }
+                // The reference removed these spellings. Never turn an
+                // inactive legacy signature into a working alias.
+                "app-layer-event" if matches!(v, "dns.not_a_request" | "dns.not_a_response" |
+                        "ike.weak_crypto_nodh" | "ike.weak_crypto_noauth" |
+                        "ikev2.weak_crypto_nodh" | "ikev2.weak_crypto_noauth" |
+                        "modbus.invalid_unit_identifier") => {
+                    let (proto, event) = v.split_once('.').unwrap();
+                    let message = format!("app-layer-event keyword's protocol \"{proto}\" doesn't have event \"{event}\" registered");
+                    ensure!(!catalog.strict_events, "{message}");
+                    return Err(RetiredEvent(message).into())
+                }
+                "tag" => rule.tags.push(crate::tag::Tag::parse(v)?),
+                "lua" => {
+                    ensure!(rule.script.is_none() && !pre_stream && !pending && action != Action::Pass,
+                        "unsupported lua rule placement");
+                    rule.script = Some(crate::lua::Script::detection(v, vars, dir, &mut catalog.sets, &byte_names)?);
+                }
+                "luaxform" => {
+                    ensure!(pending && matches!(buffer, Buffer::Http(_) | Buffer::Dns(_) | Buffer::Address(_)),
+                        "expected a supported buffer for luaxform");
+                    transforms.push(Step::Lua(crate::lua::Script::transform(v, vars, dir, &mut catalog.sets)?))?;
+                }
+                "xor" => {
+                    ensure!(matches!(buffer, Buffer::Http(_)), "expected an HTTP inspection buffer for xor");
+                    transforms.push(Step::Xor(xor::Transform::parse(v, &byte_names, &byte_widths)?))?;
+                    pending = true;
+                }
+                "pcrexform" => {
+                    ensure!(can_transform && buffer.transformable(), "expected a sticky buffer for pcrexform");
+                    let expr = v.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+                        .context("invalid formatting to pcrexform keyword")?;
+                    let pattern = pcre::compile(expr, "", true, vars)?;
+                    ensure!(pattern.captures_len() == 2, "expected one pcrexform capture");
+                    transforms.push(Step::Extract(std::sync::Arc::new(Extraction { source: expr.into(), pattern })))?;
+                    pending = true;
+                }
+                "subslice" => {
+                    ensure!(can_transform && buffer.transformable(), "subslice requires a sticky buffer");
+                    transforms.push(Step::Slice(parse_subslice(v).map_err(anyhow::Error::msg)?))?;
+                    pending = true;
+                }
+                "igmp.type" if proto == Some(Protocol::Igmp) =>
+                    rule.conditions.push(Condition::IgmpType(Comparison::parse(v)?)),
+                "sctp.chunk_type" | "sctp.chunk_cnt" | "sctp.vtag" if proto == Some(Protocol::Sctp) =>
+                    rule.conditions.push(Condition::Sctp(crate::sctp::Field::parse(name.trim(), v)?)),
+                "decode-event" if rule.header.pkthdr ||
+                    (proto.is_none() && !rule.app_protocol()) ||
+                    (proto == Some(Protocol::Tcp) && v.starts_with("tcp.")) ||
+                    (proto == Some(Protocol::Udp) && v.starts_with("udp.")) ||
+                    (proto == Some(Protocol::Sctp) && v.starts_with("sctp.")) ||
+                    (proto == Some(Protocol::Igmp) && v.starts_with("igmp.")) ||
+                    (rule.header.ipv6 == Some(false) && v == "ipv4.unknown_protocol") => {
+                    rule.header.pkthdr = true;
+                    ensure!(crate::decoder_events::supported(v), "unsupported decoder event {v}");
+                    ensure!(rule.decode_event.is_none(), "multiple decoder events");
+                    if v == "udp.hlen_invalid" {
+                        let message = format!("decode-event keyword no longer supports event \"decoder.{v}\"");
+                        if catalog.strict_decoder { return Err(content::invalid("detect", message)) }
+                        catalog.warnings.push(format!("Warning: detect: {message}"));
+                    }
+                    rule.decode_event = Some(v.to_owned());
+                }
+                "isdataat" if pending && matches!(buffer, Buffer::Dnp3) => {
+                    let offset = v.strip_suffix(",relative").unwrap_or(v);
+                    let index = offset.strip_prefix('!').unwrap_or(offset).parse::<u16>()?;
+                    rule.conditions.push(Condition::Dnp3(crate::dnp3::Field::DataAt(
+                        usize::from(index), offset.starts_with('!'))));
+                    pending = false;
+                }
+                "isdataat" if analysis && v.parse::<u16>().is_ok() =>
+                    rule.conditions.push(Condition::AnalysisTest("isdataat")),
+                "app-layer-event" if analysis && rule.header.dns.is_some() && v == "dns.malformed_data" =>
+                    rule.conditions.push(Condition::AnalysisTest("app-layer-event")),
+                "requires" => ensure!(requires::available(v, vars, &catalog.keywords)?, "unmet rule requirements"),
+                "frame" if rule.header.tls || v.starts_with("tls.") => {
+                    ensure!(rule.header.tls && proto == Some(Protocol::Tcp) && !pending &&
+                        rule.tls_frame.is_none() && rule.conditions.iter().all(|c| matches!(c,
+                            Condition::Reverse(_) | Condition::Established(_))), "expected one TLS frame selector");
+                    rule.header.tls = true;
+                    let kind = v.strip_prefix("tls.").unwrap_or(v);
+                    rule.tls_frame = Some(crate::tls::frames::TYPES.iter().copied()
+                        .find(|&s| s == kind).context("unknown TLS frame")?);
+                    transforms = Transforms::default();
+                    buffer = Buffer::Payload;
+                    pending = true;
+                }
+                "frame" if rule.header.smb || v.starts_with("smb.") => {
+                    ensure!(!pending && (rule.header.smb || rule.header.plain_tcp), "expected SMB frame");
+                    rule.header.smb = true;
+                    transforms = Transforms::default();
+                    let kind = v.strip_prefix("smb.").unwrap_or(v);
+                    buffer = Buffer::Smb(crate::smb::frames::TYPES.iter().copied()
+                        .find(|&s| s == kind).context("unknown SMB frame")?);
+                    pending = true;
+                }
+                "frame" if rule.header.telnet || v.starts_with("telnet.") => {
+                    ensure!(!pending, "unused sticky buffer");
+                    transforms = Transforms::default();
+                    pending = true;
+                    rule.header.telnet = true;
+                    let kind = v.strip_prefix("telnet.").unwrap_or(v);
+                    buffer = Buffer::Telnet(["stream", "pdu", "data", "ctl"].into_iter()
+                        .find(|&s| s == kind).context("unknown Telnet frame")?);
+                }
+                "frame" if rule.header.websocket || v.starts_with("websocket.") => {
+                    ensure!(!pending, "unused sticky buffer");
+                    transforms = Transforms::default();
+                    pending = true;
+                    rule.header.websocket = true;
+                    buffer = Buffer::Websocket(crate::websocket::Part::frame(v)?);
+                }
+                "frame" if rule.header.ssh => {
+                    ensure!(!pending && rule.ssh_frame.is_none(), "expected one SSH frame selector");
+                    rule.ssh_frame = Some(match v.strip_prefix("ssh.").unwrap_or(v) {
+                        "record.hdr" => "record.hdr",
+                        "record.data" => "record.data",
+                        "record.pdu" => "record.pdu",
+                        _ => bail!("unsupported SSH frame"),
+                    });
+                    pending = true;
+                }
+                "bsize" if rule.ssh_frame.is_some() => {
+                    rule.conditions.push(Condition::SshSize(Comparison::parse_bound(v, u64::MAX)?));
+                    pending = false;
+                }
+                "frame" if rule.header.nfs || v.starts_with("nfs.") => {
+                    ensure!(!pending && rule.nfs_frame.is_none() && (rule.header.nfs || rule.header.plain_tcp ||
+                        proto == Some(Protocol::Udp)), "expected one NFS frame selector");
+                    let types = crate::nfs::frames::TYPES;
+                    let local = v.strip_prefix("nfs.").unwrap_or(v);
+                    rule.nfs_frame = Some(types.iter().copied().find(|&kind| local == kind)
+                        .context("unknown NFS frame")?);
+                    rule.header.nfs = true;
+                    buffer = Buffer::Payload;
+                    transforms = Transforms::default();
+                    pending = true;
+                }
+                "bsize" if rule.nfs_frame.is_some() || frame_filter.is_some() || rule.tls_frame.is_some() ||
+                        rule.smtp_frame.is_some() || rule.dns_frame || buffer.is_frame() => {
+                    rule.conditions.push(Condition::FrameSize(buffer, Comparison::parse_bound(v, u64::MAX)?));
+                    pending = false;
+                }
+                "frame" if rule.header.dcerpc => {
+                    ensure!(!pending, "expected frame content");
+                    buffer = Buffer::DceFrame(match v.strip_prefix("dcerpc.").unwrap_or(v) {
+                        "hdr" => "hdr", "pdu" => "pdu", "data" => "data",
+                        _ => bail!("unsupported DCE/RPC frame"),
+                    });
+                    pending = true;
+                }
+                "frame" if rule.header.smtp => {
+                    ensure!(rule.smtp_frame.is_none(), "duplicate SMTP frame");
+                    rule.smtp_frame = Some(match v {
+                        "smtp.command_line" | "command_line" => "command_line",
+                        "smtp.response_line" | "response_line" => "response_line",
+                        "smtp.data" | "data" => "data",
+                        "smtp.stream" | "stream" => "stream",
+                        _ => bail!("unknown SMTP frame"),
+                    });
+                }
+                "frame" if matches!(v, "dns.pdu" | "mdns.pdu" | "llmnr.pdu") &&
+                        (rule.header.dns.is_some() || matches!(proto, Some(Protocol::Tcp | Protocol::Udp))) => {
+                    let kind = crate::dns::Kind::parse(v.trim_end_matches(".pdu")).unwrap();
+                    ensure!(!pending && rule.header.dns.is_none_or(|k| k == kind) &&
+                        (kind != crate::dns::Kind::Mdns || proto != Some(Protocol::Tcp)), "expected DNS frame alert");
+                    rule.header.dns = Some(kind);
+                    rule.dns_frame = true;
+                    buffer = Buffer::Payload;
+                    pending = true;
+                }
+                "frame" if rule.header.http_version == Some(2) => {
+                    use crate::http2::Section;
+                    ensure!(rule.frame.is_none() && !pending, "expected one frame selector");
+                    let prefix = if rule.header.doh2 { "doh2." } else { "http2." };
+                    let section = match v.strip_prefix(prefix).unwrap_or(v) {
+                        "hdr" => Section::Header,
+                        "data" => Section::Data,
+                        "pdu" => Section::Pdu,
+                        _ => bail!("unsupported HTTP/2 frame"),
+                    };
+                    rule.frame = Some(section);
+                    buffer = Buffer::Http(crate::http::Buffer::Frame(section));
+                    pending = true;
+                }
+                // Capturing a flow variable from individual HTTP/2
+                // headers uses the per-header callback. Ordinary PCREs
+                // use the same sticky-buffer cursor as content.
+                "pcre" if rule.header.http_version == Some(2) && v.contains(",flow:") &&
+                        !matches!(buffer, Buffer::Dns(_)) => {
+                    use crate::http::Buffer::{RequestHeader, ResponseHeader};
+                    ensure!(matches!(buffer, Buffer::Http(RequestHeader | ResponseHeader)) &&
+                        transforms == Transforms::default(),
+                        "expected HTTP/2 header");
+                    let (expr, capture) = v.rsplit_once(",flow:").map_or((v, None), |(s, name)| (s, Some(name)));
+                    let expr = expr.trim_matches('"').strip_prefix('/').context("expected /pattern/")?;
+                    let (expr, flags) = expr.rsplit_once('/').context("missing pattern terminator")?;
+                    ensure!(flags.is_empty() || flags == "i", "unsupported regex flags");
+                    let pattern = pcre::compile(expr, flags, capture.is_some(), vars)?;
+                    if let Some(name) = capture {
+                        ensure!(!name.is_empty() && name.len() <= 255 && pattern.captures_len() == 2,
+                            "expected one named flow capture");
+                    }
+                    rule.conditions.push(Condition::HeaderPattern {
+                        response: matches!(buffer, Buffer::Http(ResponseHeader)),
+                        pattern, capture: capture.map(str::to_owned),
+                    });
+                    pending = false;
+                }
+                "pcre" if matches!(buffer, Buffer::RfbName | Buffer::Datagram(_)) => {
+                    let expr = v.trim_matches('"').strip_prefix('/').context("expected /pattern/")?;
+                    let (expr, flags) = expr.rsplit_once('/').context("missing pattern terminator")?;
+                    ensure!(flags.chars().all(|ch| matches!(ch, 'i' | 'R')), "unsupported buffer regex flags");
+                    let pattern = pcre::compile(expr, flags, false, vars)?;
+                    let mut content = Content::new(buffer, Vec::new());
+                    content.pattern = Some(Box::new(pattern));
+                    if flags.contains('R') {
+                        content.modifiers.get_or_insert_with(Default::default).set("distance", "0", &byte_names)?;
+                    }
+                    rule.conditions.push(Condition::Content(content));
+                    pending = false;
+                }
+                "pcre" => {
+                    let negative = v.starts_with('!');
+                    let expr = v.strip_prefix('!').unwrap_or(v).trim_matches('"');
+                    let expr = expr.strip_prefix('/').or_else(|| expr.strip_prefix("^/")).context("expected /pattern/")?;
+                    let (expr, flags) = expr.rsplit_once('/').context("missing pattern terminator")?;
+                    let (flags, targets) = flags.split_once(',').map_or((flags, None), |(f, t)| (f, Some(t)));
+                    let relative = flags.contains('R');
+                    let (field, legacy) = pcre::buffer(buffer, flags)?;
+                    // A legacy modifier selects a field for this pattern
+                    // only. Unlike a sticky buffer it provides no cursor.
+                    if relative && legacy && matches!(buffer, Buffer::Payload) &&
+                            !sequence::pcre_anchor(&rule.conditions, field) {
+                        return Err(content::invalid("detect-pcre", "pcre with /R (relative) needs preceding match in the same buffer"))
+                    }
+                    rule.rawbytes_pcre |= flags.contains('B');
+                    if let Buffer::Http(_) = field {
+                        ensure!(rule.header.http || !rule.app_protocol(), "conflicting HTTP regex");
+                        rule.header.http = true;
+                        if legacy { rule.header.http_version = Some(1); }
+                    }
+                    let pattern = pcre::compile(expr, flags, targets.is_some(), vars)?;
+                    let named = pattern.capture_names().skip(1).flatten().filter_map(|name| {
+                        let (scope, key) = name.split_once('_')?;
+                        matches!(scope, "flow" | "pkt" | "alert").then(|| format!("{scope}:{key}"))
+                    }).collect::<Vec<_>>().join(",");
+                    if let Some(targets) = targets.or_else(|| (!named.is_empty()).then_some(named.as_str())) {
+                        let source = match field {
+                            Buffer::Payload if !relative => None,
+                            Buffer::Http(f) if !relative || f == crate::http::Buffer::Headers => Some(f),
+                            _ => bail!("unsupported capture buffer"),
+                        };
+                        ensure!((rule.header.http || (!rule.app_protocol() && source.is_none())) &&
+                            !negative && rule.captures.is_none(), "unsupported capture buffer");
+                        let mut captures = crate::variables::Captures::new(pattern.clone(), targets, source)?;
+                        if relative {
+                            let Some(Condition::Content(anchor)) = rule.conditions.last() else {
+                                bail!("relative header capture needs content");
+                            };
+                            ensure!(!anchor.bytes.is_empty() && !anchor.negative && !anchor.nocase &&
+                                matches!(anchor.buffer, Buffer::Http(crate::http::Buffer::Headers)),
+                                "expected literal header anchor");
+                            captures.anchor = Some(anchor.bytes.clone());
+                        }
+                        rule.captures = Some(Box::new(captures));
+                    }
+                    let mut content = Content::new(field, Vec::new());
+                    content.negative = negative;
+                    content.nocase = flags.contains('i');
+                    if relative && (!matches!(field, Buffer::Tls(_)) ||
+                            rule.conditions.iter().any(|c| matches!(c, Condition::Content(_)))) {
+                        content.modifiers.get_or_insert_with(Default::default).set("distance", "0", &byte_names)?;
+                    }
+                    content.transforms = transforms.clone();
+                    content.side = side;
+                    if matches!(content.buffer, Buffer::Http(_)) { content.file_instance = file_instance; }
+                    content.or_absent = std::mem::take(&mut or_absent);
+                    // Literal stream patterns have a finite overlap, so the
+                    // ordinary stream matcher can deliver them on ACK or EOF.
+                    if matches!(field, Buffer::Payload) && !negative && !relative &&
+                            flags.chars().all(|ch| matches!(ch, 'i' | 'O')) && !expr.is_empty() && expr.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                        content.literal_pcre = true;
+                        content.bytes = expr.as_bytes().to_vec();
+                        content.nocase = flags.contains('i');
+                    } else {
+                        content.pattern = Some(Box::new(pattern));
+                    }
+                    rule.conditions.push(Condition::Content(content));
+                    pending = false;
+                }
+                "filesize" if rule.header.http || rule.header.plain_tcp || rule.header.smb ||
+                        rule.header.transfer || rule.header.smtp || rule.header.nfs => {
+                    if rule.header.plain_tcp { rule.header.http = true; }
+                    let both = flow_seen && flow_direction.is_none();
+                    let (direction, cmp) = direction::setup(v, false, rule.header.paired,
+                        &mut flow_direction, &mut rule.conditions)?;
+                    if both && direction.is_some() {
+                        return Err(content::invalid("detect-parse", "contradictory directions"))
+                    }
+                    smtp_request |= direction.is_none();
+                    let reverse = direction.or(flow_direction);
+                    rule.conditions.push(Condition::FileSize(reverse, Comparison::parse_bound(cmp.trim(), u64::MAX)?));
+                }
+                "urilen" if proto.is_none_or(|p| p == Protocol::Tcp) => {
+                    let (_, test) = crate::detect::uri::detect_parse_urilen(v).ok().context("invalid urilen")?;
+                    let field = if test.raw_buffer { crate::http::Buffer::RawUri } else { crate::http::Buffer::Uri };
+                    rule.header.http = true;
+                    rule.conditions.push(Condition::BufferSize(field, test.du16.widen(), Transforms::default(), LengthKeyword::Uri));
+                }
+                "ftpdata_command" if rule.header.transfer => {
+                    ensure!(matches!(v, "retr" | "stor" | "stou" | "appe" | "nlst" | "list" | "mlsd"),
+                        "unknown FTP transfer command");
+                    rule.ftp_command = Some(v.to_ascii_uppercase());
+                }
+                "filename" | "fileext" if rule.header.http || rule.header.plain_tcp || rule.header.smtp => {
+                    use crate::http::Buffer::{Filename, Extension};
+                    let field = if name.trim() == "filename" { Filename } else { Extension };
+                    let quoted;
+                    let value = if v.starts_with(['"', '!']) { v } else {
+                        quoted = format!("\"{v}\"");
+                        &quoted
+                    };
+                    let target = if rule.header.smtp {
+                        smtp_request = true;
+                        Buffer::Email(if field == Extension { "file.ext" } else { "file.name" })
+                    } else {
+                        rule.header.http = true;
+                        Buffer::Http(field)
+                    };
+                    let mut content = Content::parse(value, target)?;
+                    content.nocase = true;
+                    if field == Extension { content.start = true; content.end = true; }
+                    rule.conditions.push(Condition::Content(content));
+                }
+                "filename" | "fileext" if rule.header.transfer => {
+                    let mut content = Content::parse(v, Buffer::Ftp(if name.trim() == "filename" { "name" } else { "ext" }))?;
+                    content.nocase = true;
+                    if name.trim() == "fileext" { content.start = true; content.end = true; }
+                    rule.conditions.push(Condition::Content(content));
+                }
+                "ftp.mode" if rule.header.ftp => rule.conditions.push(Condition::FtpMode(match v {
+                    "active" => true, "passive" => false, _ => bail!("error parsing signature: invalid FTP mode"),
+                })),
+                "ftp.reply_received" if rule.header.ftp => rule.conditions.push(Condition::FtpReceived(match v {
+                    "yes" | "on" => true, "no" | "off" => false, _ => bail!("error parsing signature: invalid FTP reply_received"),
+                })),
+                "ftp.dynamic_port" if rule.header.ftp =>
+                    rule.conditions.push(Condition::FtpPort(Comparison::parse_bound(v, 65535)?)),
+                "app-layer-event" if v.starts_with("tls.") && proto == Some(Protocol::Tcp) => {
+                    rule.header.tls = true;
+                    let event = crate::tls::Diagnostic::parse(&v[4..]).context("unsupported TLS event")?;
+                    rule.conditions.push(Condition::TlsEvent(event));
+                }
+                "app-layer-event" if rule.header.smb && v.starts_with("smb.") => {
+                    let name = &v[4..];
+                    ensure!(rule.smb_event.is_none() && matches!(name, "file_overlap" | "truncated_file_data" |
+                        "write_queue_cnt_exceeded" | "write_queue_size_exceeded" | "read_queue_cnt_exceeded" |
+                        "read_queue_size_exceeded" | "write_request_too_large" | "read_request_too_large" |
+                        "read_response_too_large" | "too_many_transactions" | "unusual_ntlmssp_order" |
+                        "negotiate_max_read_size_too_large" | "negotiate_max_write_size_too_large" |
+                        "internal_error" | "malformed_data" | "malformed_ntlmssp_request" |
+                        "negotiate_malformed_dialects" | "response_to_server" | "request_to_client"),
+                        "unsupported SMB event");
+                    rule.smb_event = Some(name.to_owned());
+                }
+                "app-layer-event" if v.starts_with("applayer_") => {
+                    use crate::app_proto::Event;
+                    rule.conditions.push(Condition::DetectionEvent(match v {
+                        "applayer_mismatch_protocol_both_directions" => Event::Mismatch,
+                        "applayer_wrong_direction_first_data" => Event::WrongDirection,
+                        "applayer_detect_protocol_only_one_direction" => Event::OneDirection,
+                        "applayer_proto_detection_skipped" => Event::Skipped,
+                        "applayer_unexpected_protocol" => Event::Unexpected,
+                        "applayer_no_tls_after_starttls" => Event::NoTls,
+                        _ => bail!("unknown application layer event {v}"),
+                    }));
+                }
+                "app-layer-event" if (rule.header.http || rule.header.plain_tcp) && v.starts_with("http.") => {
+                    rule.header.http = true;
+                    ensure!(rule.header.http_version != Some(2), "HTTP/1 event requires HTTP/1");
+                    rule.header.http_version = Some(1);
+                    let code = crate::http::event(v).ok_or_else(|| anyhow::anyhow!("unsupported HTTP event {v}"))?;
+                    rule.conditions.push(Condition::HttpEvent(code));
+                }
+                "app-layer-event" if rule.header.ssh => {
+                    let event = match v {
+                        "ssh.long_banner" => "long_banner",
+                        "ssh.invalid_banner" => "invalid_banner",
+                        "ssh.invalid_record" => "invalid_record",
+                        "ssh.long_kex_record" => "long_kex_record",
+                        _ => bail!("unknown SSH event {v}"),
+                    };
+                    rule.conditions.push(Condition::SshEvent(event));
+                }
+                "app-layer-event" if rule.header.pgsql => {
+                    let event = v.strip_prefix("pgsql.").context("expected pgsql event")?;
+                    ensure!(matches!(event, "invalid_length" | "too_many_transactions" | "too_many_responses" |
+                        "malformed_request" | "malformed_response"), "unknown pgsql event");
+                    rule.conditions.push(Condition::PgsqlEvent(event.to_owned()));
+                }
+                "dcerpc.iface" | "dce_iface" | "dcerpc.opnum" | "dce_opnum" => {
+                    ensure!(rule.header.dcerpc || rule.header.smb || rule.header.plain_tcp, "expected DCE/RPC protocol");
+                    rule.header.dcerpc = true;
+                    let condition = if name.trim().ends_with("iface") {
+                        Condition::DceIface(crate::dcerpc::detect::parse_iface_data(v)
+                            .map_err(|_| anyhow::anyhow!("invalid DCE/RPC interface"))?)
+                    } else {
+                        Condition::DceOp(crate::dcerpc::detect::parse_opnum_data(v)
+                            .map_err(|_| anyhow::anyhow!("invalid DCE/RPC operation number"))?)
+                    };
+                    rule.conditions.push(condition);
+                }
+                "app-layer-event" if rule.header.quic => {
+                    let event = match v {
+                        "quic.failed_decrypt" => "FAILED_DECRYPT",
+                        "quic.error_on_data" => "ERROR_ON_DATA",
+                        "quic.crypto_frag_too_long" => "CRYPTO_FRAG_TOO_LONG",
+                        _ => bail!("unknown QUIC event {v}"),
+                    };
+                    rule.conditions.push(Condition::QuicEvent(event));
+                }
+                "app-layer-event" if rule.header.rfb => {
+                    let event = match v {
+                        "rfb.malformed_message" => "malformed_message",
+                        "rfb.unimplemented_security_type" => "unimplemented_security_type",
+                        "rfb.unknown_security_result" => "unknown_security_result",
+                        "rfb.confused_state" => "confused_state",
+                        "rfb.too_long_string" => "too_long_string",
+                        _ => bail!("unknown RFB event {v}"),
+                    };
+                    rule.conditions.push(Condition::RfbEvent(event));
+                }
+                "rfb.sectype" if rule.header.rfb =>
+                    rule.conditions.push(Condition::RfbType(crate::uint::detect_parse_uint(v).ok()
+                        .context("invalid RFB security type")?.1)),
+                "rfb.secresult" if rule.header.rfb =>
+                    rule.conditions.push(Condition::RfbResult(crate::rfb::detect::result(v)
+                        .context("invalid RFB security result")?)),
+                "bsize" if matches!(buffer, Buffer::DceStub) => {
+                    rule.conditions.push(Condition::DceSize(Comparison::parse_bound(v, u64::MAX)?));
+                    pending = false;
+                }
+                "bsize" if matches!(buffer, Buffer::RfbName) => {
+                    rule.conditions.push(Condition::RfbSize(Comparison::parse_bound(v, u64::MAX)?));
+                    pending = false;
+                }
+                "nfs.version" | "nfs_version" | "nfs_procedure" | "app-layer-event" if rule.header.nfs => {
+                    rule.conditions.push(Condition::Nfs(crate::nfs::Field::parse(name, v)?));
+                }
+                "app-layer-event" if v.starts_with("pop3.") => {
+                    rule.header.pop3 = true;
+                    rule.conditions.push(Condition::Pop3(crate::pop3::event(&v[5..]).context("unknown POP3 event")?));
+                }
+                key if key.starts_with("websocket.") || (key == "app-layer-event" && v.starts_with("websocket.")) => {
+                    rule.header.websocket = true;
+                    rule.conditions.push(Condition::Websocket(crate::websocket::Field::parse(key, v)?));
+                }
+                key if key.starts_with("ike.") || (key == "app-layer-event" && (v.starts_with("ike.") || v.starts_with("ikev2."))) => {
+                    rule.header.ike = true;
+                    rule.conditions.push(Condition::Ike(crate::ike::Field::parse(key, v)?));
+                }
+                key if matches!(key, "krb5_msg_type" | "krb5_err_code" | "krb5.ticket_encryption") ||
+                        (key == "app-layer-event" && v.starts_with("krb5.")) => {
+                    rule.header.krb = true;
+                    rule.conditions.push(Condition::Krb(crate::krb::Field::parse(key, v)?));
+                }
+                "app-layer-event" if v.starts_with("ldap.") => {
+                    rule.header.ldap = true;
+                    rule.conditions.push(Condition::Ldap(crate::ldap::Field::parse("app-layer-event", v)?));
+                }
+                key if key.starts_with("ldap.") => {
+                    rule.header.ldap = true;
+                    rule.conditions.push(Condition::Ldap(crate::ldap::Field::parse(key, v)?));
+                }
+                "bsize" if matches!(buffer, Buffer::EnipFrame(_)) => {
+                    let Buffer::EnipFrame(kind) = buffer else { unreachable!() };
+                    rule.conditions.push(Condition::EnipSize(kind, Comparison::parse_bound(v, u64::MAX)?));
+                    pending = false;
+                }
+                key if key.starts_with("enip.") || matches!(key, "enip_command" | "cip_service") ||
+                        (rule.header.enip && key == "app-layer-event") => {
+                    ensure!(rule.header.enip || !rule.app_protocol(), "conflicting application protocols");
+                    rule.header.enip = true;
+                    rule.conditions.push(Condition::Enip(crate::enip::Field::parse(key, v)?));
+                }
+                key if rule.header.modbus && (key == "modbus" || key.starts_with("modbus.") || key == "app-layer-event") => {
+                    rule.conditions.push(Condition::Modbus(crate::modbus::Field::parse(key, v)?));
+                }
+                "app-layer-event" | "dnp3_func" | "dnp3.func" | "dnp3_obj" | "dnp3.obj" |
+                "dnp3_ind" | "dnp3.ind" if rule.header.dnp3 => {
+                    let key = crate::keywords::canonical(name).unwrap_or(name);
+                    match crate::dnp3::Field::parse(key, v) {
+                        Ok(test) => rule.conditions.push(Condition::Dnp3(test)),
+                        // DetectDNP3ObjSetup returns success without appending
+                        // a matcher on invalid group/variation. Make the
+                        // resulting unfiltered object selection visible.
+                        Err(error) if key == "dnp3_obj" => {
+                            let warning = format!("Warning: detect-dnp3: {error}, ignoring {name}:{v} object filter");
+                            eprintln!("{warning}");
+                            log_load(vars, &warning)?;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                "app-layer-event" if rule.header.imap => {
+                    let id = v.strip_prefix("imap.").and_then(crate::imap::event_id).context("unknown IMAP event")?;
+                    rule.conditions.push(Condition::ImapEvent(id));
+                }
+                "app-layer-event" if rule.header.ftp => {
+                    let name = v.strip_prefix("ftp.").context("expected FTP event")?;
+                    ensure!(matches!(name, "too_many_preliminary_responses" | "request_command_too_long" |
+                        "response_command_too_long" | "file_before_port" | "file_without_name" |
+                        "too_many_transactions"), "unknown FTP event");
+                    rule.conditions.push(Condition::FtpEvent(name.into()));
+                }
+                "app-layer-event" if (rule.header.smtp || rule.header.plain_tcp) && v.starts_with("smtp.") => {
+                    rule.header.smtp = true;
+                    let name = v.strip_prefix("smtp.").context("expected SMTP event")?.to_ascii_uppercase();
+                    ensure!(matches!(name.as_str(), "BDAT_CHUNK_LEN_EXCEEDED" | "INVALID_BDAT" |
+                        "DATA_COMMAND_REJECTED" | "INVALID_PIPELINED_SEQUENCE" | "MIME_LONG_FILENAME" |
+                        "INVALID_REPLY" | "DUPLICATE_FIELDS" | "NO_SERVER_WELCOME_MESSAGE" |
+                        "UNABLE_TO_MATCH_REPLY_WITH_REQUEST" | "MAX_COMMAND_LINE_LEN_EXCEEDED" |
+                        "MAX_REPLY_LINE_LEN_EXCEEDED" | "TLS_REJECTED" | "UNPARSABLE_CONTENT" |
+                        "FAILED_PROTOCOL_CHANGE" | "MIME_LONG_BOUNDARY" | "MIME_LONG_LINE" |
+                        "MIME_LONG_ENC_LINE" | "MIME_LONG_HEADER_VALUE" | "MIME_TRUNCATED_HEADER_VALUE" |
+                        "MIME_MAX_HEADERS" | "MIME_MAX_URLS" | "MIME_MAX_BOUNDARIES" | "MIME_MAX_ATTACHMENTS" |
+                        "TOO_MANY_RECIPIENTS" | "MAX_RCPT_SIZE_EXCEEDED" | "TRUNCATED_LINE"), "unsupported SMTP event");
+                    rule.conditions.push(Condition::SmtpEvent(name));
+                }
+                key @ ("filemd5" | "filesha1" | "filesha256")
+                    if rule.header.smtp || rule.header.http || rule.header.transfer ||
+                        proto.is_none() || rule.header.plain_tcp => {
+                    if !rule.header.smtp && !rule.header.transfer { rule.header.http = true; }
+                    rule.conditions.push(Condition::FileHash(FileHash::parse(dir, key, v)?));
+                }
+                key if key.starts_with("http2.") || (key == "app-layer-event" && v.starts_with("http2.")) => {
+                    ensure!(proto == Some(Protocol::Tcp), "expected HTTP/2 or TCP");
+                    rule.header.http_version = Some(2);
+                    rule.header.http = true;
+                    rule.conditions.push(Condition::Http2(crate::http2::Test::parse(key, v)?));
+                }
+                "tcp.session" if proto == Some(Protocol::Tcp) => {
+                    ensure!(rule.header.ip_protocols.as_ref().is_none_or(|set| set.contains(6)),
+                        "tcp.session requires a TCP rule");
+                    rule.conditions.push(Condition::Session(session_phases(v)?));
+                }
+                "tcp.mss" | "tcp.window" | "window" if proto == Some(Protocol::Tcp) => {
+                    let (_, test) = crate::uint::detect_parse_uint(v)
+                        .map_err(|_| anyhow::anyhow!("invalid {name}"))?;
+                    rule.conditions.push(if name.trim() == "tcp.mss" { Condition::Mss(test) }
+                        else { Condition::Window(test) });
+                }
+                "tcp.wscale" if proto == Some(Protocol::Tcp) =>
+                    rule.conditions.push(Condition::WindowScale(Comparison::parse_bound(v, 255)?)),
+                "tcp.flags" | "flags" if proto == Some(Protocol::Tcp) || rule.app_protocol() => {
+                    rule.header.proto = Some(Protocol::Tcp);
+                    ensure!(v.bytes().any(|b| b.is_ascii_alphanumeric()), "missing flags");
+                    let test = crate::detect::tcp::tcp_flags_parse(v).context("invalid tcp.flags")?;
+                    rule.conditions.push(Condition::Flags(test));
+                }
+                "l3_proto" => {
+                    let ipv6 = match v.to_ascii_lowercase().as_str() {
+                        "ip4" | "ipv4" => false,
+                        "ip6" | "ipv6" => true,
+                        _ => bail!("invalid l3 proto: {v}"),
+                    };
+                    ensure!(rule.header.ipv6.is_none_or(|prev| prev == ipv6), "conflicting l3 proto specified");
+                    rule.header.ipv6 = Some(ipv6);
+                }
+                "ipv4-csum" | "icmpv4-csum" | "icmpv6-csum" | "tcpv4-csum" | "tcpv6-csum" |
+                "udpv4-csum" | "udpv6-csum" | "igmp-csum" | "id" | "fragbits" | "fragoffset" |
+                "tos" | "icmpv6.mtu" => rule.conditions.push(Condition::Ip(ip::Field::parse(name.trim(), v)?)),
+                "dsize" if rule.app_phase.is_some() => bail!("can't use packet keywords in an app hook rule."),
+                "flowvar" | "pktvar" => rule.conditions.push(Condition::Variable(
+                    Variable::parse(name.trim() == "pktvar", v)?)),
+                "nfq_set_mark" => rule.mark.combine(crate::verdict::Mark::parse(v)?),
+                "replace" => {
+                    ensure!(!v.starts_with('!'), "cannot negate replacement string");
+                    if !vars.contains_key("engine.queue-mode") {
+                        eprintln!("Warning: detect-replace: Can't use 'replace' keyword in non IPS mode: {line}");
+                        continue;
+                    }
+                    let bytes = Content::parse(v, Buffer::Payload)?.bytes;
+                    let content = last_literal(&mut rule.conditions).context("replace needs preceding content")?;
+                    ensure!(matches!(content.buffer, Buffer::Payload) && !content.negative &&
+                        content.transforms == Transforms::default() && content.replacement.is_none(),
+                        "replace needs positive raw packet content");
+                    ensure!(content.bytes.len() == bytes.len(), "content and replace lengths differ");
+                    content.replacement = Some(bytes.into());
+                    rule.replaces = true;
+                }
+                "config" => {
+                    let terms: Vec<_> = v.split(',').flat_map(str::split_whitespace).collect();
+                    ensure!(v.split(',').count() == 3 &&
+                        terms == ["logging", "disable", "type", "tx", "scope", "tx"],
+                        "unsupported config setting");
+                    rule.disable_tx_log = true;
+                }
+                "rpc" => rule.conditions.push(Condition::Rpc(rpc::Call::parse(v)?)),
+                "dsize" => rule.conditions.push(Condition::Size(Comparison::parse_bound(v, 65535)?)),
+                "geoip" => bail!("no GeoIP support built in, needed for geoip keyword"),
+                "template" => rule.conditions.push(Condition::Template(
+                    crate::uint::detect_parse_uint(v).ok().context("invalid template")?.1)),
+                "ttl" => rule.conditions.push(Condition::Ttl(Comparison::parse_bound(v, 255)?)),
+                "ipopts" => {
+                    let kind = ip::OPTIONS.iter().find(|(s, _)| s.eq_ignore_ascii_case(v))
+                        .with_context(|| format!("unsupported IP option {v}"))?.1;
+                    rule.conditions.push(Condition::IpOption(kind));
+                }
+                "vlan.layers" => rule.conditions.push(Condition::VlanCount(Comparison::parse_bound(v, 3)?)),
+                "vlan.id" => {
+                    let test = crate::detect::vlan::detect_parse_vlan_id(v).context("invalid VLAN id or layer")?;
+                    rule.conditions.push(Condition::Vlan(test));
+                }
+                "app-layer-protocol" => {
+                    // This keyword runs on the packet before transaction
+                    // inspection. It can precede a protocol buffer, but
+                    // cannot be added once a specific parser was selected.
+                    ensure!(!rule.header.pkthdr && (!rule.app_protocol() || rule.generic_data() ||
+                        inferred_at.is_some_and(|first| position < first)),
+                        "app-layer-protocol requires a packet rule");
+                    let test = crate::app_proto::Test::parse_with(v, &rule.header.protocols, vars)?;
+                    rule.header.protocols.push(test);
+                }
+                "smb.version" if rule.header.smb => {
+                    ensure!(rule.smb_version.is_none(), "Can't use 2 or more smb.version declarations");
+                    rule.smb_version = Some(crate::smb::version::parse_version_data(v)
+                        .map_err(|_| anyhow::anyhow!("invalid SMB version"))?);
+                }
+                "threshold" | "detection_filter" => {
+                    let filter = crate::threshold::Filter::parse(v, name.trim() == "detection_filter")?;
+                    if filter.unique_ports() {
+                        ensure!(rule.app_protocol() || matches!(rule.header.proto, Some(Protocol::Tcp | Protocol::Udp | Protocol::Sctp)),
+                            "detection_filter unique_on requires protocol tcp/udp/sctp");
+                    }
+                    if let Some(current) = &mut rule.threshold {
+                        ensure!(!matches!(buffer, Buffer::Payload), "multiple \"threshold\" options are not allowed in the same rule");
+                        current.append(filter);
+                    } else {
+                        rule.threshold = Some(filter);
+                    }
+                }
+                "hostbits" | "xbits" => {
+                    use crate::hostbits::Directive;
+                    match crate::hostbits::parse(v, name.trim() == "xbits")? {
+                        Directive::NoAlert => rule.noalert = true,
+                        Directive::Host(op) => rule.hosts.push(op),
+                        Directive::TxSet(key) => rule.tx_set.push(key),
+                        Directive::TxTest(key) => {
+                            ensure!(phase.is_some() || firewall_request.is_some(), "tx xbits require an explicit rule hook");
+                            rule.tx_required.push(key);
+                        }
+                    }
+                }
+                "flowbits" if crate::variables::noalert(v) => rule.noalert = true,
+                "flowbits" => {
+                    if let Some(warning) = rule.vars.bits(v)? {
+                        let message = format!("Warning: detect-flowbits: {warning}");
+                        log_load(vars, &message)?;
+                        eprintln!("{message}");
+                    }
+                }
+                "flowint" => rule.vars.integer(v)?,
+                "ack" | "tcp.ack" if proto == Some(Protocol::Tcp) =>
+                    rule.conditions.push(Condition::Ack(crate::uint::detect_parse_uint(v).ok().context("invalid tcp.ack")?.1)),
+                "seq" | "tcp.seq" if proto == Some(Protocol::Tcp) =>
+                    rule.conditions.push(Condition::Seq(crate::uint::detect_parse_uint(v).ok().context("invalid tcp.seq")?.1)),
+                "target" => {
+                    let source = match v {
+                        "src_ip" => true, "dest_ip" => false,
+                        _ => bail!("invalid target {v}"),
+                    };
+                    ensure!(rule.target.is_none_or(|old| old == source), "conflicting target");
+                    rule.target = Some(source);
+                }
+                "metadata" => {
+                    if !catalog.parse_metadata { continue }
+                    for entry in v.split(',').map(str::trim) {
+                        if let Some((key, value)) = entry.split_once(char::is_whitespace) {
+                            rule.metadata.entry(key.to_owned()).or_default().push(value.trim().to_owned());
+                        }
+                    }
+                }
+                "reference" => rule.references.push(catalog.reference(v)?),
+                "classtype" => {
+                    ensure!(!classified || !catalog.strict_class, "duplicated 'classtype' keyword detected.");
+                    let (description, priority) = catalog.classification(v)?;
+                    let priority = priority as i32;
+                    if explicit_priority || !classified || priority < rule.priority {
+                        if !description.is_empty() { rule.category = description.to_owned(); }
+                        if !explicit_priority { rule.priority = priority; }
+                    }
+                    classified = true;
+                }
+                "sid" => {
+                    ensure!(rule.sid == 0, "duplicated 'sid' keyword detected");
+                    rule.sid = signature_number(v)?;
+                    ensure!(rule.sid != 0, "sid value 0 is invalid");
+                }
+                "gid" => rule.gid = signature_number(v)?,
+                "priority" => {
+                    let value = signature_priority(v)?;
+                    rule.priority = if explicit_priority { rule.priority.min(value) } else { value };
+                    explicit_priority = true;
+                }
+                "rev" => {
+                    ensure!(rule.rev == 0, "duplicated 'rev' keyword detected");
+                    rule.rev = signature_number(v)?;
+                    ensure!(rule.rev != 0, "rev value 0 is invalid");
+                }
+                "msg" => {
+                    ensure!(!explicit_message, "duplicated 'msg' keyword detected");
+                    rule.message = quoted_message(v)?;
+                    explicit_message = true;
+                }
+                "icmp_id" if proto == Some(Protocol::Icmp) => rule.conditions.push(Condition::Id(crate::uint::detect_parse_unquote_uint(v).ok().context("invalid icmp_id")?.1)),
+                "icmp_seq" if proto == Some(Protocol::Icmp) => rule.conditions.push(Condition::Sequence(crate::uint::detect_parse_unquote_uint(v).ok().context("invalid icmp_seq")?.1)),
+                "itype" if proto.is_none_or(|p| p.is_icmp()) => rule.conditions.push(Condition::Type(Comparison::parse_bound(v, 255)?)),
+                "icode" if proto.is_none_or(|p| p.is_icmp()) => rule.conditions.push(Condition::Code(Comparison::parse_bound(v, 255)?)),
+                "app-layer-state" if rule.header.tls => {
+                    let dir = usize::from(v.trim_start_matches(['<', '>']).trim().starts_with("server_"));
+                    let (index, mode) = crate::firewall::validate_state(&crate::firewall::TLS[dir], v)?;
+                    rule.conditions.push(Condition::TlsState(dir, index, mode));
+                }
+                "ssl_state" if proto == Some(Protocol::Tcp) => {
+                    rule.header.tls = true;
+                    rule.conditions.push(Condition::SslState(crate::tls::HandshakeTest::parse(v)?));
+                }
+                "ssl_version" if proto == Some(Protocol::Tcp) => {
+                    rule.header.tls = true;
+                    rule.conditions.push(Condition::SslVersion(crate::tls::Versions::parse(v)?));
+                }
+                "tls.version" if proto == Some(Protocol::Tcp) => {
+                    rule.header.tls = true;
+                    let version = match v {
+                        "1.0" => 0x301, "1.1" => 0x302, "1.2" => 0x303, "1.3" => 0x304,
+                        hex if hex.len() == 6 && hex.starts_with("0x") =>
+                            u16::from_str_radix(&hex[2..], 16)?,
+                        _ => bail!("unsupported TLS version {v}"),
+                    };
+                    rule.conditions.push(Condition::Version(version));
+                }
+                "tls.cert_chain_len" if rule.header.tls =>
+                    rule.conditions.push(Condition::ChainLength(Comparison::parse_bound(v, u32::MAX.into())?)),
+                "tls_cert_notbefore" | "tls_cert_notafter" if proto == Some(Protocol::Tcp) => {
+                    rule.header.tls = true;
+                    rule.conditions.push(Condition::CertValidity(crate::tls::Validity::parse(
+                        name.trim() == "tls_cert_notbefore", v)?));
+                }
+                "tls.subject" | "tls.issuerdn" | "tls.fingerprint" | "tls.serial" if rule.header.tls => {
+                    use crate::tls::Buffer as Field;
+                    let field = match name.trim() {
+                        "tls.subject" => Field::Subject,
+                        "tls.issuerdn" => Field::Issuer,
+                        "tls.serial" => Field::Serial,
+                        _ => Field::Fingerprint,
+                    };
+                    let mut content = Content::parse(v, Buffer::Tls(field))?;
+                    content.nocase = matches!(field, Field::Fingerprint | Field::Serial);
+                    rule.conditions.push(Condition::Content(content));
+                }
+                "uricontent" if proto == Some(Protocol::Tcp) => {
+                    ensure!(rule.header.http_version != Some(2), "uricontent requires HTTP/1");
+                    rule.header.http_version = Some(1);
+                    rule.header.http = true;
+                    rule.conditions.push(Condition::Content(Content::parse(v,
+                        Buffer::Http(crate::http::Buffer::Uri))?));
+                }
+                "bsize" if matches!(buffer, Buffer::Email(_)) => {
+                    if let Buffer::Email(key) = buffer {
+                        rule.conditions.push(Condition::EmailSize(key, Comparison::parse_bound(v, u64::MAX)?));
+                    }
+                    pending = false;
+                }
+                "dataset" | "datarep" => {
+                    ensure!(matches!(buffer, Buffer::Dns(_) | Buffer::Http(_) | Buffer::Address(_) | Buffer::Tls(_)) &&
+                        transforms.decode.is_none() && !transforms.dynamic(),
+                        "unsupported dataset buffer");
+                    let mut test = catalog.sets.compile(name.trim(), v, dir, vars)?;
+                    ensure!(test.context_key.is_none() || matches!(buffer, Buffer::Dns(_) | Buffer::Address(_)) ||
+                        (rule.header.http && rule.header.http_version != Some(2)), "unsupported dataset context buffer");
+                    test.position = rule.conditions.iter().filter(|item| match item {
+                        Condition::Content(c) => sequence::same(buffer, c.buffer) && c.transforms == transforms,
+                        Condition::BufferSize(field, _, tx, _) => sequence::same(buffer, Buffer::Http(*field)) && *tx == transforms,
+                        Condition::DnsSize(field, _, tx) => sequence::same(buffer, Buffer::Dns(*field)) && *tx == transforms,
+                        Condition::TlsSize(field, _, tx) => sequence::same(buffer, Buffer::Tls(*field)) && *tx == transforms,
+                        _ => false,
+                    }).count() + datasets.iter().filter(|(b, t)| sequence::same(buffer, *b) && t.transforms == transforms).count();
+                    test.transforms = transforms.clone();
+                    datasets.push((buffer, test));
+                    pending = false;
+                }
+                "entropy" => {
+                    let name = match buffer {
+                        Buffer::Payload if !rule.app_protocol() => "content",
+                        Buffer::Http(field) => analysis::describe(field).0,
+                        _ => bail!("expected payload or HTTP entropy buffer"),
+                    };
+                    ensure!(transforms.decode.is_none() && !transforms.dynamic(),
+                        "unsupported entropy transform");
+                    let test = crate::detect::entropy::DetectEntropyData::parse(v).context("invalid entropy arguments")?;
+                    rule.conditions.push(Condition::Entropy(buffer, Box::new(Entropy {
+                        test, name, transforms: transforms.clone(),
+                    })));
+                    pending = false;
+                }
+                "bsize" if matches!(buffer, Buffer::Ssh(_)) => {
+                    let Buffer::Ssh(field) = buffer else { unreachable!() };
+                    rule.conditions.push(Condition::SshBufferSize(field, Comparison::parse_bound(v, u64::MAX)?, transforms.clone()));
+                    pending = false;
+                }
+                "bsize" if matches!(buffer, Buffer::Tls(_) | Buffer::Dns(_)) => {
+                    let position = rule.conditions.iter().filter(|item| matches!(item,
+                        Condition::Content(c) if sequence::same(c.buffer, buffer) && c.transforms == transforms)).count();
+                    let cmp = RecordSize { test: Comparison::parse_bound(v, u64::MAX)?, position };
+                    rule.conditions.push(match buffer {
+                        Buffer::Tls(field) => Condition::TlsSize(field, cmp, transforms.clone()),
+                        Buffer::Dns(field) => Condition::DnsSize(field, cmp, transforms.clone()),
+                        _ => unreachable!(),
+                    });
+                    pending = false;
+                }
+                "bsize" if transforms.decode.is_some() => {
+                    ensure!(pending && decoded_size.is_none(), "expected a single Base64 size");
+                    decoded_size = Some(Box::new(RecordSize { test: Comparison::parse_bound(v, u64::MAX)?, position: 0 }));
+                }
+                "bsize" => {
+                    let Buffer::Http(field) = buffer else { bail!("expected HTTP buffer") };
+                    ensure!(!transforms.dynamic(), "unsupported transformed size");
+                    rule.conditions.push(Condition::BufferSize(field, Comparison::parse_bound(v, u64::MAX)?, transforms.clone(), LengthKeyword::Buffer));
+                    pending = false;
+                }
+                "content" => {
+                    ensure!(!rule.header.dns.is_some() || matches!(buffer, Buffer::Dns(_) | Buffer::Payload), "expected DNS buffer");
+                    let mut content = Content::parse(v, buffer)?;
+                    if matches!(buffer, Buffer::Http(_)) { content.file_instance = file_instance; }
+                    content.or_absent = std::mem::take(&mut or_absent);
+                    if matches!(buffer, Buffer::Http(_) | Buffer::Tls(_) | Buffer::FileMagic) { content.side = side; }
+                    if buffer.transformable() || matches!(buffer, Buffer::Address(_)) || rule.smtp_frame.is_some() ||
+                            (matches!(buffer, Buffer::Payload) && transforms.decode.is_some()) {
+                        transforms.validate(&content.bytes)?;
+                        content.transforms = transforms.clone();
+                        content.decoded_size = decoded_size.take();
+                    }
+                    rule.conditions.push(Condition::Content(content));
+                    pending = false;
+                }
+                "dns.rcode" | "dns.opcode" | "dns.rrtype" | "app-layer-event" if rule.header.dns.is_some() || rule.header.doh2 =>
+                {
+                    let kind = rule.header.dns.unwrap_or(crate::dns::Kind::Dns);
+                    let field = if name.trim() == "app-layer-event" { v } else { name.trim() };
+                    ensure!(field.split_once('.').is_some_and(|(prefix, _)| prefix == kind.name()),
+                        "wrong DNS protocol");
+                    rule.conditions.push(Condition::Dns(crate::dns_detect::Field::parse(name.trim(), v)?));
+                }
+                "iprep" => {
+                    rule.header.reputation.push(catalog.reputation.parse(v)?);
+                }
+                "flow" => {
+                    ensure!(!rule.header.flow.required(), "a signature may have only one flow test");
+                    let options = flow_options::Options::parse(v)?;
+                    if let Some(reverse) = options.reverse {
+                        // A previous directionless flow declaration selected both directions.
+                        if !flow_direction.map_or(!flow_seen, |old| old == reverse) {
+                            return Err(content::invalid("detect-parse", "contradictory directions"))
+                        }
+                        if flow_direction.is_none() { rule.conditions.push(Condition::Reverse(reverse)); }
+                        flow_direction = Some(reverse);
+                    }
+                    if let Some(want) = options.stream {
+                        ensure!(rule.header.stream.is_none_or(|old| old == want), "incompatible stream conditions");
+                        rule.header.stream = Some(want);
+                        rule.header.stream_fallback = false;
+                    }
+                    if let Some(want) = options.test.established {
+                        rule.conditions.push(Condition::Established(want));
+                    } else if analysis && options.test.required() {
+                        rule.conditions.push(Condition::AnalysisTest("flow"));
+                    }
+                    if options.test.stateless { rule.scope.get_or_insert(false); }
+                    rule.header.flow = options.test;
+                    flow_seen = true;
+                }
+                "ip_proto" => {
+                    ensure!(generic_ip, "ip_proto requires an IP rule header");
+                    rule.header.ip_protocols.get_or_insert_with(Default::default).add(v)?;
+                }
+                "stream-event" if proto == Some(Protocol::Tcp) => {
+                    let flag = StreamEvents::parse(v).with_context(|| format!("unsupported stream event {v}"))?;
+                    rule.stream_events.insert(flag);
+                }
+                "stream_size" if proto == Some(Protocol::Tcp) => {
+                    let (_, test) = crate::stream_size::detect_parse_stream_size(v)
+                        .map_err(|_| anyhow::anyhow!("invalid stream_size"))?;
+                    rule.header.sizes.push(test);
+                }
+                "flow.elephant" => rule.conditions.push(Condition::Elephant(FlowDirection::parse(v)?, false)),
+                "flow.age" => {
+                    let (_, test) = crate::uint::detect_parse_uint(v).map_err(|_| anyhow::anyhow!("invalid flow.age"))?;
+                    rule.conditions.push(Condition::FlowAge(test));
+                }
+                key if matches!(key, "flow.pkts" | "flow.bytes" | "flow.pkts_toserver" |
+                    "flow.pkts_toclient" | "flow.bytes_toserver" | "flow.bytes_toclient") => {
+                    rule.conditions.push(flow_count(key, v)?);
+                }
+                key @ ("asn1" | "isdataat" | "byte_math" | "byte_extract" | "byte_test" | "byte_jump") => {
+                    let target = match rule.conditions.last() {
+                        Some(Condition::Content(c)) if !pending && v.split(',').any(|s| s.trim() == "relative") => c.buffer,
+                        _ => buffer,
+                    };
+                    ensure!(transforms == Transforms::default(), "unsupported transformed byte operation");
+                    let mut content = Content::new(target, Vec::new());
+                    if matches!(target, Buffer::Http(_)) { content.file_instance = file_instance; }
+                    content.side = side;
+                    let op = if key == "asn1" {
+                        ensure!(matches!(target, Buffer::Payload), "asn1 requires payload inspection");
+                        bytes::Operation::asn1(v, vars.get("asn1-max-frames"))?
+                    } else {
+                        bytes::Operation::parse(key, v, &mut byte_names)?
+                    };
+                    if matches!(target, Buffer::Http(_)) { op.check_slots(&byte_names, &byte_widths)?; }
+                    if op.ends_with() && !pending {
+                        if let Some(Condition::Content(previous)) = rule.conditions.last_mut() {
+                            if !previous.negative && !previous.bytes.is_empty() && previous.pattern.is_none() {
+                                previous.end = true;
+                                continue
+                            }
+                        }
+                    }
+                    if byte_names.len() > byte_widths.len() {
+                        byte_widths.push((matches!(target, Buffer::Http(_)), op.extracted_width()));
+                    }
+                    if op.dce && !matches!(target, Buffer::DceStub) {
+                        ensure!(matches!(target, Buffer::Payload) &&
+                            (rule.header.dcerpc || rule.header.smb || rule.header.plain_tcp),
+                            "dce byte order requires DCE/RPC");
+                        rule.header.dcerpc = true;
+                    }
+                    content.rawbytes = op.rawbytes();
+                    content.modifiers.get_or_insert_with(Default::default).operation = Some(op);
+                    rule.conditions.push(Condition::Content(content));
+                    pending = false;
+                }
+                key @ ("offset" | "depth" | "within" | "distance") => {
+                    content::bound(&mut rule.conditions, key, v, &byte_names)?;
+                }
+                key if catalog.keywords.contains_key(key) => {
+                    let test = plugin::Test::parse(&catalog.keywords[key], v, &rule.conditions)?;
+                    rule.conditions.push(Condition::Plugin(test));
+                }
+                _ => bail!("unsupported keyword {name}"),
+            }
+        }
+        ensure!(decoded_size.is_none(), "missing Base64 content");
+        if let Some(mut source) = decoder {
+            // Without a decoded inspection list the reference still
+            // accepts the decoder, but the list cannot produce a match.
+            if !rule.conditions.iter().any(|c| matches!(c, Condition::Content(c)
+                    if c.transforms.decode.is_some_and(|s| s.legacy))) {
+                if let Some(settings) = &mut source.transforms.decode { settings.standalone = true; }
+                rule.conditions.push(Condition::Content(source));
+            }
+            if transforms.decode.is_some_and(|s| s.legacy) { pending = false; }
+        }
+        content::validate_host(&rule.conditions, rule.sid)?;
+        for condition in &rule.conditions {
+            let absent = match condition {
+                Condition::HttpAbsent(field) => Buffer::Http(*field),
+                Condition::DnsAbsent(field) => Buffer::Dns(*field),
+                Condition::DatagramAbsent(field) => Buffer::Datagram(field),
+                _ => continue,
+            };
+            ensure!(!rule.conditions.iter().any(|other| matches!(other,
+                Condition::Content(c) if sequence::same(c.buffer, absent))), "absent requires an empty inspection buffer");
+        }
+        if flow_direction == Some(true) && rule.conditions.iter().any(|c| matches!(c,
+                Condition::Content(Content { buffer: Buffer::Tls(crate::tls::Buffer::Ja4) |
+                    Buffer::Quic(crate::quic::Field::Ja4), .. }))) {
+            bail!("ja4.hash requires the client hello direction");
+        }
+        if rule.header.tls || rule.header.quic {
+            content::fingerprints(&mut rule.conditions, flow_direction, rule.header.paired)?;
+        }
+        if rule.header.tls { content::certificate(&mut rule.conditions)?; }
+        if rule.header.smtp {
+            if (smtp_request || rule.filestore) && flow_direction == Some(true) {
+                return Err(content::invalid("detect-parse", "contradictory directions"))
+            }
+            if rule.smtp_packet() && rule.has_app_test() {
+                let warning = format!("Warning: detect-smtp: sid {} has no client-bound file inspection, matching SMTP packets by direction", rule.sid);
+                log_load(vars, &warning)?;
+                eprintln!("{warning}");
+            }
+            for condition in &rule.conditions {
+                if let Condition::Content(c) = condition {
+                    if matches!(c.buffer, Buffer::Email("body_md5")) && c.pattern.is_none() && !c.literal_pcre &&
+                            (c.bytes.len() != 32 || !c.bytes.iter().all(u8::is_ascii_hexdigit)) {
+                        return Err(content::invalid("detect-email", "expected a 32-digit hexadecimal email.body_md5"))
+                    }
+                }
+            }
+        }
+        if rule.header.http && phase.is_none() && !request {
+            direction::validate_http(&rule, flow_direction, flow_seen)?;
+        }
+        if rule.header.transfer && rule.filestore {
+            for condition in &mut rule.conditions {
+                if let Condition::Content(c) = condition {
+                    if matches!(c.buffer, Buffer::Payload) { c.buffer = Buffer::Ftp("data"); }
+                }
+            }
+        }
+        rule.validate_frame()?;
+        if rule.detection.boyer_moore {
+            for condition in &mut rule.conditions {
+                if let Condition::Content(c) = condition {
+                    c.shifts = spm::Shifts::new(&c.bytes, c.nocase);
+                }
+            }
+        }
+        if rule.header.tls || rule.header.dns.is_some() || rule.header.doh2 {
+            for condition in &mut rule.conditions {
+                if let Condition::Content(c) = condition {
+                    if matches!(c.buffer, Buffer::Dns(_) | Buffer::Tls(_)) && !c.transforms.is_empty() {
+                        c.view_order = catalog.view_order(c.buffer, &c.transforms);
+                    }
+                }
+            }
+        }
+        sequence::compile(&mut rule.conditions)?;
+        sequence::limits(&mut rule.conditions, rule.detection.recursion);
+        // A set or unset must never run on a partial rule match.
+        if !datasets.is_empty() {
+            ensure!(!rule.header.paired && rule.hosts.is_empty() &&
+                datasets[..datasets.len()-1].iter().all(|(_, test)| !test.mutable()),
+                "unsupported dataset condition");
+            rule.conditions.extend(datasets.into_iter().map(|(buffer, test)| Condition::Dataset(buffer, test)));
+        }
+        if !rule.header.paired && (rule.header.tls || rule.header.dns.is_some() || rule.header.doh2) {
+            let mut required = flow_direction;
+            for condition in &rule.conditions {
+                if let Some(side) = groups::buffer_direction(condition) {
+                    ensure!(required.is_none_or(|dir| dir == side), "contradictory directions");
+                    required = Some(side);
+                }
+            }
+        }
+        ensure!(rule.hosts.is_empty() || rule.header.http_version != Some(2),
+            "unsupported HTTP/2 hostbit inspection");
+        let http_packet = rule.header.http && (rule.replaces ||
+            rule.conditions.iter().any(|c| matches!(c, Condition::Size(_))));
+        rule.app_payload = (rule.header.ftp || rule.header.transfer || rule.header.smtp ||
+            rule.header.smb || rule.header.tls || http_packet) && !rule.header.dcerpc &&
+            !rule.ftp_bounce && rule.ftp_command.is_none() && rule.smb_event.is_none() &&
+            rule.smb_version.is_none() && rule.smtp_frame.is_none() && rule.tls_frame.is_none() &&
+            !rule.tls_store && !rule.filestore && rule.app_phase.is_none() && rule.script.is_none() &&
+            rule.tx_required.is_empty() && rule.tx_set.is_empty() &&
+            rule.conditions.iter().any(|c| matches!(c, Condition::Content(_))) &&
+            rule.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_) |
+                Condition::Size(_) | Condition::Content(Content { buffer: Buffer::Payload, .. })));
+        if rule.app_payload {
+            ensure!(action == Action::Alert && rule.hosts.is_empty(), "unsupported raw application action");
+        }
+        // Firewall application hooks carry the phase separately from
+        // the rule body, even for hooks with no additional predicates.
+        if firewall_request.is_none() { rule.select_packet_protocol(vars); }
+        if rule.header.tftp {
+            ensure!(rule.reject.is_none() && rule.vars.empty() && rule.hosts.is_empty(),
+                "unsupported TFTP action");
+        }
+        if rule.header.transfer && !rule.app_payload {
+            ensure!(action == Action::Alert && rule.hosts.is_empty() &&
+                rule.vars.empty() && rule.conditions.iter().all(|c| matches!(c,
+                    Condition::Content(Content { buffer: Buffer::Ftp("name" | "ext" | "data") | Buffer::FileMagic, .. }) |
+                    Condition::FileHash(_) | Condition::FileSize(..) | Condition::Reverse(_) | Condition::Established(_))),
+                "unsupported FTP data rule");
+        }
+        if rule.header.ftp && !rule.app_payload {
+            ensure!(rule.reject.is_none() && rule.hosts.is_empty() &&
+                rule.vars.empty(), "unsupported FTP rule modifiers");
+            let mut direction = None;
+            for condition in &rule.conditions {
+                let reverse = match condition {
+                    Condition::Content(Content { buffer: Buffer::Ftp(name), .. }) =>
+                        matches!(*name, "ftp.reply" | "ftp.completion_code"),
+                    Condition::Content(Content { buffer: Buffer::Payload, .. }) if rule.ftp_bounce => false,
+                    Condition::FtpReceived(_) => true,
+                    Condition::Reverse(want) => *want,
+                    Condition::FtpMode(_) | Condition::FtpPort(_) | Condition::Established(_) |
+                    Condition::FtpEvent(_) => continue,
+                    _ => bail!("unsupported FTP condition"),
+                };
+                ensure!(direction.replace(reverse).is_none_or(|v| v == reverse),
+                    "rule {} mixes keywords with conflicting directions", rule.sid);
+            }
+        }
+        if rule.smtp_frame.is_some() {
+            ensure!(rule.vars.empty() && rule.tx_required.is_empty() && rule.tx_set.is_empty() &&
+                rule.conditions.iter().all(|c| matches!(c,
+                    Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::Payload, .. }) |
+                    Condition::Reverse(_) | Condition::Established(_))), "unsupported SMTP frame condition");
+        }
+        if rule.header.smtp && !rule.app_payload {
+            ensure!(!rule.header.ssh && !rule.header.http && !rule.header.tls && rule.reject.is_none() &&
+                rule.hosts.is_empty(),
+                "unsupported SMTP modifiers");
+            ensure!(rule.conditions.iter().all(|c| matches!(c,
+                Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::Email(_) | Buffer::Payload | Buffer::FileMagic, .. }) |
+                Condition::FileHash(_) | Condition::FileSize(..) | Condition::SmtpEvent(_) | Condition::EmailSize(..) |
+                Condition::Reverse(_) | Condition::Established(_))), "unsupported SMTP condition");
+        }
+        if rule.header.ether || rule.header.arp {
+            ensure!(action == Action::Alert && rule.header.wildcards() == [true; 4] &&
+                rule.conditions.iter().all(|c| rule.header.ether &&
+                    matches!(c, Condition::Content(Content { buffer: Buffer::Header(_), .. }))) &&
+                rule.vars.empty() && rule.hosts.is_empty() &&
+                rule.threshold.is_none() && !rule.header.pkthdr, "unsupported link-layer rule");
+        }
+        if rule.header.pkthdr {
+            ensure!(rule.decode_event.is_some() && rule.conditions.is_empty() &&
+                rule.header.wildcards() == [true; 4] && rule.vars.empty() && rule.hosts.is_empty(),
+                "expected a standalone decoder event");
+        }
+        if rule.header.mqtt {
+            if let Some(kind) = rule.mqtt_frame() {
+                ensure!(rule.conditions.iter().all(|c| match c {
+                    Condition::Content(Content { buffer: Buffer::Mqtt(field), .. }) |
+                    Condition::FrameSize(Buffer::Mqtt(field), _) => field.strip_prefix("frame:") == Some(kind),
+                    Condition::Reverse(_) | Condition::Established(_) => true,
+                    _ => false,
+                }), "cannot mix MQTT frames and transaction conditions");
+            }
+            ensure!(rule.reject.is_none() && rule.hosts.is_empty() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Mqtt(_) | Condition::FrameSize(..) | Condition::Reverse(_) |
+                    Condition::Content(Content { buffer: Buffer::Mqtt(_), .. }) | Condition::Established(_))),
+                "unsupported MQTT condition");
+        }
+        if rule.header.pgsql {
+            ensure!(rule.reject.is_none() && rule.vars.empty() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::PgsqlEvent(_) |
+                    Condition::Reverse(_) | Condition::Established(_) |
+                    Condition::Content(Content { buffer: Buffer::PgsqlQuery | Buffer::Payload, .. }))),
+                "unsupported pgsql condition");
+        }
+        if rule.header.dcerpc {
+            ensure!((rule.reject.is_none() || (action == Action::Drop && !rule.has_app_test())) &&
+                (rule.vars.empty() || (action == Action::Alert && !rule.header.smb && rule.dcerpc_frame().is_none())) &&
+                rule.hosts.is_empty() && rule.conditions.iter().all(|c| matches!(c, Condition::DceIface(..) | Condition::DceOp(_) | Condition::DceSize(_) |
+                    Condition::Reverse(_) | Condition::Established(_) |
+                    Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::DceStub | Buffer::DceFrame(_) | Buffer::Payload, .. }))),
+                "unsupported DCE/RPC condition");
+        }
+        if rule.header.rfb {
+            ensure!(rule.reject.is_none() && rule.vars.empty() && rule.hosts.is_empty() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::RfbEvent(_) | Condition::RfbType(_) | Condition::RfbSize(_) |
+                    Condition::RfbResult(_) | Condition::Reverse(_) | Condition::Established(_) |
+                    Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::RfbName | Buffer::RfbFrame, .. }))),
+                "unsupported RFB condition");
+        }
+        if rule.header.nfs {
+            ensure!(rule.reject.is_none() && rule.hosts.is_empty() &&
+                rule.conditions.iter().all(|c| match c {
+                    Condition::Reverse(_) | Condition::Established(_) |
+                        Condition::Content(Content { buffer: Buffer::Payload, .. }) => true,
+                    Condition::FrameSize(..) => rule.nfs_frame.is_some(),
+                    Condition::Nfs(_) | Condition::FileSize(..) |
+                        Condition::Content(Content { buffer: Buffer::Nfs | Buffer::NfsName | Buffer::FileMagic, .. }) =>
+                        rule.nfs_frame.is_none(),
+                    _ => false,
+                }), "unsupported NFS condition");
+        }
+        if rule.header.pop3 {
+            ensure!(rule.hosts.is_empty() && !rule.header.tls && !rule.header.http && rule.header.dns.is_none() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Pop3(_) | Condition::Established(_))),
+                "unsupported POP3 condition");
+        }
+        if rule.header.telnet {
+            ensure!(rule.hosts.is_empty() && !rule.header.tls && !rule.header.http && rule.header.dns.is_none() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) |
+                    Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::Telnet(_), .. }) | Condition::Established(_))),
+                "unsupported Telnet condition");
+        }
+        if rule.header.websocket {
+            ensure!(rule.hosts.is_empty() && !rule.header.tls && !rule.header.http && rule.header.dns.is_none() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Websocket(_) | Condition::Reverse(_) |
+                    Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::Websocket(_), .. }) | Condition::Established(_))),
+                "unsupported WebSocket condition");
+        }
+        if rule.header.ike {
+            ensure!(rule.hosts.is_empty() && !rule.header.tls && !rule.header.http && rule.header.dns.is_none() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Ike(_) | Condition::Reverse(_) |
+                    Condition::Content(Content { buffer: Buffer::Ike(_), .. }) | Condition::Established(_))),
+                "unsupported IKE condition");
+        }
+        if rule.header.krb {
+            ensure!(rule.hosts.is_empty() && !rule.header.tls && !rule.header.http && rule.header.dns.is_none() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Krb(_) | Condition::Reverse(_) |
+                    Condition::Content(Content { buffer: Buffer::Krb(_), .. }) | Condition::Established(_))),
+                "unsupported Kerberos condition");
+        }
+        if rule.header.ldap {
+            ensure!(rule.reject.is_none() && rule.vars.empty() && rule.hosts.is_empty() &&
+                rule.header.protocols.is_empty() && rule.header.sizes.is_empty() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Ldap(_) | Condition::Reverse(_) |
+                    Condition::Content(Content { buffer: Buffer::Ldap(_), .. }) | Condition::Established(_))), "unsupported LDAP condition");
+        }
+        if rule.header.enip {
+            ensure!(rule.reject.is_none() && rule.vars.empty() && rule.hosts.is_empty() &&
+                rule.header.protocols.is_empty() && rule.header.sizes.is_empty() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Enip(_) | Condition::EnipSize(..) |
+                    Condition::Content(Content { buffer: Buffer::EnipFrame(_) | Buffer::EnipName(_), .. }) |
+                    Condition::Reverse(_) | Condition::Established(_))), "unsupported ENIP condition");
+        }
+        if rule.header.modbus {
+            ensure!(rule.reject.is_none() && rule.vars.empty() && rule.hosts.is_empty() &&
+                rule.header.protocols.is_empty() && rule.header.sizes.is_empty() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Ldap(_) | Condition::Modbus(_) | Condition::Reverse(_) |
+                    Condition::Established(_))), "unsupported Modbus condition");
+        }
+        if rule.header.template.is_some() {
+            ensure!(rule.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) |
+                Condition::Established(_) | Condition::Content(Content { buffer: Buffer::Template, .. }))),
+                "unsupported template condition");
+        }
+        if rule.header.dnp3 {
+            ensure!(rule.dnp3_packet() || (rule.reject.is_none() && rule.vars.empty() && rule.hosts.is_empty() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Dnp3(_) | Condition::Reverse(_) |
+                    Condition::Established(_) | Condition::Content(Content { buffer: Buffer::Dnp3, .. })))),
+                "unsupported DNP3 condition");
+        }
+        if rule.header.imap {
+            ensure!(rule.reject.is_none() && rule.hosts.is_empty() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::ImapEvent(_) | Condition::Reverse(_) |
+                    Condition::FrameSize(..) | Condition::Established(_) | Condition::Content(Content { buffer: Buffer::Imap(_), .. }))),
+                "unsupported IMAP condition");
+        }
+        if rule.header.quic {
+            ensure!(rule.hosts.is_empty() && rule.conditions.iter().all(|c| matches!(c,
+                Condition::Content(Content { buffer: Buffer::Quic(_), .. }) | Condition::QuicEvent(_) |
+                Condition::Reverse(_) | Condition::Established(_))), "unsupported QUIC condition");
+        }
+        if rule.header.datagram.is_some() {
+            ensure!(rule.reject.is_none() && rule.hosts.is_empty() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Datagram(_) | Condition::DatagramAbsent(_) | Condition::DatagramSize(..) | Condition::Reverse(_) |
+                    Condition::Content(Content { buffer: Buffer::Datagram(_), .. }))),
+                "unsupported datagram condition");
+        }
+        if rule.header.dhcp {
+            ensure!(rule.reject.is_none() && rule.hosts.is_empty() &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Dhcp(_) | Condition::Reverse(_))),
+                "unsupported DHCP condition");
+        }
+        if rule.header.sip {
+            ensure!(rule.reject.is_none() && rule.hosts.is_empty() &&
+                rule.conditions.iter().all(|c| matches!(c,
+                    Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::Sip(_), .. }) |
+                    Condition::SipEvent(_) | Condition::Reverse(_) | Condition::Established(_))),
+                "unsupported SIP condition");
+        }
+        if rule.pre_stream {
+            ensure!(action == Action::Drop && scope == Some(true) && rule.threshold.is_none() &&
+                rule.hosts.is_empty() && rule.header.protocols.is_empty() && !rule.bypass &&
+                rule.conditions.iter().all(|c| matches!(c, Condition::Size(_) |
+                    Condition::Established(_) | Condition::Reverse(_))), "unsupported TCP pre-stream rule");
+        }
+        if rule.bypass {
+            ensure!(!rule.filestore, "filestore can't work with bypass keyword");
+            ensure!(rule.conditions.iter().all(|c| matches!(c, Condition::Size(_) |
+                Condition::Content(Content { buffer: Buffer::Http(_) | Buffer::Payload, .. }) |
+                Condition::Reverse(_) | Condition::Established(_))) &&
+                (!rule.app_protocol() || (rule.header.http && rule.header.http_version != Some(2))) &&
+                !rule.header.ssh && !rule.header.tls, "unsupported bypass condition");
+        }
+        if rule.header.ssh {
+            ensure!(!rule.header.http && !rule.header.tls && (action == Action::Alert ||
+                !rule.ssh_record() || (rule.ssh_frame.is_some() && rule.reject.is_none())), "unsupported SSH record action");
+            let record = rule.ssh_record();
+            ensure!(rule.conditions.iter().all(|c| match c {
+                Condition::Content(Content { buffer: Buffer::Ssh(_), .. }) | Condition::SshEvent(_) | Condition::SshBufferSize(..) => !record,
+                Condition::Content(Content { buffer: Buffer::Payload, .. }) | Condition::SshSize(_) => record,
+                Condition::Reverse(_) | Condition::Established(_) => true,
+                _ => false,
+            }), "unsupported SSH condition");
+        }
+        rule.tls_packet = rule.classify_tls_packet();
+        if rule.header.tls && !rule.app_payload {
+            ensure!(!rule.header.http && (rule.tls_frame.is_none() || rule.hosts.is_empty()), "unsupported TLS action modifiers");
+            if rule.tls_frame.is_some() {
+                ensure!(rule.reject.is_none() && !rule.tls_store &&
+                    rule.vars.empty() && rule.script.is_none() && rule.conditions.iter().all(|c| matches!(c,
+                        Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::Payload, .. }) |
+                        Condition::Reverse(_) | Condition::Established(_))), "unsupported TLS frame condition");
+            }
+            let ssl_state = rule.tls_frame.is_some() || rule.conditions.iter().any(|c| matches!(c,
+                Condition::SslState(_) | Condition::Version(_) | Condition::SslVersion(_) |
+                Condition::Content(Content { buffer: Buffer::Tls(_), .. }) | Condition::Dataset(Buffer::Tls(_), _)));
+            ensure!(rule.tls_packet() || rule.conditions.iter().all(|c| (ssl_state && matches!(c,
+                Condition::Content(Content { buffer: Buffer::Payload, .. }))) || matches!(c,
+                Condition::Content(Content { buffer: Buffer::Tls(_), .. }) | Condition::Dataset(Buffer::Tls(_), _) |
+                Condition::FrameSize(..) | Condition::SslVersion(_) | Condition::SslState(_) | Condition::TlsEvent(_) |
+                Condition::TlsState(..) | Condition::TlsSize(..) | Condition::Version(..) | Condition::ChainLength(_) | Condition::CertValidity(_) |
+                Condition::Reverse(_) | Condition::Established(_))), "unsupported TLS condition");
+        }
+        if rule.header.smb && !rule.header.dcerpc && !rule.app_payload {
+            ensure!(rule.reject.is_none() && rule.hosts.is_empty() &&
+                rule.vars.empty() && rule.conditions.iter().all(|c| matches!(c,
+                    Condition::FrameSize(..) | Condition::Reverse(_) | Condition::Established(_) | Condition::FileSize(..) |
+                    Condition::Content(Content { buffer: Buffer::Smb(_) | Buffer::FileMagic, .. })) ||
+                    ((analysis || rule.magic_file.is_some()) && matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))), "unsupported SMB condition");
+        }
+        if rule.header.paired {
+            let mut seen = [false; 2];
+            for c in &mut rule.conditions {
+                let reverse = match c {
+                    Condition::Reverse(_) => bail!("error parsing signature: rule {} means to use both directions, cannot specify a flow direction", rule.sid),
+                    Condition::Content(Content { buffer: Buffer::Http(field), side, .. }) => {
+                        *side = side.or(field.direction());
+                        *side
+                    }
+                    Condition::Content(Content { buffer: Buffer::Dns(field), side, .. }) if rule.header.doh2 => {
+                        *side = side.or(field.direction());
+                        *side
+                    }
+                    Condition::Content(Content { buffer: Buffer::Tls(field), side, .. }) => {
+                        *side = side.or(field.direction());
+                        *side
+                    }
+                    Condition::TlsSize(field, ..) => field.direction(),
+                    Condition::DnsSize(field, ..) => field.direction(),
+                    Condition::BufferSize(field, ..) | Condition::Entropy(Buffer::Http(field), _) => field.direction(),
+                    Condition::FileSize(reverse, _) => *reverse,
+                    Condition::Content(Content { buffer: Buffer::FileMagic, side, .. }) => *side,
+                    Condition::Established(_) | Condition::Content(Content { buffer: Buffer::Payload, .. }) => continue,
+                    _ => bail!("error parsing signature: unsupported paired condition"),
+                };
+                let Some(reverse) = reverse else {
+                    bail!("error parsing signature: rule {} means to use both directions, cannot have keywords ambiguous about directions", rule.sid);
+                };
+                seen[usize::from(reverse)] = true;
+            }
+            ensure!(seen == [true; 2], "error parsing signature: rule {} should use both directions, but does not", rule.sid);
+            ensure!(!rule.conditions.iter().any(|c| matches!(c, Condition::Content(Content {buffer: Buffer::Payload, ..}))),
+                "unsupported paired payload condition");
+        }
+        if rule.stream_capture() {
+            ensure!(rule.noalert && rule.action == Action::Alert && rule.conditions.len() == 1 &&
+                rule.vars.empty() && rule.threshold.is_none() && rule.hosts.is_empty(),
+                "expected a single non-alerting stream capture");
+        }
+        if rule.replaces {
+            ensure!((!rule.app_protocol() || rule.app_payload) && rule.header.stream != Some(true) &&
+                proto.is_none_or(|p| matches!(p, Protocol::Tcp | Protocol::Udp | Protocol::Icmp | Protocol::Icmp6)) &&
+                rule.conditions.iter().all(|c| !matches!(c, Condition::Content(content)
+                    if !matches!(content.buffer, Buffer::Payload) || content.transforms != Transforms::default())),
+                "replace requires raw packet inspection");
+        }
+        ensure!(!rule.disable_tx_log || rule.header.dns.is_some() || rule.header.http,
+            "transaction logging configuration requires DNS or HTTP inspection");
+        if rule.filestore && !rule.header.nfs && !rule.header.smb && !rule.header.transfer && !rule.header.smtp {
+            ensure!((rule.header.http || rule.conditions.is_empty()) && rule.header.http_version != Some(2) &&
+                rule.vars.empty() && rule.threshold.is_none() && rule.hosts.is_empty(),
+                "unsupported filestore condition");
+            rule.header.http = true;
+        }
+        rule.http_packet = rule.classify_http_packet();
+        if rule.header.http {
+            if let Some(global) = rule.h2_global { rule.validate_h2_hook(vars, global)?; }
+            ensure!(rule.protocol_only() || rule.conditions.iter().all(|c| matches!(c,
+                Condition::Content(Content { buffer: Buffer::Http(_) | Buffer::Address(_) | Buffer::Payload | Buffer::Header(_) | Buffer::FileMagic, .. }) |
+                Condition::Variable(_) | Condition::Entropy(Buffer::Http(_), _) |
+                Condition::Dataset(Buffer::Http(_) | Buffer::Address(_), _) |
+                Condition::Reverse(_) | Condition::Established(_) | Condition::HeaderPattern { .. } | Condition::FileHash(_) | Condition::HttpEvent(_) | Condition::Http2(_) | Condition::FileSize(..) | Condition::HttpAbsent(_) | Condition::BufferSize(..)) ||
+                (matches!(c, Condition::Size(_)) && rule.app_payload) ||
+                rule.header.doh2 && matches!(c, Condition::Content(Content { buffer: Buffer::Dns(_), .. }) |
+                    Condition::Dns(_) | Condition::DnsAbsent(_) | Condition::DnsSize(..) | Condition::Dataset(Buffer::Dns(_), _))),
+                "unsupported condition for HTTP inspection");
+        }
+        if rule.script.is_some() {
+            ensure!(!rule.header.ether && !rule.header.pkthdr &&
+                !rule.header.smb && !rule.stream_capture() && !rule.http_frame() &&
+                rule.header.stream != Some(true) && !rule.header.paired && !rule.dns_frame &&
+                ((!rule.app_protocol() && rule.header.proto != Some(Protocol::Gre)) ||
+                 (rule.header.smtp && rule.smtp_frame.is_none() && rule.has_app_test()) ||
+                 rule.header.dnp3 || rule.header.template.is_some() || rule.header.tls || rule.header.quic || (rule.header.ssh && !rule.ssh_record()) || rule.header.dns.is_some() || (rule.header.http && rule.header.http_version != Some(2)) ||
+                 rule.header.datagram == Some(crate::datagram::Protocol::Ntp)),
+                "unsupported lua rule protocol");
+        }
+        ensure!(rule.tags.is_empty() || (rule.action == Action::Alert && !rule.noalert &&
+            (rule.header.dns.is_some() || (rule.header.http && rule.header.http_version != Some(2)) ||
+             (rule.header.tls && rule.tls_frame.is_none()) || !rule.app_protocol())),
+            "tag requires a packet, stream, TLS, HTTP/1 or DNS alert");
+        ensure!(rule.stream_events.empty() || (!rule.app_protocol() && rule.header.stream != Some(true)),
+            "stream-event requires packet inspection");
+        ensure!(rule.header.stream != Some(true) || (rule.header.ip_protocols.is_none() &&
+            !rule.conditions.iter().any(|c| matches!(c, Condition::Size(_))) &&
+            (rule.stream_width().is_some() || rule.stream_compatible() ||
+                (rule.header.http && !rule.protocol_only() && !rule.http_frame()))), "unsupported stream rule");
+        ensure!(!pending && !or_absent, "sticky buffer without content");
+        ensure!(rule.sid != 0, "missing or zero sid");
+        if rule.priority == -1 { rule.priority = 3; }
+        let max = catalog.detection.max_flowbits;
+        ensure!(rule.vars.bit_count() <= usize::from(max),
+            "rule {}: too many flowbits (max {max} per signature)", rule.sid);
+        if dynamic_prefilter {
+            let message = format!("Warning: detect: sid {}: fast_pattern or prefilter is ignored on a buffer with a variable-key transform", rule.sid);
+            log_load(vars, &message)?;
+            eprintln!("{message}");
+        }
+        // The reference prepends each metadata value to its key's list.
+        for values in rule.metadata.values_mut() { values.reverse(); }
+        Ok(rule)
+    }
+
+    // At flow shutdown there is no wire packet for header or payload tests.
+    pub(crate) fn dns_timeout(&self, flow: &crate::flow::Flow, reverse: bool,
+                              msg: &crate::dns::Message) -> bool {
+        !self.protocol_hostbits() && self.header.dns == Some(msg.kind) &&
+            self.header.proto.is_none_or(|p| p == flow.proto) && self.header.flow_matches(flow, reverse) &&
+            self.vars.matches(&flow.vars) && self.conditions.iter().all(|condition| match condition {
+                Condition::Reverse(dir) => *dir == reverse,
+                Condition::FrameSize(_, size) if self.dns_frame => size.matches(msg.bytes.len() as u64),
+                Condition::Dns(field) => field.matches(msg),
+                Condition::DnsAbsent(field) => !field.matches(msg, |_| true),
+                Condition::DnsSize(field, cmp, transforms) => field.matches(msg, |v| cmp.matches(transforms.size(v))),
+                Condition::Dataset(Buffer::Address(src), test) =>
+                    test.address(if *src != reverse { flow.src } else { flow.dst }).is_some_and(|data| test.matches(&data)),
+                Condition::Dataset(Buffer::Dns(field), test) => field.matches(msg, |data| test.matches(data)),
+                Condition::Content(content) => match content.buffer {
+                    Buffer::Dns(field) => field.matches(msg, |data| content.matches(data)),
+                    Buffer::Payload if self.dns_frame => content.matches(&msg.bytes),
+                    _ => false,
+                },
+                _ => false,
+            })
+    }
+
+    pub(crate) fn dns_payload(&self) -> bool {
+        self.header.dns.is_some() && self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::Payload, .. })))
+    }
+
+    // Only packet-only payload anchors need transaction guessing. A
+    // signature with a DNS buffer already identifies the transaction.
+    pub(crate) fn guess_dns_transaction(&self) -> bool {
+        self.header.dns.is_some() && !self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::Dns(_), .. }) | Condition::Dns(_) | Condition::DnsSize(..) |
+            Condition::Dataset(Buffer::Dns(_), _))) && self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(content) if matches!(content.buffer, Buffer::Payload) &&
+                (!content.bytes.is_empty() || content.pattern.is_some())))
+    }
+
+    pub(crate) fn app_protocol(&self) -> bool {
+        let h = &self.header;
+        self.packet_app.is_some() || self.frame_filter.is_some() || h.pgsql || h.rdp || h.rfb || h.dcerpc || h.nfs || h.ldap || h.enip || h.modbus || h.dnp3 || h.template.is_some() || h.imap || h.krb || h.websocket || h.telnet || h.pop3 || h.ike || h.quic || h.datagram.is_some() || h.tftp || h.transfer || h.ftp || h.mqtt || h.dhcp || h.sip || h.smtp || h.ssh || h.tls || h.http || h.dns.is_some()
+    }
+
+    pub(crate) fn session_names(&self) -> Option<Vec<&'static str>> {
+        self.conditions.iter().find_map(|condition| {
+            let Condition::Session(mask) = condition else { return None };
+            Some(PHASES.iter().enumerate().filter_map(|(i, &phase)|
+                (mask & (1 << i) != 0).then_some(phase)).collect())
+        })
+    }
+
+    pub fn tests_protocol(&self) -> bool { !self.header.protocols.is_empty() }
+
+    pub fn detection_only(&self) -> bool {
+        self.tests_protocol() && !self.header.flow.required() && !self.vars.reads_flow() &&
+            self.header.sizes.is_empty() && self.conditions.iter().all(|c| matches!(c, Condition::Reverse(_)))
+    }
+
+    pub fn protocol_hostbits(&self) -> bool {
+        !self.hosts.is_empty() && (self.header.ssh || self.header.dns.is_some()) &&
+            self.app_phase.is_none() && !self.has_app_test() && self.script.is_none()
+    }
+
+    pub fn ip_only_hostbits(&self) -> bool {
+        self.script.is_none() && !self.hosts.is_empty() && self.header.proto == Some(Protocol::Tcp) &&
+            self.header.stream.is_none() && !self.header.http && self.conditions.is_empty() &&
+            self.header.protocols.is_empty() && self.vars.empty()
+    }
+
+    pub fn link_matches(&self, wire: crate::decoder_events::Wire<'_>, arp: bool) -> bool {
+        if self.tests_protocol() { return false }
+        (self.header.arp && arp) || (self.header.ether && wire.link == 1 &&
+            wire.frame.get(..14).is_some_and(|data| self.conditions.iter().all(|c|
+                matches!(c, Condition::Content(content) if matches!(content.buffer, Buffer::Header(None)) && content.matches(data)))))
+    }
+
+    pub fn once_per_direction(&self, proto: Protocol) -> bool {
+        !self.header.flow.required() && self.script.is_none() && self.stream_events.empty() && self.header.sizes.is_empty() && self.header.protocols.is_empty() &&
+            (matches!(proto, Protocol::Tcp | Protocol::Udp | Protocol::IpTunnel(_)) || !self.header.reputation.is_empty()) &&
+            !self.app_protocol() &&
+            !self.header.ether && !self.header.arp && !self.header.smb && self.conditions.is_empty() &&
+            !self.header.complex_addresses() && self.vars.only_bit_sets() && self.scope.is_none()
+    }
+
+    pub fn packet_flow_action(&self, stream: bool) -> bool {
+        // A protocol header with wire-only predicates is still a
+        // packet signature, even after detection selects its parser.
+        if self.tls_packet() || self.packet_app.is_some() || self.protocol_only() {
+            return self.scope.unwrap_or_else(|| self.protocol_timeout())
+        }
+        // A packet/stream signature can match the SYN payload before a
+        // stream exists. Only a stateful match has implicit flow scope.
+        if !stream && !self.app_protocol() && self.conditions.iter().any(|c|
+                matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. }))) {
+            return self.scope.unwrap_or(false)
+        }
+        self.applies_to_flow()
+    }
+
+    pub fn applies_to_flow(&self) -> bool {
+        if self.protocol_hostbits() { return self.scope.unwrap_or(false) }
+        if self.header.dns.is_some() || (self.header.ssh && !self.conditions.is_empty()) {
+            return self.scope.unwrap_or(true)
+        }
+        if self.conditions.iter().any(|c| matches!(c, Condition::Size(_) | Condition::Rpc(_))) { return self.scope.unwrap_or(false) }
+        self.scope.unwrap_or_else(|| (!self.header.ssh && !self.header.flow.required() && self.stream_events.empty() && self.conditions.is_empty()) || self.header.http || self.header.tls ||
+            (self.header.proto == Some(Protocol::Tcp) && self.header.stream != Some(false) &&
+             self.conditions.iter().any(|c| matches!(c, Condition::Content(_)))))
+    }
+
+    pub fn decide(&self, flow: Option<(&crate::flow::Flow, bool)>, stats: &mut crate::driver::Stats)
+            -> crate::threshold::Decision {
+        if self.mark.active() && flow.is_none_or(|(f, _)| f.context.tunnel.is_none()) {
+            stats.pending_mark.combine(self.mark);
+        }
+        let Some(flow) = flow else { return crate::threshold::Decision::Alert };
+        self.decide_subject(crate::threshold::Subject::flow(flow), stats)
+    }
+
+    pub(crate) fn decide_untracked(&self, packet: &Packet, time: chrono::DateTime<chrono::Utc>,
+                                    stats: &mut crate::driver::Stats) -> crate::threshold::Decision {
+        if self.mark.active() && packet.context.tunnel.is_none() { stats.pending_mark.combine(self.mark); }
+        self.decide_subject(crate::threshold::Subject::packet(packet, time), stats)
+    }
+
+    pub(crate) fn decide_subject(&self, subject: crate::threshold::Subject, stats: &mut crate::driver::Stats)
+            -> crate::threshold::Decision {
+        if self.suppress.iter().any(|s| s.matches(subject)) {
+            stats.suppressed += 1;
+            return crate::threshold::Decision::Silent
+        }
+        let decision = self.threshold.as_ref().map_or(Decision::Alert, |filter| filter.check(subject, stats));
+        // PacketAlertFinalize counts a noalert match as suppressed,
+        // including config and flowbit actions. A threshold that removes
+        // the same match has already charged the counter.
+        if self.noalert && self.action != Action::Pass &&
+                !matches!(decision, Decision::Silent | Decision::Skip) {
+            stats.suppressed += 1;
+        }
+        decision
+    }
+
+    pub fn application_decision(&self, flow: &mut crate::flow::Flow, reverse: bool,
+                                counts: &mut crate::driver::Stats) -> crate::threshold::Decision {
+        self.transaction_decision(flow, reverse, counts, None)
+    }
+
+    pub(crate) fn transaction_decision(&self, flow: &mut crate::flow::Flow, reverse: bool,
+            counts: &mut crate::driver::Stats, tx: Option<usize>) -> Decision {
+        if self.threshold.as_ref().is_some_and(|filter| filter.by_flow()) {
+            flow.vars.threshold = true;
+        }
+        let decision = self.decide(Some((flow, reverse)), counts);
+        if let Decision::Override(action) = decision { flow.app_alerts.rate(self.rank, tx, action); }
+        decision
+    }
+
+    /// Retain the rule and transaction for the drop logger, even for
+    /// a packet-scoped action. The flow verdict controls later packets.
+    pub(crate) fn application_action(&self, tx: Option<usize>, flow: &mut crate::flow::Flow,
+                                     counts: &mut crate::driver::Stats, decision: Decision) -> bool {
+        let action = decision.action(self.action);
+        let whole = self.scope.unwrap_or(!self.protocol_hostbits());
+        match action {
+            Action::Drop if counts.ips => {
+                let candidate = crate::flow::TransactionAction { action, rank: self.rank, tx,
+                    visible: !self.noalert && decision != Decision::Silent };
+                if let Some(old) = &mut flow.packet_action {
+                    if candidate.precedes(old) { **old = candidate; }
+                } else {
+                    flow.packet_action = Some(Box::new(candidate));
+                }
+                if whole { flow.action = Some(action); }
+            }
+            Action::Drop if whole => flow.passive_drop = true,
+            Action::Pass if !flow.passive_drop &&
+                    flow.packet_action.as_ref().is_none_or(|prev| prev.action != Action::Drop) => {
+                flow.packet_action = Some(Box::new(crate::flow::TransactionAction { action, rank: self.rank, tx,
+                    visible: self.explicit_alert && !self.noalert && decision != Decision::Silent }));
+                if whole { flow.action.get_or_insert(action); }
+                if !self.explicit_alert {
+                    if decision != Decision::Silent && !self.noalert {
+                        counts.alerts += 1;
+                        counts.silent_pass += 1;
+                    }
+                    return false
+                }
+            }
+            _ => {}
+        }
+        decision != Decision::Silent
+    }
+
+    pub(crate) fn transaction_alert(&self, flow: &mut crate::flow::Flow, reverse: bool,
+                                    counts: &mut crate::driver::Stats, tx: usize) -> bool {
+        self.inspect_application(flow, reverse, counts, Some(tx))
+    }
+
+    pub(crate) fn frame_alert(&self, flow: &mut crate::flow::Flow, reverse: bool,
+                              counts: &mut crate::driver::Stats) -> bool {
+        self.inspect_application(flow, reverse, counts, None)
+    }
+
+    pub(crate) fn inspect_application(&self, flow: &mut crate::flow::Flow, reverse: bool,
+                           counts: &mut crate::driver::Stats, tx: Option<usize>) -> bool {
+        self.apply_application(flow, reverse, counts, tx) && flow.record_alert(reverse, counts)
+    }
+
+    // Callers with a ranked alert queue account for the match on insertion.
+    pub(crate) fn apply_application(&self, flow: &mut crate::flow::Flow, reverse: bool,
+                           counts: &mut crate::driver::Stats, tx: Option<usize>) -> bool {
+        if flow.transaction_passed(self.rank) { return false }
+        self.apply_indexed(flow, reverse, counts, tx, None)
+    }
+
+    pub(crate) fn apply_indexed(&self, flow: &mut crate::flow::Flow, reverse: bool,
+                               counts: &mut crate::driver::Stats, tx: Option<usize>, index: Option<usize>) -> bool {
+        let decision = self.transaction_decision(flow, reverse, counts, index);
+        if decision == Decision::Skip { return false }
+        self.vars.apply(&mut flow.vars);
+        self.application_action(tx, flow, counts, decision) && !self.noalert
+    }
+
+    /// Apply a transaction or frame match, including silent decisions.
+    /// Return true if the output sink should receive an alert.
+    pub fn application_alert(&self, flow: &mut crate::flow::Flow, reverse: bool, counts: &mut crate::driver::Stats) -> bool {
+        let decision = self.application_decision(flow, reverse, counts);
+        if decision == crate::threshold::Decision::Skip { return false }
+        self.vars.apply(&mut flow.vars);
+        let action = decision.action(self.action);
+        if self.packet_app.is_some() || self.protocol_only() || self.tls_packet() {
+            // Synthetic stream packets use the same scope as a wire
+            // match, even when they are the first to select a protocol.
+            if self.packet_flow_action(true) {
+                match action {
+                    Action::Drop if !counts.ips => flow.passive_drop = true,
+                    Action::Drop | Action::Pass => flow.action = Some(action),
+                    Action::Alert => {}
+                }
+            }
+        } else if (counts.ips && action == Action::Drop) || action == Action::Pass {
+            flow.action = Some(action);
+        }
+        self.report_application_alert(flow, reverse, counts, decision)
+    }
+
+    pub(crate) fn report_application_alert(&self, flow: &mut crate::flow::Flow, reverse: bool,
+                                           counts: &mut crate::driver::Stats, decision: crate::threshold::Decision) -> bool {
+        if self.noalert || decision == crate::threshold::Decision::Silent { return false }
+        let action = decision.action(self.action);
+        if action == Action::Pass && !self.explicit_alert {
+            counts.alerts += 1;
+            counts.silent_pass += 1;
+            return false
+        }
+        flow.record_alert(reverse, counts)
+    }
+
+    pub fn smb_frame(&self) -> Option<&'static str> {
+        if !self.header.smb { return None }
+        self.conditions.iter().find_map(|c| match c {
+            Condition::Content(Content { buffer: Buffer::Smb(kind), .. }) |
+            Condition::FrameSize(Buffer::Smb(kind), _) if kind.contains('.') => Some(*kind),
+            _ => None,
+        })
+    }
+
+    pub fn matches_smb_frame(&self, flow: &crate::flow::Flow, reverse: bool, kind: &str,
+                             data: crate::smb::frames::Span<'_>, complete: bool, cursor: usize) -> bool {
+        self.smb_frame() == Some(kind) && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::FrameSize(Buffer::Smb(field), size) => *field == kind &&
+                    size.matches((cursor + data.head.len()) as u64),
+                Condition::Content(content) if matches!(content.buffer, Buffer::Smb(field) if field == kind) => {
+                    if cursor != 0 && content.start { return false }
+                    if !complete {
+                        // An unseen suffix can still satisfy an end anchor
+                        // or disprove an unbounded negative condition.
+                        if content.end || (content.negative && !(content.start &&
+                                data.head.len() >= content.bytes.len())) { return false }
+                        return content.matches_at(data.head, cursor, &mut ByteValues::default());
+                    }
+                    if data.gap == 0 { return content.matches_at(data.head, cursor, &mut ByteValues::default()) }
+                    // Anchors are relative to the whole frame. A match
+                    // cannot bridge a missing range or inspect its label.
+                    let found = (!content.end && content.matches(data.head) != content.negative) ||
+                        (!content.start && content.matches(data.tail) != content.negative);
+                    found != content.negative
+                }
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => *want == flow.established(),
+                _ => false,
+            })
+    }
+
+    pub fn smb_file(&self) -> bool {
+        self.generic_magic() || self.generic_file() || (self.header.smb && (self.magic_file.is_some() || self.filestore ||
+            self.conditions.iter().any(|c| matches!(c,
+                Condition::FileSize(..) | Condition::Content(Content { buffer: Buffer::Smb("data" | "filename"), .. })))))
+    }
+
+    pub fn matches_smb_data(&self, flow: &crate::flow::Flow, reverse: bool, version: u8,
+                            tx: &serde_json::Value, file: Option<crate::smb::FileView>, event: Option<&str>) -> bool {
+        if self.smb_event.as_deref() != event || (!self.smb_file() && event.is_none()) ||
+            self.header.dcerpc || !self.header.flow_matches(flow, reverse) || !self.vars.matches(&flow.vars) ||
+            self.smb_version.is_some_and(|v| v != version) { return false }
+        self.conditions.iter().all(|c| match c {
+            Condition::FileSize(dir, test) => dir.is_none_or(|d| d == reverse) &&
+                file.is_some_and(|f| f.finish && test.matches(f.data.len() as u64)),
+            Condition::Content(content) => match content.buffer {
+                Buffer::Http(crate::http::Buffer::Filename) => tx["filename"].as_str().is_some_and(|s| content.matches(s.as_bytes())),
+                Buffer::Http(crate::http::Buffer::Extension) => tx["filename"].as_str().and_then(|s| s.rsplit_once('.'))
+                    .is_some_and(|(_, ext)| content.matches(ext.as_bytes())),
+                Buffer::Http(_) if content.file_instance != 0 => file.is_some_and(|f| content.matches(f.data)),
+                Buffer::Smb("data") => file.is_some_and(|f| content.matches(f.data)),
+                Buffer::Smb(field) => tx[field].as_str().is_some_and(|s| content.matches(s.as_bytes())),
+                Buffer::FileMagic => file.and_then(|f| f.magic).is_some_and(|m| content.matches(m.as_bytes())),
+                _ => false,
+            },
+            Condition::Reverse(want) => *want == reverse,
+            Condition::Established(want) => *want == flow.established(),
+            _ => false,
+        })
+    }
+
+    pub fn matches_smb(&self, flow: &crate::flow::Flow, reverse: bool, version: u8,
+                       tx: &serde_json::Value, pending: bool) -> bool {
+        if self.smb_event.is_some() || self.smb_frame().is_some() || self.smb_file() { return false }
+        let metadata = self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::Smb(_), .. })));
+        if (pending && !metadata) || (metadata && !pending && tx["response_done"] != true) { return false }
+        // Tree names and session metadata are request buffers. A
+        // passive ACK can complete a response on a client packet.
+        if metadata && reverse { return false }
+        self.header.smb && !self.header.dcerpc && self.smb_version.is_none_or(|v| v == version) &&
+            self.header.flow_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
+                Condition::Content(content) => {
+                    let Buffer::Smb(field) = content.buffer else { return false };
+                    let object = if matches!(field, "user" | "domain") { &tx["ntlmssp"] } else { tx };
+                    object[field].as_str().is_some_and(|value| content.matches(value.as_bytes()))
+                }
+                Condition::Reverse(want) => reverse == *want,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn http_bits_match(&self, flow: &crate::flow::Flow, id: usize) -> bool {
+        self.tx_required.iter().all(|key| flow.firewall.http_bits.get(&id).is_some_and(|set| set.contains(key)))
+    }
+
+    pub fn set_http_bits(&self, flow: &mut crate::flow::Flow, id: usize) {
+        if !self.tx_set.is_empty() {
+            flow.firewall.http_bits.entry(id).or_default().extend(self.tx_set.iter().cloned());
+        }
+    }
+
+    pub fn dns_packet_script(&self) -> bool {
+        self.header.dns.is_some() && self.app_phase.is_none()
+    }
+
+    // Keep the protocol as a packet predicate instead of registering the
+    // signature with a transaction parser as well. Header endpoints and
+    // transport constraints still apply in the ordinary packet matcher.
+    fn select_packet_protocol(&mut self, vars: &BTreeMap<String, String>) {
+        use crate::app_proto::App;
+        if self.header.paired || self.app_phase.is_some() || self.reject.is_some() ||
+                self.script.is_some() || self.frame_filter.is_some() || self.ftp_command.is_some() ||
+                self.ftp_bounce || self.smb_event.is_some() || self.smb_version.is_some() ||
+                self.ssh_frame.is_some() || self.nfs_frame.is_some() || self.smtp_frame.is_some() ||
+                self.dns_frame || self.frame.is_some() || self.filestore || self.magic_file.is_some() || self.disable_tx_log ||
+                self.bypass || !self.tx_required.is_empty() || !self.tx_set.is_empty() ||
+                !self.hosts.is_empty() || !self.conditions.iter().all(Condition::packet_test) {
+            return
+        }
+        let h = &mut self.header;
+        if !h.doh2 {
+            if let Some(kind) = h.dns.take() {
+                self.packet_app = Some(App::dns(kind));
+                return
+            }
+        }
+        if let Some(proto) = h.datagram.take() {
+            self.packet_app = Some(App::datagram(proto));
+            return
+        }
+        if let Some(name) = &h.template {
+            self.packet_app = if name.as_ref() == "template" { Some(App::Template) }
+                else { crate::template::registered(vars, name).map(App::Plugin) };
+            if self.packet_app.is_some() { h.template = None; }
+            return
+        }
+        for (active, app) in [
+            (&mut h.ssh, App::Ssh), (&mut h.smtp, App::Smtp), (&mut h.ftp, App::Ftp),
+            (&mut h.smb, App::Smb), (&mut h.dcerpc, App::Dcerpc), (&mut h.mqtt, App::Mqtt),
+            (&mut h.pgsql, App::Pgsql), (&mut h.ldap, App::Ldap), (&mut h.sip, App::Sip),
+            (&mut h.rdp, App::Rdp), (&mut h.rfb, App::Rfb), (&mut h.nfs, App::Nfs),
+            (&mut h.enip, App::Enip), (&mut h.modbus, App::Modbus), (&mut h.dnp3, App::Dnp3),
+            (&mut h.imap, App::Imap), (&mut h.pop3, App::Pop3), (&mut h.telnet, App::Telnet),
+            (&mut h.krb, App::Krb), (&mut h.websocket, App::Websocket), (&mut h.transfer, App::FtpData),
+            (&mut h.ike, App::Ike), (&mut h.quic, App::Quic), (&mut h.dhcp, App::Dhcp),
+            (&mut h.tftp, App::Tftp),
+        ] {
+            if *active {
+                *active = false;
+                self.packet_app = Some(app);
+                return
+            }
+        }
+    }
+
+    pub(crate) fn packet_protocol(&self) -> Option<crate::app_proto::App> { self.packet_app }
+
+    pub(crate) fn packet_protocol_matches(&self, flow: &crate::flow::Flow) -> bool {
+        use crate::app_proto::App;
+        let current = flow.pending_starttls().unwrap_or_else(|| flow.detection.current());
+        match self.packet_app {
+            Some(App::Dcerpc) => matches!(current, App::Dcerpc | App::Smb),
+            Some(app) => current == app,
+            None if self.tls_packet() => current == App::Tls,
+            None => self.protocol_only() && self.http_protocol(flow),
+        }
+    }
+
+    pub fn protocol_only(&self) -> bool { self.http_packet }
+
+    fn classify_http_packet(&self) -> bool {
+        !self.filestore && self.header.http && !self.header.paired && !self.header.doh2 &&
+            self.app_phase.is_none() && self.h2_global.is_none() && self.frame_filter.is_none() &&
+            self.tx_required.is_empty() && self.tx_set.is_empty() &&
+            self.conditions.iter().all(Condition::packet_test)
+    }
+
+    fn http_protocol(&self, flow: &crate::flow::Flow) -> bool {
+        let version = if let Some(h2) = &flow.http2 {
+            h2.packet_version()
+        } else if flow.http.as_ref().is_some_and(|h| h.detected()) {
+            Some(1)
+        } else {
+            match flow.detection.name() {
+                Some("http") => Some(1),
+                Some("http2") => Some(2),
+                _ => None,
+            }
+        };
+        version.is_some_and(|v| self.header.http_version.is_none_or(|want| want == v))
+    }
+
+    pub(crate) fn protocol_flush(&self) -> bool {
+        let tcp = self.header.proto == Some(Protocol::Tcp) && !self.app_protocol() &&
+            !self.conditions.is_empty() && self.stream_events.empty() && !self.pre_stream &&
+            self.header.reputation.is_empty() && self.action == Action::Alert;
+        (tcp || self.packet_app.is_some() || self.protocol_only() && self.header.http_version != Some(2)) &&
+            (self.action == Action::Alert || !self.packet_flow_action(true)) &&
+            self.header.stream != Some(false) && self.header.sizes.is_empty() &&
+            self.script.is_none() && self.header.protocols.is_empty() &&
+            self.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_)))
+    }
+
+    /// Bare protocol signatures can run on synthetic stream ends.
+    /// Packet header, size and state predicates require wire inspection.
+    pub fn protocol_timeout(&self) -> bool {
+        (self.protocol_only() || self.tls_packet() || self.packet_app.is_some()) &&
+            self.header.stream != Some(false) &&
+            !self.header.flow.required() && self.header.sizes.is_empty() &&
+            self.header.reputation.is_empty() && self.script.is_none() && !self.pre_stream &&
+            self.stream_events.empty() && self.header.protocols.is_empty() &&
+            self.conditions.iter().all(|c| matches!(c, Condition::Reverse(_)))
+    }
+
+    pub fn has_app_test(&self) -> bool {
+        self.conditions.iter().any(|c| !matches!(c, Condition::Reverse(_) | Condition::Established(_) | Condition::Content(Content { buffer: Buffer::Address(_), .. }) | Condition::Dataset(Buffer::Address(_), _)))
+    }
+
+    pub fn http_streaming(&self, reverse: bool) -> bool {
+        use crate::http::Buffer::{RequestBody, ResponseBody};
+        let field = if reverse { ResponseBody } else { RequestBody };
+        if reverse && (self.filestore || self.part_name_test()) {
+            return self.part_name_test() &&
+                !self.conditions.iter().any(|c| matches!(c, Condition::FileSize(..) | Condition::FileHash(_) | Condition::Content(Content { buffer: Buffer::Http(ResponseBody), .. })));
+        }
+        // HTP presents each inspection window as a buffer. Negation,
+        // endswith and bsize can match that delivery, even while the
+        // body is still growing. File metadata may require a close.
+        !self.filestore && self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::Http(f), .. }) |
+            Condition::BufferSize(f, ..) if *f == field || *f == crate::http::Buffer::Message(reverse) ||
+                (!reverse && *f == crate::http::Buffer::Upload) ||
+                (!reverse && *f == ResponseBody && matches!(c, Condition::Content(Content { file_instance: 1.., .. }))))) &&
+            !self.conditions.iter().any(|c| matches!(c,
+                Condition::FileSize(..) | Condition::FileHash(_) | Condition::Entropy(..)))
+    }
+
+    fn http_stream_buffer(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::Http(crate::http::Buffer::Stream), .. }) |
+            Condition::BufferSize(crate::http::Buffer::Stream, ..)))
+    }
+
+    pub(crate) fn http_message_frame(&self) -> Option<bool> {
+        let mut side = None;
+        for condition in &self.conditions {
+            match condition {
+                Condition::Content(Content { buffer: Buffer::Http(crate::http::Buffer::Message(d)), .. }) |
+                Condition::BufferSize(crate::http::Buffer::Message(d), ..) => side = Some(*d),
+                Condition::Reverse(_) | Condition::Established(_) => (),
+                _ => return None,
+            }
+        }
+        side
+    }
+
+    pub fn http_raw_headers(&self) -> bool {
+        self.http_header_buffer(crate::http::Buffer::RawHeaders)
+    }
+
+    pub fn http_trailer(&self) -> bool {
+        self.http_raw_headers() || self.http_header_buffer(crate::http::Buffer::Headers)
+    }
+
+    fn http_header_buffer(&self, field: crate::http::Buffer) -> bool {
+        self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::Http(b), .. }) |
+            Condition::Dataset(Buffer::Http(b), _) | Condition::HttpAbsent(b) |
+            Condition::BufferSize(b, ..) | Condition::Entropy(Buffer::Http(b), _) if *b == field))
+    }
+
+    pub fn http_frame(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::Http(crate::http::Buffer::Message(_) | crate::http::Buffer::Stream), .. }) |
+            Condition::BufferSize(crate::http::Buffer::Message(_) | crate::http::Buffer::Stream, ..)))
+    }
+
+    pub(crate) fn hook(&self) -> Option<usize> { self.app_phase }
+
+    // A plain hook is reconsidered while its progress is current. Once the
+    // parser advances, remember its final match. Buffer inspection and Lua
+    // scripts keep their own transaction state.
+    pub(crate) fn plain_hook(&self) -> bool {
+        self.app_phase.is_some() && self.script.is_none() && !self.filestore &&
+            self.tx_required.is_empty() && self.tx_set.is_empty() &&
+            !self.tls_store && self.conditions.iter().all(|c|
+                matches!(c, Condition::Reverse(_) | Condition::Established(_)))
+    }
+
+    pub(crate) fn matches_hook(&self, flow: &crate::flow::Flow, reverse: bool, progress: usize) -> bool {
+        self.app_phase.is_some_and(|p| p <= progress) && self.vars.matches(&flow.vars) &&
+            self.header.flow_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => *want == flow.established(),
+                _ => false,
+            })
+    }
+
+    pub fn http_hook(&self) -> Option<usize> {
+        self.app_phase.filter(|_| self.header.http_version == Some(1))
+    }
+
+    pub fn http_ready(&self) -> usize { self.http_phase(None) }
+
+    // A complete header value can be inspected while the parser is
+    // waiting for the next header. Absence still requires the end of headers.
+    pub fn early_header(&self, reverse: bool) -> bool {
+        use crate::http::Buffer::{Names, Headers, RawHeaders};
+        let mut individual = false;
+        for condition in &self.conditions {
+            match condition {
+                Condition::HttpAbsent(_) |
+                Condition::Content(Content { negative: true, .. } | Content { or_absent: true, .. }) |
+                Condition::Content(Content { buffer: Buffer::Http(Names | Headers | RawHeaders), .. }) |
+                Condition::BufferSize(Names | Headers | RawHeaders, ..) => return false,
+                _ if condition.header_instance() == Some(reverse) => individual = true,
+                _ => {}
+            }
+        }
+        individual
+    }
+
+    pub fn early_user_agent(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Content(Content {
+            buffer: Buffer::Http(crate::http::Buffer::UserAgent), negative: false, .. }))) &&
+            !self.conditions.iter().any(|c| matches!(c, Condition::HttpAbsent(_) |
+                Condition::Content(Content { negative: true, .. })))
+    }
+
+    pub fn early_http_event(&self) -> bool {
+        self.http_hook().is_none() && self.conditions.iter().all(|c|
+            matches!(c, Condition::HttpEvent(_) | Condition::Reverse(_) | Condition::Established(_))) &&
+            // A failed upgrade is a flow transition inspected once per
+            // direction at the normal request and response hooks.
+            self.conditions.iter().any(|c| matches!(c,
+                Condition::HttpEvent(crate::http::EventCode::Htp(_) | crate::http::EventCode::Extra(_))))
+    }
+
+    pub fn http_phase(&self, side: Option<bool>) -> usize {
+        use crate::http::Buffer as Field;
+        if self.filestore || self.magic_file.is_some() { return 4 }
+        if let Some(phase) = self.app_phase { return phase }
+        self.conditions.iter().filter_map(|condition| {
+            let field = match condition {
+                Condition::Content(Content { buffer: Buffer::Http(field), side: dir, .. })
+                    if side.is_none() || *dir == side => field,
+                Condition::HttpAbsent(field) | Condition::Dataset(Buffer::Http(field), _) => field,
+                Condition::BufferSize(field, ..) | Condition::Entropy(Buffer::Http(field), _)
+                    if side.is_none() || field.direction() == side => field,
+                Condition::FileHash(_) => return Some(4),
+                Condition::FileSize(dir, _) if side.is_none() || dir.is_none() || side == *dir => return Some(4),
+                _ => return None,
+            };
+            Some(match field {
+                Field::Line | Field::ResponseLine | Field::Method | Field::Uri |
+                Field::RawUri | Field::Status | Field::StatusMessage => 2,
+                Field::Message(_) | Field::Upload | Field::RequestBody | Field::ResponseBody | Field::Filename | Field::Extension => 4,
+                _ => 3,
+            })
+        }).max().unwrap_or(0)
+    }
+
+    // Finite relative windows retain enough history to span segment boundaries.
+    pub fn stream_width(&self) -> Option<usize> {
+        self.inspection_width(false)
+    }
+
+    fn payload_protocol_matches(&self, flow: &crate::flow::Flow) -> bool {
+        (!self.header.http || (self.header.http_version != Some(2) && flow.http.as_ref().is_some_and(|h| h.detected())) ||
+            (self.header.http_version != Some(1) && flow.http2.is_some())) &&
+            (!self.header.ftp || flow.ftp.is_some()) &&
+            (!self.header.transfer || flow.transfer.is_some()) &&
+            (!self.header.smb || flow.smb.is_some()) &&
+            (!self.header.smtp || flow.smtp.is_some()) &&
+            (!self.header.tls || flow.tls.is_some())
+    }
+
+    fn prepare_stream(&mut self) {
+        let width = [false, true].map(|passive| self.calculate_width(passive));
+        self.stream_plan = Some(StreamPlan {
+            width,
+            compound: width[1] == Some(65536) && self.compound_stream(),
+            bounded: self.has_packet_bound(),
+        });
+    }
+
+    pub fn inspection_width(&self, passive: bool) -> Option<usize> {
+        if let Some(plan) = &self.stream_plan { return plan.width[usize::from(passive)] }
+        self.calculate_width(passive)
+    }
+
+    fn calculate_width(&self, passive: bool) -> Option<usize> {
+        // Packet constraints must use sequence progress at this packet,
+        // before a later ACK advances the other side of the stream.
+        // An explicit ip_proto mask selects packet content even if it
+        // admits TCP. A generic IP header alone also admits raw streams.
+        if self.frame_filter.is_some() || self.header.ip_protocols.is_some() { return None }
+        if self.replaces || self.script.as_ref().is_some_and(crate::lua::Script::needs_packet) { return None }
+        if self.stream_capture() { return Some(4096) }
+        if !self.stream_events.empty() { return None }
+        if !self.header.sizes.is_empty() && !self.stream_only() { return None }
+        if self.smtp_frame.is_some() || self.header.pgsql || self.header.dcerpc { return None }
+        if self.app_payload {
+            if self.header.stream == Some(false) || self.conditions.iter().any(|c|
+                    matches!(c, Condition::Size(_) | Condition::Established(false))) { return None }
+            let mut width = None;
+            for condition in &self.conditions {
+                let Condition::Content(c) = condition else { continue };
+                width = Some(if width.is_some() { 65536 } else { sequence::width(c).unwrap_or(65536) });
+            }
+            return width;
+        }
+        if !self.hosts.is_empty() ||
+            (!passive && self.reject.is_some()) ||
+            !(self.header.proto == Some(Protocol::Tcp) || (self.header.proto.is_none() &&
+                !self.app_protocol() && !self.header.pkthdr && !self.header.arp && !self.header.ether)) ||
+            self.header.stream == Some(false) || self.header.dns.is_some() || self.header.mqtt || self.header.dhcp || self.header.sip || self.header.ssh || self.header.tls || self.header.http_version == Some(2) { return None }
+        let mut width = None;
+        for c in &self.conditions {
+            match c {
+                Condition::Content(content) if matches!(content.buffer, Buffer::Payload) => {
+                    if width.is_none() {
+                        width = sequence::width(content);
+                        if width.is_some() { continue }
+                    }
+                    // Unbounded relative matches, regular expressions and
+                    // independent contents inspect the same delivered block.
+                    // Retain at most the relative byte operation window.
+                    if !self.compound_stream() { return None }
+                    width = Some(65536);
+                }
+                Condition::Entropy(Buffer::Payload, _) => { width.get_or_insert(1); }
+                Condition::Reverse(_) | Condition::Established(true) => {}
+                _ => return None,
+            }
+        }
+        width
+    }
+
+    fn compound_stream(&self) -> bool {
+        (self.stream_only() || (!self.app_protocol() && !self.header.smb)) &&
+            self.conditions.iter().all(|condition| match condition {
+            Condition::Content(first) => matches!(first.buffer, Buffer::Payload) &&
+                std::iter::once(first).chain(&first.following).all(|c|
+                    c.transforms == Transforms::default() &&
+                    c.modifiers.as_ref().is_none_or(|m| m.operation.is_none() && m.variables.is_empty())),
+            Condition::Reverse(_) | Condition::Established(true) => true,
+            _ => false,
+        })
+    }
+
+    pub(crate) fn inspects_packet_payload(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::Payload, .. }) |
+            Condition::Dataset(Buffer::Payload, _) | Condition::Entropy(Buffer::Payload, _)))
+    }
+
+    pub fn packet_bound(&self) -> bool {
+        self.stream_plan.as_ref().map_or_else(|| self.has_packet_bound(), |p| p.bounded)
+    }
+
+    fn has_packet_bound(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Content(c)
+            if c.depth.is_some() || c.offset_set || c.start ||
+                (c.end && (self.app_payload || sequence::byte_operations(c)))))
+    }
+
+    fn ip_header_only(&self) -> bool {
+        !self.app_protocol() && self.script.is_none() && !self.header.arp && !self.header.ether &&
+            !self.header.pkthdr && self.header.sizes.is_empty() && self.header.protocols.is_empty() &&
+            !self.header.flow.required() && self.stream_events.empty() &&
+            self.header.wildcards()[2..] == [true, true] && self.conditions.is_empty()
+    }
+
+    fn stream_compatible(&self) -> bool {
+        self.script.is_none() && !self.header.arp && !self.header.ether && !self.header.pkthdr &&
+            self.header.sizes.is_empty() && self.stream_events.empty() &&
+            self.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_) |
+                Condition::Content(Content { buffer: Buffer::Payload, .. })))
+    }
+
+    pub fn stream_only(&self) -> bool {
+        // only_stream selects the payload inspection buffer. A flow-only
+        // signature still runs on packets, including non-TCP protocols.
+        self.header.stream == Some(true) && self.conditions.iter().any(|c|
+            !matches!(c, Condition::Reverse(_) | Condition::Established(_)))
+    }
+
+    pub fn stream_matches(&self, flow: &crate::flow::Flow, reverse: bool,
+                          bytes: &[u8], base: usize, new: std::ops::Range<usize>, values: &mut ByteValues) -> bool {
+        if self.header.http && !flow.http.as_ref().is_some_and(|s| s.detected()) { return false }
+        if (self.app_payload && !self.payload_protocol_matches(flow)) || !self.vars.matches(&flow.vars) {
+            return false
+        }
+        if self.app_payload && self.header.tls && self.packet_bound() && !self.stream_only() {
+            // On a TLS record flush, packet-relative offsets start at
+            // the newly delivered data, after the retained overlap.
+            let Some(record) = bytes.get(new) else { return false };
+            return !record.is_empty() && self.header.flow_matches(flow, reverse) &&
+                self.conditions.iter().all(|c| match c {
+                    Condition::Content(c) => c.matches_with_bytes(record, values),
+                    Condition::Reverse(want) => *want == reverse,
+                    Condition::Established(true) => true,
+                    _ => false,
+                })
+        }
+        if self.app_payload || self.stream_plan.as_ref().map_or_else(
+                || self.inspection_width(true) == Some(65536) && self.compound_stream(), |p| p.compound) {
+            if !self.header.flow_matches(flow, reverse) { return false }
+            let mut fresh = false;
+            for condition in &self.conditions {
+                match condition {
+                    Condition::Reverse(want) if *want != reverse => return false,
+                    Condition::Content(c) => {
+                        // Absolute offsets must never restart at the left
+                        // edge of a sliding window or after a stream gap.
+                        if base != 0 && (c.start || c.depth.is_some() || c.offset_set) { return false }
+                        if sequence::stream_matches(c, bytes, new.start, values) { fresh = true; }
+                        else if !c.matches(bytes) { return false }
+                    }
+                    _ => {}
+                }
+            }
+            return fresh
+        }
+        self.inspection_width(true).is_some() && (!self.header.smtp || flow.smtp.is_some()) && self.header.flow_matches(flow, reverse)
+            && self.conditions.iter().all(|condition| match condition {
+                Condition::Content(c) if sequence::byte_operations(c) =>
+                    base == 0 && sequence::stream_matches(c, bytes, new.start, values),
+                Condition::Content(c) if c.modifiers.is_some() || !c.following.is_empty() =>
+                    sequence::stream_matches(c, bytes, new.start, values),
+                Condition::Content(c) => c.matches_window(bytes, base, &new),
+                Condition::Entropy(Buffer::Payload, test) => test.matches(Some(flow), &bytes[new.clone()]),
+                Condition::Reverse(want) => reverse == *want,
+                Condition::Established(true) => true,
+                _ => false,
+            })
+    }
+
+    fn generic_data(&self) -> bool {
+        self.header.plain_tcp && self.conditions.iter().any(|c|
+            matches!(c, Condition::Content(Content { file_instance: 1.., .. }))) && self.generic_file()
+    }
+
+    fn generic_file(&self) -> bool {
+        let file = |c: &Condition| matches!(c, Condition::FileSize(..) |
+            Condition::Content(Content { file_instance: 1.., .. }) |
+            Condition::Content(Content {
+                buffer: Buffer::Http(crate::http::Buffer::Filename | crate::http::Buffer::Extension), .. }));
+        self.header.plain_tcp && self.header.http && self.conditions.iter().any(file) &&
+            self.conditions.iter().all(|c| file(c) || matches!(c, Condition::Reverse(_) | Condition::Established(_)))
+    }
+
+    fn generic_magic(&self) -> bool {
+        self.header.plain_tcp && self.magic_file.is_some() && self.conditions.iter().all(|c|
+            matches!(c, Condition::Content(Content { buffer: Buffer::FileMagic, .. }) |
+                Condition::Established(_) | Condition::Reverse(_)))
+    }
+
+    fn matches_magic(&self, content: &Content, data: &[u8], complete: bool) -> bool {
+        self.magic_file.as_ref().and_then(|db| crate::http::magic(db, data, complete))
+            .is_some_and(|name| content.matches(name.as_bytes()))
+    }
+
+    // A signature group can request file metadata before the full
+    // header and content checks decide whether the signature matches.
+    pub(crate) fn file_magic_group(&self, port: u16, reverse: bool) -> Option<std::sync::Arc<str>> {
+        let db = self.magic_file.as_ref()?;
+        if !self.header.server_port_group(port, !self.header.paired && reverse) ||
+                self.conditions.iter().any(|c| matches!(c, Condition::Reverse(want) if *want != reverse)) {
+            return None
+        }
+        Some(db.clone())
+    }
+
+    pub fn http_magic(&self, reverse: bool) -> Option<std::sync::Arc<str>> {
+        if !self.header.http ||
+            self.conditions.iter().any(|c| matches!(c, Condition::Reverse(dir) if *dir != reverse)) {
+            return None
+        }
+        self.magic_file.clone()
+    }
+
+    pub fn upload_data(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { file_instance: 1.., side: None | Some(false), .. })))
+    }
+
+    pub fn upload_size(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::FileSize(None | Some(false), _)))
+    }
+
+    pub fn part_name_test(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Content(Content {
+            buffer: Buffer::Http(crate::http::Buffer::Filename | crate::http::Buffer::Extension), .. })))
+    }
+
+    pub fn body_md5(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::Email("body_md5"), .. }) |
+            Condition::EmailSize("body_md5", _)))
+    }
+
+    pub fn command_only(&self) -> bool {
+        (self.ftp_command.is_some() || (self.header.transfer && self.app_phase.is_some())) &&
+            !self.filestore && self.conditions.iter().all(|c|
+            matches!(c, Condition::Established(_) | Condition::Reverse(_)))
+    }
+
+    pub fn matches_transfer(&self, flow: &crate::flow::Flow, tx: &crate::ftp::data::Transfer, reverse: bool) -> bool {
+        if self.header.proto.is_some_and(|p| p != Protocol::Tcp) { return false }
+        if self.filestore && self.conditions.is_empty() && self.header.plain_tcp {
+            return self.header.flow_matches(flow, reverse);
+        }
+        if !(self.header.transfer || self.generic_magic() || self.generic_file()) || !self.header.flow_matches(flow, reverse) ||
+            !self.vars.matches(&flow.vars) ||
+            self.ftp_command.as_ref().is_some_and(|c| c != tx.command) { return false }
+        self.conditions.iter().all(|c| match c {
+            Condition::FileSize(dir, test) => tx.closed && !tx.truncated && dir.is_none_or(|d| d == reverse) &&
+                test.matches(tx.size as u64),
+            Condition::FileHash(test) => tx.closed && tx.filename.is_some() && !tx.truncated &&
+                tx.size == tx.bytes.len() && test.matches(&tx.bytes),
+            Condition::Content(content) => match content.buffer {
+                Buffer::FileMagic => tx.filename.is_some() && tx.magic.as_ref().map_or_else(||
+                    self.matches_magic(content, &tx.bytes, tx.closed), |name| content.matches(name.as_bytes())),
+                Buffer::Http(_) if content.file_instance != 0 => tx.filename.is_some() && content.matches(&tx.bytes),
+                Buffer::Ftp("data") => tx.filename.is_some() && content.matches(&tx.bytes),
+                Buffer::Ftp("name") | Buffer::Http(crate::http::Buffer::Filename) => tx.filename.as_ref().is_some_and(|v| content.matches(v.as_bytes())),
+                Buffer::Ftp("ext") | Buffer::Http(crate::http::Buffer::Extension) => tx.filename.as_ref().and_then(|v| v.rsplit_once('.'))
+                    .is_some_and(|(_, ext)| content.matches(ext.as_bytes())),
+                _ => false,
+            },
+            Condition::Reverse(want) => *want == reverse,
+            Condition::Established(want) => *want == flow.established(),
+            _ => false,
+        })
+    }
+
+    pub fn ftp_response(&self, flow: &crate::flow::Flow) -> bool {
+        // Any to-client inspection group can hold the completed reply
+        // through the next acknowledgement. Header-only rules run apart
+        // from this group and do not hold the response transaction.
+        !self.once_per_direction(Protocol::Tcp) && self.header.flow_matches(flow, true) &&
+            !self.ftp_bounce && !self.conditions.iter().any(|c| matches!(c,
+            Condition::Reverse(false) |
+            Condition::Content(Content { buffer: Buffer::Ftp("ftp.command" | "ftp.command_data"), .. })))
+    }
+
+    pub fn matches_ftp(&self, flow: &crate::flow::Flow, tx: &crate::ftp::Transaction, dir: usize) -> bool {
+        if !self.tx_required.iter().all(|key| tx.bits.contains(key)) { return false }
+        if self.ftp_bounce {
+            let std::net::IpAddr::V4(addr) = flow.src else { return false };
+            if dir != 0 || tx.command != Some("PORT") || tx.proposed_port.is_none() { return false }
+            let fields = tx.argument().split(|b| *b == b',').take(4);
+            if fields.zip(addr.octets()).all(|(s, octet)| std::str::from_utf8(s.trim_ascii())
+                    .ok().and_then(|v| v.parse().ok()) == Some(octet)) { return false }
+        }
+        if !self.header.ftp || !self.header.flow_matches(flow, dir == 1) { return false }
+        self.conditions.iter().all(|c| match c {
+            Condition::Content(content) => match content.buffer {
+                Buffer::Ftp("ftp.command") => dir == 0 && tx.command.is_some_and(|cmd| content.matches(cmd.as_bytes())),
+                Buffer::Ftp("ftp.command_data") => dir == 0 && tx.command_data().is_some_and(|data| content.matches(data)),
+                Buffer::Payload if self.ftp_bounce => content.matches(&tx.port_payload),
+                Buffer::Ftp("ftp.reply") => dir == 1 && tx.replies.iter().any(|s| content.matches(s.as_bytes())),
+                Buffer::Ftp("ftp.completion_code") => dir == 1 && tx.codes.iter().any(|s| content.matches(s.as_bytes())),
+                _ => false,
+            },
+            Condition::FtpPort(cmp) => tx.port.is_some_and(|v| cmp.matches(v.into())),
+            Condition::FtpMode(active) => tx.mode() == Some(if *active { "active" } else { "passive" }),
+            Condition::FtpReceived(want) => dir == 1 && *want == tx.finished,
+            Condition::FtpEvent(name) => tx.events.contains(&name.as_str()),
+            Condition::Reverse(want) => *want == (dir == 1),
+            Condition::Established(want) => *want == flow.established(),
+            _ => false,
+        })
+    }
+
+    pub fn matches_smtp_frame(&self, flow: &crate::flow::Flow, frame: &crate::smtp::Frame) -> bool {
+        let offset = if frame.kind == "data" { frame.length - frame.bytes.len() } else { 0 };
+        self.smtp_frame == Some(frame.kind) &&
+            self.matches_frame_window(flow, frame.reverse, &frame.bytes, offset)
+    }
+
+    // Evaluate the file predicates on the same MIME entity. An open
+    // transfer only exposes the decoded inspection window, and has
+    // neither a final size nor a digest.
+    pub fn stores_mail_part(&self, name: &str, window: Option<(usize, &[u8])>,
+            closed: Option<&crate::mail_part::File>, magic: Option<&str>) -> bool {
+        let data = closed.map(|f| (0, f.data.as_slice())).or(window);
+        let extension = name.rsplit_once('.').map(|(_, ext)| ext.as_bytes());
+        self.filestore && self.conditions.iter().all(|c| match c {
+            Condition::Content(content) => match content.buffer {
+                Buffer::Email("file.data") => data.is_some_and(|(offset, bytes)|
+                    (closed.is_some() || !(content.negative || content.end)) &&
+                    content.matches_at(bytes, offset, &mut ByteValues::default())),
+                Buffer::Email("file.name") => content.matches(name.as_bytes()),
+                Buffer::Email("file.ext") => extension.is_some_and(|ext| content.matches(ext)),
+                Buffer::FileMagic => magic.map_or_else(||
+                    closed.is_some_and(|f| self.matches_magic(content, &f.data, !f.truncated)),
+                    |name| content.matches(name.as_bytes())),
+                _ => true,
+            },
+            Condition::EmailSize("file.data", cmp) => data.is_some_and(|(_, v)| cmp.matches(v.len() as u64)),
+            Condition::EmailSize("file.name", cmp) => cmp.matches(name.len() as u64),
+            Condition::FileSize(side, cmp) => *side != Some(true) &&
+                closed.is_some_and(|f| !f.truncated && cmp.matches(f.data.len() as u64)),
+            Condition::FileHash(hash) => closed.is_some_and(|f| !f.truncated && hash.matches(&f.data)),
+            _ => true,
+        })
+    }
+
+    pub fn smtp_file_data(&self) -> bool {
+        self.conditions.iter().any(|condition| matches!(condition,
+            Condition::Content(Content { buffer: Buffer::Email("file.data"), .. })))
+    }
+
+    // SMTP registers file inspection only on uploads. An explicit
+    // to_client file selector binds the direction, but Suricata 9 builds
+    // no transaction engine for it. Preserve the packet predicates.
+    pub(crate) fn smtp_packet(&self) -> bool {
+        if !self.header.smtp || self.action != Action::Alert || self.filestore ||
+                self.smtp_frame.is_some() || self.script.is_some() || self.app_phase.is_some() ||
+                !self.tx_required.is_empty() || !self.tx_set.is_empty() { return false }
+        let client = self.conditions.iter().any(|c| matches!(c, Condition::Reverse(true)));
+        self.conditions.iter().all(|c| match c {
+            Condition::Reverse(_) | Condition::Established(_) => true,
+            Condition::Content(Content { buffer: Buffer::Email("file.data" | "file.name"), .. }) |
+            Condition::EmailSize("file.data" | "file.name", _) | Condition::FileSize(Some(true), _) => client,
+            _ => false,
+        })
+    }
+
+    pub fn matches_smtp(&self, flow: &crate::flow::Flow, state: &crate::smtp::State, dir: usize) -> bool {
+        if self.app_phase.is_some_and(|phase| state.progress[dir] < phase) { return false }
+        if self.smtp_frame.is_some() || (self.filestore && (dir != 0 || !state.has_file())) { return false }
+        if !self.tx_required.iter().all(|key| state.bits.contains(key)) { return false }
+        if self.generic_file() {
+            return dir == 0 && self.header.flow_matches(flow, false) && self.vars.matches(&flow.vars) &&
+                state.files.iter().any(|file| self.conditions.iter().all(|c| match c {
+                    Condition::Content(content) if content.file_instance != 0 => content.matches(&file.data),
+                    Condition::Content(content) => match content.buffer {
+                        Buffer::Http(crate::http::Buffer::Extension) => file.name.rsplit_once('.')
+                            .is_some_and(|(_, ext)| content.matches(ext.as_bytes())),
+                        _ => content.matches(file.name.as_bytes()),
+                    },
+                    Condition::FileSize(side, test) => *side != Some(true) && !file.truncated &&
+                        test.matches(file.data.len() as u64),
+                    Condition::Established(want) => *want == flow.established(),
+                    Condition::Reverse(want) => !want,
+                    _ => false,
+                }));
+        }
+        if !(self.header.smtp || self.generic_magic()) || !self.vars.matches(&flow.vars) || !self.header.flow_matches(flow, dir == 1) { return false }
+        // All predicates on a repeated field must hold on the same instance.
+        let matches = |key: &str| {
+            let active = (key == "file.data").then(|| state.file_window()).flatten();
+            dir == 0 && state.values(key).map(|v| (0, v, true))
+                .chain(active.map(|(base, v)| (base, v, false)))
+                .any(|(base, v, complete)| self.conditions.iter().all(|c| match c {
+                    Condition::EmailSize(k, cmp) if *k == key => cmp.matches(v.len() as u64),
+                    Condition::Content(content) if matches!(content.buffer, Buffer::Email(k) if k == key) =>
+                        (complete || !(content.negative || content.end)) &&
+                            content.matches_at(v, base, &mut ByteValues::default()),
+                    _ => true,
+                }))
+        };
+        self.conditions.iter().all(|c| match c {
+            Condition::SmtpEvent(name) => state.events.contains(name.as_str()),
+            Condition::FileSize(side, test) => dir == 0 && *side != Some(true) &&
+                state.files.iter().any(|file| !file.truncated && test.matches(file.data.len() as u64)),
+            Condition::FileHash(test) => dir == 0 && state.files.iter().any(|f| !f.truncated && match test {
+                FileHash::Md5(list) => list.matches(&f.md5),
+                FileHash::Sha256(list) => list.matches(&f.sha256),
+                FileHash::Sha1(_) => test.matches(&f.data),
+            }),
+            Condition::EmailSize(key, _) => matches(key),
+            Condition::Content(content @ Content { buffer: Buffer::FileMagic, .. }) => dir == 0 &&
+                (state.open_magic().is_some_and(|name| content.matches(name.as_bytes())) ||
+                 state.files.iter().any(|file| file.magic.as_ref().map_or_else(||
+                    self.matches_magic(content, &file.data, !file.truncated),
+                    |name| content.matches(name.as_bytes())))),
+            Condition::Content(content) => {
+                if matches!(content.buffer, Buffer::Payload) {
+                    return dir == 0 && (!state.files.is_empty() || state.file_window().is_some()) && self.conditions.iter().any(|c|
+                        matches!(c, Condition::Content(Content { buffer: Buffer::Email("file.data" | "file.name" | "file.ext"), .. }))) &&
+                        content.matches(&state.raw_headers);
+                }
+                let Buffer::Email(key) = content.buffer else { return false };
+                matches(key)
+            }
+            Condition::Reverse(want) => *want == (dir == 1),
+            Condition::Established(want) => (flow.state() == "established") == *want,
+            _ => false,
+        })
+    }
+
+    pub fn sip_frame(&self) -> Option<&'static str> {
+        self.conditions.iter().find_map(|c| match c {
+            Condition::Content(Content { buffer: Buffer::Sip(field), .. }) |
+            Condition::FrameSize(Buffer::Sip(field), _) => field.strip_prefix("frame:"),
+            _ => None,
+        })
+    }
+
+    pub fn mqtt_frame(&self) -> Option<&'static str> {
+        self.conditions.iter().find_map(|c| match c {
+            Condition::Content(Content { buffer: Buffer::Mqtt(field), .. }) |
+            Condition::FrameSize(Buffer::Mqtt(field), _) => field.strip_prefix("frame:"),
+            _ => None,
+        })
+    }
+
+    pub fn matches_mqtt_frame(&self, flow: &crate::flow::Flow, reverse: bool, bytes: &[u8]) -> bool {
+        self.vars.matches(&flow.vars) && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::FrameSize(_, n) => n.matches(bytes.len() as u64),
+                Condition::Content(content) => content.matches(bytes),
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn matches_mqtt(&self, flow: &crate::flow::Flow, tx: &crate::mqtt::Transaction) -> bool {
+        self.header.mqtt && self.vars.matches(&flow.vars) && self.header.flow_matches(flow, tx.reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Mqtt(field) => field.matches(tx),
+                Condition::Content(content) => {
+                    let Buffer::Mqtt(field) = content.buffer else { return false };
+                    tx.matches(field, |data| content.matches(data))
+                }
+                Condition::Reverse(want) => *want == tx.reverse,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn pgsql_payload(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))
+    }
+
+    pub fn matches_pgsql(&self, flow: &crate::flow::Flow, reverse: bool,
+            tx: &crate::pgsql::PgsqlTransaction, events: &[&str], data: &[u8], inspected: bool) -> bool {
+        self.header.flow_matches(flow, reverse) &&
+            (!inspected || !events.is_empty() || self.pgsql_payload()) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::PgsqlEvent(name) => events.contains(&name.as_str()),
+                Condition::Content(c) if matches!(c.buffer, Buffer::PgsqlQuery) =>
+                    !reverse && tx.query().is_some_and(|q| c.matches(q)),
+                Condition::Content(c) => c.matches(data),
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn rfb_frame(&self) -> bool {
+        self.header.rfb && self.conditions.iter().any(|c|
+            matches!(c, Condition::FrameSize(Buffer::RfbFrame, _) |
+                Condition::Content(Content { buffer: Buffer::RfbFrame, .. })))
+    }
+
+    pub fn dcerpc_payload(&self) -> bool {
+        self.header.dcerpc && self.conditions.iter().any(|c|
+            matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))
+    }
+
+    pub fn dcerpc_stub(&self) -> bool {
+        self.header.dcerpc && self.conditions.iter().any(|c| matches!(c, Condition::DceSize(_) |
+            Condition::Content(Content { buffer: Buffer::DceStub | Buffer::Payload, .. })))
+    }
+
+    pub fn dcerpc_frame(&self) -> Option<&'static str> {
+        if !self.header.dcerpc { return None }
+        self.conditions.iter().find_map(|c| match c {
+            Condition::Content(Content { buffer: Buffer::DceFrame(kind), .. }) |
+            Condition::FrameSize(Buffer::DceFrame(kind), _) => Some(*kind),
+            _ => None,
+        })
+    }
+
+    pub fn matches_dcerpc_frame(&self, flow: &crate::flow::Flow, reverse: bool, bytes: &[u8]) -> bool {
+        self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => *want == flow.established(),
+                Condition::FrameSize(_, size) => size.matches(bytes.len() as u64),
+                Condition::Content(c) => c.matches(bytes),
+                _ => false,
+            })
+    }
+
+    pub fn matches_dcerpc(&self, flow: &crate::flow::Flow, tx: &crate::dcerpc::Call, reverse: bool,
+                          smb_version: Option<u8>) -> bool {
+        self.header.dcerpc && (!self.header.smb || smb_version.is_some()) &&
+            (self.app_phase.is_none() || smb_version.is_none()) &&
+            self.smb_version.is_none_or(|v| Some(v) == smb_version) && self.dcerpc_frame().is_none() &&
+            self.vars.matches(&flow.vars) && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => *want == flow.established(),
+                Condition::DceIface(test) => tx.opnum.is_some() &&
+                    tx.interfaces.iter().any(|i| i.uuid.as_bytes() == test.if_uuid.as_slice() &&
+                        (test.any_frag != 0 || i.first) && i.result == Some(0) &&
+                        test.du16.as_ref().is_none_or(|v| crate::uint::detect_match_uint(v, i.major))),
+                Condition::DceOp(ops) => tx.opnum.is_some_and(|n| ops.matches(n)),
+                Condition::DceSize(size) => size.matches(tx.stub[usize::from(reverse)].len() as u64),
+                Condition::Content(c) if matches!(c.buffer, Buffer::Payload) =>
+                    tx.payload(usize::from(reverse)).is_some_and(|data|
+                        sequence::stub_matches(c, data, tx.little[usize::from(reverse)])),
+                Condition::Content(c) => !tx.stub[usize::from(reverse)].is_empty() &&
+                    sequence::stub_matches(c, &tx.stub[usize::from(reverse)], tx.little[usize::from(reverse)]),
+                _ => false,
+            })
+    }
+
+    pub fn rfb_event(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::RfbEvent(_)))
+    }
+
+    pub fn matches_rfb(&self, flow: &crate::flow::Flow, tx: &crate::rfb::RFBTransaction,
+                       reverse: bool, pdu: &[u8]) -> bool {
+        self.header.rfb && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::RfbEvent(event) => tx.error == Some(*event),
+                Condition::RfbType(test) => !reverse && tx.chosen_security_type.is_some_and(|v| crate::uint::detect_match_uint(test, v)),
+                Condition::RfbResult(test) => reverse && tx.tc_security_result.as_ref().is_some_and(|v| crate::uint::detect_match_uint(test, v.status)),
+                Condition::RfbSize(test) => reverse && tx.tc_server_init.as_ref().is_some_and(|v| test.matches(v.name.len() as u64)),
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => flow.established() == *want,
+                Condition::FrameSize(Buffer::RfbFrame, size) => size.matches(pdu.len() as u64),
+                Condition::Content(content) if matches!(content.buffer, Buffer::RfbFrame) => content.matches(pdu),
+                Condition::Content(content) => reverse && tx.tc_server_init.as_ref().is_some_and(|v| content.matches(&v.name)),
+                _ => false,
+            })
+    }
+
+    pub fn matches_nfs_frame(&self, flow: &crate::flow::Flow, reverse: bool, kind: &str, data: &[u8]) -> bool {
+        self.nfs_frame == Some(kind) && self.header.flow_matches(flow, reverse) && self.vars.matches(&flow.vars) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => *want == flow.established(),
+                Condition::FrameSize(_, size) => size.matches(data.len() as u64),
+                Condition::Content(content) => content.matches(data),
+                _ => false,
+            })
+    }
+
+    pub fn nfs_payload(&self) -> bool {
+        self.header.nfs && self.conditions.iter().any(|c|
+            matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))
+    }
+
+    pub fn nfs_event(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Nfs(crate::nfs::Field::Event(_))))
+    }
+
+    pub fn matches_nfs(&self, flow: &crate::flow::Flow, tx: &crate::nfs::Transaction, reverse: bool, payload: &[u8]) -> bool {
+        self.nfs_frame.is_none() && (self.header.nfs || self.generic_magic()) && self.vars.matches(&flow.vars) &&
+            (!self.filestore || (tx.data.is_some() && reverse == tx.is_read())) &&
+            self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().find_map(|c| match c { Condition::Reverse(r) => Some(*r), _ => None })
+                .unwrap_or_else(|| tx.is_read() && (self.filestore || self.conditions.iter().any(|c| matches!(c, Condition::Content(_) | Condition::FileSize(..))))) == reverse &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Nfs(test) => test.matches(tx),
+                Condition::FileSize(_, test) => tx.last && reverse == tx.is_read() &&
+                    tx.data.as_ref().is_some_and(|data| test.matches(data.len() as u64)),
+                Condition::Content(content @ Content { buffer: Buffer::NfsName, .. }) =>
+                    reverse == tx.is_read() && tx.data.is_some() && !tx.name.is_empty() && content.matches(&tx.name),
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => flow.established() == *want,
+                Condition::Content(content) if matches!(content.buffer, Buffer::Payload) => content.matches(payload),
+                Condition::Content(content @ Content { buffer: Buffer::FileMagic, .. }) =>
+                    tx.magic.as_ref().is_some_and(|magic| content.matches(magic.as_bytes())),
+                Condition::Content(content) => tx.data.as_deref().is_some_and(|data| content.matches(data)),
+                _ => false,
+            })
+    }
+
+    pub fn matches_pop3(&self, flow: &crate::flow::Flow, tx: &crate::pop3::Transaction, reverse: bool) -> bool {
+        self.header.pop3 && self.vars.matches(&flow.vars) && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Pop3(name) => tx.events.contains(name),
+                Condition::Reverse(want) => reverse == *want,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub(crate) fn telnet_frame(&self) -> Option<&'static str> {
+        self.conditions.iter().find_map(|c| match c {
+            Condition::Content(Content { buffer: Buffer::Telnet(kind), .. }) |
+            Condition::FrameSize(Buffer::Telnet(kind), _) => Some(*kind),
+            _ => None,
+        })
+    }
+
+    pub fn matches_telnet(&self, flow: &crate::flow::Flow, reverse: bool, frame: crate::frames::Frame<'_>) -> bool {
+        // Telnet produces typed frames but no transactions for app hooks.
+        self.header.telnet && self.app_phase.is_none() && self.vars.matches(&flow.vars) &&
+            self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::FrameSize(Buffer::Telnet(kind), size) =>
+                    *kind == frame.kind && size.matches(frame.bytes.len() as u64),
+                Condition::Content(content) => matches!(content.buffer, Buffer::Telnet(kind)
+                    if kind == frame.kind && content.matches(frame.bytes)),
+                Condition::Reverse(want) => reverse == *want,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn websocket_frame(&self) -> Option<crate::websocket::Part> {
+        self.conditions.iter().find_map(|c| match c {
+            Condition::Content(Content { buffer: Buffer::Websocket(part), .. }) |
+            Condition::FrameSize(Buffer::Websocket(part), _) if *part != crate::websocket::Part::Payload => Some(*part),
+            _ => None,
+        })
+    }
+
+    pub fn matches_websocket(&self, flow: &crate::flow::Flow, tx: &crate::websocket::Transaction, reverse: bool) -> bool {
+        self.header.websocket && self.vars.matches(&flow.vars) && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Websocket(test) => test.matches(tx),
+                Condition::FrameSize(Buffer::Websocket(part), size) => size.matches(tx.bytes(*part).len() as u64),
+                Condition::Content(content) => matches!(content.buffer, Buffer::Websocket(part)
+                    if content.matches(tx.bytes(part))),
+                Condition::Reverse(want) => reverse == *want,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn matches_ike(&self, flow: &crate::flow::Flow, tx: &crate::ike::Transaction, reverse: bool) -> bool {
+        self.header.ike && self.vars.matches(&flow.vars) && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Ike(test) => test.matches(tx),
+                Condition::Content(content) => matches!(content.buffer, Buffer::Ike(buffer)
+                    if buffer.matches(tx, |data| content.matches(data))),
+                Condition::Reverse(want) => reverse == *want,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn matches_krb(&self, flow: &crate::flow::Flow, tx: &crate::krb::Transaction, reverse: bool) -> bool {
+        self.header.krb && self.vars.matches(&flow.vars) && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Krb(test) => test.matches(tx),
+                Condition::Content(content) => matches!(content.buffer, Buffer::Krb(client)
+                    if reverse && tx.names(client).any(|name| content.matches(name))),
+                Condition::Reverse(want) => reverse == *want,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn matches_ldap(&self, flow: &crate::flow::Flow, tx: &crate::ldap::Transaction, reverse: bool) -> bool {
+        self.header.ldap && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Ldap(test) => test.matches(tx, reverse),
+                Condition::Content(content) => matches!(content.buffer, Buffer::Ldap(buf)
+                    if buf.matches(tx, reverse, |data| content.matches(data))),
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn enip_limit(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Enip(crate::enip::Field::TooMany)))
+    }
+
+    pub fn enip_frame(&self) -> Option<&'static str> {
+        if !self.header.enip { return None }
+        self.conditions.iter().find_map(|c| match c {
+            Condition::Content(Content { buffer: Buffer::EnipFrame(kind), .. }) |
+                Condition::EnipSize(kind, _) => Some(*kind),
+            _ => None,
+        })
+    }
+
+    pub fn matches_enip(&self, flow: &crate::flow::Flow, tx: &crate::enip::Transaction, reverse: bool,
+                        frame: Option<&crate::enip::Frame>) -> bool {
+        self.header.flow_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
+            Condition::Enip(test) => test.matches(tx, reverse),
+            Condition::EnipSize(kind, test) => frame.is_some_and(|f| f.kind == *kind && test.matches(f.bytes().len() as u64)),
+            Condition::Content(content) => match content.buffer {
+                Buffer::EnipName(product) => reverse && tx.name(product).is_some_and(|n| content.matches(n)),
+                Buffer::EnipFrame(kind) => frame.is_some_and(|f| f.kind == kind && content.matches(f.bytes())),
+                _ => false,
+            },
+            Condition::Reverse(want) => *want == reverse,
+            Condition::Established(want) => (flow.established() ||
+                (flow.midstream.is_some() && flow.tcp_state == "established")) == *want,
+            _ => false,
+        })
+    }
+
+    pub fn matches_modbus(&self, flow: &crate::flow::Flow, tx: &crate::modbus::Transaction, reverse: bool) -> bool {
+        self.header.modbus && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Modbus(test) => test.matches(tx, reverse),
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn matches_template(&self, name: &str, flow: &crate::flow::Flow, reverse: bool, data: &[u8]) -> bool {
+        self.header.template.as_deref() == Some(name) && self.header.flow_matches(flow, reverse) && self.vars.matches(&flow.vars) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Content(content) if matches!(content.buffer, Buffer::Template) => content.matches(data),
+                Condition::Reverse(want) => reverse == *want,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    fn dnp3_packet(&self) -> bool {
+        self.app_phase.is_none() && self.script.is_none() && self.conditions.iter().all(|c|
+            matches!(c, Condition::Reverse(_) | Condition::Established(_) | Condition::Size(_)))
+    }
+
+    pub fn matches_dnp3(&self, flow: &crate::flow::Flow, tx: &crate::dnp3::Transaction) -> bool {
+        self.header.dnp3 && !self.dnp3_packet() && self.header.flow_matches(flow, !tx.is_request) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Dnp3(test) => test.matches(tx),
+                Condition::Reverse(want) => *want != tx.is_request,
+                Condition::Established(want) => flow.established() == *want,
+                Condition::Content(content) => content.matches(&tx.buffer),
+                _ => false,
+            })
+    }
+
+    pub fn imap_frame(&self) -> bool {
+        self.header.imap && self.conditions.iter().any(|c| matches!(c,
+            Condition::FrameSize(Buffer::Imap("pdu"), _) |
+            Condition::Content(Content { buffer: Buffer::Imap("pdu"), .. })))
+    }
+
+    pub fn matches_imap(&self, flow: &crate::flow::Flow, tx: Option<&crate::imap::ImapTransaction>,
+                        reverse: bool, frame: Option<&[u8]>) -> bool {
+        self.matches_imap_frame(flow, tx, reverse, frame, 0)
+    }
+
+    pub(crate) fn matches_imap_frame(&self, flow: &crate::flow::Flow, tx: Option<&crate::imap::ImapTransaction>,
+                                  reverse: bool, frame: Option<&[u8]>, offset: usize) -> bool {
+        if self.app_phase.is_some_and(|phase| tx.is_none_or(|tx|
+                usize::from(tx.progress()[usize::from(reverse)]) < phase)) { return false }
+        self.header.flow_matches(flow, reverse) && self.vars.matches(&flow.vars) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => flow.established() == *want,
+                Condition::FrameSize(Buffer::Imap("pdu"), size) =>
+                    frame.is_some_and(|data| size.matches((offset + data.len()) as u64)),
+                Condition::ImapEvent(id) => tx.is_some_and(|tx| tx.event(*id)),
+                Condition::Content(content) => match content.buffer {
+                    Buffer::Imap("request") if !reverse => tx.is_some_and(|tx| tx.requests.iter().any(|r| content.matches(&r.raw_line))),
+                    Buffer::Imap("response") if reverse => tx.is_some_and(|tx| tx.response_lines.iter().any(|r| content.matches(r))),
+                    Buffer::Imap("pdu") => (!content.start || offset == 0) &&
+                        frame.is_some_and(|v| content.matches_at(v, offset, &mut ByteValues::default())),
+                    _ => false,
+                },
+                _ => false,
+            })
+    }
+
+    pub fn matches_quic(&self, flow: &crate::flow::Flow, tx: &crate::quic::Transaction) -> bool {
+        let script_dir = self.script.as_ref().and_then(|s| s.ja3_side());
+        let generic = self.header.proto.is_none() && !self.app_protocol() && script_dir.is_some();
+        let shared_fingerprint = self.header.proto.is_none() && self.header.tls &&
+            self.conditions.iter().any(|c| matches!(c, Condition::Content(Content {
+                buffer: Buffer::Tls(crate::tls::Buffer::Ja4 | crate::tls::Buffer::Ja3(..)), .. })));
+        (self.header.quic || generic || shared_fingerprint) && self.vars.matches(&flow.vars) &&
+            script_dir.is_none_or(|dir| dir == usize::from(tx.reverse) && tx.ja3.is_some()) &&
+            self.header.flow_matches(flow, tx.reverse) && self.conditions.iter().all(|c| match c {
+                Condition::QuicEvent(event) => tx.anomaly == Some(*event),
+                Condition::Content(content) => match content.buffer {
+                    Buffer::Quic(field) => field.matches(tx, |v| content.matches(v)),
+                    Buffer::Tls(crate::tls::Buffer::Ja3(server, hash)) if shared_fingerprint =>
+                        crate::quic::Field::Ja3(server, hash).matches(tx, |v| content.matches(v)),
+                    Buffer::Tls(crate::tls::Buffer::Ja4) if shared_fingerprint =>
+                        crate::quic::Field::Ja4.matches(tx, |v| content.matches(v)),
+                    _ => false,
+                },
+                Condition::Reverse(want) => tx.reverse == *want,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn matches_datagram(&self, flow: &crate::flow::Flow, msg: &crate::datagram::Message, reverse: bool) -> bool {
+        self.header.datagram == Some(msg.protocol) && self.vars.matches(&flow.vars) &&
+            self.header.flow_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
+                Condition::Datagram(field) => field.matches(msg),
+                Condition::DatagramSize(key, cmp) => msg.buffer(key).is_some_and(|data| cmp.matches(data.len() as u64)),
+                Condition::DatagramAbsent(key) => msg.buffer(key).is_none(),
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Content(content) => {
+                    let Buffer::Datagram(key) = content.buffer else { return false };
+                    msg.buffer(key).is_some_and(|bytes| content.matches(bytes))
+                }
+                _ => false,
+            })
+    }
+
+    pub fn matches_dhcp(&self, flow: &crate::flow::Flow, tx: &crate::dhcp::parser::DHCPMessage, reverse: bool) -> bool {
+        self.header.dhcp && self.vars.matches(&flow.vars) && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::Dhcp(field) => field.matches(tx),
+                Condition::Reverse(want) => *want == reverse,
+                _ => false,
+            })
+    }
+
+    pub fn matches_sip(&self, flow: &crate::flow::Flow, tx: &crate::sip::Message, reverse: bool) -> bool {
+        self.header.sip && self.vars.matches(&flow.vars) && self.header.flow_matches(flow, reverse) &&
+            self.conditions.iter().all(|c| match c {
+                Condition::FrameSize(Buffer::Sip(field), size) => tx.matches(field, |data| size.matches(data.len() as u64)),
+                Condition::Content(content) => {
+                    let Buffer::Sip(field) = content.buffer else { return false };
+                    tx.matches(field, |data| content.matches(data))
+                }
+                Condition::SipEvent(event) => tx.has_event(*event),
+                Condition::Reverse(want) => *want == reverse,
+                Condition::Established(want) => flow.established() == *want,
+                _ => false,
+            })
+    }
+
+    pub fn hassh(&self) -> bool {
+        use crate::ssh::Buffer::{Hash, Algorithms};
+        self.script.as_ref().is_some_and(crate::lua::Script::hassh) ||
+            self.conditions.iter().any(|c| matches!(c,
+                Condition::SshBufferSize(Hash(_) | Algorithms(_), ..) |
+                Condition::Content(Content { buffer: Buffer::Ssh(Hash(_) | Algorithms(_)), .. })))
+    }
+
+    pub fn ssh_record(&self) -> bool {
+        self.header.ssh && self.conditions.iter().any(|c| matches!(c,
+            Condition::SshSize(_) | Condition::Content(Content { buffer: Buffer::Payload, .. })))
+    }
+
+    pub fn ssh_record_matches(&self, bytes: &[u8]) -> bool {
+        self.ssh_record_window(bytes, 0)
+    }
+
+    pub(crate) fn ssh_record_window(&self, bytes: &[u8], offset: usize) -> bool {
+        let mut values = ByteValues::default();
+        self.conditions.iter().all(|c| match c {
+            Condition::Content(content) => (!content.start || offset == 0) &&
+                content.matches_at(bytes, offset, &mut values),
+            Condition::SshSize(test) => test.matches((offset + bytes.len()) as u64),
+            _ => true,
+        })
+    }
+
+    pub fn ssh_transaction_pass(&self) -> bool {
+        self.action == Action::Pass && self.header.ssh && !self.conditions.is_empty() && !self.ssh_record()
+    }
+
+    pub fn ssh_protocol_pass(&self) -> bool {
+        self.action == Action::Pass && self.header.ssh && self.conditions.is_empty()
+    }
+
+    pub fn matches_ssh(&self, flow: &crate::flow::Flow, dir: usize) -> bool {
+        let reverse = dir == 1;
+        if !self.header.ssh || !self.vars.matches(&flow.vars) || !self.header.flow_matches(flow, reverse) {
+            return false;
+        }
+        let side = &flow.ssh.as_ref().unwrap().sides[dir];
+        if self.app_phase.is_some_and(|phase| side.progress() < phase || (phase == 2 && !side.new_keys)) {
+            return false
+        }
+        self.conditions.iter().all(|c| match c {
+            Condition::SshBufferSize(field, test, transforms) =>
+                field.get(side, reverse).is_some_and(|data| test.matches(transforms.size(data))),
+            Condition::SshEvent("long_banner") => side.long_banner,
+            Condition::SshEvent("long_kex_record") => side.long_kex_seen,
+            Condition::SshEvent(name) => side.failure.is_some_and(|(kind, _)| kind == *name),
+            // The parser checks record bytes before discarding stream input.
+            Condition::SshSize(_) | Condition::Content(Content { buffer: Buffer::Payload, .. }) => true,
+            Condition::Content(content) => {
+                let Buffer::Ssh(field) = content.buffer else { return false };
+                field.get(side, reverse).is_some_and(|data| content.matches(data))
+            }
+            Condition::Reverse(want) => *want == reverse,
+            Condition::Established(want) => flow.established() == *want,
+            _ => false,
+        })
+    }
+
+    pub fn tests_tls_version(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Version(_) | Condition::SslVersion(_)))
+    }
+
+    // The TLS header selects the detected protocol. Without a TLS
+    // inspection engine the signature still runs on each wire packet.
+    pub(crate) fn tls_packet(&self) -> bool { self.tls_packet }
+
+    fn classify_tls_packet(&self) -> bool {
+        self.header.tls && !self.header.paired && self.tls_frame.is_none() && !self.tls_store &&
+            self.app_phase.is_none() && self.script.as_ref().is_none_or(|s| s.ja3_side().is_none()) &&
+            self.conditions.iter().all(Condition::packet_test)
+    }
+
+    pub fn per_side_tls(&self) -> bool {
+        self.tls_store || self.tests_tls_version()
+    }
+
+    pub fn uses_ja3(&self) -> bool {
+        self.header.tls && (self.script.as_ref().and_then(|s| s.ja3_side()).is_some() ||
+            self.conditions.iter().any(|c| matches!(c, Condition::Content(Content {
+                buffer: Buffer::Tls(crate::tls::Buffer::Ja3(..)), .. }) |
+                Condition::TlsSize(crate::tls::Buffer::Ja3(..), ..) |
+                Condition::Dataset(Buffer::Tls(crate::tls::Buffer::Ja3(..)), _))))
+    }
+
+    pub fn matches_tls_payload(&self, bytes: &[u8]) -> bool {
+        if self.app_payload || !self.header.tls || self.tls_frame.is_some() { return false }
+        let mut found = false;
+        for condition in &self.conditions {
+            if let Condition::Content(c @ Content { buffer: Buffer::Payload, .. }) = condition {
+                if !c.matches(bytes) { return false }
+                found = true;
+            }
+        }
+        found
+    }
+
+    pub fn matches_tls(&self, flow: &crate::flow::Flow, state: &crate::tls::State, dir: usize, payload: bool) -> bool {
+        if self.app_payload || !self.header.tls || self.tls_frame.is_some() || (self.header.paired && dir == 0) ||
+                (self.tls_store && if dir == 0 { state.client.is_none() } else { state.cert.is_none() }) ||
+                self.app_phase.is_some_and(|index| state.progress(dir, flow.state() == "closed") < index) ||
+                self.script.as_ref().and_then(|s| s.ja3_side()).is_some_and(|side| dir != side) {
+            return false
+        }
+        if self.has_app_test() && !state.sides[dir].compatible_hello && state.sides[dir].random.is_none() && !self.conditions.iter().any(|c| matches!(c, Condition::ChainLength(_) | Condition::SslVersion(_) | Condition::SslState(_) | Condition::TlsEvent(_) | Condition::TlsState(..))) {
+            return false;
+        }
+        if !self.vars.matches(&flow.vars) || !self.header.flow_matches(flow, !self.header.paired && dir == 1) { return false }
+        self.conditions.iter().all(|c| match c {
+            Condition::Dataset(Buffer::Tls(field), test) => field.matches(state, dir, |data| test.matches(data)),
+            Condition::TlsSize(field, cmp, transforms) => {
+                let side = if self.header.paired { field.direction().map_or(dir, usize::from) } else { dir };
+                field.matches(state, side, |data| cmp.matches(transforms.size(data)))
+            }
+            Condition::TlsState(side, index, mode) => *side == dir && {
+                let progress = state.progress(dir, flow.state() == "closed");
+                match mode { '<' => progress < *index, '>' => progress > *index, _ => progress >= *index }
+            },
+            Condition::Version(v) => state.record_version(dir) == *v &&
+                (state.sides[dir].compatible_hello || state.sides[dir].random.is_some()),
+            Condition::SslVersion(versions) => versions.matches(state.record_version(dir)),
+            Condition::SslState(test) => test.matches(state),
+            Condition::TlsEvent(event) => state.sides[dir].has_event(*event),
+            Condition::Content(Content { buffer: Buffer::Payload, .. }) => payload,
+            Condition::ChainLength(cmp) => dir == 1 && state.server_chain_len().is_some_and(|n| cmp.matches(n)),
+            Condition::CertValidity(test) => dir == 1 && state.cert.as_ref()
+                .is_some_and(|cert| test.matches(cert, flow.end.timestamp())),
+            Condition::Content(content) => {
+                let Buffer::Tls(field) = content.buffer else { return false };
+                let side = content.side.map_or(dir, usize::from);
+                (self.header.paired || side == dir) && field.matches(state, side, |data| content.matches(data))
+            }
+            Condition::Reverse(want) => *want == (dir == 1),
+            Condition::Established(want) => flow.established() == *want,
+            _ => false,
+        })
+    }
+
+    pub fn capture_headers(&self, flow: &mut crate::flow::Flow, side: &crate::http2::Side) {
+        for condition in &self.conditions {
+            let Condition::HeaderPattern { pattern, capture: Some(key), .. } = condition else { continue };
+            if let Some(value) = side.headers.iter().find_map(|header| {
+                let line = [header.name(), b": ", header.value()].concat();
+                let value = pattern.captures(&line)?.get(1)?;
+                Some(value.as_bytes()[..value.len().min(4096)].to_vec())
+            }) {
+                if flow.vars.strings.len() < 64 || flow.vars.strings.contains_key(key) {
+                    flow.vars.strings.insert(key.clone(), value);
+                }
+            }
+        }
+    }
+
+    pub fn matches_h2_frame(&self, frame: &crate::http2::Frame) -> bool {
+        self.conditions.iter().all(|c| match c {
+            Condition::Content(content) => match content.buffer {
+                Buffer::Http(crate::http::Buffer::Frame(section)) => {
+                    let (bytes, offset) = frame.inspection(section);
+                    content.matches_at(bytes, offset, &mut ByteValues::default())
+                }
+                _ => true,
+            },
+            Condition::BufferSize(crate::http::Buffer::Frame(section), cmp, ..) => {
+                let (bytes, offset) = frame.inspection(*section);
+                cmp.matches(offset as u64 + bytes.len() as u64)
+            },
+            _ => true,
+        })
+    }
+
+    pub fn validate_h2_hook(&self, vars: &BTreeMap<String, String>, global: bool) -> Result<()> {
+        let name = if self.header.doh2 { "doh2" } else { "http2" };
+        let enabled = vars.get(&format!("app-layer.protocols.{name}.enabled")).map(String::as_str);
+        ensure!(!matches!(enabled, Some("no" | "false" | "detection-only")),
+            "protocol \"{name}\" does not support hook when its parser is disabled");
+        if global {
+            for condition in &self.conditions {
+                if matches!(condition, Condition::Content(Content { buffer: Buffer::Http(_) | Buffer::Dns(_), .. }) |
+                        Condition::Dataset(Buffer::Http(_) | Buffer::Dns(_), _) | Condition::HeaderPattern { .. } |
+                        Condition::FileSize(..) | Condition::FileHash(_) |
+                        Condition::HttpAbsent(_) | Condition::Dns(_) | Condition::DnsAbsent(_) | Condition::DnsSize(..)) {
+                    bail!("incompatible rule conditions, stream buffer used with global hook");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn h2_event(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Http2(crate::http2::Test::Event(_))))
+    }
+
+    pub fn h2_complete(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Http2(test) if test.needs_complete()))
+    }
+
+    pub fn h2_started(&self) -> bool {
+        use crate::http::Buffer::{Protocol, StatusMessage};
+        (self.h2_global == Some(false) && self.app_phase == Some(0)) ||
+            self.conditions.iter().any(|condition| matches!(condition,
+                Condition::Content(Content { buffer: Buffer::Http(Protocol | StatusMessage), .. }) |
+                Condition::BufferSize(Protocol | StatusMessage, ..) |
+                Condition::Dataset(Buffer::Http(Protocol | StatusMessage), _) |
+                Condition::Entropy(Buffer::Http(Protocol | StatusMessage), _)))
+    }
+
+    // A completed ranged response exposes two file buffers. File
+    // properties must all hold on one file. Body buffers are a separate
+    // inspection list and may match either the range or the full file.
+    fn range_properties(&self, part: &[u8], whole: &[u8]) -> bool {
+        [part, whole].into_iter().any(|data| self.conditions.iter().all(|c| match c {
+            Condition::FileSize(None | Some(true), cmp) => cmp.matches(data.len() as u64),
+            Condition::FileHash(test) => test.matches(data),
+            _ => true,
+        }))
+    }
+
+    pub fn matches_h2(&self, flow: &crate::flow::Flow, tx: &crate::http2::Transaction, dir: usize, doh2: bool) -> bool {
+        let side = &tx.sides[dir];
+        let dns = side.dns.as_deref();
+        if self.header.dns == Some(crate::dns::Kind::Dns) {
+            return dns.is_some_and(|msg| self.dns_timeout(flow, dir == 1, msg));
+        }
+        if !self.header.http || self.header.http_version == Some(1) ||
+            // A frame belongs to the active connection protocol, even
+            // when its enclosing stream has no parsed DNS message.
+            (self.frame.is_some() && self.header.doh2 != doh2) ||
+            (self.frame.is_none() && self.header.doh2 && (!doh2 || (tx.stream != 0 && tx.dns().is_none()))) ||
+            (self.header.doh2 && self.header.paired && (dir != 1 || dns.is_none())) ||
+            self.h2_global.is_some_and(|global| global != (tx.stream == 0)) ||
+            self.app_phase.is_some_and(|phase| side.progress < phase) ||
+            !self.tx_required.iter().all(|key| tx.bits.contains(key)) ||
+            !self.vars.matches(&flow.vars) || !self.header.after_transport(flow, !self.header.paired && dir == 1) { return false }
+        if self.frame.is_some() && flow.http2.as_ref().is_some_and(|h2| !h2.matches_frame(self, dir, tx.id)) {
+            return false
+        }
+        if let Some(whole) = &side.assembled {
+            if !self.range_properties(&side.body, whole) { return false }
+        }
+        let inspect = |object: Option<&[u8]>| self.conditions.iter().all(|c| match c {
+            Condition::Content(Content { buffer: Buffer::Http(crate::http::Buffer::Frame(_)), .. }) |
+            Condition::BufferSize(crate::http::Buffer::Frame(_), ..) => true,
+            Condition::HeaderPattern { response, pattern, .. } => *response == (dir == 1) &&
+                side.headers.iter().any(|h| pattern.is_match(&[h.name(), b": ", h.value()].concat())),
+            Condition::Content(content @ Content { buffer: Buffer::FileMagic, .. }) =>
+                self.matches_magic(content, object.unwrap_or(&side.body), side.progress >= 3),
+            Condition::Variable(test) => test.matches(Some(flow), None),
+            Condition::FileHash(_) | Condition::FileSize(None | Some(true), _) if side.assembled.is_some() => true,
+            Condition::FileHash(test) => match test {
+                FileHash::Md5(list) => side.md5.as_ref().is_some_and(|v| list.matches(v)),
+                FileHash::Sha1(list) => side.sha1.as_ref().is_some_and(|v| list.matches(v)),
+                FileHash::Sha256(list) => side.sha256.as_ref().is_some_and(|v| list.matches(v)),
+            },
+            Condition::Http2(test @ crate::http2::Test::Event(_)) =>
+                tx.sides.iter().any(|s| test.inspect(s, tx.complete())),
+            Condition::Http2(test) => test.inspect(side, tx.complete()),
+            Condition::Dns(field) => dns.is_some_and(|msg| field.matches(msg)),
+            Condition::DnsAbsent(field) => dns.is_some_and(|msg| !field.matches(msg, |_| true)),
+            Condition::DnsSize(field, cmp, transforms) => dns.is_some_and(|msg|
+                field.matches(msg, |v| cmp.matches(transforms.size(v)))),
+            Condition::Dataset(Buffer::Dns(field), test) =>
+                dns.is_some_and(|msg| field.matches(msg, |data| test.matches(data))),
+            Condition::Content(content @ Content { buffer: Buffer::Dns(field), .. }) => {
+                let target = content.side.map_or(dir, usize::from);
+                (self.header.paired || dir == target) && tx.sides[target].dns.as_deref()
+                    .is_some_and(|msg| field.matches(msg, |data| content.matches(data)))
+            }
+            Condition::Content(content) => {
+                let Buffer::Http(field) = content.buffer else { return false };
+                let target = content.side.map_or(dir, usize::from);
+                if !self.header.paired && target != dir { return false }
+                if field == crate::http::Buffer::ResponseBody {
+                    if let Some(data) = object { return content.matches(data) }
+                }
+                let mut present = false;
+                let matched = tx.sides[target].matches(field, target, tx.stream, |data| {
+                    present = true;
+                    content.matches(data)
+                });
+                matched || (content.or_absent && !present && tx.sides[target].absent(field, target, tx.stream))
+            }
+            Condition::HttpAbsent(field) => side.absent(*field, dir, tx.stream),
+            Condition::FileSize(reverse, cmp) => {
+                let target = reverse.map_or(dir, usize::from);
+                let side = &tx.sides[target];
+                (self.header.paired || target == dir) && side.length > 0 && cmp.matches(side.length as u64)
+            }
+            Condition::Dataset(Buffer::Http(crate::http::Buffer::ResponseBody), test) if object.is_some() =>
+                object.is_some_and(|file| test.matches(file)),
+            Condition::Dataset(Buffer::Http(field), test) =>
+                tx.sides[dir].matches(*field, dir, tx.stream, |data| test.matches(data)),
+            Condition::Entropy(Buffer::Http(field), test) => {
+                let target = if self.header.paired { field.direction().map_or(dir, usize::from) } else { dir };
+                if *field == crate::http::Buffer::ResponseBody {
+                    if let Some(data) = object { return test.matches(Some(flow), data) }
+                }
+                tx.sides[target].matches(*field, target, tx.stream, |data| test.matches(Some(flow), data))
+            }
+            Condition::BufferSize(field, cmp, transforms, _) => {
+                let target = if self.header.paired { field.direction().map_or(dir, usize::from) } else { dir };
+                if *field == crate::http::Buffer::ResponseBody {
+                    if let Some(data) = object { return cmp.matches(transforms.size(data)) }
+                }
+                tx.sides[target].matches(*field, target, tx.stream, |data| cmp.matches(transforms.size(data)))
+            }
+            Condition::Reverse(want) => *want == (dir == 1),
+            Condition::Established(want) => flow.established() == *want,
+            _ => false,
+        });
+        inspect(None) || side.assembled.as_deref().is_some_and(|data| inspect(Some(data)))
+    }
+
+    pub fn dns_context(&self, msg: &crate::dns::Message, event: &mut serde_json::Value) {
+        for condition in &self.conditions {
+            let Condition::Dataset(Buffer::Dns(field), test) = condition else { continue };
+            let Some(name) = test.context_key.as_ref() else { continue };
+            field.matches(msg, |data| {
+                let Some(value) = test.context(data) else { return false };
+                event["alert"]["context"][name] = value;
+                true
+            });
+        }
+    }
+
+    pub fn stream_capture(&self) -> bool {
+        self.header.http && self.captures.as_ref().is_some_and(|c| c.field.is_none())
+    }
+
+    fn variable_order(&self) -> (u8, u8) {
+        let (flow, packet) = self.captures.as_ref().filter(|_| !self.header.http)
+            .map_or((true, true), |c| c.order());
+        let rank = |unused: bool, packet: bool| {
+            let reads = self.conditions.iter().any(|c| matches!(c,
+                Condition::Variable(v) if v.packet == packet));
+            2 * u8::from(unused) + u8::from(unused != reads)
+        };
+        (rank(flow, false), rank(packet, true))
+    }
+
+    pub fn capture_packet(&self, vars: Option<&mut crate::variables::Variables>, data: &[u8],
+                          packet: &mut crate::variables::PacketVars) {
+        if let Some(c) = self.captures.as_ref().filter(|_| !self.header.http) {
+            c.store(vars, data, 0, packet);
+        }
+    }
+
+    pub(crate) fn has_packet_context(&self) -> bool {
+        (self.captures.is_some() && !self.header.http) ||
+            self.conditions.iter().any(|c| matches!(c, Condition::Dataset(Buffer::Address(_), test)
+                if test.context_key.is_some()))
+    }
+
+    pub fn packet_context(&self, packet: &Packet, event: &mut serde_json::Value) {
+        if let Some(c) = self.captures.as_ref().filter(|_| !self.header.http) {
+            c.context(event, packet.payload);
+        }
+        for condition in &self.conditions {
+            let Condition::Dataset(Buffer::Address(src), test) = condition else { continue };
+            let Some(name) = test.context_key.as_ref() else { continue };
+            let addr = if *src { packet.src } else { packet.dst };
+            if let Some(value) = test.address(addr).and_then(|data| test.context(&data)) {
+                event["alert"]["context"][name] = value;
+            }
+        }
+    }
+
+    pub fn capture_stream(&self, flow: &mut crate::flow::Flow, reverse: bool, bytes: &[u8], old: usize,
+                          packet: &mut crate::variables::PacketVars) -> bool {
+        flow.http.as_ref().is_some_and(|s| s.detected()) && self.header.flow_matches(flow, reverse) &&
+            self.captures.as_ref().is_some_and(|c| c.apply(&mut flow.vars, bytes, old, packet))
+    }
+
+    pub fn http_payload(&self) -> bool {
+        self.header.http && !self.app_payload && self.header.stream != Some(false) && !self.stream_capture() &&
+            self.conditions.iter().any(|c| matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))
+    }
+
+    pub fn capture_http(&self, flow: &mut crate::flow::Flow, tx: suricata_htp::native::View<'_>, reverse: bool) {
+        if let Some(captures) = &self.captures {
+            let Some(data) = captures.field.and_then(|f| f.get(tx, reverse, flow.http_limits)) else { return };
+            let mut packet = flow.vars.packet.take().unwrap_or_default();
+            captures.apply(&mut flow.vars, &data, 0, &mut packet);
+            if !packet.is_empty() { flow.vars.packet = Some(packet); }
+        }
+    }
+
+    pub fn http_context(&self, flow: &crate::flow::Flow, tx: suricata_htp::native::View<'_>,
+                        reverse: bool, event: &mut serde_json::Value) {
+        if let Some(captures) = &self.captures {
+            if let Some(data) = captures.field.and_then(|f| f.get(tx, reverse, flow.http_limits)) {
+                captures.context(event, &data);
+            }
+        }
+        for condition in &self.conditions {
+            let Condition::Dataset(buffer, test) = condition else { continue };
+            let Some(name) = test.context_key.as_ref() else { continue };
+            let value = match buffer {
+                Buffer::Address(src) => test.address(if *src != reverse { flow.src } else { flow.dst })
+                    .and_then(|data| test.context(&data)),
+                Buffer::Http(field) => field.get(tx, reverse, flow.http_limits).and_then(|data| test.context(&data)),
+                _ => None,
+            };
+            if let Some(value) = value { event["alert"]["context"][name] = value; }
+        }
+    }
+
+    // http.request_header and http.response_header expose one buffer per
+    // field. Size, content and relative PCRE tests must agree on the field.
+    fn header_matches(&self, tx: suricata_htp::native::View<'_>, reverse: bool,
+                      flow: &crate::flow::Flow, values: &mut ByteValues) -> bool {
+        let tests = || self.conditions.iter().filter(|c| c.header_instance() == Some(reverse));
+        let mut fields = tx.fields(reverse).peekable();
+        if fields.peek().is_none() {
+            return tests().all(|c| matches!(c, Condition::HttpAbsent(_) |
+                Condition::Content(Content { or_absent: true, .. })))
+        }
+        let mut data = Vec::new();
+        for (name, value) in fields {
+            data.clear();
+            data.extend_from_slice(name);
+            data.extend_from_slice(b": ");
+            data.extend_from_slice(value);
+            let mut local = values.clone();
+            if tests().all(|c| match c {
+                Condition::Content(content) => content.matches_with_bytes(&data, &mut local),
+                Condition::BufferSize(_, cmp, transforms, _) => cmp.matches(transforms.size(&data)),
+                Condition::Dataset(_, test) => test.matches(&data),
+                Condition::Entropy(_, test) => test.matches(Some(flow), &data),
+                _ => false,
+            }) {
+                *values = local;
+                return true
+            }
+        }
+        false
+    }
+
+    pub fn matches_http(&self, flow: &crate::flow::Flow, tx: suricata_htp::native::View<'_>,
+                        reverse: bool, payload: Option<&[u8]>, digests: &crate::http::Digests,
+                        inspection: crate::http::Inspection<'_>) -> bool {
+        if let Some(whole) = inspection.whole.filter(|_| reverse) {
+            if !self.range_properties(tx.file_data(true).unwrap_or_default(), whole) { return false }
+        }
+        if self.matches_http_file(flow, tx, reverse, payload, digests, inspection) { return true }
+        let Some(whole) = inspection.whole.filter(|_| reverse) else { return false };
+        use crate::http::Buffer::ResponseBody;
+        if !self.conditions.iter().any(|c| matches!(c,
+                Condition::Content(Content { buffer: Buffer::Http(ResponseBody) | Buffer::FileMagic, .. }) |
+                Condition::BufferSize(ResponseBody, ..) | Condition::Dataset(Buffer::Http(ResponseBody), _) |
+                Condition::Entropy(Buffer::Http(ResponseBody), _))) {
+            return false
+        }
+        // Start the complete body with a fresh cursor and transform cache.
+        self.matches_http_file(flow, tx.with_response_file(whole), reverse, payload, digests.whole(),
+            crate::http::Inspection { body_start: 0, ..inspection })
+    }
+
+    fn matches_http_file(&self, flow: &crate::flow::Flow, tx: suricata_htp::native::View<'_>,
+                         reverse: bool, payload: Option<&[u8]>, digests: &crate::http::Digests,
+                         inspection: crate::http::Inspection<'_>) -> bool {
+        let crate::http::Inspection { swf, extra, parts, file_data, body_start, .. } = inspection;
+        if self.filestore && (if reverse { tx.length() } else { tx.request_length() }) == 0 { return false }
+        if !self.header.http || self.header.http_version == Some(2) || !self.vars.matches(&flow.vars) || !self.header.after_transport(flow, !self.header.paired && reverse) {
+            return false;
+        }
+        use crate::http::Buffer::{Filename, Extension, Upload};
+        let evaluate = |part: Option<&crate::multipart::Part<'_>>, values: &mut ByteValues, seen: &mut [bool; 2]| self.conditions.iter().all(|c| match c {
+            c if c.header_instance().is_some() => {
+                let response = c.header_instance().unwrap();
+                if response != reverse && !self.header.paired { return false }
+                std::mem::replace(&mut seen[usize::from(response)], true) ||
+                    self.header_matches(tx, response, flow, values)
+            }
+            Condition::HttpAbsent(field) => field.direction().is_none_or(|dir| dir == reverse) &&
+                field.get(tx, reverse, flow.http_limits).is_none_or(|data| data.is_empty()),
+            Condition::HttpEvent(code) => code.matches(flow, tx, extra),
+            Condition::Content(content) => {
+                if matches!(content.buffer, Buffer::Payload) {
+                    if self.header.stream != Some(false) && !content.rawbytes {
+                        if let Some(frame) = tx.frame(reverse) { return content.matches_frame(frame, values) }
+                    }
+                    return payload.is_some_and(|data| content.matches_with_bytes(data, values));
+                }
+                let target = content.side.unwrap_or(reverse);
+                if matches!(content.buffer, Buffer::FileMagic) {
+                    if !target && !crate::http::upload_method(tx) { return false }
+                    let Some(database) = &self.magic_file else { return false };
+                    if let Some(part) = part.filter(|_| !target) {
+                        return crate::http::magic(database, part.data, part.closed)
+                            .is_some_and(|name| content.matches(name.as_bytes()));
+                    }
+                    return digests.magic(database, tx, target, flow.http_limits[usize::from(target)])
+                        .is_some_and(|name| content.matches(name.as_bytes()));
+                }
+                let Buffer::Http(mut field) = content.buffer else { return false };
+                if let crate::http::Buffer::Message(dir) = field {
+                    return dir == reverse && tx.frame(dir).is_some_and(|f| content.matches_frame(f, values));
+                }
+                if target && field == crate::http::Buffer::ResponseBody {
+                    if let Some(bytes) = swf.and_then(|cfg| digests.decompressed(cfg, tx, flow.http_limits[1])) {
+                        return content.matches_with_bytes(bytes, values)
+                    }
+                }
+                if content.file_instance != 0 && !target &&
+                        matches!(field, crate::http::Buffer::ResponseBody | Upload) {
+                    if let Some(parts) = file_data.or(parts) {
+                        // Each selector may match a different file. All
+                        // checks on one selector must match the same file.
+                        return parts.iter().any(|p| content.matches_with_bytes(p.data, values))
+                    }
+                    if !crate::http::upload_method(tx) { return false }
+                    field = Upload;
+                }
+                if let Some(p) = part.filter(|_| !target) {
+                    match field {
+                        Filename => return content.matches(&p.name),
+                        Extension => return p.name.iter().rposition(|&b| b == b'.')
+                            .is_some_and(|i| content.matches(&p.name[i + 1..])),
+                        Upload => return content.matches(p.data),
+                        _ => (),
+                    }
+                }
+                if !self.header.paired && target != reverse { return false }
+                if content.or_absent && field.direction().is_some_and(|dir| dir != target) { return false }
+                match field.get(tx, target, flow.http_limits) {
+                    Some(data) if data.is_empty() && matches!(field, crate::http::Buffer::RequestBody |
+                        crate::http::Buffer::ResponseBody | Upload) => content.or_absent,
+                    Some(data) if body_start != 0 && reverse == target && matches!(field,
+                            crate::http::Buffer::RequestBody | crate::http::Buffer::ResponseBody | Upload) =>
+                        data.get(body_start..).is_some_and(|slice| content.matches_at(slice, body_start, values)),
+                    Some(data) => content.matches_with_bytes(&data, values),
+                    None => content.or_absent,
+                }
+            }
+            Condition::Dataset(Buffer::Http(field), test) =>
+                field.get(tx, reverse, flow.http_limits).is_some_and(|data| test.matches(&data)),
+            Condition::Dataset(Buffer::Address(src), test) =>
+                test.address(if *src != reverse { flow.src } else { flow.dst }).is_some_and(|data| test.matches(&data)),
+            Condition::Variable(test) => test.matches(Some(flow), None),
+            Condition::FileHash(_) | Condition::FileSize(None | Some(true), _)
+                if reverse && inspection.whole.is_some() => true,
+            Condition::FileHash(test) => match test {
+                FileHash::Md5(list) => digests.md5(tx, reverse).is_some_and(|d| list.matches(d)),
+                FileHash::Sha1(list) => digests.sha1(tx, reverse).is_some_and(|d| list.matches(d)),
+                FileHash::Sha256(list) => digests.sha256(tx, reverse).is_some_and(|d| list.matches(d)),
+            },
+            Condition::FileSize(dir, cmp) => {
+                let dir = dir.unwrap_or(reverse);
+                let size = if dir { tx.file_length(true) } else if let Some(p) = part {
+                    if !p.closed { return false }
+                    p.data.len() as u64
+                }
+                    else { tx.file_length(false) };
+                (self.header.paired || dir == reverse) && size > 0 && cmp.matches(size)
+            }
+            Condition::Entropy(Buffer::Http(field), test) => {
+                let target = if self.header.paired { field.direction().unwrap_or(reverse) } else { reverse };
+                field.get(tx, target, flow.http_limits).is_some_and(|data| test.matches(Some(flow), &data))
+            }
+            Condition::BufferSize(field, cmp, transforms, _) => {
+                let target = if self.header.paired { field.direction().unwrap_or(reverse) } else { reverse };
+                field.get(tx, target, flow.http_limits).is_some_and(|data| cmp.matches(transforms.size(&data)))
+            }
+            Condition::Reverse(want) => *want == reverse,
+            Condition::Established(want) => flow.established() == *want,
+            _ => false,
+        });
+        let inspect = |part| evaluate(part, &mut ByteValues::default(), &mut [false; 2]);
+        if (!reverse || self.header.paired) && self.conditions.iter().any(|c| matches!(c,
+                Condition::FileSize(None | Some(false), _) |
+                Condition::Content(Content { buffer: Buffer::Http(Filename | Extension | Upload) | Buffer::FileMagic, .. }))) {
+            if let Some(parts) = parts {
+                return parts.iter().any(|p| inspect(Some(p)));
+            }
+        }
+        inspect(None)
+    }
+
+    pub fn matches(&self, p: &Packet, tracked: Option<(&crate::flow::Flow, bool)>,
+                   dns: Option<&crate::dns::Message>) -> bool {
+        self.matches_with_bytes(p, tracked, dns, &mut ByteValues::default(), None)
+    }
+
+    pub(crate) fn matches_with_bytes(&self, p: &Packet, tracked: Option<(&crate::flow::Flow, bool)>,
+                   dns: Option<&crate::dns::Message>, slots: &mut ByteValues,
+                   context: Option<(&crate::decoder_events::Wire<'_>, &crate::variables::PacketVars)>) -> bool {
+        // A packet has no implicit current transaction. Do not fall
+        // back to the last transaction inspected on this worker.
+        if !self.tx_required.is_empty() { return false }
+        if self.header.flow.required() &&
+                !tracked.is_some_and(|(flow, _)| self.header.flow.matches_reassembly(flow.reassembled)) {
+            return false;
+        }
+        if self.frame_filter.is_some() { return false }
+        // An ignored reset after the sender's FIN still has a TCP
+        // header, but no transport delivery for an application match.
+        if (self.packet_app.is_some() || self.tls_packet() || self.protocol_only()) &&
+                tracked.is_some_and(|(flow, reverse)| flow.rejected_reset(p) &&
+                    flow.flags[usize::from(reverse)] & 1 != 0) {
+            return false
+        }
+        if self.packet_app.is_some() && !tracked.is_some_and(|(flow, _)| self.packet_protocol_matches(flow)) {
+            return false
+        }
+        if self.packet_app.is_some() && tracked.is_some_and(|(flow, _)| flow.reset_before_command(p)) {
+            return false
+        }
+        if p.proto == Protocol::Tcp && self.protocol_hostbits() {
+            return dns.is_none() && tracked.is_some_and(|(flow, reverse)| {
+                let matched = if self.header.ssh { flow.ssh.is_some() } else {
+                    flow.dns.as_ref().is_some_and(|d| Some(d.kind) == self.header.dns)
+                };
+                matched && self.header.matches(p) && self.header.flow_matches(flow, reverse) &&
+                    self.vars.matches(&flow.vars) && self.conditions.iter().all(|c| match c {
+                        Condition::Reverse(want) => reverse == *want,
+                        Condition::Established(want) => flow.established() == *want,
+                        _ => false,
+                    })
+            })
+        }
+        if self.ssh_transaction_pass() {
+            return tracked.is_some_and(|(flow, reverse)| flow.ssh.is_some() && self.matches_ssh(flow, usize::from(reverse)))
+        }
+        // IP fragments have no transport header or payload inspection buffer.
+        // Only network and link conditions can run before reassembly.
+        if matches!(p.proto, Protocol::Fragment(_)) && (self.app_protocol() || self.script.is_some() ||
+                self.header.pkthdr || self.decode_event.is_some() || self.stream_only() ||
+                !self.conditions.iter().all(|c| matches!(c, Condition::Reverse(false) | Condition::Ip(_) | Condition::Size(_) |
+                    Condition::Ttl(_) | Condition::Template(_) | Condition::Plugin(_) | Condition::IpOption(_) |
+                    Condition::VlanCount(_) | Condition::Vlan(..) |
+                    Condition::Content(Content { buffer: Buffer::IpHeader(_) | Buffer::Address(_) | Buffer::Header(None), .. })))) {
+            return false;
+        }
+        if self.header.krb || self.header.websocket || self.header.telnet || self.header.pop3 || self.header.ike || self.header.quic || (tracked.is_some_and(|(f, _)| f.quic.is_some()) &&
+                self.script.as_ref().and_then(|s| s.ja3_side()).is_some()) { return false }
+        if self.header.rdp && (self.app_phase.is_some() ||
+                !tracked.is_some_and(|(flow, _)| flow.detection.name() == Some("rdp"))) { return false }
+        if self.smtp_frame.is_some() { return false }
+        if let Some((masked, _)) = tracked.filter(|(flow, _)| flow.skip_payload) {
+            let stream_data = p.proto == Protocol::Tcp && masked.raw.as_ref().is_some_and(|raw| raw.size_visible);
+            if self.conditions.iter().any(|c| match c {
+                // The decoder still provides the wire length after payload
+                // inspection stops. Respect the reference signature mask.
+                Condition::Size(size) if !stream_data => {
+                    use crate::uint::DetectUintMode::*;
+                    matches!(size.mode, DetectUintModeRange | DetectUintModeGt | DetectUintModeNe | DetectUintModeGte) ||
+                        size.mode == DetectUintModeEqual && size.arg1 > 0
+                }
+                Condition::Rpc(_) | Condition::Content(Content { buffer: Buffer::Payload, .. }) => true,
+                _ => false,
+            }) { return false }
+        }
+        if !self.header.protocols.is_empty() && !tracked.is_some_and(|(flow, reverse)|
+                self.header.protocols.iter().all(|test| test.resolve(&flow.detection, reverse, dns.map(|m| crate::app_proto::App::dns(m.kind)), false))) { return false }
+        if self.vars.reads_flow() && !tracked.is_some_and(|(flow, _)| self.vars.matches(&flow.vars)) { return false }
+        if !self.header.sizes.is_empty() && !tracked.is_some_and(|(f, _)| self.header.sizes_match(f)) { return false }
+        if self.app_payload && !tracked.is_some_and(|(f, _)| self.payload_protocol_matches(f) &&
+                (self.header.transfer || self.header.http || f.detection.name().is_some())) { return false }
+        let smtp_packet = self.smtp_packet();
+        if smtp_packet {
+            if !tracked.is_some_and(|(f, _)| f.detection.name() == Some("smtp")) { return false }
+        } else if self.header.smtp && (!tracked.is_some_and(|(f, _)| f.smtp.is_some()) ||
+                !self.conditions.iter().any(|c| matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))) { return false }
+        // A transaction condition cannot degrade to a bare protocol
+        // match simply because its signature has a drop action.
+        if !self.app_payload && (self.header.dcerpc || self.header.smb) &&
+                (self.action != Action::Drop || self.smb_version.is_some() || self.smb_event.is_some() ||
+                self.has_app_test() || self.app_phase.is_some() ||
+                !tracked.is_some_and(|(flow, _)| flow.smb.is_some() || (self.header.dcerpc && flow.dcerpc.is_some()))) {
+            return false;
+        }
+        if self.header.pgsql || self.header.rfb || self.header.nfs || self.header.ldap || self.header.enip || self.header.modbus ||
+                (self.header.dnp3 && !(self.dnp3_packet() && tracked.is_some_and(|(f, _)| f.detection.name() == Some("dnp3")))) ||
+                self.header.template.is_some() || self.header.imap || self.header.datagram.is_some() || (!self.app_payload && (self.header.transfer || self.header.ftp)) || self.header.pkthdr || self.header.mqtt || self.header.dhcp || self.header.sip ||
+                (self.header.ssh && (self.ssh_record() || !(self.action == Action::Pass && tracked.is_some_and(|(f, _)| f.ssh.is_some())))) ||
+                (self.header.tls && !self.app_payload && !(self.tls_packet() && tracked.is_some_and(|(f, _)| self.packet_protocol_matches(f)))) ||
+                (self.header.http && !self.app_payload &&
+                !(self.protocol_only() && tracked.is_some_and(|(f, _)| self.http_protocol(f)))) ||
+                self.header.dns != dns.map(|m| m.kind) || !self.header.matches(p) { return false }
+        self.conditions.iter().all(|c| match c {
+            Condition::EmailSize(..) | Condition::FileSize(..) | Condition::Content(_) if smtp_packet => true,
+            Condition::Entropy(Buffer::Payload, test) => test.matches(tracked.map(|(flow, _)| flow), p.payload),
+            Condition::Entropy(..) => false,
+            Condition::FrameSize(_, size) if self.dns_frame => dns.is_some_and(|msg| size.matches(msg.bytes.len() as u64)),
+            Condition::FtpPort(_) | Condition::FtpReceived(_) | Condition::FtpMode(_) | Condition::FtpEvent(_) |
+            Condition::FrameSize(..) | Condition::Pop3(_) | Condition::Websocket(_) | Condition::Ike(_) | Condition::Krb(_) | Condition::DceIface(..) | Condition::DceOp(_) | Condition::DceSize(_) | Condition::Mqtt(_) | Condition::PgsqlEvent(_) | Condition::SshEvent(_) | Condition::SshSize(_) | Condition::SshBufferSize(..) | Condition::RfbEvent(_) | Condition::QuicEvent(_) | Condition::RfbSize(_) | Condition::RfbType(_) | Condition::RfbResult(_) | Condition::Nfs(_) | Condition::Enip(_) | Condition::EnipSize(..) | Condition::Ldap(_) | Condition::Modbus(_) | Condition::Dnp3(_) | Condition::ImapEvent(_) | Condition::Datagram(_) | Condition::DatagramAbsent(_) | Condition::DatagramSize(..) | Condition::Dhcp(_) | Condition::SipEvent(_) | Condition::AnalysisTest(_) | Condition::SmtpEvent(_) | Condition::SslVersion(_) | Condition::SslState(_) | Condition::TlsEvent(_) | Condition::TlsState(..) | Condition::TlsSize(..) | Condition::Version(..) | Condition::ChainLength(_) | Condition::CertValidity(_) |
+            Condition::HeaderPattern { .. } | Condition::FileHash(_) | Condition::EmailSize(..) | Condition::HttpEvent(_) | Condition::Http2(_) | Condition::FileSize(..) | Condition::HttpAbsent(_) | Condition::BufferSize(..) => false,
+            Condition::Dataset(Buffer::Dns(field), test) =>
+                dns.is_some_and(|msg| field.matches(msg, |data| test.matches(data))),
+            Condition::Dataset(Buffer::Address(src), test) =>
+                test.address(if *src { p.src } else { p.dst }).is_some_and(|data| test.matches(&data)),
+            Condition::Dataset(..) => false,
+            Condition::Dns(field) => dns.is_some_and(|msg| field.matches(msg)),
+            Condition::DnsAbsent(field) => dns.is_some_and(|msg| !field.matches(msg, |_| true)),
+            Condition::DnsSize(field, cmp, transforms) => dns.is_some_and(|msg|
+                field.matches(msg, |v| cmp.matches(transforms.size(v)))),
+            Condition::Reverse(dir) => tracked.map_or(
+                matches!(p.proto, Protocol::Fragment(_) | Protocol::Other(_)) && !*dir,
+                |(_, reverse)| reverse == *dir),
+            Condition::Session(mask) => tracked.is_some_and(|(f, _)|
+                session_matches(*mask, f.tcp_state, f.packet_established())),
+            Condition::Established(want) => tracked.is_some_and(|(f, _)| f.packet_established() == *want),
+            Condition::FlowStart => tracked.is_some_and(|(f, reverse)| f.packets[usize::from(reverse)] == 1),
+            Condition::Elephant(dir, _) => tracked.is_some_and(|(f, _)| dir.matches(f.elephant())),
+            Condition::FlowAge(test) => tracked.is_some_and(|(f, _)| {
+                let seconds = f.end.timestamp() - f.start.timestamp();
+                crate::uint::detect_match_uint(test, u32::try_from(seconds).unwrap_or(u32::MAX))
+            }),
+            Condition::DetectionEvent(event) =>
+                tracked.is_some_and(|(flow, _)| flow.detection.has_event(*event)),
+            Condition::FlowCount { bytes, dir, count } => tracked.is_some_and(|(f, _)| {
+                let values = if *bytes { f.bytes } else { f.packets };
+                dir.matches(values.map(|n| count.matches(n)))
+            }),
+            Condition::Ack(ack) => crate::uint::detect_match_uint(ack, u32::from_be_bytes(p.header[8..12].try_into().unwrap())),
+            Condition::Seq(seq) => crate::uint::detect_match_uint(seq, u32::from_be_bytes(p.header[4..8].try_into().unwrap())),
+            Condition::Mss(test) => tcp_option(&p.header[20..], 2, 4)
+                .is_some_and(|data| crate::uint::detect_match_uint(test, crate::decode::word(data))),
+            Condition::Window(test) => crate::uint::detect_match_uint(test, crate::decode::word(&p.header[14..])),
+            Condition::WindowScale(cmp) => window_scale(&p.header[20..]).is_some_and(|v| cmp.matches(v.into())),
+            Condition::Flags(test) => p.header.get(13).is_some_and(|flags| crate::uint::detect_match_uint(test, *flags)),
+            Condition::Sctp(test) => p.sctp.as_ref().is_some_and(|chunks| test.matches(chunks)),
+            Condition::IgmpType(t) => p.proto == Protocol::Igmp && t.matches(u64::from(p.header[0])),
+            Condition::Ip(test) => test.matches(p),
+            Condition::Rpc(test) => test.matches(p.proto, p.payload),
+            Condition::Variable(test) => test.matches(tracked.map(|(flow, _)| flow), context.map(|(_, vars)| vars)),
+            Condition::EngineEvent(name) => context.is_some_and(|(wire, _)|
+                wire.events(None, Some(p)).contains(&name.as_str())),
+            Condition::Size(size) => (!p.payload.is_empty() ||
+                !matches!(size.mode, crate::uint::DetectUintMode::DetectUintModeNe | crate::uint::DetectUintMode::DetectUintModeGte)) && size.matches(p.payload.len() as u64),
+            Condition::Ttl(cmp) => cmp.matches(p.ttl.into()),
+            Condition::Template(test) => crate::uint::detect_match_uint(test, p.ttl),
+            Condition::Plugin(test) => test.matches(p),
+            Condition::IpOption(kind) => p.src.is_ipv4() && crate::decoder_events::option_present(p.options, *kind),
+            Condition::VlanCount(cmp) => cmp.matches(p.context.vlan().len() as u64),
+            Condition::Vlan(test) => crate::uint::detect_uint_match_at_index(
+                p.context.vlan(), test, |id| Some(*id), true) != 0,
+            Condition::Type(t) => p.proto.is_icmp() && t.matches(p.header[0].into()),
+            Condition::Code(t) => p.proto.is_icmp() && t.matches(p.header[1].into()),
+            Condition::Id(id) => p.identifier().is_some_and(|n| crate::uint::detect_match_uint(id, n)),
+            Condition::Sequence(seq) => p.sequence().is_some_and(|n| crate::uint::detect_match_uint(seq, n)),
+            Condition::Content(content) => match content.buffer {
+                Buffer::Telnet(_) | Buffer::Websocket(_) | Buffer::Ike(_) | Buffer::Krb(_) | Buffer::Quic(_) | Buffer::PgsqlQuery => false,
+                Buffer::Address(src) => match if src { p.src } else { p.dst } {
+                    std::net::IpAddr::V4(ip) => content.matches(&ip.octets()),
+                    std::net::IpAddr::V6(ip) => content.matches(&ip.octets()),
+                },
+                Buffer::EnipFrame(_) | Buffer::EnipName(_) | Buffer::Ldap(_) | Buffer::RfbName | Buffer::RfbFrame | Buffer::FileMagic | Buffer::Smb(_) | Buffer::DceStub | Buffer::DceFrame(_) | Buffer::Nfs | Buffer::NfsName | Buffer::Dnp3 | Buffer::Template | Buffer::Imap(_) | Buffer::Datagram(_) | Buffer::Ftp(_) | Buffer::Mqtt(_) | Buffer::Sip(_) | Buffer::Email(_) | Buffer::Ssh(_) | Buffer::Tls(_) | Buffer::Http(_) => false,
+                Buffer::SctpData => p.sctp.as_ref().is_some_and(|chunks|
+                    chunks.bodies(p.header).any(|data| content.matches_with_bytes(data, slots))),
+                Buffer::Header(Some(protocol)) => p.proto == protocol && !p.header.is_empty() &&
+                    sequence::packet_matches(content, p.header, slots),
+                Buffer::Header(None) => context.is_some_and(|(wire, _)| wire.link == 1 &&
+                    wire.frame.get(..14).is_some_and(|data| sequence::packet_matches(content, data, slots))),
+                Buffer::IpHeader(v6) => p.src.is_ipv6() == v6 && sequence::packet_matches(content, p.ip_header, slots),
+                Buffer::Payload => content.matches_with_bytes(p.payload, slots),
+                Buffer::Dns(field) => dns.is_some_and(|msg| field.matches(msg, |v| content.matches(v))),
+            },
+        })
+    }
+}
+
+pub fn reuse_datasets<'a>(old: impl IntoIterator<Item = &'a Rule>, new: &mut [Rule]) {
+    let previous: BTreeMap<_, _> = old.into_iter().flat_map(|r| r.conditions.iter().filter_map(move |c| match c {
+        Condition::Dataset(_, test) => Some(((r.tenant, test.name()), test)),
+        _ => None,
+    })).collect();
+    for rule in new {
+        for condition in &mut rule.conditions {
+            if let Condition::Dataset(_, test) = condition {
+                if let Some(old) = previous.get(&(rule.tenant, test.name())) { test.reuse(old); }
+                else { test.rebind(); }
+            }
+        }
+    }
+}
+
+pub fn save_datasets<'a>(rules: impl IntoIterator<Item = &'a Rule>, no_random: bool) -> Result<()> {
+    save_loaded_datasets(rules, &[], no_random)
+}
+
+pub(crate) fn save_loaded_datasets<'a>(rules: impl IntoIterator<Item = &'a Rule>, reports: &[Report],
+                                      no_random: bool) -> Result<()> {
+    let mut written = std::collections::BTreeSet::new();
+    for report in reports { report.datasets.save(&mut written, no_random)?; }
+    for rule in rules {
+        for condition in &rule.conditions {
+            if let Condition::Dataset(_, test) = condition { test.save(&mut written, no_random)?; }
+        }
+    }
+    Ok(())
+}
+
+pub fn order(rules: &mut [Rule], config: &BTreeMap<String, String>) -> Result<()> {
+    let defaults = ["pass", "drop", "reject", "alert"];
+    let mut order = defaults;
+    let configured = config.keys().filter(|k| k.starts_with("action-order.")).count();
+    if configured != 0 || config.contains_key("action-order") {
+        ensure!(configured == order.len(), "action-order must specify all four actions");
+        for (i, value) in order.iter_mut().enumerate() {
+            *value = config.get(&format!("action-order.{i}")).context("invalid action-order")?;
+        }
+        ensure!(defaults.iter().all(|v| order.contains(v)), "invalid action-order");
+    }
+    rules.sort_by_key(|rule| (order.iter().position(|a| *a == if rule.reject.is_some() {
+        "reject"
+    } else { rule.action.name() }), rule.vars.order(),
+        rule.variable_order(),
+        crate::hostbits::Operation::order(&rule.hosts), rule.priority, rule.sid));
+    for (rank, rule) in rules.iter_mut().enumerate() { rule.rank = rank; }
+    Ok(())
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct FileHashes {
+    pub md5: bool,
+    pub sha1: bool,
+    pub sha256: bool,
+}
+
+impl FileHashes {
+    pub fn for_rules<'a>(rules: impl Iterator<Item = &'a Rule>) -> Self {
+        let mut enabled = Self::default();
+        for condition in rules.flat_map(|rule| &rule.conditions) {
+            if let Condition::FileHash(test) = condition {
+                match test {
+                    FileHash::Md5(_) => enabled.md5 = true,
+                    FileHash::Sha1(_) => enabled.sha1 = true,
+                    FileHash::Sha256(_) => enabled.sha256 = true,
+                }
+            }
+        }
+        enabled
+    }
+
+    pub fn any(self) -> bool { self.md5 || self.sha1 || self.sha256 }
+}
+
+struct HashList<const N: usize> {
+    hashes: std::collections::BTreeSet<[u8; N]>,
+    negated: bool,
+}
+
+impl<const N: usize> HashList<N> {
+    fn matches(&self, digest: &[u8; N]) -> bool {
+        self.hashes.contains(digest) != self.negated
+    }
+}
+
+enum FileHash {
+    Md5(HashList<16>),
+    Sha1(HashList<20>),
+    Sha256(HashList<32>),
+}
+
+impl FileHash {
+    fn parse(dir: &Path, key: &str, value: &str) -> Result<Self> {
+        let path = dir.join(value.strip_prefix('!').unwrap_or(value));
+        let negated = value.starts_with('!');
+        Ok(match key {
+            "filemd5" => Self::Md5(hash_list(&path, negated)?),
+            "filesha1" => Self::Sha1(hash_list(&path, negated)?),
+            _ => Self::Sha256(hash_list(&path, negated)?),
+        })
+    }
+
+    fn matches(&self, bytes: &[u8]) -> bool {
+        use md5::Digest as _;
+        use sha2::Digest;
+        match self {
+            Self::Md5(list) => list.matches(&md5::Md5::digest(bytes).into()),
+            Self::Sha1(list) => list.matches(&sha1::Sha1::digest(bytes).into()),
+            Self::Sha256(list) => list.matches(&sha2::Sha256::digest(bytes).into()),
+        }
+    }
+}
+
+fn hash_list<const N: usize>(path: &Path, negated: bool) -> Result<HashList<N>> {
+    let input = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+    parse_hash_list(&input, negated)
+}
+
+fn parse_hash_list<const N: usize>(input: &str, negated: bool) -> Result<HashList<N>> {
+    let mut hashes = std::collections::BTreeSet::new();
+    for line in input.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let mut digest = [0; N];
+        hex::decode_to_slice(line.split_whitespace().next().unwrap(), &mut digest)?;
+        hashes.insert(digest);
+    }
+    ensure!(!hashes.is_empty(), "empty digest list");
+    Ok(HashList { hashes, negated })
+}
+
+pub(crate) use crate::logging::write as log_load;
+
+#[derive(Debug)]
+struct RetiredEvent(String);
+
+impl std::fmt::Display for RetiredEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+
+impl std::error::Error for RetiredEvent {}
+
+#[derive(Debug)]
+struct DisabledFingerprint(&'static str);
+
+impl std::fmt::Display for DisabledFingerprint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} support is not enabled", self.0)
+    }
+}
+
+impl std::error::Error for DisabledFingerprint {}
+
+/// Retain load-time counts even if sorting or revision selection removes
+/// signatures. Only a bounded sample of diagnostics is sent to the socket.
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    pub(crate) loaded_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) stub: bool,
+    // Hold the complete registry for the life of the loaded generation,
+    // including configured sets with no current signature or Lua user.
+    pub(crate) datasets: dataset::ScriptSets,
+    pub(crate) loader_id: usize,
+    pub id: u32,
+    pub loaded: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub errors: Vec<serde_json::Value>,
+}
+
+// Statistics compare load results, independent of live dataset mutations.
+impl PartialEq for Report {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.loaded == other.loaded && self.skipped == other.skipped &&
+            self.failed == other.failed && self.errors == other.errors
+    }
+}
+
+impl Report {
+    // The reference walks from the current default engine to older
+    // engines. New tenants are linked ahead of that entry until the
+    // next successful default rule reload.
+    pub(crate) fn visible(reports: &[Self]) -> &[Self] {
+        &reports[reports.iter().position(|r| r.id == 0).unwrap_or(0)..]
+    }
+
+    pub fn counters(&self) -> serde_json::Value {
+        serde_json::json!({"id": self.id, "rules_loaded": self.loaded,
+            "rules_failed": self.failed, "rules_skipped": self.skipped})
+    }
+}
+
+pub const ERROR_LIMIT: usize = 21;
+
+// Only a strictly newer revision can supersede a loaded signature.
+// Keep accepted revisions in file order for load counts and stable sorting.
+// A replacement takes its new position, even across rule files.
+#[derive(Default)]
+struct Signatures {
+    accepted: Vec<Rule>,
+    latest: BTreeMap<(u32, u32), u32>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Revision { New, Replaced, Duplicate }
+
+impl Signatures {
+    fn append(&mut self, rule: Rule) -> Revision {
+        use std::collections::btree_map::Entry;
+        let status = match self.latest.entry((rule.gid, rule.sid)) {
+            Entry::Vacant(entry) => {
+                entry.insert(rule.rev);
+                Revision::New
+            }
+            Entry::Occupied(mut entry) if rule.rev > *entry.get() => {
+                entry.insert(rule.rev);
+                Revision::Replaced
+            }
+            Entry::Occupied(_) => return Revision::Duplicate,
+        };
+        self.accepted.push(rule);
+        status
+    }
+
+    fn finish(mut self) -> Vec<Rule> {
+        if self.latest.len() != self.accepted.len() {
+            self.accepted.retain(|rule| self.latest[&(rule.gid, rule.sid)] == rule.rev);
+        }
+        // The reference prepends each signature. Stable sorting keeps
+        // that order for ties, including equal SIDs in distinct GIDs.
+        self.accepted.reverse();
+        self.accepted
+    }
+}
+
+// Resolve each ordinary rule pattern at load time, including a reload.
+// Firewall files are direct paths. A wildcard like "**" has
+// no special recursive meaning to the reference glob(3) implementation.
+fn expand_rules(path: &Path) -> Result<Vec<std::path::PathBuf>> {
+    if cfg!(windows) { return Ok(vec![path.to_owned()]) }
+    let Some(pattern) = path.to_str() else {
+        return Ok(path.exists().then(|| path.to_owned()).into_iter().collect())
+    };
+    if !pattern.contains(['*', '?', '[']) {
+        return Ok(path.exists().then(|| path.to_owned()).into_iter().collect())
+    }
+    let mut normalized = String::with_capacity(pattern.len());
+    for c in pattern.chars() {
+        if c != '*' || !normalized.ends_with('*') { normalized.push(c); }
+    }
+    let options = glob::MatchOptions {
+        require_literal_leading_dot: true, require_literal_separator: true,
+        ..glob::MatchOptions::new()
+    };
+    match glob::glob_with(&normalized, options) {
+        Ok(files) => Ok(files.collect::<std::result::Result<Vec<_>, _>>()?),
+        // Unbalanced brackets can be part of a literal filename.
+        Err(_) => Ok(path.exists().then(|| path.to_owned()).into_iter().collect()),
+    }
+}
+
+pub(crate) struct Loader<'a> {
+    pub analysis: Option<&'a analysis::Files>,
+    pub firewall: bool,
+    pub strict: Option<&'a str>,
+    pub fatal: bool,
+    pub strict_thresholds: bool,
+    pub config_test: bool,
+    pub keywords: &'a crate::keywords::Extensions,
+}
+
+impl Loader<'_> {
+    fn tenant_after(&self, id: u32, vars: &BTreeMap<String, String>, active: &[Report],
+                    earlier: Option<tenants::Earlier>) -> Result<(Vec<Rule>, Report)> {
+        let mut paths = crate::config::rule_paths(vars, None, None)?;
+        paths.tenant = Some(id);
+        let (mut rules, mut report) = load_after(&paths, vars, self, active, earlier)?;
+        if paths.supplied() {
+            crate::threshold::load(&mut rules, vars, self.strict_thresholds, Some(id))?;
+            report_groups(&rules, vars, Some(id))?;
+        }
+        order(&mut rules, vars)?;
+        for rule in &mut rules { rule.tenant = Some(id); }
+        report.id = id;
+        report.loaded_at = Some(chrono::Utc::now());
+        Ok((rules, report))
+    }
+}
+
+pub(crate) fn load(paths: &crate::config::RulePaths, vars: &BTreeMap<String, String>,
+                   loader: &Loader<'_>, active: &[Report]) -> Result<(Vec<Rule>, Report)> {
+    load_after(paths, vars, loader, active, None)
+}
+
+fn load_after(paths: &crate::config::RulePaths, vars: &BTreeMap<String, String>,
+              loader: &Loader<'_>, active: &[Report], earlier: Option<tenants::Earlier>) -> Result<(Vec<Rule>, Report)> {
+    let Loader { analysis, firewall, strict, fatal, keywords, .. } = *loader;
+    let mut rules = Signatures::default();
+    let mut failures = Vec::new();
+    let mut skipped = 0;
+    let mut catalog = Catalog::load_checked(vars, strict, fatal, loader.config_test)?;
+    catalog.sets.earlier = earlier;
+    catalog.sets.share(active, paths.tenant.unwrap_or(0))?;
+    catalog.keywords.clone_from(keywords);
+    if let Some(files) = analysis.filter(|_| paths.tenant.is_none()) { files.announce(vars)?; }
+    let mut processed = 0;
+    let tenant = paths.tenant.map_or(String::new(), |id| format!("tenant id {id}: "));
+    for (pattern, configured) in &paths.files {
+        let mut before = rules.accepted.len();
+        let files = expand_rules(pattern)?;
+        if files.is_empty() {
+            let warning = format!("Warning: detect: No rule files match the pattern {}", pattern.display());
+            log_load(vars, &warning)?;
+            if fatal { bail!("{warning}") }
+            processed += 1;
+        }
+        for path in files {
+            if path == Path::new("/dev/null") { continue }
+            processed += 1;
+            // The file reader resets its local count on every match.
+            // The final match controls the per-pattern empty warning.
+            before = rules.accepted.len();
+            log_load(vars, &format!("Config: detect: {tenant}Loading rule file: {}", path.display()))?;
+            // On Unix glob(3) also selects directories, which yield no
+            // lines to the reference rule reader.
+            if cfg!(unix) && path.is_dir() { continue }
+            read_file(&path, vars, analysis, firewall, fatal, &mut rules, &mut failures, &mut skipped, &mut catalog)?;
+        }
+        if before == rules.accepted.len() && failures.is_empty() {
+            let name = configured.map_or_else(|| pattern.display().to_string(), |name| format!("{name}."));
+            log_load(vars, &format!("Config: detect: No rules loaded from {name}"))?;
+        }
+    }
+    if !catalog.warnings.is_empty() { log_load(vars, &catalog.warnings.join("\n"))?; }
+    let summary = format!("{} rule files processed. {} rules successfully loaded, {} rules failed, {skipped} rules skipped",
+        processed, rules.accepted.len(), failures.len() + catalog.rejected);
+    let message = if processed == 0 {
+        "Info: detect: No signatures supplied.".to_string()
+    } else if rules.accepted.is_empty() {
+        format!("Warning: detect: {processed} rule files specified, but no rules were loaded!")
+    } else {
+        match paths.tenant {
+            Some(id) => format!("Info: detect: tenant id {id}:  {summary}"),
+            None => format!("Info: detect: {summary}"),
+        }
+    };
+    if !failures.is_empty() {
+        let messages = failures.join("\n");
+        log_load(vars, &format!("{messages}\n{message}\nError: suricata: Loading signatures failed."))?;
+        return Err(crate::Reported(format!("{messages}\n{summary}")).into());
+    }
+    if let Err(error) = log_load(vars, &message) {
+        eprintln!("Warning: detect: cannot write rule summary: {error:#}");
+    }
+    let report = Report { id: 0, loaded: rules.accepted.len(), skipped, failed: catalog.rejected,
+        errors: catalog.errors, datasets: catalog.sets.sets, ..Default::default() };
+    Ok((rules.finish(), report))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_file(path: &Path, vars: &BTreeMap<String, String>, analysis: Option<&analysis::Files>, firewall: bool, fatal: bool, rules: &mut Signatures,
+             failures: &mut Vec<String>, skipped: &mut usize, catalog: &mut Catalog) -> Result<()> {
+    let input = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+    let mut pending = String::new();
+    let mut start = 0;
+    let raw = analysis.is_some() || vars.iter().any(|(k, v)| k.ends_with(".alert.metadata.rule.raw") &&
+        crate::config::boolean(v) == Some(true));
+    for (i, original) in input.lines().enumerate() {
+        let line = if raw && !pending.is_empty() { original.trim_end() } else { original.trim() };
+        if line.is_empty() || line.trim_start().starts_with('#') { continue }
+        if pending.is_empty() { start = i + 1; }
+        if let Some(part) = line.strip_suffix('\\') {
+            pending.push_str(part);
+            continue;
+        }
+        pending.push_str(line);
+        if pending.ends_with(';') && pending.contains('(') {
+            let message = format!("Warning: detect-parse: Rule missing closing parenthesis at {}:{}", path.display(), i + 1);
+            log_load(vars, &message)?;
+            eprintln!("{message}");
+            pending.push(')');
+        }
+        // Requirements can guard syntax that this engine cannot compile.
+        let options = pending.split_once('(').and_then(|(_, opts)| opts.strip_suffix(')'));
+        let mut header = pending.split_ascii_whitespace();
+        let action = header.next();
+        let hook = header.next().and_then(|word| word.rsplit_once(':')).map(|(_, h)| h);
+        let invalid = if let Some(state) = hook.filter(|h| h.starts_with('<')) {
+            Some(format!("hook '{state}': the lower bound form '<' is only allowed for firewall rules"))
+        } else if firewall && action == Some("config") {
+            Some("action 'config' is not supported in threat detection rules with firewall mode".to_string())
+        } else if firewall {
+            options.and_then(|opts| rule_options(opts).find_map(|opt| {
+                let key = opt.split(':').next()?.trim();
+                match key {
+                    "replace" => Some("keyword 'replace' is not supported in firewall mode".to_string()),
+                    "bypass" | "config" => Some(format!("keyword '{key}' is not supported in threat detection rules with firewall mode")),
+                    _ => None,
+                }
+            }))
+        } else { None };
+        // Always reject the entire signature. The startup policy controls
+        // whether to abort the load or count and report the bad rule.
+        let rejected = || -> Result<()> {
+            if let Some(files) = analysis { files.rejected(&pending, path, start)?; }
+            Ok(())
+        };
+        let mut reject = |catalog: &mut Catalog, diagnostic: String, error: Option<String>| -> Result<()> {
+            rejected()?;
+            if fatal {
+                failures.push(diagnostic);
+            } else {
+                log_load(vars, &diagnostic)?;
+                eprintln!("{diagnostic}");
+                catalog.rejected += 1;
+                if catalog.errors.len() < ERROR_LIMIT {
+                    let mut entry = serde_json::json!({"rule": pending, "filename": path, "line": i + 1});
+                    if let Some(text) = error { entry["error"] = text.into(); }
+                    catalog.errors.push(entry);
+                }
+            }
+            Ok(())
+        };
+        if let Some(message) = invalid {
+            reject(catalog, format!("Error: detect: {}:{}: {message}", path.display(), i + 1), Some(message))?;
+            pending.clear();
+            continue;
+        }
+        let unmet = options.is_some_and(|opts| rule_options(opts).any(|opt| {
+            opt.split_once(':').is_some_and(|(name, value)| name.trim() == "requires" &&
+                matches!(requires::available(value.trim(), vars, &catalog.keywords), Ok(false)))
+        }));
+        if unmet {
+            rejected()?;
+            *skipped += 1;
+            eprintln!("Skipping rule with unmet requirements at {}:{}", path.display(), i + 1);
+            pending.clear();
+            continue;
+        }
+        match Rule::compile_at(&pending, vars, path.parent().unwrap_or(Path::new(".")), analysis.is_some(), catalog) {
+            Ok(mut rule) => {
+                if firewall || raw { rule.source = Some(pending.clone()); }
+                let status = rules.append(rule);
+                if let (Some(files), Revision::New | Revision::Replaced) = (analysis, &status) {
+                    files.accepted(rules.accepted.last().unwrap(), vars)?;
+                }
+                match status {
+                    Revision::New => (),
+                    Revision::Replaced => {
+                        let warning = format!("Warning: detect-parse: Signature with newer revision, so the older sig replaced by this new signature \"{pending}\"");
+                        log_load(vars, &warning)?;
+                        eprintln!("{warning}");
+                    }
+                    Revision::Duplicate => {
+                        let diagnostic = format!("Error: detect-parse: Duplicate signature \"{pending}\"\nError: detect: error parsing signature \"{pending}\" from file {} at line {}", path.display(), i + 1);
+                        reject(catalog, diagnostic, None)?;
+                    }
+                }
+            }
+            Err(error) if error.is::<RetiredEvent>() => {
+                rejected()?;
+                let warning = format!("Warning: detect-app-layer-event: {error}");
+                eprintln!("{warning}");
+                log_load(vars, &warning)?;
+            }
+            Err(error) if !fatal && error.downcast_ref::<DisabledFingerprint>().is_some_and(|e| e.0 == "ja3") => {
+                rejected()?;
+                eprintln!("Error: detect: {}:{}: {error}", path.display(), i + 1);
+                *skipped += 1;
+            }
+            Err(error) => {
+                let message = signature_diagnostic(path, i + 1, &pending, &error);
+                reject(catalog, message, Some(error.to_string()))?;
+            }
+        }
+        pending.clear();
+    }
+    ensure!(pending.is_empty(), "unfinished rule in {}", path.display());
+    Ok(())
+}
+
+fn signature_diagnostic(path: &Path, line: usize, pending: &str, error: &anyhow::Error) -> String {
+    if error.is::<sequence::SizeError>() || error.is::<content::Invalid>() ||
+            error.is::<crate::config::protocols::DisabledProtocol>() {
+        let module = if let Some(size) = error.downcast_ref::<sequence::SizeError>() { size.module }
+            else if let Some(content) = error.downcast_ref::<content::Invalid>() { content.module }
+            else { "detect-parse" };
+        let level = if matches!(module, "detect-http-host" | "detect-tls-cert-serial" |
+                "detect-tls-cert-fingerprint") { "Warning" } else { "Error" };
+        return format!("{level}: {module}: {error}\nError: detect: error parsing signature \"{pending}\" from file {} at line {}", path.display(), line);
+    }
+    match error.to_string().as_str() {
+        "sid value 0 is invalid" =>
+            format!("Error: detect-sid: {error}\nError: detect: error parsing signature \"{pending}\" from file {} at line {}", path.display(), line),
+        text if text.starts_with("invalid flowbit command combination") =>
+            format!("Error: detect-flowbits: {error}\nError: detect: error parsing signature \"{pending}\" from file {} at line {}", path.display(), line),
+        text if text.contains(": too many flowbits (max ") ||
+                text.starts_with("invalid formatting or malformed option") =>
+            format!("Error: detect-parse: {error}\nError: detect: error parsing signature \"{pending}\" from file {} at line {}", path.display(), line),
+        _ if pending.contains("luaxform:") || pending.contains("lua:") => {
+            let module = if pending.contains("luaxform:") { "detect-transform-luaxform" } else { "detect-lua" };
+            format!("Error: {module}: {error:#}\nError: detect: error parsing signature \"{pending}\" from file {} at line {}", path.display(), line)
+        }
+        _ if pending.contains("ip_proto:") =>
+            format!("Error: detect-ipproto: {error}\nError: detect: error parsing signature at {}:{}", path.display(), line),
+        text if text.starts_with("bad base64 encoding ") =>
+            format!("Error: debug: {error}"),
+        _ if pending.contains("dataset:") || pending.contains("datarep:") => {
+            let module = if pending.contains("dataset:") { "detect-dataset" } else { "detect-datarep" };
+            format!("Error: {module}: {error:#}\nError: detect: error parsing signature \"{pending}\" from file {} at line {}", path.display(), line)
+        }
+        _ if error.is::<pcre::Conflict>() => {
+            format!("Error: detect-pcre: {error}\nError: detect: error parsing signature at {}:{}", path.display(), line)
+        }
+        _ => format!("Error: detect: error parsing signature at {}:{}: {error:#}", path.display(), line),
+    }
+}
+
+#[cfg(test)]
+mod messages;
+
+#[cfg(test)]
+mod packet_fields;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signature_id_breaks_ties_after_priority() {
+        let mut rules = [(10, 1), (6, 2), (1, 1)].map(|(sid, priority)| {
+            Rule::parse(&format!(r#"alert smb any any -> any any (flow:to_server; frame:smb2.pdu; content:"|FE|SMB"; startswith; sid:{sid}; priority:{priority};)"#)).unwrap()
+        });
+        order(&mut rules, &BTreeMap::new()).unwrap();
+        assert_eq!(rules.map(|r| r.sid), [1, 10, 6]);
+    }
+
+    fn dnp3_rule(text: &str) -> Rule {
+        let vars = BTreeMap::from([("app-layer.protocols.dnp3.enabled".into(), "yes".into())]);
+        Rule::compile(text, &vars).unwrap()
+    }
+
+    #[test]
+    fn detect_dnp3_func_test01() {
+        let rule = dnp3_rule(r#"alert dnp3 any any -> any any (msg:"SURICATA DNP3 Write request"; dnp3_func:2; sid:5000009; rev:1;)"#);
+        let [Condition::Dnp3(crate::dnp3::Field::Function(code))] = rule.conditions.as_slice() else { panic!() };
+        assert_eq!(code.arg1, 2);
+    }
+
+    #[test]
+    fn detect_dnp3_obj_setup_test() {
+        let rule = dnp3_rule(r#"alert dnp3 any any -> any any (msg:"SURICATA DNP3 Object Test"; dnp3_obj:99,99; sid:1; rev:1;)"#);
+        assert!(matches!(rule.conditions.as_slice(), [Condition::Dnp3(crate::dnp3::Field::Object(99, 99))]));
+    }
+
+    #[test]
+    fn detect_dnp3_obj_parse_test() {
+        use crate::dnp3::Field;
+        let parse = |value| Field::parse("dnp3_obj", value);
+        assert!(matches!(parse("0,0"), Ok(Field::Object(0, 0))));
+        assert!(matches!(parse("255,255"), Ok(Field::Object(255, 255))));
+        assert!(matches!(parse("026,0x01"), Ok(Field::Object(22, 1))));
+        for value in ["-1,-1", "256,256", "a,1", "1,a", "22 ,1", "08,09", "1,2,3", "0x+1,1"] {
+            assert!(parse(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn counter_widths_and_comparison_modes() {
+        assert!(flow_count("flow.pkts", "toserver,4294967296").is_err());
+        assert!(flow_count("flow.pkts_toclient", "4294967296").is_err());
+        assert!(flow_count("flow.bytes", "either,4294967296").is_ok());
+        assert!(flow_count("flow.bytes_toserver", "4GiB").is_ok());
+        let Condition::FlowCount { dir, count, bytes } = flow_count("flow.pkts", "both, &0x40!=0").unwrap()
+            else { panic!("expected a flow packet counter") };
+        assert!(!bytes);
+        assert!(dir.matches([64, 65].map(|n| count.matches(n))));
+        assert!(!dir.matches([64, 32].map(|n| count.matches(n))));
+        assert!(Comparison::parse_bound("3-4", 255).is_err());
+        assert!(Comparison::parse_bound("64KiB", 65535).is_err());
+        assert!(Comparison::parse_bound("64KiB", u64::MAX).unwrap().matches(65536));
+        assert!(Rule::parse("alert http any any -> any any (urilen:&0x3=1,raw; sid:1;)").is_ok());
+        assert!(Rule::parse("alert http any any -> any any (http.host; bsize:>4GiB; sid:2;)").is_ok());
+    }
+
+    #[test]
+    fn protocol_packet_action_scope() {
+        for app in ["tls", "http", "http2", "ftp", "smtp", "dns", "ssh", "nfs", "dhcp", "sip"] {
+            for (action, options, flow) in [("pass", "", true), ("pass", "flow:established;", false),
+                    ("drop", "flow:to_server,established;", false), ("drop", "flow:to_client;", true),
+                    ("drop:packet", "", false), ("pass:flow", "flow:established;", true)] {
+                let line = format!("{action} {app} any any -> any any ({options} sid:1;)");
+                let rule = Rule::parse(&line).unwrap();
+                assert!(rule.protocol_only() || rule.tls_packet() || rule.packet_protocol().is_some(), "{line}");
+                assert_eq!(rule.protocol_timeout(), !options.contains("established"), "{line}");
+                assert_eq!(rule.packet_flow_action(false), flow, "{line}");
+                assert_eq!(rule.packet_flow_action(true), flow, "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn protocol_on_synthetic_packets() {
+        for (options, eligible) in [("", true), ("flow:to_client;", true),
+                ("flow:to_server,established;", false), ("dsize:0;", false),
+                ("flow:no_stream;", false), ("flow:stateless;", false)] {
+            for proto in ["http", "tls"] {
+                let rule = Rule::parse(&format!("alert {proto} any any -> any any ({options} sid:1;)")).unwrap();
+                assert_eq!(rule.protocol_timeout(), eligible, "{proto} {options}");
+            }
+        }
+    }
+
+    #[test]
+    fn tcp_mss_options() {
+        assert_eq!(tcp_option(&[1, 2, 4, 5, 180], 2, 4), Some(&[5, 180][..]));
+        for options in [&[0, 2, 4, 5, 180][..], &[2, 4, 5], &[2, 1], &[3, 3, 7]] {
+            assert_eq!(tcp_option(options, 2, 4), None);
+        }
+    }
+
+    #[test]
+    fn tcp_window_scale_options() {
+        assert_eq!(window_scale(&[2, 4, 5, 180, 1, 3, 3, 7]), Some(7));
+        assert_eq!(window_scale(&[3, 3, 255]), Some(14));
+        for options in [&[3, 3][..], &[0, 3, 3, 7], &[2, 0, 3, 3, 8], &[2, 8, 3, 3, 9]] {
+            assert_eq!(window_scale(options), None);
+        }
+    }
+
+    #[test]
+    fn content_modifiers_follow_the_last_literal() {
+        let parse = |opts| Rule::parse(&format!("alert tcp any any -> any any ({opts} sid:1;)"));
+        let rule = parse(r#"Msg:"a\w\/b"; Content:"AbC"; rawbytes; dsize:3; startswith; target:src_ip; target:src_ip;"#).unwrap();
+        assert_eq!(rule.message, "aw/b");
+        let Condition::Content(c) = &rule.conditions[0] else { panic!() };
+        assert!(c.rawbytes && c.start);
+        assert_eq!(c.bytes, b"AbC");
+        assert!(parse("target:src_ip; target:dest_ip;").is_err());
+        assert!(parse("rawbytes;").is_err());
+        assert!(parse(r#"content:"x"; rawbytes; rawbytes;"#).is_err());
+        assert!(parse(r#"http.uri; content:"x"; rawbytes;"#).is_err());
+    }
+
+    #[test]
+    fn tcp_flags_required_subset() {
+        let parse = |flags| Rule::parse(&format!("alert tcp any any -> any any (flags:{flags}; sid:1;)"));
+        let accepts = |flags, value| {
+            let rule = parse(flags).unwrap();
+            let Condition::Flags(test) = &rule.conditions[0] else { panic!() };
+            crate::uint::detect_match_uint(test, value)
+        };
+        for flags in ["F+", "+F"] {
+            assert!(accepts(flags, 17));
+            assert!(!accepts(flags, 16));
+        }
+        assert!(accepts("FA", 17));
+        assert!(!accepts("FA", 1));
+        assert!(accepts("S,12", 0xc2));
+        assert!(accepts("S,CE", 0x42));
+        assert!(!accepts("S,12", 0x12));
+        assert!(accepts("!SA", 0x02));
+        assert!(!accepts("!SA", 0x12));
+        assert!(accepts("*SA", 0x10));
+        assert!(accepts("0", 0));
+        assert!(accepts(">10", 11));
+        assert!(parse("+").is_err());
+    }
+
+    #[test]
+    fn paired_http_requires_both_directions() {
+        let parse = |options: &str| Rule::parse(&format!("alert http any any => any any ({options} sid:1;)"));
+        let request = r#"http.uri; content:"/";"#;
+        let both = format!(r#"{request} http.stat_code; content:"200";"#);
+        assert!(parse(&both).is_ok());
+        assert!(parse(request).is_err());
+        assert!(parse(&format!("{both} flow:to_server;")).is_err());
+        assert!(parse(&format!(r#"{both} http.connection; content:"close";"#)).is_err());
+    }
+
+    #[test]
+    fn http2_substate_validation_is_shared_by_request_hooks() {
+        let valid = r#"alert http2:stream:request_headers any any -> any any (http.uri; content:"x"; sid:1;)"#;
+        assert!(Rule::parse(valid).is_ok());
+        assert!(Rule::parse(&valid.replace("stream:request_headers", "global:request_started")).is_err());
+        let disabled = BTreeMap::from([("app-layer.protocols.doh2.enabled".into(), "no".into())]);
+        assert!(Rule::compile(&valid.replace("http2", "doh2"), &disabled).is_err());
+    }
+
+    #[test]
+    fn doh_rules_preserve_mixed_protocol_directions() {
+        let parse = |fields: &str| Rule::parse(&format!("alert doh2 any any => any any ({fields} sid:1;)"));
+        assert!(parse(r#"dns.query; content:"www"; http.stat_code; content:"200";"#).is_ok());
+        assert!(parse(r#"dns.query; content:"www"; http.uri; content:"/dns";"#).is_err());
+        assert!(parse(r#"dns.query; content:"www"; mdns.response.rrname; content:"www";"#).is_err());
+        assert!(Rule::parse("alert doh2:global:request_headers any any -> any any (sid:2;)").is_err());
+    }
+
+    #[test]
+    fn local_name_buffers_constrain_protocol() {
+        let parse = |proto: &str| Rule::parse(&format!(
+            r#"alert {proto} any any -> any any (mdns.answers.rrname; content:"host"; sid:1;)"#));
+        assert_eq!(parse("ip").unwrap().header.dns, Some(crate::dns::Kind::Mdns));
+        assert!(parse("dns").is_err());
+        assert!(parse("llmnr").is_err());
+        assert!(parse("http").is_err());
+    }
+
+    #[test]
+    fn session_phase_list() {
+        assert_eq!(session_phases("closing,setup").unwrap(), 5);
+        assert!(Rule::parse("alert tcp any any -> any any (tcp.session: closing,setup ; sid:1;)").is_ok());
+        for bad in ["", "setup,", "setup, setup", "closing, setup", "setup ,closing", "established,,closing", "closed"] {
+            assert!(session_phases(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn reject_unsupported_conditions() {
+        for keyword in ["unknown:1", "depth:2", "itype:256", "icmp_seq:65536"] {
+            assert!(Rule::parse(&format!("alert icmp any any -> any any ({keyword}; sid:1;)")).is_err());
+        }
+    }
+
+    #[test]
+    fn engine_event_names_use_decoder_or_stream_prefixes() {
+        let parse = |key| Rule::parse(&format!("alert tcp any any -> any any ({key}; sid:1;)"));
+        assert!(parse("engine-event:stream.est_invalid_ack").is_ok());
+        assert!(parse("engine-event:est_invalid_ack").is_err());
+        assert!(parse("template:257").is_err());
+        assert!(parse("template:>2").is_ok());
+        assert!(parse("geoip:src,US").is_err());
+        assert!(Rule::parse("alert pkthdr any any -> any any (engine-event:decoder.ipv4.trunc_pkt; sid:1;)").is_err());
+        assert!(parse("engine-event:decoder.TCP.opt_wscale_over_max").is_ok());
+    }
+
+    #[test]
+    fn inline_replace_requires_a_matching_literal_and_equal_lengths() {
+        let config = BTreeMap::from([("engine.queue-mode".into(), "yes".into())]);
+        let compile = |options| Rule::compile(&format!(
+            "alert udp any any -> any any ({options} sid:1;)"), &config);
+        for options in [r#"replace:"one";"#, r#"content:"two"; replace:"four";"#,
+                        r#"content:!"one"; replace:"two";"#] {
+            assert!(compile(options).is_err());
+        }
+        let rule = compile(r#"content:"one"; replace:"two"; content:"."; distance:0; within:1;"#).unwrap();
+        assert!(rule.inspection_width(false).is_none());
+        let Condition::Content(first) = &rule.conditions[0] else { panic!() };
+        let mut values = ByteValues::default();
+        assert!(!first.matches_with_bytes(b"one!", &mut values));
+        assert!(values.edits.is_empty());
+        assert!(first.matches_with_bytes(b"one!one.", &mut values));
+        assert_eq!(values.edits.len(), 1);
+        assert_eq!(values.edits[0].0, 4);
+        assert_eq!(&*values.edits[0].1, b"two");
+    }
+
+    #[test]
+    fn packet_variable_bytes_and_scope() {
+        let mut vars = crate::variables::PacketVars::new();
+        vars.insert("n".into(), b"abc\x00x".to_vec());
+        assert!(Variable::parse(true, "n,\"c|00|\"").unwrap().matches(None, Some(&vars)));
+        assert!(Variable::parse(true, "n,bc").unwrap().matches(None, Some(&vars)));
+        assert!(!Variable::parse(false, "n,bc").unwrap().matches(None, Some(&vars)));
+        assert!(!Variable::parse(true, "n,BC").unwrap().matches(None, Some(&vars)));
+        assert!(Variable::parse(false, "n,\"\"").is_err());
+        assert!(Variable::parse(false, "n").is_err());
+    }
+
+    #[test]
+    fn file_digest_lists_use_exact_width_and_optional_negation() {
+        let mut list = HashList { hashes: Default::default(), negated: false };
+        list.hashes.insert([42; 20]);
+        assert!(list.matches(&[42; 20]));
+        assert!(!list.matches(&[0; 20]));
+        list.negated = true;
+        assert!(!list.matches(&[42; 20]));
+        assert!(list.matches(&[0; 20]));
+        assert!(FileHash::Sha1(list).matches(b"sample"));
+    }
+
+    #[test]
+    fn exclusive_range() {
+        let range = Comparison::parse("7<>20").unwrap();
+        assert!(!range.matches(7));
+        assert!(range.matches(8));
+        assert!(!range.matches(20));
+    }
+}
+
+#[cfg(test)]
+mod selectors;
+
+#[cfg(test)]
+mod headers;

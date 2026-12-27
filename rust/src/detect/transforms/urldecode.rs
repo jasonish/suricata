@@ -33,60 +33,7 @@ unsafe extern "C" fn url_decode_setup(
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_URL_DECODE_ID, ptr::null_mut());
 }
 
-fn hex_value(i: u8) -> Option<u8> {
-    match i {
-        0x30..=0x39 => Some(i - 0x30),
-        0x41..=0x46 => Some(i - 0x41 + 10),
-        0x61..=0x66 => Some(i - 0x61 + 10),
-        _ => None,
-    }
-}
-
-pub(crate) fn url_decode_transform_do(input: &[u8], output: &mut [u8], plus_space: bool) -> u32 {
-    let mut state = (0u8, 0u8);
-    let mut nb = 0;
-    for &i in input.iter() {
-        if state.0 > 0 {
-            if let Some(v) = hex_value(i) {
-                if state.0 == 1 {
-                    state = (2, i);
-                } else {
-                    output[nb] = v | (hex_value(state.1).unwrap() << 4);
-                    nb += 1;
-                    state = (0u8, 0u8);
-                }
-            } else {
-                output[nb] = b'%';
-                nb += 1;
-                if state.0 > 1 {
-                    output[nb] = state.1;
-                    nb += 1;
-                }
-                output[nb] = i;
-                nb += 1;
-                state = (0u8, 0u8);
-            }
-        } else if i == b'%' {
-            state = (1u8, 0u8);
-        } else {
-            if i == b'+' && plus_space {
-                output[nb] = b' ';
-            } else {
-                output[nb] = i;
-            }
-            nb += 1;
-        }
-    }
-    if state.0 > 0 {
-        output[nb] = b'%';
-        nb += 1;
-        if state.0 == 2 {
-            output[nb] = state.1;
-            nb += 1;
-        }
-    }
-    return nb as u32;
-}
+include!("native/urldecode.rs");
 
 unsafe extern "C" fn url_decode_transform(
     _det: *mut DetectEngineThreadCtx, buffer: *mut InspectionBuffer, _ctx: *const c_void,
@@ -96,16 +43,18 @@ unsafe extern "C" fn url_decode_transform(
     if input.is_null() || input_len == 0 {
         return;
     }
-    let input = build_slice!(input, input_len as usize);
-
     let output = SCInspectionBufferCheckAndExpand(buffer, input_len);
     if output.is_null() {
         // allocation failure
         return;
     }
-    let output = std::slice::from_raw_parts_mut(output, input_len as usize);
-
-    let out_len = url_decode_transform_do(input, output, true);
+    let out_len = if std::ptr::eq(input, output) {
+        url_decode_in_place(std::slice::from_raw_parts_mut(output, input_len as usize), true)
+    } else {
+        let input = build_slice!(input, input_len as usize);
+        let output = std::slice::from_raw_parts_mut(output, input_len as usize);
+        url_decode_transform_do(input, output, true)
+    };
 
     SCInspectionBufferTruncate(buffer, out_len);
 }
@@ -127,23 +76,5 @@ pub unsafe extern "C" fn DetectTransformUrlDecodeRegister() {
     G_TRANSFORM_URL_DECODE_ID = SCDetectHelperTransformRegister(&kw);
     if G_TRANSFORM_URL_DECODE_ID < 0 {
         SCLogWarning!("Failed registering transform dot_prefix");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_url_decode_transform() {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(b"Suricata%20is+%27%61wesome%21%27%25%30%30%ZZ%4");
-        let mut out = vec![0; buf.len()];
-        let nb = url_decode_transform_do(&buf, &mut out, true);
-        assert_eq!(&out[..nb as usize], b"Suricata is 'awesome!'%00%ZZ%4");
-        // test in place
-        let still_buf = unsafe { std::slice::from_raw_parts(buf.as_ptr(), buf.len()) };
-        let nb = url_decode_transform_do(still_buf, &mut buf, true);
-        assert_eq!(&still_buf[..nb as usize], b"Suricata is 'awesome!'%00%ZZ%4");
     }
 }

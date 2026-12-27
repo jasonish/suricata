@@ -1,0 +1,317 @@
+//! Keep HTTP transaction inspection independent of TCP frame delivery.
+//! HTP owns the message bytes. A passive ACK may parse more than one
+//! message before the next packet in that direction can report them.
+use super::{Event, Flow, Selection, Sink, State, Stats};
+use crate::frames::{End, Event as FrameEvent, Frame};
+use crate::stream::frame::{PREVIEW, WINDOW};
+use std::io;
+use suricata_htp::native::Frame as Message;
+
+#[derive(Clone, Copy)]
+pub struct Alert<'a> {
+    pub frame: Frame<'a>,
+    pub first_part: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Delivery {
+    pub(super) log: bool,
+    pub(super) stream: bool,
+    pub(super) sides: [Side; 2],
+}
+
+#[derive(Default)]
+pub(super) struct Side {
+    pub(super) updated: bool,
+    pub(super) replayed: bool,
+    pub(super) base: u64,
+    done: bool,
+    next: usize,
+    serial: u64,
+    pending: std::collections::BTreeMap<usize, Pending>,
+    left: u64,
+}
+
+struct Pending {
+    serial: u64,
+    progress: usize,
+    logged: bool,
+}
+
+impl Side {
+    pub(super) fn pending(&self, id: usize) -> bool {
+        !self.done && (self.pending.contains_key(&id) || id >= self.next && (self.base != 0 || self.replayed))
+    }
+}
+
+struct Report<'a> {
+    message: &'a Message,
+    data: &'a [u8],
+    tx: usize,
+    id: u64,
+    offset: u64,
+    start: Option<usize>,
+    log: bool,
+    complete: bool,
+    length: u64,
+    preview: Vec<u8>,
+}
+
+impl Report<'_> {
+    fn frame(&self, reverse: bool) -> Frame<'_> {
+        Frame { kind: if reverse { "response" } else { "request" }, id: self.id,
+            offset: self.offset, length: self.length,
+            bytes: &self.preview, complete: self.complete, tx: Some(self.tx as u64) }
+    }
+}
+
+// A gap longer than a body can push the next frame's end past
+// its own message bytes. Use the actual stream there, without
+// copying or supplying the missing bytes to a content matcher.
+fn contiguous<'a>(message: &'a Message, stream: Option<&'a Message>, length: usize) -> &'a [u8] {
+    if message.missing_prefix && message.gaps.is_empty() {
+        if let Some(stream) = stream {
+            let mut start = message.offset;
+            let mut stop = stream.data.len();
+            for &(at, gap) in &stream.gaps {
+                if at > start { stop = at; break }
+                start = start.saturating_sub(gap);
+            }
+            if let Some(region) = stream.data.get(start..stop) {
+                if region.len() >= message.data.len() {
+                    return &region[..region.len().min(length)]
+                }
+            }
+        }
+    }
+    &message.data[..message.data.len().min(length)]
+}
+
+fn preview(message: &Message, data: &[u8], length: usize, complete: bool,
+        left: u64, ack: u64, start: u64) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let available = (ack.saturating_sub(start) as usize).min(length);
+    if start == 0 && left != 0 && available as u64 <= left { return bytes }
+    if start != 0 && start < left {
+        if complete { bytes.extend_from_slice(format!("[{length} bytes missing]").as_bytes()); }
+        return bytes
+    }
+    let mut cursor = 0;
+    if start == 0 && left > 0 && available as u64 > left && message.gaps.is_empty() {
+        bytes.extend_from_slice(format!("[{left} bytes missing]").as_bytes());
+        cursor = left as usize;
+    }
+    let mut gaps = 0;
+    for &(offset, gap) in &message.gaps {
+        let end = offset.min(available.saturating_sub(gaps));
+        if end > cursor {
+            let n = (end - cursor).min(PREVIEW - bytes.len());
+            bytes.extend_from_slice(&data[cursor..cursor + n]);
+            cursor = end;
+        }
+        if bytes.len() == PREVIEW || available <= gaps + offset { break }
+        if available <= gaps + offset + gap {
+            if complete {
+                let marker = format!("[{} bytes missing]", length - gaps - offset);
+                bytes.extend_from_slice(&marker.as_bytes()[..marker.len().min(PREVIEW - bytes.len())]);
+            }
+            return bytes
+        }
+        let marker = format!("[{gap} bytes missing]");
+        bytes.extend_from_slice(&marker.as_bytes()[..marker.len().min(PREVIEW - bytes.len())]);
+        gaps += gap;
+    }
+    let end = data.len().min(available.saturating_sub(gaps));
+    if cursor < end {
+        let n = (end - cursor).min(PREVIEW - bytes.len());
+        bytes.extend_from_slice(&data[cursor..cursor + n]);
+    }
+    if complete && available < length && bytes.len() < PREVIEW {
+        let marker = format!("[{} bytes missing]", length - available);
+        bytes.extend_from_slice(&marker.as_bytes()[..marker.len().min(PREVIEW - bytes.len())]);
+    }
+    bytes
+}
+
+impl State {
+    pub(super) fn deliver_frames(&mut self, flow: &mut Flow, dir: usize, trigger: Option<crate::stream::Trigger>,
+            rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let Some(batch) = self.frames.as_mut() else { return Ok(()) };
+        let number = trigger.map(|t| t.number);
+        let side = &mut batch.sides[dir];
+        if side.done { return Ok(()) }
+        // The response identified HTTP after the peer had already
+        // reset its closed request stream. It has no request frames.
+        if dir == 0 && self.defer_response && self.request_probe == super::RequestProbe::Exhausted {
+            if let Some(stream) = &mut flow.streams[0] { stream.take_frame(); }
+            side.done = true;
+            return Ok(())
+        }
+        if self.inline && number.is_some() && self.closed && flow.session.previous == Some("closed") {
+            return Ok(())
+        }
+        let reverse = dir == 1;
+        let switched = number.is_none() && flow.protocol_switching;
+        let end = match number {
+            None if switched => Some(End::Encrypted),
+            None => Some(End::Timeout),
+            Some(n) if self.closed || self.reset_eof && flow.tcp_state == "closed" ||
+                !reverse && self.defer_response && flow.state() == "closed" => Some(End::Ack(n)),
+            _ => None,
+        };
+        let closed = end.is_some();
+        let Some(stream) = &mut flow.streams[dir] else { return Ok(()) };
+        // A parser error can leave the entire opposite direction
+        // undelivered. The pending TCP bytes never opened HTTP frames.
+        if self.parser_error && (stream.consumed == side.base || !self.inline && !side.updated) {
+            return Ok(())
+        }
+        // A parser failure disables new frame matches even if HTP
+        // consumed the last input. Previously opened logs still flush.
+        let rules = if self.parser_error { Selection::default() } else { rules };
+        let consumed = stream.consumed;
+        if let Some(history) = flow.payloads.as_mut().filter(|_| batch.stream) {
+            history.frame_progress(dir, consumed, Some(side.base));
+        }
+        let last = flow.progress[1 - dir].last_ack();
+        if !std::mem::take(&mut side.updated) && !closed {
+            stream.slide_frame(last);
+            return Ok(())
+        }
+        let ack = stream.base_seq().zip(last).map_or(stream.consumed, |(seq, ack)|
+            stream.consumed.saturating_add_signed(i64::from(ack.wrapping_sub(seq) as i32)));
+        let received = stream.consumed + stream.pending().len() as u64;
+        let left = side.left;
+        side.left = left.max(stream.consumed.saturating_sub(WINDOW).min(ack));
+        side.done = closed;
+        side.replayed = false;
+        let view = crate::frames::inspect_stream_end(flow, dir, "http", end, rules.http_frame_rules());
+        let mut oldest = None;
+        let mut reports = Vec::new();
+        let stream_message = self.parser.stream_frame(reverse);
+        let active = (self.next..self.parser.count()).filter_map(|id|
+            self.parser.get(id)?.frame(reverse).map(|frame| (id, frame)));
+        for (id, message) in self.parser.deferred_frames(reverse).chain(active) {
+            // A response can create an HTP transaction without a
+            // corresponding request frame. IDs count frames per side.
+            let resumed = side.pending.contains_key(&id);
+            let mut pending = if let Some(pending) = side.pending.remove(&id) {
+                pending
+            } else {
+                if id < side.next { continue }
+                side.next = id + 1;
+                if side.pending.len() + reports.len() + usize::from(batch.stream) >= 259 { continue }
+                side.serial += 1;
+                Pending { serial: side.serial, progress: 0, logged: false }
+            };
+            // Closing HTP can run the completion callback with no
+            // further input for capture(). Inspect parser progress too.
+            let finished = self.parser.get(id).is_some_and(|tx| if reverse {
+                tx.progress().1 == super::HtpResponseProgress::COMPLETE
+            } else { tx.progress().0 == super::HtpRequestProgress::COMPLETE });
+            let offset = side.base + message.offset as u64;
+            // The first HTP completion callback after CONNECT measures
+            // from the start of the TCP stream. Later messages measure
+            // from the preceding completion in this direction.
+            let declared = (message.complete || finished) && !(switched && !reverse);
+            let mut length = message.length;
+            if declared && message.offset == 0 { length += side.base as usize; }
+            if !declared { length = length.max(received.saturating_sub(offset) as usize); }
+            if closed && !switched && !self.inline && !message.complete && !flow.gap[dir] && side.base == 0 {
+                // When the final slice closes a body, the callback's
+                // consumed count is relative to the empty EOF input.
+                length = length.min(ack.saturating_sub(offset) as usize);
+            }
+            let complete = declared && offset + length as u64 <= received;
+            if !complete { oldest.get_or_insert(offset); }
+            let data = contiguous(message, stream_message, length);
+            let available = data.len();
+            let progress = pending.progress;
+            let updated = available > progress &&
+                (complete || self.inline || available - progress >= WINDOW as usize || closed && !declared);
+            let log = batch.log && !pending.logged && (closed || complete || message.length >= WINDOW as usize);
+            if updated || log {
+                let mut preview = preview(message, data, length, complete, left, ack, offset);
+                if length > message.length && ack > offset + message.length as u64 {
+                    let extra = length.min((ack - offset) as usize) - message.length;
+                    let start = message.offset + message.length;
+                    if let Some(rest) = self.parser.stream_frame(reverse).filter(|s| s.gaps.is_empty())
+                            .and_then(|s| s.data.get(start..)).filter(|s| !s.is_empty()) {
+                        preview.extend_from_slice(&rest[..extra.min(rest.len()).min(PREVIEW - preview.len())]);
+                    } else if let Some(stream) = flow.streams[dir].as_ref() {
+                        preview.extend_from_slice(&stream.pending()[..extra.min(stream.pending().len())
+                            .min(PREVIEW - preview.len())]);
+                    }
+                }
+                if let Some(&(gap, _)) = message.gaps.first().filter(|_| !complete) {
+                    length = gap;
+                }
+                // Unknown-length frames use the first contiguous edge.
+                // Only the serialized length uses unsigned subtraction.
+                let length = if !declared && message.missing_prefix {
+                    if resumed && !batch.stream {
+                        // A stream frame pins the first region. Without
+                        // it the hole falls off after this delivery.
+                        received.saturating_sub(offset)
+                    } else {
+                        stream_message.and_then(|s| s.gaps.first()).map_or(length as u64,
+                            |g| (g.0 as u64).wrapping_sub(message.offset as u64))
+                    }
+                } else { length as u64 };
+                reports.push(Report { message, data, offset, tx: id, id: pending.serial + u64::from(batch.stream),
+                    start: updated.then_some(progress), log, complete, length, preview });
+            }
+            // An inline frame ending in a hole remains eligible for
+            // inspection. It has already logged its one record.
+            if !closed && (!complete || batch.stream && self.inline && message.ends_in_gap()) {
+                if updated {
+                    pending.progress = if self.inline { available.saturating_sub(WINDOW as usize) } else { available };
+                }
+                pending.logged |= log;
+                side.pending.insert(id, pending);
+            }
+        }
+        if let Some(history) = flow.payloads.as_mut().filter(|_| !batch.stream) {
+            history.frame_progress(dir, consumed, oldest);
+        }
+        for (rank, rule) in rules.http_frame_rules() {
+            if let Some(stream) = view.as_ref().filter(|v| v.matched(rank)) {
+                stream.alert(flow, number, rule, counts, output)?;
+            }
+            if rule.http_message_frame() != Some(reverse) { continue }
+            for report in reports.iter().rev() {
+                let Some(start) = report.start else { continue };
+                let frame = report.message;
+                let matched = if frame.gaps.is_empty() {
+                    rule.matches_frame_window(flow, reverse, &report.data[start..], start)
+                } else {
+                    rule.matches_http_regions(flow, reverse, frame, start)
+                };
+                if !matched || !rule.transaction_alert(flow, reverse, counts, report.tx) { continue }
+                let expired = self.logged > report.tx &&
+                    (self.inline && frame.ends_in_gap() || frame.missing_prefix ||
+                        side.base != 0 && !report.complete && frame.complete);
+                let Some(tx) = self.parser.get(report.tx).filter(|_| !expired && report.tx >= self.next) else {
+                    output.application_frame(FrameEvent { flow, number, reverse, protocol: "http",
+                        frame: report.frame(reverse), rule: Some(rule) })?;
+                    continue
+                };
+                output.http(Event { flow, number, reverse, tx, id: report.tx, rule: Some(rule),
+                    frame: Some(Alert { frame: report.frame(reverse),
+                        first_part: self.parts.get(&report.tx).map_or(0, |parts| parts.end) }),
+                    part: None, file: false, file_sids: &[], file_expired: self.inspected_files > report.tx &&
+                        self.last_file_packet != number, stored: None, whole: None,
+                    payload: trigger.map(|t| t.payload), wire: trigger.and_then(|t| t.wire) })?;
+            }
+        }
+        if let Some(stream) = view.filter(|v| v.log) {
+            self.stream_logged[dir] = true;
+            stream.log_frame(flow, number, output)?;
+        }
+        for report in reports.iter().filter(|p| p.log) {
+            output.application_frame(FrameEvent { flow, number, reverse, protocol: "http",
+                frame: report.frame(reverse), rule: None })?;
+        }
+        Ok(())
+    }
+}

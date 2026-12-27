@@ -18,11 +18,28 @@
 use crate::kerberos::*;
 
 use crate::smb::ntlmssp_records::*;
-use crate::smb::smb::*;
 
 use der_parser::ber::BerObjectContent;
 use der_parser::der::{parse_der_oid, parse_der_sequence};
 use nom8::{Err, IResult};
+
+pub const NTLMSSP_NEGOTIATE: u32 = 1;
+#[cfg(feature = "debug")]
+pub const NTLMSSP_CHALLENGE: u32 = 2;
+pub const NTLMSSP_AUTH: u32 = 3;
+
+#[cfg(feature = "debug")]
+pub fn ntlmssp_type_string(c: u32) -> String {
+    match c {
+        NTLMSSP_NEGOTIATE => "NTLMSSP_NEGOTIATE",
+        NTLMSSP_CHALLENGE => "NTLMSSP_CHALLENGE",
+        NTLMSSP_AUTH => "NTLMSSP_AUTH",
+        _ => {
+            return (c).to_string();
+        }
+    }
+    .to_string()
+}
 
 fn parse_secblob_get_spnego(blob: &[u8]) -> IResult<&[u8], &[u8], SecBlobError> {
     let (rem, base_o) =
@@ -184,6 +201,7 @@ fn parse_ntlmssp_blob(blob: &[u8]) -> Option<NtlmsspData> {
 
     SCLogDebug!("NTLMSSP {:?}", blob);
     if let Ok((_, nd)) = parse_ntlmssp(blob) {
+        #[cfg(feature = "debug")]
         SCLogDebug!(
             "NTLMSSP TYPE {}/{} nd {:?}",
             nd.msg_type,

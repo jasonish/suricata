@@ -242,16 +242,4 @@ pub unsafe extern "C" fn SCDetectRfbRegister() {
     );
 }
 
-#[cfg(test)]
-mod test {
-    use super::*;
-    use crate::detect::uint::DetectUintMode;
-
-    #[test]
-    fn test_rfb_parse_sec_result() {
-        let ctx = detect_parse_uint_enum::<u32, RFBSecurityResultStatus>("fail").unwrap();
-        assert_eq!(ctx.arg1, 1);
-        assert_eq!(ctx.mode, DetectUintMode::DetectUintModeEqual);
-        assert!(detect_parse_uint_enum::<u32, RFBSecurityResultStatus>("invalidopt").is_none());
-    }
-}
+include!("result_tests.rs");

@@ -1,154 +1,43 @@
 .. _Installation from GIT:
 
-Installation from GIT
+Installation from Git
 =====================
 
-Ubuntu Installation from GIT
-----------------------------
+Check out the revision you intend to test. Work at the root containing
+``Cargo.toml`` and ``Cargo.lock``. See :ref:`installation` for the platform
+dependencies and Linux installation layout.
 
-This document will explain how to install and use the most recent code of
-Suricata on Ubuntu. Installing from GIT on other operating systems is
-basically the same, except that some commands are Ubuntu-specific
-(like sudo and apt-get). In case you are using another operating system,
-you should replace those commands with your OS-specific commands.
+.. code-block:: sh
 
-.. note::
+    git rev-parse HEAD
+    cargo build --locked
+    cargo test --locked
+    target/debug/suricata --build-info
+    logdir=$(mktemp -d)
+    target/debug/suricata -T -c engine/suricata.yaml -l "$logdir"
 
-   These instructions were tested on Ubuntu 22.04.
+Cargo resolves the locked workspace from the repository root. Its
+default members include the command-line tools, parsers, library and
+plugin examples. Use a separate checkout for the previous C engine
+when comparing an upgrade.
 
-Pre-installation requirements
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+On Linux, ``sh engine/check_build.sh`` creates a source archive and
+runs both bare Cargo commands in a fresh directory. It checks the
+compiler options, release manifest and legacy test inventory. The
+inventory comparison requires the recorded reference revision in the
+local Git history.
 
-Before you can build Suricata for your system, run the following command
-to ensure that you have everything you need for the installation.
+Use a separate Suricata-Verify checkout for integration tests. The
+survey command stages a copy of the binary and sample configuration
+under ``target/``. It records per-case results and the revision of each
+checkout. Install PyYAML and the dependencies of the chosen suite.
 
-.. code-block:: bash
+.. code-block:: sh
 
-  sudo apt-get -y install libpcre2-dev build-essential autoconf \
-  automake libtool libpcap-dev libnet1-dev libyaml-0-2 libyaml-dev \
-  pkg-config zlib1g zlib1g-dev libcap-ng-dev libcap-ng0 make \
-  libmagic-dev libjansson-dev rustc cargo jq git-core
+    python3 -B engine/survey.py --binary target/debug/suricata \
+        --verify ../../verify/master
 
-Add ``${HOME}/.cargo/bin`` to your path:
-
-.. code-block:: bash
-
-  export PATH=$PATH:${HOME}/.cargo/bin
-  cargo install --force cbindgen
-
-Depending on the current status of your system, it may take a while to
-complete this process.
-
-**IPS**
-
-By default, Suricata works as an IDS. If you want to use it as an IDS and IPS
-program, enter:
-
-.. code-block:: bash
-
-  sudo apt-get -y install libnetfilter-queue-dev libnetfilter-queue1 \
-  libnfnetlink-dev libnfnetlink0
-
-Suricata
-~~~~~~~~
-
-First, it is convenient to create a directory for Suricata.
-Name it 'suricata' or 'oisf', for example. Open the terminal and enter:
-
-.. code-block:: bash
-
-  mkdir suricata  # mkdir oisf
-
-Followed by:
-
-.. code-block:: bash
-
-  cd suricata  # cd oisf
-
-Next, enter the following line in the terminal:
-
-.. code-block:: bash
-
-  git clone https://github.com/OISF/suricata.git
-  cd suricata
-
-Suricata-update is not bundled. Get it by doing:
-
-.. code-block:: bash
-
-  ./scripts/bundle.sh
-
-Followed by:
-
-.. code-block:: bash
-
-  ./autogen.sh
-
-To configure, please enter:
-
-.. code-block:: bash
-
-  ./configure
-
-To compile, please enter:
-
-.. code-block:: bash
-
-  make
-
-To install Suricata, enter:
-
-.. code-block:: bash
-
-  sudo make install
-  sudo ldconfig
-
-Auto-setup
-~~~~~~~~~~
-
-You can also use the available auto-setup features of Suricata. Ex:
-
-.. code-block:: bash
-
-  ./configure && make && sudo make install-conf
-
-*make install-conf*
-would do the regular "make install" and then it would automatically
-create/setup all the necessary directories and ``suricata.yaml`` for you.
-
-.. code-block:: bash
-
-  ./configure && make && make install-rules
-
-*make install-rules*
-would do the regular "make install" and then it would automatically download
-and set-up the latest ruleset from Emerging Threats available for Suricata.
-
-.. code-block:: bash
-
-  ./configure && make && make install-full
-
-*make install-full*
-would combine everything mentioned above (install-conf and install-rules) -
-and will present you with a ready to run (configured and set-up) Suricata.
-
-Post installation
-~~~~~~~~~~~~~~~~~
-
-Please continue with :ref:`Basic setup`.
-
-In case you have already created your Suricata directory and cloned the
-repository in it, if you want to update your local repository with the
-most recent code, please run:
-
-.. code-block:: bash
-
-  cd suricata/suricata
-
-next, enter:
-
-.. code-block:: bash
-
-  git pull
-
-After that, you should run *./autogen.sh* again.
+Run the strict variant in a disposable environment with a private
+``/tmp`` for tests that use absolute paths. See ``engine/CI.md`` in the
+repository for the supervised checks and ``engine/ACCEPTANCE.md`` for
+known differences.

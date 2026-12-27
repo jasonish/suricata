@@ -462,14 +462,7 @@ pub(crate) fn write_chunk_queue_limit_event(
     None
 }
 
-/// Only file data can enter the queue; the record tail's fill/slack must not
-/// grow it, so the add is capped by the file bytes the chunk still misses.
-fn chunk_queue_add(stream_promise: u32, input_len: usize, file_left: u32) -> u64 {
-    std::cmp::min(
-        input_len as u64,
-        std::cmp::min(u64::from(stream_promise), u64::from(file_left)),
-    )
-}
+include!("extent.rs");
 
 /// OOO-queue backstop (bytes): configured queue size, or a 1 GiB hard
 /// cap (16x the 64 MiB default) when limits are disabled.
@@ -499,14 +492,6 @@ pub(crate) fn ooo_queue_backstop_cnt(direction: Direction) -> u64 {
     } else {
         1024 // hard chunk-count backstop when the limits are disabled
     }
-}
-
-/// The record's unbuffered tail: what the record marker claims minus what the
-/// parser already has. The claim is authoritative (an XDR pad, when the record
-/// carries one, is inside it), so this is also exactly what the walk advances
-/// over before the next record marker.
-pub(crate) fn record_tail(claim: u32, buffered: usize) -> u32 {
-    claim.saturating_sub(buffered as u32)
 }
 
 #[derive(Debug)]
@@ -3287,54 +3272,7 @@ fn nfs_probe_dir(i: &[u8], rdir: *mut u8) -> i8 {
 
 pub fn nfs_probe(i: &[u8], direction: Direction) -> i32 {
     if direction == Direction::ToClient {
-        match parse_rpc_reply(i, false) {
-            Ok((_, ref rpc)) => {
-                if rpc.hdr.frag_len >= 24
-                    && rpc.hdr.frag_len <= 35000
-                    && rpc.hdr.msgtype == 1
-                    && rpc.reply_state == 0
-                    && rpc.accept_state == 0
-                {
-                    SCLogDebug!(
-                        "TC PROBE LEN {} XID {} TYPE {}",
-                        rpc.hdr.frag_len,
-                        rpc.hdr.xid,
-                        rpc.hdr.msgtype
-                    );
-                    return 1;
-                } else {
-                    return -1;
-                }
-            }
-            Err(Err::Incomplete(_)) => match parse_rpc_packet_header(i) {
-                Ok((_, ref rpc_hdr)) => {
-                    if rpc_hdr.frag_len >= 24
-                        && rpc_hdr.frag_len <= 35000
-                        && rpc_hdr.xid != 0
-                        && rpc_hdr.msgtype == 1
-                    {
-                        SCLogDebug!(
-                            "TC PROBE LEN {} XID {} TYPE {}",
-                            rpc_hdr.frag_len,
-                            rpc_hdr.xid,
-                            rpc_hdr.msgtype
-                        );
-                        return 1;
-                    } else {
-                        return -1;
-                    }
-                }
-                Err(Err::Incomplete(_)) => {
-                    return 0;
-                }
-                Err(_) => {
-                    return -1;
-                }
-            },
-            Err(_) => {
-                return -1;
-            }
-        }
+        probe_rpc_reply(i)
     } else {
         match parse_rpc(i, false) {
             Ok((_, ref rpc)) => {
@@ -3963,61 +3901,7 @@ mod tests {
         assert_eq!(chunk_queue_add(4096, 4096, 100), 100);
     }
 
-    fn be32(v: u32) -> [u8; 4] {
-        v.to_be_bytes()
-    }
-
-    /// A complete RPC/nfs v4 COMPOUND request record (AUTH_UNIX creds, NULL
-    /// verifier) carrying `compound` as program data, so the record path can be
-    /// driven without a stream. The RPC marker excludes itself, so it holds
-    /// xid + msgtype + the fixed header body + the program data.
-    fn v4_compound_record(xid: u32, compound: &[u8]) -> Vec<u8> {
-        let mut body: Vec<u8> = Vec::new();
-        body.extend_from_slice(&be32(2)); // rpcver
-        body.extend_from_slice(&be32(100003)); // program: NFS
-        body.extend_from_slice(&be32(4)); // progver
-        body.extend_from_slice(&be32(NFSPROC4_COMPOUND)); // procedure
-        body.extend_from_slice(&be32(1)); // creds flavor: AUTH_UNIX
-        body.extend_from_slice(&be32(16)); // creds length
-        body.extend_from_slice(&[0u8; 16]); // stamp, machine name, uid, gid
-        body.extend_from_slice(&be32(0)); // verifier flavor: NULL
-        body.extend_from_slice(&be32(0)); // verifier length
-        let frag_len = (4 + 4 + body.len() + compound.len()) as u32;
-        let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(&(frag_len | 0x8000_0000).to_be_bytes()); // last frag
-        buf.extend_from_slice(&be32(xid));
-        buf.extend_from_slice(&be32(1)); // msgtype: CALL
-        buf.extend_from_slice(&body);
-        buf.extend_from_slice(compound);
-        buf
-    }
-
-    /// v4 compound head: empty XDR string tag + minor version + op count
-    fn compound_head(ops_cnt: u32) -> Vec<u8> {
-        let mut v = be32(0).to_vec(); // tag length 0
-        v.extend_from_slice(&be32(0)); // minor version
-        v.extend_from_slice(&be32(ops_cnt));
-        v
-    }
-
-    /// v4 PUTFH op with a 16 byte handle
-    fn putfh_op() -> Vec<u8> {
-        let mut v = be32(NFSPROC4_PUTFH).to_vec();
-        v.extend_from_slice(&be32(16));
-        v.extend_from_slice(&[0u8; 16]);
-        v
-    }
-
-    /// v4 WRITE op that claims `write_len` bytes but carries none
-    fn write_op(write_len: u32) -> Vec<u8> {
-        let mut v = be32(NFSPROC4_WRITE).to_vec();
-        v.extend_from_slice(&be32(1)); // stateid seqid
-        v.extend_from_slice(&[0u8; 12]); // stateid other
-        v.extend_from_slice(&[0u8; 8]); // offset
-        v.extend_from_slice(&be32(2)); // stable: FILE_SYNC
-        v.extend_from_slice(&be32(write_len));
-        v
-    }
+    include!("samples.rs");
 
     /// The reject a complete record gets must be observable in the transaction
     /// list: `AppLayerTxData::set_event` is compiled out under cfg(test), so the
@@ -4095,62 +3979,6 @@ mod tests {
         unsafe {
             NFS_CFG_MAX_WRITE_SIZE = NFS_MAX_RW_SIZE_DEFAULT;
         }
-    }
-
-    /// A CALL record with RPCSEC_GSS creds (procedure 0 = RPCSEC_GSS_DATA, the
-    /// given service) and `envelope` as prog_data.
-    fn gss_v4_record(xid: u32, service: u32, envelope: &[u8]) -> Vec<u8> {
-        let mut creds: Vec<u8> = Vec::new();
-        creds.extend_from_slice(&be32(1)); // rpc_gss_version
-        creds.extend_from_slice(&be32(0)); // procedure: RPCSEC_GSS_DATA
-        creds.extend_from_slice(&be32(1)); // sequence number
-        creds.extend_from_slice(&be32(service));
-        creds.extend_from_slice(&be32(16)); // context handle length
-        creds.extend_from_slice(&[0u8; 16]);
-        let mut body: Vec<u8> = Vec::new();
-        body.extend_from_slice(&be32(2)); // rpcver
-        body.extend_from_slice(&be32(100003)); // program: NFS
-        body.extend_from_slice(&be32(4)); // progver
-        body.extend_from_slice(&be32(NFSPROC4_COMPOUND)); // procedure
-        body.extend_from_slice(&be32(6)); // creds flavor: RPCSEC_GSS
-        body.extend_from_slice(&be32(creds.len() as u32));
-        body.extend_from_slice(&creds);
-        body.extend_from_slice(&be32(0)); // verifier flavor: NULL
-        body.extend_from_slice(&be32(0)); // verifier length
-        let frag_len = (4 + 4 + body.len() + envelope.len()) as u32;
-        let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(&(frag_len | 0x8000_0000).to_be_bytes());
-        buf.extend_from_slice(&be32(xid));
-        buf.extend_from_slice(&be32(1)); // msgtype: CALL
-        buf.extend_from_slice(&body);
-        buf.extend_from_slice(envelope);
-        buf
-    }
-
-    /// Integrity envelope per RFC 2203 5.3.2.2: length of the wrapped body
-    /// (sequence number + arguments), sequence number, arguments, checksum.
-    fn gss_envelope(len: u32, data: &[u8]) -> Vec<u8> {
-        let mut v = Vec::new();
-        v.extend_from_slice(&be32(len));
-        v.extend_from_slice(&be32(1));
-        v.extend_from_slice(data);
-        v
-    }
-
-    fn gss_v4_reply_record(xid: u32, envelope: &[u8]) -> Vec<u8> {
-        let mut body: Vec<u8> = Vec::new();
-        body.extend_from_slice(&be32(xid));
-        body.extend_from_slice(&be32(1)); // msgtype: REPLY
-        body.extend_from_slice(&be32(0)); // reply_state: ACCEPTED
-        body.extend_from_slice(&be32(0)); // verifier flavor: NULL
-        body.extend_from_slice(&be32(0)); // verifier length
-        body.extend_from_slice(&be32(0)); // accept_state
-        let frag_len = (body.len() + envelope.len()) as u32;
-        let mut buf: Vec<u8> = Vec::new();
-        buf.extend_from_slice(&(frag_len | 0x8000_0000).to_be_bytes());
-        buf.extend_from_slice(&body);
-        buf.extend_from_slice(envelope);
-        buf
     }
 
     #[test]

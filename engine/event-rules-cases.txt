@@ -1,0 +1,11 @@
+/event-rules-6.0.20
+/event-rules-7.0.0
+/event-rules-7.0.1
+/event-rules-7.0.2
+/event-rules-7.0.3
+/event-rules-7.0.4
+/event-rules-7.0.5
+/event-rules-7.0.6
+/event-rules-7.0.7
+/event-rules-7.0.8
+/event-rules-7.0.9

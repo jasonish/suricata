@@ -1,0 +1,306 @@
+//! Immutable TCP and UDP packet groups, in tenant-local rule order.
+//! The port sweep also supplies the engine-analysis group report.
+use super::{Buffer, Condition, Rule, prefilter::Index, settings::Settings};
+use crate::decode::Protocol;
+use std::collections::BTreeMap;
+
+mod report;
+pub(crate) use report::startup;
+
+// Per transport and direction. If a profile asks for more groups than
+// fit, merge the remaining ports. Never discard a possible match.
+const MASK_BYTES: usize = 2 * 1024 * 1024;
+const MAX_INTERVALS: usize = 256 * 1024;
+
+#[derive(Clone)]
+struct Mask(Vec<u64>);
+
+impl Mask {
+    fn new(rules: usize) -> Self { Self(vec![0; rules.div_ceil(64)]) }
+
+    fn set(&mut self, rank: usize, enter: bool) {
+        let bit = 1 << (rank % 64);
+        if enter { self.0[rank / 64] |= bit; }
+        else { self.0[rank / 64] &= !bit; }
+    }
+
+    fn union(&mut self, other: &Self) {
+        for (word, bits) in self.0.iter_mut().zip(&other.0) { *word |= bits; }
+    }
+
+    fn ranks(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().copied().enumerate().flat_map(|(word, mut bits)| {
+            std::iter::from_fn(move || {
+                if bits == 0 { return None }
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                Some(64 * word + bit)
+            })
+        })
+    }
+}
+
+pub(super) fn direction(rule: &Rule, reverse: bool) -> bool {
+    !rule.conditions.iter().any(|c| matches!(c, Condition::Reverse(d) if *d != reverse))
+}
+
+pub(super) fn buffer_direction(condition: &Condition) -> Option<bool> {
+    let buffer = match condition {
+        Condition::Content(c) => &c.buffer,
+        Condition::Dataset(field, _) => field,
+        Condition::BufferSize(field, ..) | Condition::HttpAbsent(field) => return field.direction(),
+        Condition::TlsSize(field, ..) => return field.direction(),
+        Condition::EmailSize(_, _) => return Some(false),
+        Condition::DnsSize(field, ..) | Condition::DnsAbsent(field) => return field.direction(),
+        _ => return None,
+    };
+    match buffer {
+        Buffer::Email(_) => Some(false),
+        Buffer::Http(field) => field.direction(),
+        Buffer::Tls(field) => field.direction(),
+        Buffer::Dns(field) => field.direction(),
+        _ => None,
+    }
+}
+
+impl Rule {
+    pub(super) fn group_direction(&self, reverse: bool) -> bool {
+        direction(self, reverse) && (self.header.paired ||
+            self.conditions.iter().filter_map(|condition| match condition {
+                // A generic file selector registers both directions, even
+                // when HTTP ultimately supplies a response body.
+                Condition::Content(content) if content.file_instance != 0 => None,
+                Condition::CertValidity(_) => Some(true),
+                _ => buffer_direction(condition),
+            }).all(|d| d == reverse))
+    }
+
+    // Transaction cleanup waits for the opposite detection pass only
+    // when it has a signature group. This is a group membership test,
+    // before address, data and other per-packet predicates are applied.
+    pub(crate) fn tcp_group(&self, server: u16, reverse: bool) -> bool {
+        matches!(self.header.proto, None | Some(Protocol::Tcp)) &&
+            !self.header.arp && !self.header.ether &&
+            self.header.ip_protocols.as_ref().is_none_or(|set| set.contains(Protocol::Tcp.number())) &&
+            !self.once_per_direction(Protocol::Tcp) && self.group_direction(reverse) &&
+            self.header.server_port_group(server, reverse)
+    }
+}
+
+#[test]
+fn response_group_uses_server_port_and_rule_direction() {
+    for (header, predicates, present) in [
+        ("tcp any any -> any any", "dsize:>0;", true),
+        ("tcp any any -> any 80", "dsize:>0;", true),
+        ("tcp any 80 -> any any", "dsize:>0;", false),
+        ("tcp any any -> any any", "flow:to_server; dsize:>0;", false),
+        ("udp any any -> any any", "dsize:>0;", false),
+        ("http any any -> any any", "http.uri; content:\"a\";", false),
+        ("http any any -> any any", "http.stat_code; content:\"200\";", true),
+        ("ip any any -> any any", "", false),
+        ("ip any any -> any any", "dsize:>0;", true),
+    ] {
+        let rule = Rule::parse(&format!("alert {header} ({predicates} sid:1;)")).unwrap();
+        assert_eq!(rule.tcp_group(445, true), present, "{header} {predicates}");
+    }
+}
+
+#[derive(Default)]
+struct Changes {
+    update: Vec<(usize, bool)>,
+    priority: bool,
+    count: usize,
+    separate: bool,
+}
+
+struct Range {
+    start: u16,
+    end: u16,
+    score: usize,
+    members: Mask,
+}
+
+struct Ports {
+    // Ranges are in lookup order. The last entry always ends at 65535.
+    routes: Vec<(u16, usize)>,
+    groups: Vec<Range>,
+    fallback: Mask,
+    // Only full MPM mode builds per-group packet matchers, with the
+    // fallback last. Other modes share the tenant's pattern index.
+    contexts: Vec<Option<Index>>,
+}
+
+impl Ports {
+    fn build(rules: &[Rule], proto: Protocol, reverse: bool, settings: &Settings, packet: bool)
+            -> Option<Self> {
+        let priority = &settings.priority[usize::from(proto == Protocol::Udp)];
+        let mut events = BTreeMap::<u32, Changes>::new();
+        let mut fallback = Mask::new(rules.len());
+        let mut intervals = 0;
+        for (rank, rule) in rules.iter().enumerate() {
+            // Such tests can inspect another tuple or run outside the
+            // ordinary packet header matcher. Keep them in every mask.
+            if packet && (rule.header.both || rule.header.paired || rule.header.ether ||
+                    rule.header.arp || rule.script.is_some() || rule.app_protocol() ||
+                    !matches!(rule.header.proto, Some(Protocol::Tcp | Protocol::Udp))) {
+                fallback.set(rank, true);
+                continue;
+            }
+            if rule.header.proto != Some(proto) || !direction(rule, reverse) { continue }
+            for (start, end) in rule.header.intervals(reverse) {
+                intervals += 1;
+                if packet && intervals > MAX_INTERVALS { return None }
+                Self::interval(&mut events, priority, rank, start, end);
+            }
+        }
+        if packet && intervals == 0 && fallback.ranks().count() == rules.len() { return None }
+
+        let mut groups = Self::sweep(events, fallback, settings.groups[usize::from(reverse)], packet);
+        if packet && settings.full_context {
+            groups.contexts = groups.groups.iter().map(|g| &g.members).chain([&groups.fallback])
+                .map(|mask| Index::group(rules, &mask.0)).collect();
+        }
+        Some(groups)
+    }
+
+    fn interval(events: &mut BTreeMap<u32, Changes>, priority: &std::collections::BTreeSet<u16>,
+                rank: usize, start: u16, end: u16) {
+        let changes = events.entry(start.into()).or_default();
+        if start == end && priority.contains(&start) { changes.priority = true; }
+        changes.update.push((rank, true));
+        events.entry(u32::from(end) + 1).or_default().update.push((rank, false));
+    }
+
+    fn sweep(mut events: BTreeMap<u32, Changes>, fallback: Mask, requested: usize, packet: bool) -> Self {
+        // First rank the spans without copying a rule mask at each edge.
+        events.entry(0).or_default();
+        events.entry(65536).or_default();
+        let mut count = 0;
+        let mut order = Vec::new();
+        for (&port, changes) in &mut events {
+            for &(_, enter) in &changes.update {
+                if enter { count += 1; } else { count -= 1; }
+            }
+            changes.count = count;
+            if count != 0 { order.push((std::cmp::Reverse((changes.priority, count)), port)); }
+        }
+        let mut limit = if requested == 0 { order.len() } else { requested };
+        if packet {
+            let bytes = size_of::<Range>() + size_of_val(fallback.0.as_slice());
+            limit = limit.min((MASK_BYTES / bytes).saturating_sub(2));
+        }
+        if limit < order.len() { order.sort_unstable(); }
+        for &(_, port) in &order[..limit.min(order.len())] {
+            events.get_mut(&port).unwrap().separate = true;
+        }
+
+        // Only dedicated groups need a copy. For a run of merged
+        // spans, add newly entered rules to the union incrementally.
+        let mut groups = Vec::with_capacity(limit.min(order.len()) + 1);
+        let mut routes = Vec::with_capacity(events.len() - 1);
+        let mut merged = None;
+        let mut extending = false;
+        let mut active = fallback.clone();
+        let mut events = events.into_iter().peekable();
+        while let Some((start, changes)) = events.next() {
+            let Some(&(next, _)) = events.peek() else { break };
+            let end = (next - 1) as u16;
+            for &(rank, enter) in &changes.update { active.set(rank, enter); }
+            let index = if changes.count == 0 {
+                usize::MAX
+            } else if changes.separate {
+                groups.push(Range { start: start as u16, end, members: active.clone(),
+                    score: if changes.priority { 111 } else { 0 } });
+                groups.len() - 1
+            } else {
+                let index = *merged.get_or_insert_with(|| {
+                    groups.push(Range { start: 0, end: u16::MAX, score: 0, members: fallback.clone() });
+                    groups.len() - 1
+                });
+                let union = &mut groups[index].members;
+                if extending {
+                    for &(rank, enter) in &changes.update {
+                        if enter { union.set(rank, true); }
+                    }
+                } else {
+                    union.union(&active);
+                }
+                index
+            };
+            extending = Some(index) == merged;
+            routes.push((end, index));
+        }
+        Self { routes, groups, fallback, contexts: Vec::new() }
+    }
+
+    fn lookup(&self, port: u16) -> (&[u64], Option<&Index>) {
+        let i = self.routes.partition_point(|&(end, _)| end < port);
+        let route = self.routes[i].1.min(self.groups.len());
+        let mask = self.groups.get(route).map_or(&self.fallback, |g| &g.members);
+        (&mask.0, self.contexts.get(route).and_then(Option::as_ref))
+    }
+
+    #[cfg(test)]
+    fn find(&self, port: u16) -> &[u64] { self.lookup(port).0 }
+}
+
+pub(super) struct Groups([[Option<Ports>; 2]; 2]);
+
+impl Groups {
+    pub(super) fn build(rules: &[Rule]) -> Self {
+        let settings = &rules[0].detection;
+        Self([Protocol::Tcp, Protocol::Udp].map(|proto| [false, true].map(|reverse|
+            Ports::build(rules, proto, reverse, settings, true))))
+    }
+
+    // A shared matcher sees all ports in this TCP direction. Use the
+    // actual groups so merged ranges and bidirectional exceptions agree.
+    pub(super) fn tcp_union(&self, reverse: bool) -> Option<Vec<u64>> {
+        let ports = self.0[0][usize::from(reverse)].as_ref()?;
+        let mut all = ports.fallback.clone();
+        for group in &ports.groups { all.union(&group.members); }
+        Some(all.0)
+    }
+
+    pub(super) fn stream(&self, server: u16, reverse: bool) -> Option<(&[u64], Option<&Index>)> {
+        Some(self.0[0][usize::from(reverse)].as_ref()?.lookup(server))
+    }
+
+    pub(super) fn packet(&self, proto: Protocol, reverse: bool, ports: [u16; 2])
+            -> Option<(&[u64], Option<&Index>)> {
+        let transport = match proto {
+            Protocol::Tcp => 0,
+            Protocol::Udp => 1,
+            _ => return None,
+        };
+        Some(self.0[transport][usize::from(reverse)].as_ref()?.lookup(ports[usize::from(!reverse)]))
+    }
+}
+
+pub(super) struct Interval {
+    pub start: u16,
+    pub end: u16,
+    pub members: Vec<usize>,
+    pub score: usize,
+}
+
+pub(super) fn intervals(rules: &[Rule], proto: Protocol, reverse: bool, settings: &Settings) -> Vec<Interval> {
+    let plan = Ports::build(rules, proto, reverse, settings, false).unwrap();
+    let mut result = Vec::new();
+    let mut merged = None;
+    for range in plan.groups {
+        let interval = Interval { start: range.start, end: range.end,
+            members: range.members.ranks().collect(), score: range.score };
+        if range.start == 0 && range.end == u16::MAX {
+            merged = Some(interval);
+        } else {
+            result.push(interval);
+        }
+    }
+    result.sort_by_key(|g| (std::cmp::Reverse((g.score, g.members.len())), g.start));
+    result.extend(merged);
+    result
+}
+
+#[cfg(test)]
+mod tests;

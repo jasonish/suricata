@@ -310,6 +310,22 @@ pub fn parse_rpc(start_i: &[u8], complete: bool) -> IResult<&[u8], RpcPacket<'_>
     Ok((i, packet))
 }
 
+/// NFS response detection. Return zero while the RPC header is
+/// incomplete, one for a match and minus one for a rejected response.
+pub fn probe_rpc_reply(bytes: &[u8]) -> i32 {
+    let matches = match parse_rpc_reply(bytes, false) {
+        Ok((_, r)) => (24..=35000).contains(&r.hdr.frag_len) && r.hdr.msgtype == 1 &&
+            r.reply_state == 0 && r.accept_state == 0,
+        Err(nom7::Err::Incomplete(_)) => match parse_rpc_packet_header(bytes) {
+            Ok((_, h)) => (24..=35000).contains(&h.frag_len) && h.msgtype == 1 && h.xid != 0,
+            Err(nom7::Err::Incomplete(_)) => return 0,
+            Err(_) => false,
+        },
+        Err(_) => false,
+    };
+    if matches { 1 } else { -1 }
+}
+
 /// Parse reply RPC record.
 ///
 /// Can be called from 2 paths:

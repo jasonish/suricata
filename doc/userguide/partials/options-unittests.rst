@@ -1,25 +1,11 @@
-.. Options for developers - unittests.
+The Cargo distribution runs the unit suite through the workspace test
+harness. From the repository root, run all tests or filter by name.
 
-.. option:: -u
+.. code-block:: sh
 
-   Run the unit tests and exit. Requires that Suricata be configured
-   with *--enable-unittests*.
+    cargo test
+    cargo test http
+    cargo test -- --list
 
-.. option:: -U, --unittest-filter=REGEX
-
-   With the -U option you can select which of the unit tests you want
-   to run. This option uses REGEX. Example of use: suricata -u -U
-   http
-
-.. option:: --list-unittests
-
-   Lists available unit tests.
-
-.. option:: --fatal-unittests
-
-   Enables fatal failure on a unit test error. Suricata will exit
-   instead of continuing more tests.
-
-.. option:: --unittests-coverage
-
-   Display unit test coverage report.
+The reference engine's built-in test runner requires a separate
+unit-test build. The installed Cargo binaries do not contain that runner.

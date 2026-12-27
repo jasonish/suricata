@@ -26,53 +26,12 @@ jobs:
           key: commit-check-cargo
       - name: Install dependencies
         run: |
-          apt update
-          apt -y install \
-                libpcre2-dev \
-                build-essential \
-                autoconf \
-                automake \
-                cargo-1.89 \
-                curl \
-                git \
-                jq \
-                libtool \
-                libpcap-dev \
-                libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
-                libcap-ng-dev \
-                libcap-ng0 \
-                libmagic-dev \
-                libnetfilter-queue-dev \
-                libnetfilter-queue1 \
-                libnfnetlink-dev \
-                libnfnetlink0 \
-                libhiredis-dev \
-                libjansson-dev \
-                libevent-dev \
-                libevent-pthreads-2.1-7 \
-                libssl-dev \
-                make \
-                parallel \
-                pkg-config \
-                python3-yaml \
-                software-properties-common \
-                zlib1g \
-                zlib1g-dev
-      - run: echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - run: echo "/usr/lib/rust-1.89/bin" >> $GITHUB_PATH
-      - name: Installing sccache
-        run: |
-          (cd /tmp && curl -OL https://github.com/mozilla/sccache/releases/download/0.2.13/sccache-0.2.13-x86_64-unknown-linux-musl.tar.gz)
-          mkdir -p "$HOME/.cargo/bin"
-          (cd "$HOME/.cargo/bin" && tar xvf /tmp/sccache-0.2.13-x86_64-unknown-linux-musl.tar.gz --strip-components=1 --wildcards '*/sccache')
-          echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV
-      - name: Install cbindgen
-        run: |
-          cd $HOME/.cargo/bin
-          curl -OL https://github.com/eqrion/cbindgen/releases/download/v0.24.3/cbindgen
-          chmod 755 cbindgen
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cargo-1.89 git liblz4-dev \
+            libpcap-dev libpcre2-dev libxdp-dev pkg-config sccache
+          echo "/usr/lib/rust-1.89/bin" >> "$GITHUB_PATH"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
@@ -82,17 +41,14 @@ jobs:
       - name: Building all commits
         run: |
           echo "Building commits from ${GITHUB_BASE_REF}."
-          for rev in $(git rev-list --reverse origin/${GITHUB_BASE_REF}...); do
-              git checkout $rev
+          for rev in $(git rev-list --reverse "origin/${GITHUB_BASE_REF}..HEAD"); do
+              git checkout --detach "$rev"
               echo "Building rev ${rev}" | tee -a build_log.txt
-              ./autogen.sh >> build_log.txt 2>&1
-              CC="sccache gcc" ./configure --enable-warnings --enable-unittests --disable-lua >> build_log.txt 2>&1
-              if ! make -j2 >> build_log.txt 2>&1; then
+              if ! cargo build --locked -j 2 >> build_log.txt 2>&1; then
                   echo "::error ::Failed to build rev ${rev}"
                   tail -n 50 build_log.txt
                   exit 1
               fi
-              make -ik distclean > /dev/null
           done
       - run: sccache -s
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

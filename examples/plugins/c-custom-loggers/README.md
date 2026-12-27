@@ -1,5 +1,15 @@
 # Example Custom Logging Plugin
 
+[Rust engine build and migration instructions](../../../engine/INTEGRATIONS.md)
+
+The standalone packet keyword example in [packet-keyword.c](packet-keyword.c)
+provides example.ttl and example.dport. See the
+[packet keyword API](../../../engine/INTEGRATIONS.md#packet-keywords) for use
+and ownership. The Rust engine integration check also loads these callbacks
+with the logger and an EVE destination in one shared object.
+
+## Legacy build
+
 This is an example of a low level logging plugin.
 
 Currently implemented are packet and flow loggers.

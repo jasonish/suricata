@@ -2,14 +2,15 @@
 Unit tests - Rust
 *****************
 
-Rust tests with Cargo check
-===========================
+Running tests with Cargo
+========================
 
-Rust offers a built-in tool for running unit and integration tests. To do so, one makes usage of:
+Run Cargo from the repository root. The optional filter matches part
+of a test name.
 
-.. code-block:: rust
+.. code-block:: sh
 
-    cargo test [options][testname][-- test-options]
+    cargo test [OPTIONS] [TESTNAME] [-- TEST-OPTIONS]
 
 `The Cargo Book <https://doc.rust-lang.org/cargo/commands/cargo-test.html>`_ explains all options in more detail.
 

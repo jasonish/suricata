@@ -1,9 +1,5 @@
 #!/bin/bash
 
-# Serves for Ubuntu/Debian docs and is verified by Github Actions
-
 # install-guide-documentation tag start: Minimal dependencies
-sudo apt -y install autoconf automake build-essential cargo \
-    libjansson-dev libpcap-dev libpcre2-dev libtool \
-    libyaml-dev make pkg-config rustc zlib1g-dev
+sudo apt -y install build-essential libpcap-dev libpcre2-dev pkg-config zlib1g-dev
 # install-guide-documentation tag end: Minimal dependencies

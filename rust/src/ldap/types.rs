@@ -191,6 +191,20 @@ pub fn ldap_is_request(message: &LdapMessage) -> bool {
     }
 }
 
+pub(crate) fn get_ldap_result_code(response: &LdapMessage) -> Option<u32> {
+    return match &response.protocol_op {
+        ProtocolOp::BindResponse(resp) => Some(resp.result.result_code.0),
+        ProtocolOp::SearchResultDone(resp) => Some(resp.result_code.0),
+        ProtocolOp::ModifyResponse(resp) => Some(resp.result.result_code.0),
+        ProtocolOp::AddResponse(resp) => Some(resp.result_code.0),
+        ProtocolOp::DelResponse(resp) => Some(resp.result_code.0),
+        ProtocolOp::ModDnResponse(resp) => Some(resp.result_code.0),
+        ProtocolOp::CompareResponse(resp) => Some(resp.result_code.0),
+        ProtocolOp::ExtendedResponse(resp) => Some(resp.result.result_code.0),
+        _ => None,
+    };
+}
+
 pub fn ldap_is_response(message: &LdapMessage) -> bool {
     // it is either a response or a request
     return !ldap_is_request(message);

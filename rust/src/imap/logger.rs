@@ -23,42 +23,7 @@ use crate::imap::imap::ImapTransaction;
 use crate::imap::parser::{ImapCommand, ImapMessage, ImapMessageType};
 use crate::jsonbuilder::{JsonBuilder, JsonError};
 
-const REDACTED: &[u8] = b"<redacted>";
-
-fn log_request_line(
-    request: &ImapMessage, suppress_continuation_data: bool,
-) -> Option<Cow<'_, [u8]>> {
-    if request.raw_line.is_empty() {
-        return None;
-    }
-
-    let tag = request.tag.as_deref().unwrap_or_default();
-    match &request.message {
-        ImapMessageType::ContinuationData if suppress_continuation_data => None,
-        ImapMessageType::Command {
-            command: ImapCommand::Login,
-            arguments,
-            ..
-        } if !arguments.is_empty() => {
-            Some(Cow::Owned([tag, b" LOGIN ".as_slice(), REDACTED].concat()))
-        }
-        ImapMessageType::Command {
-            command: ImapCommand::Authenticate,
-            arguments,
-            ..
-        } if arguments.len() > 1 => Some(Cow::Owned(
-            [
-                tag,
-                b" AUTHENTICATE ".as_slice(),
-                arguments[0].as_slice(),
-                b" ".as_slice(),
-                REDACTED,
-            ]
-            .concat(),
-        )),
-        _ => Some(Cow::Borrowed(request.raw_line.as_slice())),
-    }
-}
+include!("redact.rs");
 
 fn log_imap(tx: &ImapTransaction, js: &mut JsonBuilder) -> Result<(), JsonError> {
     js.open_object("imap")?;

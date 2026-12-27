@@ -18,21 +18,17 @@
 // Author: Frank Honza <frank.honza@dcso.de>
 
 use super::ike::ALPROTO_IKE;
-use super::ipsec_parser::IkeV2Transform;
-use super::parser::AttributeType;
+use super::sa::{ike_detect_chosen_sa_parse_aux, DetectIkeChosenSa};
 use crate::core::{STREAM_TOCLIENT, STREAM_TOSERVER};
 use crate::detect::uint::{
-    detect_match_uint, detect_parse_uint, DetectUintData, SCDetectU32Free, SCDetectU32Parse,
+    detect_match_uint, DetectUintData, SCDetectU32Free, SCDetectU32Parse,
     SCDetectU8Free, SCDetectU8Parse,
 };
 use crate::detect::{
-    helper_keyword_register_multi_buffer, helper_keyword_register_sticky_buffer, EnumString,
+    helper_keyword_register_multi_buffer, helper_keyword_register_sticky_buffer,
     SigTableElmtStickyBuffer, SIGMATCH_INFO_UINT32, SIGMATCH_INFO_UINT8,
 };
 use crate::ike::ike::*;
-use nom8::bytes::complete::take_while;
-use nom8::combinator::map_opt;
-use nom8::{AsChar, Parser};
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
@@ -111,23 +107,6 @@ unsafe extern "C" fn ike_tx_get_spi_responder(
     return true;
 }
 
-#[derive(Debug, PartialEq)]
-struct DetectIkeChosenSa {
-    attribute: AttributeType,
-    value: DetectUintData<u32>,
-}
-
-fn ike_detect_chosen_sa_parse_aux(i: &str) -> Option<DetectIkeChosenSa> {
-    let (i, attribute) = map_opt(
-        take_while::<_, &str, nom8::error::Error<_>>(|c: char| c.is_alpha() || c == '_'),
-        |s: &str| AttributeType::from_str(s),
-    )
-    .parse(i)
-    .ok()?;
-    let (_i, value) = detect_parse_uint(i).ok()?;
-    Some(DetectIkeChosenSa { attribute, value })
-}
-
 unsafe fn ike_detect_chosen_sa_parse(
     str: *const std::os::raw::c_char,
 ) -> *mut std::os::raw::c_void {
@@ -173,55 +152,7 @@ unsafe extern "C" fn ike_detect_chosen_sa_match(
     let tx = cast_pointer!(tx, IKETransaction);
     let ctx = cast_pointer!(ctx, DetectIkeChosenSa);
 
-    if tx.ike_version == 1 {
-        if !tx.hdr.ikev1_transforms.is_empty() {
-            // there should be only one chosen server_transform, check event
-            if let Some(server_transform) = tx.hdr.ikev1_transforms.first() {
-                for attr in server_transform {
-                    if attr.attribute_type == ctx.attribute {
-                        if let Some(numeric_value) = attr.numeric_value {
-                            if detect_match_uint(&ctx.value, numeric_value) {
-                                return 1;
-                            }
-                            return 0;
-                        }
-                    }
-                }
-            }
-        }
-    } else if tx.ike_version == 2 {
-        for attr in tx.hdr.ikev2_transforms.iter() {
-            match attr {
-                IkeV2Transform::Encryption(e) if ctx.attribute == AttributeType::AlgEnc => {
-                    if detect_match_uint(&ctx.value, e.0.into()) {
-                        return 1;
-                    }
-                    return 0;
-                }
-                IkeV2Transform::Auth(e) if ctx.attribute == AttributeType::AlgAuth => {
-                    if detect_match_uint(&ctx.value, e.0.into()) {
-                        return 1;
-                    }
-                    return 0;
-                }
-                IkeV2Transform::PRF(ref e) if ctx.attribute == AttributeType::AlgPrf => {
-                    if detect_match_uint(&ctx.value, e.0.into()) {
-                        return 1;
-                    }
-                    return 0;
-                }
-                IkeV2Transform::DH(ref e) if ctx.attribute == AttributeType::AlgDh => {
-                    if detect_match_uint(&ctx.value, e.0.into()) {
-                        return 1;
-                    }
-                    return 0;
-                }
-                _ => (),
-            }
-        }
-    }
-
-    return 0;
+    ctx.matches(tx) as c_int
 }
 
 unsafe extern "C" fn ike_detect_chosen_sa_free(_de: *mut DetectEngineCtx, ctx: *mut c_void) {
@@ -599,39 +530,4 @@ unsafe extern "C" fn ike_vendor_setup(
         return -1;
     }
     return 0;
-}
-
-#[cfg(test)]
-mod tests {
-
-    use super::*;
-    use crate::detect::uint::DetectUintMode;
-
-    #[test]
-    fn test_ike_detect_chosen_sa_parse_aux() {
-        let r0 = ike_detect_chosen_sa_parse_aux("alg_hash=2").unwrap();
-        assert_eq!(
-            r0,
-            DetectIkeChosenSa {
-                attribute: AttributeType::AlgHash,
-                value: DetectUintData::<u32> {
-                    mode: DetectUintMode::DetectUintModeEqual,
-                    arg1: 2,
-                    arg2: 0,
-                },
-            }
-        );
-        let r1 = ike_detect_chosen_sa_parse_aux("alg_hash!=2").unwrap();
-        assert_eq!(
-            r1,
-            DetectIkeChosenSa {
-                attribute: AttributeType::AlgHash,
-                value: DetectUintData::<u32> {
-                    mode: DetectUintMode::DetectUintModeNe,
-                    arg1: 2,
-                    arg2: 0,
-                },
-            }
-        );
-    }
 }

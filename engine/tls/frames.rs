@@ -1,0 +1,329 @@
+//! Track TLS frame boundaries independently of handshake reassembly.
+//! A passive ACK can parse records for the opposite direction. Hold them
+//! for the next packet in their own direction or the final flow flush.
+use super::{word, Flow, Selection, Sink, Stats};
+use crate::frames::record::{Record, MAX_PENDING};
+use crate::frames::Event;
+use crate::stream::frame::{PREVIEW, WINDOW};
+use std::io;
+
+pub const TYPES: &[&str] = &["stream", "pdu", "hdr", "data", "alert", "heartbeat", "ssl2.hdr", "ssl2.pdu"];
+
+#[derive(Default)]
+pub(super) struct Frames {
+    inline: bool,
+    left: u64,
+    selective: bool,
+    stream: bool,
+    pub(super) observe_stream: bool,
+    inspect_stream: bool,
+    updated: bool,
+    next: u64,
+    pending: Vec<Record>,
+    retained: usize,
+    preview: Vec<u8>,
+    // Stream offsets stay relative to TCP even after STARTTLS.
+    origin: u64,
+    end: u64,
+    // The handshake parser can return zero after delivering several
+    // record headers. Keep its cursor separate from the next TLS header.
+    consumed: u64,
+    progress: u64,
+    record: u64,
+    closed: bool,
+    abandoned: bool,
+    failed: bool,
+    logged: bool,
+    missing_from: Option<u64>,
+}
+
+impl Frames {
+    pub fn new(log: bool, rules: Selection<'_>, origin: u64, inline: bool) -> Self {
+        let inspect_stream = rules.tls_frames().any(|r| r.tls_frame == Some("stream"));
+        Self { origin, inline, selective: !log, stream: log || inspect_stream, inspect_stream,
+            observe_stream: inspect_stream, ..Self::default() }
+    }
+
+    pub(super) fn payload_progress(&self) -> (u64, Option<u64>) {
+        // The TLS parser has consumed the header even if it needs
+        // the complete handshake body before decoding the message.
+        let header = self.end.min(self.record + 5);
+        let progress = self.origin + self.progress.max(self.consumed).max(header);
+        let oldest = if self.stream { Some(self.origin) } else {
+            self.pending.iter().find(|r| r.offset + r.length > progress).map(|r| r.offset)
+        };
+        (progress, oldest)
+    }
+
+    // A reset can leave unacknowledged bytes available for the final
+    // detection pass after the logger has lost its stream view. Keep the
+    // match data separate from the missing-byte label.
+    pub fn reset_tail(&mut self) { self.missing_from = Some(self.origin + self.end); }
+
+    pub fn close(&mut self) { self.closed = true; }
+
+    pub fn fail(&mut self) {
+        if self.inline { self.failed = true; }
+        else { self.abandon(); }
+    }
+
+    pub fn abandon(&mut self) {
+        *self = Self { abandoned: true, ..Self::default() };
+    }
+
+    fn push(&mut self, kind: &'static str, offset: u64, length: usize, rules: Selection<'_>) {
+        let inspect = rules.tls_frames().any(|r| r.tls_frame == Some(kind));
+        if self.selective && !inspect { return }
+        self.next += 1;
+        if self.pending.len() >= MAX_PENDING { return }
+        let id = self.next + u64::from(!self.selective || self.stream);
+        self.pending.push(Record::new(id, kind, self.origin + offset, length as u64, inspect));
+    }
+
+    pub fn records(&mut self, data: &[u8], consumed: usize, rules: Selection<'_>) {
+        if self.abandoned { return }
+        let base = self.consumed;
+        self.consumed += consumed as u64;
+        let received = base + data.len() as u64;
+        let before = self.end;
+        // A partial handshake body is redelivered with the header. Open
+        // each frame once and suppress updates until that body is ready.
+        while self.record >= base && self.record < received {
+            let start = self.record;
+            let input = &data[(start - base) as usize..];
+            let seen = self.end.saturating_sub(start) as usize;
+            if input.len() <= seen { break }
+            if let Some((head, n)) = (input.len() >= 2).then(|| super::ssl2_record(input)).flatten() {
+                let len = head + n;
+                if len < head + 1 || input.len() < len { break }
+                self.push("ssl2.hdr", start, head + 1, rules);
+                self.push("ssl2.pdu", start, len, rules);
+                self.record += len as u64;
+                self.end = self.record;
+                continue
+            }
+            if !matches!(input[0], 20..=24) { break }
+            if seen == 0 { self.push("hdr", start, 5, rules); }
+            if input.len() < 5 {
+                self.end = received;
+                break
+            }
+            if input[1] != 3 { break }
+            let body = usize::from(word(&input[3..]));
+            let len = body + 5;
+            if seen < 5 {
+                self.push("pdu", start + seen as u64, len - seen, rules);
+            }
+            if input[0] != 23 && input.len() < len {
+                if seen < 5 { self.end = received; }
+                break
+            }
+            // Application data is streamed. Each new part starts a
+            // data frame carrying the original declared body length.
+            let part = if input[0] == 23 { 5.max(seen) } else { 5 };
+            if part < len && input.len() > part {
+                let offset = start + part as u64;
+                self.push("data", offset, body, rules);
+                match input[0] {
+                    21 => self.push("alert", offset, body, rules),
+                    24 => self.push("heartbeat", offset, body, rules),
+                    _ => {}
+                }
+            }
+            self.end = received.min(start + len as u64);
+            // Application data advances on each delivery, even if
+            // the record cursor still points at a buffered header.
+            self.progress = self.end;
+            if input.len() < len { break }
+            self.record = self.end;
+        }
+        if self.end <= before { return }
+        self.updated = true;
+        let first = before.saturating_sub(base) as usize;
+        let new = &data[first..(self.end - base) as usize];
+        if !self.selective && !self.inspect_stream && !self.logged {
+            self.preview.extend_from_slice(&new[..new.len().min(PREVIEW - self.preview.len())]);
+        }
+        for report in &mut self.pending {
+            report.append(self.origin + base, &data[..(self.end - base) as usize], &mut self.retained);
+        }
+    }
+
+    pub fn flush(&mut self, flow: &mut Flow, reverse: bool, number: Option<u64>, rules: Selection<'_>,
+                 counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        if self.abandoned { return Ok(()) }
+        let dir = usize::from(reverse);
+        let peer_reset = !self.inline && number.is_some() &&
+            flow.session.previous == Some("closed") && flow.session.received_reset(dir);
+        if peer_reset {
+            // A FIN following a reset can still leave a pending
+            // record. EOF drains that tail with the previous reports.
+            if flow.flags[dir] & 1 != 0 && !self.inspect_stream &&
+                    flow.streams[dir].as_ref().is_some_and(|s| !s.pending().is_empty()) {
+                return Ok(())
+            }
+            self.logged = true;
+            self.preview.clear();
+        }
+        let complete = number.is_none() || self.closed;
+        if let Some(stream) = flow.streams[dir].as_ref().filter(|_| complete) {
+            if stream.at_depth() {
+                // Reassembly has discarded the partial region at the
+                // depth limit before the final frame logger runs.
+                self.left = stream.consumed + stream.pending().len() as u64;
+            } else if self.consumed + stream.pending().len() as u64 > self.end && !self.failed {
+                // A split handshake still waiting for its declared
+                // length has no further parser callback at EOF.
+                let tail = stream.pending();
+                let start = self.end.saturating_sub(self.consumed) as usize;
+                if !self.selective && !self.inspect_stream && !self.logged {
+                    self.preview.extend_from_slice(&tail[start..tail.len().min(start + PREVIEW - self.preview.len())]);
+                }
+                for report in &mut self.pending {
+                    report.append(self.origin + self.consumed, tail, &mut self.retained);
+                }
+            }
+        }
+        let end = self.origin + self.end;
+        // A partial handshake can have a header and a declared
+        // length without advancing the parser past the record.
+        let progress = self.origin + self.progress.max(self.consumed);
+        let ready = |report: &Record| report.ready(progress, complete || self.failed);
+        let updated = std::mem::take(&mut self.updated) || complete || peer_reset;
+        let right = flow.streams[dir].as_ref().map_or(end, |s| {
+            (s.consumed + s.pending().len() as u64).max(end)
+        });
+        let mut preview = None;
+        if self.inspect_stream {
+            if updated {
+                let end = if self.failed { number.map(crate::frames::End::ParserError) }
+                    else if peer_reset { Some(crate::frames::End::Partial) }
+                    else { complete.then_some(crate::frames::End::Timeout) };
+                preview = crate::frames::inspect_stream_end(flow, dir, "tls", end, rules.ranked_tls_frames());
+            } else if let Some(stream) = &mut flow.streams[dir] {
+                stream.slide_frame(flow.progress[1 - dir].last_ack());
+            }
+        } else if self.stream && self.end > 0 && !self.logged && (progress - self.origin >= WINDOW || complete || self.failed) {
+            self.logged = true;
+            let length = right - self.origin;
+            let mut stream = Record::new(1, "stream", self.origin, length, false);
+            stream.bytes = std::mem::take(&mut self.preview);
+            stream.complete = complete && !self.failed;
+            self.pending.insert(0, stream);
+        }
+        // Alert priority precedes frame order for records in one delivery.
+        for (index, rule) in rules.ranked_tls_frames() {
+            if let Some(view) = preview.as_ref().filter(|v| v.matches.binary_search(&index).is_ok()) {
+                if rule.frame_alert(flow, reverse, counts) {
+                    output.application_frame(Event { flow, protocol: "tls", number, reverse,
+                        frame: view.frame(), rule: Some(rule) })?;
+                }
+            }
+            if !updated || rule.tls_frame == Some("stream") { continue }
+            for report in &self.pending {
+                if rule.tls_frame != Some(report.kind) { continue }
+                let Some(start) = report.window(self.inline) else { continue };
+                if !rule.matches_frame_window(flow, reverse, &report.bytes[start..], start) { continue }
+                if !rule.frame_alert(flow, reverse, counts) { continue }
+                let mut marked = Vec::new();
+                let frame = report.view(self.left, right, self.missing_from, &mut marked);
+                output.application_frame(Event { flow, protocol: "tls", number, reverse, frame, rule: Some(rule) })?;
+            }
+        }
+        if !self.selective {
+            if let Some(view) = preview.filter(|v| v.log) {
+                output.application_frame(Event { flow, protocol: "tls", number, reverse,
+                    frame: view.frame(), rule: None })?;
+            }
+            for report in self.pending.iter().filter(|r| ready(r)) {
+                let mut marked = Vec::new();
+                let frame = report.view(self.left, right, self.missing_from, &mut marked);
+                let mut preview = Vec::new();
+                let frame = if report.kind == "stream" && self.missing_from.is_none() {
+                    frame.acknowledged(flow, usize::from(reverse), &mut preview)
+                } else { frame };
+                output.application_frame(Event { flow, protocol: "tls", number, reverse, frame, rule: None })?;
+            }
+        }
+        self.pending.retain_mut(|report| !complete && !self.failed && !peer_reset && report.keep(progress, self.inline, updated));
+        crate::frames::record::slide(flow, dir, progress, &mut self.left);
+        self.retained = self.pending.iter().map(|report| report.bytes.len()).sum();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_handshake_reuses_the_header_and_its_wire_offset() {
+        let mut side = Frames::new(true, Default::default(), 31, false);
+        let bytes = [22, 3, 3, 0, 4, 1, 2, 3, 4];
+        side.records(&bytes[..6], 0, Default::default());
+        assert_eq!(side.pending.len(), 2);
+        assert!(side.pending[0].complete);
+        assert!(!side.pending[1].complete);
+        side.updated = false;
+        for len in [6, 7, 8] { side.records(&bytes[..len], 0, Default::default()); }
+        assert!(!side.updated);
+        side.records(&bytes, bytes.len(), Default::default());
+        assert_eq!(side.pending.len(), 3);
+        assert_eq!(side.pending[1].bytes, bytes);
+        assert_eq!(side.pending[2].offset, 36);
+        assert_eq!(side.pending[2].bytes, [1, 2, 3, 4]);
+        assert_eq!(side.preview, bytes);
+    }
+
+    #[test]
+    fn continuation_frames_keep_the_original_body_length() {
+        let mut side = Frames::default();
+        let bytes = [23, 3, 3, 0, 4, 1, 2, 3, 4];
+        side.records(&bytes[..6], 0, Default::default());
+        side.records(&bytes[..6], 0, Default::default());
+        side.records(&bytes, bytes.len(), Default::default());
+        assert_eq!(side.pending.len(), 4);
+        assert_eq!(side.pending[2].bytes, [1, 2, 3, 4]);
+        let part = &side.pending[3];
+        assert_eq!((part.offset, part.length, part.complete), (6, 4, false));
+        assert_eq!(part.bytes, [2, 3, 4]);
+        side.records(&[23, 3, 3, 0, 1, 7], 6, Default::default());
+        assert!(side.pending[3].complete);
+        assert_eq!(side.pending[3].bytes, [2, 3, 4, 23]);
+        assert_eq!(side.pending[4].offset, 9);
+    }
+
+    #[test]
+    fn receipt_and_passive_inspection_have_separate_edges() {
+        let mut side = Frames::default();
+        side.records(&[23, 3, 3, 0, 4, 1, 2], 0, Default::default());
+        let frame = &mut side.pending[2];
+        frame.inspect = true;
+        assert_eq!(frame.window(false), None);
+        assert_eq!(frame.window(true), Some(0));
+        let mut marked = Vec::new();
+        let view = frame.view(6, 9, None, &mut marked);
+        assert!(view.complete);
+        assert_eq!(view.bytes, b"[4 bytes missing]");
+        assert_eq!(frame.bytes, [1, 2]);
+        side.abandon();
+        side.records(&[23, 3, 3, 0, 1, 7], 6, Default::default());
+        assert!(side.pending.is_empty());
+        assert_eq!(side.retained, 0);
+    }
+
+    #[test]
+    fn frames_keep_wire_offsets_and_count_omitted_previews() {
+        let mut side = Frames::default();
+        side.records(&[22, 3, 3, 0, 2, 0, 1, 21, 3, 3, 0, 1, 2], 13, Default::default());
+        assert_eq!(side.pending.len(), 7);
+        assert_eq!(side.pending[1].id, 3);
+        assert_eq!(side.pending[4].offset, 7);
+        assert_eq!(side.pending[6].kind, "alert");
+        assert_eq!(side.pending[6].bytes, [2]);
+        for _ in 0..1024 { side.records(&[23, 3, 3, 0, 1, 1], 6, Default::default()); }
+        assert_eq!(side.pending.len(), MAX_PENDING);
+        assert_eq!(side.next, 7 + 3 * 1024);
+        assert_eq!(side.preview.len(), PREVIEW);
+    }
+}

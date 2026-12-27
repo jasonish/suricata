@@ -23,3 +23,6 @@ pub mod detect;
 pub mod load_interfaces;
 pub mod log;
 pub mod parser;
+mod wire;
+#[cfg(test)]
+mod samples;

@@ -17,12 +17,10 @@
 
 // written by Pierre Chifflier  <chifflier@wzdftpd.net>
 
-use crate::applayer::*;
-use crate::direction::Direction;
+use super::{Direction, IKEState, IKETransaction, IkeEvent};
 use crate::ike::ipsec_parser::*;
 
 use super::ipsec_parser::IkeV2Transform;
-use crate::ike::ike::{IKEState, IKETransaction, IkeEvent};
 use crate::ike::parser::IsakmpHeader;
 use ipsec_parser::{IkeExchangeType, IkePayloadType, IkeV2Header};
 
@@ -93,7 +91,7 @@ impl Default for Ikev2Container {
 
 pub fn handle_ikev2(
     state: &mut IKEState, current: &[u8], isakmp_header: IsakmpHeader, direction: Direction,
-) -> AppLayerResult {
+) {
     let hdr = IkeV2Header {
         init_spi: isakmp_header.init_spi,
         resp_spi: isakmp_header.resp_spi,
@@ -168,7 +166,6 @@ pub fn handle_ikev2(
         }
     }
     state.transactions.push(tx);
-    return AppLayerResult::ok();
 }
 
 fn add_proposals(
@@ -246,10 +243,7 @@ fn add_proposals(
             }
         }
         // Rule 2: check if no DH was proposed
-        if !transforms.iter().any(|x| match *x {
-            IkeV2Transform::DH(_) => true,
-            _ => false,
-        }) {
+        if !transforms.iter().any(|x| matches!(x, IkeV2Transform::DH(_))) {
             SCLogDebug!("No DH transform found");
             tx.set_event(IkeEvent::WeakCryptoNoDh);
         }

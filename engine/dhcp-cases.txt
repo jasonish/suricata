@@ -1,0 +1,9 @@
+/dhcp-eve-extended
+/dhcp-eve-extended-option-60
+/dhcp-malformed-options
+/dhcp-option-52-overload
+/dhcp-option-52-overload-both
+/dhcp-pad-leasetime
+/dhcp-request-flood
+/dhcp-time-option-length
+/output-eve-dhcp-01

@@ -1,0 +1,157 @@
+"""Compare rule decisions, alert delivery and final packet counters."""
+from pathlib import Path
+import json
+import subprocess
+import sys
+import tempfile
+
+from replay_corpus import SETTINGS
+
+
+# Single-worker runs keep the tunnel root and its children in order.
+FW = "firewall/ruletype-firewall-"
+IPS = "--simulate-ips -k none"
+PICKUP = "--set stream.midstream=true"
+BROWSER = "../eve-metadata-01-alert/80000000-037-PTP_Example_IPv4_HTTP_Session-PUBLIC-tp-01-TEST1.pcap"
+CASES = [
+    ("alert-max/alert-max-default", "input.pcap", ""),
+    ("cond-log-dns-dig", "input.pcap", ""),
+    # In AutoFP either of the first two independently scheduled
+    # flows can cross the distinct port threshold. With one worker
+    # the exact packet and the number of alerts must agree.
+    ("detection_filter-distinct-dstport", "input.pcap", ""),
+    ("detection_filter-distinct-dstport-no-dups", "input.pcap", ""),
+    ("detection_filter-distinct-srcport", "input.pcap", ""),
+    ("detection_filter-distinct-srcport-no-dups", "input.pcap", ""),
+    ("cond-log-http-testmyids", "../flowbit-oring/input.pcap", ""),
+    ("eve-metadata", "testmyids.pcap", ""),
+    ("eve-metadata-02-pass", BROWSER, PICKUP),
+    ("eve-metadata-03-noalert", BROWSER, PICKUP),
+    ("flowint-add-overflow", "../tls/tls-subjectaltname/input.pcap", "-k none"),
+    ("transform-base64-7296", "input.pcap", "-k none"),
+    ("tls/tls-fingerprint-alert", "input.pcap", ""),
+    ("tls-extra-alert", "input.pcap", IPS),
+    ("bug-2576-02-ips", "temp1.pcap", "--simulate-ips"),
+    ("bug-8336-04-ips-bypass", "../bug-8336-01-default-track-only/input.pcap",
+        IPS + " --set app-layer.protocols.tls.encryption-handling=bypass"),
+    ("ssh-bypass-flush", "../ssh-ips-drop-flush/input.pcap", IPS),
+    ("ssh-ips-drop-flush", "input.pcap", IPS),
+    ("ssh-pre-stream-drop-flush", "../ssh-ips-drop-flush/input.pcap", IPS),
+    (FW + "39-pre-stream", "../../tls/tls-random/input.pcap", "--simulate-ips"),
+    (FW + "40-pre-stream-wscale", "../../tls/tls-random/input.pcap", "--simulate-ips"),
+    (FW + "202-bypass-keyword-app-filter-pipelined-td-earlier-tx", "input.pcap", IPS),
+    (FW + "203-bypass-keyword-gre-stats", "input.pcap", IPS),
+    ("bug-9342", "../nfs3-lookup-overclaim-skip/input.pcap", "-k none"),
+]
+
+
+def run(binary, out, config, case):
+    name, capture, settings = case
+    source = Path("../../verify/master/tests", name).resolve()
+    out.mkdir()
+    if name == "bug-9342":
+        config = source / "suricata.yaml"
+    args = [Path(binary).resolve(), "-c", config, "-l", out, "--runmode", "single",
+            "--no-random", "--init-errors-fatal", "-r", source / capture, *settings.split()]
+    if name.startswith(FW):
+        args.extend(["--firewall-rules-exclusive", source / "firewall.rules"])
+        if (source / "td.rules").exists():
+            args.extend(["-S", source / "td.rules"])
+    elif name == "bug-9342":
+        args.append("--disable-detection")
+    else:
+        args.extend(["-S", source / ("1.rules" if capture == BROWSER else "test.rules")])
+    with (out / "log").open("wb") as log:
+        subprocess.run(args, cwd=source, stdout=log, stderr=subprocess.STDOUT, timeout=60, check=True)
+    events = []
+    stats = None
+    for row in (out / "eve.json").open():
+        event = json.loads(row)
+        kind = event["event_type"]
+        if kind == "stats":
+            stats = event["stats"]
+        elif kind in ("alert", "anomaly", "drop"):
+            alert = event.get("alert", {})
+            events.append((kind, event.get("pcap_cnt"), event.get("tx_id"), event.get("direction"),
+                           alert.get("signature_id"), alert.get("action"), event.get("anomaly"),
+                           event.get("drop", {}).get("reason")))
+    assert stats, (name, out)
+    counters = {k: stats.get(k) for k in ("ips", "firewall", "flow_bypassed", "pcap_log")}
+    counters.update({k: v for k, v in stats.get("detect", {}).items() if k.startswith("alert")})
+    return counters, events
+
+
+def filestore(root, binaries):
+    # Valid stores create their entire directory layout at startup,
+    # even in config test mode. An unretained file is still writable.
+    dirs = {"tmp"} | {f"{n:02x}" for n in range(256)}
+    cases = [(None, "1", 1), ("1", "1", 1), ("2", "0", 0), ("2", "1", 0),
+             ("2", "12KiB", 0), ("2", "4GiB", 1), ("2", "bad", 1), ("3", "1", 0)]
+    for i, (version, limit, status) in enumerate(cases):
+        config = root / f"store-{i}.yaml"
+        config.write_text("%YAML 1.1\n---\noutputs:\n  - file-store:\n      enabled: yes\n"
+                          + (f"      version: {version}\n" if version else "")
+                          + f"      max-open-files: {limit}\n      dir: nested/store\n")
+        for j, binary in enumerate(binaries):
+            out = root / f"store-{i}-{j}"
+            out.mkdir()
+            args = [binary, "-T", "-c", config, "-l", out, "--init-errors-fatal"]
+            p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
+            assert p.returncode == status, (args, p.stdout[-400:])
+            if status:
+                message = "File-store v1 has been removed" if version in (None, "1") else "file-store.max-open-files"
+                assert message in p.stdout, (args, p.stdout[-400:])
+            else:
+                assert {d.name for d in (out / "nested/store").iterdir() if d.is_dir()} == dirs
+    print(f"Matched {len(cases)} file-store versions, descriptor limits and startup layouts")
+
+
+def tls_legacy_settings(binaries, root, config):
+    # The legacy aliases apply only when the newer mode is absent.
+    protocol = "app-layer.protocols.tls."
+    obsolete = "tls.no-reassemble=yes"
+    direct = protocol + "no-reassemble="
+    handling = protocol + "encryption-handling="
+    modes = [
+        (), (handling + "bypass",), (obsolete,), (direct + "yes",),
+        (obsolete, direct + "no"), (direct + "yes", handling + "track-only"),
+        (direct + "yes", handling + "default"), (handling + "full",),
+        (obsolete, handling + "full"),
+    ]
+    results = []
+    for i, options in enumerate(modes):
+        settings = IPS + "".join(f" --set {v}" for v in options)
+        case = ("bug-8336-04-ips-bypass", "../bug-8336-01-default-track-only/input.pcap", settings)
+        a, b = [run(binary, root / f"tls-{i}-{j}", config, case) for j, binary in enumerate(binaries)]
+        assert a == b, (options, a, b)
+        results.append(a)
+    assert results[1] == results[2] == results[3] and results[0] != results[1]
+    assert results[0] == results[4] == results[5] == results[6]
+    assert results[7] == results[8]
+    print(f"Matched {len(modes)} TLS handling settings including legacy aliases")
+
+
+def check(reference, rust):
+    root = Path(tempfile.mkdtemp(dir="target", prefix="decisions.")).resolve()
+    print(root, flush=True)
+    filestore(root, (reference, rust))
+    config = root / "detection.yaml"
+    config.write_text(SETTINGS.replace("threaded: yes", "threaded: no").replace(
+        "[flow, stats]", "[alert, anomaly, stats, {drop: {flows: all}}]"))
+    tls_legacy_settings((reference, rust), root, config)
+    total = 0
+    for case in CASES:
+        name = Path(case[0]).name
+        left, a = run(reference, root / (name + "-reference"), config, case)
+        right, b = run(rust, root / (name + "-rust"), config, case)
+        assert left == right, (name, {k: (left.get(k), right.get(k)) for k in left.keys() | right.keys()
+                                      if left.get(k) != right.get(k)})
+        assert len(a) == len(b), (name, len(a), len(b))
+        for i, (first, second) in enumerate(zip(a, b)):
+            assert first == second, (name, i, first, second)
+        total += len(a)
+    print(f"Matched decision counters and {total} ordered alerts, anomalies and drops in {len(CASES)} cases")
+
+
+if __name__ == "__main__":
+    check(*sys.argv[1:])

@@ -1,0 +1,924 @@
+//! Protocol detection progress is directional. Rules can inspect both
+//! directions, including after an HTTP upgrade.
+use crate::decode::{Packet, Protocol};
+use crate::flow::Flow;
+use anyhow::{bail, ensure, Result};
+use serde_json::json;
+
+pub(crate) mod patterns;
+#[cfg(test)]
+mod sessions;
+
+/// Protocol detection ports use the same group, list and range syntax as
+/// signature ports. A transport can override the parser mode. For port
+/// registration the common detection-ports node takes precedence as a unit.
+#[derive(Clone, Default)]
+pub struct Probe {
+    destination: Option<std::sync::Arc<crate::header::Endpoint>>,
+    source: Option<std::sync::Arc<crate::header::Endpoint>>,
+    pub parse: bool,
+    pub default_ports: bool,
+}
+
+impl Probe {
+    pub(crate) fn port_node(config: &std::collections::BTreeMap<String, String>,
+                            app: &str, transport: &str) -> Option<String> {
+        let key = format!("app-layer.protocols.{app}");
+        let common = format!("{key}.detection-ports");
+        let local = format!("{key}.{transport}.detection-ports");
+        [common, local].into_iter().find(|prefix| {
+            config.contains_key(prefix) || config.range(format!("{prefix}.")..)
+                .next().is_some_and(|(name, _)| name.starts_with(&format!("{prefix}.")))
+        })
+    }
+
+    pub fn load(config: &std::collections::BTreeMap<String, String>, app: &str,
+                transport: &str, defaults: &str) -> Result<Self> {
+        // Dynamically loaded protocol names do not appear in the built-in
+        // transport registry. A registered probe defaults to parsing.
+        let key = format!("app-layer.protocols.{app}");
+        let mode = crate::config::ParserMode::read(config, &format!("{key}.{transport}.enabled"))?
+            .or(crate::config::ParserMode::read(config, &format!("{key}.enabled"))?)
+            .unwrap_or(crate::config::ParserMode::Parse);
+        if !mode.enabled() { return Ok(Self::default()) }
+        // SCAppLayerProtoDetectPPParseConfPorts chooses one node.
+        // An explicit node, including one with a YAML sequence rather
+        // than a scalar port expression, suppresses the default ports.
+        let node = Self::port_node(config, app, transport);
+        let value = |field| config.get(&format!("{}.{field}", node.as_ref()?)).map(String::as_str);
+        let endpoint = |ports: &str| -> Result<_> {
+            let list;
+            let ports = if ports.contains(',') && !ports.trim_start().starts_with('[') {
+                list = format!("[{ports}]");
+                &list
+            } else { ports };
+            Ok(std::sync::Arc::new(crate::header::Endpoint::probe(ports, config)?))
+        };
+        let sp = value("sp").or_else(|| value("toclient"));
+        let source = sp.map(endpoint).transpose()?;
+        let dp = value("dp").or_else(|| value("toserver"))
+            .or_else(|| (node.is_none() && !defaults.is_empty()).then_some(defaults));
+        Ok(Self { destination: dp.map(endpoint).transpose()?, source,
+            parse: mode == crate::config::ParserMode::Parse, default_ports: node.is_none() && !defaults.is_empty() })
+    }
+
+    pub fn enabled(&self) -> bool { self.destination.is_some() || self.source.is_some() }
+
+    fn direction(&self, src: std::net::IpAddr, dst: std::net::IpAddr, ports: [u16; 2]) -> bool {
+        self.destination.as_ref().is_some_and(|p| p.matches(dst, ports[1])) ||
+            self.source.as_ref().is_some_and(|p| p.matches(src, ports[0]))
+    }
+
+    pub fn accepts(&self, flow: &Flow) -> bool {
+        self.direction(flow.src, flow.dst, flow.ports)
+    }
+
+    fn pending(&self, flow: &Flow, bytes: u32, max_depth: u16) -> bool {
+        (max_depth == 0 || bytes <= u32::from(max_depth)) && self.accepts(flow)
+    }
+
+    pub fn response(&self, packet: &Packet, midstream: bool) -> bool {
+        self.source.as_ref().is_some_and(|p| p.matches(packet.src, packet.ports[0])) ||
+            (midstream && self.destination.as_ref().is_some_and(|p| p.matches(packet.src, packet.ports[0])))
+    }
+
+    pub fn accepts_midstream(&self, flow: &Flow, midstream: bool) -> bool {
+        if self.accepts(flow) { return true }
+        // Midstream detection tries the inverse tuple as well, including
+        // the first TCP segment when neither direction has been confirmed.
+        if midstream && (flow.proto == Protocol::Udp || flow.session.midstream) {
+            return self.direction(flow.dst, flow.src, [flow.ports[1], flow.ports[0]])
+        }
+        flow.proto == Protocol::Udp && flow.packets[0] == 0 && self.source.as_ref().is_some_and(|p| p.matches(flow.dst, flow.ports[1]))
+    }
+}
+
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub(crate) enum App {
+    #[default]
+    Unknown, Failed, Dcerpc, Pgsql, Rdp, Rfb, Nfs, Ldap, Enip, Modbus, Dnp3, Template, Plugin(u16), Http, Ftp, FtpData, Imap, Smtp, Tls, Ssh, Smb, Dns, Llmnr, Mdns, Ntp, Snmp, Krb, Websocket, Telnet, Pop3, Ike, Quic, Dht, Dhcp, Tftp, Sip, Mqtt, Http2, HttpAny, Doh2,
+}
+
+impl App {
+    pub(crate) fn dns(kind: crate::dns::Kind) -> Self {
+        match kind {
+            crate::dns::Kind::Dns => Self::Dns,
+            crate::dns::Kind::Llmnr => Self::Llmnr,
+            crate::dns::Kind::Mdns => Self::Mdns,
+        }
+    }
+
+    pub(crate) fn datagram(proto: crate::datagram::Protocol) -> Self {
+        use crate::datagram::Protocol;
+        match proto {
+            Protocol::Ntp => Self::Ntp,
+            Protocol::Snmp => Self::Snmp,
+            Protocol::Dht => Self::Dht,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Plugin(_) => "plugin",
+            Self::Unknown => "unknown", Self::Failed => "failed", Self::Http => "http", Self::Http2 => "http2",
+            Self::HttpAny => "http_any", Self::Doh2 => "doh2", Self::Ftp => "ftp", Self::FtpData => "ftp-data",
+            Self::Dcerpc => "dcerpc", Self::Pgsql => "pgsql", Self::Rdp => "rdp", Self::Rfb => "rfb", Self::Nfs => "nfs", Self::Ldap => "ldap", Self::Enip => "enip", Self::Modbus => "modbus", Self::Dnp3 => "dnp3", Self::Template => "template", Self::Imap => "imap", Self::Smtp => "smtp", Self::Tls => "tls", Self::Ssh => "ssh", Self::Smb => "smb",
+            Self::Llmnr => "llmnr", Self::Mdns => "mdns", Self::Dns => "dns", Self::Ntp => "ntp", Self::Snmp => "snmp", Self::Krb => "krb5", Self::Websocket => "websocket", Self::Telnet => "telnet", Self::Pop3 => "pop3", Self::Ike => "ike", Self::Quic => "quic", Self::Dht => "bittorrent-dht", Self::Dhcp => "dhcp", Self::Tftp => "tftp",
+            Self::Sip => "sip", Self::Mqtt => "mqtt",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Event { Mismatch, OneDirection, WrongDirection, Skipped, Unexpected, NoTls }
+
+#[derive(Default)]
+pub struct Detection {
+    sides: [App; 2],
+    plugin: Option<std::sync::Arc<str>>,
+    original: App,
+    expected: App,
+    pub failed_change: Option<usize>,
+    counted_failure: bool,
+    pending_counter: App,
+    current: App,
+    probe_only: Option<App>,
+    websocket_wait: bool,
+    deferred_tls_request: bool,
+    pending: [bool; 2],
+    data: [bool; 2],
+    pub done: bool,
+    seen: u8,
+    events: u8,
+}
+
+/// Protocols which can identify a stream without allocating a parser.
+/// Keep the result until flow teardown, including across stream flushes.
+#[derive(Clone, Default)]
+pub(crate) struct DetectionOnly(Vec<App>);
+
+impl DetectionOnly {
+    pub fn load(config: &std::collections::BTreeMap<String, String>) -> Result<Self> {
+        use App::*;
+        let mut enabled = Vec::new();
+        for app in [Http, Http2, Ssh, Tls, Smtp, Smb, Mqtt, Dhcp, Tftp,
+                Dcerpc, Pgsql, Rdp, Rfb, Nfs, Ldap, Enip, Modbus, Dnp3, Template, Ftp,
+                Imap, Dns, Llmnr, Krb, Websocket, Telnet, Pop3, Sip] {
+            let tcp = !matches!(app, Dhcp | Tftp);
+            let mode = crate::config::transports(config, app.name())?[usize::from(tcp)];
+            if mode == crate::config::ParserMode::Detect { enabled.push(app); }
+        }
+        Ok(Self(enabled))
+    }
+
+    pub fn identify(&self, flow: &mut Flow, app: App, counts: &mut crate::driver::Stats) -> bool {
+        if !self.0.contains(&app) { return false }
+        if flow.detection.probe_only.is_none() {
+            flow.detection.probe_only = Some(app);
+            match app {
+                App::Http => counts.http_flows += 1,
+                App::Http2 => counts.h2_flows += 1,
+                App::Ssh => counts.ssh_flows += 1,
+                App::Tls => counts.tls += 1,
+                App::Smb => counts.smb_flows += 1,
+                App::Mqtt => counts.mqtt_flows += 1,
+                App::Dhcp => counts.dhcp_flows += 1,
+                App::Smtp => counts.smtp_flows += 1,
+                App::Tftp => counts.tftp_flows += 1,
+                _ => (),
+            }
+        }
+        true
+    }
+}
+
+impl Detection {
+    pub fn probe_only(&self) -> bool { self.probe_only.is_some() }
+
+    fn raise(&mut self, event: Event) {
+        let bit = 1 << event as u8;
+        if self.seen & bit == 0 {
+            self.seen |= bit;
+            self.events |= bit;
+        }
+    }
+
+    pub fn clear_events(&mut self) { self.events = 0; }
+    pub fn has_events(&self) -> bool { self.events != 0 }
+    pub fn has_event(&self, event: Event) -> bool { self.events & (1 << event as u8) != 0 }
+
+    pub fn starttls(&mut self, counts: &mut crate::driver::Stats) {
+        self.count_pending(counts);
+        *self = Self { original: App::Smtp, expected: App::Tls, ..Default::default() };
+    }
+
+    pub fn started_as_smtp(&self) -> bool { self.original == App::Smtp }
+    pub fn started_as_http(&self) -> bool { self.original == App::Http }
+
+    pub fn smtp_mismatch(&self) -> bool { self.sides == [App::Tls, App::Smtp] }
+
+    pub fn upgrading(&self) -> bool {
+        self.current == App::Unknown && self.expected != App::Unknown
+    }
+
+    pub fn finish_upgrade(&mut self, inline: bool) {
+        // EOF can identify unacknowledged data without producing a
+        // detection alert on any of the previously seen packets.
+        if self.current == App::Unknown {
+            if let Some(app) = self.probe_only { self.current = app; }
+        }
+        if self.failed_change.is_some() {
+            self.expected = App::Http2;
+            // Inline delivery has already exposed the complete upgrade
+            // to the parser. Only the new protocol is unresolved at EOF.
+            if inline {
+                self.original = App::Http;
+                self.finish_unknown(false);
+            } else {
+                self.original = App::Unknown;
+            }
+        }
+        if self.expected == App::Tls && self.current == App::Unknown {
+            self.finish_unknown(false);
+        }
+    }
+
+    pub fn tls_request_to_smtp(&mut self) {
+        self.current = App::Smtp;
+        self.sides = [App::Tls, App::Smtp];
+        self.raise(Event::Mismatch);
+    }
+
+    pub fn smtp_reply_to_tls(&mut self) {
+        self.current = App::Tls;
+        self.sides = [App::Tls, App::Smtp];
+        self.raise(Event::Mismatch);
+    }
+
+    fn label(&self, app: App) -> &str {
+        match app {
+            App::Plugin(_) => self.plugin.as_deref().unwrap_or("unknown"),
+            _ => app.name(),
+        }
+    }
+
+    pub fn protocols(&self) -> [std::borrow::Cow<'static, str>; 5] {
+        let expected = if self.original == App::Http && self.current == App::Http2 {
+            App::Http2
+        } else { self.expected };
+        [self.current, self.sides[0], self.sides[1], self.original, expected].map(|app| match app {
+            App::Plugin(_) => std::borrow::Cow::Owned(self.label(app).to_owned()),
+            _ => std::borrow::Cow::Borrowed(app.name()),
+        })
+    }
+
+    pub fn failed(&self) -> bool { self.current == App::Failed }
+
+    pub fn account_failure(&mut self, failed_upgrade: bool, counts: &mut crate::driver::Stats) {
+        if !self.counted_failure && (self.failed() || failed_upgrade) {
+            counts.failed_tcp += 1;
+            self.counted_failure = true;
+        }
+    }
+
+    // Creating a parser can precede protocol detection on the other
+    // stream by several packets. Only charge the flow once that stream
+    // has resolved, or when the parser receives a normal EOF.
+    pub(crate) fn identify_at_eof(&mut self, app: App) {
+        if self.current == App::Unknown { self.current = app; }
+    }
+
+    pub(crate) fn defer_counter(&mut self, app: App) {
+        self.pending_counter = app;
+    }
+
+    pub(crate) fn count_pending(&mut self, counts: &mut crate::driver::Stats) {
+        match std::mem::take(&mut self.pending_counter) {
+            App::Tls => counts.tls += 1,
+            App::Rdp => counts.rdp_flows += 1,
+            App::Rfb => counts.rfb_flows += 1,
+            App::Imap => counts.imap_flows += 1,
+            App::Mqtt => counts.mqtt_flows += 1,
+            App::Krb => counts.krb_flows[1] += 1,
+            App::Dns => counts.dns_flows[crate::dns::Kind::Dns.counter(1)] += 1,
+            App::Ftp => counts.ftp_flows += 1,
+            App::Smtp => counts.smtp_flows += 1,
+            App::Dnp3 => counts.dnp3_flows += 1,
+            App::Nfs => counts.nfs_flows[1] += 1,
+            App::Unknown => (),
+            _ => unreachable!(),
+        }
+    }
+
+    pub(crate) fn account_tcp(&mut self, counts: &mut crate::driver::Stats) {
+        self.account_failure(false, counts);
+        if self.pending_counter != App::Unknown && self.current == self.pending_counter &&
+                !self.sides.contains(&App::Unknown) {
+            self.count_pending(counts);
+        }
+    }
+
+    pub(crate) fn empty_transfer(&mut self) {
+        self.current = App::Failed;
+        self.sides = [App::FtpData; 2];
+        self.raise(Event::WrongDirection);
+    }
+
+    pub(crate) fn finish_unknown(&mut self, inline: bool) {
+        self.current = App::Failed;
+        self.sides = [App::Failed; 2];
+        self.pending = [true; 2];
+        self.done = inline;
+    }
+
+    pub fn different_response(&self) -> bool {
+        matches!(self.sides, [App::Http, App::Ssh | App::Dcerpc | App::Sip])
+    }
+
+    fn alien_response(&self) -> bool {
+        self.sides == [App::Http, App::Ssh]
+    }
+
+    pub(crate) fn side_complete(&self, dir: usize) -> bool { self.sides[dir] != App::Unknown }
+
+    pub fn failed_request(&self) -> bool { self.sides[0] == App::Failed }
+
+    pub fn failed_response(&self) -> bool { self.sides[1] == App::Failed }
+
+    // A UDP probe failure is directional. The peer may subsequently
+    // identify the protocol without a stream detection anomaly.
+    pub fn fail_datagram(&mut self, dir: usize) {
+        self.sides[dir] = App::Failed;
+        if self.sides == [App::Failed; 2] {
+            self.current = App::Failed;
+            self.done = true;
+        }
+    }
+
+    pub fn other_http_reply(&mut self, app: App) {
+        if self.sides[0] == App::Http && self.sides[1] == App::Unknown {
+            self.raise(Event::Mismatch);
+            self.sides[1] = app;
+            self.pending[1] = true;
+        }
+    }
+
+    pub fn fail_response(&mut self) -> bool {
+        self.raise(Event::OneDirection);
+        self.pending[1] = true;
+        std::mem::replace(&mut self.sides[1], App::Failed) != App::Failed
+    }
+
+    pub(crate) fn defer_tls_request(&mut self) {
+        self.deferred_tls_request = true;
+    }
+
+    pub fn fail_request(&mut self) { self.raise(Event::OneDirection); self.sides[0] = App::Failed; }
+
+    pub fn metadata(&self, event: &mut serde_json::Value) {
+        if let Some(name) = self.name() { event["app_proto"] = json!(name); }
+        if self.expected != App::Unknown && self.expected != self.current {
+            event["app_proto_expected"] = json!(self.label(self.expected));
+        }
+        if self.original != App::Unknown { event["app_proto_orig"] = json!(self.label(self.original)); }
+        for (side, key) in self.sides.iter().zip(["app_proto_ts", "app_proto_tc"]) {
+            if *side != App::Unknown && *side != self.current {
+                event[key] = json!(self.label(*side));
+            }
+        }
+    }
+
+    pub(crate) fn current(&self) -> App { self.current }
+
+    pub fn name(&self) -> Option<&str> {
+        (self.current != App::Unknown).then(|| self.label(self.current))
+    }
+}
+
+/// Port probes whose lifetime can extend beyond pattern detection.
+#[derive(Clone)]
+pub struct TcpProbes {
+    pub http2: Probe,
+    pub tls: Probe,
+    pub smb: Probe,
+    pub mqtt: Probe,
+    pub smtp: Probe,
+    pub dns: Probe,
+    others: Vec<Probe>,
+}
+
+impl TcpProbes {
+    pub fn load(config: &std::collections::BTreeMap<String, String>, dns: &Probe, midstream: bool) -> Result<Self> {
+        let mut others = Vec::new();
+        if midstream {
+            // Even a short probe in the inverse direction matters on
+            // pickup. PP_DONE is only updated by probes in the original
+            // direction, or if neither tuple has a registered parser.
+            for (name, default) in [
+                ("ftp", "21"), ("smtp", "25,465"), ("imap", "143"),
+                ("krb5", "88"), ("pop3", "110"), ("ldap", "389"), ("telnet", "23"),
+                ("nfs", "2049"), ("rdp", "3389"), ("enip", "44818"),
+                ("modbus", ""), ("dnp3", ""), ("pgsql", ""),
+            ] {
+                let ports = Probe::load(config, name, "tcp", default)?;
+                if ports.enabled() { others.push(ports); }
+            }
+        }
+        Ok(Self {
+            http2: Probe::load(config, "http2", "tcp", "80")?,
+            tls: Probe::load(config, "tls", "tcp", "443")?,
+            smb: Probe::load(config, "smb", "tcp", "445")?,
+            mqtt: Probe::load(config, "mqtt", "tcp", "1883")?,
+            smtp: Probe::load(config, "smtp", "tcp", "25,465")?,
+            dns: dns.clone(), others,
+        })
+    }
+
+    pub(crate) fn exhausted(&self, flow: &Flow, inline: bool) -> bool {
+        let [client, server] = &flow.progress;
+        if client.at_depth() || server.at_depth() { return false }
+        let request = client.detection_bytes(server, inline);
+        let response = server.detection_bytes(client, inline);
+        let midstream = flow.session.midstream && flow.syn_ack.is_none();
+        self.request_exhausted(flow, request) &&
+            (midstream || (response >= 10 && !self.dns.pending(flow, response, 14)))
+    }
+
+    pub(crate) fn request_exhausted(&self, flow: &Flow, bytes: u32) -> bool {
+        if bytes < 17 || self.http2.pending(flow, bytes, 24) ||
+                (bytes < crate::smb::MIN_REC_SIZE as u32 && self.smb.accepts(flow)) {
+            return false
+        }
+        if !flow.session.midstream || flow.syn_ack.is_some() { return true }
+        let mut inverse = false;
+        for probe in [&self.http2, &self.dns, &self.smb, &self.mqtt, &self.tls].into_iter().chain(&self.others) {
+            if probe.accepts(flow) { return true }
+            inverse |= probe.direction(flow.dst, flow.src, [flow.ports[1], flow.ports[0]]);
+        }
+        !inverse
+    }
+}
+
+pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::driver::Replay, depth: usize) {
+    let inline = replay.inline;
+    use App::*;
+    let dir = usize::from(reverse);
+    let data = packet.payload;
+    let established = packet.proto == Protocol::Tcp && flow.packet_established();
+    let starttls = flow.pending_starttls();
+    let tunnel_eof = (flow.connect_pending || flow.unidentified_tunnel()) &&
+        packet.proto == Protocol::Tcp && flow.tcp_state == "closed" && crate::frames::closes(flow, packet);
+    let detection = &mut flow.detection;
+    let immediate = inline || packet.proto != Protocol::Tcp;
+    detection.done = std::mem::take(&mut detection.pending[dir]);
+    if detection.failed() { return }
+    detection.data[dir] |= !data.is_empty();
+    let side = if immediate { dir } else { 1 - dir };
+    if tunnel_eof && detection.current == Http {
+        // The closing ACK or reset ends the new probe before a protocol
+        // could take over. HTTP packet rules no longer apply at EOF.
+        detection.finish_unknown(inline);
+        return
+    }
+    if flow.connect_pending && detection.current == Http {
+        // The successful CONNECT response retired the HTTP parser. Publish
+        // the response probe on its delivery packet, then use only new
+        // stream data to detect the protocol inside the tunnel.
+        if detection.sides[1] == Unknown {
+            detection.sides[1] = Http;
+            detection.pending[1] = true;
+            detection.done |= immediate;
+            detection.data = [!immediate && !reverse && !data.is_empty(), false];
+        }
+        return
+    }
+    let ssh = flow.http.is_some() && data.starts_with(b"SSH-");
+    let app = if let Some(identified) = detection.probe_only { identified }
+    else if let Some(h2) = &flow.http2 {
+        if h2.doh2 { Doh2 } else { Http2 }
+    } else if let Some(http) = &flow.http {
+        if ssh { Ssh }
+        else if side == 1 && !flow.gap[1] && http.response_pending() { Unknown }
+        else if http.detected() { Http } else { Unknown }
+    } else if flow.tls.is_some() { Tls }
+    else if flow.ssh.as_ref().is_some_and(|s| s.sides[side].identified) { Ssh }
+    else if let Some(state) = &flow.dns {
+        // Port selection allocates TCP DNS state during the handshake.
+        // Wait for a valid header or a parsed message before marking
+        // detection complete. A partial length prefix is not a match.
+        if packet.proto != Protocol::Tcp || state.detect_only || flow.transactions != 0 ||
+                flow.streams[side].as_ref().is_some_and(|stream| {
+                    let ack = if inline { None } else { flow.progress[1 - side].last_ack() };
+                    let available = stream.available(ack);
+                    available >= 14 && crate::dns::probe::probe_tcp(&stream.pending()[..available]).0
+                }) {
+            App::dns(state.kind)
+        } else { Unknown }
+    }
+    else if flow.transfer.is_some() { FtpData }
+    else if flow.ftp.is_some() { Ftp }
+    else if flow.pgsql.as_ref().is_some_and(|s| s.identified(side)) { Pgsql }
+    else if flow.rdp.as_ref().is_some_and(|s| s.detected) { Rdp }
+    else if flow.rfb.is_some() { Rfb }
+    else if flow.nfs.as_ref().is_some_and(|state| state.detected) { Nfs }
+    else if flow.ldap.is_some() { Ldap }
+    else if flow.enip.is_some() { Enip }
+    else if flow.modbus.as_ref().is_some_and(|state| state.identified[side]) { Modbus }
+    else if let Some(state) = &flow.dnp3 {
+        if !state.identified(side) { return }
+        Dnp3
+    }
+    else if let Some(state) = &flow.template {
+        if let Some(ext) = state.registration() {
+            detection.plugin.get_or_insert_with(|| ext.name.clone());
+            Plugin(ext.id)
+        } else { Template }
+    }
+    else if flow.imap.is_some() { Imap }
+    else if flow.smtp.as_ref().is_some_and(|s| s.identified(
+        replay.probes.smtp.direction(flow.src, flow.dst, flow.ports))) { Smtp }
+    else if flow.krb.is_some() { Krb }
+    else if flow.websocket.is_some() { Websocket }
+    else if flow.telnet.is_some() { Telnet }
+    else if flow.pop3.is_some() { Pop3 }
+    else if flow.ike.is_some() { Ike }
+    else if flow.quic.is_some() { Quic }
+    else if flow.tftp { Tftp }
+    else if let Some(proto) = flow.datagram {
+        App::datagram(proto)
+    }
+    else if flow.dhcp { Dhcp }
+    else if flow.smb.is_some() { Smb }
+    else if flow.dcerpc.is_some() {
+        if side == 1 && detection.current == Dcerpc && detection.sides[side] == Unknown &&
+                flow.dcerpc.as_ref().is_some_and(|s| s.http_response) {
+            detection.raise(Event::Mismatch);
+            Http
+        } else { Dcerpc }
+    }
+    else if flow.sip.is_some() { Sip }
+    else if flow.mqtt.is_some() { Mqtt }
+    else { Unknown };
+    if starttls.is_some() { return }
+    if app == Unknown {
+        // Progress includes the cleartext exchange before STARTTLS. Those
+        // bytes cannot exhaust the probes for the next protocol.
+        if detection.upgrading() { return }
+        if established && detection.current == Unknown && flow.transactions == 0 &&
+                flow.dcerpc.is_none() && flow.transfer.is_none() && flow.http.is_none() {
+            let [client, server] = &flow.progress;
+            // The longest default TCP patterns end at 17 request bytes
+            // (IMAP CAPABILITY) and 10 response bytes. Do not declare
+            // failure while either side could still complete a pattern.
+            // A direction cut short by the stream depth cannot prove
+            // that all application probes exhausted their input.
+            if client.at_depth() || server.at_depth() { return }
+            // PPGetProto retires a still undecided port probe only
+            // *past* its registered maximum. The HTTP/2 registration
+            // has no request callback, and TCP DNS includes its length.
+            // Without a SYN/ACK, a midstream session must identify its
+            // request protocol before it can trust a response probe.
+            let exhausted = replay.probes.exhausted(flow, inline);
+            if !exhausted && (0..2).any(|i|
+                    flow.progress[i].detection_limit_exceeded(&flow.progress[1 - i], depth)) {
+                flow.detection.raise(Event::Skipped);
+            } else if !exhausted {
+                return
+            }
+            flow.detection.finish_unknown(inline);
+        }
+        return
+    }
+    // A compatibility ClientHello is recognized only by a port
+    // probe. If TLS was picked up from the reply, publish both sides
+    // when that reply becomes visible to the detector.
+    if app == Tls && detection.deferred_tls_request {
+        if side == 0 { return }
+        detection.deferred_tls_request = false;
+        if replay.probes.tls.enabled() {
+            detection.sides[0] = Tls;
+            detection.pending[0] = true;
+        } else {
+            detection.fail_request();
+        }
+    }
+    if detection.current == app && (app == Tls && flow.tls.as_ref().is_some_and(|s| s.parser_failed()) ||
+            app == Rdp && flow.app_error.is_some() || app == Mqtt && flow.mqtt.as_ref().is_some_and(|s| s.stopped())) {
+        // A fatal first record disables detection on subsequent packets.
+        return
+    }
+    if app == Tls && detection.current == Unknown && detection.data == [false, true] {
+        detection.raise(Event::WrongDirection);
+    }
+    if detection.done && detection.alien_response() { detection.raise(Event::Mismatch); }
+    // A TCP detector without a registered parser stops after the first
+    // direction. The pending notification for that direction still fires.
+    if packet.proto == Protocol::Tcp && detection.current == app && replay.detect_only.0.contains(&app) {
+        return
+    }
+    if app == Websocket && detection.current == Http && !detection.websocket_wait {
+        // The response ACK still reports HTTP. Wait for WebSocket bytes
+        // before selecting the new protocol in the acknowledged direction.
+        detection.websocket_wait = true;
+        detection.data = [false; 2];
+        // A client can carry the first WebSocket message on the
+        // same ACK which delivered the HTTP upgrade response.
+        detection.data[dir] = !immediate && !data.is_empty();
+        return
+    }
+    let side = if ssh { dir } else { side };
+    if !immediate && !detection.data[side] { return }
+    if immediate && data.is_empty() { return }
+    let upgraded = (flow.tunnel && detection.current == Http && app == Tls) ||
+        matches!((detection.current, app), (Ldap | Pgsql | Imap | Pop3, Tls) | (Http, Http2 | Websocket) | (Http2, Doh2));
+    if upgraded && app == Tls {
+        // CONNECT and STARTTLS restart probes. No old direction identifies
+        // the TLS peer or completes the new flow counter.
+        detection.sides = [Unknown; 2];
+    }
+    if detection.sides[side] == Unknown || upgraded {
+        if detection.current == Unknown || upgraded {
+            if app == Doh2 {
+                if detection.original == Unknown { detection.original = Http2; }
+            } else if detection.current != Unknown {
+                detection.original = detection.current;
+            }
+            detection.current = app;
+            if detection.expected == Tls && app != Tls {
+                detection.raise(Event::Unexpected);
+                detection.raise(Event::NoTls);
+            }
+        }
+        // An SSLv2 server hello can be parsed after the client
+        // selected TLS. It fails the responder probe regardless of
+        // the version offered by a compatibility ClientHello.
+        detection.sides[side] = if app == Tls && side == 1 && flow.tls.as_ref()
+                .is_some_and(|s| s.sides[1].compatible_hello) {
+            detection.raise(Event::OneDirection);
+            Failed
+        } else { app };
+        // A negotiated FTP data channel is identified by its expectation
+        // in both directions, even for a unidirectional file transfer.
+        if matches!(app, Doh2 | Websocket | FtpData) { detection.sides = [app; 2]; }
+        if immediate {
+            detection.done = true;
+            if detection.alien_response() { detection.raise(Event::Mismatch); }
+            // UDP and inline TCP mark both the detecting packet and
+            // the next packet in the same direction (FlagPacketFlow).
+            detection.pending[dir] = true;
+        } else if detection.original == Http && app == Http2 {
+            // h2c switches after the 101 response. The peer's next response
+            // confirms the upgrade, independently of the client preface.
+            detection.done = false;
+            detection.pending = [false, true];
+            detection.sides = [Http2; 2];
+        } else if app != Tls || packet.header[13] & 4 == 0 {
+            // A passive reset can end protocol detection and count the
+            // flow. It does not acknowledge the peer's last TLS data or
+            // arm a packet notification for a later segment.
+            detection.pending[side] = true;
+        }
+    }
+}
+
+pub struct Test {
+    protocols: Vec<App>,
+    extensions: Vec<(u16, String)>,
+    mode: &'static str,
+    negated: bool,
+    list: bool,
+}
+
+impl Test {
+    #[cfg(test)]
+    pub fn parse(value: &str, previous: &[Self]) -> Result<Self> {
+        Self::parse_with(value, previous, &Default::default())
+    }
+
+    pub fn parse_with(value: &str, previous: &[Self],
+                      vars: &std::collections::BTreeMap<String, String>) -> Result<Self> {
+        use App::*;
+        let negated = value.starts_with('!');
+        let value = value.strip_prefix('!').unwrap_or(value).trim_start();
+        let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+        ensure!(!value.is_empty() && value.len() <= 1024, "invalid app-layer-protocol argument length");
+        let mut parts = value.split_terminator(',');
+        let names = parts.next().unwrap_or_default();
+        let mut mode = None;
+        let mut exact = false;
+        for part in parts {
+            if part == "exact" { exact = true; continue }
+            ensure!(mode.is_none(), "multiple app-layer-protocol modes");
+            mode = Some(["direction", "to_server", "to_client", "original", "final", "either"]
+                .into_iter().find(|&s| s == part).ok_or_else(|| anyhow::anyhow!("invalid app-layer-protocol mode"))?);
+        }
+        let mode = mode.unwrap_or("direction");
+        let mut protocols = Vec::new();
+        let mut extensions = Vec::new();
+        for name in names.split('|') {
+            ensure!(!name.is_empty() && name.len() < 50, "invalid app-layer-protocol name length");
+            crate::config::protocols::validate(vars, name)?;
+            match name {
+                "failed" => protocols.push(Failed),
+                "unknown" if !negated => protocols.push(Unknown),
+                "http" if exact => bail!("app-layer-protocol keyword: 'http' with 'exact' never matches"),
+                "http" => protocols.extend([Http, Http2, HttpAny]),
+                "http1" => protocols.push(Http),
+                "http2" | "dns" => {
+                    protocols.push(if name == "dns" { Dns } else { Http2 });
+                    if !exact { protocols.push(Doh2); }
+                }
+                "doh2" => protocols.push(Doh2),
+                "llmnr" => protocols.push(Llmnr), "mdns" => protocols.push(Mdns),
+                "tls" => protocols.push(Tls), "ssh" => protocols.push(Ssh),
+                "dcerpc" => protocols.push(Dcerpc), "smb" => protocols.push(Smb), "smtp" => protocols.push(Smtp), "imap" => protocols.push(Imap), "pgsql" => protocols.push(Pgsql), "rdp" => protocols.push(Rdp),"rfb" => protocols.push(Rfb), "nfs" => protocols.push(Nfs), "ldap" => protocols.push(Ldap),"enip" => protocols.push(Enip),"modbus" => protocols.push(Modbus),"dnp3" => protocols.push(Dnp3), "template" => protocols.push(Template),
+                "krb5" => protocols.push(Krb), "websocket" => protocols.push(Websocket), "telnet" => protocols.push(Telnet), "pop3" => protocols.push(Pop3), "ike" | "ikev2" => protocols.push(Ike), "quic" => protocols.push(Quic), "ntp" => protocols.push(Ntp), "snmp" => protocols.push(Snmp), "bittorrent-dht" => protocols.push(Dht),
+                "sip" => protocols.push(Sip), "dhcp" => protocols.push(Dhcp),
+                "mqtt" => protocols.push(Mqtt), "tftp" => protocols.push(Tftp),
+                "ftp" => protocols.push(Ftp), "ftp-data" => protocols.push(FtpData),
+                name => {
+                    let Some(id) = crate::template::registered(vars, name) else {
+                        bail!("unsupported app-layer-protocol {name}");
+                    };
+                    protocols.push(Plugin(id));
+                    extensions.push((id, name.to_owned()));
+                }
+            }
+        }
+        protocols.sort_unstable();
+        protocols.dedup();
+        for earlier in previous.iter().filter(|e| e.mode == mode) {
+            ensure!(negated && earlier.negated, "conflicting app-layer-protocol rules");
+            ensure!(!protocols.iter().any(|p| earlier.protocols.contains(p)),
+                "duplicate or overlapping negated entries under the same mode");
+        }
+        Ok(Self { protocols, extensions, mode, negated, list: names.contains('|') })
+    }
+
+    pub fn prefilter(&self) -> Result<()> {
+        ensure!(!self.list, "prefilter is not supported for multi-value app-layer-protocol");
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn matches(&self, d: &Detection, reverse: bool) -> bool {
+        self.resolve(d, reverse, None, false)
+    }
+
+    pub fn resolve(&self, d: &Detection, reverse: bool, active: Option<App>, inspecting: bool) -> bool {
+        let mut sides = d.sides;
+        let mut current = d.current;
+        let dir = usize::from(reverse);
+        // Transactions and raw stream windows run before update publishes
+        // this packet's probe result. Resolve the active parser locally so
+        // detection-only notifications retain their own dispatch timing.
+        if let Some(app) = active {
+            if sides[dir] == App::Unknown { sides[dir] = app; }
+            if current == App::Unknown { current = app; }
+        } else if inspecting && matches!(current, App::Http | App::Tls) &&
+                sides[1 - dir] == App::Unknown && d.data[1 - dir] && d.probe_only.is_none() {
+            sides[1 - dir] = current;
+        }
+        let values = match self.mode {
+            "either" => &sides[..],
+            "to_server" => &sides[..1],
+            "to_client" => &sides[1..],
+            "original" => std::slice::from_ref(&d.original),
+            "final" => std::slice::from_ref(&current),
+            _ => std::slice::from_ref(&sides[dir]),
+        };
+        if self.negated && values.iter().all(|&p| p == App::Unknown) { return false }
+        values.iter().any(|v| self.protocols.contains(v)) != self.negated
+    }
+
+    pub fn describe(&self) -> serde_json::Value {
+        json!({"name":"app-layer-protocol","app_layer_protocol":{"mode":self.mode, "negated":self.negated,
+            "protocols":self.protocols.iter().map(|p| match p {
+                App::Plugin(id) => self.extensions.iter().find(|(n, _)| n == id).map_or("unknown", |(_, name)| name.as_str()),
+                _ => p.name(),
+            }).collect::<Vec<_>>()}})
+    }
+}
+
+#[cfg(test)]
+mod legacy;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_protocol_transport_and_port_precedence() {
+        let mut config = std::collections::BTreeMap::new();
+        let src = "192.0.2.1".parse().unwrap();
+        let dst = "192.0.2.2".parse().unwrap();
+        let load = |config: &std::collections::BTreeMap<String, String>| Probe::load(config, "example", "tcp", "7000").unwrap();
+        assert!(load(&config).direction(src, dst, [40000, 7000]));
+        config.insert("app-layer.protocols.example.enabled".into(), "off".into());
+        assert!(!load(&config).enabled());
+        config.insert("app-layer.protocols.example.tcp.enabled".into(), "detection-only".into());
+        config.insert("app-layer.protocols.example.tcp.detection-ports.sp".into(), "53,7000:7004".into());
+        let probe = load(&config);
+        assert!(probe.enabled() && !probe.parse);
+        assert!(probe.direction(src, dst, [7004, 40000]));
+        assert!(!probe.direction(src, dst, [40000, 7000]));
+        config.insert("app-layer.protocols.example.detection-ports.dp".into(), "8080".into());
+        assert!(load(&config).direction(src, dst, [40000, 8080]));
+        assert!(!load(&config).direction(src, dst, [7004, 40000]));
+    }
+
+    #[test]
+    fn detection_port_aliases_and_non_scalar_nodes() {
+        let src = "192.0.2.1".parse().unwrap();
+        let dst = "192.0.2.2".parse().unwrap();
+        let load = |suffix: &str| {
+            let key = format!("app-layer.protocols.example.detection-ports{suffix}");
+            Probe::load(&[(key, "1502".into())].into_iter().collect(), "example", "tcp", "502").unwrap()
+        };
+        assert!(load(".toserver").direction(src, dst, [4000, 1502]));
+        assert!(load(".toclient").direction(src, dst, [1502, 4000]));
+        assert!(!load(".dp.0").enabled());
+        assert!(!load("").enabled());
+    }
+
+    #[test]
+    fn directional_counter_commits_once_at_detection_or_eof() {
+        let mut counts = crate::driver::Stats::default();
+        let mut d = Detection { current: App::Tls, sides: [App::Tls, App::Unknown], ..Default::default() };
+        d.defer_counter(App::Tls);
+        d.account_tcp(&mut counts);
+        assert_eq!(counts.tls, 0);
+        d.fail_response();
+        d.account_tcp(&mut counts);
+        assert_eq!(counts.tls, 1);
+        d.count_pending(&mut counts);
+        assert_eq!(counts.tls, 1);
+
+        for app in [App::Rdp, App::Rfb] {
+            let mut d = Detection { current: app, sides: [app, App::Unknown], ..Default::default() };
+            d.defer_counter(app);
+            d.account_tcp(&mut counts);
+            d.count_pending(&mut counts);
+            d.count_pending(&mut counts);
+        }
+        assert_eq!((counts.rdp_flows, counts.rfb_flows), (1, 1));
+
+        let mut d = Detection::default();
+        d.defer_counter(App::Smtp);
+        d.starttls(&mut counts);
+        d.defer_counter(App::Tls);
+        d.count_pending(&mut counts);
+        d.count_pending(&mut counts);
+        assert_eq!((counts.smtp_flows, counts.tls), (1, 2));
+        d.empty_transfer();
+        d.account_tcp(&mut counts);
+        d.account_failure(true, &mut counts);
+        assert_eq!(counts.failed_tcp, 1);
+    }
+
+    #[test]
+    fn event_lifetime() {
+        let mut detection = Detection::default();
+        detection.raise(Event::Mismatch);
+        assert!(detection.has_event(Event::Mismatch));
+        detection.clear_events();
+        detection.raise(Event::Mismatch);
+        assert!(!detection.has_events());
+        detection.fail_request();
+        assert!(detection.has_event(Event::OneDirection));
+    }
+
+    #[test]
+    fn directional_tests_require_known_values_for_negation() {
+        let d = Detection { sides: [App::Http, App::Unknown], ..Default::default() };
+        let test = Test::parse("!tls", &[]).unwrap();
+        assert!(test.matches(&d, false));
+        assert!(!test.matches(&d, true));
+        assert!(!Test::parse("!http,either", &[]).unwrap().matches(&d, true));
+        assert!(Test::parse("unknown|tls,to_client", &[]).unwrap().matches(&d, false));
+    }
+
+    #[test]
+    fn first_datagram_failure_preserves_peer_detection() {
+        let mut detection = Detection::default();
+        detection.fail_datagram(0);
+        assert!(detection.failed_request());
+        assert!(!detection.failed_response());
+        assert!(!detection.has_events());
+        assert!(!detection.failed());
+        detection.fail_datagram(1);
+        assert!(detection.failed());
+        assert!(detection.done);
+    }
+
+    #[test]
+    fn doh2_aliases_and_conflicts() {
+        let d = Detection { original: App::Http2, current: App::Doh2, ..Default::default() };
+        assert!(Test::parse("dns,final", &[]).unwrap().matches(&d, false));
+        assert!(!Test::parse("dns,exact,final", &[]).unwrap().matches(&d, false));
+        assert!(Test::parse("http2,original,exact", &[]).unwrap().matches(&d, false));
+        let previous = Test::parse("!dns", &[]).unwrap();
+        assert!(Test::parse("!doh2", &[previous]).is_err());
+    }
+}

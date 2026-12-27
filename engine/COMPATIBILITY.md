@@ -1,0 +1,207 @@
+# Rust release compatibility on Linux
+
+**2026-12-27 · Development build.** The staged binary swap passes the
+workloads below. Production replacement remains open. In particular,
+the large-flow measurements need review, some EVE records differ, and
+several live paths require a host with different capabilities.
+
+## Compared installations
+
+| Input | Value |
+| --- | --- |
+| Suricata 9 reference | `1699232e2e7565f30823dbc2964ce0639dc382a1` on `suricata/main` |
+| Suricata-Verify | `4419875ec20d86ac1291ff84addab489aa38870a` on `verify/master` |
+| Rust | Local `rust-rewrite/v1` on that Suricata revision. Keep the source archive with each build. |
+| Host | Linux 7.3.9-arch1-1 x86_64, Intel Core i7-12700KF, GCC 16.2.1, rustc 1.100.1 |
+| Reference build | `scripts/build.sh release --no-asan` in a separate checkout. No sanitizer result is implied. |
+| Cargo build | Bare `cargo build`, default JA3 and JA4, optimization level 3, 16 codegen units, debug assertions, overflow checks and incremental compilation off |
+
+Both build reports list NFQ, PCAP_SET_BUFF, AF_PACKET, HAVE_PACKET_FANOUT,
+PCRE_JIT, HTTP2_DECOMPRESSION, HAVE_LUA, HAVE_JA3, HAVE_JA4, EBPF,
+UNIX_SOCKET, MAGIC and RUST. The C build additionally lists LIBCAP_NG,
+LIBNET1.1, HAVE_HTP_URI_NORMALIZE_HOOK, HAVE_NSS, HAVE_LIBJANSSON, TLS,
+TLS_C11 and POPCNT64. These tokens include implementation details.
+Consult the [feature inventory](feature-coverage.tsv) and
+[native dependency audit](NATIVE.md) for runtime support. The Rust
+Linux executable links libpcap, libpcre2-8, libunwind, libxdp, zlib and
+system runtime libraries. It has no dependency on the old executable.
+
+The local numbers in [the run history](ACCEPTANCE.md) identify source
+snapshots within one uncommitted worktree. They are not Git revisions.
+The source archive in `target/source.1oLIFOla` (v2308) excluded `src/`,
+configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
+`suricatasc` and `libsuricata-config`. All 5,039 tests ran, including
+4,260 engine tests, component and adapter tests, tools and doctests.
+The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
+The local source audit counted 172,565 Rust lines and 298 C and header
+lines including tests, or 99.83% Rust. This count excludes dependencies.
+
+## Reproduction
+
+Run from the port root with the separate reference already built. Retain
+the directories printed by each command. The paths here identify the
+actual measurements. For a repeat, set `source_dir` to the first line
+printed by `check_build.sh`. The paired checks create local test links
+and need working Unix sockets and IPC.
+
+```sh
+export SURICATA_REFERENCE=target/reference-release-1699232e2e
+ref=$PWD/$SURICATA_REFERENCE/src/suricata
+sh engine/check_build.sh
+source_dir=$PWD/target/source.1oLIFOla
+build=$source_dir/source/target/debug
+python3 -B engine/check_release.py "$build"
+python3 -B -m unittest discover -s engine
+engine/verify.sh --compare -j 7
+```
+
+Keep the working configuration from the reference installation for the
+stock survey. This example uses the local SV validator and a private
+temporary filesystem for tests with absolute paths. Run once for each
+binary. The survey reports the disposition of each test.
+
+```sh
+validator=$(realpath ../../verify/master/eve-validator/target)
+for exe in "$ref" "$build/suricata"; do
+    bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --unshare-pid \
+        --tmpfs /tmp --bind "$PWD/target" "$PWD/target" \
+        --bind "$validator" "$validator" --chdir "$PWD" \
+        python3 -B engine/survey.py --strict --private-tmp -j 4 \
+        --config "$SURICATA_REFERENCE/suricata.yaml" --binary "$exe"
+done
+```
+
+## Results and comparison rules
+
+- `target/compare.qsSGOoMo` (v2319) passed 3,073 paired SV cases on
+  each engine, including the 11 separate offline LIBNET checks. CLI
+  checks inventoried 83 option forms and compared 789 option, prefix,
+  repetition and early-report cases. They also checked broken pipes,
+  conflicting options, configuration loading, ordered reports and invalid
+  input exits. All 431 keyword definitions and 61 run-mode lines matched.
+- The active stock YAML has 629 nodes and 378 distinct settings. Of
+  these, 312 are wired, 59 inactive, six partial and one metadata. The
+  [setting inventory](config-coverage.tsv) also lists settings beyond
+  the active tree. The six partial entries cover AF_XDP, exception
+  policy, host mode, NFQ, plugins and Lua permissions. A path inventory
+  is insufficient to establish every option's runtime effect.
+- The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.
+  Rust `target/survey.iydzfais` (v2308) passed 3,375 and skipped 96.
+  Neither had failures among 3,471 tests. The 11 extra skips follow
+  the LIBNET feature probe. Keep the survey output for per-test reasons.
+- `audit_records.py` compares parsed events, generated ID ownership,
+  parent links, event multiplicity and emitter order per flow. It ignores
+  JSON key order and interleaving of unrelated flows. Across 3,375 common
+  cases, 1,263,910 reference and 1,263,914 Rust records produced 169
+  strict flags. `audit_variation.py` retains those flags. Its separate
+  projection accounts for generated paths, unordered IKE payload names,
+  selected engine diagnostics and synthetic clocks. The 62 remaining
+  flags include 37 flow retirement reasons and nine linked flow orders.
+  See `target/varstock2308.json` for the precise field and case lists.
+- `target/statsstock2308.json` compares 2,400 final statistics trees.
+  There were 2,275 differing pairs across 36 fields, including reload
+  times, scheduling and allocation counters. The application audit in
+  `target/auditstock2308.json` flagged four of 2,399 cases on one SIP
+  capture whose result also varies across C replays. Preserve both raw
+  and projected reports when repeating these checks.
+
+## Installed binary swap
+
+`check_swap.py` stages the Cargo package privately. It expands the
+packaged unit's `ExecStart` command with offline options and atomically
+replaces the executable at the same path. It leaves the host service and
+its configuration untouched. Both engines use single-thread replay,
+checksum checking off, the same isolated log directory, and unchanged
+YAML, capture, rule and PID paths. Each series runs a warmup and five
+measured samples per binary, alternating execution order and pinned to
+logical CPU 3. The two modes below are passive and simulated IPS.
+
+```sh
+swap() {
+    taskset -c 3 python3 -B engine/check_swap.py "$ref" "$build" --runs 5 "$@"
+}
+for rules in 1 1024; do
+    swap --patterns "$rules" --flows 200 --batches 100
+    swap --patterns "$rules" --flows 10000 --batches 2
+done
+for rules in 3 1024; do
+    swap --applications --patterns "$rules" --flows 1000 --batches 8
+    swap --applications --patterns "$rules" --flows 1000 --batches 8 --simulate-ips
+done
+swap --applications --patterns 3 --flows 10000 --batches 2
+swap --applications --patterns 3 --flows 10000 --batches 2 --simulate-ips
+```
+
+UDP interleaves 160,000 packets and 20,000 alerts. The mixed series uses
+half IPv6 DNS flows and half persistent IPv4 HTTP connections. At 1,000
+flows it has 23,000 packets, 12,000 alerts, 8,000 DNS records and 4,000
+each of HTTP transactions and file records. At 10,000 flows the
+corresponding counts are 80,000, 30,000, 20,000 and 10,000 each. Each
+file must close at 1,024 bytes. The mixed command uses `--no-random`.
+
+Each cell is the **C / Rust median** for v2308. The last column identifies
+`target/swap.<id>` with `build-info`, `command`, `results.json`, console
+output and the logs for each run. All ten series delivered every input
+packet. Timing includes startup and shutdown. First alert is wall time
+from launch until a polling reader sees a complete EVE line from packet
+one, including output buffering. The separate configuration test times
+`-T`. Peak RSS is GNU time's maximum resident set size in KiB.
+
+| Input | Flows | Rules | Packets/s | First alert ms | Config ms | Peak KiB | ID |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| UDP | 200 | 1 | 562,451 / 720,511 | 28.77 / 5.84 | 30.04 / 15.87 | 51,200 / 19,924 | mx5odvah |
+| UDP | 10,000 | 1 | 673,474 / 523,572 | 25.34 / 5.84 | 30.36 / 16.68 | 54,188 / 24,628 | 2kox10rt |
+| UDP | 200 | 1,024 | 538,489 / 732,998 | 39.94 / 9.20 | 42.00 / 18.27 | 54,080 / 22,900 | 7j9nn1ob |
+| UDP | 10,000 | 1,024 | 534,873 / 532,737 | 39.01 / 9.77 | 41.27 / 18.23 | 57,100 / 27,936 | enlqjxsc |
+| Mixed | 1,000 | 3 | 97,974 / 99,792 | 30.01 / 5.28 | 30.44 / 15.81 | 65,244 / 33,052 | 3efrq6on |
+| Mixed IPS | 1,000 | 3 | 97,090 / 98,145 | 29.68 / 5.29 | 30.51 / 16.04 | 61,976 / 32,136 | wzhw9h2o |
+| Mixed | 1,000 | 1,024 | 92,521 / 100,231 | 41.31 / 8.64 | 42.57 / 18.52 | 69,168 / 35,632 | 83_1dcjs |
+| Mixed IPS | 1,000 | 1,024 | 93,032 / 97,413 | 41.97 / 9.22 | 43.27 / 18.73 | 66,072 / 34,416 | eya9lq2u |
+| Mixed | 10,000 | 3 | 125,309 / 110,128 | 26.63 / 5.79 | 30.62 / 15.96 | 188,124 / 160,164 | aauyvnyn |
+| Mixed IPS | 10,000 | 3 | 136,022 / 105,096 | 29.57 / 5.28 | 30.92 / 16.25 | 159,656 / 136,368 | awtzpnpc |
+
+The comparator preserves alert order, all alert fields and flow ownership.
+It maps generated flow IDs by first alert in UDP and by the known client
+port and transport in the mixed replay. Final flow records are keyed by
+that mapping since shutdown can visit different hash buckets first.
+Mixed runs also compare ordered DNS, HTTP and file events, validate
+transaction IDs, query and response IDs, packet and transaction counts
+per flow and compare final decoder, application and IPS counters. UDP
+checks final decoder packets and bytes, alert count and flow population.
+
+Rust used less peak memory and had lower first-alert and configuration
+times in all series. The largest throughput deficit was about 23% for
+10,000 flows. These short offline measurements do not bound NIC drops,
+sustained capacity, tail latency or the cost of a deployment's own rules.
+No performance tolerance has been agreed.
+
+## Deployment and recovery
+
+- The staged package in `target/release.cpeseabk` exercised companion
+  commands, EVE output, plugin failure cleanup and C, C++ and static
+  clients. Existing native extensions require migration and recompilation.
+  See [the API examples and lifecycle](INTEGRATIONS.md).
+- The isolated Linux v2295 runs in [the history](ACCEPTANCE.md) cover
+  live capture on temporary devices, idle expiry, filtering, verdicts,
+  counters, marks, control commands, reload success and rollback, reopen,
+  daemon PID handling and shutdown. Packet replacement in a user network
+  namespace and AF_XDP delivery above the host's locked-memory limit are
+  unverified. Hardware timestamps, physical NIC load, host service
+  integration and other operating systems need independent deployment
+  tests. No host interface, service or kernel limit was changed.
+- Keep the reference binaries, native libraries, plugins, configuration,
+  rule files and persistent datasets together as one recoverable version.
+  Verify path ownership, service options and output consumers in staging.
+  For rollback, drain the staged service, retain its logs, restore the
+  reference set and any saved mutable data, run its original configuration
+  test, then start it with the original service definition. Check the
+  PID, control replies, packet counters, alert path and shutdown. A
+  restart loses in-memory flow state. Coordinate inline cutover separately
+  according to the site's existing availability procedure.
+
+Outstanding operator-visible differences and their reproductions are
+tracked in [ACCEPTANCE.md](ACCEPTANCE.md) and the
+[implementation notes](README.md). The next release decision needs a
+target platform, representative production workloads, agreement on
+performance differences and disposition of the remaining correctness and
+deployment gaps.

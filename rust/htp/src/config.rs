@@ -6,14 +6,40 @@ use crate::{
     HtpStatus,
 };
 
+#[cfg(any(test, not(feature = "native-only")))]
 use crate::hook::{TxCreateCallbackFn, TxDestroyCallbackFn};
 
 #[cfg(test)]
-use crate::hook::{DataNativeCallbackFn, TxNativeCallbackFn};
+use crate::hook::TxNativeCallbackFn;
+#[cfg(any(test, feature = "native-only"))]
+use crate::hook::DataNativeCallbackFn;
+
+/// Existing FFI users retain their static configuration. Native sessions
+/// can instead share a policy owned by the running engine. Transactions
+/// retain it until they and all configured callbacks have finished.
+#[derive(Clone)]
+pub(crate) enum ConfigRef {
+    Borrowed(&'static Config),
+    #[cfg(feature = "native-only")]
+    Shared(std::sync::Arc<Config>),
+}
+
+impl std::ops::Deref for ConfigRef {
+    type Target = Config;
+    fn deref(&self) -> &Config {
+        match self {
+            Self::Borrowed(cfg) => cfg,
+            #[cfg(feature = "native-only")]
+            Self::Shared(cfg) => cfg,
+        }
+    }
+}
 
 /// Configuration for libhtp parsing.
 #[derive(Clone)]
 pub struct Config {
+    #[cfg(feature = "native-only")]
+    pub(crate) store_bodies: bool,
     /// The maximum size of the buffer that is used when the current
     /// input chunk does not contain all the necessary data (e.g., a header
     /// line that spans several packets).
@@ -26,9 +52,11 @@ pub struct Config {
     /// Used by suricata to allocate its transaction (user data)
     /// And make libhtp.rs tx creation fail (return None) if suricata failed
     /// to do the C allocation.
+    #[cfg(any(test, not(feature = "native-only")))]
     pub(crate) hook_tx_create: Option<TxCreateCallbackFn>,
     /// Transaction destroy hook.
     /// Used by suricata to free its transaction (user data)
+    #[cfg(any(test, not(feature = "native-only")))]
     pub(crate) hook_tx_destroy: Option<TxDestroyCallbackFn>,
     /// Request start hook, invoked when the parser receives the first byte of a new
     /// request. Because an HTTP transaction always starts with a request, this hook
@@ -111,10 +139,14 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "native-only")]
+            store_bodies: false,
             field_limit: 18000,
             server_personality: HtpServerPersonality::MINIMAL,
             decoder_cfg: Default::default(),
+            #[cfg(any(test, not(feature = "native-only")))]
             hook_tx_create: None,
+            #[cfg(any(test, not(feature = "native-only")))]
             hook_tx_destroy: None,
             hook_request_start: TxHook::default(),
             hook_request_line: TxHook::default(),
@@ -276,6 +308,28 @@ pub enum HtpUrlEncodingHandling {
 }
 
 impl Config {
+    /// Set limits on outstanding transactions and the header count.
+    #[cfg(feature = "native-only")]
+    pub fn set_transaction_limits(&mut self, transactions: u32, headers: u32) {
+        self.max_tx = transactions;
+        self.number_headers_limit = headers;
+    }
+
+    /// Set the LZMA decoder memory and layer limits.
+    #[cfg(feature = "native-only")]
+    pub fn set_lzma_limits(&mut self, bytes: usize, layers: u32) {
+        self.compression_options.set_lzma_memlimit(bytes);
+        self.compression_options.set_lzma_layers((layers > 0).then_some(layers));
+    }
+
+    /// Bound expansion during decompression by output, count and time.
+    #[cfg(feature = "native-only")]
+    pub fn set_decompression_limits(&mut self, bytes: u64, count: u8, micros: u32) {
+        self.compression_options.set_bomb_limit(bytes);
+        self.compression_options.set_max_bombs(count);
+        self.compression_options.set_time_limit(micros);
+    }
+
     /// Registers a request_complete callback, which is invoked when we see the
     /// first bytes of data from a request.
     #[cfg(test)]
@@ -293,7 +347,7 @@ impl Config {
     /// Registers a request_header_data callback, which is invoked when we see header
     /// data. This callback receives raw header data as seen on the connection, including
     /// the terminating line and anything seen after the request line.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-only"))]
     pub(crate) fn register_request_header_data(&mut self, cbk_fn: DataNativeCallbackFn) {
         self.hook_request_header_data.register(cbk_fn);
     }
@@ -322,7 +376,7 @@ impl Config {
     /// Registers a request_trailer_data callback, which may be invoked on requests with
     /// chunked bodies. This callback receives the raw response trailer data after the zero-length
     /// chunk including the terminating line.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-only"))]
     pub(crate) fn register_request_trailer_data(&mut self, cbk_fn: DataNativeCallbackFn) {
         self.hook_request_trailer_data.register(cbk_fn);
     }
@@ -344,7 +398,7 @@ impl Config {
     /// Registers a response_header_data callback, which is invoked when we see header
     /// data. This callback receives raw header data as seen on the connection, including
     /// the terminating line and anything seen after the response line.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-only"))]
     pub(crate) fn register_response_header_data(&mut self, cbk_fn: DataNativeCallbackFn) {
         self.hook_response_header_data.register(cbk_fn);
     }
@@ -373,7 +427,7 @@ impl Config {
     /// Registers a response_trailer_data callback, which may be invoked on responses with
     /// chunked bodies. This callback receives the raw response trailer data after the zero-length
     /// chunk and including the terminating line.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-only"))]
     pub(crate) fn register_response_trailer_data(&mut self, cbk_fn: DataNativeCallbackFn) {
         self.hook_response_trailer_data.register(cbk_fn);
     }
@@ -386,14 +440,14 @@ impl Config {
     }
 
     /// Enable or disable the double decoding of the path in the normalized uri
-    pub(crate) fn set_double_decode_normalized_path(
+    pub fn set_double_decode_normalized_path(
         &mut self, double_decode_normalized_path: bool,
     ) {
         self.decoder_cfg.double_decode_normalized_path = double_decode_normalized_path;
     }
 
     /// Enable or disable the double decoding of the query in the normalized uri
-    pub(crate) fn set_double_decode_normalized_query(
+    pub fn set_double_decode_normalized_query(
         &mut self, double_decode_normalized_query: bool,
     ) {
         self.decoder_cfg.double_decode_normalized_query = double_decode_normalized_query;
@@ -402,18 +456,18 @@ impl Config {
     /// Configures the maximum size of the buffer LibHTP will use when all data is not available
     /// in the current buffer (e.g., a very long header line that might span several packets). This
     /// limit is controlled by the field_limit parameter.
-    pub(crate) fn set_field_limit(&mut self, field_limit: usize) {
+    pub fn set_field_limit(&mut self, field_limit: usize) {
         self.field_limit = field_limit;
     }
 
     /// Enable or disable spaces in URIs. Disabled by default.
-    pub(crate) fn set_allow_space_uri(&mut self, allow_space: bool) {
+    pub fn set_allow_space_uri(&mut self, allow_space: bool) {
         self.decoder_cfg.allow_space_uri = allow_space;
     }
 
     /// Configure desired server personality.
     /// Returns an Error if the personality is not supported.
-    pub(crate) fn set_server_personality(
+    pub fn set_server_personality(
         &mut self, personality: HtpServerPersonality,
     ) -> Result<()> {
         match personality {
@@ -481,37 +535,37 @@ impl Config {
     /// Sets the replacement character that will be used in the lossy best-fit
     /// mapping from multi-byte to single-byte streams. The question mark character
     /// is used as the default replacement byte.
-    pub(crate) fn set_bestfit_replacement_byte(&mut self, b: u8) {
+    pub fn set_bestfit_replacement_byte(&mut self, b: u8) {
         self.decoder_cfg.bestfit_map.replacement_byte = b;
     }
 
     /// Configures how the server handles to invalid URL encoding.
-    pub(crate) fn set_url_encoding_invalid_handling(&mut self, handling: HtpUrlEncodingHandling) {
+    pub fn set_url_encoding_invalid_handling(&mut self, handling: HtpUrlEncodingHandling) {
         self.decoder_cfg.url_encoding_invalid_handling = handling;
     }
 
     /// Configures the handling of raw NUL bytes. If enabled, raw NUL terminates strings.
-    pub(crate) fn set_nul_raw_terminates(&mut self, enabled: bool) {
+    pub fn set_nul_raw_terminates(&mut self, enabled: bool) {
         self.decoder_cfg.nul_raw_terminates = enabled;
     }
 
     /// Configures how the server reacts to encoded NUL bytes. Some servers will stop at
     /// at NUL, while some will respond with 400 or 404. When the termination option is not
     /// used, the NUL byte will remain in the path.
-    pub(crate) fn set_nul_encoded_terminates(&mut self, enabled: bool) {
+    pub fn set_nul_encoded_terminates(&mut self, enabled: bool) {
         self.decoder_cfg.nul_encoded_terminates = enabled;
     }
 
     /// Configures whether %u-encoded sequences are decoded. Such sequences
     /// will be treated as invalid URL encoding if decoding is not desirable.
-    pub(crate) fn set_u_encoding_decode(&mut self, enabled: bool) {
+    pub fn set_u_encoding_decode(&mut self, enabled: bool) {
         self.decoder_cfg.u_encoding_decode = enabled;
     }
 
     /// Configures whether backslash characters are treated as path segment separators. They
     /// are not on Unix systems, but are on Windows systems. If this setting is enabled, a path
     /// such as "/one\two/three" will be converted to "/one/two/three".
-    pub(crate) fn set_backslash_convert_slashes(&mut self, enabled: bool) {
+    pub fn set_backslash_convert_slashes(&mut self, enabled: bool) {
         self.decoder_cfg.backslash_convert_slashes = enabled;
     }
 
@@ -519,7 +573,7 @@ impl Config {
     /// this by default, but IIS does. If enabled, a path such as "/one%2ftwo" will be normalized
     /// to "/one/two". If the backslash_separators option is also enabled, encoded backslash
     /// characters will be converted too (and subsequently normalized to forward slashes).
-    pub(crate) fn set_path_separators_decode(&mut self, enabled: bool) {
+    pub fn set_path_separators_decode(&mut self, enabled: bool) {
         self.decoder_cfg.path_separators_decode = enabled;
     }
 
@@ -527,26 +581,26 @@ impl Config {
     /// such as "/one//two" will be normalized to "/one/two". Backslash conversion and path segment separator
     /// decoding are carried out before compression. For example, the path "/one\\/two\/%5cthree/%2f//four"
     /// will be converted to "/one/two/three/four" (assuming all 3 options are enabled).
-    pub(crate) fn set_path_separators_compress(&mut self, enabled: bool) {
+    pub fn set_path_separators_compress(&mut self, enabled: bool) {
         self.decoder_cfg.path_separators_compress = enabled;
     }
 
     /// Configures whether plus characters are converted to spaces when decoding URL-encoded strings. This
     /// is appropriate to do for parameters, but not for URLs. Only applies to contexts where decoding
     /// is taking place.
-    pub(crate) fn set_plusspace_decode(&mut self, enabled: bool) {
+    pub fn set_plusspace_decode(&mut self, enabled: bool) {
         self.decoder_cfg.plusspace_decode = enabled;
     }
 
     /// Configures whether input data will be converted to lowercase. Useful for handling servers with
     /// case-insensitive filesystems.
-    pub(crate) fn set_convert_lowercase(&mut self, enabled: bool) {
+    pub fn set_convert_lowercase(&mut self, enabled: bool) {
         self.decoder_cfg.convert_lowercase = enabled;
     }
 
     /// Controls whether the data should be treated as UTF-8 and converted to a single-byte
     /// stream using best-fit mapping.
-    pub(crate) fn set_utf8_convert_bestfit(&mut self, enabled: bool) {
+    pub fn set_utf8_convert_bestfit(&mut self, enabled: bool) {
         self.decoder_cfg.utf8_convert_bestfit = enabled;
     }
 
@@ -561,7 +615,7 @@ impl Config {
     }
 
     /// Controls whether to use complete or partial URI normalization
-    pub(crate) fn set_normalized_uri_include_all(&mut self, set: bool) {
+    pub fn set_normalized_uri_include_all(&mut self, set: bool) {
         self.decoder_cfg.normalized_uri_include_all = set;
     }
 
@@ -576,12 +630,12 @@ impl Config {
     }
 
     /// Configures whether request data is decompressed.
-    pub(crate) fn set_request_decompression(&mut self, set: bool) {
+    pub fn set_request_decompression(&mut self, set: bool) {
         self.request_decompression_enabled = set;
     }
 
     /// Configures many layers of compression we try to decompress.
-    pub(crate) fn set_decompression_layer_limit(&mut self, limit: Option<u32>) {
+    pub fn set_decompression_layer_limit(&mut self, limit: Option<u32>) {
         self.compression_options.set_layer_limit(limit);
     }
 }

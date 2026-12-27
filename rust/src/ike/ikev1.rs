@@ -17,13 +17,9 @@
 
 // Author: Frank Honza <frank.honza@dcso.de>
 
-use crate::applayer::*;
-use crate::common::to_hex;
-use crate::direction::Direction;
-use crate::ike::ike::{IKEState, IkeEvent};
+use super::{to_hex, Direction, IKEState, IkeEvent};
 use crate::ike::parser::*;
 use nom8::Err;
-use std;
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -71,7 +67,7 @@ pub struct Ikev1Container {
 
 pub fn handle_ikev1(
     state: &mut IKEState, current: &[u8], isakmp_header: IsakmpHeader, direction: Direction,
-) -> AppLayerResult {
+) -> Result<(), IkeEvent> {
     let mut tx = state.new_tx(direction);
 
     tx.ike_version = 1;
@@ -105,7 +101,7 @@ pub fn handle_ikev1(
                     .is_err()
                     {
                         SCLogDebug!("Error while parsing IKEV1 payloads");
-                        return AppLayerResult::err();
+                        return Err(IkeEvent::MalformedData);
                     }
 
                     cur_payload_type = isakmp_payload.payload_header.next_payload;
@@ -153,11 +149,11 @@ pub fn handle_ikev1(
             }
             Err(Err::Incomplete(_)) => {
                 SCLogDebug!("Insufficient data while parsing IKEV1");
-                return AppLayerResult::err();
+                return Err(IkeEvent::MalformedData);
             }
             Err(_) => {
                 SCLogDebug!("Error while parsing payloads and adding to the state");
-                return AppLayerResult::err();
+                return Err(IkeEvent::MalformedData);
             }
         }
     }
@@ -165,5 +161,5 @@ pub fn handle_ikev1(
     tx.payload_types.ikev1_payload_types = Some(payload_types);
     tx.hdr.ikev1_header.encrypted_payloads = isakmp_header.flags & 0x01 == 0x01;
     state.transactions.push(tx);
-    return AppLayerResult::ok();
+    Ok(())
 }

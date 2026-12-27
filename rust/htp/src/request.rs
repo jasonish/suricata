@@ -139,7 +139,7 @@ impl ConnectionParser {
             return Err(HtpStatus::ERROR);
         }
         let mut tx_data = Data::new(req.unwrap(), &data);
-        if let Some(hook) = &self.request_data_receiver_hook {
+        if let Some(hook) = self.request_data_receiver_hook.clone() {
             hook.run_all(self, &mut tx_data)?;
         } else {
             return Ok(());
@@ -1056,7 +1056,9 @@ impl ConnectionParser {
                 }
                 let mut decompressor = req.request_decompressor.take().ok_or(HtpStatus::ERROR)?;
                 if let Some(data) = data {
-                    let _ = decompressor.decompress(data);
+                    let _ = decompressor.decompress(data, |bytes| {
+                        self.request_decompressor_callback(bytes)
+                    });
                     if decompressor.time_spent()
                         > self.cfg.compression_options.get_time_limit() as u64
                     {
@@ -1076,10 +1078,12 @@ impl ConnectionParser {
                 } else {
                     // don't put the decompressor back in its slot
                     // ignore errors
-                    let _ = decompressor.finish();
+                    let _ = decompressor.finish(|bytes| self.request_decompressor_callback(bytes));
                 }
             }
             HtpContentEncoding::None => {
+                #[cfg(feature = "native-only")]
+                req.retain_body(0, data.unwrap_or_default());
                 // When there's no decompression, request_entity_len.
                 // is identical to request_message_len.
                 // None data is used to indicate the end of request body.
@@ -1268,21 +1272,7 @@ impl ConnectionParser {
                 // The processing encoding will be the first one encountered
                 req.request_content_encoding_processing = encoding;
 
-                // Add the callback first because it will be called last in
-                // the chain of writers
-
-                // TODO: fix lifetime error and remove this line!
-                let connp_ptr: *mut ConnectionParser = self as *mut ConnectionParser;
-                let decompressor = unsafe {
-                    Decompressor::new_with_callback(
-                        encoding,
-                        Box::new(move |data: Option<&[u8]>| -> std::io::Result<usize> {
-                            (*connp_ptr).request_decompressor_callback(data)
-                        }),
-                        compression_options,
-                    )?
-                };
-                let req = self.request_mut().unwrap();
+                let decompressor = Decompressor::with_encoding(encoding, compression_options)?;
                 req.request_decompressor.replace(decompressor);
             }
         }
@@ -1295,6 +1285,8 @@ impl ConnectionParser {
         let parser_data = ParserData::from(data);
         // ensured by only caller
         let req = self.request_mut().unwrap();
+        #[cfg(feature = "native-only")]
+        req.retain_body(0, data.unwrap_or_default());
         let mut tx_data = Data::new(req, &parser_data);
 
         // Keep track of actual request body length.
@@ -1488,7 +1480,7 @@ impl ConnectionParser {
         }
         req.hook_request_body_data.clone().run_all(self, d)?;
         // Run configuration hooks second
-        self.cfg.hook_request_body_data.run_all(self, d)?;
+        self.cfg.hook_request_body_data.clone().run_all(self, d)?;
         Ok(())
     }
 

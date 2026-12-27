@@ -1,0 +1,142 @@
+"""Run with unshare --user --map-root-user --net python3 -B engine/check_live.py."""
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import socket
+import subprocess
+import tempfile
+import time
+
+
+def wait_for(proc, path, token, count=1):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"capture exited with {proc.returncode}")
+        if path.exists() and path.read_text().count(token) >= count:
+            return
+        time.sleep(0.02)
+    raise RuntimeError(f"missing {token} in {path}")
+
+
+def main():
+    if [name for _, name in socket.if_nameindex()] != ["lo"]:
+        raise SystemExit("Run inside an isolated network namespace with only loopback")
+    subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+    out = Path(tempfile.mkdtemp(prefix="live.", dir="target")).resolve()
+    print(out, flush=True)
+    binary = Path(os.environ.get("SURICATA_BIN_DIR", "target/debug")) / "suricata"
+    modes = {"pcap": ["--pcap=lo"], "packet": ["--af-packet=lo"],
+             "yaml": ["--af-packet"], "auto": ["-i", "lo"], "pcap-ip": ["--pcap=127.0.0.1"]}
+    ipv6 = Path("/proc/net/if_inet6")
+    if ipv6.exists() and any(line.startswith("00000000000000000000000000000001 ") for line in
+           ipv6.read_text().splitlines()):
+        modes["pcap-ip6"] = ["--pcap=::1"]
+    for runmode in ("single", "autofp", "workers"):
+        for mode, flags in modes.items():
+            if runmode != "single" and mode not in ("pcap", "packet"):
+                continue
+            label = mode if runmode == "single" else f"{mode}-{runmode}"
+            check(binary, out / (label + "-rust"), False, flags, runmode)
+            if len(sys.argv) > 1:
+                check(Path(sys.argv[1]), out / (label + "-reference"), True, flags, runmode)
+
+    for mode, flags in [("single", ["--pcap=lo"]), ("autofp", ["--pcap=lo"]),
+                        ("workers", ["--af-packet=lo"])]:
+        check(binary, out / f"delayed-{mode}-rust", False, flags, mode, delayed=True)
+        if len(sys.argv) > 1:
+            check(Path(sys.argv[1]), out / f"delayed-{mode}-reference", True, flags, mode, delayed=True)
+
+
+def check(binary, out, reference, flags, runmode, delayed=False):
+    out.mkdir()
+    config = out / "live.yaml"
+    control = out / "control"
+    address = str(out / "ready")
+    config.write_text(Path("engine/suricata.yaml").read_text() +
+                      "\nstats:\n  enabled: yes\n  interval: 1\naf-packet:\n  - interface: lo\n    disable-promisc: yes\n")
+    with config.open("a") as yaml:
+        yaml.write(f"unix-command:\n  enabled: auto\n  filename: {control}\n")
+        if delayed:
+            yaml.write("detect:\n  delayed-detect: yes\n")
+    rules = out / "test.rules"
+    eve = out / "eve.json"
+    log = out / "log"
+    template = "alert udp any any -> any 42551 (dsize:>0; sid:{};)\n"
+    rules.write_text(template.format(1))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock, log.open("w") as stderr:
+        sock.bind(("127.0.0.1", 42551))
+        threads = 2 if runmode == "workers" else 1
+        args = [binary, "-c", config, "--runmode", runmode, "--set", "threading.detect-thread-ratio=0.2",
+                "--set", f"af-packet.0.threads={threads}", "--init-errors-fatal", *flags, "-k", "none", "-S", rules,
+                "-l", out, "udp", "dst", "port", "42551"]
+        notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        notify.settimeout(10)
+        notify.bind(address)
+        proc = subprocess.Popen(args, stdout=stderr, stderr=stderr, env=dict(os.environ, NOTIFY_SOCKET=address))
+        try:
+            assert notify.recv(128) == b"READY=1"
+            assert control.is_socket(), control
+            messages = out / "suricata.log" if reference else log
+            wait_for(proc, messages, "Engine started" if reference else "Capture started")
+            if delayed:
+                startup = out / "suricata.log"
+                wait_for(proc, startup, "Signature(s) loaded, Detect thread(s) activated.")
+                assert "Packets will start being processed before signatures are active." in startup.read_text()
+            if runmode == "autofp" and not reference:
+                assert "live flow workers" in log.read_text()
+            if runmode == "workers" and not reference:
+                count = 2 if flags == ["--af-packet=lo"] else 1
+                assert f"Started {count} capture flow workers" in log.read_text()
+            sock.sendto(b"excluded", ("127.0.0.1", 42552))
+            sock.sendto(b"first", sock.getsockname())
+            wait_for(proc, eve, '"signature_id":1')
+            rules.write_text("invalid rule")
+            proc.send_signal(signal.SIGUSR2)
+            wait_for(proc, messages, "error parsing signature" if reference else "Rule reload failed")
+            sock.sendto(b"retained", sock.getsockname())
+            wait_for(proc, eve, '"signature_id":1', 2)
+            rules.write_text(template.format(2))
+            proc.send_signal(signal.SIGUSR2)
+            wait_for(proc, messages, "rule reload complete" if reference else "Reloaded 1 rules",
+                     2 if reference and delayed else 1)
+            wait_for(proc, eve, '"event_type":"stats"')
+            old = eve.rename(out / "old.json")
+            text = out / "stats.log"
+            previous = text.rename(out / "old.stats")
+            proc.send_signal(signal.SIGHUP)
+            if reference:
+                # The reference reopens lazily on the next record.
+                time.sleep(0.5)
+            else:
+                wait_for(proc, log, "Reopened")
+            sock.sendto(b"new", sock.getsockname())
+            wait_for(proc, eve, '"signature_id":2')
+            proc.terminate()
+            assert proc.wait(timeout=5) == 0
+            assert not control.exists(), control
+        finally:
+            notify.close()
+            Path(address).unlink()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        events = [json.loads(line) for p in [old, eve] for line in p.read_text().splitlines()]
+        assert [e["alert"]["signature_id"] for e in events if "alert" in e] == [1, 1, 2]
+        assert all(e.get("in_iface") == "lo" for e in events if "alert" in e)
+        assert all("pcap_cnt" not in e for e in events)
+        samples = [e["stats"] for e in events if e["event_type"] == "stats"]
+        assert len(samples) >= 2
+        assert events[-1]["stats"]["decoder"]["pkts"] == 3
+        assert samples[-1]["detect"]["engines"][0]["rules_loaded"] == 1
+        assert "Date: " in previous.read_text()
+        lines = text.read_text().splitlines()
+        assert int(next(line for line in reversed(lines) if line.startswith("decoder.pkts ")).split("|")[-1]) == 3
+        assert len({e["flow_id"] for e in events if "flow_id" in e}) == 1
+        print(binary, flags, runmode, "delayed" if delayed else "immediate", "Live filter, reload rollback, reload, reopen and shutdown passed")
+
+
+if __name__ == "__main__":
+    main()

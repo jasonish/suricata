@@ -1,5 +1,9 @@
 # Live Capture Library Example
 
+[Rust engine build and migration instructions](../../../engine/INTEGRATIONS.md)
+
+## Legacy build
+
 This is an example of using the Suricata library to capture live
 traffic from a network interface with custom packet handling and
 threading.

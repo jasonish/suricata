@@ -1,0 +1,196 @@
+"""Compare packet decisions at the flow cap against the Suricata 9 release."""
+import json
+from itertools import zip_longest
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+CASE = Path("../../verify/master/tests/threshold/threshold-cache-bounded").resolve()
+CAPTURE = CASE / "threshold-cache-bounded.pcap"
+SMALL = ["hash-size=1", "prealloc=0", "memcap=32768"]
+
+
+def prefix(destination):
+    # A copy of the first 200 three-packet tuples keeps policy checks cheap.
+    with CAPTURE.open("rb") as src, destination.open("wb") as dst:
+        header = src.read(24)
+        endian = "<" if header[0] in (0xd4, 0x4d) else ">"
+        dst.write(header)
+        for _ in range(600):
+            record = src.read(16)
+            size = struct.unpack(endian + "IIII", record)[2]
+            dst.write(record + src.read(size))
+
+
+def replay(binary, directory, capture, config, options, inline, rules, threshold):
+    directory.mkdir()
+    args = [binary, "-c", config, "-S", rules, "-l", directory, "-k", "none",
+            "--runmode=single", "-r", capture]
+    if threshold:
+        args.extend(["--set", f"threshold-file={threshold}"])
+    if inline:
+        args.append("--simulate-ips")
+    for value in options:
+        args.extend(["--set", value if value.startswith("exception-policy=") else "flow." + value])
+    result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    if result.returncode:
+        raise AssertionError((args, result.stderr[-1000:]))
+    return directory / "eve.json"
+
+
+def counters(stats):
+    # Ignore asynchronous manager passes, worker spare refills and uptime.
+    keys = {
+        "flow": ["total", "udp", "memuse", "memcap", "emerg_mode_entered"],
+        "memcap": ["pressure", "pressure_max"],
+        "detect": ["alert", "alerts_suppressed"],
+        "ips": ["accepted", "blocked", "rejected"],
+        "decoder": ["pkts", "bytes"],
+    }
+    values = {k + "." + name: stats[k][name]
+              for k, names in keys.items() if k in stats for name in names}
+    values["ips.flow_memcap"] = stats.get("ips", {}).get("drop_reason", {}).get("flow_memcap")
+    values["policy"] = stats.get("exception_policy", {}).get("flow")
+    return values
+
+
+def events(path):
+    # Preserve grouping for repeated alerts on the same tuple. The reference
+    # uses a random hash in the numeric flow id, which can collide between
+    # distinct tuples. Never normalize an absent id into a present one.
+    ids = {}
+    last = None
+    with path.open() as stream:
+        for line in stream:
+            event = json.loads(line)
+            if event["event_type"] == "stats":
+                last = counters(event["stats"])
+                continue
+            if "flow_id" in event:
+                key = (event["flow_id"], event["src_ip"], event["src_port"],
+                       event["dest_ip"], event["dest_port"])
+                event["flow_id"] = ids.setdefault(key, len(ids))
+            yield event
+    assert last is not None, path
+    yield last
+
+
+def check(directory, binaries, label, capture, config, options, inline=False,
+          rules=CASE / "test.rules", threshold=None):
+    paths = [replay(binary, directory / (label + str(i)), capture, config, options, inline, rules, threshold)
+             for i, binary in enumerate(binaries)]
+    for index, (c, rust) in enumerate(zip_longest(*map(events, paths))):
+        if c != rust:
+            raise AssertionError((label, index, c, rust))
+    assert c["detect.alert"] > 0
+    return c
+
+
+def pool_capture(path, arrivals):
+    """UDP conversations with a controlled worker clock and tuple count."""
+    with path.open("wb") as out:
+        out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 1500, 101))
+        for i, (port, second) in enumerate(arrivals):
+            frame = struct.pack(">BBHHHBBHIIHHHH", 0x45, 0, 31, 0, 0, 64, 17, 0,
+                                0xc0000201, 0xc6336401, 10000 + port, 9999, 11, 0) + b"day"
+            out.write(struct.pack(">IIII", 100 + second, i, len(frame), len(frame)) + frame)
+
+
+def pool_replay(binary, base, name, rows, target, slots):
+    out = base / name
+    out.mkdir()
+    args = [binary, "-c", base.parent / "pool.yaml", "--disable-detection",
+            "-l", out, "-r", base / "pool.pcap", "--runmode=single", "--no-random",
+            "--init-errors-fatal", "-k", "none", "--set", f"flow.hash-size={rows}",
+            "--set", f"flow.prealloc={target}", "--set", f"flow.memcap={64 * rows + 296 * slots}"]
+    with (out / "log").open("wb") as log:
+        subprocess.run(args, stdout=log, stderr=log, timeout=30, check=True)
+    with (out / "eve.json").open() as events:
+        records = list(map(json.loads, events))
+    stats, = [e["stats"] for e in records if e["event_type"] == "stats"]
+    flow = stats["flow"]
+    selected = {k: flow[k] for k in ("total", "memcap", "memuse", "get_used", "get_used_failed",
+                                     "get_used_eval", "get_used_eval_busy", "get_used_eval_reject",
+                                     "emerg_mode_entered", "emerg_mode_over")}
+    selected["forced"] = [e["src_port"] - 10000 for e in records
+                          if e["event_type"] == "flow" and e["flow"]["reason"] == "forced"]
+    if target:
+        selected["spare"] = flow["spare"]
+        selected["rows_per_sec"] = flow["mgr"]["rows_per_sec"]
+        selected["worker"] = {k: v for k, v in flow["wrk"].items() if k.startswith("spare_sync")}
+    return selected
+
+
+def pools(root, binaries):
+    (root / "pool.yaml").write_text("""%YAML 1.1
+---
+stats: {enabled: yes}
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [flow, stats]
+""")
+    # Cross the 90 percent threshold, including a final partial block.
+    # Keep the worker running on a single tuple after the clock changes.
+    sizes = [(10, 20, 20000, 200), (90, 100, 20000, 300), (999, 10000, 20000, 10000),
+             (1001, 10000, 20000, 11200), (1100, 3000, 3500, 3500), (1300, 3000, 3250, 3250)]
+    for n, target, cap, expected in sizes:
+        base = root / f"spares-{n}"
+        base.mkdir()
+        pool_capture(base / "pool.pcap", ((min(n - 1, j), 0 if j < n + 1250 else 3)
+                                         for j in range(n + 2500)))
+        a, b = [pool_replay(binary, base, str(i), 1000, target, cap) for i, binary in enumerate(binaries)]
+        assert a["memuse"] == 64000 + 296 * expected and a["total"] == n, (base, a)
+        assert a == b, (base, a, b)
+
+    # The packet lookup holds one row. One row cannot recycle its
+    # own head. Two rows permit recycling the opposite head.
+    for rows, forced in [(1, []), (2, [4, 3])]:
+        base = root / f"admission-{rows}"
+        base.mkdir()
+        pool_capture(base / "pool.pcap", [(i, 0 if i <= 4 else 3) for i in range(1, 10)])
+        a, b = [pool_replay(binary, base, str(i), rows, 0, 4) for i, binary in enumerate(binaries)]
+        assert a["forced"] == forced and a["get_used_failed"] == 5 - len(forced), (base, a)
+        assert a == b, (base, a, b)
+    print("Matched six spare pool sizes and two forced flow admission cases")
+
+
+def main(binaries):
+    with tempfile.TemporaryDirectory(prefix="flow-memory-", dir="target") as tmp:
+        root = Path(tmp)
+        pools(root, binaries)
+        capture = root / "small.pcap"
+        prefix(capture)
+        config = root / "suricata.yaml"
+        config.write_text((CASE / "suricata.yaml").read_text().replace(
+            "        - alert", "        - alert:\n            verdict: yes\n        - drop:\n            verdict: yes"))
+        sizes = [[], ["prealloc=0"], ["hash-size=1", "prealloc=0"],
+                 ["hash-size=1000", "prealloc=0"], ["hash-size=1", "prealloc=20"],
+                 ["hash-size=1", "prealloc=2500"]]
+        for i, options in enumerate(sizes):
+            check(root, binaries, f"capacity-{i}-", capture, config, options)
+        policies = ["auto", "ignore", "pass-packet", "drop-packet", "pass-flow",
+                    "drop-flow", "bypass", "reject", "rejectboth"]
+        for inline in (False, True):
+            for policy in policies:
+                stats = check(root, binaries, f"{inline}-{policy}-", capture, config,
+                              SMALL + ["memcap-policy=" + policy], inline)
+                assert stats["flow.memcap"] > 0
+            # The built-in IPS fallback and an explicit auto switch
+            # have the same verdict but different policy hit counters.
+            for value in (None, "auto", "pass-flow", "drop-flow", "ignore"):
+                options = [] if value is None else ["exception-policy=" + value]
+                stats = check(root, binaries, f"master-{inline}-{value}-", capture, config,
+                              SMALL + options, inline)
+                assert stats["flow.memcap"] > 0
+        stats = check(root, binaries, "full-", CAPTURE, CASE / "suricata.yaml", [])
+        print(f"Matched {len(sizes)} flow budgets, {2 * len(policies)} resource and 10 master policies and "
+              f"{stats['detect.alert']} ordered alerts with {stats['flow.memcap']} flowless packets")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:3])

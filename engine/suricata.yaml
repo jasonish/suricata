@@ -1,0 +1,179 @@
+%YAML 1.1
+---
+suricata-version: "9.0"
+default-log-dir: .
+stats:
+  enabled: yes
+  interval: 8
+flow-timeouts:
+  tcp:
+    new: 60
+    established: 600
+    closed: 60
+decoder:
+  teredo:
+    enabled: true
+    ports: $TEREDO_PORTS
+engine-analysis:
+  rules-fast-pattern: yes
+  rules: yes
+logging:
+  outputs:
+    - console:
+        enabled: yes
+    - file:
+        enabled: yes
+        level: info
+        filename: suricata.log
+outputs:
+  - fast:
+      enabled: yes
+      filename: fast.log
+  - eve-log:
+      enabled: yes
+      filename: eve.json
+      types:
+        - alert:
+            tagged-packets: yes
+        - frame:
+            enabled: no
+        - anomaly:
+            types:
+              decode: no
+        - http:
+            extended: yes
+        - dns:
+            requests: yes
+            responses: yes
+        - mdns
+        - tls:
+            extended: yes
+        - files
+        - smtp
+        - ssh
+        - flow
+        - stats
+        - sip
+        - dhcp
+        - imap
+        - snmp
+        - krb5
+        - websocket
+        - pop3
+        - ike
+        - quic
+        - ldap
+        - bittorrent-dht
+        - mqtt
+        - nfs
+        - dcerpc
+        - rfb
+        - rdp
+        - http2
+        - doh2
+        - ftp
+        - tftp
+        - smb
+        - llmnr
+  - tls-store:
+      enabled: no
+  - pcap-log:
+      enabled: no
+      filename: log.pcap
+      limit: 1000 MiB
+      max-files: 2000
+      compression: none
+      mode: normal
+  - alert-debug:
+      enabled: no
+      filename: alert-debug.log
+      append: yes
+  - stats:
+      enabled: yes
+      filename: stats.log
+  - file-store:
+      version: 2
+      enabled: no
+  - tcp-data:
+      enabled: no
+      type: file
+      filename: tcp-data.log
+  - http-body-data:
+      enabled: no
+      type: file
+      filename: http-data.log
+  - lua:
+      enabled: no
+vars:
+  address-groups:
+    HOME_NET: "[192.168.0.0/16,10.0.0.0/8,172.16.0.0/12]"
+    EXTERNAL_NET: "!$HOME_NET"
+    HTTP_SERVERS: "$HOME_NET"
+    SMTP_SERVERS: "$HOME_NET"
+    SQL_SERVERS: "$HOME_NET"
+    DNS_SERVERS: "$HOME_NET"
+    TELNET_SERVERS: "$HOME_NET"
+    AIM_SERVERS: "$EXTERNAL_NET"
+    DC_SERVERS: "$HOME_NET"
+    DNP3_SERVER: "$HOME_NET"
+    DNP3_CLIENT: "$HOME_NET"
+    MODBUS_CLIENT: "$HOME_NET"
+    MODBUS_SERVER: "$HOME_NET"
+    ENIP_CLIENT: "$HOME_NET"
+    ENIP_SERVER: "$HOME_NET"
+  port-groups:
+    HTTP_PORTS: "80"
+    SHELLCODE_PORTS: "!80"
+    ORACLE_PORTS: 1521
+    SSH_PORTS: 22
+    DNP3_PORTS: 20000
+    MODBUS_PORTS: 502
+    FILE_DATA_PORTS: "[$HTTP_PORTS,110,143]"
+    FTP_PORTS: 21
+    GENEVE_PORTS: 6081
+    VXLAN_PORTS: 4789
+    TEREDO_PORTS: 3544
+    SIP_PORTS: "[5060, 5061]"
+app-layer:
+  protocols:
+    smb:
+      enabled: yes
+      detection-ports:
+        dp: 139, 445
+    llmnr:
+      enabled: yes
+      detection-ports:
+        dp: 5355
+        sp: 5355
+    ldap:
+      tcp:
+        enabled: yes
+      udp:
+        enabled: yes
+    bittorrent-dht:
+      enabled: yes
+    http:
+      libhtp:
+        default-config:
+          personality: IDS
+          request-body-limit: 100 KiB
+          response-body-limit: 100 KiB
+          request-body-minimal-inspect-size: 32 KiB
+          request-body-inspect-window: 4 KiB
+          response-body-minimal-inspect-size: 40 KiB
+          response-body-inspect-window: 16 KiB
+          http-body-inline: auto
+          swf-decompression:
+            enabled: no
+            type: both
+            compress-depth: 100 KiB
+            decompress-depth: 100 KiB
+    dnp3:
+      enabled: no
+      detection-ports:
+        dp: 20000
+    enip:
+      enabled: no
+    smtp:
+      mime:
+        extract-urls: yes

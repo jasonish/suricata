@@ -55,8 +55,6 @@ static mut ALPROTO_DOH2: AppProto = ALPROTO_UNKNOWN;
 const HTTP2_DEFAULT_MAX_FRAME_SIZE: u32 = 16384;
 const HTTP2_MAX_HANDLED_FRAME_SIZE: usize = 65536;
 const HTTP2_MIN_HANDLED_FRAME_SIZE: usize = 256;
-const HTTP2_MAX_REPEATED_HEADERS_SIZE: usize = 4096;
-const HTTP2_MAX_REPEATED_HEADER_NAME_LEN: usize = 32;
 
 pub static mut SURICATA_HTTP2_FILE_CONFIG: Option<&'static SuricataFileContext> = None;
 
@@ -800,72 +798,9 @@ pub enum HTTP2Event {
     TooManyHeaders,
 }
 
-pub struct HTTP2DynTable {
-    pub table: Vec<parser::HTTP2FrameHeaderBlock>,
-    pub current_size: usize,
-    pub max_size: usize,
-    pub overflow: u8,
-}
+pub use parser::HTTP2DynTable;
 
-impl Default for HTTP2DynTable {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl HTTP2DynTable {
-    pub fn new() -> Self {
-        Self {
-            table: Vec::with_capacity(64),
-            current_size: 0,
-            max_size: 4096, //default value
-            overflow: 0,
-        }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct HTTP2RepeatedHeaders {
-    pub names: HashSet<usize>,
-    pub values: HashSet<usize>,
-    pub size: usize,
-}
-
-impl HTTP2RepeatedHeaders {
-    pub fn add(&mut self, block: &parser::HTTP2FrameHeaderBlock) -> bool {
-        let ptr = match block {
-            parser::HTTP2FrameHeaderBlock::Value(x) => match x.name {
-                parser::HTTP2HeaderValue::StaticIndexed(ns) => ns.as_ptr() as usize,
-                parser::HTTP2HeaderValue::DynamicIndexed(ref nd) => Rc::as_ptr(nd) as usize,
-                parser::HTTP2HeaderValue::Dynamic(_) => {
-                    return false;
-                }
-            },
-            _ => {
-                return false;
-            }
-        };
-        if self.names.insert(ptr) {
-            // was not already in self.names : first time we see this name in the tx
-            if let Some(value) = block.dynamic_value() {
-                _ = self.values.insert(Rc::as_ptr(value) as usize);
-            }
-            return false;
-        }
-        self.size += block.name().len();
-        if let Some(value) = block.dynamic_value() {
-            if Rc::strong_count(value) > 2 && !self.values.insert(Rc::as_ptr(value) as usize) {
-                self.size += block.value().len();
-                // same name+value
-                return true;
-            }
-        }
-        // always keep headers whose name is <= HTTP2_MAX_REPEATED_HEADER_NAME_LEN
-        // and drop bigger ones only when total size reached the threshold
-        return self.size > HTTP2_MAX_REPEATED_HEADERS_SIZE
-            && block.name().len() > HTTP2_MAX_REPEATED_HEADER_NAME_LEN;
-    }
-}
+include!("repeated.rs");
 
 #[derive(Default)]
 struct HTTP2HeaderReassemblyBuffer {

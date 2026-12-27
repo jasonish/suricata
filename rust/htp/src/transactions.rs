@@ -1,25 +1,29 @@
-use crate::{config::Config, log::Logger, transaction::Transaction};
+use crate::{config::ConfigRef, log::Logger, transaction::Transaction};
 use std::collections::VecDeque;
 
 /// Transaction is a structure which tracks request and response
 /// transactions, and guarantees that the current request or
 /// response transaction will always exist.
 pub(crate) struct Transactions {
-    config: &'static Config,
+    config: ConfigRef,
     logger: Logger,
     request: usize,
     response: usize,
+    #[cfg(feature = "native-only")]
+    pub(crate) memory: Option<crate::native::memory::Connection>,
     transactions: VecDeque<Transaction>,
 }
 
 impl Transactions {
     /// Make a new Transactions struct with the given config
-    pub(crate) fn new(cfg: &'static Config, logger: &Logger) -> Self {
+    pub(crate) fn new(cfg: ConfigRef, logger: &Logger) -> Self {
         Self {
             config: cfg,
             logger: logger.clone(),
             request: 0,
             response: 0,
+            #[cfg(feature = "native-only")]
+            memory: None,
             transactions: VecDeque::new(),
         }
     }
@@ -45,6 +49,17 @@ impl Transactions {
             // Transaction doesn't exist yet, so the index is the size
             None => tx_to_check,
         }
+    }
+
+    fn create(&mut self, index: usize, request: bool) -> Option<Transaction> {
+        let tx = Transaction::new(self.config.clone(), &self.logger, index, request)?;
+        #[cfg(feature = "native-only")]
+        if let Some(memory) = &mut self.memory {
+            let mut tx = tx;
+            tx.memory = Some(memory.transaction()?);
+            return Some(tx);
+        }
+        Some(tx)
     }
 
     /// Get the current request transaction index
@@ -74,7 +89,7 @@ impl Transactions {
         if nbtx >= self.config.max_tx as usize {
             return None;
         }
-        let tx = Transaction::new(self.config, &self.logger, self.request, true);
+        let tx = self.create(self.request, true);
         if let Some(tx) = tx {
             self.transactions.push_back(tx);
             return self.transactions.back_mut();
@@ -107,7 +122,7 @@ impl Transactions {
         if self.transactions.len() >= self.config.max_tx as usize {
             return None;
         }
-        let tx = Transaction::new(self.config, &self.logger, self.response, false);
+        let tx = self.create(self.response, false);
         if let Some(tx) = tx {
             self.transactions.push_back(tx);
             return self.transactions.back_mut();

@@ -13,14 +13,14 @@ In this guide I'll describe using the Myricom libpcap support. I'm going to assu
 
 I have installed the Myricom runtime and libraries in ``/opt/snf``
 
-Compile Suricata against Myricom's libpcap:
+For a vendor-supplied libpcap, point the pcap crate at the directory
+containing the library. Ensure that the runtime loader also resolves that
+same library. The Cargo build has not been tested with this adapter.
 
-::
+.. code-block:: sh
 
-
-  ./configure --with-libpcap-includes=/opt/snf/include/ --with-libpcap-libraries=/opt/snf/lib/ --prefix=/usr --sysconfdir=/etc --localstatedir=/var
-  make
-  sudo make install
+   LIBPCAP_LIBDIR=/opt/snf/lib cargo build
+   target/debug/suricata --build-info
 
 Next, configure the amount of ringbuffers. I'm going to work with 8 here, as my quad core + hyper threading has 8 logical CPUs. *See below* for additional information about the buffer-size parameter.
 

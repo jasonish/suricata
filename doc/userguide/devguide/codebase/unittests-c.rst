@@ -12,37 +12,13 @@ Tests should:
 - not leak memory on ``PASS``
 - not use conditions
 
-Unit tests are used by developers of Suricata and advanced users who would like to contribute by debugging and testing the engine.
-Unit tests are small pieces (units) of code which check certain code functionalities in Suricata. If Suricata's code is modified, developers can run unit tests to see if there are any unforeseen effects on other parts of the engine's code.
-Unit tests will not be compiled with Suricata by default.
-If you would like to compile Suricata with unit tests, enter the following during the configure-stage::
+This page documents the historical C tests. To run the migrated tests
+and all other workspace tests, run ``cargo test`` at the repository root.
+Use ``cargo test flowbit`` to select tests by name. See
+``engine/legacy/registrations.tsv`` for the mapping from the C
+registrations to the Rust suite.
 
-   ./configure --enable-unittests
-
-The unit tests specific command line options can be found at `Command Line Options <https://docs.suricata.io/en/latest/command-line-options.html#unit-tests>`_.
-
-Example:
-You can run tests specifically on flowbits. This is how you should do that::
-
-   suricata -u -U flowbit
-
-It is highly appreciated if you would run unit tests and report failing tests in our `issue tracker
-<https://redmine.openinfosecfoundation.org/projects/suricata/issues>`_.
-
-If you want more info about the unittests, regular debug mode can help. This is enabled by adding the configure option::
-
-    --enable-debug
-
-Then, set the debug level from the command-line::
-
-    SC_LOG_LEVEL=Debug suricata -u
-
-This will be very verbose. You can also add the ``SC_LOG_OP_FILTER`` to limit the output, it is grep-like::
-
-    SC_LOG_LEVEL=Debug SC_LOG_OP_FILTER="(something|somethingelse)" suricata -u
-
-This example will show all lines (debug, info, and all other levels) that contain either something or something else.
-Keep in mind the `log level <https://docs.suricata.io/en/latest/manpages/suricata.html#id1>`_  precedence: if you choose *Info* level, for instance, Suricata won't show messages from the other levels.
+The examples below use the macros from the reference engine.
 
 Writing Unit Tests - C codebase
 ===============================

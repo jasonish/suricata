@@ -6,22 +6,11 @@ nDPI
 Installation
 ************
 
-Before using nDPI, Suricata must be built with nDPI support, for
-example:
-
-.. code-block:: console
-
-  ./configure --enable-ndpi --with-ndpi=/home/user/src/nDPI
-
-Then make sure the plugin is loaded in your ``suricata.yaml``:
-
-.. code-block:: yaml
-
-  plugins:
-    - /usr/lib/suricata/ndpi.so
-
-Which should also be present in the default configuration file after
-building Suricata with nDPI support.
+The Cargo distribution does not include the legacy nDPI plugin. The following
+keywords require a build with a compatible nDPI plugin. Check the plugin and
+keyword lists before migrating a configuration that uses them. The C plugin
+API and rebuild instructions are in ``engine/INTEGRATIONS.md`` in the source
+tree.
 
 For more information on nDPI, see
 https://www.ntop.org/products/deep-packet-inspection/ndpi/.

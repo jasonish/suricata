@@ -15,7 +15,8 @@
  * 02110-1301, USA.
  */
 
-use crate::utils::base64::{decode_rfc2045, decode_rfc4648, get_decoded_buffer_size, Decoder};
+use crate::utils::base64::{decode, get_decoded_buffer_size};
+pub use crate::utils::base64::SCBase64Mode;
 use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
     Engine,
@@ -29,50 +30,6 @@ pub enum SCBase64ReturnCode {
     SC_BASE64_OK = 0,
     SC_BASE64_INVALID_ARG,
     SC_BASE64_OVERFLOW,
-}
-
-#[repr(u8)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum SCBase64Mode {
-    /* If the following strings were to be passed to the decoder with RFC2045 mode,
-     * the results would be as follows. See the unittest B64TestVectorsRFC2045 in
-     * src/util-base64.c
-     *
-     * BASE64("") = ""
-     * BASE64("f") = "Zg=="
-     * BASE64("fo") = "Zm8="
-     * BASE64("foo") = "Zm9v"
-     * BASE64("foob") = "Zm9vYg=="
-     * BASE64("fooba") = "Zm9vYmE="
-     * BASE64("foobar") = "Zm9vYmFy"
-     * BASE64("foobar") = "Zm 9v Ym Fy"   <-- Notice how the spaces are ignored
-     * BASE64("foobar") = "Zm$9vYm.Fy"    # According to RFC 2045, All line breaks or *other
-     * characters* not found in base64 alphabet must be ignored by decoding software
-     * */
-    SCBase64ModeRFC2045 = 0, /* SPs are allowed during transfer but must be skipped by Decoder */
-    SCBase64ModeStrict,
-    /* If the following strings were to be passed to the decoder with RFC4648 mode,
-     * the results would be as follows. See the unittest B64TestVectorsRFC4648 in
-     * src/util-base64.c
-     *
-     * BASE64("") = ""
-     * BASE64("f") = "Zg=="
-     * BASE64("fo") = "Zm8="
-     * BASE64("foo") = "Zm9v"
-     * BASE64("foob") = "Zm9vYg=="
-     * BASE64("fooba") = "Zm9vYmE="
-     * BASE64("foobar") = "Zm9vYmFy"
-     * BASE64("f") = "Zm 9v Ym Fy"   <-- Notice how the processing stops once space is encountered
-     * BASE64("f") = "Zm$9vYm.Fy"    <-- Notice how the processing stops once an invalid char is
-     * encountered
-     * */
-    SCBase64ModeRFC4648, /* reject the encoded data if it contains characters outside the base alphabet */
-
-    /// Standard base64 without padding, and strict about it.
-    SCBase64ModeNoPad,
-
-    /// Standard base64 with optional padding: decode only.
-    SCBase64ModePadOpt,
 }
 
 #[no_mangle]
@@ -96,41 +53,7 @@ pub unsafe extern "C" fn SCBase64Decode(
 
     let in_vec = build_slice!(input, len);
     let out_vec = std::slice::from_raw_parts_mut(output, len);
-    let mut num_decoded: u32 = 0;
-    let mut decoder = Decoder::new();
-    match mode {
-        SCBase64Mode::SCBase64ModeRFC2045 => {
-            if decode_rfc2045(&mut decoder, in_vec, out_vec, &mut num_decoded).is_err() {
-                debug_validate_bug_on!(num_decoded >= len as u32);
-                return num_decoded;
-            }
-        }
-        SCBase64Mode::SCBase64ModeRFC4648 => {
-            if decode_rfc4648(&mut decoder, in_vec, out_vec, &mut num_decoded).is_err() {
-                debug_validate_bug_on!(num_decoded >= len as u32);
-                return num_decoded;
-            }
-        }
-        SCBase64Mode::SCBase64ModeStrict => {
-            if let Ok(decoded_len) = STANDARD.decode_slice(in_vec, out_vec) {
-                num_decoded = decoded_len as u32;
-            }
-        }
-        SCBase64Mode::SCBase64ModeNoPad => {
-            if let Ok(decoded_len) = STANDARD_NO_PAD.decode_slice(in_vec, out_vec) {
-                num_decoded = decoded_len as u32;
-            }
-        }
-        SCBase64Mode::SCBase64ModePadOpt => {
-            let config = base64::engine::GeneralPurposeConfig::new()
-                .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent);
-            let decoder = base64::engine::GeneralPurpose::new(&base64::alphabet::STANDARD, config);
-            if let Ok(decoded_len) = decoder.decode_slice(in_vec, out_vec) {
-                num_decoded = decoded_len as u32;
-            }
-        }
-    }
-
+    let num_decoded = decode(in_vec, out_vec, mode);
     debug_validate_bug_on!(num_decoded >= len as u32);
     return num_decoded;
 }

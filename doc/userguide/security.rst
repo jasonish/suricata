@@ -47,12 +47,9 @@ Before running Suricata as the user ``suricata``, some directory
 permissions will need to be updated to allow the ``suricata`` read and
 write access.
 
-Assuming your Suricata was installed from source using the recommended
-configuration of::
-
-  ./configure --prefix=/usr/ --sysconfdir=/etc/ --localstatedir=/var/
-
-the following directories will need their permissions updated:
+For a system installation with configuration in ``/etc/suricata`` and state
+under ``/var``, grant the service account the following access. Adjust these
+paths for a custom installation prefix (see :doc:`install`).
 
 +------------------+-----------+
 |Directory         |Permissions|

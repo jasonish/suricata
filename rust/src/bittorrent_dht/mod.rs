@@ -18,5 +18,6 @@
 //! BitTorrent DHT application layer, logger and parser module.
 
 pub mod bittorrent_dht;
+mod log;
 pub mod logger;
 pub mod parser;

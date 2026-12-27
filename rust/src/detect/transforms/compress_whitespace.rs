@@ -15,6 +15,7 @@
  * 02110-1301, USA.
  */
 
+include!("native/compress_whitespace.rs");
 use crate::detect::SIGMATCH_NOOPT;
 use suricata_sys::sys::{
     DetectEngineCtx, DetectEngineThreadCtx, InspectionBuffer, SCDetectHelperTransformRegister,
@@ -31,23 +32,6 @@ unsafe extern "C" fn compress_whitespace_setup(
     _de: *mut DetectEngineCtx, s: *mut Signature, _raw: *const std::os::raw::c_char,
 ) -> c_int {
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_COMPRESS_WHITESPACE_ID, ptr::null_mut());
-}
-
-fn compress_whitespace_transform_do(input: &[u8], output: &mut [u8]) -> u32 {
-    let mut nb = 0;
-    let mut space = false;
-    for c in input {
-        if !matches!(*c, b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r' | b' ') {
-            output[nb] = *c;
-            nb += 1;
-            space = false;
-        } else if !space {
-            output[nb] = *c;
-            nb += 1;
-            space = true;
-        }
-    }
-    return nb as u32;
 }
 
 unsafe extern "C" fn compress_whitespace_transform(
@@ -70,21 +54,6 @@ unsafe extern "C" fn compress_whitespace_transform(
     let output_len = compress_whitespace_transform_do(input, output);
 
     SCInspectionBufferTruncate(buffer, output_len);
-}
-
-fn compress_whitespace_validate_do(input: &[u8]) -> bool {
-    let mut space = false;
-    for &c in input {
-        if space {
-            if matches!(c, b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r' | b' ') {
-                return false;
-            }
-            space = false;
-        } else if matches!(c, b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r' | b' ') {
-            space = true;
-        }
-    }
-    return true;
 }
 
 unsafe extern "C" fn compress_whitespace_validate(
@@ -115,27 +84,8 @@ pub unsafe extern "C" fn DetectTransformCompressWhitespaceRegister() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_compress_whitespace_transform() {
-        let buf = b" A B C D ";
-        let mut out = vec![0; buf.len()];
-        let exp = b" A B C D ";
-        assert_eq!(
-            compress_whitespace_transform_do(buf, &mut out),
-            exp.len() as u32
-        );
-        assert_eq!(&out[..exp.len()], exp);
-        let buf = b"EFGH";
-        let mut out = vec![0; buf.len()];
-        let exp = b"EFGH";
-        assert_eq!(
-            compress_whitespace_transform_do(buf, &mut out),
-            exp.len() as u32
-        );
-        assert_eq!(&out[..exp.len()], exp);
+#[test]
+fn test_in_place() {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"I  \t J");
         let mut out = vec![0; buf.len()];
@@ -152,11 +102,4 @@ mod tests {
             exp.len() as u32
         );
         assert_eq!(&still_buf[..exp.len()], b"I J");
-    }
-
-    #[test]
-    fn test_compress_whitespace_validate() {
-        assert!(compress_whitespace_validate_do(b" A B C D "));
-        assert!(!compress_whitespace_validate_do(b" A B C D  "));
-    }
 }

@@ -17,7 +17,7 @@
 
 use crate::common::nom8::take_until_and_consume;
 use crate::smb::error::SmbError;
-use crate::smb::smb::*;
+use crate::smb::wire::SMBFiletime;
 use crate::smb::smb_records::*;
 use nom8::bytes::streaming::{tag, take};
 use nom8::combinator::{complete, cond, peek, rest, verify};
@@ -480,6 +480,45 @@ pub struct SessionSetupRequest {
     pub native_os: Vec<u8>,
     pub native_lm: Vec<u8>,
     pub primary_domain: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub struct SessionSetupResponse {
+    pub native_os: Vec<u8>,
+    pub native_lm: Vec<u8>,
+}
+
+pub fn smb1_session_setup_response_host_info(r: &SmbRecord, blob: &[u8]) -> SessionSetupResponse {
+    if blob.len() > 1 && r.has_unicode_support() {
+        let offset = r.data.len() - blob.len();
+        let blob = if offset % 2 == 1 { &blob[1..] } else { blob };
+        let (native_os, native_lm) = match smb_get_unicode_string(blob) {
+            Ok((rem, n1)) => match smb_get_unicode_string(rem) {
+                Ok((_, n2)) => (n1, n2),
+                _ => (n1, Vec::new()),
+            },
+            _ => (Vec::new(), Vec::new()),
+        };
+
+        SCLogDebug!("name1 {:?} name2 {:?}", native_os, native_lm);
+        SessionSetupResponse {
+            native_os,
+            native_lm,
+        }
+    } else {
+        SCLogDebug!("session_setup_response_host_info: not unicode");
+        let (native_os, native_lm) = match smb_get_ascii_string(blob) {
+            Ok((rem, n1)) => match smb_get_ascii_string(rem) {
+                Ok((_, n2)) => (n1, n2),
+                _ => (n1, Vec::new()),
+            },
+            _ => (Vec::new(), Vec::new()),
+        };
+        SessionSetupResponse {
+            native_os,
+            native_lm,
+        }
+    }
 }
 
 pub fn smb1_session_setup_request_host_info(r: &SmbRecord, blob: &[u8]) -> SessionSetupRequest {

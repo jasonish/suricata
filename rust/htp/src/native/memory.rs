@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+//! HTTP accounting shared by connections, transaction data and range files.
+//! These units describe Suricata's configured HTTP budget. They do not
+//! include libhtp's own parser allocations or allocator bookkeeping.
+use super::Session;
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+const STATE: usize = if cfg!(target_pointer_width = "64") { 104 } else { 76 };
+const TX: usize = if cfg!(target_pointer_width = "64") { 232 } else { 164 };
+const STREAM: usize = if cfg!(target_pointer_width = "64") { 48 } else { 36 };
+const CHUNK: usize = if cfg!(target_pointer_width = "64") { 24 } else { 20 };
+const PAGE: usize = 2048;
+
+#[derive(Default)]
+struct Accounting {
+    limit: AtomicUsize,
+    used: AtomicUsize,
+    refusals: AtomicUsize,
+}
+
+/// The budget follows the capture across worker threads and reloads.
+#[derive(Clone, Default)]
+pub struct Budget(Arc<Accounting>);
+
+impl Budget {
+    /// A zero limit disables admission checks while retaining statistics.
+    pub fn new(limit: usize) -> Self {
+        Self(Arc::new(Accounting { limit: AtomicUsize::new(limit), ..Accounting::default() }))
+    }
+
+    /// Return the live charge, configured ceiling and allocation failures.
+    pub fn stats(&self) -> (usize, usize, usize) {
+        (self.0.used.load(Ordering::Relaxed), self.0.limit.load(Ordering::Relaxed),
+            self.0.refusals.load(Ordering::Relaxed))
+    }
+
+    /// The single control writer can lower the cap only above live usage.
+    pub fn set_limit(&self, value: usize) -> Result<(), usize> {
+        let used = self.0.used.load(Ordering::Relaxed);
+        if value != 0 && used >= value { return Err(used) }
+        let old = self.0.limit.swap(value, Ordering::SeqCst);
+        let used = self.0.used.load(Ordering::SeqCst);
+        if value != 0 && used >= value {
+            self.0.limit.store(old, Ordering::SeqCst);
+            return Err(used)
+        }
+        Ok(())
+    }
+
+    fn reserve(&self, bytes: usize) -> Option<Charge> {
+        let mut charge = Charge { budget: self.clone(), bytes: 0 };
+        charge.add(bytes).then_some(charge)
+    }
+
+    /// Start accounting before any bytes reach the parser.
+    pub fn attach(&self, session: &mut Session, limits: [usize; 2]) -> bool {
+        let Some(charge) = self.reserve(STATE) else { return false };
+        session.0.transactions.memory = Some(Connection { charge, limits, refused: false });
+        true
+    }
+
+    /// A range container owns one file stream, even for a missing prefix.
+    pub fn range(&self) -> Option<Range> {
+        Some(Range(self.reserve(STREAM + PAGE)?))
+    }
+}
+
+struct Charge {
+    budget: Budget,
+    bytes: usize,
+}
+
+impl Charge {
+    fn add(&mut self, n: usize) -> bool {
+        let shared = &self.budget.0;
+        let limit = shared.limit.load(Ordering::Relaxed);
+        let mut used = shared.used.load(Ordering::Relaxed);
+        loop {
+            if n > usize::MAX - used || (limit != 0 && used + n > limit) {
+                shared.refusals.fetch_add(1, Ordering::Relaxed);
+                return false
+            }
+            match shared.used.compare_exchange_weak(used, used + n, Ordering::SeqCst, Ordering::Relaxed) {
+                Ok(_) => {
+                    let limit = shared.limit.load(Ordering::SeqCst);
+                    if limit != 0 && used + n > limit {
+                        shared.used.fetch_sub(n, Ordering::Relaxed);
+                        shared.refusals.fetch_add(1, Ordering::Relaxed);
+                        return false
+                    }
+                    break
+                }
+                Err(next) => used = next,
+            }
+        }
+        self.bytes += n;
+        true
+    }
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.budget.0.used.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+fn capacity(len: usize) -> usize {
+    STREAM.saturating_add(len.max(1).div_ceil(PAGE).saturating_mul(PAGE))
+}
+
+/// Reservation released with the last consumer of a reassembled file.
+pub struct Range(Charge);
+
+impl Range {
+    /// Grow only for contiguous bytes actually appended.
+    pub fn grow(&mut self, len: usize) -> bool {
+        let extra = capacity(len).saturating_sub(self.0.bytes);
+        extra == 0 || self.0.add(extra)
+    }
+}
+
+impl Session {
+    /// Protocol detection survives a refused transaction allocation.
+    pub fn transaction_refused(&self) -> bool {
+        self.0.transactions.memory.as_ref().is_some_and(|m| m.refused)
+    }
+}
+
+pub(crate) struct Connection {
+    refused: bool,
+    charge: Charge,
+    limits: [usize; 2],
+}
+
+impl Connection {
+    pub(crate) fn transaction(&mut self) -> Option<Box<Transfer>> {
+        let Some(charge) = self.charge.budget.reserve(TX) else {
+            self.refused = true;
+            return None
+        };
+        Some(Box::new(Transfer { charge, limits: self.limits, body: [0; 2],
+            file: [0; 2], response_file_gaps: 0, headers_lost: [false; 2], file_lost: [false; 2] }))
+    }
+}
+
+pub(crate) struct Transfer {
+    charge: Charge,
+    limits: [usize; 2],
+    body: [usize; 2],
+    file: [usize; 2],
+    pub(super) response_file_gaps: u64,
+    pub(super) headers_lost: [bool; 2],
+    pub(super) file_lost: [bool; 2],
+}
+
+impl Transfer {
+    // The file callback clips each gap to the current remaining
+    // depth. A gap does not consume the captured body budget.
+    pub(crate) fn response_gap(&mut self, captured: u64, missing: u64) {
+        let left = (self.limits[1] as u64).saturating_sub(captured);
+        self.response_file_gaps = self.response_file_gaps.saturating_add(missing.min(left));
+    }
+
+    pub(super) fn headers(&mut self, dir: usize, len: usize) {
+        if len != 0 && !self.charge.add(len) { self.headers_lost[dir] = true; }
+    }
+
+    pub(super) fn body(&mut self, dir: usize, start: usize, len: usize, selected: bool) -> bool {
+        let limit = if selected { usize::MAX } else { self.limits[dir] };
+        let len = len.min(limit.saturating_sub(start));
+        if len == 0 { return true }
+        let size = capacity(start.saturating_add(len));
+        // Body inspection and file tracking each request a stream. File
+        // tracking can still succeed if the extra body chunk did not fit.
+        let inspect = self.charge.add(size.saturating_sub(self.body[dir]).saturating_add(CHUNK));
+        if inspect { self.body[dir] = size; }
+        if !self.file_lost[dir] {
+            let growth = size.saturating_sub(self.file[dir]);
+            if growth > 0 && !self.charge.add(growth) {
+                self.file_lost[dir] = true;
+            } else {
+                self.file[dir] = size;
+            }
+        }
+        inspect || !self.file_lost[dir]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_and_cleanup_are_shared_between_connections() {
+        let cap = STATE * 2 + TX;
+        let budget = Budget::new(cap);
+        let open = || Session::new("127.0.0.1:12345".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        let (mut first, mut second) = (open(), open());
+        assert!(budget.attach(&mut first, [1024; 2]));
+        assert!(budget.attach(&mut second, [1024; 2]));
+        first.feed(false, b"GET / HTTP/1.0\r\n");
+        assert_eq!(budget.stats(), (cap, cap, 0));
+        second.feed(false, b"GET / HTTP/1.0\r\n");
+        assert!(second.transaction_refused());
+        assert_eq!(second.count(), 0);
+        drop(first);
+        assert_eq!(budget.stats().0, STATE);
+        drop(second);
+        assert_eq!(budget.stats().0, 0);
+    }
+
+    #[test]
+    fn shared_stream_budget_lives_until_drop() {
+        let budget = Budget::new(STREAM + 2 * PAGE);
+        let mut file = budget.range().unwrap();
+        assert!(budget.clone().range().is_none());
+        assert!(file.grow(PAGE));
+        assert!(file.grow(PAGE + 1));
+        assert!(!file.grow(2 * PAGE + 1));
+        assert_eq!(budget.stats(), (STREAM + 2 * PAGE, STREAM + 2 * PAGE, 2));
+        drop(file);
+        assert_eq!(budget.stats().0, 0);
+    }
+}

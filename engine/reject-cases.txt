@@ -1,0 +1,11 @@
+/bug-4394-pdonly-drop
+/bug-5464-verdict-01
+/bug-5464-verdict-03
+/bug-5464-verdict-06
+/bug-5464-verdict-07
+/bug-7199
+/firewall/ruletype-firewall-142-default-policy-packet-precedence
+/firewall/ruletype-firewall-178-bypass-keyword-reject
+/firewall/ruletype-firewall-49-reject-app-tls-states
+/firewall/ruletype-firewall-71-reject-app-default-policy-tls-states
+/firewall/ruletype-firewall-77-ruleset-default-packet-policy

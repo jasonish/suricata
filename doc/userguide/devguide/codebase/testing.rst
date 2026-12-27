@@ -30,12 +30,15 @@ Use these to check that specific functions behave as expected, in success and in
 during development, for nom parsers in the Rust codebase, for instance, or for checking that messages
 or message parts of a protocol/stream are processed as they should.
 
-To execute all unit tests (both from C and Rust code) from the Suricata main directory, run::
+To run the workspace suite, including tests migrated from the C engine,
+use the following command from the repository root.
 
-    make check
+.. code-block:: sh
 
-Check the Suricata Devguide on :doc:`unittests-c` or :doc:`unittests-rust` for more on how to write and run unit tests,
-given that the way to do so differs, depending on the language.
+    cargo test
+
+See :doc:`unittests-rust` for writing and running Rust tests.
+The :doc:`unittests-c` page describes the legacy reference suite.
 
 Code Examples
 ^^^^^^^^^^^^^

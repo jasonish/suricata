@@ -1,0 +1,76 @@
+//! Packet-direction inspection for the transaction hooks. A passive
+//! ACK can both finish one transaction and start the next one. Keep the
+//! latest metadata until both directions have inspected completion.
+use super::{files::Inspection, Event, Selection, Sink};
+use crate::hooks::{Transaction, Updates};
+use serde_json::Value;
+use std::{collections::BTreeMap, io};
+
+struct Entry {
+    version: u8,
+    tx: Value,
+    file: Option<(bool, Value)>,
+    file_logged: bool,
+    progress: [bool; 2],
+    seen: Transaction,
+}
+
+pub(super) struct Hooks {
+    entries: BTreeMap<u64, Entry>,
+    limit: usize,
+    updates: Updates,
+    pub parsed: Option<usize>,
+}
+
+impl Hooks {
+    pub fn new(rules: Selection<'_>, limit: usize) -> Option<Box<Self>> {
+        rules.smb().any(|(_, r)| r.header.smb && r.hook().is_some()).then(|| Box::new(Self {
+            entries: BTreeMap::new(), limit,
+            updates: Updates::default(), parsed: None,
+        }))
+    }
+
+    pub fn update(&mut self, version: u8, tx: &Value, file: Option<(bool, Value)>) {
+        let Some(id) = tx["id"].as_u64() else { return };
+        if self.entries.len() >= self.limit && !self.entries.contains_key(&id) {
+            self.entries.pop_first();
+        }
+        let prior = self.entries.get(&id);
+        let file_logged = prior.is_some_and(|e| e.file_logged);
+        let mut seen = prior.map(|e| e.seen).unwrap_or_default();
+        seen.update();
+        let response = tx["response_done"] == true;
+        let request = if file.is_some() {
+            response || tx["status"] == "STATUS_END_OF_FILE"
+        } else { tx["request_done"] == true };
+        self.entries.insert(id, Entry { version, tx: tx.clone(), file, file_logged, progress: [request, response], seen });
+    }
+
+    pub fn inspect(&mut self, packet: &mut Inspection<'_, impl Sink>) -> io::Result<()> {
+        let reverse = packet.reverse;
+        let dir = usize::from(reverse);
+        let delivery = packet.number.map(|_| self.updates.packet(dir, self.parsed.take()));
+        let mut ready = Vec::new();
+        for entry in self.entries.values_mut().rev() {
+            if entry.seen.visit(dir, entry.progress[dir], delivery) { ready.push(&*entry); }
+        }
+        for (_, rule) in packet.rules.smb().filter(|(_, r)| r.header.smb && r.hook().is_some()) {
+            for &entry in &ready {
+                if rule.hook() != Some(0) && !entry.progress[dir] { continue }
+                if !rule.matches_smb(packet.flow, reverse, entry.version, &entry.tx, false) ||
+                        !rule.transaction_alert(packet.flow, reverse, packet.counts, (entry.tx["id"].as_u64().unwrap() - 1) as usize) { continue }
+                let file = entry.file.as_ref().filter(|f| !entry.file_logged && f.0 == reverse).map(|f| &f.1);
+                packet.output.smb(Event { flow: packet.flow, number: packet.number,
+                    reverse, tx: &entry.tx, rule: Some(rule), file })?;
+            }
+        }
+        // A read EOF closes the file before SMB CLOSE finishes the
+        // transaction. Only the first inspection can still see the file.
+        self.entries.retain(|_, e| {
+            e.file_logged |= e.file.as_ref().is_some_and(|(read, info)|
+                *read == reverse && info["state"] == "CLOSED");
+            !e.seen.finished()
+        });
+        Ok(())
+    }
+}

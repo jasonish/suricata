@@ -1,0 +1,404 @@
+"""Compare HTTP/1, h2c and mixed range extraction, even without EVE."""
+from datetime import datetime
+from io import BytesIO
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+from check_protocol import write_stream
+from check_shipped_rules import ROOT, TESTS
+
+
+def records(directory, count, eve, *, check_log=True):
+    objects = {}
+    sidecars = {}
+    for path in (directory / "filestore").glob("*/*"):
+        if path.suffix == ".json":
+            record = json.loads(path.read_bytes())
+            info = record["fileinfo"]
+            file_id = info["file_id"]
+            timestamp = int(datetime.fromisoformat(record["timestamp"]).timestamp())
+            assert path.name == f"{info['sha256']}.{timestamp}.{file_id}.json", path
+            assert file_id not in sidecars and info["stored"], (path, info)
+            sidecars[file_id] = record
+        else:
+            data = path.read_bytes()
+            assert hashlib.sha256(data).hexdigest() == path.name, path
+            objects[path.name] = data
+        assert path.parent.name == path.name[:2], path
+    assert len(sidecars) == count, (directory, len(sidecars), count)
+    assert {e["fileinfo"]["sha256"] for e in sidecars.values()} == objects.keys()
+    for record in sidecars.values():
+        info = record["fileinfo"]
+        assert len(objects[info["sha256"]]) == info["size"], info
+    log = directory / "eve.json"
+    if check_log:
+        assert log.exists() == eve
+    if eve:
+        events = [e for e in map(json.loads, log.read_bytes().splitlines()) if e["event_type"] == "fileinfo"]
+        assert len(events) == count and len({e["fileinfo"]["file_id"] for e in events}) == count
+        for event in events:
+            assert event == sidecars[event["fileinfo"]["file_id"]], event
+    else:
+        events = [sidecars[k] for k in sorted(sidecars)]
+    return objects, events
+
+
+def normalize(events, mode, size):
+    # A complete object belongs to the worker that closed the last
+    # outstanding hole. Check its association locally in autofp and
+    # compare its bytes and stable metadata across the two runs.
+    flows = {}
+    tuples = {}
+    result = []
+    parts = set()
+    for event in events:
+        key = tuple(event[k] for k in ("src_ip", "src_port", "dest_ip", "dest_port", "proto"))
+        ident = event.pop("flow_id")
+        assert flows.setdefault(key, ident) == ident and tuples.setdefault(ident, key) == key
+        info = event["fileinfo"]
+        if info["size"] != size:
+            parts.add((key, event.get("pcap_cnt"), info["tx_id"]))
+    for event in events:
+        info = event["fileinfo"]
+        if mode != "single":
+            info.pop("file_id")
+            if info["size"] == size:
+                key = tuple(event[k] for k in ("src_ip", "src_port", "dest_ip", "dest_port", "proto"))
+                assert (key, event.get("pcap_cnt"), info.pop("tx_id")) in parts
+                event = {"fileinfo": info}
+        result.append(json.dumps(event, sort_keys=True))
+    return result if mode == "single" else sorted(result)
+
+
+def replay(binary, capture, config, count, size, mode, eve):
+    with tempfile.TemporaryDirectory(dir=ROOT / "target", prefix="ranges.") as work:
+        cmd = [binary, "--runmode", mode, "-c", config, "-r", capture, "-l", work, "-S", "/dev/null",
+               "-k", "none", "--set", "app-layer.protocols.http2.enabled=true",
+               "--set", "outputs.1.file-store.write-fileinfo=yes"]
+        if not eve:
+            cmd.extend(["--set", "outputs.0.eve-log.enabled=no"])
+        proc = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
+        assert proc.returncode == 0, (cmd, proc.stderr[-1000:])
+        objects, events = records(Path(work), count, eve)
+        assert sum(e["fileinfo"]["size"] == size for e in events) == 1
+        return objects, normalize(events, mode, size)
+
+
+def frame(kind, flags=0, stream=0, payload=b""):
+    return len(payload).to_bytes(3, "big") + struct.pack(">BBI", kind, flags, stream) + payload
+
+
+def large_h2(path):
+    preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+    headers = b"\x82\x86\x84\x01\x0bexample.org"
+    frames = [(0, 2, b""), (1, 18, b""), (0, 16, b""),
+              (0, 24, preface + frame(4)), (1, 24, frame(4) + frame(4, 1)),
+              (0, 24, frame(4, 1) + frame(8, 0, 0, struct.pack(">I", 65536)) +
+                frame(1, 5, 1, headers) + frame(8, 0, 1, struct.pack(">I", 65536))), (1, 24, frame(1, 4, 1, b"\x88"))]
+    data = bytes(range(256)) * 352
+    for i in range(0, len(data), 8192):
+        end = i + 8192 == len(data)
+        frames.extend([(1, 24, frame(0, int(end), 1, data[i:i + 8192])), (0, 16, b"")])
+    frames.extend([(1, 17, b""), (0, 17, b""), (1, 16, b"")])
+    with path.open("xb") as stream:
+        stream.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 101))
+        write_stream(stream, 0, 80, frames)
+    return data
+
+
+def h2_range(uri, span, size, chunk):
+    # HPACK literal with an indexed name, without indexing or Huffman coding.
+    def literal(index, text):
+        data = text.encode("ascii")
+        field = bytes([index]) if index < 15 else bytes([15, index - 15])
+        return field + bytes([len(data)]) + data
+
+    request = b"\x82\x86" + literal(4, uri) + literal(1, "sample.local") + literal(50, "bytes=" + span)
+    response = b"\x8a" + literal(30, f"bytes {span}/{size}") + literal(28, str(len(chunk)))
+    return [(0, 24, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + frame(4)),
+            (1, 24, frame(4) + frame(4, 1)),
+            (0, 24, frame(4, 1) + frame(1, 5, 1, request)),
+            (1, 24, frame(1, 4, 1, response) + frame(0, 1, 1, chunk))]
+
+
+def two_ranges(path, order, eof, *, offset=0, h2=False, paths=("/sample.txt",) * 2, disposition=""):
+    """The first transfer closes on the wire. The second may close at EOF."""
+    data = b"First-half of a sample-range and second!"
+    half = len(data) // 2
+    with path.open("xb") as out:
+        out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+        for index, part in enumerate(order):
+            start = part * half
+            chunk = data[start:start + half]
+            span = f"{start}-{start + len(chunk) - 1}"
+            frames = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
+            if h2:
+                frames.extend(h2_range(paths[index], span, len(data), chunk))
+            else:
+                request = (f"GET {paths[index]} HTTP/1.1\r\nHost: sample.local\r\n"
+                           f"Range: bytes={span}\r\n\r\n").encode()
+                response = (f"HTTP/1.1 206 Partial Content\r\nContent-Type: text/plain\r\n"
+                            f"Content-Range: bytes {span}/{len(data)}\r\n{disposition}"
+                            f"Content-Length: {len(chunk)}\r\n\r\n").encode() + chunk
+                frames.extend([(0, 24, request), (1, 16, b""), (1, 24, response)])
+            if not index or not eof:
+                frames.extend([(0, 16, b""), (1, 17, b""), (0, 17, b""), (1, 16, b"")])
+            write_stream(out, offset + 2 * index, 80, frames)
+    return data
+
+
+def detection(binary, root, name, size):
+    out = root / name
+    out.mkdir()
+    cmd = [binary, "-l", out, "-k", "none", "--runmode", "single",
+           "--init-errors-fatal", "-S", root / "test.rules", "-c", root / "test.yaml",
+           "-r", root / "sample.pcap", "--set", "app-layer.protocols.http2.enabled=true",
+           "--set", "outputs.1.file-store.write-fileinfo=yes"]
+    proc = subprocess.run(cmd, text=True, capture_output=True, timeout=30)
+    assert proc.returncode == 0, (binary, proc.stderr[:500])
+    rows = []
+    flows = {}
+    tuples = {}
+    saved = {}
+    for event in map(json.loads, (out / "eve.json").read_bytes().splitlines()):
+        if event["event_type"] not in ("fileinfo", "alert"):
+            continue
+        key = tuple(event[k] for k in ("src_ip", "src_port", "dest_ip", "dest_port", "proto"))
+        flow = event["flow_id"]
+        assert flows.setdefault(key, flow) == flow and tuples.setdefault(flow, key) == key
+        if (info := event.get("fileinfo")) and info["stored"]:
+            assert info["file_id"] not in saved
+            saved[info["file_id"]] = event
+        rows.append((key, event.get("pcap_cnt"), event.get("tx_id"), event.get("direction"),
+                     event.get("alert", {}).get("signature_id"), event.get("files"), info))
+    objects, sidecars = records(out, len(saved), False, check_log=False)
+    assert {s["fileinfo"]["file_id"]: s for s in sidecars} == saved
+    matched = [r for r in rows if r[4] == 1]
+    assert len(matched) == 1 and len(matched[0][5]) == 2
+    assert sum(f["size"] == size for f in matched[0][5]) == 1
+    return rows, objects
+
+
+def inspect_ranges(reference, rust, config):
+    count = 0
+    for order, eof in [((0, 1), False), ((1, 0), False), ((0, 1), True), (None, False)]:
+        for store in ("force", "rule", "none"):
+            with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+                root = Path(work)
+                path = root / "sample.pcap"
+                settings = config.read_text().replace("        - files", "        - alert\n        - files")
+                if store != "force":
+                    settings = settings.replace("force-filestore: yes", "force-filestore: no")
+                (root / "test.yaml").write_text(settings)
+                if order:
+                    body = two_ranges(path, order, eof)
+                    size = len(body)
+                else:
+                    path.write_bytes((TESTS / "http2-range/http2-range.pcap").read_bytes())
+                    size = 69
+                select = " filestore;" if store == "rule" else ""
+                options = [f"http.response_body; bsize:{size};{select}",
+                           f"file.data; bsize:{size};", f"filesize:{size};"]
+                if order:
+                    digest = hashlib.sha256(body).hexdigest()
+                    (root / "digests").write_text(digest + "\n")
+                    # Body and file checks can select different files,
+                    # but size and digest must refer to one file.
+                    options.extend(['http.response_body; content:"sample-range";',
+                                    'http.response_body; content:"First";', 'file.data; content:"second";',
+                                    'file.data; content:"sample-range";', 'filesha256:digests;',
+                                    'file.data; content:"sample-range"; filesize:20;',
+                                    'file.data; bsize:20; filesha256:digests;',
+                                    'filesize:20; filesha256:digests;'])
+                (root / "test.rules").write_text("".join(
+                    f"alert http any any -> any any (flow:to_client; {opt} sid:{i};)\n"
+                    for i, opt in enumerate(options, 1)))
+                a = detection(reference, root, "ref", size)
+                b = detection(rust, root, "native", size)
+                if a != b:
+                    raise AssertionError((order, eof, store, len(a[0]), len(b[0]),
+                                          next(((x, y) for x, y in zip(a[0], b[0]) if x != y), None)))
+                if order:
+                    sids = {r[4] for r in a[0]}
+                    assert {8, 9, 10} <= sids and 11 not in sids, sids
+                count += 1
+    print(f"Matched {count} HTTP range inspection, alert and storage cases")
+
+
+def advance_clock(capture, seconds, usec):
+    packet = BytesIO()
+    write_stream(packet, 67, 8089, [(0, 2, b"")])
+    with capture.open("ab") as out:
+        out.write(struct.pack(">II", seconds, usec) + packet.getvalue()[8:])
+
+
+def accounting(binary, root, name, options, test=False):
+    out = root / name
+    out.mkdir()
+    extra = [arg for opt in options.split() for arg in ("--set", "app-layer.protocols.http." + opt)]
+    capture = root / "sample.pcap"
+    if options == "byterange.timeout=0":
+        # End in the next second so both managers have a chance to
+        # release unreferenced ranges. Otherwise the last sample races
+        # with the reference manager on the same packet timestamp.
+        capture = out / "clock.pcap"
+        capture.write_bytes((root / "sample.pcap").read_bytes())
+        advance_clock(capture, 101, 0)
+    mode = ["-T"] if test else ["-r", capture]
+    args = [binary, "-c", root / "test.yaml", "-S", root / "test.rules", "-l", out,
+            "--no-random", "--runmode", "single", "-k", "none", *extra, *mode]
+    proc = subprocess.run(args, capture_output=True, text=True, timeout=30)
+    if test:
+        return proc.returncode, "Error parsing http.memcap" in proc.stderr
+    assert proc.returncode == 0, (args, proc.stderr[:500])
+    events = list(map(json.loads, (out / "eve.json").read_bytes().splitlines()))
+    final = [e["stats"] for e in events if e["event_type"] == "stats"][-1]
+    sizes = [e["fileinfo"]["size"] for e in events if e["event_type"] == "fileinfo"]
+    counters = [final["app_layer"][k][proto] for k in ("flow", "tx", "error")
+                for proto in ("http", "http2")]
+    flows = sorted((e["src_port"], e.get("app_proto"), e["flow"].get("tx_cnt"),
+                    e["flow"].get("exception_policy")) for e in events if e["event_type"] == "flow")
+    return final["http"], counters, sizes, flows
+
+
+def range_config(root):
+    (root / "test.rules").touch()
+    (root / "test.yaml").write_text(
+        "%YAML 1.1\n---\noutputs:\n  - eve-log:\n      enabled: yes\n      types: [files, flow, stats]\n")
+
+
+def range_limits(reference, rust):
+    # Account for one row, one entry and exactly one 20-byte buffered block.
+    base = "byterange.hash-size=1 byterange.prealloc=1 byterange.memcap="
+    cases = ["", "byterange.hash-size=16", "byterange.prealloc=2",
+             "byterange.hash-size=1 byterange.prealloc=0", "byterange.memcap=200kb",
+             "byterange.timeout=0", base + "235", base + "236"]
+    count = 0
+    for order in [(0, 1), (1, 0), (0,), (1,)]:
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+            root = Path(work)
+            two_ranges(root / "sample.pcap", order, False)
+            range_config(root)
+            limits = [0, 1, 103, 104, 200, 208, 335, 336, 337, 370, 438, 440,
+                      500, 650, 700, 800, 1024, 4096, 5000, 6880, 7000, 8000, "64kb"]
+            budgets = [f"memcap={n}" for n in limits] if len(order) == 2 else []
+            if order == (0, 1):
+                for label, binary in [("ref", reference), ("native", rust)]:
+                    result = accounting(binary, root, label + "-bad", "memcap=bad", test=True)
+                    assert result == (1, True), (label, result)
+            for index, opts in enumerate(cases + budgets):
+                a = accounting(reference, root, f"ref-{index}", opts)
+                b = accounting(rust, root, f"native-{index}", opts)
+                assert a == b, (order, opts, a, b)
+                if order == (1, 0) and opts.startswith(base):
+                    assert (40 in a[2]) == opts.endswith("236"), (opts, a)
+                count += 1
+    print(f"Matched {count} HTTP range budgets, partial objects and completion cases")
+
+
+    # HTTP/2 shares the delayed block cap but uses its own file allocator.
+    # Vary the query and parent directory while keeping the final name fixed.
+    count = 0
+    for order in [(0,), (1,), (0, 1), (1, 0)]:
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+            root = Path(work)
+            range_config(root)
+            two_ranges(root / "sample.pcap", order, False, h2=True,
+                       paths=("/a/sample.txt?part=1", "/b/sample.txt?part=2"))
+            for index, opts in enumerate(cases + ["memcap=1", "memcap=2095", "memcap=2096"]):
+                a = accounting(reference, root, f"ref-{index}", opts)
+                b = accounting(rust, root, f"native-{index}", opts)
+                assert a == b, (order, opts, a, b)
+                if opts.startswith("memcap="):
+                    assert (40 in a[2]) == (len(order) == 2), (order, opts, a)
+                    assert a[0]["memuse"] == a[0]["memcap"] == 0, a
+                count += 1
+    print(f"Matched {count} HTTP/2 file and delayed block budgets")
+
+    for paths, disposition, joined in [
+        (("/a?part=1", "/a?part=2"), "", True),
+        (("/a/same", "/b/same"), "", False),
+        (("/a", "/b"), 'Content-Disposition: attachment; filename="a.txt"\r\n', True),
+        (("/ab", "/a%62"), "", True),
+    ]:
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+            root = Path(work)
+            range_config(root)
+            two_ranges(root / "sample.pcap", (1, 0), False, paths=paths, disposition=disposition)
+            a = accounting(reference, root, "ref", "")
+            b = accounting(rust, root, "native", "")
+            assert a == b and (40 in a[2]) == joined, (paths, a, b)
+
+
+def idle_expiry(reference, rust):
+    # A different flow advances the replay clock. Each object was opened a
+    # few microseconds after t=100, so check both sides of the same second.
+    count = repeats = 0
+    for h2 in (False, True):
+        for part in (0, 1):
+            held = None
+            for seconds, usec in [(103, 50), (104, 0), (104, 50), (105, 0)]:
+                with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+                    root = Path(work)
+                    range_config(root)
+                    capture = root / "sample.pcap"
+                    two_ranges(capture, (part,), False, h2=h2)
+                    advance_clock(capture, seconds, usec)
+                    args = "byterange.timeout=4"
+                    a = accounting(reference, root, "ref", args)
+                    b = accounting(rust, root, "native", args)
+                    expired = (seconds, usec) > (104, 0)
+                    if not h2:
+                        assert bool(b[0]["memuse"]) != expired, b
+                    if not expired:
+                        held = a
+                    else:
+                        # A 20-byte delayed block exists only for the second
+                        # half. Check the native clock independently of the
+                        # final stats sample from the reference manager.
+                        assert held[0]["byterange"]["memuse"] - b[0]["byterange"]["memuse"] == 20 * part, b
+                        for attempt in range(2):
+                            # The last stats sample can precede the reference
+                            # manager's expiry pass. Only resample an exact
+                            # copy of the previous unexpired result.
+                            if a == b or a != held:
+                                break
+                            print("Reference still held range at final sample", h2, part, seconds, usec)
+                            repeats += 1
+                            a = accounting(reference, root, f"ref-repeat-{attempt}", args)
+                    assert a == b, (h2, part, seconds, usec, a, b)
+                    count += 1
+    print(f"Matched {count} HTTP/1 and HTTP/2 idle range expiry cases, {repeats} reference resamples")
+
+
+def main(reference, rust):
+    config = TESTS / "http2-range/suricata.yaml"
+    inspect_ranges(reference, rust, config)
+    range_limits(reference, rust)
+    idle_expiry(reference, rust)
+    total = 0
+    for name, count, size in [("http2-range", 6, 69), ("http-range-file", 16, 146515),
+                              ("http-range-multiflows", 42, 37323)]:
+        capture, = (TESTS / name).glob("*.pcap")
+        for mode, eve in (("single", True), ("single", False), ("autofp", True)):
+            args = capture, config, count, size, mode, eve
+            a, b = [replay(binary, *args) for binary in (reference, rust)]
+            assert a[0] == b[0], (name, mode, eve, a[0].keys() ^ b[0].keys())
+            if a[1] != b[1]:
+                raise AssertionError((name, mode, eve, next((i, j) for i, j in zip(a[1], b[1]) if i != j)))
+            total += len(a[1])
+    with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
+        capture = Path(tmp) / "http2.pcap"
+        data = large_h2(capture)
+        a, b = [replay(binary, capture, config, 1, len(data), "single", True) for binary in (reference, rust)]
+        assert a == b and list(a[0].values()) == [data], (a[1], b[1])
+    print(f"Matched {total} HTTP range files and sidecars and {len(data)} bytes of HTTP/2 DATA")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

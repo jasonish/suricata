@@ -1,0 +1,5 @@
+netflow-eve
+netflow_compress_ipv6
+ethernet-eve
+eve-flow-esp
+eve-suricata-version

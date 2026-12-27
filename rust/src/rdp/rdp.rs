@@ -41,19 +41,7 @@ static mut ALPROTO_RDP: AppProto = ALPROTO_UNKNOWN;
 // transactions
 //
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct CertificateBlob {
-    pub data: Vec<u8>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum RdpTransactionItem {
-    X224ConnectionRequest(X224ConnectionRequest),
-    X224ConnectionConfirm(X224ConnectionConfirm),
-    McsConnectRequest(McsConnectRequest),
-    McsConnectResponse(McsConnectResponse),
-    TlsCertificateChain(Vec<CertificateBlob>),
-}
+include!("items.rs");
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct RdpTransaction {

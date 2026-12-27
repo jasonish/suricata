@@ -16,7 +16,7 @@
  */
 
 use crate::smb::nbss_records::NBSS_MSGTYPE_SESSION_MESSAGE;
-use crate::smb::smb::*;
+use crate::smb::wire::SMBFiletime;
 use nom8::bytes::streaming::{tag, take};
 use nom8::combinator::{cond, map_parser, rest};
 use nom8::error::{make_error, ErrorKind};

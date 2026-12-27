@@ -2,11 +2,13 @@
 name = "suricata-rust-plugin"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
+publish = false
 
 [lib]
-path = "src/mod.rs"
+path = "src/rust-engine.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-suricata-sys = { path = "../../../rust/sys" }
-suricata-ffi = { path = "../../../rust/ffi" }
+suricata-plugin = { path = "../../../engine/plugin" }
+serde_json.workspace = true

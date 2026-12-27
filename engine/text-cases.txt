@@ -1,0 +1,14 @@
+detect-compress_whitespace-01
+detect-compress_whitespace-02
+detect-strip_whitespace-01
+detect-strip_whitespace-02
+detect-dotprefix-01
+detect-dotprefix-02
+detect-dotprefix-03
+detect-to_lowercase-01
+detect-to_lowercase-02
+detect-to_uppercase-01
+detect-to_uppercase-02
+detect-content-strip-whitespace-01
+transform-header-lowercase
+tcp-mss-keyword

@@ -1,6 +1,6 @@
 use crate::{
     bstr::Bstr,
-    config::Config,
+    config::{Config, ConfigRef},
     connection::{Connection, ConnectionFlags},
     decompressors::HtpContentEncoding,
     error::Result,
@@ -258,6 +258,7 @@ impl From<usize> for ParserData<'_> {
     }
 }
 
+#[cfg(any(test, not(feature = "native-only")))]
 impl From<(*const u8, usize)> for ParserData<'_> {
     fn from((data, len): (*const u8, usize)) -> Self {
         if data.is_null() {
@@ -278,7 +279,9 @@ pub struct ConnectionParser {
     /// The logger structure associated with this parser
     pub(crate) logger: Logger,
     /// A reference to the current parser configuration structure.
-    pub(crate) cfg: &'static Config,
+    pub(crate) cfg: ConfigRef,
+    #[cfg(feature = "native-only")]
+    pub(crate) response_layer_limit: Option<u32>,
     /// The connection structure associated with this parser.
     pub(crate) conn: Connection,
     /// Opaque user data associated with this parser.
@@ -356,7 +359,7 @@ pub struct ConnectionParser {
     pub(crate) bombs: u8,
 
     /// Transactions processed by this parser
-    transactions: Transactions,
+    pub(crate) transactions: Transactions,
 }
 
 impl std::fmt::Debug for ConnectionParser {
@@ -373,11 +376,17 @@ impl std::fmt::Debug for ConnectionParser {
 impl ConnectionParser {
     /// Creates a new ConnectionParser with a preconfigured `Config` struct.
     pub(crate) fn new(cfg: &'static Config) -> Self {
+        Self::with_config(ConfigRef::Borrowed(cfg))
+    }
+
+    pub(crate) fn with_config(cfg: ConfigRef) -> Self {
         let conn = Connection::default();
         let logger = Logger::new(conn.get_sender());
         Self {
             logger: logger.clone(),
-            cfg,
+            cfg: cfg.clone(),
+            #[cfg(feature = "native-only")]
+            response_layer_limit: cfg.compression_options.get_layer_limit(),
             conn,
             user_data: None,
             request_status: HtpStreamState::NEW,
@@ -759,6 +768,8 @@ impl ConnectionParser {
             if req.request_has_body() {
                 self.request_body_data(None)?;
             }
+            #[cfg(feature = "native-only")]
+            { self.request_mut().unwrap().frame_end[0] = Some(input.consumed_len()); }
             self.request_mut().unwrap().request_progress = HtpRequestProgress::COMPLETE;
             // Run hook REQUEST_COMPLETE.
             self.cfg
@@ -893,6 +904,8 @@ impl ConnectionParser {
         }
         let tx = tx.unwrap();
         if tx.response_progress != HtpResponseProgress::COMPLETE {
+            #[cfg(feature = "native-only")]
+            { tx.frame_end[1] = Some(input.consumed_len()); }
             tx.response_progress = HtpResponseProgress::COMPLETE;
             // Run the last RESPONSE_BODY_DATA HOOK, but only if there was a response body present.
             if tx.response_transfer_coding != HtpTransferCoding::NoBody {

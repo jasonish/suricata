@@ -1,0 +1,12 @@
+/dns/dns-answer-emptydata
+/dns/dns-corrupt-additionals
+/dns/dns-invalid-opcode
+/dns/dns-truncated-rname
+/dns/dns-z-bit
+/dns/dns-incomplete
+/dns/dns-forward-pointer
+/dns-reversed-tcp-1
+/dns-reversed-udp-1
+/dns-udp-junkresponse-first
+/dns/bug-1158
+/dns-udp-junkrequest-first

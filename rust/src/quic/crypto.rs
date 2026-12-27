@@ -15,6 +15,7 @@
  * 02110-1301, USA.
  */
 
+use super::parser::{quic_pkt_num, QuicHeader};
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use aes::Aes128;
 use aes_gcm::aead::{AeadInOut, Tag};
@@ -196,4 +197,55 @@ pub fn quic_keys_initial(version: u32, client_dst_connection_id: &[u8]) -> Optio
         local: DirectionalKeys::new(&server_secret, version),
         remote: DirectionalKeys::new(&client_secret, version),
     });
+}
+
+const PKT_NUM_BUF_MAX_LEN: usize = 4;
+
+impl QuicKeys {
+    pub(super) fn decode_initial(
+        &self, to_server: bool, header: &QuicHeader, framebuf: &[u8], buf: &[u8],
+        hlen: usize, output: &mut Vec<u8>,
+    ) -> Result<usize, ()> {
+        let hkey = if to_server {
+            &self.remote.header
+        } else {
+            &self.local.header
+        };
+        if framebuf.len() < PKT_NUM_BUF_MAX_LEN + AES128_KEY_LEN {
+            return Err(());
+        }
+        let h2len = hlen + usize::from(header.length);
+        let mut h2 = Vec::with_capacity(h2len);
+        h2.extend_from_slice(&buf[..h2len]);
+        let mut h20 = h2[0];
+        let mut pktnum_buf = Vec::with_capacity(PKT_NUM_BUF_MAX_LEN);
+        pktnum_buf.extend_from_slice(&h2[hlen..hlen + PKT_NUM_BUF_MAX_LEN]);
+        let r1 = hkey.decrypt_in_place(
+            &h2[hlen + PKT_NUM_BUF_MAX_LEN..hlen + PKT_NUM_BUF_MAX_LEN + AES128_KEY_LEN],
+            &mut h20,
+            &mut pktnum_buf,
+        );
+        if r1.is_err() {
+            return Err(());
+        }
+        // mutate one at a time
+        h2[0] = h20;
+        h2[hlen..hlen + 1 + ((h20 & 3) as usize)]
+            .copy_from_slice(&pktnum_buf[..1 + ((h20 & 3) as usize)]);
+        let pkt_num = quic_pkt_num(&h2[hlen..hlen + 1 + ((h20 & 3) as usize)]);
+        if framebuf.len() < 1 + ((h20 & 3) as usize) {
+            return Err(());
+        }
+        output.extend_from_slice(&framebuf[1 + ((h20 & 3) as usize)..]);
+        let pkey = if to_server {
+            &self.remote.packet
+        } else {
+            &self.local.packet
+        };
+        let r = pkey.decrypt_in_place(pkt_num, &h2[..hlen + 1 + ((h20 & 3) as usize)], output);
+        if let Ok(r2) = r {
+            return Ok(r2.len());
+        }
+        Err(())
+    }
 }

@@ -47,19 +47,9 @@ jobs:
         languages: ${{ matrix.language }}
         queries: security-extended
 
-    - run: |
-       sudo apt-get update
-       sudo apt-get install libyaml-dev
-       sudo apt-get install libssl-dev
-       sudo apt-get install libpcre2-dev
-       sudo apt-get install libjansson-dev
-       sudo apt-get install libpcap-dev
-       sudo apt-get install libnuma-dev
-       cargo install cbindgen
-       export PATH=/opt/work/.cargo/bin:$PATH
-        chmod +x autogen.sh
-       ./autogen.sh
-       ./configure --enable-warnings --enable-unittests
-       make
+    - name: Build the workspace
+      run: |
+        sudo sh qa/ci/cargo-deps.sh libbpf-dev libxdp-dev
+        cargo build --locked
     - name: Perform CodeQL Analysis
       uses: github/codeql-action/analyze@v4.39.5

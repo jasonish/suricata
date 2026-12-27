@@ -1,0 +1,383 @@
+path	state	implementation	checks	scope
+af-packet.#.cluster-id	wired	source.rs	check_live.py,check_packet_copy.py	Select interfaces, fanout and defragmentation
+af-packet.#.cluster-type	wired	source.rs	check_live.py,check_packet_copy.py	Select interfaces, fanout and defragmentation
+af-packet.#.defrag	wired	source.rs	check_live.py,check_packet_copy.py	Select interfaces, fanout and defragmentation
+af-packet.#.interface	wired	source.rs	check_live.py,check_packet_copy.py	Select interfaces, fanout and defragmentation
+af-xdp.#.interface	partial	source/xdp.rs	check_xdp.py	Interface and XSK setup, full delivery needs a sufficient locked memory limit
+app-layer.protocols.bittorrent-dht.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.dcerpc.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.dhcp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.dnp3.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_dnp3_detection.py	DNP3 modes, port lists, split probes and parser counters
+app-layer.protocols.dnp3.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_dnp3_detection.py	DNP3 modes, port lists, split probes and parser counters
+app-layer.protocols.dns.tcp.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.dns.tcp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.dns.udp.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.dns.udp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.doh2.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.enip.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.enip.detection-ports.sp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.enip.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.ftp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.http.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.http.libhtp.default-config.double-decode-path	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.double-decode-query	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.http-body-inline	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.personality	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.request-body-inspect-window	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.request-body-limit	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.request-body-minimal-inspect-size	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.response-body-decompress-layer-limit	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.response-body-inspect-window	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.response-body-limit	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.response-body-minimal-inspect-size	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.swf-decompression.compress-depth	wired	http/swf.rs	check_http_config.py	SWF compression and expansion bounds
+app-layer.protocols.http.libhtp.default-config.swf-decompression.decompress-depth	wired	http/swf.rs	check_http_config.py	SWF compression and expansion bounds
+app-layer.protocols.http.libhtp.default-config.swf-decompression.enabled	wired	http/swf.rs	check_http_config.py	SWF compression and expansion bounds
+app-layer.protocols.http.libhtp.default-config.swf-decompression.type	wired	http/swf.rs	check_http_config.py	SWF compression and expansion bounds
+app-layer.protocols.http.libhtp.server-config	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http2.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.ike.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.imap.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.krb5.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.ldap.tcp.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.ldap.tcp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.ldap.udp.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.ldap.udp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.llmnr.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.llmnr.detection-ports.sp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.llmnr.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.mdns.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.modbus.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.modbus.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.modbus.stream-depth	wired	modbus.rs	check_protocol_events.py	Transaction stream limit
+app-layer.protocols.mqtt.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.nfs.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.ntp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.pgsql	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.pop3.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.pop3.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.pop3.stream-depth	wired	pop3.rs	check_protocol_events.py	POP3 stream limit
+app-layer.protocols.quic.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.rdp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.rfb.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.rfb.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.sip.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.smb.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.smb.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.smtp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.smtp.inspected-tracker.content-inspect-min-size	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.inspected-tracker.content-inspect-window	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.inspected-tracker.content-limit	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.mime.decode-base64	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.mime.decode-mime	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.mime.decode-quoted-printable	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.mime.extract-urls	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.mime.header-value-depth	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.raw-extraction	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.snmp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.ssh.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.telnet.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.tftp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.tls.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.tls.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.websocket	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+asn1-max-frames	wired	rules.rs	check_rule_protocols.py	Legacy keyword settings and ASN.1 inspection limits
+autofp-scheduler	wired	workers/scheduler.rs,flow.rs	check_scheduler.py	AutoFP hash, IP pair and FTP queue ownership and legacy aliases
+capture	wired	lib.rs,source.rs,source/offload.rs,packet/device.rs	check_live.py,check_capture_diagnostics.py,check_offload.py	Checksum validation and Linux NIC offload settings with restoration on shutdown
+classification-file	wired	rules/catalog.rs	check_shipped_rules.py	Resolve signature metadata
+coredump.max-dump	wired	lib.rs	check_coredump.py	Process core file limits
+datasets.defaults	wired	rules/dataset.rs	check_dataset_limits.py	Data set bounds and rule resource policy
+datasets.limits	wired	rules/dataset.rs	check_dataset_limits.py	Data set bounds and rule resource policy
+datasets.rules	wired	rules/dataset.rs	check_dataset_limits.py	Data set bounds and rule resource policy
+decoder.geneve.enabled	wired	overlay.rs	check_transport_modes.py	UDP tunnel decode and port selection
+decoder.geneve.ports	wired	overlay.rs	check_transport_modes.py	UDP tunnel decode and port selection
+decoder.recursion-level.use-for-tracking	wired	flow.rs,tunnels.rs	check_tenants.py,check_multidevice.py	Choose tracking context
+decoder.teredo.enabled	wired	decode.rs	check_transport_modes.py	IPv6 tunnel policy and ports
+decoder.teredo.ports	wired	decode.rs	check_transport_modes.py	IPv6 tunnel policy and ports
+decoder.vxlan.enabled	wired	overlay.rs	check_transport_modes.py	UDP tunnel decode and port selection
+decoder.vxlan.ports	wired	overlay.rs	check_transport_modes.py	UDP tunnel decode and port selection
+default-log-dir	wired	lib.rs	check_user_dirs.py	Select output directory and respect CLI precedence
+default-rule-path	wired	config.rs	check_shipped_rules.py	Expand rule file list and combine -S and -s
+defrag.hash-size	wired	fragment.rs,fragment/trackers.rs	check_fragment_counts.py,check_fragment_policy.py,check_fragment_limits.py	Tracker table, reserve, fragment pool and timeout
+defrag.max-frags	wired	fragment.rs,fragment/trackers.rs	check_fragment_counts.py,check_fragment_policy.py,check_fragment_limits.py	Tracker table, reserve, fragment pool and timeout
+defrag.memcap	wired	fragment.rs,fragment/trackers.rs	check_fragment_counts.py,check_fragment_policy.py,check_fragment_limits.py	Tracker table, reserve, fragment pool and timeout
+defrag.prealloc	wired	fragment.rs,fragment/trackers.rs	check_fragment_counts.py,check_fragment_policy.py,check_fragment_limits.py	Tracker table, reserve, fragment pool and timeout
+defrag.timeout	wired	fragment.rs,fragment/trackers.rs	check_fragment_counts.py,check_fragment_policy.py,check_fragment_limits.py	Tracker table, reserve, fragment pool and timeout
+defrag.trackers	wired	fragment.rs,fragment/trackers.rs	check_fragment_counts.py,check_fragment_policy.py,check_fragment_limits.py	Tracker table, reserve, fragment pool and timeout
+detect.custom-values.toclient-groups	wired	rules/settings.rs,rules/groups.rs	check_detection_limits.py	Packet grouping and priority ports
+detect.custom-values.toserver-groups	wired	rules/settings.rs,rules/groups.rs	check_detection_limits.py	Packet grouping and priority ports
+detect.delayed-detect	wired	control/delayed.rs,control.rs,lib.rs	check_scheduler.py,check_live.py	Load signatures after live capture starts and force immediate detection offline
+detect.grouping	wired	rules/settings.rs,rules/groups.rs	check_detection_limits.py	Packet grouping and priority ports
+detect.prefilter.default	wired	rules/prefilter/headers.rs	check_settings.py	Automatic packet header candidate masks and exhaustive fallback
+detect.profile	wired	rules/settings.rs,rules/groups.rs	check_detection_limits.py	Packet grouping and priority ports
+detect.profiling.grouping.dump-to-disk	wired	rules/analysis.rs	check_fast_pattern.py	Signature group analysis report
+detect.profiling.grouping.include-mpm-stats	wired	rules/analysis.rs	check_fast_pattern.py	Signature group analysis report
+detect.profiling.grouping.include-rules	wired	rules/analysis.rs	check_fast_pattern.py	Signature group analysis report
+detect.sgh-mpm-caching	inactive	-	check_settings.py	Hyperscan database caching requires Hyperscan in the reference
+detect.sgh-mpm-caching-path	inactive	-	check_settings.py	Hyperscan database caching requires Hyperscan in the reference
+detect.sgh-mpm-context	wired	rules/settings.rs,rules/prefilter.rs,rules/spm.rs	check_settings.py	Search family and shared or per-group packet contexts
+detect.thresholds.cache	wired	threshold/memory.rs,threshold/cache.rs	check_settings.py,check_threshold.py	Shared tracker budget, distinct bitmaps and cache size
+detect.thresholds.hash-size	wired	threshold/memory.rs,threshold/cache.rs	check_settings.py,check_threshold.py	Shared tracker budget, distinct bitmaps and cache size
+detect.thresholds.memcap	wired	threshold/memory.rs,threshold/cache.rs	check_settings.py,check_threshold.py	Shared tracker budget, distinct bitmaps and cache size
+dpdk.eal-params.proc-type	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.checksum-checks	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.checksum-checks-offload	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.copy-iface	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.copy-mode	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.interface	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.linkup-timeout	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.mempool-cache-size	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.mempool-size	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.mtu	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.multicast	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.promisc	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.rss-hash-functions	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.rx-descriptors	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.threads	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.tx-descriptors	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.tx-segmented-mbufs	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+dpdk.interfaces.#.vlan-strip-offload	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+engine-analysis.rules	wired	rules/analysis.rs	check_fast_pattern.py	Rule and fast pattern reports
+engine-analysis.rules-fast-pattern	wired	rules/analysis.rs	check_fast_pattern.py	Rule and fast pattern reports
+exception-policy	partial	lib.rs,flow.rs,flow/report.rs,midstream.rs,stream/exception.rs	check_flow_memory.py,check_exceptions.py,check_flow_report.py	Global and resource policies, flow actions, error and verdict counters
+firewall	wired	firewall.rs	check_hooks.py	Firewall policies and hooks
+flow-timeouts.default.bypassed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.default.closed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.default.emergency-bypassed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.default.emergency-closed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.default.emergency-established	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.default.emergency-new	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.default.established	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.default.new	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.icmp.bypassed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.icmp.emergency-bypassed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.icmp.emergency-established	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.icmp.emergency-new	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.icmp.established	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.icmp.new	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.tcp.bypassed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.tcp.closed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.tcp.emergency-bypassed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.tcp.emergency-closed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.tcp.emergency-established	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.tcp.emergency-new	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.tcp.established	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.tcp.new	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.udp.bypassed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.udp.emergency-bypassed	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.udp.emergency-established	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.udp.emergency-new	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.udp.established	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow-timeouts.udp.new	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
+flow.emergency-recovery	wired	flow/memory.rs	check_flow_memory.py	Hash rows, reserve, pressure and recovery
+flow.hash-size	wired	flow/memory.rs	check_flow_memory.py	Hash rows, reserve, pressure and recovery
+flow.managers	wired	flow/maintenance.rs,driver.rs	check_flow_maintenance.py	Expiry indexes and shutdown ordering
+flow.memcap	wired	flow/memory.rs	check_flow_memory.py	Hash rows, reserve, pressure and recovery
+flow.prealloc	wired	flow/memory.rs	check_flow_memory.py	Hash rows, reserve, pressure and recovery
+flow.recyclers	wired	output/recycle.rs,flow/maintenance.rs	check_flow_maintenance.py	Shutdown records and per-thread accounting
+heartbeat	wired	control/log/heartbeat.rs	check_log_rotation.py	Output flush schedule
+host-mode	partial	config.rs	check_host.py	Select host role for action handling
+host-os-policy.bsd	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.bsd-right	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.hpux10	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.hpux11	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.irix	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.linux	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.macos	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.old-linux	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.old-solaris	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.solaris	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.vista	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.windows.#	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host-os-policy.windows2k3	wired	stream/hosts/networks.rs	check_host_policies.py	Assign TCP and fragment policies by address
+host.hash-size	wired	hostbits.rs	check_host_limits.py	Host pool parameters and pressure
+host.memcap	wired	hostbits.rs	check_host_limits.py	Host pool parameters and pressure
+host.prealloc	wired	hostbits.rs	check_host_limits.py	Host pool parameters and pressure
+ipfw	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+legacy.uricontent	wired	rules.rs	check_rule_protocols.py	Legacy keyword settings and ASN.1 inspection limits
+livedev.use-for-tracking	wired	flow.rs,tunnels.rs	check_tenants.py,check_multidevice.py	Choose tracking context
+logging.default-log-level	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
+logging.default-output-filter	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
+logging.outputs.#.console.enabled	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
+logging.outputs.#.file.enabled	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
+logging.outputs.#.file.filename	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
+logging.outputs.#.file.level	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
+logging.outputs.#.syslog.enabled	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
+logging.outputs.#.syslog.facility	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
+logging.outputs.#.syslog.format	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
+mpm-algo	wired	rules/settings.rs,rules/prefilter.rs,rules/spm.rs	check_settings.py	Search family and shared or per-group packet contexts
+napatech.auto-config	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+napatech.enable-stream-stats	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+napatech.hardware-bypass	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+napatech.hashmode	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+napatech.inline	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+napatech.ports.#	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+napatech.streams.#	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+netmap.#.interface	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+nflog.#.buffer-size	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+nflog.#.group	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+nflog.#.max-size	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+nflog.#.qthreshold	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+nflog.#.qtimeout	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+nfq	partial	lib.rs	check_nfq.py	Queue, mark and verdict settings, kernel limits on replacement in a user namespace
+outputs.#.alert-debug.append	wired	output.rs	check_log_rotation.py	Alert sink paths, enable and append
+outputs.#.alert-debug.enabled	wired	output.rs	check_log_rotation.py	Alert sink paths, enable and append
+outputs.#.alert-debug.filename	wired	output.rs	check_log_rotation.py	Alert sink paths, enable and append
+outputs.#.eve-log.community-id	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.community-id-seed	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.filename	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.filetype	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.pcap-file	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.alert.tagged-packets	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.anomaly.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.anomaly.types	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.arp.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.dhcp.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.dhcp.extended	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.dns	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.files.force-magic	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.frame.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.http.extended	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.mdns	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.mqtt	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.pgsql.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.smb	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.smtp	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.stats.deltas	wired	stats.rs	check_stats.py	EVE totals, threads and deltas
+outputs.#.eve-log.types.#.stats.threads	wired	stats.rs	check_stats.py	EVE totals, threads and deltas
+outputs.#.eve-log.types.#.stats.totals	wired	stats.rs	check_stats.py	EVE totals, threads and deltas
+outputs.#.eve-log.types.#.tls.extended	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.xff.deployment	wired	eve/http_log.rs	check_http_config.py,check_file_xff.py	Address substitution and extra fields for HTTP and alert records
+outputs.#.eve-log.xff.enabled	wired	eve/http_log.rs	check_http_config.py,check_file_xff.py	Address substitution and extra fields for HTTP and alert records
+outputs.#.eve-log.xff.header	wired	eve/http_log.rs	check_http_config.py,check_file_xff.py	Address substitution and extra fields for HTTP and alert records
+outputs.#.eve-log.xff.mode	wired	eve/http_log.rs	check_http_config.py,check_file_xff.py	Address substitution and extra fields for HTTP and alert records
+outputs.#.fast.append	wired	output.rs	check_log_rotation.py	Alert sink paths, enable and append
+outputs.#.fast.enabled	wired	output.rs	check_log_rotation.py	Alert sink paths, enable and append
+outputs.#.fast.filename	wired	output.rs	check_log_rotation.py	Alert sink paths, enable and append
+outputs.#.file-store.enabled	wired	output.rs	check_store.py,check_http_ranges.py	Extraction and sidecar output settings
+outputs.#.file-store.version	wired	output.rs	check_store.py,check_http_ranges.py	Extraction and sidecar output settings
+outputs.#.file-store.xff.deployment	wired	output.rs,eve/http_log.rs	check_file_xff.py,check_store.py	Per-output HTTP forwarded addresses for stored-file metadata
+outputs.#.file-store.xff.enabled	wired	output.rs,eve/http_log.rs	check_file_xff.py,check_store.py	Per-output HTTP forwarded addresses for stored-file metadata
+outputs.#.file-store.xff.header	wired	output.rs,eve/http_log.rs	check_file_xff.py,check_store.py	Per-output HTTP forwarded addresses for stored-file metadata
+outputs.#.file-store.xff.mode	wired	output.rs,eve/http_log.rs	check_file_xff.py,check_store.py	Per-output HTTP forwarded addresses for stored-file metadata
+outputs.#.http-body-data.enabled	wired	output/data.rs	check_data.py	Payload and body sink selection
+outputs.#.http-body-data.filename	wired	output/data.rs	check_data.py	Payload and body sink selection
+outputs.#.http-body-data.type	wired	output/data.rs	check_data.py	Payload and body sink selection
+outputs.#.lua.enabled	wired	output.rs,lua.rs	check_observe.py	Output script selection
+outputs.#.lua.scripts	wired	output.rs,lua.rs	check_observe.py	Output script selection
+outputs.#.pcap-log.compression	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
+outputs.#.pcap-log.enabled	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
+outputs.#.pcap-log.filename	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
+outputs.#.pcap-log.honor-pass-rules	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
+outputs.#.pcap-log.limit	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
+outputs.#.pcap-log.max-files	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
+outputs.#.pcap-log.mode	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
+outputs.#.pcap-log.use-stream-depth	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
+outputs.#.stats.append	wired	stats.rs	check_stats.py	Periodic text counters and append mode
+outputs.#.stats.enabled	wired	stats.rs	check_stats.py	Periodic text counters and append mode
+outputs.#.stats.filename	wired	stats.rs	check_stats.py	Periodic text counters and append mode
+outputs.#.stats.threads	wired	stats.rs	check_stats.py	Periodic text counters and append mode
+outputs.#.stats.totals	wired	stats.rs	check_stats.py	Periodic text counters and append mode
+outputs.#.tcp-data.enabled	wired	output/data.rs	check_data.py	Payload and body sink selection
+outputs.#.tcp-data.filename	wired	output/data.rs	check_data.py	Payload and body sink selection
+outputs.#.tcp-data.type	wired	output/data.rs	check_data.py	Payload and body sink selection
+outputs.#.tls-store.enabled	wired	output.rs	check_store.py	Certificate output
+pcap-file.checksum-checks	wired	lib.rs	check_directory.py	Checksum policy for file replay
+pcap.#.interface	wired	source.rs	check_live.py	Select libpcap interfaces and defaults
+pcre.match-limit	wired	rules/pcre.rs	check_content.py	Set PCRE2 match and recursion budgets
+pcre.match-limit-recursion	wired	rules/pcre.rs	check_content.py	Set PCRE2 match and recursion budgets
+pfring.#.cluster-id	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+pfring.#.cluster-type	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+pfring.#.interface	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+pfring.#.threads	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
+plugins	partial	lib.rs	check_keyword_plugin.py,check_protocol_plugin.py	Load Rust modules and migrated C plugin entry points
+profiling.keywords.append	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.keywords.enabled	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.keywords.filename	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.locks.append	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.locks.enabled	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.locks.filename	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.packets.append	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.packets.csv.enabled	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.packets.csv.filename	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.packets.enabled	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.packets.filename	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.pcap-log.append	wired	pcap_log/profile.rs	check_pcap_ring.py	Pcap writer profile path, mode and switch
+profiling.pcap-log.enabled	wired	pcap_log/profile.rs	check_pcap_ring.py	Pcap writer profile path, mode and switch
+profiling.pcap-log.filename	wired	pcap_log/profile.rs	check_pcap_ring.py	Pcap writer profile path, mode and switch
+profiling.prefilter.append	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.prefilter.enabled	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.prefilter.filename	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.rulegroups.append	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.rulegroups.enabled	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.rulegroups.filename	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.rules.append	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.rules.filename	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+profiling.rules.limit	inactive	-	check_inventory.py	Profiling disabled in the paired reference build
+reference-config-file	wired	rules/catalog.rs	check_shipped_rules.py	Resolve signature metadata
+rule-files.#	wired	config.rs	check_shipped_rules.py	Expand rule file list and combine -S and -s
+security.landlock.directories.read.#	wired	sandbox.rs	check_sandbox.py	Landlock file and directory permissions
+security.landlock.enabled	wired	sandbox.rs	check_sandbox.py	Landlock file and directory permissions
+security.limit-noproc	wired	lib.rs	check_daemon.py	Apply process limit after startup
+security.lua	partial	lua.rs	check_lua_settings.py,check_observe.py	Permissions and limits on Lua rules and transforms, restricted host libraries
+spm-algo	wired	rules/settings.rs,rules/prefilter.rs,rules/spm.rs	check_settings.py	Search family and shared or per-group packet contexts
+stats.enabled	wired	stats.rs	check_stats.py	Statistics interval and global exception counters
+stats.exception-policy	wired	stats.rs	check_exceptions.py	Global and per-application exception counters
+stats.interval	wired	stats.rs	check_stats.py	Statistics interval and global exception counters
+stream.checksum-validation	wired	lib.rs,flow/report.rs,driver.rs	check_flow_report.py,check_capture_diagnostics.py	Stream validation and checksum override precedence
+stream.inline	wired	flow.rs,stream.rs	check_stream_settings.py,check_flow_report.py	Inline TCP delivery and inspection windows
+stream.memcap	wired	flow.rs,flow/sessions.rs,memory.rs	check_exceptions.py	Per-worker TCP session reserves, shared cap and allocation failure policies
+stream.reassembly.memcap	wired	flow.rs,stream.rs,stream/segments.rs	check_reassembly.py,check_segment_pool.py	Per-worker TCP segment slots and shared reassembly memory
+stream.reassembly.randomize-chunk-size	wired	flow/chunks.rs	check_settings.py,check_reassembly.py,check_stream_settings.py	Parse sizes per direction and randomize once on startup
+stream.reassembly.toclient-chunk-size	wired	flow/chunks.rs	check_settings.py,check_reassembly.py	Parse sizes per direction and randomize once on startup
+stream.reassembly.toserver-chunk-size	wired	flow/chunks.rs	check_settings.py,check_reassembly.py	Parse sizes per direction and randomize once on startup
+stream.reassembly.urgent.oob-limit-policy	wired	urgent.rs	check_reassembly.py	Urgent data and over-limit policy
+stream.reassembly.urgent.policy	wired	urgent.rs	check_reassembly.py	Urgent data and over-limit policy
+suricata-version	metadata	config.rs	check_yaml.py	Release marker, kept in the configuration dump
+threading.autopin	inactive	affinity.rs	check_thread_placement.py	Hardware locality library unavailable in the comparison build
+threading.cpu-affinity.management-cpu-set.cpu.#	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.receive-cpu-set.cpu.#	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.worker-cpu-set.cpu.#	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.worker-cpu-set.interface-specific-cpu-set.#.cpu.#	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.worker-cpu-set.interface-specific-cpu-set.#.interface	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.worker-cpu-set.interface-specific-cpu-set.#.mode	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.worker-cpu-set.interface-specific-cpu-set.#.prio.default	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.worker-cpu-set.interface-specific-cpu-set.#.prio.high.#	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.worker-cpu-set.mode	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.worker-cpu-set.prio.default	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.worker-cpu-set.prio.high.#	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.worker-cpu-set.prio.low.#	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.cpu-affinity.worker-cpu-set.prio.medium.#	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+threading.detect-thread-ratio	wired	workers.rs	check_workers.py	Worker count for autofp
+threading.set-cpu-affinity	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
+unix-command.enabled	wired	lib.rs,socket.rs	check_socket.py	Create and remove the command socket
+vars.address-groups.AIM_SERVERS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.DC_SERVERS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.DNP3_CLIENT	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.DNP3_SERVER	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.DNS_SERVERS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.ENIP_CLIENT	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.ENIP_SERVER	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.EXTERNAL_NET	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.HOME_NET	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.HTTP_SERVERS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.MODBUS_CLIENT	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.MODBUS_SERVER	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.SMTP_SERVERS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.SQL_SERVERS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.address-groups.TELNET_SERVERS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.DNP3_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.FILE_DATA_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.FTP_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.GENEVE_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.HTTP_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.MODBUS_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.ORACLE_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.SHELLCODE_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.SIP_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.SSH_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.TEREDO_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vars.port-groups.VXLAN_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
+vlan.use-for-tracking	wired	flow.rs,tunnels.rs	check_tenants.py,check_multidevice.py	Choose tracking context

@@ -1,0 +1,8 @@
+/llmnr/llmnr-authority-additional
+/llmnr/llmnr-hostname-match
+/llmnr/llmnr-invalid-opcode
+/llmnr/llmnr-sticky-buffers
+/llmnr/llmnr-tcp
+/llmnr/llmnr-tcp-reassembly
+/llmnr/llmnr-udp
+/mdns

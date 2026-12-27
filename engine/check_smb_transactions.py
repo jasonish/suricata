@@ -1,0 +1,159 @@
+"""Verify SMB transactions, named pipes, reassembly and file delivery."""
+from collections import Counter
+import json
+from pathlib import Path
+import sys
+import tempfile
+
+from check_frames import records
+
+
+CONFIG = """%YAML 1.1
+---
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert, anomaly, smb, files, flow]
+stats:
+  enabled: no
+stream:
+  reassembly:
+    randomize-chunk-size: no
+"""
+LONG = "threshold/threshold-rule-flow-backoff-single-flow"
+NETBIOS = "smb2-ntlmssp-negotiateflags"
+CASES = [
+    ("smb-length-5770", []),
+    ("smb-length-5786", ["smb.max-write-size=200"]),
+    ("bug-8629-async-oneside", ["stream.async-oneside=true", "smb.max-tx=3"]),
+    (LONG, []),
+    # Exercise lookup eviction on SMB1 and SMB2. File and RPC READs
+    # compete for offsets, and TRANS shares session capacity with CREATE.
+    *((case, ["smb.max-" + key + "-cache-size=1"])
+      for case in ("smb-length-5770", LONG)
+      for key in ("guid", "read-offset", "tree", "session", "dcerpc-frag")),
+    (LONG, ["smb.max-read-offset-cache-size=2"]),
+    ("smb-length-5770", ["smb.max-guid-cache-size=2"]),
+    *((LONG, ["smb.dcerpc.max-stub-size=" + size]) for size in ("1", "12", "128", "2 KiB")),
+    (NETBIOS, []),
+    *((NETBIOS, ["smb.detection-ports.dp=" + ports]) for ports in ("445", "139", "139, 445")),
+]
+
+
+def projection(rows, asynchronous):
+    def flow_key(e):
+        return tuple(e.get(k) for k in ("src_ip", "src_port", "dest_ip", "dest_port", "proto",
+                                        "app_proto", "app_proto_ts", "app_proto_tc")) + (
+            e["flow"]["start"], e["flow"]["end"], e["flow"]["pkts_toserver"], e["flow"]["pkts_toclient"])
+
+    timers = {e["flow_id"]: e["timestamp"] for e in rows if e["event_type"] == "flow"}
+    flows = {e["flow_id"]: flow_key(e) for e in rows
+             if e["event_type"] == "flow" and e.get("proto") == "TCP"}
+    assert len(flows) == len(set(flows.values()))
+    result = Counter()
+    sizes = []
+    for row in rows:
+        kind = row["event_type"]
+        if kind == "flow":
+            if row["flow_id"] in flows:
+                result[("flow", flows[row["flow_id"]], row["flow"].get("tx_cnt"))] += 1
+            continue
+        if kind not in ("smb", "alert", "anomaly", "fileinfo"):
+            continue
+        ident = row.pop("flow_id")
+        flow = flows[ident]
+        if row.get("pkt_src") == "stream (flow timeout)":
+            # The reference manager can expire an idle connection during
+            # this trace. Require the flow's clock on every timeout and
+            # compare exact times and cursors again with expiry at EOF.
+            assert row["timestamp"] == timers[ident]
+            if asynchronous:
+                row.pop("timestamp")
+                row.pop("pcap_cnt", None)
+        if kind == "smb":
+            assert row["smb"]["id"] == row["tx_id"] + 1
+            rpc = row["smb"].get("dcerpc", {})
+            for direction in ("req", "res"):
+                if direction in rpc:
+                    sizes.append(rpc[direction]["stub_data_size"])
+        result[(kind, flow, json.dumps(row, sort_keys=True))] += 1
+    assert any(k[0] == "smb" for k in result)
+    return result, max(sizes, default=0)
+
+
+def check_andx(root, reference, native):
+    # The capture has a one-way LOCKING_ANDX followed by a chained write.
+    # The reply goes to the first transaction still present for that MID.
+    rules = [
+        ("", (True, True)),
+        ('alert tcp any any -> any 113 (content:"never"; sid:1;)', (True, False)),
+        ('alert tcp any any -> any any (flow:to_client; content:"never"; sid:1;)', (True, False)),
+        ('alert tcp any any -> any any (flow:to_server; content:"never"; sid:1;)', (False, True)),
+        ('alert http any any -> any any (http.uri; content:"never"; sid:1;)', (False, True)),
+        ('alert smb any any -> any any (file.data; content:"never"; sid:1;)', (False, False)),
+    ]
+    for i, (rule, replies) in enumerate(rules):
+        (root / "test.rules").write_text(rule + "\n")
+        for ips in (False, True):
+            results = []
+            for side, binary in enumerate((reference, native)):
+                out = root / f"andx-{i}-{ips}-{side}"
+                rows = list(records(binary, root, "smb-eicar-andx", out, ["--simulate-ips"] if ips else []))
+                tx, = [e for e in rows if e["event_type"] == "smb" and e["tx_id"] == 8]
+                assert tx["smb"]["command"] == "SMB1_COMMAND_LOCKING_ANDX"
+                assert tx["smb"].get("status") == ("STATUS_SUCCESS" if replies[ips] else None), out
+                results.append(projection(rows, False))
+            assert results[0] == results[1], (rule, ips, list((results[0][0] - results[1][0]).items())[:1])
+    print(f"Matched {2 * len(rules)} chained SMB1 comparisons")
+
+
+def check(reference, native):
+    root = Path(tempfile.mkdtemp(dir="target", prefix="smb-tx."))
+    print(root, flush=True)
+    (root / "check.yaml").write_text(CONFIG)
+    check_andx(root, reference, native)
+    (root / "test.rules").write_text("")
+    total = Counter()
+    variants = [(case, options, False) for case, options in CASES]
+    for case in ("smb-length-5770", NETBIOS):
+        variants.append((case, ["smb.detection-ports.dp=139, 445"], True))
+    # This capture overlaps multiple handles with different opening
+    # and closing orders. Keep file_id paired with tx_id and digest.
+    stored = "smb2-file-hash-vbs-attachment"
+    variants.append((stored, [], False))
+    for i, (case, options, asynchronous) in enumerate(variants):
+        if case == stored:
+            (root / "check.yaml").write_text(CONFIG.replace("stats:", """  - file-store:
+      version: 2
+      enabled: yes
+      force-filestore: yes
+      stream-depth: 0
+stats:"""))
+        extra = []
+        if not asynchronous:
+            for state in ("new", "closed", "established"):
+                extra.extend(["--set", "flow-timeouts.tcp." + state + "=86400"])
+        for key in options:
+            extra.extend(["--set", ("app-layer.protocols." if key.startswith("smb.") else "") + key])
+        (left, size), (right, other) = [
+            projection(list(records(binary, root, case, root / f"{i}-{side}", extra)), asynchronous)
+            for side, binary in enumerate((reference, native))]
+        assert left == right, (case, options, list((left-right).items())[:1], list((right-left).items())[:1])
+        assert size == other
+        if case == stored:
+            files = [json.loads(k[2])["fileinfo"] for k in left if k[0] == "fileinfo"]
+            assert len(files) == 5 and len({f["file_id"] for f in files}) == 5
+            assert all(f["stored"] and f["sha256"] for f in files)
+        if case == LONG and options and options[0].startswith("smb.dcerpc.max-stub-size="):
+            limit = options[0].split("=")[1]
+            assert size == (2048 if limit == "2 KiB" else int(limit)), (case, size, limit)
+        if case == NETBIOS:
+            expected = 35 if any("139" in v for v in options) else 27
+            assert sum(n for k, n in left.items() if k[0] == "smb") == expected, options
+        for key, n in left.items():
+            total[key[0]] += n
+    print(f"Matched {len(variants)} SMB comparisons {dict(total)}")
+
+
+if __name__ == "__main__":
+    check(*sys.argv[1:])

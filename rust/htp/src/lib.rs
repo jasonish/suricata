@@ -1,6 +1,9 @@
 //! Root crate for libhtp.
 
 #![deny(warnings)]
+#![cfg_attr(all(feature = "native-only", not(test)), forbid(unsafe_code))]
+// Some internal accessors are used only by the C API, which is tested separately.
+#![cfg_attr(all(feature = "native-only", not(test)), allow(dead_code))]
 #![deny(missing_docs)]
 #![deny(unused_lifetimes)]
 #![allow(non_camel_case_types)]
@@ -54,6 +57,7 @@ pub mod log;
 /// Module for bstr functions.
 pub mod bstr;
 /// Module for all functions facing c_api.
+#[cfg(any(test, not(feature = "native-only")))]
 pub mod c_api;
 /// Module for all decompressors functions.
 pub mod decompressors;
@@ -72,6 +76,7 @@ pub mod config;
 pub mod connection;
 /// Module for connection parser.
 pub mod connection_parser;
+pub mod native;
 /// Module for extra utility parsers. (only public for doc tests)
 pub mod parsers;
 /// Module for request parsing.

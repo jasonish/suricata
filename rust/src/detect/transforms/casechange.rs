@@ -15,6 +15,7 @@
  * 02110-1301, USA.
  */
 
+include!("native/casechange.rs");
 use crate::detect::SIGMATCH_NOOPT;
 use suricata_sys::sys::{
     DetectEngineCtx, DetectEngineThreadCtx, InspectionBuffer, SCDetectHelperTransformRegister,
@@ -32,12 +33,6 @@ unsafe extern "C" fn tolower_setup(
     _de: *mut DetectEngineCtx, s: *mut Signature, _raw: *const std::os::raw::c_char,
 ) -> c_int {
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_TOLOWER_ID, ptr::null_mut());
-}
-
-fn tolower_transform_do(input: &[u8], output: &mut [u8]) {
-    for (i, o) in input.iter().zip(output.iter_mut()) {
-        *o = (*i).to_ascii_lowercase();
-    }
 }
 
 unsafe extern "C" fn tolower_transform(
@@ -97,12 +92,6 @@ unsafe extern "C" fn toupper_setup(
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_TOUPPER_ID, ptr::null_mut());
 }
 
-fn toupper_transform_do(input: &[u8], output: &mut [u8]) {
-    for (i, o) in input.iter().zip(output.iter_mut()) {
-        *o = (*i).to_ascii_uppercase();
-    }
-}
-
 unsafe extern "C" fn toupper_transform(
     _det: *mut DetectEngineThreadCtx, buffer: *mut InspectionBuffer, _ctx: *const c_void,
 ) {
@@ -151,26 +140,5 @@ pub unsafe extern "C" fn DetectTransformToUpperRegister() {
     G_TRANSFORM_TOUPPER_ID = SCDetectHelperTransformRegister(&kw);
     if G_TRANSFORM_TOUPPER_ID < 0 {
         SCLogWarning!("Failed registering transform toupper");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_tolower_transform() {
-        let buf = b" A b C D ";
-        let mut out = vec![0; buf.len()];
-        tolower_transform_do(buf, &mut out);
-        assert_eq!(out, b" a b c d ");
-    }
-
-    #[test]
-    fn test_toupper_transform() {
-        let buf = b" A b C D ";
-        let mut out = vec![0; buf.len()];
-        toupper_transform_do(buf, &mut out);
-        assert_eq!(out, b" A B C D ");
     }
 }

@@ -1,0 +1,584 @@
+//! PostgreSQL v3 transactions on reassembled TCP streams.
+use crate::decode::Packet;
+use crate::driver::{Replay, Sink, Stats};
+use crate::flow::Flow;
+use crate::rules::Rule;
+use nom8::IResult;
+use std::collections::{BTreeMap, VecDeque};
+use std::io;
+
+macro_rules! SCLogDebug { ($($arg:tt)*) => {}; }
+
+#[path = "../rust/src/pgsql/parser.rs"]
+#[allow(dead_code, clippy::needless_return)]
+mod parser;
+use parser::{ConsolidatedDataRowPacket, PgsqlBEMessage, PgsqlFEMessage, PgsqlParseError};
+
+include!("../rust/src/pgsql/progress.rs");
+
+mod logger {
+    use super::{parser::*, PgsqlTransaction};
+    use crate::jsonbuilder::{JsonBuilder, JsonError};
+    const PGSQL_LOG_PASSWORDS: u32 = 1;
+    include!("../rust/src/pgsql/log.rs");
+}
+
+#[derive(Clone, Copy)]
+pub struct Settings {
+    max_tx: usize,
+    max_responses: usize,
+    depth: usize,
+    detect_only: bool,
+}
+
+impl Settings {
+    pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<Option<Self>> {
+        let get = |key| config.get(&format!("app-layer.protocols.pgsql.{key}")).map(String::as_str);
+        let enabled = get("enabled");
+        if !matches!(enabled, Some("yes" | "true" | "1" | "detection-only")) { return Ok(None) }
+        Ok(Some(Self {
+            max_tx: get("max-tx").unwrap_or("1024").parse::<u32>()? as usize,
+            max_responses: get("max-responses").and_then(|v| v.parse().ok())
+                .filter(|v| (21..=64).contains(v)).unwrap_or(64),
+            depth: crate::config::size::parser_depth(config, "pgsql")?.unwrap_or(0),
+            detect_only: enabled == Some("detection-only"),
+        }))
+    }
+}
+
+pub struct PgsqlTransaction {
+    pub tx_id: u64,
+    tx_req_state: PgsqlTxProgress,
+    tx_res_state: PgsqlTxProgress,
+    requests: Vec<PgsqlFEMessage>,
+    responses: Vec<PgsqlBEMessage>,
+    data_row_cnt: u64,
+    data_size: u64,
+    events: Vec<&'static str>,
+    reported: usize,
+    inspected: bool,
+    hook_done: [bool; 2],
+    checked: [usize; 2],
+    logged: bool,
+}
+
+impl PgsqlTransaction {
+    fn incomplete_error(&self) -> bool {
+        self.tx_res_state != PgsqlTxProgress::FlushedOut && self.requests.is_empty() && self.responses.is_empty()
+    }
+
+    fn sum_data_size(&mut self, n: u64) { self.data_size = self.data_size.saturating_add(n); }
+
+    fn event(&mut self, name: &'static str) {
+        if !self.events.contains(&name) { self.events.push(name); }
+    }
+
+    fn summary(&mut self, identifier: u8) -> ConsolidatedDataRowPacket {
+        ConsolidatedDataRowPacket { identifier, is_malformed: false,
+            row_cnt: std::mem::take(&mut self.data_row_cnt), data_size: std::mem::take(&mut self.data_size) }
+    }
+
+    pub fn metadata(&self, passwords: bool) -> Option<serde_json::Value> {
+        let mut js = crate::jsonbuilder::JsonBuilder::try_new_object().ok()?;
+        logger::log_pgsql(self, u32::from(passwords), &mut js).ok()?;
+        js.close().ok()?;
+        serde_json::from_str::<serde_json::Value>(js.as_str()).ok()?.get_mut("pgsql").map(|v| v.take())
+    }
+
+    pub(crate) fn complete(&self, dir: usize) -> bool {
+        [self.tx_req_state, self.tx_res_state][dir] >= PgsqlTxProgress::Done
+    }
+
+    pub fn has_direction(&self, reverse: bool) -> bool {
+        if reverse { !self.responses.is_empty() } else { !self.requests.is_empty() }
+    }
+
+    pub fn query(&self) -> Option<&[u8]> {
+        self.requests.iter().find_map(|r| match r {
+            PgsqlFEMessage::SimpleQuery(q) => Some(q.payload.as_slice()),
+            _ => None,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Event<'a> {
+    pub flow: &'a Flow,
+    pub tx: &'a PgsqlTransaction,
+    pub number: Option<u64>,
+    pub rule: Option<&'a Rule>,
+    pub reverse: bool,
+    pub payload: &'a [u8],
+}
+
+pub struct PgsqlState {
+    settings: Settings,
+    state_progress: PgsqlStateProgress,
+    raw_ready: bool,
+    transactions: VecDeque<PgsqlTransaction>,
+    tx_id: u64,
+    pending: [Vec<u8>; 2],
+    pub detected: bool,
+    identified: [bool; 2],
+    final_inspection: crate::rules::FinalInspection,
+    // A terminal command can finish both directions before packet output.
+    retired: Option<PgsqlTransaction>,
+    guess_tx: bool,
+    stopped: bool,
+    inline: bool,
+    gap: [bool; 2],
+}
+
+impl PgsqlState {
+    pub(crate) fn guess(&self) -> Option<&PgsqlTransaction> {
+        match self.transactions.len() {
+            0 => self.retired.as_ref(),
+            1 => self.transactions.front(),
+            _ => None,
+        }
+    }
+
+    fn new(settings: Settings) -> Self {
+        Self { settings, raw_ready: false, state_progress: PgsqlStateProgress::IdleState, transactions: VecDeque::new(),
+            tx_id: 0, pending: Default::default(), detected: false, identified: [false; 2], final_inspection: Default::default(), retired: None, guess_tx: false,
+            stopped: false, inline: false, gap: [false; 2] }
+    }
+
+    pub(crate) fn identified(&self, side: usize) -> bool {
+        self.identified[side]
+    }
+
+    pub(crate) fn pending_terminal(&self, dir: usize) -> bool {
+        self.final_inspection.pending(dir)
+    }
+
+    pub(crate) fn unfinished(&self) -> bool {
+        self.transactions.iter().any(|tx| !tx.logged)
+    }
+
+    fn probe(dir: usize, bytes: &[u8]) -> bool {
+        if dir == 0 { parser::parse_request(bytes).is_ok() }
+        else { parser::parse_ssl_response(bytes).is_ok() || parser::pgsql_parse_response(bytes).is_ok() }
+    }
+
+    fn new_tx(&mut self) -> PgsqlTransaction {
+        self.tx_id += 1;
+        if self.transactions.len() > self.settings.max_tx {
+            let index = self.transactions.len() - self.settings.max_tx - 1;
+            let old = &mut self.transactions[index];
+            if old.tx_res_state < PgsqlTxProgress::Done {
+                old.tx_res_state = PgsqlTxProgress::FlushedOut;
+                old.event("too_many_transactions");
+            }
+            old.checked = [old.events.len(); 2];
+        }
+        PgsqlTransaction { tx_id: self.tx_id, tx_req_state: PgsqlTxProgress::Init,
+            tx_res_state: PgsqlTxProgress::Init, requests: vec![], responses: vec![],
+            data_row_cnt: 0, data_size: 0, events: vec![], reported: 0, inspected: false, hook_done: [false; 2], checked: [0; 2], logged: false }
+    }
+
+    fn request(&mut self, req: PgsqlFEMessage) {
+        use PgsqlStateProgress::*;
+        let Some(state) = self.request_next_state(&req) else { return };
+        self.state_progress = state;
+        let Some(tx) = self.find_or_create_tx() else { return };
+        if let PgsqlFEMessage::ConsolidatedCopyDataIn(msg) = &req {
+            tx.sum_data_size(msg.data_size);
+            tx.data_row_cnt += 1;
+        } else if matches!(state, CopyDoneReceived | CopyFailReceived) && tx.data_row_cnt > 0 {
+            // The backend CommandComplete also reports the incoming row totals.
+            let summary = ConsolidatedDataRowPacket { identifier: b'd', is_malformed: false,
+                row_cnt: tx.data_row_cnt, data_size: tx.data_size };
+            tx.requests.push(PgsqlFEMessage::ConsolidatedCopyDataIn(summary));
+        }
+        if Self::request_is_complete(state) && tx.requests.len() < 2 {
+            tx.requests.push(req);
+            tx.tx_req_state = PgsqlTxProgress::Done;
+            if matches!(state, ConnectionTerminated | CancelRequestReceived) {
+                tx.tx_res_state = PgsqlTxProgress::Done;
+            }
+            self.raw_ready = true;
+        }
+    }
+
+    fn response(&mut self, msg: PgsqlBEMessage) {
+        use PgsqlBEMessage::*;
+        let limit = self.settings.max_responses;
+        let state = self.response_process_next_state(&msg);
+        if let Some(next) = state { self.state_progress = next; }
+        let Some(tx) = self.find_or_create_tx() else { return };
+        tx.tx_res_state = PgsqlTxProgress::Received;
+        if msg.is_malformed() { tx.event("malformed_response"); }
+        if matches!(msg, ConsolidatedDataRow(_) | ConsolidatedCopyDataOut(_)) {
+            tx.data_row_cnt += 1;
+            return;
+        }
+        if matches!(msg, UnknownMessageType(_) | NoticeResponse(_) | NotificationResponse(_) |
+                AuthenticationSSPI(_)) { return }
+        let summary = tx.data_row_cnt > 0 && matches!(msg, CommandComplete(_) | CopyDone(_));
+        if tx.responses.len() + usize::from(summary) >= limit {
+            tx.event("too_many_responses");
+        } else {
+            if summary {
+                let item = if matches!(msg, CommandComplete(_)) {
+                    ConsolidatedDataRow(tx.summary(b'D'))
+                } else {
+                    ConsolidatedCopyDataOut(tx.summary(b'd'))
+                };
+                tx.responses.push(item);
+            }
+            tx.responses.push(msg);
+        }
+        if state.is_some_and(Self::response_is_complete) {
+            tx.tx_req_state = PgsqlTxProgress::Done;
+            tx.tx_res_state = PgsqlTxProgress::Done;
+            self.raw_ready = true;
+        }
+    }
+
+    fn feed(&mut self, dir: usize, bytes: &[u8]) -> usize {
+        // After a gap the next chunk can start inside a message. Consume
+        // it without changing transaction state until a whole message parses.
+        if self.gap[dir] {
+            if !Self::probe(dir, bytes) { return bytes.len() }
+            self.gap[dir] = false;
+        }
+        let mut data = bytes;
+        while !data.is_empty() && !self.stopped {
+            if self.state_progress == PgsqlStateProgress::Finished { self.stopped = true; break }
+            let parsed = if dir == 0 {
+                Self::state_based_req_parsing(self.state_progress, data).map(|(rest, req)| {
+                    self.request(req);
+                    rest
+                })
+            } else {
+                Self::state_based_resp_parsing(self.state_progress, data).map(|(rest, msg)| {
+                    self.response(msg);
+                    rest
+                })
+            };
+            match parsed {
+                Ok(rest) if rest.len() < data.len() => data = rest,
+                Err(nom8::Err::Incomplete(_)) => break,
+                Err(nom8::Err::Error(err)) => {
+                    let event = match err {
+                        PgsqlParseError::InvalidLength => { self.stopped = true; "invalid_length" }
+                        PgsqlParseError::NomError(_, nom8::error::ErrorKind::Switch) =>
+                            if dir == 0 { "malformed_request" } else { "malformed_response" },
+                        _ => { data = &[]; break }
+                    };
+                    let mut tx = self.new_tx();
+                    tx.event(event);
+                    self.transactions.push_back(tx);
+                    data = &[];
+                }
+                _ => self.stopped = true,
+            }
+        }
+        if self.stopped { bytes.len() } else { bytes.len() - data.len() }
+    }
+
+    fn replay(&mut self, flow: &mut Flow, dir: usize, ack: Option<u32>, capture: bool, overlap: usize) -> bool {
+        let mut delivered = false;
+        let Some(stream) = &mut flow.streams[dir] else { return false };
+        loop {
+            stream.feed(ack, |data| {
+                let used = self.feed(dir, data);
+                if capture && used > 0 && !self.gap[dir] {
+                    let pending = &mut self.pending[dir];
+                    delivered = true;
+                    let size = used.min(65535);
+                    let keep = overlap.min(65535 - size);
+                    if pending.len() > keep { pending.drain(..pending.len() - keep); }
+                    pending.extend_from_slice(&data[used - size..used]);
+                }
+                used
+            });
+            if ack.and_then(|a| stream.resume_line_gap(a)).is_none() { break }
+            self.gap[dir] = true;
+            self.pending[dir].clear();
+            flow.gap[dir] = true;
+            flow.gap_count[dir] += 1;
+        }
+        if std::mem::take(&mut self.raw_ready) && ack.is_some() {
+            if let Some(raw) = &mut flow.raw { raw.trigger(dir); }
+        }
+        delivered
+    }
+
+    fn inspect(&mut self, flow: &mut Flow, dir: usize, number: Option<u64>,
+               rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        counts.pgsql_tx += self.tx_id.saturating_sub(flow.transactions);
+        flow.transactions = self.tx_id;
+        let payload = &self.pending[dir];
+        let mut last = true;
+        for tx in self.transactions.iter_mut().rev() {
+            if number.is_some() && tx.incomplete_error() { continue }
+            let direction = if number.is_none() && tx.events.contains(&"malformed_request") { 0 } else { dir };
+            for name in &tx.events[tx.reported..] {
+                output.anomaly(flow, number, direction == 1, "pgsql", name, (tx.tx_id - 1) as usize)?;
+            }
+            tx.reported = tx.events.len();
+            let events = &tx.events[tx.checked[direction]..];
+            let complete = tx.complete(direction);
+            for rule in rules {
+                if !rule.header.pgsql { continue }
+                if let Some(minimum) = rule.hook() {
+                    if tx.hook_done[direction] || minimum > usize::from(complete) { continue }
+                    if rule.matches_pgsql(flow, direction == 1, tx, events, payload, false) &&
+                            rule.transaction_alert(flow, direction == 1, counts, (tx.tx_id - 1) as usize) {
+                        output.pgsql(Event { flow, tx, number, rule: Some(rule), reverse: direction == 1, payload })?;
+                    }
+                    continue
+                }
+                if rule.pgsql_payload() && (!last || payload.is_empty()) { continue }
+                if rule.matches_pgsql(flow, direction == 1, tx, events, payload, tx.inspected) &&
+                        rule.transaction_alert(flow, direction == 1, counts, (tx.tx_id - 1) as usize) {
+                    output.pgsql(Event { flow, tx, number, rule: Some(rule), reverse: direction == 1, payload })?;
+                }
+            }
+            last = false;
+            tx.hook_done[direction] |= complete;
+            if dir == 0 { tx.inspected = true; }
+            tx.checked[direction] = tx.events.len();
+        }
+        let eof = number.is_none() || !self.inline && flow.state() == "closed";
+        // An incomplete request can survive a TCP gap. It must not
+        // delay logging completed responses to subsequent requests.
+        for tx in &mut self.transactions {
+            if number.is_some() && tx.incomplete_error() { continue }
+            if tx.tx_res_state < PgsqlTxProgress::Done && !eof { continue }
+            if !tx.logged {
+                output.pgsql(Event { flow, tx, number, rule: None, reverse: false, payload: &[] })?;
+                tx.logged = true;
+            }
+        }
+        let hooks = rules.iter().any(|r| r.header.pgsql && r.hook().is_some());
+        while self.transactions.front().is_some_and(|tx| tx.logged &&
+                (!hooks || eof || tx.hook_done == [true; 2]) &&
+                (eof || tx.events.iter().enumerate().all(|(i, name)|
+                    tx.checked[usize::from(*name != "malformed_request")] > i))) {
+            let retired = self.transactions.pop_front();
+            if self.guess_tx { self.retired = retired; }
+        }
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Settings,
+              replay: &Replay, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let mut state = flow.pgsql.take().unwrap_or_else(|| {
+        Box::new(PgsqlState::new(settings))
+    });
+    let dir = usize::from(reverse);
+    state.inline = replay.inline;
+    state.guess_tx = replay.guess_tx;
+    state.retired = None;
+    if !state.stopped && (!settings.detect_only || !state.detected) {
+        let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
+        stream.observe("pgsql", replay, rules);
+        stream.file_depth(Some(settings.depth));
+        stream.accept(packet);
+        // The parser starts on the first successful probe, but the
+        // peer still has its own protocol detection notification.
+        if !state.identified[dir] && PgsqlState::probe(dir, stream.pending()) {
+            state.identified[dir] = true;
+            if !state.detected {
+                state.detected = true;
+                counts.pgsql_flows += 1;
+                if settings.detect_only { flow.streams = [None, None]; }
+            }
+        }
+    }
+    if state.detected && !settings.detect_only && !state.stopped {
+        let side = if replay.inline { dir } else { 1 - dir };
+        let ack = if replay.inline {
+            flow.streams[side].as_ref().and_then(|s| s.inline_edge(flow.progress[1-side].last_ack()))
+        } else { Some(u32::from_be_bytes(packet.header[8..12].try_into().unwrap())) };
+        let capture = rules.iter().any(|r| r.header.pgsql && r.pgsql_payload());
+        let before = state.tx_id;
+        let delivered = state.replay(flow, side, ack, capture,
+            if replay.inline { replay.chunk[side] } else { 65535 });
+        // Terminate and CancelRequest have no response. Both halves
+        // complete together, but only this packet's direction has seen
+        // the new transaction. In passive mode the next packet from
+        // the sender inspects the data that its peer acknowledged.
+        if state.tx_id > before {
+            state.final_inspection = if matches!(state.state_progress,
+                    PgsqlStateProgress::ConnectionTerminated | PgsqlStateProgress::CancelRequestReceived) {
+                crate::rules::FinalInspection::complete(rules.into(), flow.ports[1], dir)
+            } else { Default::default() };
+        } else if !replay.inline || !packet.payload.is_empty() || packet.header[13] & 4 != 0 {
+            state.final_inspection.inspect(dir);
+        }
+        // Inline inspection includes overlap only when new bytes arrive.
+        let saved = if replay.inline && !delivered {
+            Some(std::mem::take(&mut state.pending[dir]))
+        } else { None };
+        if state.state_progress == PgsqlStateProgress::Finished {
+            flow.pgsql_tls = true;
+            state.inspect(flow, dir, None, rules, counts, output)?;
+            flow.transactions = 0;
+            return Ok(());
+        }
+        state.inspect(flow, dir, Some(counts.packets), rules, counts, output)?;
+        if let Some(saved) = saved { state.pending[dir] = saved; }
+        if !replay.inline { state.pending[dir].clear(); }
+    }
+    flow.pgsql = Some(state);
+    Ok(())
+}
+
+pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if let Some(mut state) = flow.pgsql.take().filter(|s| s.detected) {
+        for dir in 0..2 {
+            state.pending[dir].clear();
+            state.replay(flow, dir, None, false, 0);
+        }
+        state.inspect(flow, 1, None, rules, counts, output)?;
+        flow.pgsql = Some(state);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> PgsqlState {
+        PgsqlState::new(Settings { max_tx: 4, max_responses: 21, depth: 0, detect_only: false })
+    }
+
+    #[test]
+    fn bounded_response_list_and_one_event() {
+        let mut state = state();
+        let query = b"Q\x00\x00\x00\x0dselect 1\x00";
+        state.feed(0, query);
+        for _ in 0..30 { state.feed(1, b"C\x00\x00\x00\x07OK\x00"); }
+        let tx = &state.transactions[0];
+        assert_eq!(tx.responses.len(), 21);
+        assert_eq!(tx.events, ["too_many_responses"]);
+    }
+
+    #[test]
+    fn default_configuration_disables_parser() {
+        assert!(Settings::load(&BTreeMap::new()).unwrap().is_none());
+        let config = BTreeMap::from([
+            ("app-layer.protocols.pgsql.enabled".into(), "yes".into()),
+            ("app-layer.protocols.pgsql.max-responses".into(), "20".into()),
+        ]);
+        assert_eq!(Settings::load(&config).unwrap().unwrap().max_responses, 64);
+    }
+
+    #[test]
+    fn unknown_state_without_transaction() {
+        let mut state = state();
+        state.state_progress = PgsqlStateProgress::UnknownState;
+        assert!(state.find_or_create_tx().is_none());
+    }
+
+    const SSL: &[u8] = b"\x00\x00\x00\x08\x04\xd2\x16\x2f";
+
+    #[test]
+    fn test_response_probe() {
+        /* Authentication Request MD5 password salt value f211a3ed */
+        let buf: &[u8] = &[
+            0x52, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x05, 0xf2, 0x11, 0xa3, 0xed,
+        ];
+        assert!(PgsqlState::probe(1, buf));
+
+        /* R  8 -- Authentication Cleartext */
+        let buf: &[u8] = &[0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x03];
+        assert!(PgsqlState::probe(1, buf));
+
+        let buf: &[u8] = &[
+            /* R */ 0x52, /* 54 */ 0x00, 0x00, 0x00, 0x36, /* 12 */ 0x00, 0x00,
+            0x00, 0x0c, /* signature */ 0x76, 0x3d, 0x64, 0x31, 0x50, 0x58, 0x61, 0x38, 0x54,
+            0x4b, 0x46, 0x50, 0x5a, 0x72, 0x52, 0x33, 0x4d, 0x42, 0x52, 0x6a, 0x4c, 0x79, 0x33,
+            0x2b, 0x4a, 0x36, 0x79, 0x78, 0x72, 0x66, 0x77, 0x2f, 0x7a, 0x7a, 0x70, 0x38, 0x59,
+            0x54, 0x39, 0x65, 0x78, 0x56, 0x37, 0x73, 0x38, 0x3d,
+        ];
+        assert!(PgsqlState::probe(1, buf));
+
+        /* S   26 -- parameter status application_name psql*/
+        let buf: &[u8] = &[
+            0x53, 0x00, 0x00, 0x00, 0x1a, 0x61, 0x70, 0x70, 0x6c, 0x69, 0x63, 0x61, 0x74, 0x69,
+            0x6f, 0x6e, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x00, 0x70, 0x73, 0x71, 0x6c, 0x00,
+        ];
+        assert!(PgsqlState::probe(1, buf));
+    }
+
+    #[test]
+    fn test_request_events() {
+        let mut pg = state();
+        assert_eq!(pg.feed(0, SSL), SSL.len());
+        assert_eq!(pg.state_progress, PgsqlStateProgress::SSLRequestReceived);
+    }
+
+    #[test]
+    fn test_request_gap_resync() {
+        let mut pg = state();
+        pg.gap[0] = true;
+        assert_eq!(pg.feed(0, SSL), SSL.len());
+        assert!(!pg.gap[0]);
+        assert_eq!(pg.state_progress, PgsqlStateProgress::SSLRequestReceived);
+    }
+
+    #[test]
+    fn test_request_gap_no_resync() {
+        for chunk in [&SSL[..3], b"ECT * FROM secrets;"] {
+            let mut pg = state();
+            pg.gap[0] = true;
+            assert_eq!(pg.feed(0, chunk), chunk.len());
+            assert!(pg.gap[0]);
+            assert_eq!(pg.state_progress, PgsqlStateProgress::IdleState);
+            assert!(pg.transactions.is_empty());
+        }
+        // With no gap, keep the prefix for the next reassembly attempt.
+        assert_eq!(state().feed(0, &SSL[..3]), 0);
+    }
+
+    #[test]
+    fn test_incomplete_request() {
+        let mut pg = state();
+        for n in 0..=2 {
+            assert_eq!(pg.feed(0, &SSL[..n]), 0);
+            assert!(pg.transactions.is_empty());
+        }
+        assert_eq!(pg.feed(0, SSL), SSL.len());
+        assert_eq!(pg.transactions.len(), 1);
+    }
+
+    #[test]
+    fn test_find_or_create_tx() {
+        let mut pg = state();
+        pg.state_progress = PgsqlStateProgress::UnknownState;
+        assert!(pg.find_or_create_tx().is_none());
+        pg.state_progress = PgsqlStateProgress::IdleState;
+        assert!(pg.find_or_create_tx().is_some());
+        pg.state_progress = PgsqlStateProgress::SSLRejectedReceived;
+        assert_eq!(pg.find_or_create_tx().unwrap().tx_id, 1);
+    }
+
+    #[test]
+    fn test_row_cnt() {
+        let mut pg = state();
+        let query = b"Q\x00\x00\x00\x0dselect 1\x00";
+        assert_eq!(pg.feed(0, query), query.len());
+        assert_eq!(pg.transactions[0].data_row_cnt, 0);
+        let row = b"D\x00\x00\x00\x0b\x00\x01\x00\x00\x00\x011";
+        assert_eq!(pg.feed(1, row), row.len());
+        assert_eq!(pg.transactions[0].data_row_cnt, 1);
+    }
+
+    #[test]
+    fn partial_and_complete_query() {
+        let mut state = state();
+        let query = b"Q\x00\x00\x00\x0dselect 1\x00";
+        assert_eq!(state.feed(0, &query[..8]), 0);
+        assert_eq!(state.feed(0, query), query.len());
+        assert_eq!(state.transactions.len(), 1);
+        assert_eq!(state.transactions[0].query(), Some(b"select 1".as_slice()));
+    }
+}

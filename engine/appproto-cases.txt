@@ -1,0 +1,17 @@
+/app-layer-protocol-engine-analysis
+/app-layer-protocol-exact
+/app-layer-protocol-exact-http-invalid
+/app-layer-protocol-legacy-equivalence
+/app-layer-protocol-list-prefilter-invalid
+/app-layer-protocol-negated-duplicate-invalid
+/app-layer-protocol-prefilter
+/detect-app-layer-protocol-01
+/detect-app-layer-protocol-02
+/detect-app-layer-protocol-03
+/detect-app-layer-protocol-04
+/detect-app-layer-protocol-05
+/firewall/app-layer-protocol-default-drop-unknown
+/firewall/app-layer-protocol-negated-list
+/firewall/app-layer-protocol-negated-unknown-shortcircuit
+/firewall/app-layer-protocol-unknown-tls-boundary
+/rules/app-layer-protocol

@@ -65,12 +65,9 @@ To complete installation for all distros ``ntservice``::
 Suricata Installation
 ---------------------
 
-After downloading and extracting the Suricata tarball, you need to run configure to enable Napatech support and
-prepare for compilation::
-
-	$ ./configure --enable-napatech --with-napatech-includes=/opt/napatech3/include --with-napatech-libraries=/opt/napatech3/lib
-	$ make
-	$ make install-full
+The Cargo distribution does not ship a Napatech plugin. The following
+examples require a Suricata build with Napatech support. Check the
+installed binary with ``suricata --build-info`` before use.
 
 Suricata configuration
 ----------------------

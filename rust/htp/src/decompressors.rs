@@ -147,53 +147,50 @@ impl Default for Options {
     }
 }
 
-/// Describes a decompressor that is able to restart and passthrough data.
-/// Actual decompression is done using the `Write` trait.
-pub(crate) trait Decompress: Write {
-    /// Restarts the decompressor to try the same one again or a different one.
+/// The parser lends the callback to the chain only for the current input.
+/// No layer stores a reference to the parser across calls.
+type Output<'a> = dyn FnMut(Option<&[u8]>) -> std::io::Result<usize> + 'a;
+
+trait Decompress {
+    fn write(&mut self, data: &[u8], out: &mut Output<'_>) -> std::io::Result<usize>;
+    fn flush(&mut self, out: &mut Output<'_>) -> std::io::Result<()>;
     fn restart(&mut self) -> std::io::Result<()>;
-
-    /// Tells all decompressors to passthrough their data instead of
-    /// decompressing to directly call the callback
     fn set_passthrough(&mut self, passthrough: bool);
-
-    /// Indicates that we have reached the end of data. This would be equivalent
-    /// to sending a NULL pointer in C and may be used by the hooks.
-    fn finish(&mut self) -> std::io::Result<()>;
+    fn finish(&mut self, out: &mut Output<'_>) -> std::io::Result<()>;
 }
 
-/// Type alias for callback function.
-pub(crate) type CallbackFn = Box<dyn FnMut(Option<&[u8]>) -> Result<usize, std::io::Error>>;
+/// Use Write's partial write and interruption handling for each layer.
+struct ChainWriter<'a, 'b>(&'a mut dyn Decompress, &'a mut Output<'b>);
 
-/// Simple wrapper around a closure to chain it to the other decompressors
-pub(crate) struct CallbackWriter(CallbackFn);
+impl Write for ChainWriter<'_, '_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.write(data, self.1)
+    }
 
-impl CallbackWriter {
-    /// Create a new CallbackWriter.
-    pub(crate) fn new(cbk: CallbackFn) -> Self {
-        CallbackWriter(cbk)
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush(self.1)
     }
 }
 
-impl Write for CallbackWriter {
-    fn write(&mut self, data: &[u8]) -> std::result::Result<usize, std::io::Error> {
-        (self.0)(Some(data))
-    }
-
-    fn flush(&mut self) -> std::result::Result<(), std::io::Error> {
-        Ok(())
-    }
-}
+struct CallbackWriter;
 
 impl Decompress for CallbackWriter {
+    fn write(&mut self, data: &[u8], out: &mut Output<'_>) -> std::io::Result<usize> {
+        out(Some(data))
+    }
+
+    fn flush(&mut self, _out: &mut Output<'_>) -> std::io::Result<()> {
+        Ok(())
+    }
+
     fn restart(&mut self) -> std::io::Result<()> {
         Ok(())
     }
 
     fn set_passthrough(&mut self, _passthrough: bool) {}
 
-    fn finish(&mut self) -> std::io::Result<()> {
-        (self.0)(None)?;
+    fn finish(&mut self, out: &mut Output<'_>) -> std::io::Result<()> {
+        out(None)?;
         Ok(())
     }
 }
@@ -291,12 +288,6 @@ impl Decompressor {
         }
     }
 
-    /// Creates a new decompressor from a callback to call when decompressed
-    /// data is ready.
-    fn callback(callback: CallbackFn) -> Self {
-        Self::new(Box::new(CallbackWriter::new(callback)))
-    }
-
     /// Prepends a decompressor to this chain by consuming `self.inner`
     /// and creating a new Decompressor.
     ///
@@ -319,12 +310,11 @@ impl Decompressor {
         }
     }
 
-    /// Creates a new decompressor with `encoding` and adds a callback to be called
-    /// when data is ready.
-    pub(crate) fn new_with_callback(
-        encoding: HtpContentEncoding, callback: CallbackFn, options: Options,
+    /// Create a chain in the order the content was encoded.
+    pub(crate) fn with_encoding(
+        encoding: HtpContentEncoding, options: Options,
     ) -> std::io::Result<Self> {
-        Self::callback(callback).prepend(encoding, options)
+        Self::new(Box::new(CallbackWriter)).prepend(encoding, options)
     }
 
     /// Starts the decompression timer.
@@ -363,20 +353,24 @@ impl Decompressor {
     ///
     /// This will reset the number of callbacks called and restart the
     /// decompression timer.
-    pub(crate) fn decompress(&mut self, data: &[u8]) -> std::io::Result<()> {
+    pub(crate) fn decompress(
+        &mut self, data: &[u8], mut out: impl FnMut(Option<&[u8]>) -> std::io::Result<usize>,
+    ) -> std::io::Result<()> {
         self.nb_callbacks = 0;
         self.timer_start();
 
-        let result = self.inner.write_all(data).and_then(|_| self.inner.flush());
+        let mut writer = ChainWriter(&mut *self.inner, &mut out);
+        let result = writer.write_all(data).and_then(|_| writer.flush());
 
         self.timer_reset();
         result
     }
 
-    /// Notify decompressors that the end of stream as reached. This is equivalent
-    /// to sending a NULL data pointer.
-    pub(crate) fn finish(&mut self) -> std::io::Result<()> {
-        self.inner.finish()
+    /// Deliver pending data and then the end-of-stream marker.
+    pub(crate) fn finish(
+        &mut self, mut out: impl FnMut(Option<&[u8]>) -> std::io::Result<usize>,
+    ) -> std::io::Result<()> {
+        self.inner.finish(&mut out)
     }
 
     /// Set this decompressor to passthrough
@@ -927,10 +921,10 @@ impl InnerDecompressor {
     /// Tries to pass data to the callback instead of calling the writers.
     ///
     /// This will set passthrough mode on success or revert on error.
-    fn try_passthrough(&mut self, data: &[u8]) -> std::io::Result<usize> {
+    fn try_passthrough(&mut self, data: &[u8], out: &mut Output<'_>) -> std::io::Result<usize> {
         self.set_passthrough(true);
         if let Some(inner) = &mut self.inner {
-            let result = inner.write(data);
+            let result = inner.write(data, out);
             if result.is_err() {
                 self.set_passthrough(false);
             }
@@ -944,7 +938,7 @@ impl InnerDecompressor {
     ///
     /// The writer should be taken out of its slot and passed directly instead of
     /// `self.writer` to avoid holding multiple mutable references.
-    fn flush_writer(&mut self, writer: &mut Box<dyn BufWriter>) -> std::io::Result<()> {
+    fn flush_writer(&mut self, writer: &mut Box<dyn BufWriter>, out: &mut Output<'_>) -> std::io::Result<()> {
         if let Some(mut inner) = self.inner.take() {
             loop {
                 let result = writer.flush();
@@ -952,7 +946,7 @@ impl InnerDecompressor {
                 // Flush all of the bytes the writer has written to our temporary
                 // buffer of fixed size.
                 if let Some(cursor) = writer.get_mut() {
-                    inner.write_all(&cursor.get_ref()[0..cursor.position() as usize])?;
+                    ChainWriter(&mut *inner, out).write_all(&cursor.get_ref()[0..cursor.position() as usize])?;
                     cursor.set_position(0);
                 }
 
@@ -978,7 +972,7 @@ impl InnerDecompressor {
         }
     }
 
-    fn try_finish(&mut self, writer: &mut Box<dyn BufWriter>) -> bool {
+    fn try_finish(&mut self, writer: &mut Box<dyn BufWriter>, out: &mut Output<'_>) -> bool {
         loop {
             let redo = match writer.try_finish() {
                 Err(e) => e.kind() == std::io::ErrorKind::WriteZero,
@@ -987,7 +981,7 @@ impl InnerDecompressor {
             if let Some(cursor) = writer.get_mut() {
                 if cursor.position() > 0 {
                     if let Some(mut inner) = self.inner.take() {
-                        _ = inner.write_all(&cursor.get_ref()[0..cursor.position() as usize]);
+                        _ = ChainWriter(&mut *inner, out).write_all(&cursor.get_ref()[0..cursor.position() as usize]);
                         cursor.set_position(0);
                         self.inner.replace(inner);
                         if redo {
@@ -1002,12 +996,12 @@ impl InnerDecompressor {
     }
 }
 
-impl Write for InnerDecompressor {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+impl Decompress for InnerDecompressor {
+    fn write(&mut self, data: &[u8], out: &mut Output<'_>) -> std::io::Result<usize> {
         // Passthrough mode
         if self.passthrough {
             if let Some(inner) = &mut self.inner {
-                inner.write(data)
+                inner.write(data, out)
             } else {
                 Ok(data.len())
             }
@@ -1034,13 +1028,13 @@ impl Write for InnerDecompressor {
                     Err(e) => {
                         match e.kind() {
                             std::io::ErrorKind::WriteZero => {
-                                self.flush_writer(&mut writer)?;
+                                self.flush_writer(&mut writer, out)?;
                                 // Recursion: the buffer was flushed until `WriteZero`
                                 // stopped occuring.
                             }
                             _ => {
                                 if self.restarts == 0 {
-                                    let written = self.try_finish(&mut writer);
+                                    let written = self.try_finish(&mut writer, out);
                                     if written {
                                         // error, but some data has been written, stop here
                                         return Err(e);
@@ -1049,11 +1043,11 @@ impl Write for InnerDecompressor {
                                 // try to restart, any data in the temp buffer will be
                                 // discarded
                                 if self.restart().is_err() {
-                                    return self.try_passthrough(data);
+                                    return self.try_passthrough(data, out);
                                 } else {
                                     // Recursion: restart will fail after a small
                                     // number of attempts
-                                    return self.write(data);
+                                    return self.write(data, out);
                                 }
                             }
                         }
@@ -1068,20 +1062,18 @@ impl Write for InnerDecompressor {
         }
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self, out: &mut Output<'_>) -> std::io::Result<()> {
         if let Some(mut writer) = self.writer.take() {
-            self.flush_writer(&mut writer)?;
+            self.flush_writer(&mut writer, out)?;
             self.writer.replace(writer);
         }
         if let Some(inner) = &mut self.inner {
-            inner.flush()
+            inner.flush(out)
         } else {
             Ok(())
         }
     }
-}
 
-impl Decompress for InnerDecompressor {
     fn restart(&mut self) -> std::io::Result<()> {
         if self.restarts < 3 {
             // first retry the same encoding type
@@ -1119,9 +1111,9 @@ impl Decompress for InnerDecompressor {
     }
 
     // Tell all decompressors that there is no more data to receive.
-    fn finish(&mut self) -> std::io::Result<()> {
+    fn finish(&mut self, out: &mut Output<'_>) -> std::io::Result<()> {
         let output = if let Some(mut writer) = self.writer.take() {
-            self.flush_writer(&mut writer)?;
+            self.flush_writer(&mut writer, out)?;
             Some(writer.finish()?)
         } else {
             None
@@ -1129,13 +1121,66 @@ impl Decompress for InnerDecompressor {
 
         if let Some(mut inner) = self.inner.take() {
             if let Some(output) = output {
-                inner.write_all(&output.get_ref()[..output.position() as usize])?;
+                ChainWriter(&mut *inner, out).write_all(&output.get_ref()[..output.position() as usize])?;
             }
-            inner.finish()
+            inner.finish(out)
         } else {
             Ok(())
         }
     }
+}
+
+#[test]
+fn decompression_sinks_are_scoped_to_each_call() {
+    use flate2::{write::GzEncoder, Compression};
+
+    let body = b"Hello, world!\n".repeat(2000);
+    let mut encoded = body.clone();
+    for _ in 0..2 {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&encoded).unwrap();
+        encoded = encoder.finish().unwrap();
+    }
+
+    let mut chain = Decompressor::with_encoding(HtpContentEncoding::Gzip, Options::default())
+        .unwrap().prepend(HtpContentEncoding::Gzip, Options::default()).unwrap();
+    let mut result = Vec::new();
+    for part in encoded.chunks(37) {
+        // Move the decoder between calls and use a new short-lived sink.
+        let mut moved = Box::new(chain);
+        let mut chunk = Vec::new();
+        moved.decompress(part, |bytes| {
+            let bytes = bytes.unwrap();
+            assert!(bytes.len() <= ENCODING_CHUNK_SIZE);
+            let used = bytes.len().min(127);
+            chunk.extend_from_slice(&bytes[..used]);
+            Ok(used)
+        }).unwrap();
+        result.extend(chunk);
+        chain = *moved;
+    }
+    let mut ended = false;
+    chain.finish(|bytes| {
+        assert!(!ended);
+        if let Some(bytes) = bytes {
+            result.extend_from_slice(bytes);
+            Ok(bytes.len())
+        } else {
+            ended = true;
+            Ok(0)
+        }
+    }).unwrap();
+    assert!(ended);
+    assert_eq!(result, body);
+}
+
+#[test]
+fn decompression_propagates_sink_errors() {
+    let mut chain = Decompressor::with_encoding(HtpContentEncoding::None, Options::default()).unwrap();
+    let error = chain.decompress(b"body", |_| Ok(0)).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
+    let error = chain.finish(|_| Err(std::io::ErrorKind::BrokenPipe.into())).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
 }
 
 #[test]

@@ -15,7 +15,9 @@
  * 02110-1301, USA.
  */
 
-use crate::common::to_hex;
+use super::to_hex;
+use num_derive::FromPrimitive;
+use suricata_derive::EnumStringU16;
 use crate::detect::EnumString;
 use core::fmt;
 use nom8::bytes::streaming::take;

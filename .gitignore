@@ -10,6 +10,8 @@
 *.pcap
 *.pcapng
 /*.yaml
+/eve.json
+/eve.*.json
 Makefile
 .deps/
 .libs/
@@ -52,9 +54,7 @@ src/build-info.h
 test.sh
 .vscode/*
 /suricata-update/*
-!/suricata-update/Makefile.am
 /libsuricata-config
-!/libsuricata-config.in
 !/.readthedocs.yaml
 
 # Man pages.
@@ -65,3 +65,5 @@ doc/userguide/*.1
 
 # Don't ignore *.rules in rules/
 !/rules/*.rules
+/target/
+/engine/__pycache__/

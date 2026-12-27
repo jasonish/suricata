@@ -36,9 +36,6 @@ jobs:
           dnf -y install dnf-plugins-core epel-release
           dnf config-manager --set-enabled crb
           dnf -y install \
-                autoconf \
-                automake \
-                cbindgen \
                 diffutils \
                 numactl-devel \
                 dpdk-devel \
@@ -48,7 +45,6 @@ jobs:
                 git \
                 jansson-devel \
                 jq \
-                libtool \
                 libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
@@ -57,7 +53,6 @@ jobs:
                 libevent-devel \
                 libmaxminddb-devel \
                 libpcap-devel \
-                libtool \
                 lz4-devel \
                 make \
                 pcre2-devel \
@@ -75,18 +70,12 @@ jobs:
       - name: Install Cargo Audit
         run: cargo install cargo-audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Configure Suricata
-        run: |
-          ./autogen.sh
-          ./configure --enable-warnings
       - name: Run Cargo Audit
-        working-directory: rust
         run: cargo audit -D warnings
       - name: Install cargo-deny if missing
         run: command -v cargo-deny >/dev/null || cargo install --locked cargo-deny
       - name: Check dependency licenses
-        working-directory: rust
-        run: cargo deny --locked --workspace --all-features check licenses
+        run: cargo deny --locked --workspace --all-features check --config rust/deny.toml licenses
 
   # This job uses our MSRV and does a `cargo update` with the idea
   # that it should catch early any dependencies that have done a patch
@@ -109,9 +98,6 @@ jobs:
           dnf -y install dnf-plugins-core epel-release
           dnf config-manager --set-enabled crb
           dnf -y install \
-                autoconf \
-                automake \
-                cbindgen \
                 diffutils \
                 numactl-devel \
                 dpdk-devel \
@@ -121,7 +107,6 @@ jobs:
                 git \
                 jansson-devel \
                 jq \
-                libtool \
                 libyaml-devel \
                 libnfnetlink-devel \
                 libnetfilter_queue-devel \
@@ -130,7 +115,6 @@ jobs:
                 libevent-devel \
                 libmaxminddb-devel \
                 libpcap-devel \
-                libtool \
                 lz4-devel \
                 make \
                 pcre2-devel \
@@ -144,14 +128,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install Minimum Supported Rust Version
         run: |
-          curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain $(awk -F '"' '/^rust-version *=/ { print $2 }' rust/Cargo.toml.in)
+          curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain $(awk -F '"' '/^rust-version *=/ { print $2 }' Cargo.toml)
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: Configure Suricata
-        run: |
-          ./autogen.sh
-          ./configure --enable-warnings
       - name: Cargo Update and Build
-        working-directory: rust
         run: |
           cargo update
-          cargo build --all-features --all-targets
+          cargo build --workspace --all-features --all-targets

@@ -1,0 +1,8 @@
+enip-alert
+enip-cip-multiple-service-dos
+enip-frames
+enip-keywords
+enip-keywords-suricata8
+enip-log-identity
+enip-stats-udp
+enip-truncated-pdu-bypass

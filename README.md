@@ -1,5 +1,16 @@
 # Suricata
 
+This branch contains the [Rust application port](engine/README.md).
+From this directory, use `cargo build` for the four optimized executables and
+the embedding libraries, and `cargo test` for the workspace tests. Cargo
+places these binaries in `target/debug/`. Suricata-Verify runs separately.
+
+Before deploying this development build, check the [compatibility report](engine/ACCEPTANCE.md),
+[installation instructions](doc/userguide/install.rst) and
+[plugin and embedding migration guide](engine/INTEGRATIONS.md).
+[GOAL.md](GOAL.md) defines the drop-in requirements and [PLAN.md](PLAN.md)
+tracks the remaining work.
+
 [![Fuzzing Status](https://oss-fuzz-build-logs.storage.googleapis.com/badges/suricata.svg)](https://bugs.chromium.org/p/oss-fuzz/issues/list?sort=-opened&can=1&q=proj:suricata)
 [![codecov](https://codecov.io/gh/OISF/suricata/branch/main/graph/badge.svg?token=QRyyn2BSo1)](https://codecov.io/gh/OISF/suricata)
 

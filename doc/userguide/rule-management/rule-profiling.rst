@@ -3,8 +3,9 @@
 Rules Profiling
 ===============
 
-If Suricata is built with the `--enable-profiling-rules` then the ruleset profiling
-can be activated on demand from the unix socket and dumped from it.
+The following socket commands require a build with rule profiling
+support. Check the profiling lines in ``suricata --build-info``.
+Rule profiling is disabled in the Cargo distribution.
 
 To start profiling ::
 

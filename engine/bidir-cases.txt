@@ -1,0 +1,17 @@
+/detect-bidir
+/detect-bidir-filedata-directions
+/detect-bidir-flowbits
+/detect-bidir-http2
+/detect-bidir-http2-filedata-directions
+/detect-bidir-http2-repeated-header
+/detect-bidir-impossible
+/detect-bidir-request-body-large
+/detect-bidir-request-body-split
+/detect-bidir-response-absent
+/detect-bidir-response-first
+/detect-bidir-toclient-buffer-data
+/detect-bidir-toclient-filedata-refetch
+/detect-bidir-toclient-filedata-response-first
+/detect-bidir-toclient-first-streaming
+/detect-bidir-toclient-match
+/detect-bidir-toclient-unmatched

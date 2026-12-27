@@ -1,0 +1,17 @@
+[package]
+name = "suricata-derive"
+version.workspace = true
+license.workspace = true
+description = "Derive macros for Suricata"
+edition.workspace = true
+rust-version.workspace = true
+
+
+[lib]
+path = "../../rust/derive/src/lib.rs"
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.36"
+quote = "1.0"
+syn = { version = "3.0" }

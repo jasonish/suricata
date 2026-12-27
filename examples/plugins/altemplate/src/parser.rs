@@ -15,14 +15,11 @@
  * 02110-1301, USA.
  */
 
-// same file as rust/src/applayertemplate/parser.rs except this comment
-
 use nom7::{
     bytes::streaming::{take, take_until},
     combinator::map_res,
     IResult,
 };
-use std;
 
 fn parse_len(input: &str) -> Result<u32, std::num::ParseIntError> {
     input.parse::<u32>()

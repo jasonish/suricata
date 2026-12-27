@@ -17,6 +17,7 @@
 
 // written by Pierre Chifflier  <chifflier@wzdftpd.net>
 
+pub use super::ticket::test_weak_encryption;
 use crate::applayer::{self, *};
 use crate::core::*;
 use crate::direction::Direction;
@@ -311,19 +312,6 @@ impl KRB5Transaction {
             tx_data: applayer::AppLayerTxData::for_direction(direction),
         };
         return krbtx;
-    }
-}
-
-/// Return true if Kerberos `EncryptionType` is weak
-pub fn test_weak_encryption(alg: EncryptionType) -> bool {
-    match alg {
-        EncryptionType::AES128_CTS_HMAC_SHA1_96
-        | EncryptionType::AES256_CTS_HMAC_SHA1_96
-        | EncryptionType::AES128_CTS_HMAC_SHA256_128
-        | EncryptionType::AES256_CTS_HMAC_SHA384_192
-        | EncryptionType::CAMELLIA128_CTS_CMAC
-        | EncryptionType::CAMELLIA256_CTS_CMAC => false,
-        _ => true, // all other ciphers are weak or deprecated
     }
 }
 

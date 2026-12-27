@@ -1,0 +1,213 @@
+"""Compare the TCP segment pool on startup and during ordinary stream delivery."""
+from concurrent.futures import ThreadPoolExecutor
+from itertools import product
+from pathlib import Path
+import json
+import struct
+import subprocess
+import sys
+import tempfile
+
+from audit_counters import flatten
+from audit_records import compare
+from check_frames import capture_path
+from check_protocol import write_stream
+from replay_corpus import APPLICATIONS, replay
+from check_reassembly import project, setup
+from check_stream_settings import sequential
+
+
+def evaluate(program, root, label, config, args, startup):
+    directory = root / label
+    directory.mkdir()
+    cmd = [program, "-c", config, "-S", root / "test.rules", "-l", directory, "--no-random",
+           "-k", "none", "-r", root / "test.pcap", *args]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if startup or proc.returncode:
+        assert proc.returncode in (0, 1), (label, proc.returncode, proc.stderr[-200:])
+        return proc.returncode, "stream segment pool" in proc.stderr
+    with (directory / "eve.json").open() as f:
+        rows = list(map(json.loads, f))
+    stats = [e["stats"] for e in rows if e["event_type"] == "stats"][-1]
+    totals = {k: stats["tcp"].get(k) for k in
+              ("reassembly_memuse", "segment_memcap_drop", "segment_from_pool", "segment_from_cache",
+               "ack_unseen_data", "pseudo", "overlap", "overlap_diff_data",
+               "insert_data_normal_fail", "insert_data_overlap_fail",
+               "memuse", "ssn_memcap_drop", "ssn_from_pool", "ssn_from_cache", "stream_depth_reached")}
+    return totals, project(rows)
+
+
+def http(path, size):
+    request = b"GET /index.html HTTP/1.1\r\nHost: example.org\r\n\r\n"
+    response = f"HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n".encode() + b"A" * size
+    with path.open("wb") as f:
+        f.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+        write_stream(f, 0, 80, [(0, 2, b""), (1, 18, b""), (0, 16, b"")] +
+                     [(0, 24, request), (1, 24, response)] * 10 +
+                     [(0, 17, b""), (1, 17, b""), (0, 16, b"")])
+
+
+def burst(path, segments, flows=1):
+    with path.open("wb") as f:
+        f.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+        for i in range(flows):
+            write_stream(f, i, 9001, [(0, 2, b""), (1, 18, b""), (0, 16, b"")] +
+                         [(0, 24, b"AAAA")] * segments +
+                         [(1, 16, b""), (0, 17, b""), (1, 17, b""), (0, 16, b"")])
+
+
+def application_windows(reference, rust, root):
+    # Parser progress can free a descriptor before the whole message
+    # finishes. Exercise both consumers with and without detection, and
+    # compare the packet logging the transaction as well as the counters.
+    cases = (
+        "http2-brotli-large", "nfs-size-limit-zero", "rdp-protocol",
+        "rfb-partial-tx", "rfb-protocol-3.3", "rfb-protocol-3.8",
+        "smtp-file-data-01", "tls-too-many-sans", "tls/tls13-draft14",
+        "tls/tls13-draft18", "tls/tls13-draft19",
+    )
+    configs = []
+    for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb"):
+        # Measure retention through the last ACK and the shutdown drain.
+        # The background manager can otherwise retire an idle connection
+        # during a PCAP clock jump, even on repeated reference runs.
+        settings = APPLICATIONS + """
+flow-timeouts:
+  tcp: {new: 86400, established: 86400, closed: 86400}
+"""
+        if cap != "default":
+            settings += "\nstream:\n  reassembly:\n    segment-prealloc: 0\n"
+            if cap != "auto":
+                settings += f"    memcap: {cap}\n"
+        path = root / f"app-{cap}.yaml"
+        path.write_text(settings)
+        configs.append(path)
+    empty = root / "empty.rules"
+    empty.write_text("")
+
+    def counters(path):
+        with path.open() as f:
+            stats = next(row["stats"] for row in map(json.loads, f) if row["event_type"] == "stats")
+        return {k: v for k, v in flatten(stats)
+                if k.startswith(("app_layer.", "tcp.", "exception_policy.", "ips."))}
+
+    def pair(args):
+        case, config, inline, rules = args
+        name = f"{Path(case).name}-{config.stem}-{int(inline)}-{int(rules is not None)}"
+        paths = []
+        for binary, side in ((reference, "reference"), (rust, "rust")):
+            out = root / f"{name}-{side}"
+            status = replay(binary, config, capture_path(case), out, simulate_ips=inline, rules=rules)
+            assert status == 0, (name, side, status)
+            paths.append(out / "eve.json")
+        a, b = map(counters, paths)
+        assert a == b, (name, {k: (a.get(k), b.get(k)) for k in a.keys() | b.keys() if a.get(k) != b.get(k)})
+        changes, left, right = compare(*paths)
+        assert not changes and left == right, (name, left, right, changes)
+        return left
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        totals = list(workers.map(pair, product(cases, configs, (False, True), (None, empty))))
+    print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
+
+
+def check(reference, rust):
+    with tempfile.TemporaryDirectory(dir="target", prefix="segment-pool-") as tmp:
+        root = Path(tmp).resolve()
+        setup(root)
+        (root / "test.rules").write_text("")
+        config = root / "test.yaml"
+        checks = 0
+
+        def pair(args, cfg=config, startup=False, exhausted=False):
+            nonlocal checks
+            a, b = [evaluate(binary, root, f"{checks}-{side}", cfg, args, startup)
+                    for side, binary in enumerate((reference, rust))]
+            assert a == b, (cfg.name, args, a, b)
+            if not startup:
+                if exhausted:
+                    assert a == (1, True), a
+                else:
+                    assert isinstance(a[0], dict), a
+            checks += 1
+            return a
+
+        key = "stream.reassembly.segment-prealloc="
+        cap = "stream.reassembly.memcap="
+        for value in ("0", "+8", "01", "0x10", "-1", "abc", "2k", "4294967296"):
+            rc, _ = pair(["-T", "--set", key + value], startup=True)
+            assert rc == int(value not in ("0", "+8", "01")), value
+        # Start with a SYN only. Derive charges from the reference rather
+        # than assuming the same pointer width on all release platforms.
+        fixture = root / "test.pcap"
+        all_data = fixture.read_bytes()
+        fixture.write_bytes(all_data[:24 + 16 + int.from_bytes(all_data[32:36], "big")])
+        for mode, cond in (("single", None), ("autofp", None), ("single", "alerts"), ("single", "tag")):
+            cfg = config
+            if cond:
+                cfg = root / f"{cond}.yaml"
+                cfg.write_text(config.read_text() + f"""  - pcap-log:
+      enabled: yes
+      filename: saved.pcap
+      conditional: {cond}
+""")
+            args = ["--runmode", mode, "--set", "threading.detect-thread-ratio=0.2"]
+            default = pair(args, cfg)[0]["reassembly_memuse"]
+            unit = pair([*args, "--set", key + "1"], cfg)[0]["reassembly_memuse"]
+            assert unit > 0 and default == unit * 2048
+            for slots in (1, 7, 32):
+                for offset in (-1, 0, 1):
+                    row = pair([*args, "--set", key + str(slots), "--set", cap + str(unit * slots + offset)],
+                               cfg, exhausted=offset < 0)
+                    if offset >= 0:
+                        assert row[0]["reassembly_memuse"] == unit * slots, row
+        fixture.write_bytes(all_data)
+        (root / "test.rules").write_text(
+            'alert tcp any any -> any any (stream-event:reassembly_no_segment; sid:1;)\n'
+            'alert tcp any any -> any any (flow:no_stream; content:"AAAA"; sid:2;)\n')
+        for layout in ("reordered", "sequential"):
+            if layout == "sequential":
+                sequential(fixture)
+            for inline in (False, True):
+                for slots, limit in ((0, "1"), (0, "16kb"), (1, "16kb"), (16, "16kb"),
+                                     (0, "4kb"), (4, "4kb"), (4, "512"), (10, "0")):
+                    pair(["--runmode", "single", "--set", key + str(slots), "--set", cap + limit,
+                          *(["--simulate-ips"] if inline else [])])
+        for inline in (False, True):
+            for limit in ("1", "128"):
+                for policy in ("pass-packet", "pass-flow", "bypass", "drop-packet", "drop-flow", "ignore"):
+                    pair(["--runmode", "single", "--set", key + "0", "--set", cap + limit,
+                          "--set", "stream.reassembly.memcap-policy=" + policy,
+                          *(["--simulate-ips"] if inline else [])])
+
+        # Each response acknowledges the preceding request and vice versa.
+        # An unretained payload must not prevent the peer's ACK advancing.
+        (root / "test.rules").write_text("")
+        for size in (1, 512, 2048):
+            http(fixture, size)
+            for inline in (False, True):
+                for limit in ("4kb", "8kb", "16kb", "64kb"):
+                    pair(["--runmode", "single", "--set", key + "0", "--set", cap + limit,
+                          *(["--simulate-ips"] if inline else [])])
+        # A worker has a 64-entry cache and a second 64-entry queue
+        # of returns to the pool. Flushes free only the overflow.
+        for count in (64, 65, 128, 129, 192, 193, 257):
+            burst(fixture, count)
+            for slots in (0, 16, 128):
+                pair(["--runmode", "single", "--set", key + str(slots)])
+            for data in (0, 1):
+                burst(fixture, data, count)
+                for slots in (0, 16):
+                    pair(["--runmode", "single", "--set", key + "0",
+                          "--set", f"stream.prealloc-sessions={slots}"])
+        burst(fixture, 260)
+        for depth in (0, 1, 4, 5, 514, 1024, 1039, 1040):
+            for cfg in (config, root / "alerts.yaml"):
+                pair(["--runmode", "single", "--set", key + "0",
+                      "--set", f"stream.reassembly.depth={depth}"], cfg)
+        print(f"Matched {checks} segment pool startup, allocation and delivery comparisons")
+        application_windows(reference, rust, root)
+
+
+if __name__ == "__main__":
+    check(*sys.argv[1:])

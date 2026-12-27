@@ -1,0 +1,14 @@
+/flowbits-invalid-01
+/flowbits-invalid-02
+/flowbits-invalid-04
+/flowbits-invalid-05
+/flowbits-invalid-07
+/flowbits-invalid-08
+/flowbits-invalid-10
+/flowbits-invalid-11
+/max-flowbits-per-signature
+/elephant-flow-detection
+/elephant-flow-toclient-only
+/elephant-flow-tracking
+/flow-tx-cnt
+/detect-hook-dsize

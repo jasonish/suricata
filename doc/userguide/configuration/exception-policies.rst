@@ -327,13 +327,10 @@ temporarily (for more, read :ref:`stats configuration<suricata_yaml_outputs>`).
 Command-line Options for Simulating Exceptions
 **********************************************
 
-It is also possible to force specific exception scenarios, to check engine
-behavior under failure or error conditions.
-
-To enable these, you must build Suricata with ``qa-simulation`` enabled
-(``--enable-qa-simulation``).
-
-The available command-line options are:
+The following options describe the QA simulation build of the reference
+engine. The Cargo release has QA simulation disabled. For offline checks
+of policy handling with actual flow and stream limits, see
+``engine/check_exceptions.py`` in the source tree.
 
 - ``simulate-applayer-error-at-offset-ts``: force an applayer error in the to
   server direction at the given offset.

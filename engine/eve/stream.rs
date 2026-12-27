@@ -1,0 +1,228 @@
+//! EVE TCP stream diagnostics, selected per EVE output.
+use crate::decode::word;
+use crate::flow::Flow;
+use crate::stream_events::{StreamEvents as E, Trace};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct Triggers {
+    all: bool,
+    event: bool,
+    update: bool,
+    spurious: bool,
+    reuse: bool,
+}
+
+impl Triggers {
+    pub fn load(config: &BTreeMap<String, String>, prefix: &str) -> Self {
+        let mut flags = Self::default();
+        for (name, value) in config {
+            let Some((_, setting)) = name.strip_prefix(prefix).and_then(|s| s.split_once(".stream.")) else { continue };
+            let on = matches!(value.as_str(), "yes" | "true" | "1" | "on");
+            match setting {
+                "all" => flags.all = on,
+                "event-set" => flags.event = on,
+                "state-update" => flags.update = on,
+                "spurious-retransmission" => flags.spurious = on,
+                "tcp-session-reuse" => flags.reuse = on,
+                _ => {}
+            }
+        }
+        flags
+    }
+
+    pub(super) fn all(&self) -> bool { self.all }
+
+    pub fn enabled(&self) -> bool {
+        self.all || self.event || self.update || self.spurious || self.reuse
+    }
+
+    pub fn matches(&self, t: Trace) -> bool {
+        self.all || self.event && !t.events.empty() || self.update && changed(t) ||
+            self.spurious && t.events.contains(E::PKT_SPURIOUS_RETRANSMISSION) ||
+            self.reuse && t.packet.is_some() && t.flow.session.reused
+    }
+}
+
+fn changed(t: Trace) -> bool {
+    t.packet.is_some() && t.flow.session.previous.is_some_and(|state| state != t.flow.tcp_state)
+}
+
+fn side(flow: &Flow, dir: usize) -> Value {
+    let current = &flow.progress[dir];
+    let peer = &flow.progress[1 - dir];
+    let (window, next_win, scale) = peer.window();
+    let mut flags = Vec::new();
+    let trace = flow.session.trace_log.as_ref().map(|log| &log[dir]);
+    if flow.gap[dir] { flags.push("has_gap"); }
+    if flow.session.stopped[dir] { flags.push("noreassembly"); }
+    if current.at_depth() { flags.push("depth_reached"); }
+    if trace.is_some_and(|s| s.trigger) { flags.push("trigger_raw"); }
+    if flow.timestamps[dir].is_some() && (dir == 0 || flow.session.simultaneous) { flags.push("timestamp"); }
+    if flow.timestamps[dir] == Some(0) { flags.push("zero_timestamp"); }
+    let disabled = flow.skip_payload && flow.reassembly_error.is_some();
+    let completed = if let Some(side) = trace {
+        side.detected
+    } else if flow.firewall.blocked {
+        flow.firewall.hook_drop_reason.is_none() || flow.detection.side_complete(dir)
+    } else { flow.detection.done };
+    if completed || disabled { flags.push("appproto_detection_completed"); }
+    if disabled || trace.is_some_and(|s| s.encrypted) { flags.push("new_raw_disabled"); }
+    if flow.session.raw_disabled_at_start ||
+            (flow.session.disable_raw || flow.raw.is_none()) && current.initialized() {
+        flags.push("disable_raw");
+    }
+    if flow.session.received_reset(dir) { flags.push("rst_recv"); }
+    let stream = flow.streams[dir].as_deref().or_else(|| flow.raw.as_ref().map(|raw| raw.side(dir)));
+    let (consumed, storage) = match flow.session.before_hook.as_deref() {
+        Some(&(index, offset, mut snapshot)) if flow.firewall.blocked && index == dir => {
+            // The region stops sliding on a drop. Segment descriptors
+            // are still pruned after logging the deciding packet.
+            if flow.firewall.hook_drop_reason.is_none() {
+                snapshot.count = stream.map_or(0, |s| s.diagnostics().count);
+            }
+            if snapshot.capacity != 0 { snapshot.capacity = snapshot.capacity.max(2048); }
+            (offset, snapshot)
+        }
+        _ => stream.map(|s| (s.consumed as u32, s.diagnostics())).unwrap_or_default(),
+    };
+    let base = current.isn().map_or(0, |n| n.wrapping_add(1));
+    let (base, edge, storage) = trace.and_then(|s| s.snapshot()).unwrap_or((
+        base.wrapping_add(consumed), current.stored_end.unwrap_or(0), storage));
+
+    let next = if dir == 0 && flow.session.ignored_syn_data && flow.tcp_state == "syn_recv" {
+        current.isn()
+    } else { current.wire_next() };
+    let mut data = json!({
+        "isn": current.isn().unwrap_or(0), "next_seq": next.unwrap_or(0),
+        "last_ack": peer.last_ack().unwrap_or(0), "next_win": next_win,
+        "window": window, "wscale": scale, "flags": flags, "seg_cnt": storage.count,
+        "sb_region_size": storage.capacity, "sb_region_data": storage.consecutive,
+        "sb_region_defer": storage.deferred, "sb_tracked": storage.tracked,
+    });
+    if !flow.session.stopped[dir] {
+        data["base_seq"] = json!(base);
+        data["segs_right_edge"] = json!(edge);
+    }
+    data
+}
+
+fn session(t: Trace) -> Value {
+    let flow = t.flow;
+    if flow.tcp_state == "none" { return json!({}) }
+    let s = &flow.session;
+    let mut flags = Vec::new();
+    if s.midstream {
+        flags.push("midstream");
+        if flow.tcp_state != "syn_recv" { flags.push("midstream_established"); }
+        if flow.syn_ack.is_some() { flags.push("midstream_synack"); }
+    }
+    if flow.timestamps.iter().all(Option::is_some) { flags.push("timestamp"); }
+    if flow.progress[0].window().2 != 0 { flags.push("server_wscale"); }
+    if flow.tcp_state == "closed" && (flow.flags[0] | flow.flags[1]) & 4 != 0 { flags.push("closed_by_rst"); }
+    if s.simultaneous { flags.push("4whs"); }
+    if s.client_sack { flags.extend(["client_sackok", "sackok"]); }
+    if s.confirmed { flags.push("3whs_confirmed"); }
+    if (flow.skip_payload && !s.trace_log.as_ref().is_some_and(|trace| trace[0].encrypted)) ||
+            (flow.firewall.blocked && flow.firewall.hook_drop_reason.is_none()) {
+        flags.push("app_layer_disabled");
+    }
+    if flow.bypassed { flags.push("bypass"); }
+    if s.fast_open { flags.push("tcp_fast_open"); }
+    if s.ignored_syn_data { flags.push("tfo_data_ignored"); }
+    let mut data = json!({"state":flow.tcp_state, "flags":{"flags":flags},
+        "client":side(flow, 0), "server":side(flow, 1)});
+    if changed(t) { data["pstate"] = json!(s.previous); }
+    data
+}
+
+pub(super) fn ip_fields(packet: &mut Value, ip: &[u8], ipv4: bool) {
+    if ipv4 {
+        packet["len"] = json!(word(&ip[2..]));
+        packet["tos"] = json!(ip[1]);
+        packet["ttl"] = json!(ip[8]);
+        packet["ipid"] = json!(word(&ip[4..]));
+    } else {
+        packet["len"] = json!(word(&ip[4..]));
+        packet["tc"] = json!((word(ip) >> 4) & 255);
+        packet["hoplimit"] = json!(ip[7]);
+        packet["flowlbl"] = json!(u32::from_be_bytes(ip[..4].try_into().unwrap()) & 0xfffff);
+    }
+}
+
+fn packet(t: Trace) -> Value {
+    let mut flags = Vec::new();
+    if t.events.contains(E::PKT_RETRANSMISSION) { flags.push("retransmission"); }
+    if t.events.contains(E::PKT_SPURIOUS_RETRANSMISSION) { flags.push("spurious_retransmission"); }
+    if !t.events.empty() { flags.push("event_set"); }
+    if changed(t) { flags.push("state_update"); }
+    if t.packet.is_some() && t.flow.session.ack_unseen { flags.push("ack_unseen_data"); }
+    if t.packet.is_some() && t.flow.session.reused { flags.push("tcp_session_reuse"); }
+    let mut packet = json!({"flags": flags});
+    let (seq, ack, win, bits, reserved, urgent) = if let Some(p) = t.packet {
+        let h = p.header;
+        ip_fields(&mut packet, p.ip_header, p.src.is_ipv4());
+        (u32::from_be_bytes(h[4..8].try_into().unwrap()), u32::from_be_bytes(h[8..12].try_into().unwrap()),
+            word(&h[14..]), h[13], h[12] & 15, word(&h[18..]))
+    } else {
+        let dir = usize::from(t.reverse);
+        if t.flow.src.is_ipv4() {
+            packet["len"] = json!(40);
+            packet["tos"] = json!(0);
+            packet["ttl"] = json!(64);
+            packet["ipid"] = json!(0);
+        } else {
+            packet["len"] = json!(20);
+            packet["tc"] = json!(0);
+            packet["hoplimit"] = json!(64);
+            packet["flowlbl"] = json!(0);
+        }
+        // Both synthetic packets write a native-endian 10 into the
+        // wire window. Only the detect/log flush carries an ACK.
+        if t.flush_time.is_some() {
+            let (seq, ack) = super::timeout::flush_numbers(t.flow, dir);
+            (seq, ack, u16::from_be(10), 0x10, 0, 0)
+        } else {
+            let seq = if dir == 0 && t.flow.session.ignored_syn_data && t.flow.tcp_state == "syn_recv" {
+                t.flow.progress[dir].isn()
+            } else { t.flow.progress[dir].wire_next() };
+            (seq.unwrap_or(0), 0, u16::from_be(10), 0, 0, 0)
+        }
+    };
+    packet["tcpseq"] = json!(seq);
+    packet["tcpack"] = json!(ack);
+    packet["tcpwin"] = json!(win);
+    packet["tcpres"] = json!(reserved);
+    packet["tcpurgp"] = json!(urgent);
+    for (index, flag) in ["fin", "syn", "rst", "psh", "ack", "urg"].iter().enumerate() {
+        packet[*flag] = json!(bits & (1 << index) != 0);
+    }
+    packet
+}
+
+pub(super) fn record(t: Trace) -> Value {
+    let mut data = json!({"packet": packet(t), "session": session(t)});
+    if !t.events.empty() { data["events"] = json!(t.events.packet_names(t.flow.session.overlap_events).collect::<Vec<_>>()); }
+    if let Some(reason) = t.reason { data["reason"] = json!(reason); }
+    data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn triggers_apply_only_to_the_selected_logger() {
+        let config = BTreeMap::from([
+            ("outputs.0.eve-log.types.1.stream.event-set".into(), "yes".into()),
+            ("outputs.0.eve-log.types.1.stream.state-update".into(), "false".into()),
+            ("outputs.0.eve-log.types.2.anomaly.types.stream".into(), "yes".into()),
+            ("outputs.1.eve-log.types.0.stream.all".into(), "true".into()),
+        ]);
+        let flags = Triggers::load(&config, "outputs.0.eve-log.types.");
+        assert!(flags.event && !flags.all && !flags.update);
+        assert!(Triggers::load(&config, "outputs.1.eve-log.types.").all);
+        assert!(!Triggers::load(&config, "outputs.2.eve-log.types.").enabled());
+    }
+}

@@ -15,6 +15,7 @@
  * 02110-1301, USA.
  */
 
+include!("native/dotprefix.rs");
 use crate::detect::SIGMATCH_NOOPT;
 use suricata_sys::sys::{
     DetectEngineCtx, DetectEngineThreadCtx, InspectionBuffer, SCDetectHelperTransformRegister,
@@ -31,15 +32,6 @@ unsafe extern "C" fn dot_prefix_setup(
     _de: *mut DetectEngineCtx, s: *mut Signature, _raw: *const std::os::raw::c_char,
 ) -> c_int {
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_DOT_PREFIX_ID, ptr::null_mut());
-}
-
-fn dot_prefix_transform_do(input: &[u8], output: &mut [u8]) {
-    if std::ptr::eq(output.as_ptr(), input.as_ptr()) {
-        output.copy_within(0..input.len(), 1);
-    } else {
-        output[1..].copy_from_slice(input);
-    }
-    output[0] = b'.';
 }
 
 unsafe extern "C" fn dot_prefix_transform(
@@ -92,15 +84,8 @@ pub unsafe extern "C" fn DetectTransformDotPrefixRegister() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_dot_prefix_transform() {
-        let buf = b"example.com";
-        let mut out = vec![0; b"example.com".len() + 1];
-        dot_prefix_transform_do(buf, &mut out);
-        assert_eq!(out, b".example.com");
+#[test]
+fn test_in_place() {
         let mut buf = Vec::with_capacity(b"hello.example.com".len() + 1);
         buf.extend_from_slice(b"hello.example.com");
         let mut out = vec![0; b"hello.example.com".len() + 1];
@@ -111,5 +96,4 @@ mod tests {
         buf.push(b'.');
         dot_prefix_transform_do(still_buf, &mut buf);
         assert_eq!(&buf, b".hello.example.com");
-    }
 }

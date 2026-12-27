@@ -35,7 +35,7 @@ impl ConnectionParser {
             return Err(HtpStatus::ERROR);
         }
         let mut tx_data = Data::new(resp.unwrap(), &data);
-        if let Some(hook) = &self.response_data_receiver_hook {
+        if let Some(hook) = self.response_data_receiver_hook.clone() {
             hook.run_all(self, &mut tx_data)?;
         } else {
             return Ok(());
@@ -312,6 +312,10 @@ impl ConnectionParser {
             if resp.response_content_encoding_processing == HtpContentEncoding::None {
                 resp.response_message_len =
                     resp.response_message_len.wrapping_add(bytes_to_consume);
+                #[cfg(feature = "native-only")]
+                if let Some(memory) = &mut resp.memory {
+                    memory.response_gap(resp.response_entity_len, bytes_to_consume);
+                }
                 // Create a new gap of the appropriate length
                 let parser_data = ParserData::from(bytes_to_consume as usize);
                 // Send the gap to the data hooks
@@ -1084,7 +1088,9 @@ impl ConnectionParser {
                 }
                 let mut decompressor = resp.response_decompressor.take().ok_or(HtpStatus::ERROR)?;
                 if let Some(data) = data {
-                    let _ = decompressor.decompress(data);
+                    let _ = decompressor.decompress(data, |bytes| {
+                        self.response_decompressor_callback(bytes)
+                    });
 
                     if decompressor.time_spent()
                         > self.cfg.compression_options.get_time_limit() as u64
@@ -1107,10 +1113,12 @@ impl ConnectionParser {
                 } else {
                     // don't put the decompressor back in its slot
                     // ignore errors
-                    let _ = decompressor.finish();
+                    let _ = decompressor.finish(|bytes| self.response_decompressor_callback(bytes));
                 }
             }
             HtpContentEncoding::None => {
+                #[cfg(feature = "native-only")]
+                resp.retain_body(1, data.unwrap_or_default());
                 // When there's no decompression, response_entity_len.
                 // is identical to response_message_len.
                 let data = ParserData::from(data);
@@ -1195,7 +1203,11 @@ impl ConnectionParser {
                             }
                             layers += 1;
 
-                            if let Some(limit) = compression_options.get_layer_limit() {
+                            #[cfg(feature = "native-only")]
+                            let layer_limit = self.response_layer_limit;
+                            #[cfg(not(feature = "native-only"))]
+                            let layer_limit = compression_options.get_layer_limit();
+                            if let Some(limit) = layer_limit {
                                 // decompression layer depth check
                                 if layers > limit {
                                     htp_warn!(
@@ -1273,6 +1285,8 @@ impl ConnectionParser {
         let parser_data = ParserData::from(data);
         let compression_options = self.cfg.compression_options;
         let resp = self.response_mut().unwrap();
+        #[cfg(feature = "native-only")]
+        resp.retain_body(1, data.unwrap_or_default());
         let mut tx_data = Data::new(resp, &parser_data);
 
         // Keep track of actual response body length.
@@ -1352,24 +1366,8 @@ impl ConnectionParser {
                 // The processing encoding will be the first one encountered
                 resp.response_content_encoding_processing = encoding;
 
-                // Add the callback first because it will be called last in
-                // the chain of writers
-
-                // TODO: fix lifetime error and remove this line!
-                let connp_ptr = self as *mut Self;
-                let decompressor = unsafe {
-                    Decompressor::new_with_callback(
-                        encoding,
-                        Box::new(move |data: Option<&[u8]>| -> std::io::Result<usize> {
-                            (*connp_ptr).response_decompressor_callback(data)
-                        }),
-                        compression_options,
-                    )?
-                };
-                self.response_mut()
-                    .unwrap()
-                    .response_decompressor
-                    .replace(decompressor);
+                let decompressor = Decompressor::with_encoding(encoding, compression_options)?;
+                resp.response_decompressor.replace(decompressor);
             }
         }
         Ok(())
@@ -1487,7 +1485,7 @@ impl ConnectionParser {
         // Run transaction hooks first
         resp.hook_response_body_data.clone().run_all(self, d)?;
         // Run configuration hooks second
-        self.cfg.hook_response_body_data.run_all(self, d)?;
+        self.cfg.hook_response_body_data.clone().run_all(self, d)?;
         Ok(())
     }
 

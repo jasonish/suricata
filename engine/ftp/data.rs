@@ -1,0 +1,399 @@
+//! Match data connections to previously negotiated control transfers.
+use super::{Flow, Packet, Replay, Rule, Selection, Sink, Stats, Transaction};
+use crate::decode::Context;
+use std::collections::BTreeMap;
+use std::io;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+type Pair = (Context, IpAddr, IpAddr);
+
+const MAX_PER_PAIR: usize = 10;
+const MAX_PENDING: usize = 1024;
+const TIMEOUT: i64 = 30;
+
+fn pair(flow: &Flow) -> Pair {
+    (flow.context, flow.src.min(flow.dst), flow.src.max(flow.dst))
+}
+
+struct Pending {
+    owner: u64,
+    source: IpAddr,
+    port: u16,
+    time: i64,
+    transfer: Transfer,
+}
+
+#[derive(Default)]
+struct Expectations {
+    pairs: BTreeMap<Pair, Vec<Pending>>,
+    count: usize,
+}
+
+// FTP control and data flows may be owned by different workers. Move
+// a transfer exactly once and never hold the table lock across inspection,
+// file output or any other work on the flow.
+#[derive(Default)]
+struct Table {
+    pending: Mutex<Expectations>,
+    count: AtomicUsize,
+}
+
+#[derive(Clone, Default)]
+pub struct Shared(Arc<Table>);
+
+impl Shared {
+    fn update<R>(&self, f: impl FnOnce(&mut Expectations) -> R) -> R {
+        let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let result = f(&mut pending);
+        self.0.count.store(pending.len(), Ordering::Release);
+        result
+    }
+
+    pub fn len(&self) -> usize { self.0.count.load(Ordering::Acquire) }
+
+    pub fn insert(&self, flow: &Flow, tx: &Transaction, port: u16, active: bool) {
+        self.update(|pending| pending.insert(flow, tx, port, active))
+    }
+
+    pub fn attach(&self, flow: &mut Flow) -> bool {
+        if flow.transfer.is_some() { return true }
+        if flow.transactions != 0 || self.len() == 0 { return false }
+        self.update(|pending| pending.attach(flow))
+    }
+
+    pub fn clean(&self, flow: &Flow) {
+        if self.len() != 0 { self.update(|pending| pending.clean(flow)); }
+    }
+}
+
+pub struct Transfer {
+    pub parent: u64,
+    pub command: &'static str,
+    pub filename: Option<String>,
+    pub reverse: bool,
+    pub bytes: Vec<u8>,
+    pub size: usize,
+    pub closed: bool,
+    pub stored: Option<crate::ranges::Stored>,
+    pub magic: Option<String>,
+    matched: Vec<(u32, u32)>,
+    pub truncated: bool,
+    pub file_sids: Vec<u32>,
+    inspected: [bool; 2],
+}
+
+impl Expectations {
+    pub fn insert(&mut self, flow: &Flow, tx: &Transaction, port: u16, active: bool) {
+        let Some(command) = tx.command else { return };
+        let filename = match command {
+            "LIST" | "NLST" | "MLSD" => None,
+            "STOU" if tx.argument().is_empty() => Some("<stou>".to_string()),
+            _ => Some(String::from_utf8_lossy(tx.argument()).into_owned()),
+        };
+        let source = if active { flow.dst } else { flow.src };
+        let reverse = active ^ matches!(command, "LIST" | "NLST" | "MLSD" | "RETR");
+        let key = pair(flow);
+        let time = flow.end.timestamp();
+        if self.count >= MAX_PENDING {
+            self.pairs.retain(|_, list| {
+                list.retain(|p| {
+                    if time <= p.time + TIMEOUT { return true }
+                    self.count -= 1;
+                    false
+                });
+                !list.is_empty()
+            });
+            if self.count >= MAX_PENDING && !self.pairs.get(&key).is_some_and(|v| v.len() == MAX_PER_PAIR) {
+                return
+            }
+        }
+        let list = self.pairs.entry(key).or_default();
+        if list.len() == MAX_PER_PAIR { list.pop(); } else { self.count += 1; }
+        list.insert(0, Pending { owner: flow.id, source, port, time, transfer: Transfer {
+            command, filename, reverse, parent: flow.public_id, bytes: Vec::new(), size: 0,
+            inspected: [false; 2], magic: None, matched: Vec::new(), closed: false, stored: None, truncated: false, file_sids: Vec::new(),
+        }});
+    }
+
+    pub fn attach(&mut self, flow: &mut Flow) -> bool {
+        if flow.transfer.is_some() { return true }
+        if self.count == 0 || flow.transactions != 0 { return false }
+        let key = pair(flow);
+        let Some(list) = self.pairs.get_mut(&key) else { return false };
+        // The reference consumes all matching entries, using the most
+        // recent transfer. Expire nonmatches during the same lookup.
+        let mut index = 0;
+        while index < list.len() {
+            let p = &list[index];
+            if p.source == flow.src && p.port == flow.ports[1] {
+                let pending = list.remove(index);
+                self.count -= 1;
+                flow.transfer.get_or_insert_with(|| Box::new(pending.transfer));
+            } else if flow.end.timestamp() > p.time + TIMEOUT {
+                list.remove(index);
+                self.count -= 1;
+            } else {
+                index += 1;
+            }
+        }
+        if list.is_empty() { self.pairs.remove(&key); }
+        flow.transfer.is_some()
+    }
+
+    pub fn len(&self) -> usize { self.count }
+
+    pub fn clean(&mut self, flow: &Flow) {
+        let key = pair(flow);
+        if let Some(list) = self.pairs.get_mut(&key) {
+            let before = list.len();
+            list.retain(|p| p.owner != flow.id);
+            self.count -= before - list.len();
+            if list.is_empty() { self.pairs.remove(&key); }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Event<'a> {
+    pub flow: &'a Flow,
+    pub transfer: &'a Transfer,
+    pub number: Option<u64>,
+    pub alert: Option<(&'a Rule, bool)>,
+    pub file: bool,
+}
+
+impl Transfer {
+    fn consume(&mut self, bytes: &[u8]) -> usize {
+        self.size += bytes.len();
+        let n = bytes.len().min(2 * 1024 * 1024 - self.bytes.len());
+        self.bytes.extend_from_slice(&bytes[..n]);
+        bytes.len()
+    }
+
+    fn command(&mut self, flow: &mut Flow, reverse: bool, number: Option<u64>, rules: Selection<'_>,
+               counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        if self.size == 0 || std::mem::replace(&mut self.inspected[usize::from(reverse)], true) {
+            return Ok(())
+        }
+        for rule in rules.ftp_data() {
+            if !rule.command_only() || !rule.matches_transfer(flow, self, reverse) { continue }
+            if !rule.transaction_alert(flow, reverse, counts, 0) { continue }
+            output.transfer(Event { flow, transfer: self, number, alert: Some((rule, reverse)), file: false })?;
+        }
+        Ok(())
+    }
+
+    fn emit(&mut self, flow: &mut Flow, delivery: Option<(bool, u64)>, inline: bool, rules: Selection<'_>,
+            counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        if self.closed { return Ok(()) }
+        let number = delivery.map(|p| p.1);
+        self.closed = self.truncated || delivery.is_none() || flow.state() == "closed";
+        if self.closed && self.size == 0 {
+            // Traffic in the opposite direction can identify FTP data
+            // without opening the expected file or binding its metadata.
+            return output.transfer(Event { flow, transfer: self, number, alert: None, file: false })
+        }
+        // Inline file inspection sees the data on its original
+        // packet. A partial file needs at least 512 bytes to identify.
+        let inspect = self.closed || (inline && self.bytes.len() >= 512 &&
+            delivery.is_some_and(|(reverse, _)| reverse == self.reverse));
+        if inspect && self.magic.is_none() && self.filename.is_some() {
+            self.magic = rules.ftp_data().find_map(|rule| rule.file_magic_group(flow.ports[1], self.reverse))
+                .and_then(|db| crate::http::magic(&db, &self.bytes, self.closed));
+        }
+        if self.closed {
+            flow.file_hashes = crate::rules::FileHashes::for_rules(rules.ftp_data().filter(|r| r.header.transfer));
+        }
+        if self.size > 0 && self.file_sids.is_empty() && self.filename.is_some() &&
+                (self.closed || delivery.is_some_and(|p| p.0 == self.reverse)) {
+            for rule in rules.ftp_data() {
+                if !rule.filestore || !rule.matches_transfer(flow, self, self.reverse) { continue }
+                self.file_sids.push(rule.sid);
+                if rule.transaction_alert(flow, self.reverse, counts, 0) {
+                    output.transfer(Event { flow, transfer: self, number, alert: Some((rule, self.reverse)), file: false })?;
+                }
+            }
+        }
+        if self.closed && self.filename.is_some() && self.size == self.bytes.len() &&
+                (output.forced() || !self.file_sids.is_empty()) {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(&self.bytes).into();
+            match output.store_file(&digest, &self.bytes) {
+                Ok(saved) => self.stored = saved.map(|id| crate::ranges::Stored { id, digest, written: true }),
+                Err(err) => {
+                    counts.store_errors += 1;
+                    eprintln!("Error: file-store: {err}");
+                }
+            }
+        }
+        // Passive reassembly inspects a command on the packet that
+        // acknowledges the data. At EOF the client side flushes first.
+        if !inline && self.size > 0 {
+            let first = delivery.is_some_and(|p| p.0);
+            for reverse in [first, !first] {
+                if !self.closed && reverse != first { continue }
+                if delivery.is_none() && !reverse && self.reverse && !self.inspected[1] { continue }
+                self.command(flow, reverse, Some(number.unwrap_or(flow.last_packet)), rules, counts, output)?;
+            }
+        }
+        for rule in rules.ftp_data() {
+            if !inspect || rule.filestore || rule.command_only() ||
+                    (!self.closed && (rule.magic_file.is_none() || self.magic.is_none())) {
+                continue
+            }
+            let key = (rule.gid, rule.sid);
+            let reverse = self.reverse;
+            if self.matched.contains(&key) || !rule.matches_transfer(flow, self, reverse) { continue }
+            if !self.closed { self.matched.push(key); }
+            if rule.transaction_alert(flow, reverse, counts, 0) {
+                output.transfer(Event { flow, transfer: self, number, alert: Some((rule, reverse)), file: false })?;
+            }
+        }
+        if self.closed {
+            if self.filename.is_some() {
+                output.transfer(Event { flow, transfer: self, number, alert: None, file: true })?;
+            }
+            output.transfer(Event { flow, transfer: self, number, alert: None, file: false })?;
+            self.bytes = Vec::new();
+        }
+        Ok(())
+    }
+}
+
+pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
+              rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let mut transfer = flow.transfer.take().unwrap();
+    if !transfer.closed {
+        // A negotiated port alone does not start a transaction. The
+        // detector sees both directions even if only one carries a file.
+        if !packet.payload.is_empty() { flow.transactions = 1; }
+        if flow.transactions == 0 {
+            if flow.state() == "closed" && packet.header[13] & 1 == 0 {
+                transfer.closed = true;
+                // A reset only flushes the stream in its own direction.
+                if packet.header[13] & 4 == 0 || reverse == transfer.reverse {
+                    flow.detection.empty_transfer();
+                    flow.detection.account_failure(false, counts);
+                }
+            }
+            flow.transfer = Some(transfer);
+            return Ok(())
+        }
+        let stream = flow.streams[usize::from(transfer.reverse)].get_or_insert_with(|| Box::new(replay.budget.stream()));
+        stream.observe("ftp-data", replay, rules.rules);
+        if output.forced() || !transfer.file_sids.is_empty() {
+            stream.file_depth(output.file_depth());
+        }
+        if transfer.reverse == reverse { stream.accept(packet); }
+        transfer.truncated |= stream.at_depth();
+        if replay.inline || reverse != transfer.reverse && packet.header[13] & 16 != 0 {
+            let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
+            stream.feed(ack, |bytes| transfer.consume(bytes));
+        }
+        // Inline inspection advances on data, not on a bare peer ACK.
+        // The opposite direction can still match on a later EOF packet.
+        if replay.inline && !packet.payload.is_empty() {
+            transfer.command(flow, reverse, Some(counts.packets), rules, counts, output)?;
+        }
+        if packet.header[13] & 1 == 0 || flow.state() != "closed" {
+            transfer.emit(flow, Some((reverse, counts.packets)), replay.inline, rules, counts, output)?;
+        }
+    }
+    flow.transfer = Some(transfer);
+    Ok(())
+}
+
+pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if let Some(mut transfer) = flow.transfer.take() {
+        if flow.transactions == 0 {
+            if !transfer.closed && flow.established() {
+                flow.detection.empty_transfer();
+                output.anomaly(flow, None, transfer.reverse, "unknown",
+                    "APPLAYER_WRONG_DIRECTION_FIRST_DATA", 0)?;
+            }
+            return Ok(())
+        }
+        if let Some(stream) = &mut flow.streams[usize::from(transfer.reverse)] {
+            stream.feed(None, |bytes| transfer.consume(bytes));
+        }
+        if inline {
+            for reverse in [false, true] {
+                transfer.command(flow, reverse, None, rules, counts, output)?;
+            }
+        }
+        transfer.emit(flow, None, inline, rules, counts, output)?;
+        flow.transfer = Some(transfer);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::legacy::tcp_flow;
+
+    #[test]
+    fn newest_expectation_wins_and_parent_cleanup_is_scoped() {
+        let mut state = Expectations::default();
+        let control = tcp_flow(21);
+        let mut other = tcp_flow(21);
+        other.id += 1;
+        let mut tx = Transaction { command: Some("RETR"), ..Default::default() };
+        for port in 6000..=6010 { state.insert(&control, &tx, port, false); }
+        assert_eq!(state.len(), MAX_PER_PAIR);
+        assert!(!state.attach(&mut tcp_flow(6000)));
+        tx.command = Some("STOR");
+        state.insert(&other, &tx, 6010, false);
+        let mut data = tcp_flow(6010);
+        assert!(state.attach(&mut data));
+        assert_eq!(data.transfer.as_ref().unwrap().command, "STOR");
+        assert_eq!(state.len(), MAX_PER_PAIR - 2);
+        state.insert(&other, &tx, 6011, false);
+        state.clean(&control);
+        assert_eq!(state.len(), 1);
+        assert!(state.attach(&mut tcp_flow(6011)));
+        assert_eq!(state.len(), 0);
+        assert!(state.pairs.is_empty());
+    }
+
+    #[test]
+    fn workers_claim_a_transfer_only_once() {
+        let shared = Shared::default();
+        let tx = Transaction { command: Some("RETR"), ..Default::default() };
+        shared.insert(&tcp_flow(21), &tx, 5010, false);
+        assert_eq!(shared.len(), 1);
+        let results = std::thread::scope(|scope| {
+            let claims = (0..4).map(|_| {
+                let reader = shared.clone();
+                scope.spawn(move || {
+                    let mut data = tcp_flow(5010);
+                    let attached = reader.attach(&mut data);
+                    assert_eq!(attached, reader.attach(&mut data));
+                    attached
+                })
+            }).collect::<Vec<_>>();
+            claims.into_iter().map(|claim| claim.join().unwrap()).filter(|&v| v).count()
+        });
+        assert_eq!(results, 1);
+        assert_eq!(shared.len(), 0);
+        shared.insert(&tcp_flow(21), &tx, 5009, false);
+        shared.clone().clean(&tcp_flow(21));
+        assert_eq!(shared.len(), 0);
+    }
+
+    #[test]
+    fn timeout_on_nonmatching_lookup_uses_whole_seconds() {
+        let mut state = Expectations::default();
+        let tx = Transaction { command: Some("LIST"), ..Default::default() };
+        state.insert(&tcp_flow(21), &tx, 5000, false);
+        let mut probe = tcp_flow(5001);
+        probe.end += chrono::TimeDelta::milliseconds(30999);
+        assert!(!state.attach(&mut probe));
+        assert_eq!(state.len(), 1);
+        probe.end += chrono::TimeDelta::milliseconds(1);
+        assert!(!state.attach(&mut probe));
+        assert_eq!(state.len(), 0);
+    }
+}

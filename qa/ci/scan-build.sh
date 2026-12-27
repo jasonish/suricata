@@ -13,53 +13,9 @@ fi
 
 export CC=clang-22
 
-apt update
-apt -y install \
-    libpcre2-dev \
-    build-essential \
-    autoconf \
-    automake \
-    cargo \
-    cbindgen \
-    clang-22 \
-    clang-tools-22 \
-    dpdk-dev \
-    git \
-    libtool \
-    libpcap-dev \
-    libnet1-dev \
-    libyaml-0-2 \
-    libyaml-dev \
-    libcap-ng-dev \
-    libcap-ng0 \
-    libmagic-dev \
-    libnetfilter-log-dev \
-    libnetfilter-queue-dev \
-    libnetfilter-queue1 \
-    libnfnetlink-dev \
-    libnfnetlink0 \
-    libnuma-dev \
-    libhiredis-dev \
-    libhyperscan-dev \
-    libjansson-dev \
-    libevent-dev \
-    libevent-pthreads-2.1-7 \
-    liblz4-dev \
-    llvm-22-dev \
-    make \
-    python3-yaml \
-    rustc \
-    software-properties-common \
-    zlib1g \
-    zlib1g-dev
+sh qa/ci/cargo-deps.sh cargo clang-22 clang-tools-22 llvm-22-dev libbpf-dev libxdp-dev
 
-if [ -f ./autogen.sh ]; then
-    ./autogen.sh
-fi
-
-scan-build-22 ./configure --enable-warnings --enable-dpdk --enable-nfqueue --enable-nflog
-
-# --status-bugs makes make fail if any bugs are found.
+# --status-bugs fails the build if any bugs are found.
 #
 # disable security.insecureAPI.DeprecatedOrUnsafeBufferHandling explicitly as
 # this will require significant effort to address.
@@ -139,4 +95,4 @@ scan-build-22 --status-bugs --exclude "$(pwd)/rust/" \
     -enable-checker unix.cstring.NullArg \
     \
     -analyzer-config optin.taint.TaintPropagation:Config="$(pwd)/qa/sb-taint-config.yaml" \
-    make -j $(nproc --all)
+    cargo build --locked -j "$(nproc --all)"

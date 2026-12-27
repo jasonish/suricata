@@ -1,2 +1,1 @@
-[build]
-rustflags = ["-Clink-args=-Wl,-undefined,dynamic_lookup"]
+# The versioned plugin interface resolves all imports at build time.

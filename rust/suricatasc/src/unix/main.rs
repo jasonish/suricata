@@ -8,7 +8,8 @@ use crate::unix::rustyprompt::RustyPrompt;
 use clap::Parser;
 use serde_json::json;
 
-const DEFAULT_SC_PATH: &str = "/var/run/suricata/suricata-command.socket";
+#[path = "../../../../engine/installation.rs"]
+mod installation;
 
 #[derive(Parser, Debug)]
 struct Args {
@@ -34,7 +35,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if let Some(localstatedir) = localstatedir {
         format!("{localstatedir}/suricata-command.socket")
     } else {
-        DEFAULT_SC_PATH.to_string()
+        installation::socket(None).to_string_lossy().into_owned()
     };
 
     let verbose = args.verbose;

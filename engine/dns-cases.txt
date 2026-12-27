@@ -1,0 +1,15 @@
+/dns/dns-single-request
+/dns/dns-udp-eve-dig
+/dns/dns-udp-eve-txt
+/dns/dns-udp-eve-log-srv
+/dns/dns-udp-double-request-response
+/dns/dns-udp-unsolicited-response
+/dns/dns-tcp-www-google-com
+/dns/dns-udp-null
+/dns/dns-udp-eve-log-aaaa-only
+/dns/dns-udp-eve-log-answer-only
+/dns/dns-udp-eve-log-mx-only
+/dns/dns-udp-eve-log-query-only
+/dns/dns-eve
+/dns/dns-tcp-multirequest-buffer
+/domain-keyword

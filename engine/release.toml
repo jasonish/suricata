@@ -1,0 +1,6 @@
+# Linux release artifacts from this workspace. The separately distributed
+# Python updater is absent from the development checkout.
+binaries = ["suricata", "suricatactl", "suricatasc", "libsuricata-config"]
+libraries = ["libsuricata_embed.so", "libsuricata_embed.a"]
+headers = ["suricata-rust.h"]
+configuration = ["classification.config", "reference.config", "threshold.config"]

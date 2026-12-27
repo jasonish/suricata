@@ -1,0 +1,140 @@
+[package]
+name = "suricata"
+version = "9.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+license = "GPL-2.0-only"
+publish = false
+default-run = "suricata"
+build = "engine/build.rs"
+
+[lib]
+path = "engine/lib.rs"
+
+[[bin]]
+name = "suricata"
+path = "engine/main.rs"
+
+[[bin]]
+name = "libsuricata-config"
+path = "engine/libsuricata-config.rs"
+
+[dependencies]
+aho-corasick = "~1.1.5"
+byteorder = "~1.5.0"
+memchr = "~2.8.3"
+mlua = { version = "0.11", features = ["lua54", "vendored", "send"] }
+ldap-parser = "~0.5.2"
+sawp = "~0.13.1"
+sawp-modbus = "~0.13.1"
+sawp-pop3 = "~0.13.1"
+ipsec-parser = "~0.7.0"
+der-parser = { version = "~10.0.0", default-features = false }
+kerberos-parser = { version = "~0.9.0", default-features = false }
+bendy = { version = "~0.6.1", default-features = false }
+uuid = { version = "~1.26.1", features = ["serde"] }
+lazy_static.workspace = true
+crc = "3.4"
+suricata-derive = { path = "engine/derive" }
+suricata-plugin = { path = "engine/plugin" }
+suricata-magic = { path = "engine/magic" }
+suricata-lz4 = { path = "engine/lz4" }
+suricata-pcre = { path = "engine/pcre" }
+anyhow = "1"
+chrono = "0.4"
+time = { workspace = true, features = ["macros", "formatting"] }
+clap = { version = "4", features = ["derive"] }
+same-file = "1"
+# The engine also emits ordered CLI and EVE records when built alone.
+serde_json = { workspace = true, features = ["preserve_order"] }
+granit-parser = { version = "3.1.1", default-features = false, features = ["std", "error_messages"] }
+base64.workspace = true
+suricata-htp = { path = "engine/htp", features = ["native-only"] }
+indexmap = "2"
+glob = "0.3"
+ipnet = "2"
+pcap = "2.5"
+psl = "2"
+signal-hook = "0.3.18"
+serde.workspace = true
+nom8.workspace = true
+nom7 = { package = "nom", version = "7.1.3" }
+ntp-parser = "~0.6.0"
+snmp-parser = "~0.11.0"
+num-derive = "0.5"
+num-traits = "0.2"
+brotli.workspace = true
+flate2.workspace = true
+lzma-rs.workspace = true
+zstd.workspace = true
+bitflags = "2"
+tls-parser = "0.12.2"
+hkdf = "~0.13.0"
+aes = "~0.9.2"
+aes-gcm = "~0.11.1"
+x509-parser = "0.18.1"
+sha1 = "0.10"
+md-5 = "0.10.6"
+regex.workspace = true
+digest = "0.10"
+sha2 = "0.11"
+hex = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31.4", features = ["user", "socket", "time", "process", "fs", "net", "poll", "sched", "feature", "resource"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+suricata-packet = { path = "engine/packet" }
+landlock = "0.4.8"
+
+[dev-dependencies]
+test-case = "~3.4.1"
+
+[workspace]
+resolver = "2"
+members = ["engine/suricatactl", "engine/suricatasc", "engine/htp", "engine/plugin", "engine/magic", "engine/packet", "engine/lz4", "engine/pcre", "engine/embed", "engine/derive", "examples/plugins/rust", "examples/plugins/altemplate"]
+default-members = [".", "engine/suricatactl", "engine/suricatasc", "engine/htp", "engine/plugin", "engine/magic", "engine/packet", "engine/lz4", "engine/pcre", "engine/embed", "engine/derive", "examples/plugins/rust", "examples/plugins/altemplate"]
+
+[workspace.package]
+version = "9.0.0-dev"
+edition = "2021"
+license = "GPL-2.0-only"
+rust-version = "1.89.0"
+
+[workspace.dependencies]
+base64 = "~0.23.1"
+brotli = "~9.1.6"
+flate2 = { version = "~1.1.10", features = ["zlib-default"], default-features = false }
+lazy_static = "~1.5.0"
+libc = "~0.2.172"
+lzma-rs = { version = "~0.3.0", features = ["stream"] }
+nom8 = { package = "nom", version = "8.0.0" }
+time = "=0.3.45"
+zstd = { version = "~0.14.3", default-features = false, features = ["arrays", "zdict_builder"] }
+clap = { version = "~4.6.7", default-features = false, features = ["std", "derive", "help", "usage"] }
+serde = { version = "1.0.219", default-features = false, features = ["std", "derive"] }
+serde_json = "1"
+regex = "~1.13.1"
+once_cell = "1.21.3"
+
+[profile.dev]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+incremental = false
+codegen-units = 16
+
+[profile.test]
+opt-level = 0
+debug = true
+debug-assertions = true
+overflow-checks = true
+incremental = true
+
+[features]
+default = ["ja3", "ja4"]
+ja3 = []
+ja4 = []
+debug = []
+debug-validate = []

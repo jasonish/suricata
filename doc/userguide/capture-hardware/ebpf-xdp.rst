@@ -110,34 +110,18 @@ Now, you can build and install the library ::
 In some cases your system will not find the libbpf library that is installed under
 ``/usr/lib64`` so you may need to modify your ldconfig configuration.
 
-Compile and install Suricata
-----------------------------
+Build and check support
+-----------------------
 
-To get Suricata source, you can use the usual ::
+Follow :doc:`../install` to build Suricata. The Linux AF_PACKET reader
+loads ``libbpf.so.1`` at runtime. It accepts precompiled programs through
+``ebpf-filter-file`` and ``ebpf-lb-file``. Check for ``EBPF`` in the
+feature list from ``suricata --build-info``.
 
- git clone https://github.com/OISF/suricata.git
- cd suricata && ./scripts/bundle.sh
-
- ./autogen.sh
-
-Then you need to add the eBPF flags to configure and specify the Clang
-compiler for building all C sources, including the eBPF programs ::
-
- CC=clang ./configure --prefix=/usr/ --sysconfdir=/etc/ --localstatedir=/var/ \
- --enable-ebpf --enable-ebpf-build
-
- make clean && make
- sudo make install-full
- sudo ldconfig
- sudo mkdir /usr/libexec/suricata/ebpf/
-
-The ``clang`` compiler is needed if you want to build eBPF files as the build
-is done via a specific eBPF backend available only in llvm/clang suite. If you
-don't want to use Clang for building Suricata itself, you can still specify it
-separately, using the ``--with-clang`` parameter ::
-
- ./configure --prefix=/usr/ --sysconfdir=/etc/ --localstatedir=/var/ \
- --enable-ebpf --enable-ebpf-build --with-clang=/usr/bin/clang
+Cargo builds the reader. Compile any BPF objects separately for the target
+kernel. The remaining XDP attachment and kernel bypass examples describe
+the reference engine. The Cargo reader rejects ``xdp-filter-file``.
+See :doc:`af-xdp` for the separate AF_XDP receive backend.
 
 Setup bypass
 ------------

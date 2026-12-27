@@ -9,18 +9,14 @@ in with pkgs;
       bash
       cargo
       rustc
-      rust-cbindgen
       rust-analyzer
       rustfmt
       tree-sitter-grammars.tree-sitter-rust
       clang
       libclang.python
       libllvm
-      automake
-      autoconf
-      autogen
       hiredis
-      libtool
+      file
       pkg-config
       elfutils
       jansson
@@ -39,7 +35,7 @@ in with pkgs;
       vectorscan
       zlib
       sphinx
-    ];
+    ] ++ lib.optional (pkgs ? xdp-tools) pkgs.xdp-tools;
 
     # the following is needed to be able to build ebpf files
     hardeningDisable = [
@@ -53,7 +49,4 @@ in with pkgs;
       ]))
     ];
 
-    #shellHook = ''
-    #    cargo install cbindgen
-    #'';
 }

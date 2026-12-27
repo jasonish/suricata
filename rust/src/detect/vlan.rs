@@ -16,8 +16,7 @@
  */
 
 use super::uint::{
-    detect_parse_array_uint, detect_uint_match_at_index, DetectUintArrayData, DetectUintData,
-    DetectUintIndex,
+    detect_uint_match_at_index, DetectUintData,
 };
 use std::ffi::{c_int, c_void, CStr};
 
@@ -26,7 +25,8 @@ pub const DETECT_VLAN_ID_ALL: i8 = i8::MAX;
 pub const DETECT_VLAN_ID_ALL_OR_ABSENT: i8 = i8::MAX - 1;
 pub const DETECT_VLAN_ID_OR_ABSENT: i8 = i8::MAX - 2;
 pub const DETECT_VLAN_ID_ERROR: i8 = i8::MAX - 3;
-pub static VLAN_MAX_LAYERS: i32 = 3;
+
+include!("vlan_native.rs");
 
 #[repr(C)]
 #[derive(Debug, PartialEq)]
@@ -39,39 +39,6 @@ pub struct DetectVlanIdDataPrefilter {
     /// within the range -VLAN_MAX_LAYERS to VLAN_MAX_LAYERS-1 for indexing.
     /// Negative values represent back to front indexing.
     pub layer: i8,
-}
-
-pub fn detect_parse_vlan_id(s: &str) -> Option<DetectUintArrayData<u16>> {
-    let r = detect_parse_array_uint(s);
-    if let Some(a) = &r {
-        if a.du.arg1 > 0xFFF || a.du.arg2 > 0xFFF {
-            // vlan id is encoded on 12 bits
-            SCLogError!("vlan id should be less than 4096");
-            return None;
-        }
-        match a.index {
-            DetectUintIndex::All => {
-                // keep previous behavior that vlan.id: all matched only if there was vlan
-                return Some(DetectUintArrayData {
-                    du: a.du.clone(),
-                    index: DetectUintIndex::All,
-                    start: a.start,
-                    end: a.end,
-                });
-            }
-            DetectUintIndex::Index((_, i))
-                if !(-VLAN_MAX_LAYERS..=VLAN_MAX_LAYERS - 1).contains(&i) =>
-            {
-                SCLogError!(
-                    "vlan id index should belong in range {:?}",
-                    (-VLAN_MAX_LAYERS..=VLAN_MAX_LAYERS - 1)
-                );
-                return None;
-            }
-            _ => {}
-        }
-    }
-    return r;
 }
 
 #[no_mangle]
@@ -157,138 +124,5 @@ pub unsafe extern "C" fn SCDetectVlanIdPrefilterable(ctx: *const c_void) -> bool
         DetectUintIndex::Index((oob, _)) => !oob,
         DetectUintIndex::NumberMatches(_) => false,
         DetectUintIndex::Count(_) => false,
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-    use crate::detect::uint::DetectUintMode;
-
-    #[test]
-    fn test_detect_parse_vlan_id() {
-        assert_eq!(
-            detect_parse_vlan_id("300").unwrap(),
-            DetectUintArrayData {
-                du: DetectUintData {
-                    arg1: 300,
-                    arg2: 0,
-                    mode: DetectUintMode::DetectUintModeEqual,
-                },
-                index: DetectUintIndex::Any,
-                start: 0,
-                end: 0,
-            }
-        );
-        assert_eq!(
-            detect_parse_vlan_id("300,any").unwrap(),
-            DetectUintArrayData {
-                du: DetectUintData {
-                    arg1: 300,
-                    arg2: 0,
-                    mode: DetectUintMode::DetectUintModeEqual,
-                },
-                index: DetectUintIndex::Any,
-                start: 0,
-                end: 0,
-            }
-        );
-        assert_eq!(
-            detect_parse_vlan_id("300,all").unwrap(),
-            DetectUintArrayData {
-                du: DetectUintData {
-                    arg1: 300,
-                    arg2: 0,
-                    mode: DetectUintMode::DetectUintModeEqual,
-                },
-                index: DetectUintIndex::All,
-                start: 0,
-                end: 0,
-            }
-        );
-        assert_eq!(
-            detect_parse_vlan_id("200,1").unwrap(),
-            DetectUintArrayData {
-                du: DetectUintData {
-                    arg1: 200,
-                    arg2: 0,
-                    mode: DetectUintMode::DetectUintModeEqual,
-                },
-                index: DetectUintIndex::Index((false, 1)),
-                start: 0,
-                end: 0,
-            }
-        );
-        assert_eq!(
-            detect_parse_vlan_id("200,-1").unwrap(),
-            DetectUintArrayData {
-                du: DetectUintData {
-                    arg1: 200,
-                    arg2: 0,
-                    mode: DetectUintMode::DetectUintModeEqual,
-                },
-                index: DetectUintIndex::Index((false, -1)),
-                start: 0,
-                end: 0,
-            }
-        );
-        assert_eq!(
-            detect_parse_vlan_id("!200,2").unwrap(),
-            DetectUintArrayData {
-                du: DetectUintData {
-                    arg1: 200,
-                    arg2: 0,
-                    mode: DetectUintMode::DetectUintModeNe,
-                },
-                index: DetectUintIndex::Index((false, 2)),
-                start: 0,
-                end: 0,
-            }
-        );
-        assert_eq!(
-            detect_parse_vlan_id(">200,2").unwrap(),
-            DetectUintArrayData {
-                du: DetectUintData {
-                    arg1: 200,
-                    arg2: 0,
-                    mode: DetectUintMode::DetectUintModeGt,
-                },
-                index: DetectUintIndex::Index((false, 2)),
-                start: 0,
-                end: 0,
-            }
-        );
-        assert_eq!(
-            detect_parse_vlan_id("200-300,0").unwrap(),
-            DetectUintArrayData {
-                du: DetectUintData {
-                    arg1: 200,
-                    arg2: 300,
-                    mode: DetectUintMode::DetectUintModeRange,
-                },
-                index: DetectUintIndex::Index((false, 0)),
-                start: 0,
-                end: 0,
-            }
-        );
-        assert_eq!(
-            detect_parse_vlan_id("0xC8,2").unwrap(),
-            DetectUintArrayData {
-                du: DetectUintData {
-                    arg1: 200,
-                    arg2: 0,
-                    mode: DetectUintMode::DetectUintModeEqual,
-                },
-                index: DetectUintIndex::Index((false, 2)),
-                start: 0,
-                end: 0,
-            }
-        );
-        assert!(detect_parse_vlan_id("200abc").is_none());
-        assert!(detect_parse_vlan_id("4096").is_none());
-        assert!(detect_parse_vlan_id("600,abc").is_none());
-        assert!(detect_parse_vlan_id("600,100").is_none());
-        assert!(detect_parse_vlan_id("123,-4").is_none());
-        assert!(detect_parse_vlan_id("1,2,3").is_none());
     }
 }

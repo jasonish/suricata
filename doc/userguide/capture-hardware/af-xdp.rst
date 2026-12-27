@@ -18,23 +18,18 @@ Compiling Suricata
 
 Linux
 ~~~~~
+Install the libxdp and libbpf development packages and pkg-config before
+building. Cargo detects libxdp 1.2 or newer on Linux. Check the AF_XDP
+support line on the binary that will run the capture.
 
-libxdp and libpbf are required for this feature. When building from source the
-development files will also be required.
+.. code-block:: sh
 
-Example::
+    dnf install libxdp-devel libbpf-devel pkgconf-pkg-config
+    cargo build
+    target/debug/suricata --build-info
 
-    dnf -y install libxdp-devel libbpf-devel
-
-This feature is enabled provided the libraries above are installed, the user
-does not need to add any additional command line options. 
-
-The command line option ``--disable-af-xdp`` can be used to disable this
-feature.
-
-Example::
-
-    ./configure --disable-af-xdp
+When libxdp is unavailable at build time the AF_XDP adapter is disabled.
+See :doc:`../install` for the remaining build dependencies.
 
 Starting Suricata
 -----------------
@@ -42,12 +37,10 @@ Starting Suricata
 IDS
 ~~~
 
-Suricata can be started as follows to use af-xdp:
+Select a capture interface on the command line.
 
-::
+.. code-block:: sh
 
-  af-xdp:
-    suricata --af-xdp=<interface>
     suricata --af-xdp=igb0
 
 In the above example Suricata will start reading from the `igb0` network interface.

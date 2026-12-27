@@ -19,6 +19,9 @@ use std::os::raw::c_char;
 use std::ptr;
 use std::slice;
 
+#[path = "response_native.rs"]
+mod native;
+
 #[repr(C)]
 pub struct FTPResponseLine {
     code: *mut u8,      // Response code as a string; empty if no code
@@ -34,29 +37,7 @@ pub struct FTPResponseLine {
 /// - (single response) "530 Login incorrect"
 /// - (single response, no code) "Login incorrect"
 fn parse_response_line(input: &str) -> Option<FTPResponseLine> {
-    // Split the input on the first \r\n to get the response line
-    let response_line = input.split("\r\n").next().unwrap_or("").trim_end();
-
-    if response_line.is_empty() {
-        return None;
-    }
-
-    let is_code = |s: &str| s.len() == 3 && s.chars().all(|c| c.is_ascii_digit());
-
-    /* A response may carry no message at all ("221 \r\n"); the trim_end above
-     * then leaves a bare code with no separator left to split on. */
-    let response_contains_only_code = is_code(response_line);
-
-    let (code_str, response_str) = if response_contains_only_code {
-        (response_line, "")
-    } else {
-        // Try to split off the 3-digit FTP status code
-        match response_line.split_once(' ') {
-            Some((prefix, rest)) if is_code(prefix) => (prefix, rest),
-            _ => ("", response_line),
-        }
-    };
-
+    let (code_str, response_str) = native::parse_response_line(input)?;
     let code_bytes = code_str.as_bytes().to_vec();
     let response_bytes = response_str.as_bytes().to_vec();
 

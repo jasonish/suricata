@@ -22,11 +22,10 @@ use suricata_sys::sys::{
     SCTransformTableElmt, Signature,
 };
 
-use crate::ffi::hashing::{G_DISABLE_HASHING, SC_SHA1_LEN, SC_SHA256_LEN};
-use digest::Digest;
-use md5::Md5;
-use sha1::Sha1;
-use sha2::Sha256;
+use crate::ffi::hashing::G_DISABLE_HASHING;
+#[path = "native/hash.rs"]
+mod native;
+use native::*;
 
 use std::os::raw::{c_int, c_void};
 use std::ptr;
@@ -34,8 +33,6 @@ use std::ptr;
 static mut G_TRANSFORM_MD5_ID: c_int = 0;
 static mut G_TRANSFORM_SHA1_ID: c_int = 0;
 static mut G_TRANSFORM_SHA256_ID: c_int = 0;
-
-const SC_MD5_LEN: usize = 16;
 
 unsafe extern "C" fn md5_setup(
     _de: *mut DetectEngineCtx, s: *mut Signature, _raw: *const std::os::raw::c_char,
@@ -45,15 +42,6 @@ unsafe extern "C" fn md5_setup(
         return -1;
     }
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_MD5_ID, ptr::null_mut());
-}
-
-fn md5_transform_do(input: &[u8], output: &mut [u8]) {
-    let Ok(out) = output.try_into() else {
-        debug_validate_fail!("md5 transform: wrong output buffer size");
-        // wrong output size, leave the buffer untransformed
-        return;
-    };
-    Md5::new().chain_update(input).finalize_into(out);
 }
 
 unsafe extern "C" fn md5_transform(
@@ -107,15 +95,6 @@ unsafe extern "C" fn sha1_setup(
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_SHA1_ID, ptr::null_mut());
 }
 
-fn sha1_transform_do(input: &[u8], output: &mut [u8]) {
-    let Ok(out) = output.try_into() else {
-        debug_validate_fail!("sha1 transform: wrong output buffer size");
-        // wrong output size, leave the buffer untransformed
-        return;
-    };
-    Sha1::new().chain_update(input).finalize_into(out);
-}
-
 unsafe extern "C" fn sha1_transform(
     _det: *mut DetectEngineThreadCtx, buffer: *mut InspectionBuffer, _ctx: *const c_void,
 ) {
@@ -167,15 +146,6 @@ unsafe extern "C" fn sha256_setup(
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_SHA256_ID, ptr::null_mut());
 }
 
-fn sha256_transform_do(input: &[u8], output: &mut [u8]) {
-    let Ok(out) = output.try_into() else {
-        debug_validate_fail!("sha256 transform: wrong output buffer size");
-        // wrong output size, leave the buffer untransformed
-        return;
-    };
-    Sha256::new().chain_update(input).finalize_into(out);
-}
-
 unsafe extern "C" fn sha256_transform(
     _det: *mut DetectEngineThreadCtx, buffer: *mut InspectionBuffer, _ctx: *const c_void,
 ) {
@@ -214,74 +184,5 @@ pub unsafe extern "C" fn DetectTransformSha256Register() {
     G_TRANSFORM_SHA256_ID = SCDetectHelperTransformRegister(&kw);
     if G_TRANSFORM_SHA256_ID < 0 {
         SCLogWarning!("Failed registering transform sha256");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_md5_transform() {
-        let buf = b" A B C D ";
-        let mut out = vec![0; SC_MD5_LEN];
-        md5_transform_do(buf, &mut out);
-        assert_eq!(
-            out,
-            b"\xe0\x59\xf8\x30\x43\x69\x58\xb6\x45\x82\x8c\xc2\x33\xc2\x47\x13"
-        );
-    }
-
-    #[cfg(not(feature = "debug-validate"))]
-    #[test]
-    fn test_md5_transform_wrong_size() {
-        let buf = b" A B C D ";
-        let mut out = vec![0u8; SC_MD5_LEN + 1];
-        md5_transform_do(buf, &mut out);
-        assert_eq!(out, vec![0u8; SC_MD5_LEN + 1]);
-    }
-
-    #[test]
-    fn test_sha1_transform() {
-        let buf = b" A B C D ";
-        let mut out = vec![0; SC_SHA1_LEN];
-        sha1_transform_do(buf, &mut out);
-        assert_eq!(
-            out,
-            b"\xc8\xdc\x44\x97\xf7\xe0\x55\xf8\x6b\x88\x90\x52\x08\x2c\x0c\x7b\xdc\xc9\xc8\x89"
-        );
-    }
-
-    #[cfg(not(feature = "debug-validate"))]
-    #[test]
-    fn test_sha1_transform_wrong_size() {
-        let buf = b" A B C D ";
-        let mut out = vec![0u8; SC_SHA1_LEN + 1];
-        sha1_transform_do(buf, &mut out);
-        assert_eq!(out, vec![0u8; SC_SHA1_LEN + 1]);
-    }
-
-    #[test]
-    fn test_sha256_transform() {
-        let buf = b" A B C D ";
-        let mut out = vec![0; SC_SHA256_LEN];
-        sha256_transform_do(buf, &mut out);
-        assert_eq!(out, b"\xd6\xbf\x7d\x8d\x69\x53\x02\x4d\x0d\x84\x5c\x99\x9b\xae\x93\xcc\xac\x68\xea\xab\x9a\xc9\x77\xd0\xfd\x30\x6a\xf5\x9a\x3d\xe4\x3a");
-        // in-place style: the digest is written into a buffer that holds
-        // the input bytes at its start; the input is borrowed from a
-        // static byte string so it can never alias the output buffer
-        let mut in_place = vec![0; SC_SHA256_LEN];
-        in_place[..buf.len()].copy_from_slice(buf);
-        sha256_transform_do(buf, &mut in_place);
-        assert_eq!(in_place, b"\xd6\xbf\x7d\x8d\x69\x53\x02\x4d\x0d\x84\x5c\x99\x9b\xae\x93\xcc\xac\x68\xea\xab\x9a\xc9\x77\xd0\xfd\x30\x6a\xf5\x9a\x3d\xe4\x3a");
-    }
-
-    #[cfg(not(feature = "debug-validate"))]
-    #[test]
-    fn test_sha256_transform_wrong_size() {
-        let buf = b" A B C D ";
-        let mut out = vec![0u8; SC_SHA256_LEN + 1];
-        sha256_transform_do(buf, &mut out);
-        assert_eq!(out, vec![0u8; SC_SHA256_LEN + 1]);
     }
 }

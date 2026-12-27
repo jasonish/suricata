@@ -32,51 +32,12 @@ jobs:
     runs-on: ubuntu-latest
     container: ubuntu:24.04
     continue-on-error: false
-    env:
-      RV: "1.89"
     steps:
-
-      # Cache Rust stuff.
-      - name: Cache cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.cargo/registry
-          key: cargo-registry
-
-      - name: Install dependencies
+      - name: Install formatting dependencies
         run: |
-          apt update
-          apt -y install \
-                libpcre2-dev \
-                build-essential \
-                autoconf \
-                automake \
-                cargo-${RV} \
-                cbindgen \
-                clang-format-17 \
-                git \
-                libtool \
-                libpcap-dev \
-                libnet1-dev \
-                libyaml-0-2 \
-                libyaml-dev \
-                libcap-ng-dev \
-                libcap-ng0 \
-                libmagic-dev \
-                libnetfilter-queue-dev \
-                libnetfilter-queue1 \
-                libnfnetlink-dev \
-                libnfnetlink0 \
-                libhiredis-dev \
-                libjansson-dev \
-                make \
-                rustc \
-                python-is-python3 \
-                python3 \
-                software-properties-common \
-                wget \
-                zlib1g \
-                zlib1g-dev
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates clang-format-17 git python-is-python3 python3
       # Checking out the branch is not as simple as "checking out".
       #
       # In case main has any new commits since we branched off, github will
@@ -133,8 +94,6 @@ jobs:
               echo "No github merge commit found"
           fi
         shell: bash {0}
-      - run: ./autogen.sh
-      - run: PATH="/usr/lib/rust-${RV}/bin:$PATH" ./configure --enable-warnings --enable-unittests
       - name: Check formatting
         run: |
           ./scripts/clang-format.sh check-branch --diffstat --show-commits  >> check_formatting_log.txt 2>&1

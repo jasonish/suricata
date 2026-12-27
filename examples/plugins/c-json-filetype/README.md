@@ -1,5 +1,9 @@
 # Example EVE Filetype Plugin
 
+[Rust engine build and migration instructions](../../../engine/INTEGRATIONS.md)
+
+## Legacy build
+
 ## Building
 
 If in the Suricata source directory, this plugin can be built by

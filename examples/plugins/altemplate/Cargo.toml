@@ -2,17 +2,13 @@
 name = "suricata-altemplate"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
+publish = false
 
 [lib]
+path = "src/rust-engine.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-nom7 = { version="7.0", package="nom" }
-libc = "~0.2.82"
-suricata-sys = { path = "../../../rust/sys" }
-suricata-ffi = { path = "../../../rust/ffi" }
-suricata-derive = { path = "../../../rust/derive" }
-
-[features]
-default = ["suricata8"]
-suricata8 = []
+nom7 = { version = "7.0", package = "nom" }
+suricata-plugin = { path = "../../../engine/plugin" }

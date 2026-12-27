@@ -1,0 +1,952 @@
+use crate::control::{Heartbeat, Log, Signals};
+use crate::decode::Protocol;
+use crate::driver::{Alert, DropEvent, Sink, Stats, Transaction};
+use crate::flow::Flow;
+use crate::rules::{Action, Rule};
+use anyhow::{ensure, Context, Result};
+use chrono::{DateTime, Local, Utc};
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+mod data;
+mod recycle;
+pub(crate) use recycle::Maintenance;
+
+type SharedSinks = Arc<std::sync::Mutex<Vec<Box<dyn Sink + Send>>>>;
+
+#[derive(Clone, Default)]
+pub(crate) struct Files {
+    heartbeat: Arc<Heartbeat>,
+    ranges: crate::ranges::Shared,
+    expectations: crate::ftp::data::Shared,
+    sinks: SharedSinks,
+    recyclers: Option<Arc<recycle::Recyclers>>,
+    counters: Option<Arc<crate::flow::maintenance::Pool>>,
+    pub(crate) threaded: bool,
+    store: Option<Arc<Store>>,
+    packet_logger: bool,
+    packet_data: bool,
+    thread_stats: bool,
+    interface: Option<String>,
+    interval: Option<std::time::Duration>,
+    tcp_trace: bool,
+    file_logging: bool,
+    file_options: crate::config::outputs::FileOptions,
+    tls_logging: bool,
+    nfs_logging: bool,
+    payload_limit: usize,
+    streaming: [bool; 2],
+}
+
+#[derive(Clone, Default)]
+pub struct Origin {
+    pub ips: bool,
+    pub omit_pcap_count: bool,
+    pub live: bool,
+    pub iface: Option<String>,
+}
+
+// File-store v2 limits retained descriptors across all worker outputs.
+// At the limit the writer closes a file immediately after the data write.
+#[derive(Default)]
+struct FileLimit {
+    max: u32,
+    open: AtomicU32,
+}
+
+struct Retained<'a>(&'a FileLimit);
+
+impl Drop for Retained<'_> {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl FileLimit {
+    fn retain(&self, hits: &mut u64) -> Option<Retained<'_>> {
+        if self.max == 0 { return None }
+        let mut open = self.open.load(Ordering::Relaxed);
+        while open < self.max {
+            match self.open.compare_exchange_weak(open, open + 1, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return Some(Retained(self)),
+                Err(actual) => open = actual,
+            }
+        }
+        *hits += 1;
+        None
+    }
+}
+
+struct Store {
+    limit: FileLimit,
+    depth: Option<usize>,
+    force: bool,
+    origin: Origin,
+    metadata: bool,
+    settings: BTreeMap<String, String>,
+    dir: PathBuf,
+    next: std::sync::atomic::AtomicU64,
+}
+
+impl Store {
+    fn directory(dir: PathBuf) -> io::Result<PathBuf> {
+        std::fs::create_dir_all(&dir)?;
+        for index in 0..=u8::MAX {
+            std::fs::create_dir_all(dir.join(format!("{index:02x}")))?;
+        }
+        std::fs::create_dir_all(dir.join("tmp"))?;
+        Ok(dir)
+    }
+
+    fn write_file_info<const N: usize>(&self, flow: &Flow, files: [Option<crate::ranges::Stored>; N],
+            render: impl FnOnce(&mut crate::eve::Writer<&mut Vec<u8>>) -> io::Result<()>) -> io::Result<()> {
+        if !self.metadata || !files.iter().flatten().any(|f| f.written) { return Ok(()) }
+        let mut bytes = Vec::new();
+        render(&mut crate::eve::Writer::new(&mut bytes, &self.settings, "", false, self.origin.clone()))?;
+        let mut lines = bytes.split_inclusive(|&b| b == b'\n');
+        for file in files {
+            let line = lines.next();
+            if let Some(file) = file.filter(|f| f.written) {
+                let line = line.ok_or_else(|| io::Error::other("missing stored file metadata"))?;
+                self.write_info(&hex::encode(file.digest), flow.end.timestamp(), file.id, line)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_info(&self, hash: &str, timestamp: i64, id: u64, bytes: &[u8]) -> io::Result<()> {
+        let dir = self.dir.join(&hash[..2]);
+        let path = dir.join(format!("{hash}.{}.{id}.json", timestamp));
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.write(true).create_new(true).open(&path) {
+            Ok(mut file) => file.write_all(bytes)?,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                let info = path.symlink_metadata()?;
+                if !info.is_file() || info.len() != bytes.len() as u64 || std::fs::read(path)? != bytes {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+        Ok(())
+    }
+
+    fn reserve(&self) -> u64 {
+        self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    fn save(&self, id: u64, digest: &[u8; 32], data: &[u8], hits: &mut u64) -> io::Result<u64> {
+        let hash = hex::encode(digest);
+        let dir = self.dir.join(&hash[..2]);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(&hash);
+        // Only publish complete objects. Concurrent identical attachments
+        // may share the same content path but retain distinct EVE file IDs.
+        let temp = dir.join(format!(".{hash}.{}.{id}", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.write(true).create_new(true).open(&temp)?;
+        let retained = self.limit.retain(hits);
+        let result = file.write_all(data);
+        // Each object arrives as one complete buffer. Only keep the
+        // descriptor through publication if a retained slot is available.
+        let held = if retained.is_some() { Some(file) } else { drop(file); None };
+        let result = result.and_then(|_| std::fs::hard_link(&temp, &path));
+        drop(held);
+        drop(retained);
+        std::fs::remove_file(&temp)?;
+        match result {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists &&
+                path.symlink_metadata()?.is_file() && std::fs::read(path)? == data => Ok(id),
+            other => other.map(|_| id),
+        }
+    }
+}
+
+impl Files {
+    pub fn outputs(self, pcap: Option<crate::pcap_log::Worker>) -> Outputs<'static> {
+        Outputs { files: self, plugins: Vec::new(), pcap: pcap.map(|worker| worker.start()),
+            pending: false, store_hits: 0 }
+    }
+}
+
+pub struct Outputs<'a> {
+    files: Files,
+    store_hits: u64,
+    pending: bool,
+    pcap: Option<crate::pcap_log::Logger>,
+    plugins: Vec<Box<dyn Sink + 'a>>,
+}
+
+impl<'a> Outputs<'a> {
+    pub(crate) fn heartbeat(&self) -> Arc<Heartbeat> { self.files.heartbeat.clone() }
+    pub fn thread_stats(&self) -> bool { self.files.thread_stats }
+
+    pub fn share(&self) -> Option<Files> {
+        self.plugins.is_empty().then(|| self.files.clone())
+    }
+
+    pub fn open(config: &BTreeMap<String, String>, input: Option<same_file::Handle>,
+                signals: &Signals, firewall: bool, origin: Origin,
+                extensions: Option<&'a mut crate::observe::OutputPlugins>, heartbeat: Option<Arc<Heartbeat>>) -> Result<Self> {
+        let (modules, loggers) = match extensions {
+            Some(plugins) => (Some(&mut plugins.destinations), plugins.loggers.as_ref()),
+            None => (None, None),
+        };
+        let mut pcap = None;
+        let mut thread_stats = false;
+        let mut threaded_files = false;
+        let interval = crate::stats::interval(config);
+        let mut packet_logger = false;
+        let mut streaming = [false; 2];
+        let mut anomaly = false;
+        let mut tx_loggers = std::collections::BTreeSet::new();
+        let mut dns_notices = crate::dns_eve::VersionNotices::default();
+        let mut store = None;
+        let mut certs_enabled = false;
+        let mut sinks: Vec<Box<dyn Sink + Send>> = Vec::new();
+        let mut plugins: Vec<Box<dyn Sink + 'a>> = Vec::new();
+        let mut destinations: BTreeMap<_, _> = modules.into_iter().flat_map(|m| m.iter_mut())
+            .map(|(prefix, dest)| (prefix.as_str(), dest)).collect();
+        let dir = Path::new(config.get("default-log-dir").map_or(".", String::as_str));
+        let input = input.map(Arc::new);
+        let heartbeat = heartbeat.unwrap_or_else(|| Arc::new(Heartbeat::new(config.get("heartbeat.output-flush-interval"))));
+        for (key, kind) in config {
+            if !key.strip_prefix("outputs.").is_some_and(|s| s.parse::<usize>().is_ok()) { continue }
+            let prefix = format!("{key}.{kind}");
+            let get = |name: &str| config.get(&format!("{prefix}.{name}")).map(String::as_str);
+            if matches!(get("enabled"), Some("false" | "no" | "0")) { continue }
+            let target = crate::control::Target { kind, config, live: origin.live };
+            if kind == "tls-log" {
+                crate::config::diagnostic(config, "Warning: runmodes: No output module named tls-log")?;
+                if config.iter().any(|(k, v)| v == "tls-store" && k.strip_prefix("outputs.")
+                        .is_some_and(|index| index.parse::<usize>().is_ok())) { continue }
+                crate::config::diagnostic(config,
+                    "Warning: runmodes: Please use 'tls-store' in YAML to configure TLS storage")?;
+            }
+            if matches!(kind.as_str(), "tls-store" | "tls-log") &&
+                    get("enabled").and_then(crate::config::boolean) == Some(true) {
+                ensure!(!certs_enabled, "duplicate tls-store output");
+                certs_enabled = true;
+                tx_loggers.insert("tls".to_owned());
+                let path = dir.join(get("certs-log-dir").unwrap_or(""));
+                std::fs::create_dir_all(&path).with_context(|| path.display().to_string())?;
+                sinks.push(Box::new(Certificates { path, next: 0, pcap: !origin.omit_pcap_count }));
+                continue
+            }
+            if kind == "file-store" && matches!(get("enabled"), Some("yes" | "true" | "1")) {
+                tx_loggers.insert("files".to_owned());
+                let version = get("version").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+                if version < 2 {
+                    crate::config::diagnostic(config, "Warning: output-filestore: File-store v1 has been removed. Please update to file-store v2.")?;
+                }
+                ensure!(version >= 2 && store.is_none(), "output module \"file-store\": setup failed");
+                for (k, v) in config {
+                    if k.starts_with(&format!("{prefix}.force-hash.")) {
+                        crate::config::validate_hash(v)?;
+                    }
+                }
+                let max = get("max-open-files").map(|value| {
+                    crate::config::size::size_u32(value).with_context(||
+                        format!("output-filestore: Error parsing file-store.max-open-files from conf file - {value}.  Killing engine"))
+                }).transpose()?.unwrap_or(0);
+                let depth = get("stream-depth").map(crate::flow::byte_size).transpose()?;
+                let tcp = crate::flow::byte_size(config.get("stream.reassembly.depth")
+                    .map_or("1 MiB", String::as_str))?;
+                let depth = depth.filter(|&n| {
+                    if n != 0 && n < tcp {
+                        println!("Warning: output-filestore: file-store.stream-depth value {n} has no effect since it's less than stream.reassembly.depth value.");
+                        false
+                    } else { true }
+                });
+                store = Some(Arc::new(Store {
+                    limit: FileLimit { max, ..Default::default() },
+                    depth,
+                    force: matches!(get("force-filestore"), Some("yes" | "true" | "1")),
+                    origin: origin.clone(),
+                    metadata: matches!(get("write-fileinfo"), Some("yes" | "true" | "1")),
+                    // The sidecar writer uses an empty prefix. Give it
+                    // the file-store's own XFF configuration and capture
+                    // cursor independently of all eve-log outputs.
+                    settings: config.iter().filter_map(|(key, value)| {
+                        let name = if key == "runmode" || crate::config::outputs::FileOptions::setting(key) {
+                            key.as_str()
+                        } else {
+                            key.strip_prefix(&prefix).filter(|field| field.starts_with(".xff."))?
+                        };
+                        Some((name.to_owned(), value.clone()))
+                    }).collect(),
+                    dir: Store::directory(dir.join(get("dir").unwrap_or("filestore")))
+                        .context("output module \"file-store\": setup failed")?,
+                    next: Default::default() }));
+            }
+            if kind == "lua" && matches!(get("enabled"), Some("yes" | "true" | "1")) {
+                for script in crate::lua::output::Logger::load(config, &prefix, dir, input.clone(),
+                        &signals.output_datasets)? {
+                    if let Some(name) = script.transaction_logger() { tx_loggers.insert(name.to_owned()); }
+                    packet_logger |= script.packet_logger();
+                    streaming[0] |= script.streaming(false);
+                    streaming[1] |= script.streaming(true);
+                    sinks.push(Box::new(script));
+                }
+                continue
+            }
+            if matches!(kind.as_str(), "tcp-data" | "http-body-data") {
+                sinks.push(Box::new(data::Data::open(target, get, dir, input.clone(), signals, &heartbeat)?));
+                streaming[usize::from(kind == "http-body-data")] = true;
+                continue
+            }
+            if kind == "pcap-log" {
+                ensure!(pcap.is_none(), "duplicate pcap-log output");
+                let mut logger = crate::pcap_log::Logger::new(dir, get)?;
+                logger.configure(dir, config, input.clone())?;
+                pcap = Some(logger);
+                continue;
+            }
+            if kind == "stats" && matches!(get("enabled"), Some("yes" | "true" | "1" | "on")) {
+                let path = dir.join(get("filename").unwrap_or("stats.log"));
+                let file = Log::open(path.clone(), input.clone(), signals, get, &heartbeat, target)
+                    .with_context(|| path.display().to_string())?;
+                if let Some(log) = crate::stats::Log::new(file, config, &prefix) {
+                    thread_stats |= log.threads();
+                    sinks.push(Box::new(log));
+                }
+                continue
+            }
+            let name = match kind.as_str() {
+                "eve-log" => "eve.json",
+                "fast" => "fast.log",
+                _ => continue,
+            };
+            let builtin = get("filetype").is_none_or(crate::control::Target::builtin);
+            let path = dir.join(get("filename").unwrap_or(name));
+            if kind == "fast" {
+                let file = Log::open(path.clone(), input.clone(), signals, get, &heartbeat, target)
+                    .with_context(|| path.display().to_string())?;
+                let compress = get("ipv6-compress").and_then(crate::config::boolean) == Some(true);
+                sinks.push(Box::new(Fast { file, compress }));
+                continue
+            }
+            // EVE opens its destination before initializing the individual
+            // event types, even when a type subsequently rejects a setting.
+            let file = if builtin {
+                let threaded = matches!(get("threaded"), Some("yes" | "true" | "1" | "on"));
+                threaded_files |= threaded;
+                Some(crate::control::EveLog::open(path.clone(), input.clone(), signals, threaded, get, &heartbeat, target)
+                    .with_context(|| path.display().to_string())?)
+            } else { None };
+            {
+                let types = format!("{prefix}.types.");
+                signals.eve_types.report(config, &prefix, &mut dns_notices)?;
+                thread_stats |= crate::stats::validate_eve(config, &types, interval.is_some())?;
+                for (k, v) in config {
+                    if k.strip_prefix(&types).is_some_and(|s| s.parse::<usize>().is_ok()) {
+                        tx_loggers.insert(v.clone());
+                    }
+                    if k.starts_with(&types) && k.ends_with(".alert.payload-buffer-size") {
+                        let size = crate::config::size::size_u32(v)?;
+                        ensure!(size > 0, "invalid payload-buffer-size {v}");
+                    }
+                    if k.starts_with(&types) && v == "anomaly" &&
+                            !config.get(&format!("{k}.anomaly.enabled")).is_some_and(|s| matches!(s.as_str(), "no" | "false")) {
+                        ensure!(!anomaly, "only one 'anomaly' logger can be enabled");
+                        anomaly = true;
+                    }
+                    if k.starts_with(&types) && k.contains(".files.force-hash.") {
+                        crate::config::validate_hash(v)?;
+                    }
+                    if k.starts_with(&prefix) && k.ends_with(".mqtt.string-log-limit") {
+                        crate::config::size::size_u32(v)
+                            .map_err(|_| anyhow::anyhow!("invalid size argument: '{v}'"))?;
+                    }
+                }
+            }
+            if let Some(file) = file {
+                if let Some(hooks) = loggers {
+                    plugins.push(Box::new(crate::eve::Writer::with_hooks(file, config, &prefix, firewall, origin.clone(), hooks).file_output().ordered()));
+                } else {
+                    sinks.push(Box::new(crate::eve::Writer::new(file, config, &prefix, firewall, origin.clone()).file_output().ordered()));
+                }
+            } else {
+                let module = destinations.remove(prefix.as_str()).context("missing plugin for EVE filetype")?;
+                if let Some(hooks) = loggers {
+                    plugins.push(Box::new(crate::eve::Writer::with_hooks(module, config, &prefix, firewall, origin.clone(), hooks).ordered()));
+                } else {
+                    plugins.push(Box::new(crate::eve::Writer::new(module, config, &prefix, firewall, origin.clone()).ordered()));
+                }
+            }
+        }
+        // Deliver flow close after the last EVE writer has seen its flow state.
+        if let Some(hooks) = loggers { plugins.push(Box::new(hooks)); }
+        ensure!(destinations.is_empty(), "no matching EVE output for plugin");
+        // Generic transaction loggers (anomaly) run for protocols
+        // registered by any destination, independent of output order.
+        if anomaly {
+            if tx_loggers.contains("files") {
+                tx_loggers.extend(["http", "http2", "doh2", "ftp_data", "smtp", "nfs", "smb"].map(str::to_owned));
+            }
+            if tx_loggers.contains("ftp") { tx_loggers.insert("ftp_data".to_owned()); }
+            if tx_loggers.contains("ikev2") { tx_loggers.insert("ike".to_owned()); }
+            for sink in &mut sinks { sink.transaction_loggers(&tx_loggers); }
+            for sink in &mut plugins { sink.transaction_loggers(&tx_loggers); }
+        }
+        let file_logging = sinks.iter().any(|s| s.file_logging()) || plugins.iter().any(|s| s.file_logging());
+        let tcp_trace = sinks.iter().any(|s| s.tcp_trace_enabled()) ||
+            plugins.iter().any(|s| s.tcp_trace_enabled());
+        let packet_data = sinks.iter().any(|s| s.needs_packet_data()) ||
+            plugins.iter().any(|s| s.needs_packet_data());
+        let payload_limit = sinks.iter().map(|s| s.payload_limit())
+            .chain(plugins.iter().map(|s| s.payload_limit())).max().unwrap_or(0);
+        let file_options = crate::config::outputs::FileOptions::from_config(config);
+        let files = Files { file_options, threaded: threaded_files && plugins.is_empty(), counters: None, recyclers: None, ranges: crate::ranges::Shared::load(config)?, expectations: Default::default(), heartbeat, payload_limit, tcp_trace, file_logging, tls_logging: tx_loggers.contains("tls"), nfs_logging: tx_loggers.contains("nfs") || tx_loggers.contains("files"), thread_stats, interface: origin.iface, interval, sinks: Arc::new(std::sync::Mutex::new(sinks)), store, packet_logger, packet_data, streaming };
+        Ok(Self { files, plugins, pcap, pending: false, store_hits: 0 })
+    }
+}
+
+macro_rules! fanout {
+    ($this:ident, $name:ident, $($param:ident),*) => {{
+        let mut files = $this.files.sinks.lock().map_err(|_| io::Error::other("output worker failed"))?;
+        for output in files.iter_mut() {
+            output.$name($($param),*)?;
+            $this.pending |= output.has_pending();
+        }
+        drop(files);
+        for plugin in &mut $this.plugins {
+            plugin.$name($($param),*)?;
+            $this.pending |= plugin.has_pending();
+        }
+        Ok(())
+    }};
+}
+
+macro_rules! dispatch {
+    ($name:ident, $($param:ident: $ty:ty),*) => {
+        fn $name(&mut self, $($param: $ty),*) -> io::Result<()> {
+            fanout!(self, $name, $($param),*)
+        }
+    };
+}
+
+impl Sink for Outputs<'_> {
+    fn input_file(&mut self, path: &Path, first: u64) -> io::Result<()> {
+        self.files.finish_flows()?;
+        fanout!(self, input_file, path, first)
+    }
+
+    dispatch!(shutdown_cursor, number: Option<u64>);
+    dispatch!(rate_verdict, flow_id: u64, number: u64, action: crate::rules::Action);
+
+    fn complete_packet(&mut self) -> io::Result<()> {
+        if !std::mem::take(&mut self.pending) { return Ok(()) }
+        let mut files = self.files.sinks.lock().map_err(|_| io::Error::other("output worker failed"))?;
+        for output in files.iter_mut() { output.complete_packet()?; }
+        drop(files);
+        for plugin in &mut self.plugins { plugin.complete_packet()?; }
+        Ok(())
+    }
+
+    fn stats_interface(&self) -> Option<&str> { self.files.interface.as_deref() }
+    fn stats_interval(&self) -> Option<std::time::Duration> { self.files.interval }
+    fn payload_limit(&self) -> usize { self.files.payload_limit }
+    fn tcp_trace_enabled(&self) -> bool { self.files.tcp_trace }
+    dispatch!(tcp_trace, event: crate::stream_events::Trace<'_>);
+    fn streaming(&self, http: bool) -> bool { self.files.streaming[usize::from(http)] }
+    dispatch!(chunk, flow: &Flow, chunk: crate::driver::Chunk<'_>);
+
+    fn packet_data(&mut self, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire, reverse: bool) -> io::Result<()> {
+        if !self.files.packet_data { return Ok(()) }
+        fanout!(self, packet_data, packet, wire, reverse)
+    }
+
+    fn packet(&mut self, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire) -> io::Result<()> {
+        if self.files.packet_logger {
+            let mut files = self.files.sinks.lock().map_err(|_| io::Error::other("output worker failed"))?;
+            for output in files.iter_mut() { output.packet(packet, wire)?; }
+        }
+        for plugin in &mut self.plugins { plugin.packet(packet, wire)?; }
+        Ok(())
+    }
+
+    fn tracked(&mut self, flow: &Flow, reverse: bool, wire: crate::decoder_events::Wire) -> io::Result<()> {
+        for plugin in &mut self.plugins { plugin.tracked(flow, reverse, wire)?; }
+        Ok(())
+    }
+
+    dispatch!(packet_vars, flow: &Flow, reverse: bool, number: Option<u64>, vars: &crate::variables::PacketVars);
+    dispatch!(raw, flow: &Flow, rule: &Rule, reverse: bool, number: Option<crate::stream::Trigger<'_>>);
+    dispatch!(icmp_anomaly, flow: Option<&Flow>, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire, name: &str);
+    dispatch!(firewall_decode_drop, item: crate::decoder_events::Wire<'_>);
+    dispatch!(decoder, item: crate::decoder_events::Event<'_>);
+    dispatch!(tagged, flow: &Flow, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire);
+    dispatch!(wire_anomaly, flow: &Flow, wire: crate::decoder_events::Wire, reverse: bool, kind: &str, name: &str);
+    dispatch!(detection_anomaly, flow: &Flow, number: Option<u64>, reverse: bool, kind: &str, name: &str);
+    dispatch!(anomaly, flow: &Flow, number: Option<u64>, reverse: bool, proto: &str, name: &str, tx: usize);
+    dispatch!(mqtt, item: crate::mqtt::Event<'_>);
+    dispatch!(tftp, flow: &Flow, number: u64, tx: &crate::tftp::Request, rule: Option<&Rule>);
+    fn smb(&mut self, item: crate::smb::Event<'_>) -> io::Result<()> {
+        if let (Some(info), Some(store)) = (item.file, self.files.store.as_ref().filter(|s| s.metadata)) {
+            if let (Some(hash), Some(id)) = (info["sha256"].as_str(), info["file_id"].as_u64()) {
+                let mut bytes = Vec::new();
+                // A short open file can be stored before the file
+                // logger marks it truncated and looks up its type.
+                let mut early;
+                let mut sidecar = item;
+                if info["state"] == "TRUNCATED" && info["size"].as_u64().is_some_and(|n| n < 512) &&
+                        info.get("magic").is_some() {
+                    early = info.clone();
+                    early.as_object_mut().unwrap().remove("magic");
+                    sidecar.file = Some(&early);
+                }
+                crate::eve::Writer::new(&mut bytes, &store.settings, "", false, store.origin.clone()).smb(sidecar)?;
+                store.write_info(hash, item.flow.end.timestamp(), id, &bytes)?;
+            }
+        }
+        fanout!(self, smb, item)
+    }
+    dispatch!(pgsql, item: crate::pgsql::Event<'_>);
+    dispatch!(rdp, flow: &Flow, reverse: bool, number: Option<u64>, tx: &crate::rdp::Transaction, rule: Option<&Rule>);
+    dispatch!(rfb, item: crate::rfb::Event<'_>);
+    dispatch!(dcerpc, item: crate::dcerpc::Event<'_>);
+    fn nfs(&mut self, item: crate::nfs::Event<'_>) -> io::Result<()> {
+        if let Some(store) = self.files.store.as_ref().filter(|_| item.file) {
+            store.write_file_info(item.flow, [item.tx.stored], |out| out.nfs_sidecar(item))?;
+        }
+        fanout!(self, nfs, item)
+    }
+    dispatch!(ldap, item: crate::ldap::Event<'_>);
+    dispatch!(enip, item: crate::enip::Event<'_>);
+    dispatch!(modbus, item: crate::modbus::Event<'_>);
+    dispatch!(template, item: crate::template::Event<'_>);
+    dispatch!(dnp3, item: crate::dnp3::Event<'_>);
+    dispatch!(imap, item: crate::imap::Event<'_>);
+    dispatch!(arp, item: crate::arp::Event<'_>);
+    dispatch!(krb, item: crate::krb::Event<'_>);
+    dispatch!(application_frame, item: crate::frames::Event<'_>);
+    dispatch!(websocket, item: crate::websocket::Event<'_>);
+    dispatch!(pop3, item: crate::pop3::Event<'_>);
+    dispatch!(ike, item: crate::ike::Event<'_>);
+    dispatch!(quic, item: crate::quic::Event<'_>);
+    dispatch!(datagram, item: crate::datagram::Event<'_>);
+    dispatch!(dhcp, item: crate::dhcp::Event<'_>);
+    dispatch!(sip, item: crate::sip::Event<'_>);
+    dispatch!(ssh, flow: &Flow, number: Option<u64>, alert: Option<(&Rule, bool)>, frame: Option<&crate::ssh::Frame>);
+    dispatch!(tls_store, flow: &Flow, state: &crate::tls::State, dir: usize, number: Option<u64>);
+    dispatch!(tls, item: crate::tls::Event<'_>);
+    fn file_depth(&self) -> Option<usize> { self.files.store.as_ref().and_then(|store| store.depth) }
+    fn forced(&self) -> bool { self.files.store.as_ref().is_some_and(|store| store.force) }
+    fn tls_logging(&self) -> bool { self.files.tls_logging }
+    fn nfs_logging(&self) -> bool { self.files.nfs_logging }
+    fn file_logging(&self) -> bool { self.files.file_logging }
+    fn file_options(&self) -> Option<&crate::config::outputs::FileOptions> { Some(&self.files.file_options) }
+    fn storing(&self) -> bool { self.files.store.is_some() }
+
+    fn store_file(&mut self, digest: &[u8; 32], data: &[u8]) -> io::Result<Option<u64>> {
+        self.store_reserved(None, digest, data)
+    }
+
+    fn expectations(&self) -> crate::ftp::data::Shared { self.files.expectations.clone() }
+    fn ranges(&self) -> crate::ranges::Shared { self.files.ranges.clone() }
+    fn reserve_file(&self) -> Option<u64> {
+        self.files.store.as_ref().map(|store| store.reserve())
+    }
+
+    fn store_reserved(&mut self, id: Option<u64>, digest: &[u8; 32], data: &[u8]) -> io::Result<Option<u64>> {
+        self.files.store.as_ref().map(|store| store.save(id.unwrap_or_else(|| store.reserve()),
+            digest, data, &mut self.store_hits)).transpose()
+    }
+
+    fn store_open(&self) -> u32 {
+        self.files.store.as_ref().map_or(0, |s| s.limit.open.load(Ordering::Relaxed))
+    }
+    fn store_hits(&self) -> u64 { self.store_hits }
+
+    fn transfer(&mut self, item: crate::ftp::data::Event<'_>) -> io::Result<()> {
+        if let Some(store) = self.files.store.as_ref().filter(|_| item.file) {
+            store.write_file_info(item.flow, [item.transfer.stored], |out| out.transfer(item))?;
+        }
+        fanout!(self, transfer, item)
+    }
+    dispatch!(ftp, item: crate::ftp::Event<'_>);
+    dispatch!(http_frame, flow: &Flow, number: Option<u64>, id: usize, reverse: bool, frame: &suricata_htp::native::Frame);
+    dispatch!(smtp_frame, flow: &Flow, number: Option<u64>, frame: &crate::smtp::Frame);
+    fn smtp(&mut self, item: crate::smtp::Event<'_>) -> io::Result<()> {
+        if let (Some(store), Some(index)) = (&self.files.store, item.file) {
+            let file = &item.state.files[index];
+            let saved = file.stored.map(|id| crate::ranges::Stored { id, digest: file.sha256, written: true });
+            store.write_file_info(item.flow, [saved], |out| out.smtp(item))?;
+        }
+        fanout!(self, smtp, item)
+    }
+    fn http2(&mut self, item: crate::http2::Event<'_>) -> io::Result<()> {
+        if let Some(store) = &self.files.store {
+            let mut files = [item.stored, item.whole.and_then(|w| w.stored)];
+            if item.whole_first() { files.swap(0, 1); }
+            store.write_file_info(item.flow, files, |out| out.http2(item))?;
+        }
+        fanout!(self, http2, item)
+    }
+    fn http(&mut self, item: crate::http::Event<'_>) -> io::Result<()> {
+        if let Some(store) = &self.files.store {
+            let files = [item.stored, item.whole.and_then(|w| w.stored)];
+            store.write_file_info(item.flow, files, |out| out.http(item))?;
+        }
+        fanout!(self, http, item)
+    }
+    dispatch!(firewall_shutdown, rule: &crate::rules::Rule);
+    dispatch!(firewall, item: crate::firewall::Event<'_>);
+    dispatch!(dropped, item: DropEvent<'_>);
+    fn dns_bytes(&self) -> bool { self.plugins.iter().any(|p| p.dns_bytes()) }
+    dispatch!(dns_timeout, flow: &Flow, rule: &Rule, reverse: bool, id: u64, msg: &crate::dns::Message);
+    dispatch!(dns, item: Transaction<'_>);
+    dispatch!(alert, item: Alert<'_>);
+    dispatch!(flow, flow: &Flow);
+    fn finish_flows(&self) -> io::Result<()> { self.files.finish_flows() }
+    fn recycler_count(&self) -> usize {
+        if self.plugins.is_empty() { self.files.recyclers.as_ref().map_or(0, |pool| pool.len()) } else { 0 }
+    }
+    fn recycle(&mut self, flow: &Flow) -> io::Result<Option<crate::driver::Delivery>> {
+        if let Some(recyclers) = &self.files.recyclers {
+            if self.plugins.is_empty() { return self.files.recycle(flow, recyclers).map(Some) }
+        }
+        self.flow(flow)?;
+        Ok(None)
+    }
+
+    fn stats(&mut self, time: DateTime<Utc>, counts: &Stats) -> io::Result<()> {
+        self.files.finish_flows()?;
+        if let Some(counters) = &self.files.counters {
+            let sinks = self.files.sinks.clone();
+            let counts = counts.clone();
+            return counters.run(0, move || {
+                let mut files = sinks.lock().map_err(|_| io::Error::other("output worker failed"))?;
+                for output in files.iter_mut() { output.stats(time, &counts)?; }
+                Ok(())
+            })?
+        }
+        fanout!(self, stats, time, counts)
+    }
+    fn pcap_log(&mut self) -> Option<&mut crate::pcap_log::Logger> { self.pcap.as_mut() }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.files.finish_flows()?;
+        if let Some(pcap) = &mut self.pcap { pcap.flush()?; }
+        let mut files = self.files.sinks.lock().map_err(|_| io::Error::other("output worker failed"))?;
+        for output in files.iter_mut() { output.flush()?; }
+        drop(files);
+        for plugin in &mut self.plugins { plugin.flush()?; }
+        Ok(())
+    }
+}
+
+struct Fast {
+    file: Log,
+    compress: bool,
+}
+
+struct Certificates {
+    path: PathBuf,
+    next: u64,
+    pcap: bool,
+}
+
+impl Sink for Certificates {
+    fn alert(&mut self, _: Alert<'_>) -> io::Result<()> { Ok(()) }
+    fn flow(&mut self, _: &Flow) -> io::Result<()> { Ok(()) }
+    fn stats(&mut self, _: DateTime<Utc>, _: &Stats) -> io::Result<()> { Ok(()) }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+
+    fn tls_store(&mut self, flow: &Flow, state: &crate::tls::State, dir: usize, number: Option<u64>) -> io::Result<()> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let (cert, chain, prefix) = if dir == 0 { (&state.client, &state.client_chain, "client-") }
+                                    else { (&state.cert, &state.chain, "") };
+        let Some(cert) = cert else { return Ok(()) };
+        // Never truncate a pre-existing log, symlink or capture on replay.
+        let (mut pem, mut meta) = loop {
+            self.next = self.next.checked_add(1).ok_or_else(|| io::Error::other("TLS file id overflow"))?;
+            let stem = format!("{prefix}{}.{}-{}", flow.end.timestamp(), flow.end.timestamp_subsec_micros(), self.next);
+            let metadata = self.path.join(format!("{stem}.meta"));
+            if metadata.try_exists()? { continue }
+            match std::fs::File::create_new(self.path.join(format!("{stem}.pem"))) {
+                Ok(file) => break (io::BufWriter::new(file), std::fs::File::create_new(metadata)?),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        };
+        for bytes in chain {
+            writeln!(pem, "-----BEGIN CERTIFICATE-----")?;
+            for line in STANDARD.encode(bytes).as_bytes().chunks(64) {
+                pem.write_all(line)?;
+                pem.write_all(b"\n")?;
+            }
+            writeln!(pem, "-----END CERTIFICATE-----")?;
+        }
+        pem.flush()?;
+        writeln!(meta, "TIME:              {}", flow.end.with_timezone(&Local).format("%m/%d/%Y-%H:%M:%S%.6f"))?;
+        if let Some(n) = number.filter(|_| self.pcap) { writeln!(meta, "PCAP PKT NUM:      {n}")?; }
+        writeln!(meta, "SRC IP:            {}", crate::eve::address(flow.src))?;
+        writeln!(meta, "DST IP:            {}", crate::eve::address(flow.dst))?;
+        writeln!(meta, "PROTO:             6")?;
+        writeln!(meta, "SRC PORT:          {}", flow.ports[0])?;
+        writeln!(meta, "DST PORT:          {}", flow.ports[1])?;
+        writeln!(meta, "TLS SUBJECT:       {}", cert.subject)?;
+        writeln!(meta, "TLS ISSUERDN:      {}", cert.issuerdn)?;
+        writeln!(meta, "TLS FINGERPRINT:   {}", cert.fingerprint)
+    }
+}
+
+impl Fast {
+    fn write(&mut self, time: DateTime<Utc>, rule: &Rule, blocked: bool, proto: Protocol,
+             addresses: [IpAddr; 2], ports: [u16; 2]) -> io::Result<()> {
+        let print = |ip| crate::eve::format_ip(ip, self.compress);
+        let action = match (rule.action, blocked) {
+            (Action::Drop, true) => "[Drop] ",
+            (Action::Drop, false) => "[wDrop] ",
+            _ => "",
+        };
+        fn text(s: &str) -> &str { if s.is_empty() { "(null)" } else { s } }
+        writeln!(self.file, "{}  {action}[**] [{}:{}:{}] {} [**] [Classification: {}] [Priority: {}] {{{}}} {}:{} -> {}:{}",
+            crate::eve::fast_time(time), rule.gid, rule.sid, rule.rev,
+            text(&rule.message), text(&rule.category), rule.priority, proto.name(),
+            print(addresses[0]), ports[0], print(addresses[1]), ports[1])
+    }
+}
+
+impl Fast {
+    fn flow_alert(&mut self, flow: &Flow, rule: &Rule, reverse: bool, number: Option<u64>) -> io::Result<()> {
+        let mut addresses = [flow.src, flow.dst];
+        let mut ports = flow.ports;
+        if reverse {
+            addresses.reverse();
+            ports.reverse();
+        }
+        let time = if number.is_some() || flow.protocol_switching { flow.packet_time } else { flow.timeout_time };
+        self.write(time, rule, flow.action == Some(Action::Drop), flow.proto, addresses, ports)
+    }
+}
+
+impl Sink for Fast {
+    fn dns_timeout(&mut self, flow: &Flow, rule: &Rule, reverse: bool, _: u64, _: &crate::dns::Message) -> io::Result<()> {
+        self.flow_alert(flow, rule, reverse, None)
+    }
+
+    fn raw(&mut self, flow: &Flow, rule: &Rule, reverse: bool, trigger: Option<crate::stream::Trigger<'_>>) -> io::Result<()> {
+        self.flow_alert(flow, rule, reverse, trigger.map(|t| t.number))
+    }
+
+    fn mqtt(&mut self, item: crate::mqtt::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule {
+            self.flow_alert(item.flow, rule, item.tx.reverse, item.number)?;
+        }
+        Ok(())
+    }
+
+    fn smb(&mut self, item: crate::smb::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule {
+            self.flow_alert(item.flow, rule, item.reverse, item.number)?;
+        }
+        Ok(())
+    }
+
+    fn pgsql(&mut self, item: crate::pgsql::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn rfb(&mut self, item: crate::rfb::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn dcerpc(&mut self, item: crate::dcerpc::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn nfs(&mut self, item: crate::nfs::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn ldap(&mut self, item: crate::ldap::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+    fn enip(&mut self, item: crate::enip::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+    fn modbus(&mut self, item: crate::modbus::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn template(&mut self, item: crate::template::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn dnp3(&mut self, item: crate::dnp3::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule {
+            self.flow_alert(item.flow, rule, !item.tx.is_request, item.wire.map(|w| w.number))?;
+        }
+        Ok(())
+    }
+
+    fn imap(&mut self, item: crate::imap::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn krb(&mut self, item: crate::krb::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn rdp(&mut self, flow: &Flow, reverse: bool, number: Option<u64>,
+           _: &crate::rdp::Transaction, rule: Option<&Rule>) -> io::Result<()> {
+        if let Some(rule) = rule { self.flow_alert(flow, rule, reverse, number)?; }
+        Ok(())
+    }
+
+    fn application_frame(&mut self, item: crate::frames::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn websocket(&mut self, item: crate::websocket::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn pop3(&mut self, item: crate::pop3::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn ike(&mut self, item: crate::ike::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        Ok(())
+    }
+
+    fn quic(&mut self, item: crate::quic::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule {
+            self.flow_alert(item.flow, rule, item.tx.reverse, Some(item.number))?;
+        }
+        Ok(())
+    }
+
+    fn datagram(&mut self, item: crate::datagram::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule {
+            self.flow_alert(item.flow, rule, item.reverse, Some(item.number))?;
+        }
+        Ok(())
+    }
+
+    fn dhcp(&mut self, item: crate::dhcp::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule {
+            self.flow_alert(item.flow, rule, item.reverse, Some(item.number))?;
+        }
+        Ok(())
+    }
+
+    fn sip(&mut self, item: crate::sip::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule {
+            self.flow_alert(item.flow, rule, item.reverse, item.number)?;
+        }
+        Ok(())
+    }
+
+    fn tftp(&mut self, flow: &Flow, number: u64, _: &crate::tftp::Request, rule: Option<&Rule>) -> io::Result<()> {
+        if let Some(rule) = rule { self.flow_alert(flow, rule, false, Some(number))?; }
+        Ok(())
+    }
+
+    fn transfer(&mut self, item: crate::ftp::data::Event<'_>) -> io::Result<()> {
+        if let Some((rule, reverse)) = item.alert {
+            self.flow_alert(item.flow, rule, reverse, item.number)?;
+        }
+        Ok(())
+    }
+
+    fn ftp(&mut self, item: crate::ftp::Event<'_>) -> io::Result<()> {
+        if let Some((rule, reverse)) = item.alert {
+            self.flow_alert(item.flow, rule, reverse, item.number)?;
+        }
+        Ok(())
+    }
+
+    fn smtp(&mut self, item: crate::smtp::Event<'_>) -> io::Result<()> {
+        if let Some((rule, reverse)) = item.alert {
+            self.flow_alert(item.flow, rule, reverse, item.number)?;
+        }
+        Ok(())
+    }
+
+    fn http2(&mut self, item: crate::http2::Event<'_>) -> io::Result<()> {
+        if let Some((rule, reverse)) = item.alert {
+            self.flow_alert(item.flow, rule, reverse, item.number)?;
+        }
+        Ok(())
+    }
+
+    fn ssh(&mut self, flow: &Flow, number: Option<u64>, alert: Option<(&Rule, bool)>,
+           _: Option<&crate::ssh::Frame>) -> io::Result<()> {
+        if let Some((rule, reverse)) = alert { self.flow_alert(flow, rule, reverse, number)?; }
+        Ok(())
+    }
+
+    fn tls(&mut self, item: crate::tls::Event<'_>) -> io::Result<()> {
+        if let Some((rule, dir)) = item.alert {
+            self.flow_alert(item.flow, rule, dir == 1, item.number)?;
+        }
+        Ok(())
+    }
+
+    fn http(&mut self, item: crate::http::Event<'_>) -> io::Result<()> {
+        if let Some(rule) = item.rule {
+            self.flow_alert(item.flow, rule, item.reverse, item.number)?;
+        }
+        Ok(())
+    }
+
+    fn alert(&mut self, item: Alert<'_>) -> io::Result<()> {
+        let p = item.packet;
+        let ports = if p.proto.is_icmp() { [p.header[0].into(), p.header[1].into()] } else { p.ports };
+        self.write(item.time, item.rule, item.blocked, p.proto, [p.src, p.dst], ports)
+    }
+
+    fn stats(&mut self, _: DateTime<Utc>, _: &Stats) -> io::Result<()> { Ok(()) }
+    fn flow(&mut self, _: &Flow) -> io::Result<()> { Ok(()) }
+    fn flush(&mut self) -> io::Result<()> { self.file.flush() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_file_limit_counts_only_competing_writers() {
+        let mut hits = 0;
+        assert!(FileLimit::default().retain(&mut hits).is_none());
+        assert_eq!(hits, 0);
+        let limit = FileLimit { max: 1, ..Default::default() };
+        let first = limit.retain(&mut hits).unwrap();
+        let mut other = 0;
+        std::thread::scope(|threads| {
+            threads.spawn(|| assert!(limit.retain(&mut other).is_none()));
+        });
+        assert_eq!((hits, other), (0, 1));
+        assert_eq!(limit.open.load(Ordering::Relaxed), 1);
+        drop(first);
+        assert!(limit.retain(&mut other).is_some());
+        assert_eq!(other, 1);
+        assert_eq!(limit.open.load(Ordering::Relaxed), 0);
+    }
+}

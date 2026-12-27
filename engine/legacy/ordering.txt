@@ -1,0 +1,112 @@
+# SCSigOrderingTest02
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; rev:4; sid:1;)
+drop tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; rev:4; sid:2;)
+drop tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; pcre:"/220[- ]/"; rev:4; sid:3;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; flowvar:http_host,"www.oisf.net"; rev:4; priority:1; sid:4;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; rev:4; priority:1; sid:5;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering"; pcre:"/^User-Agent: (?P<flow_http_host>.*)\r\n/m"; content:"220"; offset:10; depth:4; rev:4; priority:3; sid:6;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; pcre:"/220[- ]/"; rev:4; priority:3; sid:7;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; sid:8;)
+drop tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; pcre:"/^User-Agent: (?P<pkt_http_host>.*)\r\n/m"; rev:4; priority:3; flowbits:set,TEST.one; flowbits:noalert; sid:9;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:3; sid:10;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; sid:11;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; sid:12;)
+drop tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; rev:4; pktvar:http_host,"www.oisf.net"; priority:2; flowbits:isnotset,TEST.two; sid:13;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; flowbits:set,TEST.two; sid:14;)
+
+# SCSigOrderingTest03
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; rev:4; priority:3; sid:1;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; sid:2;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; pcre:"/^User-Agent: (?P<flow_http_host>.*)\r\n/m"; flowbits:unset,TEST.one; rev:4; priority:2; sid:3;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:0; depth:4; pcre:"/^User-Agent: (?P<pkt_http_host>.*)\r\n/m"; flowbits:isset,TEST.one; rev:4; priority:1; sid:4;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; priority:2; sid:5;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; flowbits:isnotset,TEST.one; pcre:"/^User-Agent: (?P<flow_http_host>.*)\r\n/m"; rev:4; sid:6;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; pcre:"/220[- ]/"; flowbits:unset,TEST.one; rev:4; priority:3; sid:7;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; pcre:"/220[- ]/"; flowbits:unset,TEST.one; rev:4; priority:1; pktvar:http_host,"www.oisf.net"; sid:8;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; rev:4; flowbits:set,TEST.one; flowbits:noalert; pktvar:http_host,"www.oisf.net"; sid:9;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:3; sid:10;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; sid:11;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; sid:12;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; rev:4; flowbits:isnotset,TEST.one; sid:13;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; rev:4; flowbits:set,TEST.one; sid:14;)
+
+# SCSigOrderingTest04
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; rev:4; sid:1;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; pcre:"/^User-Agent: (?P<flow_http_host>.*)\r\n/m"; content:"220"; offset:10; rev:4; priority:3; sid:2;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; pcre:"/^User-Agent: (?P<flow_http_host>.*)\r\n/m"; rev:4; priority:3; sid:3;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; pcre:"/^User-Agent: (?P<flow_http_host>.*)\r\n/m"; rev:4; priority:3; flowvar:http_host,"www.oisf.net"; sid:4;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/^User-Agent: (?P<pkt_http_host>.*)\r\n/m"; pcre:"/220[- ]/"; rev:4; priority:3; sid:5;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/^User-Agent: (?P<pkt_http_host>.*)\r\n/m"; pktvar:http_host,"www.oisf.net"; rev:4; priority:1; sid:6;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; flowvar:http_host,"www.oisf.net"; pktvar:http_host,"www.oisf.net"; priority:1; sid:7;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; flowvar:http_host,"www.oisf.net"; sid:8;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; flowvar:http_host,"www.oisf.net"; sid:9;)
+
+# SCSigOrderingTest05
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; rev:4; sid:1;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; pcre:"/^User-Agent: (?P<pkt_http_host>.*)\r\n/m"; content:"220"; offset:10; rev:4; priority:3; sid:2;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; pcre:"/^User-Agent: (?P<pkt_http_host>.*)\r\n/m"; rev:4; priority:3; sid:3;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; pcre:"/^User-Agent: (?P<pkt_http_host>.*)\r\n/m"; rev:4; priority:3; pktvar:http_host,"www.oisf.net"; sid:4;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:3; sid:5;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; sid:6;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; pktvar:http_host,"www.oisf.net"; sid:7;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; pktvar:http_host,"www.oisf.net"; sid:8;)
+
+# SCSigOrderingTest06
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; rev:4; sid:1;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; rev:4; priority:2; sid:2;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; rev:4; priority:3; sid:3;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:10; depth:4; rev:4; priority:2; sid:4;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; sid:5;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:1; sid:6;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; sid:7;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; sid:8;)
+
+# SCSigOrderingTest07
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; sid:1; rev:4;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:10; sid:2; rev:4; priority:2;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:10; depth:4; sid:3; rev:4; priority:3;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:10; depth:4; sid:4; rev:4; priority:2;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; sid:5; rev:4; priority:2;)
+drop tcp any !21:902 -> any any (msg:"Testing sigordering drop"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; sid:6; rev:4; priority:1;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering reject"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; sid:7; rev:4; priority:2;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; sid:8; rev:4; priority:2;)
+
+# SCSigOrderingTest08
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; sid:1; rev:4;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:10; sid:2; rev:4; priority:2;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:10; depth:4; sid:3; rev:4; priority:3;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:10; depth:4; sid:4; rev:4; priority:2;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; sid:5; rev:4; priority:2;)
+reject tcp any !21:902 -> any any (msg:"Testing sigordering drop"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; sid:6; rev:4; priority:1;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering reject"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; sid:7; rev:4;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; sid:8; rev:4; priority:2;)
+
+# SCSigOrderingTest09
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; sid:1;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:10; priority:2; sid:2;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:10; depth:4; priority:3; sid:3;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:10; depth:4; rev:4; priority:2; sid:4;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; sid:5;)
+drop tcp any !21:902 -> any any (msg:"Testing sigordering drop"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:1; sid:6;)
+drop tcp any !21:902 -> any any (msg:"Testing sigordering reject"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; sid:7;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; sid:8;)
+
+# SCSigOrderingTest10
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:0; depth:4; pcre:"/220[- ]/"; rev:4; sid:1;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:10; rev:4; priority:2; sid:2;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:10; depth:4; rev:4; priority:3; sid:3;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:10; depth:4; rev:4; priority:2; sid:4;)
+pass tcp any !21:902 -> any any (msg:"Testing sigordering pass"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; sid:5;)
+drop tcp any !21:902 -> any any (msg:"Testing sigordering drop"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:1; sid:6;)
+drop tcp any !21:902 -> any any (msg:"Testing sigordering reject"; content:"220"; offset:11; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; sid:7;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering alert"; content:"220"; offset:12; depth:4; pcre:"/220[- ]/"; rev:4; priority:2; sid:8;)
+
+# SCSigOrderingTest11
+alert tcp any !21:902 -> any any (msg:"Testing sigordering set"; flowbits:isnotset,myflow1; rev:4; sid:1;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering unset"; flowbits:unset,myflow2; rev:4; sid:2;)
+alert tcp any !21:902 -> any any (msg:"Testing sigordering unset"; flowbits:isset, myflow1; flowbits:unset,myflow2; rev:4; priority:3; sid:3;)
+
+# SCSigOrderingTest13
+alert tcp any any -> any any (flowbits:isset,bit1; flowbits:set,bit2; flowbits:set,bit3; sid:6;)
+alert tcp any any -> any any (flowbits:set,bit1; flowbits:set,bit2; sid:7;)
+alert tcp any any -> any any (flowbits:isset,bit1; flowbits:isset,bit2; flowbits:isset,bit3; sid:5;)

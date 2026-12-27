@@ -21,17 +21,13 @@ pub unsafe extern "C" fn htp_tx_destroy(connp: *mut ConnectionParser, index: usi
 /// When calling this method, you have to ensure that tx is either properly initialized or NULL
 #[no_mangle]
 pub unsafe extern "C" fn htp_tx_normalized_uri(tx: *const Transaction) -> *const Bstr {
-    if (*tx).cfg.decoder_cfg.normalized_uri_include_all {
-        tx.as_ref()
-            .and_then(|tx| tx.complete_normalized_uri.as_ref())
-            .map(|uri| uri as *const Bstr)
-            .unwrap_or(std::ptr::null())
+    let Some(tx) = tx.as_ref() else { return std::ptr::null() };
+    let uri = if tx.cfg.decoder_cfg.normalized_uri_include_all {
+        &tx.complete_normalized_uri
     } else {
-        tx.as_ref()
-            .and_then(|tx| tx.partial_normalized_uri.as_ref())
-            .map(|uri| uri as *const Bstr)
-            .unwrap_or(std::ptr::null())
-    }
+        &tx.partial_normalized_uri
+    };
+    uri.as_ref().map_or(std::ptr::null(), std::ptr::from_ref)
 }
 
 /// Returns the user data associated with this transaction or NULL on error.

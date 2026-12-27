@@ -22,3 +22,4 @@
 pub mod detect;
 pub mod krb5;
 pub mod log;
+mod ticket;

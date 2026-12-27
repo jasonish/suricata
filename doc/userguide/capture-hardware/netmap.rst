@@ -6,31 +6,12 @@ is available as an external module, while in FreeBSD 11+ it is available by
 default.
 
 
-Compiling Suricata
-------------------
+Checking support
+----------------
 
-FreeBSD
-~~~~~~~
-
-On FreeBSD 11 and up, NETMAP is included and enabled by default in the kernel.
-
-To build Suricata with NETMAP, add ``--enable-netmap`` to the configure line.
-The location of the NETMAP includes (/usr/src/sys/net/) does not have to be
-specified.
-
-Linux
-~~~~~
-
-On Linux, NETMAP is not included by default. It can be pulled from github.
-Follow the instructions on installation included in the NETMAP repository.
-
-When NETMAP is installed, add ``--enable-netmap`` to the configure line.
-If the includes are not added to a standard location, the location can
-be specified when configuring Suricata.
-
-Example::
-
-    ./configure --enable-netmap --with-netmap-includes=/usr/local/include/netmap/
+The Cargo build does not provide Netmap capture. Check the Netmap line in
+``suricata --build-info`` before using these interface examples. They
+describe a build with the Netmap backend and matching kernel support.
 
 Starting Suricata
 -----------------

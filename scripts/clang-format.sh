@@ -300,17 +300,13 @@ function RequireProgram {
 }
 
 # Make sure we are running from the top-level git directory.
-# Same approach as for setup-decoder.sh. Good enough.
-# We could probably use git rev-parse --show-toplevel to do so
 function SetTopLevelDir {
-    if [ -e ./src/suricata.c ]; then
-        # Do nothing.
-        true
-    elif [ -e ./suricata.c -o -e ../src/suricata.c ]; then
-        cd ..
-    else
+    local root
+    root=$(git rev-parse --show-toplevel) || Die "Cannot find the repository root."
+    if [ ! -f "$root/Cargo.toml" ] || [ ! -f "$root/engine/lib.rs" ]; then
         Die "This does not appear to be a suricata source directory."
     fi
+    cd "$root" || Die "Cannot enter the repository root."
 }
 
 # print help for given command

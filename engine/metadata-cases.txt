@@ -1,0 +1,14 @@
+eve-alert-metadata-defaults
+eve-alert-metadata-enable-rule
+eve-alert-metadata-off
+eve-metadata-01-alert
+eve-metadata-02-pass
+eve-metadata-03-noalert
+eve-metadata-04-flowvar
+eve-metadata
+detect-bypass-udp
+/bug-8862/bug-8862-01
+/http/http-bytevar-cross-packet
+/transform_json_normalize
+/entropy/entropy-01
+/entropy/entropy-03

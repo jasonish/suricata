@@ -21,25 +21,10 @@ pub const DIR_BOTH: u8 = 0b0000_1100;
 const DIR_TOSERVER: u8 = 0b0000_0100;
 const DIR_TOCLIENT: u8 = 0b0000_1000;
 
-#[repr(C)]
-#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
-pub enum Direction {
-    #[default]
-    ToServer = 0x04,
-    ToClient = 0x08,
-}
+mod value;
+pub use value::Direction;
 
 impl Direction {
-    /// Return true if the direction is to server.
-    pub fn is_to_server(&self) -> bool {
-        matches!(self, Self::ToServer)
-    }
-
-    /// Return true if the direction is to client.
-    pub fn is_to_client(&self) -> bool {
-        matches!(self, Self::ToClient)
-    }
-
     pub fn index(&self) -> usize {
         match self {
             Self::ToClient => 0,
@@ -76,19 +61,5 @@ impl From<u8> for Direction {
 impl From<Direction> for u8 {
     fn from(d: Direction) -> u8 {
         d as u8
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn test_direction() {
-        assert!(Direction::ToServer.is_to_server());
-        assert!(!Direction::ToServer.is_to_client());
-
-        assert!(Direction::ToClient.is_to_client());
-        assert!(!Direction::ToClient.is_to_server());
     }
 }

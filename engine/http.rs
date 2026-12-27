@@ -1,0 +1,2123 @@
+mod frames;
+pub mod swf;
+pub(crate) mod policy;
+#[cfg(test)]
+mod legacy;
+
+use crate::app_proto::App;
+use crate::decode::Packet;
+use crate::driver::{AlertQueue, Sink, Stats};
+use crate::flow::Flow;
+use crate::rules::{BodyHistory, HttpBody, Rule, Selection};
+use crate::driver::Replay;
+use std::io;
+use std::net::SocketAddr;
+use suricata_htp::connection_parser::HtpStreamState;
+use suricata_htp::native::{Session, View};
+use suricata_htp::transaction::{HtpRequestProgress, HtpResponseProgress};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Buffer {
+    Stream, Message(bool), Upload, Filename, Extension, Frame(crate::http2::Section), Start, Names, Protocol, StatusMessage, Field(&'static [u8]),
+    HeaderName, RequestHeader, ResponseHeader, Line, Method, Host, HostRaw, Uri, RawUri, UserAgent, Cookie, Referer, ResponseLine,
+    Status, ContentType, Connection, Server, Headers, RawHeaders, Location, RequestBody, ResponseBody,
+}
+
+impl Buffer {
+    pub fn direction(self) -> Option<bool> {
+        match self {
+            Self::Message(reverse) => Some(reverse),
+            Self::Field(b"accept" | b"accept-language" | b"accept-encoding") |
+            Self::Upload | Self::RequestHeader | Self::Line | Self::Method | Self::Host | Self::HostRaw |
+            Self::Uri | Self::RawUri | Self::UserAgent | Self::Referer | Self::RequestBody => Some(false),
+            Self::Location | Self::ResponseHeader | Self::ResponseLine | Self::Status | Self::StatusMessage |
+            Self::Server | Self::ResponseBody => Some(true),
+            _ => None,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "frame:http1.stream" => Self::Stream,
+            "frame:http1.request" | "frame:request" => Self::Message(false),
+            "frame:http1.response" | "frame:response" => Self::Message(true),
+            "file.name" => Self::Filename,
+            "http.accept" => Self::Field(b"accept"),
+            "http.accept_enc" => Self::Field(b"accept-encoding"),
+            "http.accept_lang" => Self::Field(b"accept-language"),
+            "http.content_len" => Self::Field(b"content-length"),
+            "http.header_names" => Self::Names,
+            "http.start" | "http_start" => Self::Start,
+            "http.protocol" => Self::Protocol,
+            "http.stat_msg" | "http_stat_msg" => Self::StatusMessage,
+            "http2.header_name" => Self::HeaderName,
+            "http.request_header" => Self::RequestHeader,
+            "http.response_header" => Self::ResponseHeader,
+            "http.request_line" | "http_request_line" => Self::Line,
+            "http.method" | "http_method" => Self::Method,
+            "http.host" | "http_host" => Self::Host,
+            "http.host.raw" | "http_raw_host" => Self::HostRaw,
+            "http.uri" | "http_uri" => Self::Uri,
+            "http.uri.raw" | "http_raw_uri" => Self::RawUri,
+            "http.user_agent" | "http_user_agent" => Self::UserAgent,
+            "http.cookie" | "http_cookie" => Self::Cookie,
+            "http.referer" => Self::Referer,
+            "http.response_line" | "http_response_line" => Self::ResponseLine,
+            "http.stat_code" | "http_stat_code" => Self::Status,
+            "http.content_type" => Self::ContentType,
+            "http.connection" => Self::Connection,
+            "http.header" | "http_header" => Self::Headers,
+            "http.header.raw" | "http_raw_header" => Self::RawHeaders,
+            "http.location" => Self::Location,
+            "http.request_body" | "http_client_body" => Self::RequestBody,
+            "http.response_body" | "http_server_body" | "file.data" | "file_data" => Self::ResponseBody,
+            "http.server" => Self::Server,
+            _ => return None,
+        })
+    }
+
+    pub fn get(self, tx: View<'_>, reverse: bool, limits: [usize; 2]) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let value = match (self, reverse) {
+            (Self::Filename | Self::Extension, _) => {
+                if (if reverse { tx.length() } else { tx.request_length() }) == 0 { return None }
+                let path = filename(tx, reverse)?;
+                if self == Self::Filename { return Some(path) }
+                let offset = path.iter().rposition(|&b| b == b'.')?;
+                return Some(std::borrow::Cow::Owned(path[offset + 1..].to_vec()));
+            }
+            (Self::Message(dir), _) if dir == reverse => tx.frame(reverse)
+                .filter(|frame| frame.length == frame.data.len()).map(|frame| frame.data.as_slice()),
+            (Self::Protocol, false) => tx.protocol(),
+            (Self::Protocol, true) => tx.response_protocol(),
+            (Self::RawHeaders, _) => tx.raw_headers(reverse),
+            (Self::Location, true) => tx.response_header(b"location"),
+            (Self::StatusMessage, true) => tx.response_message(),
+            (Self::Field(key), false) => tx.request_header(key),
+            (Self::Field(key), true) => tx.response_header(key),
+            (Self::Start, _) => {
+                let mut start = if reverse { tx.response_line()? } else { tx.line()? }.to_vec();
+                start.extend_from_slice(b"\r\n");
+                let headers = tx.headers(reverse);
+                if !headers.is_empty() {
+                    start.extend_from_slice(&headers);
+                    start.extend_from_slice(b"\r\n");
+                }
+                return Some(std::borrow::Cow::Owned(start));
+            }
+            (Self::Names, _) => {
+                let mut names = b"\r\n".to_vec();
+                for (name, _) in tx.fields(reverse) {
+                    names.extend_from_slice(name);
+                    names.extend_from_slice(b"\r\n");
+                }
+                names.extend_from_slice(b"\r\n");
+                return Some(std::borrow::Cow::Owned(names));
+            }
+            (Self::Headers, _) => {
+                // Only the normalized http.header buffer excludes cookies.
+                let cookie = if reverse { b"set-cookie".as_slice() } else { b"cookie" };
+                let mut headers = Vec::new();
+                for (key, value) in tx.fields(reverse) {
+                    if key.eq_ignore_ascii_case(cookie) { continue }
+                    headers.extend_from_slice(key);
+                    headers.extend_from_slice(b": ");
+                    headers.extend_from_slice(value);
+                    headers.extend_from_slice(b"\r\n");
+                }
+                return (!headers.is_empty()).then_some(std::borrow::Cow::Owned(headers))
+            }
+            (Self::Upload | Self::RequestBody, false) | (Self::ResponseBody, true) =>
+                Some(tx.inspection_body(reverse, limits[usize::from(reverse)])),
+            (Self::Line, false) => tx.line(),
+            (Self::Method, false) => tx.method(),
+            (Self::Host, false) => tx.host(),
+            (Self::HostRaw, false) => tx.raw_host(),
+            (Self::Uri, false) => tx.uri().or_else(|| tx.raw_uri()),
+            (Self::RawUri, false) => tx.raw_uri(),
+            (Self::UserAgent, false) => tx.request_header(b"user-agent"),
+            (Self::Cookie, false) => tx.request_header(b"cookie"),
+            (Self::Cookie, true) => tx.response_header(b"set-cookie"),
+            (Self::Referer, false) => tx.request_header(b"referer"),
+            (Self::ResponseLine, true) => tx.response_line(),
+            (Self::Status, true) => tx.status_text(),
+            (Self::Server, true) => tx.response_header(b"server"),
+            (Self::Connection, true) => tx.response_header(b"connection"),
+            (Self::Connection, false) => tx.request_header(b"connection"),
+            (Self::ContentType, true) => tx.response_header(b"content-type"),
+            (Self::ContentType, false) => tx.request_header(b"content-type"),
+            _ => None,
+        };
+        value.map(std::borrow::Cow::Borrowed)
+    }
+}
+
+use suricata_htp::log::HtpLogCode;
+
+const EVENTS: &[(&str, HtpLogCode)] = &[
+    ("UNKNOWN_ERROR", HtpLogCode::UNKNOWN),
+    ("GZIP_DECOMPRESSION_FAILED", HtpLogCode::GZIP_DECOMPRESSION_FAILED),
+    ("REQUEST_FIELD_MISSING_COLON", HtpLogCode::REQUEST_FIELD_MISSING_COLON),
+    ("RESPONSE_FIELD_MISSING_COLON", HtpLogCode::RESPONSE_FIELD_MISSING_COLON),
+    ("INVALID_REQUEST_CHUNK_LEN", HtpLogCode::INVALID_REQUEST_CHUNK_LEN),
+    ("INVALID_RESPONSE_CHUNK_LEN", HtpLogCode::INVALID_RESPONSE_CHUNK_LEN),
+    ("INVALID_TRANSFER_ENCODING_VALUE_IN_REQUEST", HtpLogCode::INVALID_TRANSFER_ENCODING_VALUE_IN_REQUEST),
+    ("INVALID_TRANSFER_ENCODING_VALUE_IN_RESPONSE", HtpLogCode::INVALID_TRANSFER_ENCODING_VALUE_IN_RESPONSE),
+    ("INVALID_CONTENT_LENGTH_FIELD_IN_REQUEST", HtpLogCode::INVALID_CONTENT_LENGTH_FIELD_IN_REQUEST),
+    ("INVALID_CONTENT_LENGTH_FIELD_IN_RESPONSE", HtpLogCode::INVALID_CONTENT_LENGTH_FIELD_IN_RESPONSE),
+    ("DUPLICATE_CONTENT_LENGTH_FIELD_IN_REQUEST", HtpLogCode::DUPLICATE_CONTENT_LENGTH_FIELD_IN_REQUEST),
+    ("DUPLICATE_CONTENT_LENGTH_FIELD_IN_RESPONSE", HtpLogCode::DUPLICATE_CONTENT_LENGTH_FIELD_IN_RESPONSE),
+    ("100_CONTINUE_ALREADY_SEEN", HtpLogCode::CONTINUE_ALREADY_SEEN),
+    ("UNABLE_TO_MATCH_RESPONSE_TO_REQUEST", HtpLogCode::UNABLE_TO_MATCH_RESPONSE_TO_REQUEST),
+    ("INVALID_SERVER_PORT_IN_REQUEST", HtpLogCode::INVALID_SERVER_PORT_IN_REQUEST),
+    ("INVALID_AUTHORITY_PORT", HtpLogCode::INVALID_AUTHORITY_PORT),
+    ("REQUEST_HEADER_INVALID", HtpLogCode::REQUEST_HEADER_INVALID),
+    ("RESPONSE_HEADER_INVALID", HtpLogCode::RESPONSE_HEADER_INVALID),
+    ("MISSING_HOST_HEADER", HtpLogCode::MISSING_HOST_HEADER),
+    ("HOST_HEADER_AMBIGUOUS", HtpLogCode::HOST_HEADER_AMBIGUOUS),
+    ("INVALID_REQUEST_FIELD_FOLDING", HtpLogCode::INVALID_REQUEST_FIELD_FOLDING),
+    ("INVALID_RESPONSE_FIELD_FOLDING", HtpLogCode::INVALID_RESPONSE_FIELD_FOLDING),
+    ("REQUEST_FIELD_TOO_LONG", HtpLogCode::REQUEST_FIELD_TOO_LONG),
+    ("RESPONSE_FIELD_TOO_LONG", HtpLogCode::RESPONSE_FIELD_TOO_LONG),
+    ("REQUEST_LINE_INVALID", HtpLogCode::REQUEST_LINE_INVALID),
+    ("REQUEST_BODY_UNEXPECTED", HtpLogCode::REQUEST_BODY_UNEXPECTED),
+    ("RESPONSE_BODY_UNEXPECTED", HtpLogCode::RESPONSE_BODY_UNEXPECTED),
+    ("REQUEST_SERVER_PORT_TCP_PORT_MISMATCH", HtpLogCode::REQUEST_SERVER_PORT_TCP_PORT_MISMATCH),
+    ("REQUEST_URI_HOST_INVALID", HtpLogCode::URI_HOST_INVALID),
+    ("REQUEST_HEADER_HOST_INVALID", HtpLogCode::HEADER_HOST_INVALID),
+    ("REQUEST_AUTH_UNRECOGNIZED", HtpLogCode::AUTH_UNRECOGNIZED),
+    ("REQUEST_HEADER_REPETITION", HtpLogCode::REQUEST_HEADER_REPETITION),
+    ("RESPONSE_HEADER_REPETITION", HtpLogCode::RESPONSE_HEADER_REPETITION),
+    ("DOUBLE_ENCODED_URI", HtpLogCode::DOUBLE_ENCODED_URI),
+    ("URI_DELIM_NON_COMPLIANT", HtpLogCode::URI_DELIM_NON_COMPLIANT),
+    ("METHOD_DELIM_NON_COMPLIANT", HtpLogCode::METHOD_DELIM_NON_COMPLIANT),
+    ("REQUEST_LINE_LEADING_WHITESPACE", HtpLogCode::REQUEST_LINE_LEADING_WHITESPACE),
+    ("TOO_MANY_ENCODING_LAYERS", HtpLogCode::TOO_MANY_ENCODING_LAYERS),
+    ("REQUEST_TOO_MANY_LZMA_LAYERS", HtpLogCode::REQUEST_TOO_MANY_LZMA_LAYERS),
+    ("RESPONSE_TOO_MANY_LZMA_LAYERS", HtpLogCode::RESPONSE_TOO_MANY_LZMA_LAYERS),
+    ("ABNORMAL_CE_HEADER", HtpLogCode::ABNORMAL_CE_HEADER),
+    ("RESPONSE_MULTIPART_BYTERANGES", HtpLogCode::RESPONSE_MULTIPART_BYTERANGES),
+    ("RESPONSE_ABNORMAL_TRANSFER_ENCODING", HtpLogCode::RESPONSE_ABNORMAL_TRANSFER_ENCODING),
+    ("RESPONSE_CHUNKED_OLD_PROTO", HtpLogCode::RESPONSE_CHUNKED_OLD_PROTO),
+    ("RESPONSE_INVALID_PROTOCOL", HtpLogCode::RESPONSE_INVALID_PROTOCOL),
+    ("RESPONSE_INVALID_STATUS", HtpLogCode::RESPONSE_INVALID_STATUS),
+    ("REQUEST_LINE_INCOMPLETE", HtpLogCode::REQUEST_LINE_INCOMPLETE),
+    ("PROTOCOL_CONTAINS_EXTRA_DATA", HtpLogCode::PROTOCOL_CONTAINS_EXTRA_DATA),
+    ("CONTENT_LENGTH_EXTRA_DATA_START", HtpLogCode::CONTENT_LENGTH_EXTRA_DATA_START),
+    ("CONTENT_LENGTH_EXTRA_DATA_END", HtpLogCode::CONTENT_LENGTH_EXTRA_DATA_END),
+    ("SWITCHING_PROTO_WITH_CONTENT_LENGTH", HtpLogCode::SWITCHING_PROTO_WITH_CONTENT_LENGTH),
+    ("DEFORMED_EOL", HtpLogCode::DEFORMED_EOL),
+    ("PARSER_STATE_ERROR", HtpLogCode::PARSER_STATE_ERROR),
+    ("MISSING_OUTBOUND_TRANSACTION_DATA", HtpLogCode::MISSING_OUTBOUND_TRANSACTION_DATA),
+    ("MISSING_INBOUND_TRANSACTION_DATA", HtpLogCode::MISSING_INBOUND_TRANSACTION_DATA),
+    ("ZERO_LENGTH_DATA_CHUNKS", HtpLogCode::ZERO_LENGTH_DATA_CHUNKS),
+    ("REQUEST_LINE_UNKNOWN_METHOD", HtpLogCode::REQUEST_LINE_UNKNOWN_METHOD),
+    ("REQUEST_LINE_UNKNOWN_METHOD_NO_PROTOCOL", HtpLogCode::REQUEST_LINE_UNKNOWN_METHOD_NO_PROTOCOL),
+    ("REQUEST_LINE_UNKNOWN_METHOD_INVALID_PROTOCOL", HtpLogCode::REQUEST_LINE_UNKNOWN_METHOD_INVALID_PROTOCOL),
+    ("REQUEST_LINE_MISSING_PROTOCOL", HtpLogCode::REQUEST_LINE_NO_PROTOCOL),
+    ("RESPONSE_LINE_INVALID_PROTOCOL", HtpLogCode::RESPONSE_LINE_INVALID_PROTOCOL),
+    ("RESPONSE_LINE_INVALID_RESPONSE_STATUS", HtpLogCode::RESPONSE_LINE_INVALID_RESPONSE_STATUS),
+    ("RESPONSE_BODY_INTERNAL_ERROR", HtpLogCode::RESPONSE_BODY_INTERNAL_ERROR),
+    ("REQUEST_BODY_DATA_CALLBACK_ERROR", HtpLogCode::REQUEST_BODY_DATA_CALLBACK_ERROR),
+    ("RESPONSE_INVALID_EMPTY_NAME", HtpLogCode::RESPONSE_INVALID_EMPTY_NAME),
+    ("REQUEST_INVALID_EMPTY_NAME", HtpLogCode::REQUEST_INVALID_EMPTY_NAME),
+    ("RESPONSE_INVALID_LWS_AFTER_NAME", HtpLogCode::RESPONSE_INVALID_LWS_AFTER_NAME),
+    ("RESPONSE_HEADER_NAME_NOT_TOKEN", HtpLogCode::RESPONSE_HEADER_NAME_NOT_TOKEN),
+    ("REQUEST_INVALID_LWS_AFTER_NAME", HtpLogCode::REQUEST_INVALID_LWS_AFTER_NAME),
+    ("LZMA_DECOMPRESSION_DISABLED", HtpLogCode::LZMA_DECOMPRESSION_DISABLED),
+    ("CONNECTION_ALREADY_OPEN", HtpLogCode::CONNECTION_ALREADY_OPEN),
+    ("COMPRESSION_BOMB_DOUBLE_LZMA", HtpLogCode::COMPRESSION_BOMB_DOUBLE_LZMA),
+    ("INVALID_CONTENT_ENCODING", HtpLogCode::INVALID_CONTENT_ENCODING),
+    ("INVALID_GAP", HtpLogCode::INVALID_GAP),
+    ("REQUEST_CHUNK_EXTENSION", HtpLogCode::REQUEST_CHUNK_EXTENSION),
+    ("RESPONSE_CHUNK_EXTENSION", HtpLogCode::RESPONSE_CHUNK_EXTENSION),
+    ("LZMA_MEMLIMIT_REACHED", HtpLogCode::LZMA_MEMLIMIT_REACHED),
+    ("COMPRESSION_BOMB", HtpLogCode::COMPRESSION_BOMB),
+    ("COMPRESSION_BOMB_LIMIT_REACHED", HtpLogCode::COMPRESSION_BOMB_LIMIT_REACHED),
+    ("REQUEST_TOO_MANY_HEADERS", HtpLogCode::REQUEST_TOO_MANY_HEADERS),
+    ("RESPONSE_TOO_MANY_HEADERS", HtpLogCode::RESPONSE_TOO_MANY_HEADERS),
+];
+
+const FILENAME_LIMIT: usize = 4096;
+const RANGE_INVALID: u8 = 4;
+const FILE_NAME_TOO_LONG: u8 = 8;
+const TOO_MANY_WARNINGS: u8 = 16;
+
+// Transaction events generated by the file/MIME handlers and the
+// connection message counter, outside the HTP log-code namespace.
+const EXTRA_EVENTS: &[(&str, u8)] = &[
+    ("MULTIPART_INVALID_HEADER", crate::mime::MIME_EVENT_FLAG_INVALID_HEADER as u8),
+    ("MULTIPART_NO_FILEDATA", crate::mime::MIME_EVENT_FLAG_NO_FILEDATA as u8),
+    ("RANGE_INVALID", RANGE_INVALID),
+    ("FILE_NAME_TOO_LONG", FILE_NAME_TOO_LONG),
+    ("TOO_MANY_WARNINGS", TOO_MANY_WARNINGS),
+    // Retained in the reference table for historical rules.
+    ("MULTIPART_GENERIC_ERROR", 32),
+];
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExtraEvents(u8);
+
+#[derive(Clone, Copy)]
+pub struct Inspection<'a> {
+    pub whole: Option<&'a crate::ranges::Complete>,
+    pub swf: Option<swf::Settings>,
+    pub body_start: usize,
+    pub extra: ExtraEvents,
+    pub parts: Option<&'a [crate::multipart::Part<'a>]>,
+    pub file_data: Option<&'a [crate::multipart::Part<'a>]>,
+}
+
+impl Inspection<'_> {
+    // Walk a superset of the instances presented to matches_http_file.
+    // Multipart cursors are per signature, so search every part here.
+    // Complete range files and decoded SWF data have independent cursors.
+    pub(crate) fn search_body(self, field: Buffer, tx: View<'_>, reverse: bool,
+                              limits: [usize; 2], digests: &Digests,
+                              search: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        if !reverse && matches!(field, Buffer::Upload | Buffer::ResponseBody) {
+            if let Some(parts) = self.parts {
+                // An upload selector always binds a part when the multipart
+                // parser is active. It cannot match the envelope as well.
+                return parts.iter().all(|part| search(part.data))
+            }
+        }
+        // file.data without an explicit direction is indexed with the
+        // response body. It can also inspect a non-multipart upload.
+        if field.direction() != Some(reverse) &&
+                (reverse || field != Buffer::ResponseBody || !upload_method(tx)) { return true }
+        let limit = limits[usize::from(reverse)];
+        let mut visit = |tx: View<'_>, digests: &Digests, start: usize| {
+            if reverse {
+                if let Some(bytes) = self.swf.and_then(|cfg| digests.decompressed(cfg, tx, limit)) {
+                    return search(bytes)
+                }
+            }
+            tx.inspection_body(reverse, limit).get(start..).is_none_or(&mut *search)
+        };
+        visit(tx, digests, self.body_start) && self.whole.filter(|_| reverse)
+            .is_none_or(|file| visit(tx.with_response_file(file), digests.whole(), 0))
+    }
+}
+
+impl ExtraEvents {
+    pub fn collect(tx: View<'_>, warnings: u32) -> Self {
+        let mut events = warnings as u8;
+        if tx.length() > 0 &&
+                tx.response_header(b"content-range").is_some_and(crate::ranges::invalid) {
+            events |= RANGE_INVALID;
+        }
+        if [false, true].into_iter().any(|reverse| {
+            let size = if reverse { tx.length() } else { tx.request_length() };
+            size > 0 && (tx.raw_uri().is_some_and(|u| u.len() > FILENAME_LIMIT) ||
+                (reverse && tx.response_header(b"content-disposition").is_some_and(|h| h.len() > FILENAME_LIMIT))) &&
+                original_filename(tx, reverse).is_some_and(|n| n.len() > FILENAME_LIMIT)
+        }) {
+            events |= FILE_NAME_TOO_LONG;
+        }
+        if tx.warning_limit().is_some() { events |= TOO_MANY_WARNINGS; }
+        Self(events)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum EventCode {
+    Htp(HtpLogCode),
+    Extra(u8),
+    FailedProtocolChange,
+}
+
+impl EventCode {
+    pub fn matches(self, flow: &Flow, tx: View<'_>, extra: ExtraEvents) -> bool {
+        match self {
+            Self::Extra(mask) => extra.0 & mask != 0,
+            Self::Htp(code) => tx.events().contains(&code),
+            Self::FailedProtocolChange => flow.detection.failed_change.is_some() && h2c(tx),
+        }
+    }
+}
+
+pub fn event(name: &str) -> Option<EventCode> {
+    let name = name.strip_prefix("http.")?;
+    if name.eq_ignore_ascii_case("failed_protocol_change") { return Some(EventCode::FailedProtocolChange) }
+    EVENTS.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, code)| EventCode::Htp(*code))
+        .or_else(|| EXTRA_EVENTS.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, mask)| EventCode::Extra(*mask)))
+}
+
+pub fn connected(tx: View<'_>) -> bool {
+    tx.method() == Some(b"CONNECT") && tx.status().is_some_and(|n| (200..300).contains(&n)) &&
+        tx.progress().1 >= HtpResponseProgress::BODY
+}
+
+pub fn websocket_upgrade(tx: View<'_>) -> bool {
+    tx.status() == Some(101) && tx.response_header(b"upgrade").is_some_and(|v| v.eq_ignore_ascii_case(b"websocket"))
+}
+
+pub fn h2c(tx: View<'_>) -> bool {
+    tx.status() == Some(101) && tx.response_header(b"upgrade").is_some_and(|v| v.eq_ignore_ascii_case(b"h2c"))
+}
+
+pub(crate) fn upload_method(tx: View<'_>) -> bool {
+    matches!(tx.method(), Some(b"POST" | b"PUT"))
+}
+
+pub fn filename(tx: View<'_>, reverse: bool) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if !tx.file_available(reverse) { return None }
+    let mut name = original_filename(tx, reverse)?;
+    if name.len() > FILENAME_LIMIT { name.to_mut().truncate(FILENAME_LIMIT); }
+    Some(name)
+}
+
+// The HTTP/1 response handler uses its own Content-Disposition grammar.
+// Unlike MIME it looks for a literal filename= parameter, keeps escapes,
+// and includes a final semicolon in the last token.
+fn disposition_filename(header: &[u8]) -> Option<&[u8]> {
+    const KEY: &[u8] = b"filename=";
+    let line = header.trim_ascii_start();
+    let mut start = 0;
+    let mut quoted = false;
+    for (i, &byte) in line.iter().enumerate().skip(1) {
+        let escaped = line[i - 1] == b'\\';
+        if !escaped && byte == b'"' { quoted = !quoted; }
+        let last = i + 1 == line.len();
+        if quoted || (!last && (escaped || byte != b';')) { continue }
+        let token = line[start..i + usize::from(last)].trim_ascii_start();
+        start = i + 1;
+        if token.len() > KEY.len() && token[..KEY.len()].eq_ignore_ascii_case(KEY) {
+            let value = &token[KEY.len()..];
+            let value = value.strip_prefix(b"\"").unwrap_or(value);
+            return Some(value.strip_suffix(b"\"").unwrap_or(value))
+        }
+    }
+    None
+}
+
+fn original_filename(tx: View<'_>, reverse: bool) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if let Some(name) = tx.response_header(b"content-disposition").filter(|_| reverse)
+        .and_then(disposition_filename) {
+        return Some(std::borrow::Cow::Borrowed(name));
+    }
+    // Use the same parsed path as htp_tx_parsed_uri. The configured
+    // decoder already applied path transformations and percent decoding.
+    tx.path().map(std::borrow::Cow::Borrowed)
+}
+
+#[derive(Clone, Copy)]
+pub struct Event<'a> {
+    pub flow: &'a Flow,
+    pub tx: View<'a>,
+    pub frame: Option<frames::Alert<'a>>,
+    pub id: usize,
+    pub number: Option<u64>,
+    pub rule: Option<&'a Rule>,
+    pub reverse: bool,
+    pub part: Option<&'a crate::multipart::Part<'a>>,
+    pub file: bool,
+    /// A deferred timeout alert runs while the parser is detached from the flow.
+    pub file_expired: bool,
+    pub file_sids: &'a [u32],
+    pub stored: Option<crate::ranges::Stored>,
+    pub whole: Option<&'a crate::ranges::Complete>,
+    pub payload: Option<&'a [u8]>,
+    pub wire: Option<crate::decoder_events::Wire<'a>>,
+}
+
+pub(crate) struct Entity<'a> {
+    pub size: u64,
+    pub matches: &'a [u32],
+    pub complete: bool,
+    pub gaps: bool,
+    pub clipped: bool,
+    pub truncated: bool,
+}
+
+impl<'a> Event<'a> {
+    /// A peer FIN can close a file one packet before its first
+    /// response-side inspection. At that point only a forced lookup
+    /// can supply its type. A later alert still sees the inspected file.
+    fn magic_db(&self) -> Option<&'a str> {
+        let db = self.flow.file_magic[usize::from(self.reverse)].as_deref()?;
+        if self.file && self.reverse && self.number.is_some() &&
+                self.flow.http.as_ref().is_some_and(|s| s.inspected_files <= self.id &&
+                    !s.hook_progress[1].is_some_and(|(id, phase, bytes)|
+                        id == self.id && phase >= 3 && bytes >= 512)) {
+            return None
+        }
+        Some(db)
+    }
+
+    pub(crate) fn file_type(&self, data: &[u8], complete: bool) -> Option<String> {
+        if self.part.is_none() {
+            if let Some(name) = self.flow.http.as_ref().and_then(|s| s.file_types.get(&self.id))
+                    .and_then(|names| names[usize::from(self.reverse)].as_ref()) {
+                return Some(name.to_string())
+            }
+        }
+        magic(self.magic_db()?, data, complete)
+    }
+
+    /// Use the same file boundary for EVE, storage metadata and Lua.
+    /// Completion of the HTTP message alone does not imply that every
+    /// byte reached the file tracker.
+    pub(crate) fn entity(&self) -> Entity<'a> {
+        let Event { flow, tx, id, reverse, file, file_sids, .. } = *self;
+        let size = tx.file_length(reverse);
+        let matches = flow.http.as_ref().map_or(&[][..], |s| s.scope_matches(id, reverse));
+        let complete = tx.file_complete(reverse);
+        // A gap in a missing response line is an anomaly, but HTP
+        // has yet to open the file and deliver a body gap.
+        let gaps = tx.has_gap(reverse) && (!reverse || tx.response_protocol().is_some());
+        let body_limit = flow.http_limits[usize::from(reverse)];
+        let limit = (body_limit as u64).saturating_add(if reverse { tx.response_file_gaps() } else { 0 });
+        // Forced output alone cannot extend the file past the configured
+        // limit. Only a storage rule can request the extra body bytes.
+        let clipped = size > limit && file_sids.is_empty() && !tx.selected_file(reverse);
+        // Timeout alerts are emitted after the final file callback.
+        // An incomplete entity can no longer receive any more data.
+        let truncated = file || self.number.is_none() ||
+            (clipped && (!matches.is_empty() || tx.past_body_limit(reverse, body_limit))) ||
+            (gaps && (complete || tx.past_body_limit(reverse, body_limit)));
+        let size = if clipped { limit } else { size };
+        // A compressed entity can cross the body limit in the
+        // final callback, after its entire message was delivered.
+        let complete = complete && !gaps && (!clipped ||
+            !tx.past_body_limit(reverse, body_limit));
+        Entity { size, matches, complete, gaps, clipped, truncated }
+    }
+
+    // A matching filestore rule switches HTP to file reassembly depth.
+    // A force-filestore output alone still receives the bounded HTTP body.
+    pub fn file_data(&self) -> Option<&'a [u8]> {
+        if let Some(part) = self.part { return Some(part.data) }
+        let data = self.tx.file_data(self.reverse)?;
+        if !self.file_sids.is_empty() { return Some(data) }
+        Some(&data[..data.len().min(self.flow.http_limits[usize::from(self.reverse)])])
+    }
+
+    pub fn assembled(&self) -> Option<&'a crate::ranges::Complete> {
+        if !self.reverse { return None }
+        self.whole.or_else(|| self.flow.http.as_ref()?.whole(self.id))
+    }
+
+    pub fn emit_file(self, output: &mut impl Sink, counts: &mut Stats) -> io::Result<()> {
+        if !self.reverse {
+            if let Some(parts) = crate::multipart::parts(self.tx, self.flow.http_limits[0]) {
+                let range = self.flow.http.as_ref().and_then(|state| state.current_parts(self.id))
+                    .unwrap_or(0..parts.len());
+                for (index, part) in parts.iter().enumerate().take(range.end).skip(range.start) {
+                    let sids = self.flow.http.as_ref().and_then(|state| state.part_rules(self.id, index));
+                    Event { part: Some(part), file_sids: sids.unwrap_or(self.file_sids), ..self }
+                        .emit_one(output, counts)?;
+                }
+                return Ok(())
+            }
+        }
+        self.emit_one(output, counts)
+    }
+
+    fn emit_one(mut self, output: &mut impl Sink, counts: &mut Stats) -> io::Result<()> {
+        let save = output.storing() && (output.forced() || !self.file_sids.is_empty());
+        if save {
+            self.stored = self.file_data().and_then(|data| crate::ranges::Stored::write(output, counts, data));
+        }
+        let whole = self.assembled().map(|file| file.publish(output, counts, save));
+        output.http(Event { whole: whole.as_ref(), ..self })
+    }
+}
+
+/// A digest is valid only for a complete, contiguous, retained file.
+/// Reuse it across all matching rules on this side of the transaction.
+#[derive(Default)]
+pub struct Digests {
+    whole: std::cell::OnceCell<Box<Digests>>,
+    swf: std::cell::OnceCell<Option<Vec<u8>>>,
+    magic: [std::cell::OnceCell<Option<std::sync::Arc<str>>>; 2],
+    md5: std::cell::OnceCell<[u8; 16]>,
+    sha1: std::cell::OnceCell<[u8; 20]>,
+    sha256: std::cell::OnceCell<[u8; 32]>,
+}
+
+pub fn magic(database: &str, data: &[u8], complete: bool) -> Option<String> {
+    if data.is_empty() || (!complete && data.len() < 512) { return None }
+    suricata_magic::identify(database, data).ok().flatten()
+}
+
+impl Digests {
+    pub fn whole(&self) -> &Self { self.whole.get_or_init(Box::default) }
+
+    pub fn decompressed(&self, settings: swf::Settings, tx: View<'_>, limit: usize) -> Option<&[u8]> {
+        self.swf.get_or_init(|| settings.decode(tx.inspection_body(true, limit))).as_deref()
+    }
+
+    pub fn magic(&self, database: &str, tx: View<'_>, reverse: bool, limit: usize) -> Option<&str> {
+        self.magic[usize::from(reverse)].get_or_init(|| {
+            let data = tx.file_data(reverse).unwrap_or_else(|| tx.body(reverse));
+            let prefix = if tx.selected_file(reverse) { data } else { &data[..data.len().min(limit)] };
+            magic(database, prefix, tx.file_complete(reverse)).map(Into::into)
+        }).as_deref()
+    }
+
+    pub(crate) fn data(tx: View<'_>, reverse: bool) -> Option<&[u8]> {
+        if !tx.file_complete(reverse) || tx.has_gap(reverse) { return None }
+        tx.file_data(reverse)
+    }
+
+    pub fn md5(&self, tx: View<'_>, reverse: bool) -> Option<&[u8; 16]> {
+        use md5::Digest;
+        let data = Self::data(tx, reverse)?;
+        Some(self.md5.get_or_init(|| md5::Md5::digest(data).into()))
+    }
+
+    pub fn sha1(&self, tx: View<'_>, reverse: bool) -> Option<&[u8; 20]> {
+        use sha1::Digest;
+        let data = Self::data(tx, reverse)?;
+        Some(self.sha1.get_or_init(|| sha1::Sha1::digest(data).into()))
+    }
+
+    pub fn sha256(&self, tx: View<'_>, reverse: bool) -> Option<&[u8; 32]> {
+        use sha2::Digest;
+        let data = Self::data(tx, reverse)?;
+        Some(self.sha256.get_or_init(|| sha2::Sha256::digest(data).into()))
+    }
+}
+
+enum Delivery<'a> {
+    Packet(crate::stream::Trigger<'a>, bool),
+    RequestEof,
+    ResponseEof,
+}
+
+#[derive(PartialEq, Eq)]
+enum RequestProbe { None, Short, Exhausted, Gap }
+
+impl RequestProbe {
+    fn pending(flow: &Flow, replay: &Replay) -> Self {
+        let Some(stream) = &flow.streams[0] else { return Self::None };
+        let ack = if replay.inline { None } else { flow.progress[1].last_ack() };
+        let retained = stream.available(ack);
+        if stream.leading_gap() { return Self::Gap }
+        if retained == 0 { return Self::None }
+        // The peer may acknowledge discarded or missing data. Never
+        // count those sequence positions as an unrecognized request.
+        if flow.progress[0].isn().is_some_and(|seq| stream.base_seq() != Some(seq.wrapping_add(1))) {
+            return Self::Gap
+        }
+        if replay.probes.request_exhausted(flow, retained as u32) {
+            Self::Exhausted
+        } else { Self::Short }
+    }
+
+    fn replay(&self) -> bool { matches!(self, Self::Exhausted | Self::Gap) }
+}
+
+// A passive ACK can advance the peer's parser before the sender
+// inspects its own direction. Track the two cursors independently,
+// sharing the alert limit for each still-retained transaction.
+#[derive(Default)]
+struct Guesses {
+    inspected: [usize; 2],
+    packet: Option<usize>,
+    alerts: std::collections::BTreeMap<usize, u16>,
+}
+
+pub struct State {
+    pub swf: Option<swf::Settings>,
+    guesses: Option<Box<Guesses>>,
+    previous: Option<usize>,
+    alert_limit: usize,
+    stream_logged: [bool; 2],
+    frames: Option<Box<frames::Delivery>>,
+    body_logged: std::collections::BTreeMap<usize, [Option<usize>; 2]>,
+    body_config: [policy::Body; 2],
+    body_inspected: std::collections::BTreeMap<usize, [usize; 2]>,
+    body_history: BodyHistory,
+    // A None entry is a range already accepted by the shared assembler.
+    ranged: std::collections::BTreeMap<usize, Option<crate::ranges::Complete>>,
+    hook_progress: [Option<(usize, usize, u64)>; 2],
+    parser: Session,
+    reported: std::collections::BTreeMap<usize, (usize, u8)>,
+    next: usize,
+    lines: [usize; 2],
+    inspected: [usize; 2],
+    bodies: [usize; 2],
+    raw_complete: [usize; 2],
+    raw_body: [(usize, u64); 2],
+    logged: usize,
+    file_logging: bool,
+    next_file: usize,
+    // A capped file can be logged before a to-client packet gets to
+    // inspect the final bytes. Pruning for alerts follows inspection.
+    inspected_files: usize,
+    file_types: std::collections::BTreeMap<usize, [Option<std::sync::Arc<str>>; 2]>,
+    last_file_packet: Option<u64>,
+    response_prefix: Vec<u8>,
+    request_probe: RequestProbe,
+    initial_request_gap: bool,
+    delivered_request_gap: u32,
+    probe_dcerpc: bool,
+    probe_sip: bool,
+    tunnel_request: bool,
+    next_upload: usize,
+    // Start of file data still eligible when a new file reopens
+    // filesize inspection. Request bodies are delivered in order.
+    size_data: Option<(usize, usize)>,
+    // Parts closed before this packet are no longer attached to its alerts.
+    parts: std::collections::BTreeMap<usize, std::ops::Range<usize>>,
+    // Filestore selects the attachments still present during a match.
+    // Previously logged parts have already left the file container.
+    part_sids: std::collections::BTreeMap<(usize, usize), Vec<u32>>,
+    // A directional filestore rule may match a download and request
+    // storage only for uploads. Retain the match separately from storage.
+    scope_matches: std::collections::BTreeMap<(usize, bool), Vec<u32>>,
+    inline: bool,
+    matched: std::collections::BTreeMap<(usize, u32, u32), usize>,
+    log_disabled: std::collections::BTreeSet<usize>,
+    download_sids: std::collections::BTreeMap<usize, Vec<u32>>,
+    upload_sids: std::collections::BTreeMap<usize, Vec<u32>>,
+    flow_sids: [Vec<(u32, usize)>; 2],
+    defer_response: bool,
+    final_inspection: crate::rules::FinalInspection,
+    passive_drop: bool,
+    reset_eof: bool,
+    closed: bool,
+    stopped: bool,
+    pub parser_error: bool,
+    pub alloc_error: bool,
+}
+
+impl State {
+    // A protocol upgrade hands both directions to the new parser.
+    // Deliver open HTTP streams and their pending message before the
+    // switch, using the packet time and the current ACK edge.
+    fn upgrade_frames(&mut self, flow: &Flow, output: &mut impl Sink) -> io::Result<()> {
+        for (dir, reverse) in [false, true].into_iter().enumerate() {
+            if self.stream_logged[dir] { continue }
+            let Some(stream) = self.parser.stream_frame(reverse) else { continue };
+            if stream.length == 0 { continue }
+            // The upgraded protocol can already be present beyond
+            // HTP's consumed prefix. The stream's open length covers
+            // the receive edge even if the bytes are not yet ACKed.
+            let tail = flow.streams[dir].as_ref().map_or(&[][..], |s| s.pending());
+            let extend = |data: &[u8]| data.iter().chain(tail).copied().take(4095).collect::<Vec<_>>();
+            let mut preview = Vec::new();
+            let bytes = extend(&stream.data);
+            let frame = crate::frames::Frame { kind: "stream", id: 1, offset: stream.offset as u64,
+                length: (stream.length + tail.len()) as u64, bytes: &bytes, complete: false, tx: None }
+                .acknowledged(flow, dir, &mut preview);
+            output.application_frame(crate::frames::Event { flow, protocol: "http",
+                number: None, reverse, frame, rule: None })?;
+            self.stream_logged[dir] = true;
+            for id in self.bodies[dir]..self.parser.count() {
+                let Some(message) = self.parser.get(id).and_then(|tx| tx.frame(reverse)) else { continue };
+                let extended = reverse && id + 1 == self.parser.count() && !tail.is_empty();
+                let bytes = extended.then(|| extend(&message.data));
+                let length = message.length + if extended { tail.len() } else { 0 };
+                let frame = crate::frames::Frame { kind: if reverse { "response" } else { "request" },
+                    id: id as u64 + 2, offset: message.offset as u64, length: length as u64,
+                    bytes: bytes.as_deref().unwrap_or(&message.data), complete: !reverse && message.complete, tx: Some(id as u64) };
+                output.application_frame(crate::frames::Event { flow, protocol: "http",
+                    number: None, reverse, frame, rule: None })?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn triggered(&self, dir: usize) -> bool { self.raw_complete[dir] != 0 }
+
+    pub fn pending(&self, dir: usize) -> std::ops::Range<usize> {
+        self.bodies[dir]..self.parser.count()
+    }
+
+    pub fn scope_matches(&self, id: usize, reverse: bool) -> &[u32] {
+        self.scope_matches.get(&(id, reverse)).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn part_rules(&self, id: usize, index: usize) -> Option<&[u32]> {
+        self.part_sids.get(&(id, index)).map(Vec::as_slice)
+    }
+
+    pub fn store_rules(&self, id: usize, reverse: bool) -> Option<&[u32]> {
+        let rules = if reverse { &self.download_sids } else { &self.upload_sids };
+        rules.get(&id).map(Vec::as_slice)
+    }
+
+    pub fn current_parts(&self, id: usize) -> Option<std::ops::Range<usize>> {
+        self.parts.get(&id).cloned()
+    }
+
+    pub fn file_expired(&self, id: usize, number: Option<u64>) -> bool {
+        self.inspected_files > id && self.last_file_packet != number
+    }
+
+    // HTP resets the raw inspection minimum for each message. Once
+    // body inspection advances, the parser no longer needs that prefix.
+    pub(crate) fn raw_depth(&self, dir: usize) -> usize {
+        let (id, _) = self.raw_body[dir];
+        if self.raw_complete[dir] <= id && self.body_inspected.get(&id).is_some_and(|p| p[dir] > 0) {
+            0
+        } else { self.body_config[dir].minimum }
+    }
+
+    pub fn detected(&self) -> bool {
+        self.alloc_error || self.parser.count() != 0 || self.parser.transaction_refused()
+    }
+
+    // A gap before the first response header completes the protocol
+    // probe without identifying the peer. Each such delivery counts.
+    pub(crate) fn flow_count(&self, flow: &Flow) -> u64 {
+        if self.initial_request_gap && flow.gap[0] {
+            // A missing start leaves the request probe unresolved. Count
+            // that first gap and any later gap or probe exhaustion.
+            // A peer reset leaves the initial gap alone if the
+            // remaining request never reached the parser.
+            let exhausted = u32::from(flow.flags[1] & 4 == 0);
+            let later = flow.gap_count[0].saturating_sub(self.delivered_request_gap);
+            1 + u64::from(later.max(exhausted))
+        } else if self.response_prefix.starts_with(b"HTTP/") { 1 }
+        else { u64::from(flow.gap_count[1].max(1)) }
+    }
+
+    // An acknowledged prefix alone cannot confirm that the peer speaks
+    // HTTP. Wait for a version or for the registered probes to finish.
+    pub fn response_pending(&self) -> bool {
+        let prefix = &self.response_prefix;
+        if self.probe_dcerpc && prefix.starts_with(&[5, 0]) { return prefix.len() < 16 }
+        prefix.len() < 10 && self.reply_protocol().is_none()
+    }
+
+    // HTTP parsing is permissive about the status line. Protocol
+    // detection independently requires a registered responder pattern.
+    fn reply_protocol(&self) -> Option<App> {
+        let prefix = &self.response_prefix;
+        if prefix.starts_with(b"SSH-") { return Some(App::Ssh) }
+        if self.probe_dcerpc && crate::dcerpc::tcp_probe(prefix) { return Some(App::Dcerpc) }
+        crate::app_proto::patterns::tcp_response(prefix, self.probe_sip)
+    }
+
+    pub(crate) fn unfinished(&self, flow: &Flow, dir: usize) -> bool {
+        if self.final_inspection.pending(dir) { return true }
+        // A passive ACK can complete the transaction before the
+        // corresponding file has reached its directional logger.
+        if self.file_logging && ((self.next_file..self.parser.count()).any(|id|
+                self.parser.get(id).is_some_and(|tx| tx.length() > 0 && filename(tx, true).is_some())) ||
+                (self.next_upload..self.parser.count()).any(|id| self.parser.get(id).is_some_and(|tx|
+                    tx.request_length() > 0 && upload_method(tx)))) {
+            return true
+        }
+        // Body inspection may retain a fully logged transaction. It
+        // does not keep the parser active. A gap in the first request
+        // is different, since the two sides could not be paired.
+        if !self.closed && !self.parser_error && !self.initial_request_gap &&
+                self.logged == self.parser.count() { return false }
+        self.transactions().any(|tx| {
+            let (request, response) = tx.progress();
+            if response == HtpResponseProgress::COMPLETE && flow.gap[0] { return false }
+            if request < HtpRequestProgress::COMPLETE && flow.session.received_reset(0) {
+                // A passive reset before the first response flushes
+                // only the partial request. Inline, the parser already
+                // owns an active transaction in both directions.
+                return self.inline || dir == 0 || response as usize != 0 || flow.reset_inspection()
+            }
+            request < HtpRequestProgress::COMPLETE || response < HtpResponseProgress::COMPLETE
+        })
+    }
+
+    pub fn needs_eof(&self, dir: usize) -> bool {
+        if !self.stream_logged[dir] && self.parser.stream_frame(dir != 0).is_some_and(|f| f.length > 0) {
+            return true
+        }
+        !self.closed && self.transactions().any(|tx| {
+            let (request, response) = tx.progress();
+            if dir == 0 { request < HtpRequestProgress::COMPLETE }
+            else { response < HtpResponseProgress::COMPLETE }
+        })
+    }
+
+    // A denied request has already reached the HTTP parser. It can finish an
+    // upload even though detection and later transaction hooks will be skipped.
+    pub fn response_complete(&self) -> bool {
+        self.transactions().any(|tx| tx.progress().1 == HtpResponseProgress::COMPLETE)
+    }
+
+    // Even a segment rejected by TCP can be the first response-side
+    // packet after a client ACK completed a file. Only release completed
+    // files here. Its ACK and payload cannot advance HTP.
+    pub(crate) fn flush_responses(&mut self, queue: &mut AlertQueue) {
+        while self.next_file < self.logged {
+            let id = self.next_file;
+            let Some(tx) = self.parser.get(id) else { break };
+            if tx.progress().1 != HtpResponseProgress::COMPLETE { break }
+            if tx.length() != 0 && filename(tx, true).is_some() {
+                let sids = self.download_sids.remove(&id).unwrap_or_default();
+                queue.files.push((id, true, sids));
+            }
+            self.next_file += 1;
+        }
+    }
+
+    pub fn blocked_uploads(&mut self, queue: &mut AlertQueue, limit: usize) {
+        for id in self.next_upload..self.parser.count() {
+            let Some(tx) = self.parser.get(id) else { continue };
+            // A closing MIME boundary can precede the HTTP trailer.
+            // A later policy drop must not discard already closed parts.
+            let complete = tx.progress().0 == HtpRequestProgress::COMPLETE;
+            if tx.request_length() > 0 && tx.request_header(b"content-type")
+                    .is_some_and(|v| v.get(..10).is_some_and(|s| s.eq_ignore_ascii_case(b"multipart/"))) {
+                if let Some(parts) = crate::multipart::parts(tx, limit) {
+                    let start = self.parts.get(&id).map_or(0, |r| r.end);
+                    let end = if complete { parts.len() } else { parts.iter().take_while(|p| p.closed).count() };
+                    self.parts.insert(id, start..end);
+                    if start >= end { continue }
+                } else if !complete { continue }
+                queue.files.push((id, false, self.upload_sids.remove(&id).unwrap_or_default()));
+                if complete { self.next_upload = id + 1; }
+            }
+        }
+    }
+
+    pub fn transactions(&self) -> impl Iterator<Item = View<'_>> {
+        (self.next..self.parser.count()).filter_map(|id| self.parser.get(id))
+    }
+
+    pub(crate) fn pending_connect(&self) -> bool {
+        self.transactions().any(|tx| tx.method() == Some(b"CONNECT"))
+    }
+
+    pub(crate) fn prepare_connect_guess(&mut self, dir: usize) {
+        // CONNECT keeps request headers active until the new protocol
+        // takes over. Only the completed reply advances its cursor.
+        self.switch_guess(dir, dir == 1);
+    }
+
+    pub(crate) fn prepare_upgrade_guess(&mut self, dir: usize) {
+        // The switching response still has header progress until
+        // the first message is delivered to the new parser.
+        self.switch_guess(dir, dir == 0);
+    }
+
+    fn switch_guess(&mut self, dir: usize, complete: bool) {
+        let Some(guesses) = &mut self.guesses else { return };
+        let count = self.parser.count();
+        guesses.packet = (guesses.inspected[dir] + 1 == count).then_some(guesses.inspected[dir]);
+        if complete { guesses.inspected[dir] = count; }
+    }
+
+    pub(crate) fn prepare_packet_guess(&mut self, dir: usize) {
+        let Some(guesses) = &mut self.guesses else { return };
+        let start = guesses.inspected[dir];
+        let count = self.parser.count();
+        guesses.packet = (start + 1 == count).then_some(start);
+        let first = start.max(self.next);
+        guesses.inspected[dir] = (first..count).find(|&id| self.parser.get(id).is_some_and(|tx| {
+            let (request, response) = tx.progress();
+            if dir == 0 { request < HtpRequestProgress::COMPLETE }
+            else { response < HtpResponseProgress::COMPLETE }
+        })).unwrap_or(count);
+    }
+
+    pub(crate) fn record_guess(&mut self, stream: Option<bool>) {
+        if self.guesses.is_none() { return }
+        let id = match stream {
+            Some(reverse) => self.guess(reverse).map(|(id, _)| id),
+            None => self.guesses.as_ref().and_then(|g| g.packet),
+        };
+        if let (Some(id), Some(guesses)) = (id, &mut self.guesses) {
+            let total = guesses.alerts.entry(id).or_default();
+            *total = total.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn can_guess(&self, id: usize, limit: u8) -> bool {
+        self.guesses.as_ref().and_then(|g| g.alerts.get(&id))
+            .is_some_and(|n| *n <= u16::from(limit))
+    }
+
+    pub fn guess_packet(&self, limit: u8) -> Option<(usize, View<'_>)> {
+        let id = self.guesses.as_ref()?.packet?;
+        if !self.can_guess(id, limit) { return None }
+        Some((id, self.parser.get(id)?))
+    }
+
+    pub fn guess(&self, reverse: bool) -> Option<(usize, View<'_>)> {
+        let start = self.previous.unwrap_or(self.next);
+        (start..self.parser.count()).rev().find_map(|id| {
+            let tx = self.parser.get(id)?;
+            let (request, response) = tx.progress();
+            let progress = if reverse { response as usize } else { request as usize };
+            (progress > 0).then_some((id, tx))
+        })
+    }
+
+    pub fn transaction(&self, id: usize) -> Option<View<'_>> { self.parser.get(id) }
+
+    pub fn whole(&self, id: usize) -> Option<&crate::ranges::Complete> {
+        self.ranged.get(&id)?.as_ref()
+    }
+
+    fn assemble(&mut self, flow: &Flow, ranges: &crate::ranges::Shared) {
+        for id in self.next_file..self.parser.count() {
+            let Some(tx) = self.parser.get(id) else { continue };
+            if tx.progress().1 != HtpResponseProgress::COMPLETE || tx.has_gap(true) { continue }
+            let Some(range) = tx.response_header(b"content-range") else { continue };
+            let Some(body) = tx.file_data(true).filter(|b| b.len() as u64 == tx.length()) else { continue };
+            self.ranged.entry(id).or_insert_with(|| {
+                let name = filename(tx, true)?;
+                ranges.inspect(crate::ranges::Version::Http1, flow, tx.host(), Some(&name), range, body)
+            });
+        }
+    }
+
+    fn new(flow: &mut Flow, replay: &Replay, storing: bool, raw_headers: bool) -> Self {
+        let mut state = Self::open(flow, replay.http_profiles.select(flow.dst), storing, raw_headers,
+            replay.alert_limit, replay.inline, replay.guess_tx);
+        if !replay.ranges.budget.attach(&mut state.parser, flow.http_limits) {
+            state.stopped = true;
+            state.closed = true;
+            state.alloc_error = true;
+        }
+        state
+    }
+
+    fn open(flow: &mut Flow, profile: &policy::Server, storing: bool, raw_headers: bool,
+            alert_limit: usize, inline: bool, guess_tx: bool) -> Self {
+        flow.http_limits = profile.body.map(|b| b.limit);
+        let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
+        let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
+            SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
+        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, file_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
+    }
+
+    fn drain_side(&mut self, flow: &mut Flow, dir: usize) {
+        // A valid ACK can confirm only part of a hole. At EOF deliver the
+        // rest of that gap and the captured run following it, even when
+        // the closing packet could not acknowledge those bytes.
+        // A peer reset cannot acknowledge missing data beyond the last
+        // receiver ACK. Inline delivery can still release a complete run
+        // following the final confirmed gap.
+        let peer_reset = flow.tcp_state == "closed" && flow.flags[1 - dir] & 4 != 0;
+        let end = if peer_reset && self.inline {
+            let ack = flow.progress[1 - dir].last_ack().map(|n| n.wrapping_sub(1));
+            flow.streams[dir].as_ref().and_then(|s| s.inline_edge(ack))
+        } else if flow.gap[dir] && !peer_reset {
+            flow.streams[dir].as_ref().and_then(|s| s.queued_end())
+        } else { None };
+        self.process(flow, dir, end);
+    }
+
+    fn process(&mut self, flow: &mut Flow, dir: usize, ack: Option<u32>) {
+        if self.stopped || self.closed { return }
+        // A short, unidentified prefix cannot start another request
+        // after inline delivery has already logged an unmatched response.
+        if self.inline && dir == 0 && self.request_probe == RequestProbe::Short &&
+                self.logged != 0 { return }
+        if let Some(stream) = &mut flow.streams[dir] {
+            // If the server identified HTTP before any request arrived,
+            // a missing initial request starts at the SYN sequence even
+            // when no request stream existed at protocol selection.
+            if dir == 0 && self.initial_request_gap && !flow.gap[0] &&
+                    stream.consumed == 0 && stream.available(ack) != 0 {
+                if let Some(start) = stream.base_seq().zip(flow.client_seq)
+                        .map(|(base, first)| base.wrapping_sub(first)).filter(|&n| n as i32 > 0) {
+                    flow.gap[0] = true;
+                    flow.gap_count[0] += 1;
+                    self.delivered_request_gap = flow.gap_count[0];
+                    self.parser.gap(false, start as usize);
+                }
+            }
+            loop {
+                let mut wait_for_peer = false;
+                stream.feed(ack, |data| {
+                    let (result, consumed) = self.parser.feed(dir != 0, data);
+                    if let Some(batch) = &mut self.frames { batch.sides[dir].updated |= consumed != 0; }
+                    wait_for_peer = result == HtpStreamState::DATA_OTHER;
+                    if dir == 1 && self.response_prefix.len() < 16 {
+                        let len = consumed.min(16 - self.response_prefix.len());
+                        self.response_prefix.extend_from_slice(&data[..len]);
+                    }
+                    self.parser_error |= result == HtpStreamState::ERROR;
+                    // A failed transaction creation has already stopped
+                    // the parser. Do not retry it with synthetic EOF.
+                    if self.parser_error && self.parser.transaction_refused() { self.closed = true; }
+                    self.stopped = matches!(result, HtpStreamState::ERROR | HtpStreamState::TUNNEL | HtpStreamState::STOP);
+                    consumed
+                });
+                if self.stopped { break }
+                // The parser can wait for a response without consuming
+                // the pending request. A confirmed hole still has to
+                // reach it before any subsequent contiguous delivery.
+                let Some(length) = ack.and_then(|n| {
+                    if wait_for_peer { stream.resume_line_gap(n) }
+                    else { stream.resume_gap(n).or_else(|| stream.partial_gap(n)) }
+                }) else { break };
+                // The detector can report the same leading hole on
+                // several ACKs before HTTP starts consuming the stream.
+                if dir == 0 && self.initial_request_gap && self.delivered_request_gap == 0 {
+                    self.delivered_request_gap = flow.gap_count[0] + 1;
+                }
+                flow.gap[dir] = true;
+                flow.gap_count[dir] += 1;
+                if let Some(batch) = &mut self.frames { batch.sides[dir].updated = true; }
+                let state = self.parser.gap(dir != 0, length);
+                // A gap delivered at stream EOF closes the current HTTP
+                // response before the next captured run reaches HTP.
+                if self.inline && dir == 1 && flow.tcp_state == "closed" &&
+                        flow.flags[0] & 4 != 0 {
+                    self.parser.finish();
+                }
+                // HTP can return CLOSED after completing the gapped body.
+                // A subsequent segment may start the next transaction.
+                if matches!(state, HtpStreamState::ERROR | HtpStreamState::STOP | HtpStreamState::TUNNEL) {
+                    self.parser_error |= state == HtpStreamState::ERROR;
+                    self.stopped = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn inspect(&mut self, flow: &mut Flow, delivery: Delivery<'_>, rules: Selection<'_>,
+               counts: &mut Stats, output: &mut impl Sink, queue: Option<&mut AlertQueue>, hosts: &mut crate::hostbits::Table) -> io::Result<()> {
+        let (trigger, reverse) = match delivery {
+            Delivery::Packet(trigger, reverse) => (Some(trigger), reverse),
+            Delivery::RequestEof => (None, flow.packets[0] == 0),
+            Delivery::ResponseEof => (None, true),
+        };
+        let packet = trigger.map(|t| (t.number, reverse, t.payload));
+        // A final packet from the peer can still advance inspection
+        // after both FINs, without feeding the closed parser again.
+        if packet.is_some() { self.final_inspection.inspect(usize::from(reverse)); }
+        let mut pending = AlertQueue::new(self.alert_limit);
+        let deferred = queue.is_none();
+        let queue = queue.unwrap_or(&mut pending);
+        let number = packet.map(|p| p.0);
+        if packet.is_some() || !self.defer_response {
+            if let Some((id, tx)) = (self.next..self.parser.count())
+                    .find_map(|id| self.parser.get(id).map(|tx| (id, tx))) {
+                // A headerless HTTP/0.9 response has no protocol signature.
+                // The first response can be delivered by a synthetic EOF
+                // packet, which has a direction but no capture index.
+                let headerless = tx.events().contains(&HtpLogCode::REQUEST_LINE_NO_PROTOCOL) && tx.length() > 0;
+                let unrecognized = id == 0 && !flow.gap[1] && !self.response_pending() &&
+                    self.reply_protocol().is_none();
+                if ((headerless && tx.response_protocol().is_none()) || unrecognized) &&
+                        !flow.detection.failed_response() && flow.detection.fail_response() {
+                    let reverse = packet.is_none_or(|p| p.1);
+                    if deferred {
+                        output.detection_anomaly(flow, number, reverse, "http", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
+                    } else {
+                        queue.one_direction_http = Some(reverse);
+                    }
+                }
+            }
+        }
+        if number.is_some() {
+            // A response can select the parser and replay the unknown
+            // request. Its frame update belongs to the next delivery
+            // in that direction, not the triggering ACK.
+            let replayed = queue.one_direction_http.is_some() &&
+                self.frames.as_ref().is_some_and(|batch| batch.sides[0].replayed);
+            if !replayed || reverse {
+                self.deliver_frames(flow, usize::from(reverse), trigger, rules, counts, output)?;
+            }
+            if replayed && self.inline {
+                if let Some(batch) = &mut self.frames { batch.sides[0].updated = false; }
+            }
+        }
+        self.file_logging = output.file_logging() || output.storing();
+        let total = self.parser.count();
+        let mut candidates = Vec::new();
+        flow.transactions = total as u64;
+        for id in self.next..total {
+            if self.logged > id && self.next_file > id && self.bodies.iter().all(|done| *done > id) {
+                if let Some(batch) = &self.frames {
+                    for (dir, side) in batch.sides.iter().enumerate() {
+                        if side.pending(id) { self.parser.defer_frame(id, dir == 1); }
+                    }
+                }
+                // A raw stream alert can follow completion of the
+                // application transaction by one or more ACKs. Retain
+                // at most one completed transaction for attribution.
+                if let Some(guesses) = &mut self.guesses {
+                    if let Some(old) = self.previous.replace(id) {
+                        guesses.alerts.remove(&old);
+                        self.parser.release(old);
+                    }
+                } else {
+                    self.parser.release(id);
+                }
+                self.reported.remove(&id);
+                self.parts.remove(&id);
+                self.scope_matches.remove(&(id, false));
+                self.scope_matches.remove(&(id, true));
+                while self.part_sids.first_key_value().is_some_and(|(&(tx, _), _)| tx <= id) {
+                    self.part_sids.pop_first();
+                }
+                self.body_logged.remove(&id);
+                self.body_inspected.remove(&id);
+                self.file_types.remove(&id);
+                self.ranged.remove(&id);
+                flow.firewall.http_accepted.remove(&id);
+                flow.firewall.http_bits.remove(&id);
+                while self.matched.first_key_value().is_some_and(|(&(tx, _, _), _)| tx <= id) {
+                    self.matched.pop_first();
+                }
+                self.next = id + 1;
+                continue;
+            }
+            let Some(tx) = self.parser.get(id) else { continue };
+            let uploads = crate::multipart::report(tx, flow.http_limits[0]);
+            let extra = ExtraEvents::collect(tx, uploads.as_ref().map_or(0, |(_, flags)| *flags));
+            let events = if packet.is_none() { tx.events() } else { tx.reportable_events() };
+            if !events.is_empty() || extra.0 != 0 {
+                let (seen, emitted) = self.reported.entry(id).or_default();
+                let mut emit = |name| queue.http_anomalies.push((id, reverse, name));
+                let new = extra.0 & !*emitted;
+                for &(name, mask) in EXTRA_EVENTS {
+                    if mask != TOO_MANY_WARNINGS && new & mask != 0 { emit(name); }
+                }
+                // The warning limit follows the HTP message which reached
+                // it, even if multiple messages arrived in one parser call.
+                let limit = tx.warning_limit().filter(|_| new & TOO_MANY_WARNINGS != 0);
+                for (i, code) in events.iter().enumerate().skip(*seen) {
+                    if limit == Some(i) { emit("TOO_MANY_WARNINGS"); }
+                    if *code == HtpLogCode::UNABLE_TO_MATCH_RESPONSE_TO_REQUEST && h2c(tx) { continue }
+                    // The transaction logger releases a bodyless
+                    // response immediately. A gap preceding the next
+                    // request cannot attach to that completed response.
+                    if *code == HtpLogCode::INVALID_GAP && id < self.logged && tx.length() == 0 &&
+                            tx.events().contains(&HtpLogCode::UNABLE_TO_MATCH_RESPONSE_TO_REQUEST) { continue }
+                    if let Some((name, _)) = EVENTS.iter().find(|(_, value)| value == code) {
+                        emit(name);
+                    }
+                }
+                if limit == Some(events.len()) { emit("TOO_MANY_WARNINGS"); }
+                *emitted |= extra.0;
+                *seen = events.len();
+            }
+            let (request, response) = tx.progress();
+            // Completing an HTTP message releases the raw stream even
+            // below chunk size. The ACK parses the peer, so retain the
+            // trigger until a packet in the right direction is inspected.
+            for (dir, complete) in [request == HtpRequestProgress::COMPLETE,
+                    response == HtpResponseProgress::COMPLETE].into_iter().enumerate() {
+                // In passive mode the ACK feeds the opposite parser. A
+                // growing body can trigger a raw pass before completion.
+                // Track body growth separately from the file inspection
+                // cursor, including callbacks after the capture limit.
+                if !complete && !self.inline && self.raw_complete[dir] <= id && packet.is_some() {
+                    let length = if dir == 0 { tx.request_length() } else { tx.length() };
+                    let (last, previous) = self.raw_body[dir];
+                    let before = if last == id { previous } else { 0 };
+                    if length > before {
+                        self.raw_body[dir] = (id, length);
+                        if self.body_config[dir].release_raw(before, length) {
+                            if let Some(raw) = &mut flow.raw { raw.trigger(dir); }
+                        }
+                    }
+                }
+                if complete && self.raw_complete[dir] <= id {
+                    self.raw_complete[dir] = id + 1;
+                    if let Some(raw) = &mut flow.raw { raw.trigger(dir); }
+                    // The last ACK can complete the peer's HTTP message
+                    // after its last inspection pass. Logging can already
+                    // finish on this ACK. Only a matching signature group
+                    // still needs a packet in the peer's direction.
+                    if self.closed && packet.is_some() && dir != usize::from(reverse) &&
+                            flow.flags.iter().all(|f| f & 1 != 0) {
+                        self.final_inspection = crate::rules::FinalInspection::complete(
+                            rules, flow.ports[1], usize::from(reverse));
+                    }
+                }
+            }
+            // HTP supplies a synthetic request URI when a response has no
+            // matching request. A headerless response can still carry a body.
+            let event_only = tx.method().is_none() && tx.status_text().is_none() &&
+                !(tx.length() > 0 && tx.events().contains(&HtpLogCode::UNABLE_TO_MATCH_RESPONSE_TO_REQUEST));
+            let has_events = !tx.events().is_empty() || extra.0 != 0;
+            if event_only {
+                // At stream end the inner HTP parser can finish a
+                // trailing transaction without a request or status line.
+                let tunnel_end = self.closed && flow.tunnel && id > 0;
+                if self.logged <= id && tunnel_end && self.inline && deferred {
+                    output.http(Event { flow, tx, id, number, frame: None, rule: None, part: None, file: false,
+                        reverse: false, file_sids: &[], file_expired: false, stored: None,
+                        whole: None, payload: None, wire: None })?;
+                    self.logged = id + 1;
+                } else if !deferred && self.logged <= id && ((tunnel_end && !self.inline) ||
+                        (self.reset_eof && flow.session.reopened_after_reset())) {
+                    queue.http_transactions.push((id, false));
+                    self.logged = id + 1;
+                }
+                if !has_events { continue }
+            }
+            if output.streaming(true) {
+                let offsets = self.body_logged.entry(id).or_insert([Some(0); 2]);
+                // Inline follows the packet, IDS the opposite side. At
+                // shutdown the request is delivered first. The final
+                // response packet can log a pending upload, but there is
+                // no subsequent request to log the unacknowledged reply.
+                let response_body = if self.inline { reverse } else { packet.is_some() && !reverse };
+                let dir = usize::from(response_body);
+                if let Some(start) = offsets[dir] {
+                    let bytes = tx.inspection_body(response_body, flow.http_limits[dir]);
+                    let close = packet.is_none() || if response_body { response == HtpResponseProgress::COMPLETE }
+                        else { request == HtpRequestProgress::COMPLETE };
+                    if bytes.len() > start || (close && start > 0) {
+                        output.chunk(flow, crate::driver::Chunk { data: bytes.get(start..).unwrap_or_default(),
+                            open: start == 0, close, reverse: response_body, http: Some((id, tx)) })?;
+                    }
+                    offsets[dir] = (!close).then_some(start.max(bytes.len()));
+                }
+            }
+            let multipart = tx.request_header(b"content-type").is_some_and(|v|
+                v.get(..10).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"multipart/")));
+            let mut file_sids = [self.upload_sids.remove(&id).unwrap_or_default(), self.download_sids.remove(&id).unwrap_or_default()];
+            for (current, saved) in file_sids.iter_mut().zip(&self.flow_sids) {
+                // A flow-wide decision on a pipelined request cannot
+                // retroactively store the preceding response.
+                for &(sid, first) in saved {
+                    if id >= first && !current.contains(&sid) { current.push(sid); }
+                }
+            }
+            let ready = [request >= HtpRequestProgress::HEADERS, response >= HtpResponseProgress::HEADERS];
+            for (dir, ready) in ready.into_iter().enumerate() {
+                // HTP retains progress LINE for a 100 Continue. Inspect its
+                // status now and keep the line hook open for the final reply.
+                let interim = dir == 1 && response == HtpResponseProgress::LINE && tx.status() == Some(100);
+                // At EOF even a transaction without a response line has
+                // reached response_started. Keep later hooks pending.
+                let started = !ready && !interim && !event_only && packet.is_none() &&
+                    rules.http_start_hook();
+                if (self.defer_response && dir == 1) || self.bodies[dir] > id ||
+                        (!ready && !interim && !has_events && !started) { continue }
+                if packet.is_some_and(|(_, reverse, _)| usize::from(reverse) != dir) { continue }
+                let progress = [request as usize, response as usize][dir];
+                let line = self.lines[dir] <= id;
+                let headers = self.inspected[dir] <= id &&
+                    (progress >= 3 || number.is_none() || tx.method() == Some(b"CONNECT") || flow.detection.failed_change == Some(id));
+                let depth = flow.streams[dir].as_ref().is_some_and(|s| s.at_depth());
+                // At the start of a trailer the body is available, but
+                // the last header fields may arrive on a later delivery.
+                let in_trailer = if dir == 0 { request == HtpRequestProgress::TRAILER }
+                    else { response == HtpResponseProgress::TRAILER };
+                let trailer = self.inspected[dir] > id && tx.has_trailers(dir == 1);
+                let body = progress > 3 || packet.is_none();
+                // A following line commits the previous header before
+                // the blank line transitions HTP to the body phase.
+                let extent = if progress == 2 { tx.fields(dir == 1).count() as u64 }
+                    else if dir == 0 { tx.request_length() } else { tx.length() };
+                let update = (id, progress, extent);
+                let advanced = self.hook_progress[dir].replace(update) != Some(update);
+                if ready && !event_only { self.lines[dir] = id + 1; }
+                if headers { self.inspected[dir] = id + 1; }
+                if (body && !in_trailer) || packet.is_none() || depth { self.bodies[dir] = id + 1; }
+                let reverse = dir == 1;
+                if flow.firewall.http_td_limit.is_some_and(|limit| id >= limit) { continue }
+                if self.frames.is_none() && body && self.bodies[dir] > id &&
+                        !(number.is_none() && self.stream_logged[dir] && (websocket_upgrade(tx) || h2c(tx))) {
+                    if let Some(frame) = tx.frame(reverse).filter(|f| !f.missing_prefix) {
+                        output.http_frame(flow, number, id, reverse, frame)?;
+                    }
+                }
+                let config = self.body_config[dir];
+                let end = tx.inspection_body(reverse, config.limit).len();
+                let previous = self.body_inspected.get(&id).map_or(0, |cursor| cursor[dir]);
+                // The final contiguous prefix can be smaller than the
+                // inspection minimum even for a large, gapped upload.
+                // Inspect it on stream EOF while the file is still open.
+                let eof = self.reset_eof && flow.tcp_state == "closed" &&
+                    flow.flags[dir] & 4 != 0 && flow.gap[dir];
+                let capped = tx.past_body_limit(reverse, config.limit) && !tx.selected_file(reverse);
+                let start = config.start(reverse, previous, end, body || eof || (reverse && capped));
+                // The request body can be inspected as soon as it reaches
+                // the limit. The file waits for the minimum or a close,
+                // including truncation on the following callback.
+                let file_start = if !reverse && !multipart && upload_method(tx) {
+                    config.file_start(previous, end, body || eof || capped)
+                } else { start };
+                if start.is_some() && !body && end > 0 {
+                    self.body_inspected.entry(id).or_default()[dir] = config.cursor(reverse, end);
+                }
+                // The final part may still be open. Its name is visible,
+                // but its contents wait for the per-file minimum or close.
+                let files = uploads.as_ref().map(|(items, _)| items.as_slice());
+                let first = self.parts.get(&id).map_or(0, |range| range.end);
+                let closed = files.map_or(0, |items| items.partition_point(|p| p.closed));
+                let available = closed + usize::from(files.and_then(|items| items.get(closed))
+                    .is_some_and(|p| config.start(false, 0, p.data.len(), body).is_some()));
+                let data_start = self.size_data.filter(|&(tx, _)| tx == id).map_or(0, |(_, n)| n);
+                let digests = Digests::default();
+                // File type, unlike the running digest, is fixed at its
+                // first successful inspection. More bytes can otherwise
+                // change the result of the next libmagic lookup.
+                if let Some(names) = self.file_types.get(&id) {
+                    for (slot, name) in digests.magic.iter().zip(names) {
+                        if name.is_some() { let _ = slot.set(name.clone()); }
+                    }
+                }
+                let earliest = start.into_iter().chain(file_start).min();
+                let window = (earliest.is_some() || files.is_some()).then_some(HttpBody {
+                    id, history: &mut self.body_history, digests: &digests,
+                    view: Inspection {
+                        whole: self.ranged.get(&id).and_then(Option::as_ref), swf: self.swf,
+                        extra, parts: files, file_data: None, body_start: earliest.unwrap_or(0),
+                    },
+                });
+                // After the line and headers have been inspected, only
+                // later hooks and body rules can run on plain updates.
+                // A trailer or parser event may reopen earlier checks.
+                let after_headers = !line && !headers && !trailer && progress >= 3 && !has_events;
+                for (rank, rule) in rules.http(tx, reverse, flow, after_headers, window, &mut candidates) {
+                    if self.frames.is_some() && rule.http_message_frame().is_some() { continue }
+                    // A parser error can precede a complete request line
+                    // or header block. Inspect event rules on that packet.
+                    let event_ready = rule.header.http && has_events && rule.early_http_event();
+                    if (event_only || (!ready && !interim)) && !event_ready &&
+                            !(started && rule.http_hook() == Some(1)) { continue }
+                    if rule.header.http && rules.inspects_stream(rank, true) { continue }
+                    if flow.transaction_passed(rank) ||
+                            (rule.action == crate::rules::Action::Pass && flow.http2.is_some()) { continue }
+                    if rule.header.paired {
+                        let other = match rule.http_phase(Some(!reverse)) {
+                            2 => self.lines[1 - dir],
+                            4.. => self.bodies[1 - dir],
+                            _ => self.inspected[1 - dir],
+                        };
+                        let other_body = rule.http_streaming(!reverse);
+                        if other <= id && !(other_body && !tx.body(!reverse).is_empty() &&
+                            self.body_config[1-dir].start(!reverse, 0, tx.body(!reverse).len(), false).is_some()) { continue }
+                        // Completed response files are pruned before a later
+                        // request pass can fetch them again.
+                        if !reverse && other_body && self.bodies[1] > id { continue }
+                    }
+                    let early_header = !headers && progress == 2 && advanced && extent != 0 &&
+                        (rule.early_header(reverse) || (!reverse && rule.early_user_agent() &&
+                            tx.request_header(b"user-agent").is_some()));
+                    let upload = !reverse && !rule.header.paired && files.is_some();
+                    let size_check = upload && rule.upload_size();
+                    let data_check = upload && rule.upload_data();
+                    if (size_check && closed <= first) || (data_check && available <= first) { continue }
+                    // A plain filestore rule acts on the first body bytes. It
+                    // must select the file before the HTTP body limit closes
+                    // it, even if the inspection minimum has not been met.
+                    let store_open = rule.filestore && rule.store_scope.is_none() &&
+                        !rule.has_app_test() && if reverse { tx.length() > 0 }
+                        else { !multipart && tx.request_length() > 0 };
+                    let start = if !reverse && !multipart && rule.upload_data() { file_start } else { start };
+                    let streaming = !body && (store_open || size_check || data_check || (!reverse && multipart &&
+                            (rule.part_name_test() || (rule.filestore && rule.store_scope.is_none() &&
+                                uploads.as_ref().is_some_and(|(parts, _)| !parts.is_empty())))) ||
+                        ((!reverse && !multipart && upload_method(tx) && tx.request_length() > 0 ||
+                            reverse && tx.length() > 0) && rule.part_name_test() && rule.http_streaming(true)) ||
+                        (reverse && tx.past_body_limit(true, config.limit) &&
+                            rule.store_scope.is_some_and(|scope| !scope.directions[1])) ||
+                        (rule.http_streaming(reverse) && if rule.http_frame() {
+                            self.inline && !tx.body(reverse).is_empty()
+                        } else { start.is_some() }) ||
+                        (rule.magic_file.is_some() && tx.body(reverse).len() >= 512));
+                    let ready = match rule.http_hook() {
+                        Some(1 | 2) => line,
+                        Some(3) => headers,
+                        // Reaching stream depth triggers the remaining
+                        // hooks without advancing HTP beyond its last ACK.
+                        Some(4) => depth || (advanced && progress >= 3),
+                        Some(5) => depth || progress >= 4,
+                        Some(6) => depth || progress >= 5,
+                        _ => match rule.http_phase(rule.header.paired.then_some(reverse)) {
+                            2 => line,
+                            4.. => body || streaming,
+                            _ => headers || early_header || (trailer && rule.http_trailer()),
+                        },
+                    };
+                    // The protocol switch flushes a synthetic packet for
+                    // HTTP/1 before dispatching the pending bytes to HTTP/2.
+                    let switching = deferred && !reverse && h2c(tx) && flow.detection.failed_change.is_none();
+                    if !(ready || event_ready) || (rule.protocol_only() && (!switching ||
+                            rule.action == crate::rules::Action::Alert || !rule.packet_flow_action(true))) ||
+                            !rule.http_candidate(rules.rules, flow.ports[1], reverse, 1) { continue }
+                    let key = (id, rule.gid, rule.sid);
+                    let mut parts = files;
+                    if rule.filestore && !reverse && multipart && parts.is_none_or(|p| p.is_empty()) { continue }
+                    // A later file in a multipart transaction can satisfy the
+                    // same signature. Do not inspect the matched prefix again.
+                    let select = !reverse && multipart && rule.filestore && rule.store_scope.is_none();
+                    if let Some(&start) = self.matched.get(&key) {
+                        if !select || start >= parts.map_or(0, <[_]>::len) { continue }
+                        parts = parts.map(|p| &p[start..]);
+                    }
+                    let mut file_data = None;
+                    if data_check || size_check {
+                        // A new file resets the size test. A completed data
+                        // condition can persist across files that open later.
+                        let from = if size_check { data_start } else { first };
+                        file_data = files.and_then(|items| items.get(from..available));
+                        parts = files.and_then(|items| items.get(first..));
+                    }
+                    let inspection = Inspection { whole: self.whole(id), swf: self.swf, extra, parts, file_data, body_start: start.unwrap_or(0) };
+                    if rule.http_bits_match(flow, id) && rule.matches_http(flow, tx, reverse, packet.map(|p| p.2), &digests, inspection) {
+                        if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Http(tx))) { continue }
+                        let (src, dst) = if reverse { (flow.dst, flow.src) } else { (flow.src, flow.dst) };
+                        if !hosts.evaluate_ips(&rule.hosts, src, dst, flow.end.timestamp_micros()) { continue }
+                        // A split trailer exposes the combined header block
+                        // again, but the last file bytes were already tested.
+                        if !size_check && (streaming || interim || early_header || event_ready || rule.header.paired ||
+                                (in_trailer && !rule.http_trailer())) {
+                            self.matched.insert(key, uploads.as_ref().map_or(0, |(p, _)| p.len()));
+                        }
+                        let decision = rule.transaction_decision(flow, reverse, counts, Some(id));
+                        if decision == crate::threshold::Decision::Skip { continue }
+                        rule.vars.apply(&mut flow.vars);
+                        rule.set_http_bits(flow, id);
+                        if rule.disable_tx_log && self.logged <= id { self.log_disabled.insert(id); }
+                        rule.capture_http(flow, tx, reverse);
+                        flow.bypass_pending |= number.is_some() && rule.bypass;
+                        if !counts.ips && rule.action == crate::rules::Action::Drop && rule.applies_to_flow() {
+                            flow.passive_drop = true;
+                            self.passive_drop |= switching;
+                        }
+                        if let Some(reject) = rule.reject {
+                            flow.packet_reject = Some(flow.packet_reject.map_or(reject, |prev| prev.min(reject)));
+                            if rule.applies_to_flow() { flow.action = Some(rule.action); }
+                        }
+                        if !rule.application_action(Some(id), flow, counts, decision) { continue }
+                        if select {
+                            let start = self.parts.get(&id).map_or(0, |range| range.end);
+                            let end = uploads.as_ref().map_or(0, |(parts, _)| parts.len());
+                            for index in start..end {
+                                let sids = self.part_sids.entry((id, index)).or_default();
+                                if !sids.contains(&rule.sid) { sids.push(rule.sid); }
+                            }
+                        } else if let Some(scope) = rule.store_scope {
+                            if !scope.directions[dir] {
+                                let matches = self.scope_matches.entry((id, reverse)).or_default();
+                                if !matches.contains(&rule.sid) { matches.push(rule.sid); }
+                            }
+                            for (side, sids) in file_sids.iter_mut().enumerate() {
+                                if !scope.directions[side] { continue }
+                                if !sids.contains(&rule.sid) { sids.push(rule.sid); }
+                                if scope.flow && !self.flow_sids[side].iter().any(|(sid, _)| *sid == rule.sid) {
+                                    self.flow_sids[side].push((rule.sid, id));
+                                }
+                            }
+                        } else if rule.filestore && !file_sids[dir].contains(&rule.sid) {
+                            file_sids[dir].push(rule.sid);
+                        }
+                        if rule.noalert { continue }
+                        flow.alerted = true;
+                        queue.push(rank, false, Some((id, reverse)), counts);
+                    }
+                }
+                if let Some(Some(name)) = digests.magic[dir].get() {
+                    self.file_types.entry(id).or_default()[dir].get_or_insert_with(|| name.clone());
+                }
+            }
+            let select = [false, true].map(|response| (response || !multipart) &&
+                !file_sids[usize::from(response)].is_empty() && !tx.selected_file(response));
+            let (tx, uploads) = if select.contains(&true) {
+                for (dir, chosen) in select.into_iter().enumerate() {
+                    if chosen { self.parser.select_file(id, dir == 1, flow.http_limits[dir]); }
+                }
+                let tx = self.parser.get(id).unwrap();
+                (tx, crate::multipart::report(tx, flow.http_limits[0]))
+            } else {
+                (tx, uploads)
+            };
+            if deferred {
+                queue.emit_http(flow, self, id, &file_sids, rules.rules, output)?;
+            }
+            if event_only {
+                if deferred {
+                    for (txid, reverse, name) in queue.http_anomalies.drain(..) {
+                        output.anomaly(flow, number, reverse, "http", name, txid)?;
+                    }
+                }
+                continue
+            }
+            // File logging follows response inspection, or connection close
+            // for bodies whose only delimiter is EOF.
+            let closing = self.closed || (number.is_none() && !self.defer_response);
+            let upload_depth = flow.streams[0].as_ref().is_some_and(|stream| stream.at_depth());
+            // In passive mode the peer ACK feeds the parser first. Keep
+            // newly closed parts until detection runs on the request side.
+            let inspect_upload = closing || upload_depth || packet.is_none_or(|p| !p.1);
+            // Reaching the request depth only clips the current chunk.
+            // A subsequent callback truncates any still-open part.
+            let upload_capped = tx.past_body_limit(false, flow.http_limits[0]) &&
+                (multipart || (file_sids[0].is_empty() && !tx.selected_file(false)));
+            let upload_done = packet.is_none() || closing || upload_depth ||
+                (inspect_upload && (request == HtpRequestProgress::COMPLETE || upload_capped));
+            if self.next_upload <= id && inspect_upload && multipart {
+                if let Some((parts, _)) = uploads {
+                    let start = self.parts.get(&id).map_or(0, |r| r.end);
+                    let end = if upload_done { parts.len() } else { parts.iter().take_while(|p| p.closed).count() };
+                    self.parts.insert(id, start..end);
+                    if start < end {
+                        if end < parts.len() {
+                            // Another file was already open in the same
+                            // inspection, so its data starts a fresh search.
+                            self.size_data = Some((id, end));
+                        }
+                        if deferred {
+                            for (index, part) in parts.iter().enumerate().take(end).skip(start) {
+                                let sids = self.part_rules(id, index).unwrap_or(&file_sids[0]);
+                                Event { flow, tx, id, number, frame: None, rule: None, part: Some(part), file: true,
+                                    reverse: false, file_sids: sids, file_expired: false, stored: None, whole: None, payload: None, wire: None }
+                                    .emit_one(output, counts)?;
+                            }
+                        } else {
+                            queue.files.push((id, false, file_sids[0].clone()));
+                        }
+                    }
+                    if upload_done { self.next_upload = id + 1; }
+                }
+            }
+            if self.next_upload <= id && upload_done {
+                if tx.request_length() > 0 && upload_method(tx) {
+                    if !deferred {
+                        queue.files.push((id, false, std::mem::take(&mut file_sids[0])));
+                    } else {
+                        Event { flow, tx, id, number, frame: None, rule: None, part: None, file: true, reverse: false,
+                            file_sids: &file_sids[0], file_expired: false, stored: None, whole: None, payload: None, wire: None }.emit_file(output, counts)?;
+                    }
+                }
+                self.next_upload = id + 1;
+            } else if !file_sids[0].is_empty() {
+                self.upload_sids.insert(id, std::mem::take(&mut file_sids[0]));
+            }
+            // A completed response may still be waiting for a packet
+            // on its side to log the file. During passive drain the
+            // request EOF (including a late gap) runs before that packet.
+            if deferred && packet.is_none() && !self.inline && !reverse &&
+                    id < self.logged && self.next_file <= id {
+                for (txid, side, name) in queue.http_anomalies.drain(..) {
+                    output.anomaly(flow, number, side, "http", name, txid)?;
+                }
+            }
+            // A callback crossing the limit just clips the chunk. A
+            // subsequent body callback closes the truncated file, which
+            // becomes visible on the next packet in the file direction.
+            let capped = packet.is_some_and(|p| p.1) && tx.past_body_limit(true, flow.http_limits[1]) &&
+                file_sids[1].is_empty() && !flow.file_hashes.any();
+            let download_depth = flow.streams[1].as_ref().is_some_and(|stream| stream.at_depth());
+            if self.next_file <= id && (closing || capped || download_depth ||
+                    (!flow.passive_drop && self.bodies[1] > id && response == HtpResponseProgress::COMPLETE)) {
+                if tx.length() > 0 && filename(tx, true).is_some() {
+                    // Stream and packet rules can still set variables on
+                    // this packet, including captures from noalert rules.
+                    // Run the file logger after detection, as for uploads.
+                    if !deferred {
+                        queue.files.push((id, true, std::mem::take(&mut file_sids[1])));
+                    } else {
+                        Event { flow, tx, id, number, frame: None, rule: None, part: None, file: true, reverse: true,
+                            file_sids: &file_sids[1], file_expired: false, stored: None, whole: self.whole(id), payload: None, wire: None }.emit_file(output, counts)?;
+                    }
+                }
+                self.next_file = id + 1;
+            } else if !file_sids[1].is_empty() {
+                self.download_sids.insert(id, std::mem::take(&mut file_sids[1]));
+            }
+            if deferred {
+                for (txid, reverse, name) in queue.http_anomalies.drain(..) {
+                    // An unpaired response first parsed at EOF belongs
+                    // to the response stream, even after a client reset.
+                    let side = reverse || (self.inline && name == "UNABLE_TO_MATCH_RESPONSE_TO_REQUEST");
+                    output.anomaly(flow, number, side, "http", name, txid)?;
+                }
+            }
+            // A peer FIN can close HTP before the first response
+            // inspection. Such a file is still visible at timeout.
+            if self.next_file > id && self.inspected_files <= id && packet.is_some_and(|p| p.1) &&
+                    (download_depth || (self.bodies[1] > id && response == HtpResponseProgress::COMPLETE) ||
+                        tx.past_body_limit(true, flow.http_limits[1])) {
+                self.inspected_files = id + 1;
+                self.last_file_packet = number;
+            }
+            // The parser cannot complete a body after that side stops
+            // reassembling. Log when the other side finishes normally.
+            let done = (upload_depth || request == HtpRequestProgress::COMPLETE) &&
+                (download_depth || response == HtpResponseProgress::COMPLETE ||
+                    (flow.session.asynchronous && flow.packets[1] == 0 && flow.packets[0] > 1));
+            // Closing the parser can manufacture progress for a missing
+            // peer. A one-sided response with a final FIN also waits for
+            // the request stream to be flushed at timeout.
+            let unanswered = number.is_some() && ((self.closed &&
+                (self.inline || self.response_prefix.is_empty() || tx.protocol().is_none()) &&
+                tx.response_protocol().is_none() && tx.status_text().is_none() && tx.length() == 0) ||
+                (flow.session.asynchronous && flow.packets[0] == 0 && flow.flags[1] & 1 != 0));
+            // A reset sets both EOF flags on the application parser. If
+            // TCP resumes, the transaction logger still observes those
+            // flags and emits new transactions on their delivery packet.
+            let log_at_eof = closing || (self.reset_eof && flow.session.reopened_after_reset());
+            // A fatal parsing error sets EOF on both sides. The logger
+            // must see the partial transaction even if the exception
+            // policy suppresses all later packets on this connection.
+            if self.logged <= id && (self.parser_error || !unanswered && (done || log_at_eof)) {
+                self.logged = id + 1;
+                if self.log_disabled.remove(&id) { continue }
+                if deferred {
+                    output.http(Event { flow, tx, id, number, frame: None, rule: None, part: None, file: false, reverse: false, file_sids: &[], file_expired: false, stored: None, whole: None, payload: None, wire: None })?;
+                } else {
+                    queue.http_transactions.push((id, packet.is_some_and(|(_, reverse, _)| reverse)));
+                }
+            }
+
+        }
+        Ok(())
+    }
+}
+
+pub fn looks_like_http(data: &[u8]) -> bool {
+    use crate::app_proto::{patterns, App};
+    patterns::text(crate::decode::Protocol::Tcp, data, false, false) == patterns::Decision::Match(App::Http)
+}
+
+// Deliver the deferred SYN payload before raw inspection so both raw
+// and transaction alerts carry the detected protocol on this packet.
+pub fn release_fast_open(flow: &mut Flow) {
+    if let Some(mut state) = flow.http.take() {
+        state.process(flow, 0, flow.client_seq);
+        flow.http = Some(state);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wire, reverse: bool, replay: &Replay,
+              rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink, queue: &mut AlertQueue, hosts: &mut crate::hostbits::Table) -> io::Result<()> {
+    if replay.detect_only.identify(flow, crate::app_proto::App::Http, counts) { return Ok(()) }
+    // A tunnel may first be recognized as HTTP by its response. Let
+    // the acknowledged server bytes establish the new parser direction
+    // before replaying any buffered client data from the protocol change.
+    let first_tunnel = flow.tunnel && flow.http.is_none();
+    let response_first = first_tunnel && reverse;
+    let failed = flow.http.as_ref().is_some_and(|s| s.alloc_error || s.parser_error);
+    let mut state = flow.http.take().unwrap_or_else(|| {
+        flow.file_magic = [false, true].map(|reverse| rules.http_magic(flow.ports[1], reverse, 1)
+            .or_else(|| replay.firewall_magic[usize::from(reverse)].clone()));
+        flow.file_hashes = rules.http_hashes();
+        let mut state = State::new(flow, replay,
+            output.storing() || flow.file_magic.iter().any(Option::is_some) || flow.file_hashes.any(),
+            replay.firewall_headers || rules.http_raw_headers());
+        state.probe_dcerpc = replay.dcerpc[1].enabled();
+        state.probe_sip = replay.sip[1].enabled();
+        if reverse && !flow.tunnel && !flow.session.midstream {
+            state.request_probe = RequestProbe::pending(flow, replay);
+            state.initial_request_gap = state.request_probe == RequestProbe::Gap;
+        }
+        if replay.log_frames || rules.http_frames() || rules.http_payload() {
+            state.parser.enable_frames(replay.inline);
+        }
+        if replay.log_frames || rules.http_frames() {
+            if let Some(history) = &mut flow.payloads { history.begin_frames(); }
+            let stream = replay.log_frames || rules.http_frame_rules().any(|(_, r)| r.stream_frame() == Some("http"));
+            state.frames = Some(Box::new(frames::Delivery { log: replay.log_frames, stream, ..Default::default() }));
+            for (dir, s) in flow.streams.iter_mut().enumerate() {
+                if let Some(s) = s {
+                    if first_tunnel {
+                        state.frames.as_mut().unwrap().sides[dir].base = s.consumed;
+                        s.observe_from_here("http", replay, rules.rules);
+                    } else {
+                        s.observe("http", replay, rules.rules);
+                    }
+                }
+            }
+        }
+        Box::new(state)
+    });
+    let dir = usize::from(reverse);
+    // If only the response matched a probe, the short client prefix
+    // stays in reassembly until more request bytes arrive or timeout
+    // flushes that side. A pure ACK cannot make the probe conclusive.
+    if state.request_probe == RequestProbe::Short && !reverse && !packet.payload.is_empty() {
+        state.request_probe = RequestProbe::None;
+    }
+    if response_first && flow.streams[0].as_ref().is_some_and(|s| !s.pending().is_empty()) {
+        state.tunnel_request = true;
+    } else if state.tunnel_request && !state.response_prefix.is_empty() &&
+            (reverse != replay.inline || packet.header[13] & 1 != 0) {
+        // The server response selected HTTP after the client probe
+        // failed. Replay the acknowledged request even on a client FIN.
+        state.tunnel_request = false;
+        flow.detection.fail_request();
+        queue.one_direction_http = Some(reverse);
+        let ack = if replay.inline { None } else { flow.progress[1].last_ack() };
+        state.process(flow, 0, ack);
+    }
+    // A reset after a client FIN or a retransmitted FIN in LAST_ACK
+    // cannot acknowledge further HTTP data. Drain it at shutdown.
+    let late_fin = packet.header[13] & 1 != 0 && flow.session.previous == Some("last_ack");
+    let late_rst = packet.header[13] & 4 != 0 && flow.flags[dir] & 1 != 0;
+    if !replay.inline && (state.defer_response || (!reverse && (late_fin || late_rst))) {
+        state.defer_response = true;
+        if late_rst && !reverse && flow.state() == "closed" {
+            state.deliver_frames(flow, dir, Some(wire.trigger(packet.payload)), rules, counts, output)?;
+        }
+        flow.http = Some(state);
+        return Ok(())
+    }
+    let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
+    if state.frames.is_some() { stream.observe("http", replay, rules.rules); }
+    // A pure ACK can already carry a sequence beyond missing data.
+    // Start at the SYN/ACK so a reordered first response can still arrive.
+    if reverse && flow.midstream.is_none() {
+        if let Some(seq) = flow.syn_ack { stream.expect(seq); }
+    } else if !reverse && flow.midstream.is_none() && !flow.tunnel &&
+            stream.consumed == 0 && !packet.payload.is_empty() && !state.response_prefix.is_empty() {
+        let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
+        state.initial_request_gap |= flow.client_seq.is_some_and(|next| (seq.wrapping_sub(next) as i32) > 0);
+    }
+    if output.forced() { stream.file_depth(output.file_depth()); }
+    // A client ACK can complete an HTTP response while its file
+    // still awaits a server packet, even a retransmission. The stream
+    // ignores duplicate bytes independently of the logging decision.
+    // Once the request side has closed, a retransmission that
+    // predates its FIN cannot advance pending response inspection.
+    // The tunnel probe already queued its first matching segment.
+    // In inline mode this is also the first inspection of that data.
+    let duplicate = !(first_tunnel && replay.inline) && stream.retransmission(packet) &&
+        (!reverse || state.next_file >= state.logged || flow.flags[0] & 1 != 0);
+    let reset = packet.header[13] & 4 != 0;
+    if !reset { stream.accept(packet); }
+    if replay.firewall && replay.inline && output.tcp_trace_enabled() {
+        flow.session.before_hook = Some(Box::new((dir, stream.consumed as u32, stream.diagnostics())));
+    }
+    if state.request_probe.replay() && (replay.inline || flow.session.asynchronous) {
+        // When the reply identifies HTTP, deliver the acknowledged
+        // request gap before passing the reply to HTP. Otherwise a
+        // later ACK creates a second, unpaired transaction.
+        let edge = flow.streams[0].as_ref().filter(|_| replay.inline)
+            .and_then(|s| s.inline_edge(flow.progress[1].last_ack()));
+        state.process(flow, 0, edge);
+    }
+    if replay.inline || flow.session.asynchronous || reset {
+        // Before a parser is selected, a server reset can also
+        // acknowledge the start of a request. Release just that
+        // contiguous prefix for detection. Do not infer gaps from a
+        // reset ACK or flush outstanding bytes on an active parser.
+        if reset && reverse && !replay.inline && !flow.session.asynchronous &&
+                !state.detected() && !state.initial_request_gap && packet.header[13] & 16 != 0 {
+            let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+            if let Some(client) = &flow.streams[0] {
+                let len = client.available(Some(ack));
+                if looks_like_http(&client.pending()[..len]) { state.process(flow, 0, Some(ack)); }
+            }
+        }
+        // An urgent-policy discard confirms the missing byte immediately.
+        // Resume on the subsequent payload without waiting for a peer ACK.
+        let end = (flow.gap[dir] && flow.urgent.is_some() && !packet.payload.is_empty()).then(||
+            u32::from_be_bytes(packet.header[4..8].try_into().unwrap()).wrapping_add(packet.payload.len() as u32));
+        let end = end.or_else(|| flow.streams[dir].as_ref().filter(|_| replay.inline)
+            .and_then(|s| s.inline_edge(flow.progress[1-dir].last_ack())));
+        // A reset from the sender ends its own gapped stream. Deliver
+        // queued data and gaps through that end before inspecting the
+        // file, without treating the reset as an ACK for the peer.
+        if reset && flow.tcp_state == "closed" && flow.gap[dir] && !replay.inline {
+            state.drain_side(flow, dir);
+        } else {
+            state.process(flow, dir, end);
+        }
+        if reset && flow.tcp_state == "closed" && flow.session.previous != Some("closed") {
+            // Only a parser already active at reset inherits EOF if
+            // the TCP session resumes and supplies another transaction.
+            state.reset_eof = state.detected();
+            // A reset on an empty response stream has no response
+            // data to deliver. Closing both HTP sides here would
+            // misinterpret the remaining request headers as a new tx.
+            if !reverse { state.parser.finish_request(); }
+            else if !state.response_prefix.is_empty() { state.parser.finish(); }
+        }
+    } else if packet.header[13] & 0x10 != 0 {
+        let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+        let peer = 1 - dir;
+        // In passive Fast Open sessions the SYN/ACK alone does not
+        // deliver the request. A later ACK of further client data or
+        // the first acknowledged response releases the SYN payload.
+        let fast_open = flow.session.fast_open && !flow.session.ignored_syn_data;
+        if state.request_probe.replay() && !reverse &&
+                flow.streams[1].as_ref().is_some_and(|s| s.available(Some(ack)) >= 8) {
+            // The first acknowledged HTTP response selects the parser.
+            // Feed the pending client bytes before its response so HTP
+            // can associate both sides with the same transaction.
+            state.process(flow, 0, flow.progress[1].last_ack());
+        }
+        let wait_for_response = reverse && state.request_probe != RequestProbe::None;
+        if !response_first && !wait_for_response && (!fast_open || !reverse || flow.client_seq != Some(ack)) {
+            state.process(flow, peer, Some(ack));
+        }
+    }
+    // With both FINs seen, the final ACK drains any EOF-delimited response.
+    if !state.closed && state.request_probe != RequestProbe::Short &&
+            flow.state() == "closed" && packet.header[13] & 0x17 == 0x10 {
+        // The last ACK can close only the request side. When the sole
+        // HTTP candidate is a response that the client never acknowledged,
+        // there is no confirmed protocol to drain through the parser.
+        if reverse && state.request_probe == RequestProbe::Exhausted &&
+                state.response_prefix.is_empty() && !state.detected() {
+            return Ok(())
+        }
+        for side in 0..2 {
+            // The final ACK confirms the peer's FIN. It cannot also
+            // acknowledge data on its own side of a passive connection.
+            if side == dir && !replay.inline && flow.flags[1 - dir] & 1 != 0 {
+                state.process(flow, side, flow.progress[1 - dir].last_ack());
+            } else {
+                state.drain_side(flow, side);
+            }
+        }
+        // An inline client ACK can close only the request side.
+        // Leave a pending response body or trailer for the server's
+        // stream-end delivery, including its transaction and file logs.
+        if replay.inline && !reverse && (state.next..state.parser.count()).any(|id|
+                state.parser.get(id).is_some_and(|tx| tx.progress().1 < HtpResponseProgress::COMPLETE)) {
+            state.parser.finish_request();
+            state.defer_response = true;
+        } else {
+            state.parser.finish();
+            state.closed = true;
+        }
+    }
+    if state.request_probe.replay() && !state.response_pending() {
+        if state.request_probe == RequestProbe::Exhausted && !flow.detection.failed_request() {
+            if let Some(batch) = &mut state.frames { batch.sides[0].replayed = true; }
+            flow.detection.fail_request();
+            queue.one_direction_http = Some(reverse);
+        }
+        state.request_probe = RequestProbe::None;
+    }
+    if !flow.gap[1] {
+        if let Some(app @ (App::Dcerpc | App::Sip)) = state.reply_protocol() {
+            flow.detection.other_http_reply(app);
+        }
+    }
+    if !failed && (state.alloc_error || state.parser_error) {
+        flow.parser_failure(counts, "http");
+    }
+    // A later range may arrive over another connection, including h2c.
+    state.assemble(flow, &replay.ranges);
+    // A successful CONNECT starts a new protocol session on the same stream.
+    let connect = (state.next..state.parser.count()).find_map(|id| state.parser.get(id).filter(|tx| connected(*tx)));
+    let connected = connect.is_some();
+    if replay.http2 {
+        // HTTP/2 over a CONNECT tunnel inherits stream 1 from the last
+        // HTTP/1 request just as h2c does. Keep the bounded headers until
+        // the tunneled protocol is known, without selecting it yet.
+        if let Some(tx) = connect {
+            flow.connect_h2 = Some(Box::new(crate::http2::State::connect(tx)));
+        }
+    }
+    let upgraded = if replay.http2 {
+        (state.next..state.parser.count()).find_map(|id| {
+            let tx = state.parser.get(id)?;
+            if !h2c(tx) { return None }
+            // An upgrade response is sufficient even in a midstream
+            // capture. A second change cannot interrupt pending detection.
+            if flow.detection.upgrading() || flow.detection.failed_change == Some(id) {
+                flow.detection.failed_change = Some(id);
+                return None
+            }
+            Some(crate::http2::State::upgrade(tx))
+        })
+    } else { None };
+    let websocket = replay.websocket.filter(|_| {
+        (state.next..state.parser.count()).any(|id| state.parser.get(id).is_some_and(websocket_upgrade))
+    });
+    if connected || upgraded.is_some() || websocket.is_some() {
+        counts.http_flows += 1;
+        counts.http_tx += state.parser.count() as u64;
+        state.parser.finish();
+        // If both sides already sent FIN, the final ACK can hand
+        // the stream to a tunnel without a further HTTP logger pass.
+        let final_connect = connected && flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0);
+        if final_connect {
+            state.logged = state.parser.count();
+        }
+        if replay.log_frames && (websocket.is_some() || upgraded.is_some()) {
+            flow.protocol_switching = true;
+            state.upgrade_frames(flow, output)?;
+        }
+        flow.protocol_switching = connected || upgraded.is_some();
+        if connected && !final_connect { state.deliver_frames(flow, 0, None, rules, counts, output)?; }
+        state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
+        if state.frames.is_some() {
+            if connected && !final_connect {
+                output.complete_packet()?;
+                state.deliver_frames(flow, 1, None, rules, counts, output)?;
+            }
+            for s in flow.streams.iter_mut().flatten() { s.take_frame(); }
+        }
+        flow.protocol_switching = false;
+        // HTP can leave the trailing line break of CONNECT in the input queue.
+        for stream in flow.streams.iter_mut().flatten() {
+            stream.feed(None, |data| data.iter().take_while(|b| matches!(b, b'\r' | b'\n')).count());
+        }
+        if let Some(history) = &mut flow.payloads {
+            for (dir, side) in flow.streams.iter().enumerate() {
+                if let Some(stream) = side {
+                    if connected { history.switch(dir, stream.consumed); }
+                    else { history.frame_progress(dir, stream.consumed, None); }
+                }
+            }
+        }
+        if websocket.is_some() || upgraded.is_some() {
+            let protocol = if websocket.is_some() { "websocket" } else { "http2" };
+            for stream in flow.streams.iter_mut().flatten() {
+                stream.observe_from_here(protocol, replay, rules.rules);
+            }
+        }
+        if let Some(settings) = websocket {
+            flow.tunnel = true;
+            let http_count = state.parser.count() as u64;
+            flow.transactions = 0;
+            let previous = replay.guess_tx.then_some(state);
+            let mut next = crate::websocket::State::new(settings, previous);
+            next.http_count = http_count;
+            flow.websocket = Some(Box::new(next));
+            counts.websocket_flows += 1;
+        } else if let Some(mut next) = upgraded {
+            next.passive_drop = state.passive_drop;
+            if let Some(stream) = &mut flow.streams[0] {
+                stream.feed(None, |data| next.preface(data));
+            }
+            flow.tunnel = true;
+            flow.http2 = Some(Box::new(next));
+        } else {
+            // The sender may have reached EOF before the proxy
+            // confirmed CONNECT. Mark the tunnel unidentified while
+            // retaining the change for an immediate peer FIN.
+            if flow.session.previous == Some("close_wait") ||
+                    (flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0)) {
+                flow.tunnel = true;
+                flow.transactions = 0;
+            }
+            flow.connect_pending = true;
+            if replay.guess_tx { flow.switch_connect(state); }
+        }
+    } else {
+        if replay.firewall && flow.action.is_none() {
+            // The firewall must see parser progress before detection rules
+            // can change the flow or enqueue transaction alerts.
+            flow.transactions = state.parser.count() as u64;
+        } else if !duplicate && !(flow.session.fast_open && !replay.inline && !reverse &&
+                packet.payload.is_empty() && packet.header[13] & 0x17 == 0x10 &&
+                flow.syn_ack.is_some_and(|ack| packet.header[8..12] == ack.to_be_bytes())) {
+            state.inspect(flow, Delivery::Packet(wire.trigger(packet.payload), reverse), rules, counts, output, Some(queue), hosts)?;
+        }
+        flow.http = Some(state);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn after_firewall(flow: &mut Flow, trigger: crate::stream::Trigger, reverse: bool, rules: Selection<'_>,
+                      counts: &mut Stats, output: &mut impl Sink, queue: &mut AlertQueue, hosts: &mut crate::hostbits::Table) -> io::Result<()> {
+    if let Some(mut state) = flow.http.take() {
+        state.inspect(flow, Delivery::Packet(trigger, reverse), rules, counts, output, Some(queue), hosts)?;
+        flow.http = Some(state);
+    }
+    Ok(())
+}
+
+// Parse the last unacknowledged bytes before raw timeout alerts need
+// protocol metadata. Transaction logging still follows stream inspection.
+pub fn drain(flow: &mut Flow) {
+    if flow.bypassed || flow.action == Some(crate::rules::Action::Drop) { return }
+    if let Some(mut state) = flow.http.take() {
+        // Inspect outstanding requests before advancing the response on
+        // midstream pickup and after a rejected reset following a client
+        // FIN. Rejected packets never reach the HTTP packet handler.
+        let late_reset = matches!(flow.tcp_state, "close_wait" | "last_ack") &&
+            flow.flags[0] & 0x05 == 0x05;
+        let unacknowledged = flow.midstream.is_some() &&
+            flow.streams.iter().all(|s| s.as_ref().is_some_and(|s| s.consumed == 0));
+        let simultaneous = flow.session.simultaneous && state.response_prefix.is_empty() &&
+            flow.streams[0].as_ref().is_some_and(|s| !s.pending().is_empty());
+        let pending_upload = state.file_logging && state.next_upload < state.parser.count() &&
+            flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty()) &&
+            (state.next_upload..state.parser.count()).any(|id|
+                state.parser.get(id).is_some_and(|tx| tx.request_length() != 0));
+        let pending_frame = state.frames.as_ref().is_some_and(|batch| batch.sides[0].updated) &&
+            flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty());
+        if !state.inline && !state.closed && (late_reset || unacknowledged || simultaneous ||
+                pending_upload || pending_frame) {
+            state.defer_response = true;
+        }
+        state.drain_side(flow, 0);
+        if !state.closed && state.response_prefix.is_empty() && state.parser.count() > 0 &&
+                (flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty()) ||
+                 state.guesses.is_some() && flow.packets[1] == 0) {
+            // A request without a captured response can still end
+            // at EOF. Packet alert metadata needs its final progress.
+            state.parser.finish_request();
+        }
+        if !state.defer_response { state.drain_side(flow, 1); }
+        flow.http = Some(state);
+    }
+}
+
+pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink,
+              hosts: &mut crate::hostbits::Table, replay: &Replay) -> io::Result<()> {
+    if flow.bypassed || flow.action == Some(crate::rules::Action::Drop) { return Ok(()) }
+    if let Some(mut state) = flow.http.take() {
+        let delivery = if state.defer_response { Delivery::ResponseEof } else { Delivery::RequestEof };
+        if state.defer_response {
+            // Timeout inspection delivers the outstanding request before
+            // consuming an unacknowledged response.
+            state.deliver_frames(flow, 0, None, rules, counts, output)?;
+            state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
+            output.complete_packet()?;
+            state.defer_response = false;
+            state.drain_side(flow, 1);
+        }
+        let failed_probe = state.request_probe == RequestProbe::Exhausted && !state.response_pending() &&
+            !flow.detection.failed_request();
+        if failed_probe {
+            flow.detection.fail_request();
+            state.request_probe = RequestProbe::None;
+        }
+        if !state.closed {
+            for (dir, stream) in flow.streams.iter().enumerate() {
+                if stream.as_ref().is_some_and(|s| s.queued_end().is_some()) {
+                    state.parser.interrupt_file(dir == 1);
+                }
+            }
+            if flow.flags[0] & 4 != 0 && flow.gap[1] {
+                state.parser.finish_reset();
+            } else {
+                state.parser.finish();
+            }
+        }
+        // An unacknowledged response can first identify the tunnel
+        // during EOF delivery, after the last packet has been logged.
+        let connect = (state.next..state.parser.count())
+            .any(|id| state.parser.get(id).is_some_and(connected));
+        if connect || (state.next..state.parser.count()).any(|id| state.parser.get(id).is_some_and(|tx|
+                replay.http2 && h2c(tx) || replay.websocket.is_some() && websocket_upgrade(tx))) {
+            crate::driver::detect_flush(flow, !replay.inline, flow.timeout_time, counts, output)?;
+            if connect {
+                // Packet alerts can still name this final HTTP transaction.
+                flow.http = Some(state);
+                crate::driver::Inspection::finish(hosts).flush_pair(flow, !replay.inline, rules,
+                    replay.guess_tx, counts, output)?;
+                state = flow.http.take().unwrap();
+            }
+        }
+        state.assemble(flow, &replay.ranges);
+        // The stream length is known at EOF, even when the response
+        // first establishes the tunnel on this final delivery.
+        let pending = flow.connect_pending;
+        if state.frames.is_some() {
+            flow.connect_pending = connect;
+        }
+        for dir in 0..2 {
+            state.deliver_frames(flow, dir, None, rules, counts, output)?;
+            if dir == 0 && state.frames.is_some() { output.complete_packet()?; }
+        }
+        flow.connect_pending = pending;
+        if failed_probe {
+            output.detection_anomaly(flow, None, true, "http", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
+        }
+        state.inspect(flow, delivery, rules, counts, output, None, hosts)?;
+        flow.http = Some(state);
+    }
+    Ok(())
+}

@@ -23,6 +23,10 @@ use std::net::Ipv6Addr;
 /// Writes the compressed IPv6 string into `out_buf`, which has length `out_len`.
 /// Returns the number of bytes written (excluding the null terminator),
 /// or 0 on error (invalid addr pointer, buffer too small, etc.)
+///
+/// # Safety
+/// A non-null address must point to 16 readable bytes in network order.
+/// A non-null output must provide out_len writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn SCIPv6Compress(
     addr: *const c_uchar, // pointer to 16-byte IPv6
@@ -34,7 +38,7 @@ pub unsafe extern "C" fn SCIPv6Compress(
     }
 
     // get 16-byte IPv6 address
-    let fixed = std::ptr::read_unaligned(addr as *const [u8; 16]);
+    let fixed = unsafe { std::ptr::read_unaligned(addr.cast::<[u8; 16]>()) };
     let ipv6 = Ipv6Addr::from(fixed);
 
     let ipv6_str = ipv6.to_string();
@@ -44,8 +48,7 @@ pub unsafe extern "C" fn SCIPv6Compress(
     }
     // Copy string + NULL termination
     let len = ipv6_str.len();
-    crate::ffi::strings::copy_to_c_char(ipv6_str, out_buf, out_len);
-    len
+    if unsafe { crate::ffi::strings::copy_to_c_char(ipv6_str, out_buf, out_len) } { len } else { 0 }
 }
 
 #[cfg(test)]

@@ -45,15 +45,6 @@ use std::os::raw::{c_int, c_void};
 use std::ptr;
 use std::str::FromStr;
 
-fn mqtt_tx_has_type(tx: &MQTTTransaction, ctx: &DetectUintArrayData<u8>) -> c_int {
-    return detect_uint_match_at_index::<MQTTMessage, u8>(
-        &tx.msg,
-        ctx,
-        |msg| Some(msg.header.message_type as u8),
-        tx.complete,
-    );
-}
-
 unsafe extern "C" fn mqtt_conn_clientid_get_data(
     tx: *const c_void, _flags: u8, buffer: *mut *const u8, buffer_len: *mut u32,
 ) -> bool {
@@ -253,19 +244,11 @@ unsafe extern "C" fn unsub_topic_get_data(
     if ml > 0 && local_id >= ml as u32 {
         return false;
     }
-    let mut offset = 0;
     let tx = cast_pointer!(tx, MQTTTransaction);
-    for msg in tx.msg.iter() {
-        if let MQTTOperation::UNSUBSCRIBE(ref unsubv) = msg.op {
-            if (local_id as usize) < unsubv.topics.len() + offset {
-                let topic = &unsubv.topics[(local_id as usize) - offset];
-                *buffer_len = topic.len() as u32;
-                *buffer = topic.as_ptr();
-                return true;
-            } else {
-                offset += unsubv.topics.len();
-            }
-        }
+    if let Some(topic) = unsubscribe_topics(&tx.msg).nth(local_id as usize) {
+        *buffer_len = topic.len() as u32;
+        *buffer = topic.as_ptr();
+        return true;
     }
 
     *buffer = ptr::null();
@@ -294,19 +277,11 @@ unsafe extern "C" fn sub_topic_get_data(
     if ml > 0 && local_id >= ml as u32 {
         return false;
     }
-    let mut offset = 0;
     let tx = cast_pointer!(tx, MQTTTransaction);
-    for msg in tx.msg.iter() {
-        if let MQTTOperation::SUBSCRIBE(ref subv) = msg.op {
-            if (local_id as usize) < subv.topics.len() + offset {
-                let topic = &subv.topics[(local_id as usize) - offset];
-                *buffer_len = topic.topic_name.len() as u32;
-                *buffer = topic.topic_name.as_ptr();
-                return true;
-            } else {
-                offset += subv.topics.len();
-            }
-        }
+    if let Some(topic) = subscribe_topics(&tx.msg).nth(local_id as usize) {
+        *buffer_len = topic.len() as u32;
+        *buffer = topic.as_ptr();
+        return true;
     }
 
     *buffer = ptr::null();
@@ -371,7 +346,7 @@ unsafe extern "C" fn mqtt_type_match(
 ) -> c_int {
     let tx = cast_pointer!(tx, MQTTTransaction);
     let ctx = cast_pointer!(ctx, DetectUintArrayData<u8>);
-    return mqtt_tx_has_type(tx, ctx);
+    return mqtt_tx_has_type(&tx.msg, ctx, tx.complete);
 }
 
 unsafe extern "C" fn mqtt_type_free(_de: *mut DetectEngineCtx, ctx: *mut c_void) {
@@ -411,74 +386,7 @@ unsafe extern "C" fn mqtt_reason_code_match(
 ) -> c_int {
     let tx = cast_pointer!(tx, MQTTTransaction);
     let ctx = cast_pointer!(ctx, DetectUintArrayData<u8>);
-    let mut vals = Vec::new();
-    for msg in tx.msg.iter() {
-        match msg.op {
-            MQTTOperation::PUBACK(ref v)
-            | MQTTOperation::PUBREL(ref v)
-            | MQTTOperation::PUBREC(ref v)
-            | MQTTOperation::PUBCOMP(ref v) => {
-                if let Some(rcode) = v.reason_code {
-                    if ctx.index != DetectUintIndex::Any {
-                        vals.push(rcode);
-                    } else if detect_match_uint(&ctx.du, rcode) {
-                        return 1;
-                    }
-                }
-            }
-            MQTTOperation::AUTH(ref v) => {
-                if ctx.index != DetectUintIndex::Any {
-                    vals.push(v.reason_code);
-                } else if detect_match_uint(&ctx.du, v.reason_code) {
-                    return 1;
-                }
-            }
-            MQTTOperation::CONNACK(ref v) => {
-                if ctx.index != DetectUintIndex::Any {
-                    vals.push(v.return_code);
-                } else if detect_match_uint(&ctx.du, v.return_code) {
-                    return 1;
-                }
-            }
-            MQTTOperation::DISCONNECT(ref v) => {
-                if let Some(rcode) = v.reason_code {
-                    if ctx.index != DetectUintIndex::Any {
-                        vals.push(rcode);
-                    } else if detect_match_uint(&ctx.du, rcode) {
-                        return 1;
-                    }
-                }
-            }
-            MQTTOperation::UNSUBACK(ref unsuback) => {
-                if let Some(ref reason_codes) = unsuback.reason_codes {
-                    for rc in reason_codes.iter() {
-                        if ctx.index != DetectUintIndex::Any {
-                            vals.push(*rc);
-                        } else if detect_match_uint(&ctx.du, *rc) {
-                            return 1;
-                        }
-                    }
-                }
-            }
-            MQTTOperation::SUBACK(ref suback) => {
-                // in SUBACK these are stored as "QOS granted" historically
-                for rc in suback.qoss.iter() {
-                    if ctx.index != DetectUintIndex::Any {
-                        vals.push(*rc);
-                    } else if detect_match_uint(&ctx.du, *rc) {
-                        return 1;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if ctx.index != DetectUintIndex::Any {
-        return detect_uint_match_at_index::<u8, u8>(&vals, ctx, |v| Some(*v), tx.complete);
-    } else {
-        return 0;
-    }
+    mqtt_reason_matches(&tx.msg, ctx, tx.complete)
 }
 
 unsafe extern "C" fn mqtt_reason_code_free(_de: *mut DetectEngineCtx, ctx: *mut c_void) {
@@ -490,11 +398,8 @@ unsafe extern "C" fn mqtt_reason_code_free(_de: *mut DetectEngineCtx, ctx: *mut 
 unsafe extern "C" fn mqtt_parse_qos(ustr: *const std::os::raw::c_char) -> *mut u8 {
     let ft_name: &CStr = CStr::from_ptr(ustr); //unsafe
     if let Ok(s) = ft_name.to_str() {
-        if let Ok(ctx) = u8::from_str(s.trim()) {
-            if ctx <= 2 {
-                let boxed = Box::new(ctx);
-                return Box::into_raw(boxed) as *mut _;
-            }
+        if let Some(ctx) = mqtt_qos_parse(s) {
+            return Box::into_raw(Box::new(ctx));
         }
     }
     return std::ptr::null_mut();
@@ -525,22 +430,13 @@ unsafe extern "C" fn mqtt_qos_setup(
     return 0;
 }
 
-fn mqtt_tx_has_qos(tx: &MQTTTransaction, qos: u8) -> c_int {
-    for msg in tx.msg.iter() {
-        if qos == msg.header.qos_level {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 unsafe extern "C" fn mqtt_qos_match(
     _de: *mut DetectEngineThreadCtx, _f: *mut Flow, _flags: u8, _state: *mut c_void,
     tx: *mut c_void, _sig: *const Signature, ctx: *const SigMatchCtx,
 ) -> c_int {
     let tx = cast_pointer!(tx, MQTTTransaction);
     let ctx = cast_pointer!(ctx, u8);
-    return mqtt_tx_has_qos(tx, *ctx);
+    return mqtt_tx_has_qos(&tx.msg, *ctx);
 }
 
 unsafe extern "C" fn mqtt_qos_free(_de: *mut DetectEngineCtx, ctx: *mut c_void) {
@@ -678,16 +574,7 @@ unsafe extern "C" fn mqtt_protocol_version_free(_de: *mut DetectEngineCtx, ctx: 
     SCDetectU8Free(ctx);
 }
 
-#[repr(u8)]
-#[derive(EnumStringU8)]
-pub enum MqttFlag {
-    Dup = 0x8,
-    Retain = 0x1,
-}
-
-fn mqtt_flags_parse(s: &str) -> Option<DetectUintData<u8>> {
-    detect_parse_uint_bitflags::<u8, MqttFlag>(s, DetectBitflagModifier::Plus, false)
-}
+include!("keywords.rs");
 
 unsafe extern "C" fn mqtt_parse_flags(
     ustr: *const std::os::raw::c_char,
@@ -727,49 +614,18 @@ unsafe extern "C" fn mqtt_flags_setup(
     return 0;
 }
 
-fn mqtt_tx_has_flags(tx: &MQTTTransaction, ctx: &DetectUintData<u8>) -> c_int {
-    for msg in tx.msg.iter() {
-        let mut v = 0;
-        if msg.header.retain {
-            v |= 1;
-        }
-        if msg.header.dup_flag {
-            v |= 0x8;
-        }
-        if detect_match_uint(ctx, v) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 unsafe extern "C" fn mqtt_flags_match(
     _de: *mut DetectEngineThreadCtx, _f: *mut Flow, _flags: u8, _state: *mut c_void,
     tx: *mut c_void, _sig: *const Signature, ctx: *const SigMatchCtx,
 ) -> c_int {
     let tx = cast_pointer!(tx, MQTTTransaction);
     let ctx = cast_pointer!(ctx, DetectUintData<u8>);
-    return mqtt_tx_has_flags(tx, ctx);
+    return mqtt_tx_has_flags(&tx.msg, ctx);
 }
 
 unsafe extern "C" fn mqtt_flags_free(_de: *mut DetectEngineCtx, ctx: *mut c_void) {
     let ctx = cast_pointer!(ctx, DetectUintData<u8>);
     SCDetectU8Free(ctx);
-}
-
-#[repr(u8)]
-#[derive(EnumStringU8)]
-#[allow(non_camel_case_types)]
-pub enum MqttConnFlag {
-    Username = 0x80,
-    Password = 0x40,
-    Will = 0x20,
-    Will_retain = 0x4,
-    Clean_session = 0x2,
-}
-
-fn mqtt_connflags_parse(s: &str) -> Option<DetectUintData<u8>> {
-    detect_parse_uint_bitflags::<u8, MqttConnFlag>(s, DetectBitflagModifier::Plus, false)
 }
 
 unsafe extern "C" fn mqtt_parse_conn_flags(
@@ -810,24 +666,13 @@ unsafe extern "C" fn mqtt_conn_flags_setup(
     return 0;
 }
 
-fn mqtt_tx_has_conn_flags(tx: &MQTTTransaction, ctx: &DetectUintData<u8>) -> c_int {
-    for msg in tx.msg.iter() {
-        if let MQTTOperation::CONNECT(ref cv) = msg.op {
-            if detect_match_uint(ctx, cv.rawflags) {
-                return 1;
-            }
-        }
-    }
-    return 0;
-}
-
 unsafe extern "C" fn mqtt_conn_flags_match(
     _de: *mut DetectEngineThreadCtx, _f: *mut Flow, _flags: u8, _state: *mut c_void,
     tx: *mut c_void, _sig: *const Signature, ctx: *const SigMatchCtx,
 ) -> c_int {
     let tx = cast_pointer!(tx, MQTTTransaction);
     let ctx = cast_pointer!(ctx, DetectUintData<u8>);
-    return mqtt_tx_has_conn_flags(tx, ctx);
+    return mqtt_tx_has_conn_flags(&tx.msg, ctx);
 }
 
 unsafe extern "C" fn mqtt_conn_flags_free(_de: *mut DetectEngineCtx, ctx: *mut c_void) {
@@ -1222,69 +1067,7 @@ mod test {
         assert!(ctx.is_null());
     }
 
-    #[test]
-    fn mqtt_parse_flags() {
-        let ctx = mqtt_flags_parse("retain").unwrap();
-        assert_eq!(ctx.arg1, 1);
-        assert_eq!(ctx.arg2, 1);
-        let ctx = mqtt_flags_parse("dup").unwrap();
-        assert_eq!(ctx.arg1, 8);
-        assert_eq!(ctx.arg2, 8);
-        let ctx = mqtt_flags_parse("retain,dup").unwrap();
-        assert_eq!(ctx.arg1, 8 | 1);
-        assert_eq!(ctx.arg2, 8 | 1);
-        let ctx = mqtt_flags_parse("dup, retain").unwrap();
-        assert_eq!(ctx.arg1, 8 | 1);
-        assert_eq!(ctx.arg2, 8 | 1);
-        let ctx = mqtt_flags_parse("retain,!dup").unwrap();
-        assert_eq!(ctx.arg1, 1 | 8);
-        assert_eq!(ctx.arg2, 1);
-        assert!(mqtt_flags_parse("ref").is_none());
-        assert!(mqtt_flags_parse("dup,!").is_none());
-        assert!(mqtt_flags_parse("dup,!dup",).is_none());
-        assert!(mqtt_flags_parse("!retain,retain",).is_none());
-    }
-
-    #[test]
-    fn mqtt_parse_conn_flags() {
-        let ctx = mqtt_connflags_parse("username").unwrap();
-        assert_eq!(ctx.arg1, 0x80);
-        assert_eq!(ctx.arg2, 0x80);
-        let ctx = mqtt_connflags_parse("username,password,will,will_retain,clean_session").unwrap();
-        assert_eq!(ctx.arg1, 0xE6);
-        assert_eq!(ctx.arg2, 0xE6);
-        let ctx =
-            mqtt_connflags_parse("!username,!password,!will,!will_retain,!clean_session").unwrap();
-        assert_eq!(ctx.arg1, 0xE6);
-        assert_eq!(ctx.arg2, 0);
-        let ctx = mqtt_connflags_parse("   username,password").unwrap();
-        assert_eq!(ctx.arg1, 0xC0);
-        assert_eq!(ctx.arg2, 0xC0);
-        assert!(mqtt_connflags_parse("foobar").is_none());
-        assert!(mqtt_connflags_parse("will,!").is_none());
-        assert!(mqtt_connflags_parse("").is_none());
-        assert!(mqtt_connflags_parse("username, username").is_none());
-        assert!(mqtt_connflags_parse("!username, username").is_none());
-        assert!(mqtt_connflags_parse("!username,password,!password").is_none());
-        assert!(mqtt_connflags_parse("will, username,password,   !will, will",).is_none());
-    }
-
-    #[test]
-    fn mqtt_type_test_parse() {
-        let ctx = detect_parse_array_uint_enum::<u8, MQTTTypeCode>("CONNECT").unwrap();
-        assert_eq!(ctx.du.arg1, 1);
-        assert_eq!(ctx.du.mode, DetectUintMode::DetectUintModeEqual);
-        let ctx = detect_parse_array_uint_enum::<u8, MQTTTypeCode>("PINGRESP").unwrap();
-        assert_eq!(ctx.du.arg1, 13);
-        assert_eq!(ctx.du.mode, DetectUintMode::DetectUintModeEqual);
-        let ctx = detect_parse_array_uint_enum::<u8, MQTTTypeCode>("auth").unwrap();
-        assert_eq!(ctx.du.arg1, 15);
-        assert_eq!(ctx.du.mode, DetectUintMode::DetectUintModeEqual);
-        assert!(detect_parse_array_uint_enum::<u8, MQTTTypeCode>("invalidopt").is_none());
-        let ctx = detect_parse_array_uint_enum::<u8, MQTTTypeCode>("unassigned").unwrap();
-        assert_eq!(ctx.du.arg1, 0);
-        assert_eq!(ctx.du.mode, DetectUintMode::DetectUintModeEqual);
-    }
+    include!("flag_tests.rs");
 
     #[test]
     fn test_multi_unsubscribe() {

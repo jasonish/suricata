@@ -17,7 +17,6 @@
 
 //! Nom parsers for DNS.
 
-use crate::detect::EnumString;
 use crate::dns::dns::*;
 use nom8::combinator::rest;
 use nom8::error::ErrorKind;
@@ -235,7 +234,7 @@ fn dns_parse_answer<'a>(
         }
     }
 
-    return Ok((input, answers));
+    Ok((input, answers))
 }
 
 /// Parse a single DNS query.

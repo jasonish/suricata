@@ -46,7 +46,33 @@ mod stringenum;
 /// optionally add a name attribute.
 #[proc_macro_derive(AppLayerEvent, attributes(name))]
 pub fn derive_app_layer_event(input: TokenStream) -> TokenStream {
-    applayerevent::derive_app_layer_event(input)
+    applayerevent::derive_app_layer_event(input, false)
+}
+
+/// Generate transaction event IDs and names for a Rust protocol parser.
+/// IDs follow declaration order. The optional name overrides the rule spelling.
+///
+/// ```
+/// use suricata_derive::NativeAppLayerEvent;
+///
+/// #[derive(NativeAppLayerEvent)]
+/// enum AppEvent {
+///     EventOne,
+///     EventTwo,
+///     #[name("malformed_data")]
+///     BadMessage,
+/// }
+///
+/// let id = AppEvent::from_string("event_two").unwrap().as_u8();
+/// assert_eq!(id, 1);
+/// assert_eq!(AppEvent::from_id(id).unwrap().as_str(), "event_two");
+/// assert_eq!(AppEvent::from_string("malformed_data").unwrap().as_u8(), 2);
+/// assert!(AppEvent::from_string("unknown").is_none());
+/// assert!(AppEvent::from_id(3).is_none());
+/// ```
+#[proc_macro_derive(NativeAppLayerEvent, attributes(name))]
+pub fn derive_native_app_layer_event(input: TokenStream) -> TokenStream {
+    applayerevent::derive_app_layer_event(input, true)
 }
 
 #[proc_macro_derive(AppLayerFrameType)]

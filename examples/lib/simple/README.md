@@ -1,5 +1,9 @@
 # Simple Library Example
 
+[Rust engine build and migration instructions](../../../engine/INTEGRATIONS.md)
+
+## Legacy build
+
 ## Building In Tree
 
 The Suricata build system has created a Makefile that should allow you

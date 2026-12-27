@@ -34,15 +34,7 @@ unsafe extern "C" fn domain_setup(
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_DOMAIN_ID, ptr::null_mut());
 }
 
-fn get_domain(input: &[u8], output: &mut [u8]) -> u32 {
-    if let Some(domain) = psl::domain(input) {
-        let domain = domain.as_bytes();
-        let len = domain.len();
-        output[0..len].copy_from_slice(domain);
-        return domain.len() as u32;
-    }
-    0
-}
+include!("native/domain.rs");
 
 unsafe extern "C" fn domain_transform(
     _det: *mut DetectEngineThreadCtx, buffer: *mut InspectionBuffer, _ctx: *const c_void,
@@ -70,17 +62,6 @@ unsafe extern "C" fn tld_setup(
     _de: *mut DetectEngineCtx, s: *mut Signature, _raw: *const std::os::raw::c_char,
 ) -> c_int {
     return SCDetectSignatureAddTransform(s, G_TRANSFORM_TLD_ID, ptr::null_mut());
-}
-
-fn get_tld(input: &[u8], output: &mut [u8]) -> u32 {
-    if let Some(domain) = psl::domain(input) {
-        let tldb = domain.suffix().as_bytes();
-        let len = tldb.len();
-        let domain = tldb;
-        output[0..len].copy_from_slice(domain);
-        return domain.len() as u32;
-    }
-    0
 }
 
 unsafe extern "C" fn tld_transform(

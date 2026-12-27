@@ -1,0 +1,5 @@
+/firewall/ruletype-firewall-124-http2-substate-default-policy
+/firewall/ruletype-firewall-128-doh2
+/firewall/ruletype-firewall-129-doh2-crash
+/firewall/ruletype-firewall-153-http2-request-body-filedata
+/firewall/ruletype-firewall-245-lte-http2-request-body-segmented

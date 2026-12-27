@@ -47,18 +47,7 @@ fn fuid_to_string(fuid: &[u8]) -> String {
     }
 }
 
-fn guid_to_string(guid: &[u8]) -> String {
-    if guid.len() == 16 {
-        let output = format!("{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-                guid[3],  guid[2],  guid[1],  guid[0],
-                guid[5],  guid[4],  guid[7],  guid[6],
-                guid[9],  guid[8],  guid[11], guid[10],
-                guid[15], guid[14], guid[13], guid[12]);
-        output
-    } else {
-        "".to_string()
-    }
-}
+use super::wire::guid_to_string;
 
 // Wrapping error for either jsonbuilder error or our own custom error if
 // tx is not to be logged due to config

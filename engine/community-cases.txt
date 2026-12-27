@@ -1,0 +1,3 @@
+community-id-ipv4
+community-id-ipv6
+community-id-sameip

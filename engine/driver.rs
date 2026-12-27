@@ -1,0 +1,4149 @@
+use crate::rules::Action;
+use crate::threshold::Decision;
+use crate::flow::{Flow, ParserPolicy, Policy, Table};
+use crate::{decode::{Packet, Protocol}, source::{Input, Source}, rules::Rule};
+use crate::app_proto::{patterns, patterns::Decision as ProbeResult, App as Application};
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use std::io::{self, BufRead};
+
+#[derive(Clone, Copy)]
+pub struct Alert<'a> {
+    pub timestamp_carry: bool,
+    pub reject: Option<crate::verdict::Reject>,
+    pub pre_flow: Option<(&'a str, &'a str)>,
+    pub packet_vars: Option<&'a crate::variables::PacketVars>,
+    pub time: DateTime<Utc>,
+    pub reassembled: bool,
+    pub frame: &'a [u8],
+    pub link: u32,
+    pub packet: &'a Packet<'a>,
+    pub number: u64,
+    pub dns: Option<(u64, &'a crate::dns::Message)>,
+    pub(crate) datagram: Option<&'a DatagramTx>,
+    pub blocked: bool,
+    pub rule: &'a Rule,
+    pub tracked: Option<(&'a Flow, bool)>,
+}
+
+/// Logical memory charged to the flow table and TCP reassembly. Sample
+/// after each wire packet and again when shutdown drains stream storage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Memory {
+    pub flow: usize,
+    pub reassembly: usize,
+    pub pressure: u32,
+    pub peak: u32,
+}
+
+impl Memory {
+    pub(crate) fn sample(&mut self, flow: (usize, usize), stream: (usize, usize)) {
+        self.flow = flow.0;
+        self.reassembly = stream.0;
+        self.pressure = 0;
+        self.include(flow.0, flow.1);
+        self.include(stream.0, stream.1);
+    }
+
+    pub(crate) fn include(&mut self, used: usize, cap: usize) {
+        // MemcapsGetPressure rounds each ratio to a float before the
+        // manager truncates the largest percentage to an integer.
+        if cap == 0 { return }
+        let ratio = (used as f64 / cap as f64) as f32;
+        self.pressure = self.pressure.max((ratio * 100.0) as u32);
+        self.peak = self.peak.max(self.pressure);
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        self.flow = self.flow.saturating_add(other.flow);
+        self.reassembly = self.reassembly.saturating_add(other.reassembly);
+        self.pressure = self.pressure.max(other.pressure);
+        self.peak = self.peak.max(other.peak);
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stats {
+    pub protocols: crate::stats::Flows,
+    pub failed_udp: u64,
+    pub failed_tcp: u64,
+    pub last_reload: Option<DateTime<Utc>>,
+    pub workers: Vec<Stats>,
+    pub capture: Vec<crate::stats::Capture>,
+    pub devices: std::collections::BTreeMap<std::sync::Arc<str>, crate::stats::Device>,
+    pub receiver: bool,
+    pub readers: Vec<Stats>,
+    pub pcap_readers: bool,
+    pub interface: Option<String>,
+    pub memory: Memory,
+    pub pending_mark: crate::verdict::Mark,
+    pub replaced: u64,
+    pub lua: crate::lua::Counters,
+    pub pcap_enabled: bool,
+    pub pcap_filtered: u64,
+    pub pcap_written: u64,
+    pub ips: bool,
+    pub store_errors: u64,
+    pub store_open: u32,
+    pub store_hits: u64,
+    pub rule_drops: u64,
+    pub rate_drops: u64,
+    pub flow_drops: u64,
+    pub flow_memcap: u64,
+    pub flow_memcap_policy: Option<crate::flow::ParserPolicy>,
+    pub flow_forced: u64,
+    pub(crate) admission: crate::stats::flows::Admission,
+    pub(crate) managers: Vec<crate::stats::flows::Manager>,
+    pub emerg_entered: u64,
+    pub emerg_over: u64,
+    pub stream_depth: u64,
+    pub stream_gaps: u64,
+    pub stream_drops: u64,
+    // A drop on a decapsulated TCP packet has its own stream event,
+    // but the captured frame inherits a tunnel verdict.
+    pub tunnel_stream_drops: u64,
+    pub tunnel_midstream_drops: u64,
+    pub tunnel_exception_drops: u64,
+    pub urgent_packets: u64,
+    pub urgent_oob: u64,
+    pub urgent_drops: u64,
+    pub midstream_drops: u64,
+    pub midstream_packet_drops: u64,
+    pub midstream_rejects: u64,
+    pub midstream_reject_both: u64,
+    pub rule_rejects: u64,
+    pub midstream_pass: u64,
+    pub midstream_bypass: u64,
+    pub bypass_starts: u64,
+    pub accepted_bypass: u64,
+    pub repeated: u64,
+    pub bypass_packets: u64,
+    pub bypass_bytes: u64,
+    pub exception_drops: u64,
+    pub app_error_drops: u64,
+    pub app_error_rejects: u64,
+    pub app_error_policy: Option<ParserPolicy>,
+    pub app_errors: std::collections::BTreeMap<&'static str, u64>,
+    pub midstream_stats: bool,
+    pub midstream_enabled: bool,
+    pub session_policy: Option<ParserPolicy>,
+    pub(crate) sessions: crate::flow::sessions::Counters,
+    pub session_drops: u64,
+    pub session_rejects: u64,
+    pub reassembly_policy: Option<crate::flow::ParserPolicy>,
+    pub segment_denied: u64,
+    pub segment_pool: u64,
+    pub segment_cache: u64,
+    pub segment_overlap: u64,
+    pub overlap_diff: u64,
+    pub insert_failed: u64,
+    pub overlap_failed: u64,
+    pub ack_unseen: u64,
+    pub tcp_pseudo: u64,
+    pub reassembly_failures: u64,
+    pub reassembly_drops: u64,
+    pub reassembly_rejects: u64,
+    pub reports: std::sync::Arc<[crate::rules::Report]>,
+    pub suppressed: u64,
+    pub overflow: u64,
+    pub(crate) thresholds: crate::threshold::Usage,
+    pub bitmap_memuse: usize,
+    pub bitmap_alloc_fail: u64,
+    pub firewall: crate::firewall::Counters,
+    pub(crate) retired: crate::stats::flows::Retired,
+    pub(crate) host_memory: [crate::stats::Allocation; 2],
+    pub(crate) http_memory: crate::stats::Allocation,
+    pub(crate) range_memory: crate::stats::Allocation,
+    pub smb_flows: u64,
+    pub smb_tx: u64,
+    pub smb_errors: u64,
+    pub mqtt_flows: u64,
+    pub mqtt_tx: u64,
+    pub mqtt_errors: u64,
+    pub mqtt_gaps: u64,
+    pub pgsql_flows: u64,
+    pub pgsql_tx: u64,
+    pub rdp_flows: u64,
+    pub rdp_errors: u64,
+    pub rdp_tx: u64,
+    pub rfb_flows: u64,
+    pub rfb_tx: u64,
+    pub dcerpc_errors: [u64; 2],
+    pub dcerpc_flows: [u64; 2],
+    pub dcerpc_tx: [u64; 2],
+    pub nfs_flows: [u64; 2],
+    pub nfs_tx: [u64; 2],
+    pub nfs_errors: [u64; 2],
+    pub ldap_flows: [u64; 2],
+    pub ldap_errors: [u64; 2],
+    pub ldap_tx: [u64; 2],
+    pub enip_flows: [u64; 2],
+    pub enip_tx: [u64; 2],
+    pub enip_errors: [u64; 2],
+    pub modbus_flows: u64,
+    pub modbus_tx: u64,
+    pub modbus_errors: u64,
+    pub modbus_gaps: u64,
+    pub message_protocols: std::collections::BTreeMap<std::sync::Arc<str>, crate::template::Counters>,
+    pub dnp3_flows: u64,
+    pub dnp3_tx: u64,
+    pub dnp3_errors: u64,
+    pub dnp3_gaps: u64,
+    pub imap_flows: u64,
+    pub ssh_flows: u64,
+    pub ssh_errors: u64,
+    pub imap_tx: u64,
+    pub krb_flows: [u64; 2],
+    pub krb_tx: [u64; 2],
+    pub krb_errors: [u64; 2],
+    pub ike_flows: u64,
+    pub ike_tx: u64,
+    pub ike_errors: u64,
+    pub pop3_flows: u64,
+    pub pop3_tx: u64,
+    pub pop3_errors: u64,
+    pub telnet_flows: u64,
+    pub websocket_flows: u64,
+    pub websocket_tx: u64,
+    pub websocket_errors: u64,
+    pub quic_flows: u64,
+    pub quic_tx: u64,
+    pub quic_errors: u64,
+    pub datagram_flows: [u64; 3],
+    pub datagram_tx: [u64; 3],
+    pub datagram_errors: [u64; 3],
+    pub dhcp_flows: u64,
+    pub dhcp_tx: u64,
+    pub sip_flows: [u64; 2],
+    pub sip_tx: [u64; 2],
+    pub dns_errors: [u64; crate::dns::COUNTERS.len()],
+    pub dns_flows: [u64; crate::dns::COUNTERS.len()],
+    pub dns_tx: [u64; crate::dns::COUNTERS.len()],
+    pub sip_errors: [u64; 2],
+    pub http_flows: u64,
+    pub http_errors: u64,
+    pub http_alloc: u64,
+    pub h2_flows: u64,
+    pub h2_tx: [u64; 2],
+    pub h2_errors: [u64; 2],
+    pub http_tx: u64,
+    pub smtp_flows: u64,
+    pub smtp_tx: u64,
+    pub ftp_flows: u64,
+    pub ftp_data_flows: u64,
+    pub expectations: usize,
+    pub ftp_tx: u64,
+    pub ftp_errors: u64,
+    pub tftp_flows: u64,
+    pub tftp_tx: u64,
+    pub ftp_memcap: u64,
+    pub smtp_errors: u64,
+    pub esp: u64,
+    pub igmp: u64,
+    pub sctp: u64,
+    pub chunks: crate::sctp::Counters,
+    pub gre: u64,
+    pub link: crate::decode::LinkCounters,
+    pub fragments: [u64; 2],
+    pub defrag: crate::fragment::Counters,
+    pub reassembled: [u64; 2],
+    pub invalid: u64,
+    pub pcap_files: u64,
+    pub pcap_error: Option<String>,
+    pub checksum_failures: u64,
+    pub packets: u64,
+    pub bytes: u64,
+    pub max_pkt_size: usize,
+    pub max_mac_addrs: [u64; 2],
+    pub icmpv4: u64,
+    pub icmpv6: u64,
+    pub ethernet: u64,
+    pub arp: u64,
+    pub vxlan: u64,
+    pub geneve: u64,
+    pub teredo: u64,
+    pub tcp: u64,
+    pub tcp_invalid: u64,
+    pub asymmetric: u64,
+    pub syn: u64,
+    pub synack: u64,
+    pub rst: u64,
+    pub midstream_pickups: u64,
+    pub udp: u64,
+    pub ipv4: u64,
+    pub ipv6: u64,
+    pub events: crate::counters::Counters,
+    pub alerts: u64,
+    pub silent_pass: u64,
+    pub flows: usize,
+    pub elephant: [u64; 3],
+    pub tls: usize,
+    pub tls_errors: usize,
+    pub tls_gaps: u64,
+    pub rfb_gaps: u64,
+}
+
+impl Stats {
+    // detect.alert includes silent pass matches. Capture retention uses
+    // the number of actual alerts left on packets after actions apply.
+    pub(crate) fn file_alerts(&self) -> u64 { self.alerts - self.silent_pass }
+}
+
+#[derive(Clone, Copy)]
+pub struct Transaction<'a> {
+    pub flow: &'a Flow,
+    pub wire: crate::decoder_events::Wire<'a>,
+    pub time: DateTime<Utc>,
+    pub packet: &'a Packet<'a>,
+    pub number: u64,
+    pub flow_id: u64,
+    pub id: u64,
+    pub message: &'a crate::dns::Message,
+}
+
+#[derive(Clone, Copy)]
+pub struct DropEvent<'a> {
+    pub timestamp_carry: bool,
+    pub reject: Option<crate::verdict::Reject>,
+    pub time: DateTime<Utc>,
+    pub number: u64,
+    pub packet: &'a Packet<'a>,
+    pub tracked: Option<(&'a Flow, bool)>,
+    pub rule: Option<&'a Rule>,
+    pub first: bool,
+    pub tx: Option<usize>,
+    pub reason: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Chunk<'a> {
+    pub data: &'a [u8],
+    pub reverse: bool,
+    pub open: bool,
+    pub close: bool,
+    pub http: Option<(usize, suricata_htp::native::View<'a>)>,
+}
+
+impl Stats {
+    pub(crate) fn observe_protocol(&mut self, packet: &Packet) {
+        if packet.proto != Protocol::Gre {
+            if packet.src.is_ipv4() { self.ipv4 += 1 } else { self.ipv6 += 1 }
+        }
+        match packet.proto {
+            Protocol::Icmp => self.icmpv4 += 1,
+            Protocol::Icmp6 => self.icmpv6 += 1,
+            Protocol::Esp => self.esp += 1,
+            Protocol::Sctp => self.sctp += 1,
+            Protocol::Igmp => self.igmp += 1,
+            Protocol::Udp => self.udp += 1,
+            Protocol::Tcp => {
+                self.tcp += 1;
+                self.rst += u64::from(packet.header[13] & 4 != 0);
+                self.urgent_packets += u64::from(packet.header[13] & 32 != 0);
+                match packet.header[13] & 0x12 {
+                    2 => self.syn += 1,
+                    0x12 => self.synack += 1,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum LogThread {
+    Counters,
+    Worker(std::thread::ThreadId),
+    Receiver,
+    Recycler,
+}
+
+/// Assignment made by the output owner, including the number of flows
+/// waiting on that recycler when this flow was submitted.
+pub struct Delivery {
+    pub thread: usize,
+    pub depth: u64,
+}
+
+// Recycler workers own the entire record. Enrichment still runs on
+// the output thread when the sink requires a mutable object.
+pub enum FlowRecord {
+    Fields(serde_json::Value),
+    Encoded(Vec<u8>),
+}
+
+pub trait Sink {
+    fn open_thread(&mut self, _: LogThread) -> io::Result<()> { Ok(()) }
+    fn input_file(&mut self, _: &std::path::Path, _: u64) -> io::Result<()> { Ok(()) }
+    fn shutdown_cursor(&mut self, _: Option<u64>) -> io::Result<()> { Ok(()) }
+    fn has_pending(&self) -> bool { false }
+    fn rate_verdict(&mut self, _: u64, _: u64, _: Action) -> io::Result<()> { Ok(()) }
+    fn complete_packet(&mut self) -> io::Result<()> { Ok(()) }
+    #[cfg(test)]
+    fn replacement(&mut self, _: &[u8]) {}
+    fn stats_interface(&self) -> Option<&str> { None }
+    fn stats_interval(&self) -> Option<std::time::Duration> { None }
+    fn payload_limit(&self) -> usize { 0 }
+    fn needs_packet_data(&self) -> bool { false }
+    fn packet_data(&mut self, _: &Packet, _: crate::decoder_events::Wire, _: bool) -> io::Result<()> { Ok(()) }
+    /// Called once after the last output module is initialized.
+    fn transaction_loggers(&mut self, _: &std::collections::BTreeSet<String>) {}
+    fn tcp_trace_enabled(&self) -> bool { false }
+    fn tcp_trace(&mut self, _: crate::stream_events::Trace<'_>) -> io::Result<()> { Ok(()) }
+    fn streaming(&self, _http: bool) -> bool { false }
+    fn chunk(&mut self, _: &Flow, _: Chunk<'_>) -> io::Result<()> { Ok(()) }
+    fn packet(&mut self, _: &Packet, _: crate::decoder_events::Wire) -> io::Result<()> { Ok(()) }
+    fn tracked(&mut self, _: &Flow, _: bool, _: crate::decoder_events::Wire) -> io::Result<()> { Ok(()) }
+    fn pcap_log(&mut self) -> Option<&mut crate::pcap_log::Logger> { None }
+    fn icmp_anomaly(&mut self, _: Option<&Flow>, _: &Packet, _: crate::decoder_events::Wire, _: &str) -> io::Result<()> { Ok(()) }
+    fn firewall_decode_drop(&mut self, _: crate::decoder_events::Wire<'_>) -> io::Result<()> { Ok(()) }
+    fn decoder(&mut self, _: crate::decoder_events::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn tagged(&mut self, _: &Flow, _: &Packet, _: crate::decoder_events::Wire) -> io::Result<()> { Ok(()) }
+    fn wire_anomaly(&mut self, flow: &Flow, wire: crate::decoder_events::Wire, reverse: bool, kind: &str, name: &str) -> io::Result<()> {
+        self.packet_anomaly(flow, wire.number, reverse, kind, name)
+    }
+    fn packet_anomaly(&mut self, flow: &Flow, number: u64, reverse: bool, kind: &str, name: &str) -> io::Result<()> {
+        self.detection_anomaly(flow, Some(number), reverse, kind, name)
+    }
+    fn detection_anomaly(&mut self, _: &Flow, _: Option<u64>, _: bool, _: &str, _: &str) -> io::Result<()> { Ok(()) }
+    fn anomaly(&mut self, _: &Flow, _: Option<u64>, _: bool, _: &str, _: &str, _: usize) -> io::Result<()> { Ok(()) }
+    fn mqtt(&mut self, _: crate::mqtt::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn smb(&mut self, _: crate::smb::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn tftp(&mut self, _: &Flow, _: u64, _: &crate::tftp::Request, _: Option<&Rule>) -> io::Result<()> { Ok(()) }
+    fn pgsql(&mut self, _: crate::pgsql::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn rdp(&mut self, _: &Flow, _: bool, _: Option<u64>, _: &crate::rdp::Transaction, _: Option<&Rule>) -> io::Result<()> { Ok(()) }
+    fn rfb(&mut self, _: crate::rfb::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn dcerpc(&mut self, _: crate::dcerpc::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn nfs(&mut self, _: crate::nfs::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn ldap(&mut self, _: crate::ldap::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn enip(&mut self, _: crate::enip::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn modbus(&mut self, _: crate::modbus::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn template(&mut self, _: crate::template::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn dnp3(&mut self, _: crate::dnp3::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn imap(&mut self, _: crate::imap::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn arp(&mut self, _: crate::arp::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn krb(&mut self, _: crate::krb::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn application_frame(&mut self, _: crate::frames::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn websocket(&mut self, _: crate::websocket::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn pop3(&mut self, _: crate::pop3::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn ike(&mut self, _: crate::ike::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn quic(&mut self, _: crate::quic::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn datagram(&mut self, _: crate::datagram::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn dhcp(&mut self, _: crate::dhcp::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn sip(&mut self, _: crate::sip::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn ssh(&mut self, _: &Flow, _: Option<u64>, _: Option<(&Rule, bool)>, _: Option<&crate::ssh::Frame>) -> io::Result<()> { Ok(()) }
+    fn firewall_shutdown(&mut self, _: &Rule) -> io::Result<()> { Ok(()) }
+    fn firewall(&mut self, _: crate::firewall::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn packet_vars(&mut self, _: &Flow, _: bool, _: Option<u64>, _: &crate::variables::PacketVars) -> io::Result<()> { Ok(()) }
+    fn raw(&mut self, _: &Flow, _: &Rule, _: bool, _: Option<crate::stream::Trigger<'_>>) -> io::Result<()> { Ok(()) }
+    fn tls_store(&mut self, _: &Flow, _: &crate::tls::State, _: usize, _: Option<u64>) -> io::Result<()> { Ok(()) }
+    fn tls(&mut self, _: crate::tls::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn file_depth(&self) -> Option<usize> { None }
+    fn forced(&self) -> bool { false }
+    fn tls_logging(&self) -> bool { false }
+    fn nfs_logging(&self) -> bool { false }
+    fn file_logging(&self) -> bool { false }
+    fn file_options(&self) -> Option<&crate::config::outputs::FileOptions> { None }
+    fn storing(&self) -> bool { false }
+    fn store_open(&self) -> u32 { 0 }
+    fn store_hits(&self) -> u64 { 0 }
+    fn expectations(&self) -> crate::ftp::data::Shared { Default::default() }
+    fn ranges(&self) -> crate::ranges::Shared { Default::default() }
+    fn reserve_file(&self) -> Option<u64> { None }
+    fn store_reserved(&mut self, _: Option<u64>, digest: &[u8; 32], data: &[u8]) -> io::Result<Option<u64>> {
+        self.store_file(digest, data)
+    }
+    fn store_file(&mut self, _: &[u8; 32], _: &[u8]) -> io::Result<Option<u64>> { Ok(None) }
+    fn transfer(&mut self, _: crate::ftp::data::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn ftp(&mut self, _: crate::ftp::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn http_frame(&mut self, _: &Flow, _: Option<u64>, _: usize, _: bool, _: &suricata_htp::native::Frame) -> io::Result<()> { Ok(()) }
+    fn smtp_frame(&mut self, _: &Flow, _: Option<u64>, _: &crate::smtp::Frame) -> io::Result<()> { Ok(()) }
+    fn smtp(&mut self, _: crate::smtp::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn http2(&mut self, _: crate::http2::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn http(&mut self, _: crate::http::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn dropped(&mut self, _: DropEvent<'_>) -> io::Result<()> { Ok(()) }
+    fn dns_bytes(&self) -> bool { false }
+    fn dns_timeout(&mut self, _: &Flow, _: &Rule, _: bool, _: u64, _: &crate::dns::Message) -> io::Result<()> { Ok(()) }
+    fn dns(&mut self, _: Transaction<'_>) -> io::Result<()> { Ok(()) }
+    fn alert(&mut self, alert: Alert<'_>) -> io::Result<()>;
+    fn flow(&mut self, flow: &Flow) -> io::Result<()>;
+    // Borrowed callbacks run on the packet thread. File writers can
+    // separately prepare owned records and dispatch them for recycling.
+    fn recycler_count(&self) -> usize { 0 }
+    fn recycle(&mut self, flow: &Flow) -> io::Result<Option<Delivery>> {
+        self.flow(flow)?;
+        Ok(None)
+    }
+    fn finish_flows(&self) -> io::Result<()> { Ok(()) }
+    fn prepare_flow(&mut self, flow: &Flow, _: &mut Vec<FlowRecord>) -> io::Result<()> {
+        self.flow(flow)
+    }
+    fn write_flow(&mut self, _: &mut FlowRecord) -> io::Result<()> {
+        Err(io::Error::other("unexpected deferred flow record"))
+    }
+    fn stats(&mut self, time: DateTime<Utc>, counts: &Stats) -> io::Result<()>;
+    fn flush(&mut self) -> io::Result<()>;
+}
+
+// Keep only the best N alerts in detection order. A discarded alert
+// must never undo its action or a variable write.
+#[derive(Clone, Copy, PartialEq)]
+enum AlertSource {
+    Packet,
+    Dns,
+    Raw,
+    Http(usize, bool),
+    Tls(usize),
+}
+
+struct QueuedAlert {
+    rank: usize,
+    blocked: bool,
+    source: AlertSource,
+}
+
+/// Host state and the current packet's verdict, shared by transaction
+/// inspection on the wire and final inspection during flow cleanup.
+pub(crate) struct Inspection<'a> {
+    hosts: &'a mut crate::hostbits::Table,
+    queue: Option<&'a mut AlertQueue>,
+}
+
+impl<'a> Inspection<'a> {
+    fn packet(hosts: &'a mut crate::hostbits::Table, queue: &'a mut AlertQueue) -> Self {
+        Self { hosts, queue: Some(queue) }
+    }
+
+    pub fn finish(hosts: &'a mut crate::hostbits::Table) -> Self {
+        Self { hosts, queue: None }
+    }
+
+    pub fn host_test(&mut self, rule: &Rule, flow: &Flow, reverse: bool) -> bool {
+        let (src, dst) = if reverse { (flow.dst, flow.src) } else { (flow.src, flow.dst) };
+        self.hosts.test(&rule.hosts, src, dst, flow.end.timestamp_micros())
+    }
+
+    pub fn host_match(&mut self, rule: &Rule, flow: &Flow, reverse: bool) -> bool {
+        let (src, dst) = if reverse { (flow.dst, flow.src) } else { (flow.src, flow.dst) };
+        self.hosts.evaluate_ips(&rule.hosts, src, dst, flow.end.timestamp_micros())
+    }
+
+    pub(crate) fn flush_pair(&mut self, flow: &mut Flow, first: bool, selected: crate::rules::Selection<'_>,
+                             guess_tx: bool, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        // The two synthetic packets have separate alert limits
+        // and rate decisions. Only flow actions survive across
+        // deliveries or affect later wire packets.
+        let wire_action = flow.packet_action.take();
+        let wire_alerts = std::mem::take(&mut flow.app_alerts);
+        flow.protocol_switching = true;
+        for direction in [first, !first] {
+            if flow.pgsql_tls || flow.pop3_tls {
+                crate::frames::finish_upgrade(flow, usize::from(direction), selected.rules, counts, output)?;
+            }
+            crate::stream::protocol_flush(flow, direction, selected, counts, output)?;
+            self.protocol_flush(flow, direction, selected.rules, guess_tx, counts, output)?;
+            output.complete_packet()?;
+            if flow.passive_drop || flow.action.is_some() { break }
+            flow.packet_action = None;
+            flow.app_alerts = Default::default();
+        }
+        flow.protocol_switching = false;
+        flow.packet_action = wire_action;
+        flow.app_alerts = wire_alerts;
+        flow.finish_flush_guess();
+        Ok(())
+    }
+
+    /// Inspect one direction of a synthetic detect/log pair. A logger
+    /// may retire a transaction between the two packets (e.g. SSH NEWKEYS).
+    pub(crate) fn protocol_flush(&mut self, flow: &mut Flow, direction: bool, rules: &[Rule],
+                                 guess_tx: bool, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        flow.prepare_flush_guess(usize::from(direction));
+        let packet = flow.endpoint_packet(direction);
+        for rule in rules.iter().filter(|r| r.protocol_flush()) {
+            if rule.matches(&packet, Some((flow, direction)), None) &&
+                    self.host_match(rule, flow, direction) && rule.application_alert(flow, direction, counts) {
+                if guess_tx { flow.record_packet_guess(); }
+                output.raw(flow, rule, direction, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn datagram(&mut self, tx: DatagramTx) {
+        if let Some(queue) = &mut self.queue { queue.datagram = Some(tx); }
+    }
+
+    pub fn defer_dns_alert(&mut self, rank: usize, blocked: bool, counts: &mut Stats) -> bool {
+        let Some(queue) = self.queue.as_deref_mut() else { return false };
+        // matched() has charged the application alert already. The
+        // shared queue accounts for its final position and any overflow.
+        counts.alerts -= 1;
+        queue.insert(QueuedAlert { rank, blocked, source: AlertSource::Dns }, counts);
+        true
+    }
+
+    pub fn deferred_dns(&mut self, mixed: bool) -> Option<&mut Vec<(u64, crate::dns::Message, bool)>> {
+        let queue = self.queue.as_deref_mut()?;
+        if !mixed && queue.app_drop.is_none() { return None }
+        Some(&mut queue.dns_logs)
+    }
+
+    pub fn passed(&self, rank: usize) -> bool {
+        self.queue.as_ref().and_then(|q| q.app_pass).is_some_and(|limit| rank >= limit)
+    }
+
+    pub fn matched(&mut self, rule: &Rule, rank: usize, tx: usize, flow: &mut Flow,
+                   reverse: bool, counts: &mut Stats) -> bool {
+        if !rule.hosts.is_empty() {
+            // Host writes are post-match operations. In particular, an
+            // application rule cannot satisfy a packet test on the same
+            // wire packet merely because its parser ran first.
+            if let Some(queue) = self.queue.as_deref_mut() {
+                let (src, dst) = if reverse { (flow.dst, flow.src) } else { (flow.src, flow.dst) };
+                let now = flow.end.timestamp_micros();
+                if !self.hosts.test(&rule.hosts, src, dst, now) { return false }
+                queue.host_updates.push((rank, src, dst, now));
+            } else if !self.host_match(rule, flow, reverse) { return false }
+        }
+        let decision = rule.application_decision(flow, reverse, counts);
+        if decision == Decision::Skip { return false }
+        rule.vars.apply(&mut flow.vars);
+        let action = decision.action(rule.action);
+        if let Some(queue) = self.queue.as_deref_mut() {
+            match action {
+                Action::Drop => {
+                    if let Some(reject) = rule.reject {
+                        flow.packet_reject = Some(flow.packet_reject.map_or(reject, |prev| prev.min(reject)));
+                    }
+                    if counts.ips {
+                        queue.app_drop.get_or_insert((rank, Some(tx)));
+                        // Direct DNS alerts share the packet verdict, even
+                        // when the matching drop is scoped to one packet.
+                        if rule.header.dns.is_some() {
+                            rule.application_action(Some(tx), flow, counts, decision);
+                        }
+                        if let Some(ssh) = &mut flow.ssh { ssh.packet_drop = true; }
+                        if rule.applies_to_flow() { flow.action = Some(action); }
+                    } else if rule.applies_to_flow() {
+                        // Finish the matching packet with an IDS verdict.
+                        // Later packets still skip inspection of this flow.
+                        queue.passive_drop = true;
+                    }
+                }
+                Action::Pass if queue.app_drop.is_none() && !queue.passive_drop => {
+                    queue.app_pass = Some(rank);
+                    if rule.applies_to_flow() { flow.action = Some(action); }
+                }
+                _ => {}
+            }
+        } else if action != Action::Alert && rule.applies_to_flow() {
+            flow.action = Some(action);
+        }
+        rule.report_application_alert(flow, reverse, counts, decision)
+    }
+}
+
+/// Parsers can release a message before the packet signature pass.
+/// Only build its metadata when this tenant has matching packet rules.
+pub(crate) struct PacketRules<'a> {
+    pub selected: crate::rules::Selection<'a>,
+    queue: &'a mut AlertQueue,
+}
+
+impl<'a> PacketRules<'a> {
+    pub(crate) fn new(selected: crate::rules::Selection<'a>, queue: &'a mut AlertQueue) -> Self {
+        Self { selected, queue }
+    }
+
+    pub(crate) fn capture(&mut self, app: Application, id: u64,
+                          log: impl FnOnce() -> io::Result<serde_json::Value>) -> io::Result<()> {
+        if self.selected.packet_app(app) {
+            self.queue.datagram = Some(DatagramTx::new(app, id, log()?));
+        }
+        Ok(())
+    }
+}
+
+/// Keep alert metadata until the ranked packet queue has been written.
+pub(crate) struct DatagramTx {
+    pub app: Application,
+    pub id: u64,
+    pub log: serde_json::Value,
+    pub alerts: u16,
+}
+
+impl DatagramTx {
+    pub(crate) fn new(app: Application, id: u64, log: serde_json::Value) -> Self {
+        Self { app, id, log, alerts: 0 }
+    }
+}
+
+pub(crate) fn tftp_metadata(tx: &crate::tftp::Request) -> serde_json::Value {
+    serde_json::json!({"packet": match tx.opcode { 1 => "read", 2 => "write", _ => "error" },
+        "file":tx.filename, "mode":tx.mode})
+}
+
+pub struct AlertQueue {
+    pub(crate) datagram: Option<DatagramTx>,
+    limit: usize,
+    items: Vec<QueuedAlert>,
+    pub one_direction_http: Option<bool>,
+    pub http_anomalies: Vec<(usize, bool, &'static str)>,
+    pub http_transactions: Vec<(usize, bool)>,
+    pub log_tls: bool,
+    pub files: Vec<(usize, bool, Vec<u32>)>,
+    pub app_drop: Option<(usize, Option<usize>)>,
+    pub app_pass: Option<usize>,
+    passive_drop: bool,
+    dns_logs: Vec<(u64, crate::dns::Message, bool)>,
+    host_updates: Vec<(usize, std::net::IpAddr, std::net::IpAddr, i64)>,
+}
+
+impl AlertQueue {
+    pub fn new(limit: usize) -> Self {
+        Self { datagram: None, limit, items: Vec::new(), one_direction_http: None, http_anomalies: Vec::new(), http_transactions: Vec::new(), log_tls: false, files: Vec::new(), app_drop: None, app_pass: None, passive_drop: false, dns_logs: Vec::new(), host_updates: Vec::new() }
+    }
+
+    fn emit_app_logs(&mut self, flow: &mut Flow, rules: &[Rule], output: &mut impl Sink, counts: &mut Stats) -> io::Result<()> {
+        crate::smb::flush(flow, counts.packets, rules, output)?;
+        crate::imap::flush(flow, counts.packets, output)?;
+        crate::smtp::flush(flow, output)?;
+        if std::mem::take(&mut self.log_tls) {
+            if let Some(state) = &flow.tls {
+                output.tls(crate::tls::Event { flow, state, number: Some(counts.packets), trigger: None, alert: None, blocked: false })?;
+            }
+        }
+        if let Some(reverse) = self.one_direction_http.take() {
+            output.packet_anomaly(flow, counts.packets, reverse, "http",
+                "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
+        }
+        // Each transaction runs the file, anomaly and protocol loggers
+        // in that order. A pipeline can release several transactions
+        // and files from an earlier ACK in a single packet.
+        self.files.sort_by_key(|e| e.0);
+        let mut files = self.files.drain(..).peekable();
+        let mut anomalies = self.http_anomalies.drain(..).peekable();
+        let mut transactions = self.http_transactions.drain(..).peekable();
+        while let Some(id) = [files.peek().map(|e| e.0), anomalies.peek().map(|e| e.0),
+                transactions.peek().map(|e| e.0)].into_iter().flatten().min() {
+            let tx = flow.http.as_ref().and_then(|s| s.transaction(id));
+            while let Some((_, reverse, file_sids)) = files.next_if(|e| e.0 == id) {
+                if let Some(tx) = tx {
+                    crate::http::Event { frame: None, flow, id, reverse, tx, number: Some(counts.packets),
+                        rule: None, part: None, file: true, file_sids: &file_sids, file_expired: false, stored: None, whole: None, payload: None, wire: None }
+                        .emit_file(output, counts)?;
+                }
+            }
+            while let Some((_, side, name)) = anomalies.next_if(|e| e.0 == id) {
+                output.anomaly(flow, Some(counts.packets), side, "http", name, id)?;
+            }
+            if let (Some((_, reverse)), Some(tx)) = (transactions.next_if(|e| e.0 == id), tx) {
+                output.http(crate::http::Event { frame: None, flow, id, tx, reverse, number: Some(counts.packets),
+                    rule: None, part: None, file: false, file_sids: &[], file_expired: false, stored: None, whole: None, payload: None, wire: None })?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn emit_http(&mut self, flow: &Flow, state: &crate::http::State, id: usize, files: &[Vec<u32>; 2],
+                     rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
+        let tx = state.transaction(id).ok_or_else(|| io::Error::other("missing HTTP alert transaction"))?;
+        self.limit -= self.items.len();
+        for item in self.items.drain(..) {
+            if let AlertSource::Http(_, reverse) = item.source {
+                output.http(crate::http::Event { frame: None, flow, tx, id, reverse, rule: Some(&rules[item.rank]),
+                    number: None, part: None, file: false, file_expired: state.file_expired(id, None),
+                    file_sids: &files[usize::from(reverse)], stored: None, whole: state.whole(id), payload: None, wire: None })?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn push(&mut self, rank: usize, blocked: bool, http: Option<(usize, bool)>, stats: &mut Stats) {
+        let source = http.map_or(AlertSource::Packet, |(id, reverse)| AlertSource::Http(id, reverse));
+        self.insert(QueuedAlert { rank, blocked, source }, stats);
+    }
+
+    pub fn tls(&mut self, rank: usize, dir: usize, blocked: bool, stats: &mut Stats) {
+        self.insert(QueuedAlert { rank, blocked, source: AlertSource::Tls(dir) }, stats);
+    }
+
+    pub fn raw(&mut self, rank: usize, stats: &mut Stats) {
+        self.insert(QueuedAlert { rank, blocked: false, source: AlertSource::Raw }, stats);
+    }
+
+    fn insert(&mut self, alert: QueuedAlert, stats: &mut Stats) {
+        // A signature can match several pipelined transactions on one
+        // packet. AlertQueueSortHelper presents the newest one first.
+        let key = |item: &QueuedAlert| {
+            let tx = if let AlertSource::Http(id, _) = item.source { Some(id) } else { None };
+            (item.rank, std::cmp::Reverse(tx))
+        };
+        let index = self.items.partition_point(|item| key(item) <= key(&alert));
+        if self.items.len() == self.limit {
+            stats.overflow += 1;
+            if index == self.limit { return }
+            self.items.pop();
+        } else {
+            stats.alerts += 1;
+        }
+        self.items.insert(index, alert);
+    }
+}
+
+pub struct Replay<'a> {
+    pub payload_limit: usize,
+    pub(crate) detect_only: crate::app_proto::DetectionOnly,
+    pub dcerpc: [crate::config::ParserMode; 2],
+    pub sip: [crate::config::ParserMode; 2],
+    pub smb_settings: crate::smb::Settings,
+    pub log_frames: bool,
+    pub smb_budget: crate::smb::Budget,
+    pub alert_limit: usize,
+    pub websocket: Option<crate::websocket::Settings>,
+    pub http2: bool,
+    pub probes: crate::app_proto::TcpProbes,
+    pub doh2: bool,
+    pub h2_limits: crate::http2::Limits,
+    pub guess_tx: bool,
+    pub http_profiles: std::sync::Arc<crate::http::policy::Profiles>,
+    pub tags: std::cell::RefCell<crate::tag::Table>,
+    pub ranges: crate::ranges::Shared,
+    pub expectations: crate::ftp::data::Shared,
+    pub ftp: crate::ftp::Settings,
+    pub ftp_failures: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub mime: &'a crate::smtp::Settings,
+    pub firewall: bool,
+    pub firewall_headers: bool,
+    pub firewall_magic: [Option<std::sync::Arc<str>>; 2],
+    pub inline: bool,
+    pub check_overlap: bool,
+    pub raw_enabled: bool,
+    pub detection_enabled: bool,
+    pub inspect_files: bool,
+    pub chunk: [usize; 2],
+    pub bypass_ssh: bool,
+    pub bypass_tls: bool,
+    pub inspect_encrypted: bool,
+    pub hassh: bool,
+    pub smtp_enabled: bool,
+    pub disable_ja3: bool,
+    pub firewall_ja3: bool,
+    pub budget: &'a crate::stream::Budget,
+}
+
+// None resumes inspection. Some stops this packet and carries its
+// inline verdict, independently of the next packet on the same flow.
+fn handle_parser_failure(flow: &mut Flow, packet: &Packet, reverse: bool, inner: bool,
+                         wire: crate::decoder_events::Wire, counts: &mut Stats,
+                         output: &mut impl Sink) -> io::Result<Option<bool>> {
+    use crate::stream::exception::{decide, Decision};
+    let policy = counts.app_error_policy.unwrap_or(ParserPolicy::Ignore);
+    if !inner && policy != ParserPolicy::Ignore {
+        if let Some(log) = output.pcap_log() { log.no_inspection(); }
+    }
+    match decide(flow, policy, counts.ips) {
+        Decision::Inspect => Ok(None),
+        Decision::Skip => {
+            trace_drop(output, flow, packet, wire.number, reverse, flow.session.events, None)?;
+            Ok(Some(false))
+        }
+        Decision::Block(reject) => {
+            trace_drop(output, flow, packet, wire.number, reverse, flow.session.events, Some("applayer error"))?;
+            counts.app_error_drops += 1;
+            counts.app_error_rejects += u64::from(reject.is_some());
+            output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject,
+                time: wire.time, number: wire.number, packet, tracked: Some((flow, reverse)),
+                rule: None, first: true, tx: None, reason: Some("applayer error") })?;
+            Ok(Some(true))
+        }
+    }
+}
+
+// Ordered offline processing shares inspection state across flows, while
+// EVE still uses the least recent active queue in the requested runmode.
+// Real workers get the same clock directly from the dispatch coordinator.
+#[derive(Default)]
+struct ReplayClock {
+    ordered: Option<Box<crate::workers::Timeline>>,
+    current: Option<DateTime<Utc>>,
+    sampled: std::cell::Cell<Option<DateTime<Utc>>>,
+    first_in_file: bool,
+}
+
+impl ReplayClock {
+    fn new(queues: usize) -> Self {
+        Self {
+            ordered: (queues > 1).then(|| Box::new(crate::workers::Timeline::new(queues))),
+            ..Default::default()
+        }
+    }
+
+    fn observe(&mut self, time: DateTime<Utc>) {
+        if self.current.is_none() || self.first_in_file {
+            self.first_in_file = false;
+            self.sampled.set(Some(time));
+            if let Some(state) = self.ordered.as_mut() { state.initialize(time); }
+        }
+        self.current = Some(time);
+    }
+
+    fn record(&mut self, packet: Option<&Packet>, flows: &Table) {
+        if let (Some(times), Some(time)) = (self.ordered.as_deref_mut(), self.current) {
+            let index = times.route(packet.and_then(|p| flows.replay_queue_key(p)));
+            times.record(index, time, std::time::Instant::now());
+        }
+    }
+
+    fn timestamp(&self) -> Option<DateTime<Utc>> {
+        let now = self.current?;
+        let current = self.ordered.as_ref().map_or(now, |state| state.timestamp(now, std::time::Instant::now()));
+        // The all-zero timestamp marks an unset packet clock. Reuse
+        // the last sampled minimum for synthetic output only. Wire
+        // events and flow endpoints keep their actual packet times.
+        if current != DateTime::UNIX_EPOCH { self.sampled.set(Some(current)); }
+        self.sampled.get().or(Some(current))
+    }
+}
+
+/// A shutdown flush is injected only when a worker still owns flows
+/// requiring a final round of stream or application inspection.
+fn trace_drop(output: &mut impl Sink, flow: &Flow, packet: &Packet, number: u64,
+              reverse: bool, events: crate::rules::StreamEvents, reason: Option<&str>) -> io::Result<()> {
+    if packet.proto == Protocol::Tcp && output.tcp_trace_enabled() {
+        output.tcp_trace(crate::stream_events::Trace {
+            flush_time: None,
+            flow, packet: Some(packet), number: Some(number), reverse, events, reason,
+        })?;
+    }
+    Ok(())
+}
+
+// Protocol changes and encrypted streams flush detection and logging
+// in both directions, before the packet that caused the transition.
+pub(crate) fn detect_flush(flow: &Flow, first: bool, time: DateTime<Utc>,
+                           counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    counts.tcp_pseudo += 2;
+    if output.tcp_trace_enabled() {
+        for reverse in [first, !first] {
+            output.tcp_trace(crate::stream_events::Trace {
+                flush_time: Some(time), flow, packet: None, number: None, reverse,
+                events: Default::default(), reason: None,
+            })?;
+        }
+    }
+    if let Some(log) = output.pcap_log() { log.change(flow, first, time, counts)?; }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sweep(time: DateTime<Utc>, cursor: Option<u64>, flows: &mut Table, clock: &ReplayClock,
+         replay: &Replay, control: &mut crate::control::Control, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    drain_timeouts(|| flows.sweep(time), cursor, clock, replay, control, counts, output)?;
+    flows.maintain(time, counts.memory.pressure);
+    Ok(())
+}
+
+fn drain_timeouts(mut next: impl FnMut() -> io::Result<Option<Flow>>, cursor: Option<u64>, clock: &ReplayClock,
+                  replay: &Replay, control: &mut crate::control::Control, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let (mut expired, mut pending) = (0, 0);
+    while let Some(mut flow) = next()? {
+        if let Some(number) = cursor { flow.last_packet = number; }
+        expired += 1;
+        pending += u64::from(!flow.recycle);
+        finish(flow, clock, replay, control.firewall.as_ref(), &mut control.hosts, &control.rules, counts, output)?;
+    }
+    // The next packet may reuse an expired tuple and its public ID.
+    if expired > 0 { counts.retired.sweep(expired, pending); }
+    if expired > pending { output.finish_flows()?; }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option<&crate::firewall::Firewall>, hosts: &mut crate::hostbits::Table, compiled: &crate::rules::Compiled, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    counts.retired.start(&flow, counts.ips);
+    if let Some(history) = &mut flow.payloads { history.retire(); }
+    flow.app_alerts = Default::default();
+    flow.timeout_time = clock.timestamp().unwrap_or(flow.end);
+    if let Some(name) = flow.first_interface.take() { flow.interface = Some(name); }
+    if flow.detection.upgrading() {
+        for name in ["APPLAYER_UNEXPECTED_PROTOCOL", "APPLAYER_NO_TLS_AFTER_STARTTLS"] {
+            output.anomaly(&flow, None, false, "unknown", name, 0)?;
+        }
+    }
+    flow.detection.finish_upgrade(replay.inline);
+    // Some inline request-only sessions retire every transaction
+    // before the last ACK. No EOF packet resolves the unused peer.
+    let missing_peer = replay.inline && (flow.krb.is_some() || flow.dns.is_some() ||
+        flow.dnp3.is_some()) && !flow.needs_reassembly();
+    flow.vars.packet = None;
+    flow.packet_action = None;
+    flow.packet_reject = None;
+    let selected = if flow.action == Some(Action::Pass) || flow.inspection_dropped(counts.ips) ||
+            flow.passive_drop || flow.firewall.pass_flow {
+        crate::rules::Selection::from(&[][..])
+    } else { compiled.select(flow.context.tenant_id) };
+    let rules = selected.rules;
+    // A parser first selected on the synthetic EOF packet contributes
+    // transactions, but no protocol-detection counter on a wire packet.
+    let reset_inspection = flow.reset_inspection();
+    let reset_before_parse = !replay.inline && flow.session.reset_before_parse &&
+        (flow.session.received_reset(0) || flow.session.received_reset(1));
+    let late_response = flow.session.asymmetric && flow.packets[0] == 0 &&
+        flow.http.as_ref().is_some_and(|http| !http.detected());
+    let stopped = flow.action == Some(Action::Drop) || flow.firewall.blocked || flow.bypassed;
+    let reset_command = (flow.ftp.is_some() || flow.smtp.is_some()) &&
+        flow.transactions == 0 && flow.flags[1] & 4 != 0;
+    let mut timeout_packets = [false; 2];
+    let was_alerted = flow.alerted;
+    let http = flow.http.is_some() || flow.http2.is_some();
+    if flow.proto == Protocol::Tcp && !stopped && flow.nfs.is_some() &&
+            (selected.packet_app(Application::Nfs) || flow.raw.as_ref().is_some_and(|raw| raw.pending(0) || raw.pending(1))) {
+        crate::nfs::drain(&mut flow, counts);
+        if flow.nfs.as_ref().is_some_and(|state| state.detected) {
+            flow.detection.identify_at_eof(Application::Nfs);
+        }
+    }
+    if !stopped && flow.imap.is_some() && flow.detection.current() == Application::Unknown &&
+            selected.packet_app(Application::Imap) {
+        crate::imap::drain(&mut flow, 0, rules, counts);
+    }
+    let protocol_packets = flow.proto == Protocol::Tcp && flow.action.is_none() &&
+        flow.pending_starttls().is_none() &&
+        !flow.http2.as_ref().is_some_and(|s| s.passive_drop) &&
+        selected.timeout_rules().any(|r| (http && r.protocol_only()) || r.packet_protocol_matches(&flow));
+    if !flow.inspection_dropped(counts.ips) &&
+            (protocol_packets || output.tcp_trace_enabled() || output.pcap_log().is_some()) {
+        for (dir, timeout) in timeout_packets.iter_mut().enumerate() {
+            if crate::flow::needs_timeout(&flow, dir, http && protocol_packets) {
+                *timeout = true;
+                if !output.tcp_trace_enabled() { continue }
+                if let Some(trace) = flow.session.trace_log.as_mut() { trace[dir].detected = true; }
+                output.tcp_trace(crate::stream_events::Trace {
+                    flush_time: None,
+                    flow: &flow, packet: None, number: None, reverse: dir != 0,
+                    events: Default::default(), reason: None,
+                })?;
+                crate::stream::trace::prune(&mut flow, dir);
+            }
+        }
+    }
+    // A SYN without a valid peer handshake can retain speculative
+    // request bytes. It never reaches stream EOF delivery.
+    if flow.tcp_state == "syn_sent" && !flow.session.asynchronous &&
+            flow.http.as_ref().is_some_and(|h| !h.detected()) {
+        flow.http = None;
+    }
+    crate::http::drain(&mut flow);
+    let mut http_finished = false;
+    let ftp_guess = replay.guess_tx && protocol_packets && flow.ftp.is_some();
+    if ftp_guess { crate::ftp::drain(&mut flow, counts); }
+    if protocol_packets {
+        if replay.guess_tx { crate::smtp::drain(&mut flow, counts); }
+        // Flow timeout packets go through protocol-only detection too.
+        // They have endpoints and direction, but no capture number or payload.
+        for (dir, process) in timeout_packets.into_iter().enumerate() {
+            if !process { continue }
+            // A peer first delivered at EOF contributes its protocol
+            // before packet signatures inspect that direction.
+            if flow.tls.is_some() {
+                crate::tls::drain(&mut flow, dir, selected);
+            }
+            // A CONNECT accepted on the server timeout packet flushes
+            // its two detect/log packets before that packet's alerts.
+            if dir == 1 && flow.http.as_ref().is_some_and(|s| s.pending_connect()) {
+                output.complete_packet()?;
+                crate::http::finish(&mut flow, selected, counts, output, hosts, replay)?;
+                http_finished = true;
+            }
+            if replay.guess_tx {
+                crate::http2::drain(&mut flow, dir, counts, &replay.ranges);
+                crate::websocket::drain(&mut flow, dir, counts);
+                crate::krb::drain(&mut flow, dir, counts);
+                crate::rdp::drain(&mut flow, dir, counts);
+                crate::rfb::drain(&mut flow, dir);
+                crate::pop3::drain(&mut flow, dir, counts);
+                crate::imap::drain(&mut flow, dir, rules, counts);
+                crate::template::drain(&mut flow, dir, counts);
+                crate::modbus::drain(&mut flow, dir, counts);
+                crate::enip::drain(&mut flow, dir, counts);
+                crate::dnp3::drain(&mut flow, dir, counts);
+                flow.prepare_packet_guess(dir, true);
+            }
+            let reverse = dir == 1;
+            let packet = flow.endpoint_packet(reverse);
+            let mut matches = Vec::new();
+            for rule in selected.timeout_rules() {
+                if !rule.matches(&packet, Some((&flow, reverse)), None) ||
+                        !hosts.evaluate(&rule.hosts, &packet, flow.timeout_time.timestamp_micros()) { continue }
+                if rule.application_alert(&mut flow, reverse, counts) {
+                    matches.push(rule);
+                }
+                if flow.action.is_some() || flow.passive_drop { break }
+            }
+            for rule in matches {
+                if replay.guess_tx {
+                    flow.record_packet_guess();
+                    if let Some(state) = &mut flow.http {
+                        state.record_guess(None);
+                    }
+                    if let Some(state) = &mut flow.tls {
+                        state.packet_alerts = state.packet_alerts.saturating_add(1);
+                    }
+                    if let Some(state) = &mut flow.dns {
+                        if let [(_, msg)] = state.pending[dir].as_mut_slice() {
+                            msg.packet_alerts = msg.packet_alerts.saturating_add(1);
+                        }
+                    }
+                }
+                output.raw(&flow, rule, reverse, None)?;
+            }
+            if flow.action.is_some() || flow.passive_drop { break }
+        }
+    }
+    if let Some(fw) = firewall { fw.finish(&mut flow, counts, output)?; }
+    if let Some(mut raw) = flow.raw.take() {
+        // The last ACK can be the first to expose encrypted data.
+        // Apply the payload mask to the timeout packet as on the wire.
+        flow.skip_payload |= !replay.inspect_encrypted &&
+            flow.tls.as_ref().is_some_and(|s| s.sides.iter().any(|side| side.data));
+        let first = raw.finish(&mut flow, selected, counts, output)?;
+        if first == Some(1) && timeout_packets[0] && output.pcap_log().is_some() {
+            // The request timeout already ran before the response
+            // raised its alert. Retire its acknowledged segments and
+            // omit that earlier packet from the conditional capture.
+            timeout_packets[0] = false;
+            flow.raw = Some(raw);
+            crate::stream::segments::prune(&mut flow, 0, replay);
+            flow.raw = None;
+        }
+    }
+    if flow.smb.is_some() {
+        crate::smb::finish(&mut flow, selected, counts, output)?;
+        // A one-sided parser may be done without any detection
+        // pass or pending EOF packet to charge the flow to.
+        let uninspected = flow.session.asynchronous && !replay.detection_enabled &&
+            !flow.detection.side_complete(0) && !flow.needs_reassembly();
+        if flow.detection.side_complete(1) ||
+                (!reset_before_parse && !uninspected && !flow.smb.as_ref().is_some_and(|s| s.stopped)) {
+            counts.smb_flows += 1;
+        }
+        counts.smb_tx += flow.transactions;
+    }
+    crate::dns::finish(&mut flow, selected, counts, output, &mut Inspection::finish(hosts))?;
+    crate::tls::finish(&mut flow, selected, counts, output, hosts)?;
+    crate::ftp::data::finish(&mut flow, replay.inline, selected, counts, output)?;
+    if !ftp_guess { crate::ftp::drain(&mut flow, counts); }
+    crate::ftp::finish(&mut flow, selected, counts, output)?;
+    if flow.ftp.is_some() { replay.expectations.clean(&flow); }
+    crate::smtp::finish(&mut flow, selected, counts, output)?;
+    if flow.smtp.is_some() { counts.smtp_tx += flow.transactions; }
+    crate::websocket::finish(&mut flow, rules, counts, output)?;
+    crate::http2::finish(&mut flow, selected, counts, output, &replay.ranges)?;
+    if !http_finished { crate::http::finish(&mut flow, selected, counts, output, hosts, replay)?; }
+    // An inline STARTTLS exchange can instead deliver an h2c upgrade.
+    // The new HTTP/2 probe ends unresolved after the HTTP logger flush.
+    if replay.inline && flow.detection.failed_change.is_some() {
+        output.complete_packet()?;
+        output.anomaly(&flow, None, false, "unknown", "APPLAYER_UNEXPECTED_PROTOCOL", 0)?;
+    }
+    if let Some(http) = &flow.http {
+        // A server closing a response-only connection delivers its
+        // final ACK to its own side inline. There is no client probe
+        // on that packet and no later EOF inspection on a drained flow.
+        let server_close = replay.inline && flow.tcp_state == "closed" &&
+            flow.session.previous == Some("time_wait") && flow.progress[0].stored_end.is_none();
+        let reset_response = (flow.flags[1] & 4 != 0 || server_close) &&
+            (!flow.detection.side_complete(0) || reset_before_parse && !reset_inspection);
+        let failed_change = flow.detection.failed_change.is_some() && flow.detection.failed();
+        if http.alloc_error {
+            counts.http_alloc += 1;
+        } else if !failed_change && !late_response && !reset_response &&
+                (flow.detection.side_complete(1) || !(stopped || http.parser_error)) {
+            counts.http_flows += http.flow_count(&flow);
+        }
+        counts.http_tx += flow.transactions;
+        if failed_change { flow.transactions = 0; }
+        counts.http_errors += u64::from(http.parser_error);
+    }
+    crate::mqtt::finish(&mut flow, selected, counts, output)?;
+    crate::pgsql::finish(&mut flow, rules, counts, output)?;
+    crate::rdp::finish(&mut flow, rules, counts, output)?;
+    // The reassembly policy can terminate an inline flow before a
+    // transaction completes. There is no timeout packet to deliver
+    // a partial RFB transaction or close an NFS file in that case.
+    let reassembly_drop = flow.action == Some(Action::Drop) && matches!(flow.reassembly_error,
+        Some(ParserPolicy::DropFlow | ParserPolicy::Reject | ParserPolicy::RejectBoth));
+    if !reassembly_drop { crate::rfb::finish(&mut flow, rules, counts, output)?; }
+    crate::dcerpc::finish(&mut flow, rules, counts, output)?;
+    if !reassembly_drop { crate::nfs::finish(&mut flow, selected, counts, output)?; }
+    crate::pop3::finish(&mut flow, rules, counts, output)?;
+    crate::telnet::finish(&mut flow, rules, counts, output)?;
+    crate::krb::finish(&mut flow, rules, counts, output)?;
+    crate::ldap::finish(&mut flow, rules, counts, output)?;
+    crate::enip::finish(&mut flow, rules, counts, output)?;
+    crate::modbus::finish(&mut flow, rules, counts, output)?;
+    crate::dnp3::finish(&mut flow, rules, counts, output)?;
+    crate::template::finish(&mut flow, rules, counts, output)?;
+    crate::imap::finish(&mut flow, rules, counts, output)?;
+    crate::sip::finish(&mut flow, selected, counts, output)?;
+    crate::ssh::finish(&mut flow, selected, counts, output, &mut Inspection::finish(hosts), replay.inline)?;
+    for dir in 0..2 {
+        crate::frames::emit_stream(&mut flow, dir, crate::frames::End::Timeout, rules, counts, output)?;
+        if dir == 0 && (replay.log_frames || replay.budget.has_frame_rules()) {
+            output.complete_packet()?;
+        }
+    }
+    // An unresolved leading hole has no parser cursor to advance.
+    // A normal EOF revisits it once after the last ACK, or for the
+    // first time in inline mode where the ACK carried no payload.
+    if !stopped && flow.proto == Protocol::Tcp && matches!(flow.tcp_state, "established" | "fin_wait1") &&
+            flow.transactions == 0 && flow.detection.name().is_none() {
+        for dir in 0..2 {
+            if flow.streams[dir].as_ref().is_some_and(|s| s.leading_gap()) {
+                flow.gap_count[dir] = flow.gap_count[dir].max(u32::from(flow.gap[dir])) + 1;
+                flow.gap[dir] = true;
+            }
+        }
+    }
+    for (gap, count) in flow.gap.into_iter().zip(flow.gap_count) {
+        counts.stream_gaps += u64::from(count.max(u32::from(gap)));
+    }
+    let [server, client] = flow.elephant();
+    for (count, marked) in counts.elephant.iter_mut().zip([server || client, server, client]) {
+        *count += u64::from(marked);
+    }
+    if flow.proto == Protocol::Tcp {
+        // A protocol change may still be unresolved when the stream
+        // closes. CONNECT has already accounted the HTTP transaction.
+        if flow.connect_pending {
+            flow.tunnel = true;
+            flow.transactions = 0;
+        }
+        // The timeout flush releases unacknowledged data. Either the
+        // request or the response may only now exhaust the probes.
+        if !stopped && (flow.tcp_state != "closed" || flow.session.midstream) &&
+                flow.detection.name().is_none() && flow.transactions == 0 &&
+                !flow.protocol_change() && flow.telnet.is_none() && flow.mqtt.is_none() &&
+                flow.http.is_none() && flow.transfer.is_none() && flow.dcerpc.is_none() &&
+                replay.probes.exhausted(&flow, true) {
+            flow.detection.finish_unknown(false);
+        }
+        let failed_upgrade = (flow.ldap_tls && flow.tls.is_none()) ||
+            flow.unidentified_tunnel();
+        flow.detection.account_failure(failed_upgrade, counts);
+        let late_probe = reset_before_parse && flow.imap.is_some() ||
+            !replay.inline && flow.tcp_state == "syn_recv" && flow.session.ignored_syn_data;
+        if !stopped && !missing_peer && !late_probe && !reset_command && !flow.nfs.as_ref().is_some_and(|n| n.stopped) &&
+                !flow.tls.as_ref().is_some_and(|t| t.parser_failed()) &&
+                !(flow.rdp.is_some() && flow.app_error.is_some()) &&
+                !flow.mqtt.as_ref().is_some_and(|s| s.stopped()) {
+            flow.detection.count_pending(counts);
+        }
+        // FlowSwap swaps the directional protocol fields in place.
+        // The reversing probe itself sees a known peer and contributes
+        // a counter in addition to subsequent detection or EOF.
+        if flow.session.reversed_detection {
+            if flow.http.is_some() { counts.http_flows += 1; }
+            if flow.smb.is_some() { counts.smb_flows += 1; }
+            if flow.ldap.is_some() { counts.ldap_flows[1] += 1; }
+            if flow.dcerpc.is_some() { counts.dcerpc_flows[1] += 1; }
+            if flow.sip.is_some() { counts.sip_flows[1] += 1; }
+            if flow.dnp3.is_some() { counts.dnp3_flows += 1; }
+        }
+        counts.asymmetric += u64::from(flow.session.asymmetric);
+        counts.midstream_pickups += u64::from(flow.session.midstream);
+    }
+    if let Some(log) = output.pcap_log() {
+        log.finish(&flow, was_alerted, timeout_packets, counts)?;
+    }
+    if flow.firewall.blocked { flow.action = Some(Action::Drop); }
+    output.complete_packet()?;
+    let queued = if flow.recycle { output.recycle(&flow)? } else { output.flow(&flow)?; None };
+    counts.retired.finish(&flow, queued);
+    Ok(())
+}
+
+#[derive(Default)]
+struct Layer {
+    link: u32,
+    data: Option<Vec<u8>>,
+    rebuilt: Option<crate::decode::Context>,
+    parent: Option<crate::decode::Context>,
+    envelope: bool,
+}
+
+// A non-tunnel packet takes the next slot and never allocates a stack.
+#[derive(Default)]
+struct Layers {
+    next: Option<Layer>,
+    outer: Vec<Layer>,
+}
+
+impl Layers {
+    fn take(&mut self) -> Option<Layer> { self.next.take().or_else(|| self.outer.pop()) }
+}
+
+// Wire packets without a flow (including individual IP fragments) still
+// participate in packet inspection and contribute to the inline verdict.
+pub(crate) fn untracked(packet: &Packet, wire: crate::decoder_events::Wire, rules: crate::rules::Selection<'_>,
+                        scratch: &mut Vec<u64>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let mut drop = false;
+    for (_, rule) in rules.untracked_candidates(packet, scratch) {
+        let mut values = crate::rules::ByteValues::default();
+        if !rule.matches_with_bytes(packet, None, None, &mut values, None) ||
+                rule.script.as_ref().is_some_and(|s| !s.matches_with_bytes(rule, None, crate::lua::Event::Packet(packet, wire), Some(&values))) { continue }
+        let decision = rule.decide_untracked(packet, wire.time, counts);
+        if decision == Decision::Skip { continue }
+        let action = decision.action(rule.action);
+        if action == Action::Pass { break }
+        let blocked = counts.ips && action == Action::Drop;
+        drop |= blocked;
+        if rule.noalert || decision == Decision::Silent { continue }
+        counts.alerts += 1;
+        output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None, pre_flow: None, packet_vars: None, time: wire.time, blocked, dns: None, reassembled: false,
+            frame: wire.frame, link: wire.link, packet, number: wire.number, rule, tracked: None })?;
+    }
+    if drop { counts.rule_drops += 1; }
+    Ok(drop)
+}
+
+fn snapshot(counts: &Stats, received: u64, flows: &Table, replay: &Replay,
+            fragments: &crate::fragment::Fragments, control: &crate::control::Control) -> Stats {
+    let mut sample = counts.clone();
+    sample.packets = received;
+    sample.protocols = flows.protocols;
+    sample.sessions = flows.session_counts();
+    sample.expectations = replay.expectations.len();
+    sample.flows = flows.total;
+    sample.admission = flows.admission();
+    sample.managers = flows.manager_counts(counts.memory.pressure);
+    sample.defrag.merge(&fragments.counters);
+    sample.lua = crate::lua::counters();
+    sample.reports = control.reports.clone();
+    sample.last_reload = control.last_reload;
+    sample
+}
+
+#[cfg(any(unix, test))]
+pub fn run(capture: Source<impl BufRead>, control: &mut crate::control::Control, verify: bool,
+           policy: Policy, output: &mut impl Sink) -> Result<()> {
+    process(capture, control, verify, policy, output, None).map(drop)
+}
+
+pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::control::Control, verify: bool,
+           policy: Policy, output: &mut impl Sink, usage: Option<&crate::workers::Usage>) -> Result<Stats> {
+    // Parallel workers have already initialized before the startup barrier.
+    let _keywords = usage.is_none().then(|| crate::keywords::Worker::start(control.keywords)).transpose()?;
+    if usage.is_none() {
+        if let Some(log) = output.pcap_log() { log.initialize()?; }
+    }
+    let (ignore_checksums, auto_checksums) = (policy.ignore_checksums, policy.sample_checksums);
+    let sample_checksums = auto_checksums && verify;
+    let mut sample = crate::decode::ChecksumSample::new(sample_checksums);
+    let mut verify = verify;
+    let max_layers = policy.max_layers;
+    let single = policy.single;
+    let max_pending_packets = policy.max_pending_packets;
+    let asynchronous = policy.asynchronous;
+    let ips = policy.ips;
+    let pickup = policy.midstream;
+    let inline = policy.inline;
+    let drop_invalid = inline && policy.drop_invalid;
+    let raw_enabled = policy.raw_enabled;
+    let detection_enabled = policy.detection_enabled;
+    let inspect_files = detection_enabled || output.file_logging() || output.storing();
+    let check_overlap = policy.check_overlap;
+    let (dns, llmnr, mdns) = (policy.dns.clone(), policy.llmnr.clone(), policy.mdns.clone());
+    let bypass_tls = policy.bypass_tls;
+    let inspect_encrypted = policy.inspect_encrypted;
+    let ftp = policy.ftp;
+    let ftp_failures = policy.ftp_failures.clone();
+    let ftp_enabled = policy.ftp_enabled;
+    let smb = policy.smb_enabled;
+    let smb_settings = policy.smb_settings;
+    let smtp = policy.smtp;
+    let mime = policy.mime.clone();
+    let websocket = policy.websocket;
+    let http2 = policy.http2;
+    let probes = policy.probes.clone();
+    let doh2 = policy.doh2;
+    let h2_limits = policy.h2_limits;
+    let http_profiles = policy.http_profiles.clone();
+    let guess_tx = policy.guess_tx;
+    let (http, tls) = (policy.http, policy.tls);
+    let log_frames = policy.log_frames;
+    let mqtt_limit = policy.mqtt_limit;
+    let tftp = policy.tftp_enabled;
+    let pgsql = policy.pgsql;
+    let rdp = policy.rdp.clone();
+    let rfb = policy.rfb.clone();
+    let detect_only = policy.detect_only.clone();
+    let dcerpc = policy.dcerpc;
+    let memcap_policy = policy.memcap_action();
+    let midstream_stats = policy.midstream_policy != crate::midstream::Policy::Ignore;
+    let session_policy = policy.session_action();
+    let reassembly_policy = policy.reassembly_action();
+    let parser_policy = policy.parser_action();
+    let ignore_app_errors = parser_policy == ParserPolicy::Ignore;
+    let nfs = policy.nfs;
+    let ldap = policy.ldap.clone();
+    let enip = policy.enip;
+    let modbus = policy.modbus.clone();
+    let dnp3 = policy.dnp3.clone();
+    let template = policy.template.clone();
+    let imap = policy.imap;
+    let datagram = policy.datagram;
+    let ike = policy.ike.clone();
+    let pop3 = policy.pop3.clone();
+    let telnet = policy.telnet.clone();
+    let krb = policy.krb.clone();
+    let quic = policy.quic.clone();
+    let dhcp = policy.dhcp;
+    let sip = policy.sip;
+    let (ssh, hassh, bypass_ssh) = (policy.ssh, policy.hassh, policy.bypass_ssh);
+    let chunk = policy.chunk;
+    let disable_ja3 = policy.disable_ja3;
+    let firewall_magic = [false, true].map(|reverse|
+        control.firewall.as_ref().and_then(|fw| fw.http_magic(reverse)));
+    let firewall_ja3 = control.firewall.as_ref().is_some_and(crate::firewall::Firewall::uses_ja3);
+    let depth = policy.depth;
+    let urgent = policy.urgent;
+    let stream_memory = policy.stream_memory.clone();
+    let hosts = policy.host_policies.clone();
+    let bypass_depth = policy.bypass_depth;
+    let mut budget = crate::stream::Budget::shared(policy.depth, &policy.reassembly_memory);
+    let headers = output.pcap_log().is_some_and(|pcap| pcap.saves_headers());
+    budget.preallocate(policy.segment_prealloc, policy.replay_queues.max(1), headers)?;
+    let _segments = if usage.is_none() {
+        Some(policy.reassembly_memory.claim(budget.usage().0)
+            .context("failed to setup/expand stream segment pool. Expand stream.reassembly.memcap?")?)
+    } else { None };
+    budget.set_limits(policy.stream_limits);
+    budget.trace(output.tcp_trace_enabled());
+    if !inline { budget = budget.with_policies(policy.host_policies.clone()); }
+    let alert_limit = policy.alert_limit;
+    let tunnels = policy.tunnels.clone();
+    let overlay = policy.overlay;
+    let teredo = policy.teredo;
+    let mut fragments = crate::fragment::Fragments::new(policy.defrag.clone())
+        .with_memory(&policy.defrag_memory)
+        .with_policies(policy.host_policies.clone());
+    let ethernet = policy.ethernet;
+    let queues = policy.replay_queues.max(1);
+    let thresholds = policy.thresholds.ordered(queues);
+    let _slots = usage.is_none().then(|| policy.reserve_sessions(queues)).transpose()?;
+    let mut clock = ReplayClock::new(policy.replay_queues);
+    let mut flows = Table::worker(policy);
+    let mut link = capture.link()?;
+    let rate_filter = match &capture {
+        Source::Host(worker) => Some(worker.filter()),
+        _ => None,
+    };
+    let mut payload_candidates = Vec::new();
+    let mut packet_scripts = control.rules.iter().any(|r| r.script.is_some() && r.protocol_only());
+    let mut pre_stream_rules = control.rules.iter().any(|r| r.pre_stream);
+    budget.frame_rules(&control.rules);
+    let mut smtp_frames = smtp && control.rules.iter().any(|r| r.smtp_frame.is_some());
+    let mut decode_rules = control.rules.iter().any(|r| r.header.pkthdr);
+    let mut generation = std::sync::Arc::downgrade(&control.rules);
+    let mut initial_alerts = 0;
+    let series = matches!(capture, Source::Files(_));
+    let live = capture.live_source();
+    let waits = capture.waits_for_input();
+    let tags = usage.map_or_else(crate::tag::Table::default, |shared| crate::tag::Table::new(shared.tags.clone()));
+    let replay = Replay { probes, detect_only, dcerpc, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, ftp_failures, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_ref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, bypass_ssh, bypass_tls, inspect_encrypted, chunk, budget: &budget };
+    let worker = usage.is_some();
+    // A worker receives explicit clock barriers from the dispatcher.
+    // One packet's timestamp can jump ahead of the other queues. Only
+    // expire its matching flow until the next shared clock update.
+    let batch_timeouts = !live && (single || worker);
+    // Independent sockets cannot derive unique IDs from a shared capture
+    // index. Interleave their counters below the reserved tunnel bits.
+    let (owner, stride) = match &capture {
+        Source::Direct { index, count, .. } => (*index as u64, *count as u64),
+        _ => (0, 1),
+    };
+    let mut counts = Stats { ips, thresholds, pcap_enabled: output.pcap_log().is_some(), interface: output.stats_interface().map(str::to_owned),
+        midstream_stats,
+        midstream_enabled: pickup,
+        session_policy: (session_policy != ParserPolicy::Ignore).then_some(session_policy),
+        app_error_policy: (parser_policy != ParserPolicy::Ignore).then_some(parser_policy),
+        reassembly_policy: (reassembly_policy != ParserPolicy::Ignore).then_some(reassembly_policy),
+        flow_memcap_policy: (memcap_policy != ParserPolicy::Ignore).then_some(memcap_policy),
+        ..Stats::default() };
+    for rule in control.rules.iter().filter(|_| !worker) {
+        if let Some(filter) = &rule.threshold { filter.clear(&mut counts); }
+    }
+    let mut bitmap_epoch = None;
+    crate::lua::take_counters();
+    let mut last = None;
+    let mut received = 0;
+    let mut alerts = AlertQueue::new(alert_limit);
+    control.ready()?;
+    if live && !worker { eprintln!("Capture started"); }
+    let mut schedule = crate::stats::Schedule::new(output);
+    let mut flush_at = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let mut pending = crate::verdict::Pending::default();
+    let mut blocked_frame = false;
+    let mut replacement: Option<Vec<u8>> = None;
+    loop {
+        // Commit before polling control, including early exits from decoding.
+        // All packets nested in a frame contribute to the same verdict.
+        if !blocked_frame && replacement.is_some() {
+            counts.replaced += 1;
+            #[cfg(test)]
+            if let Some(data) = &replacement { output.replacement(data); }
+        }
+        pending.finish(blocked_frame, counts.pending_mark, replacement.as_deref())?;
+        capture.verdict(std::mem::take(&mut blocked_frame),
+            std::mem::take(&mut counts.pending_mark), replacement.take(), counts.alerts)?;
+        (counts.emerg_entered, counts.emerg_over) = flows.emergencies();
+        if let Some(usage) = usage {
+            usage.sample(&mut counts.memory, flows.usage().0, budget.usage().0);
+        } else {
+            counts.memory.sample(flows.usage(), budget.usage());
+        }
+        counts.memory.include(stream_memory.used(), stream_memory.limit());
+        if !control.running()? { break }
+        #[cfg(unix)]
+        if (live || series || counts.packets.is_multiple_of(64)) &&
+                !crate::socket::poll(control, &|id| flows.lookup_id(id))? { break }
+        if !worker && (live || series || received % 64 == 0) && schedule.due() {
+            capture.sample(&mut counts.capture);
+            let mut current = snapshot(&counts, received, &flows, &replay, &fragments, control);
+            current.store_hits = output.store_hits();
+            let time = if live { Utc::now() } else { last.unwrap_or_else(Utc::now) };
+            publish(control, time, &mut current, output)?;
+            output.flush()?;
+        }
+        if control.signals.rotate() ||
+                (live && !worker && std::time::Instant::now() >= flush_at) {
+            output.flush()?;
+            flush_at = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        }
+        if !std::ptr::eq(generation.as_ptr(), std::sync::Arc::as_ptr(&control.rules)) {
+            control.rules.thresholds.sample(&mut counts);
+            counts.thresholds.reset_cache();
+            packet_scripts = control.rules.iter().any(|r| r.script.is_some() && r.protocol_only());
+            pre_stream_rules = control.rules.iter().any(|r| r.pre_stream);
+            budget.frame_rules(&control.rules);
+            smtp_frames = smtp && control.rules.iter().any(|r| r.smtp_frame.is_some());
+            decode_rules = control.rules.iter().any(|r| r.header.pkthdr);
+            generation = std::sync::Arc::downgrade(&control.rules);
+        }
+        let input = match capture.next() {
+            Ok(input) => input,
+            // Offline dispatch logs a bad trailing record and drains earlier flows.
+            Err(e) if counts.packets > 0 && crate::pcap::incomplete_record(&e) => {
+                counts.pcap_error = Some(crate::pcap::read_error(&e));
+                break;
+            }
+            Err(e) => return Err(e),
+        };
+        let mut assembled = None;
+        let (time, frame, interface, mut ingress) = match input {
+            Input::Job(crate::workers::Job::Frame { time, number, ref bytes, reassembled, validate, ingress: flags, ref interface, verdict }) => {
+                pending = verdict;
+                verify = validate;
+                counts.packets = number - 1;
+                assembled = reassembled.map(|context| *context);
+                (time, bytes.as_slice(), interface.as_deref(), flags)
+            }
+            Input::Job(crate::workers::Job::Link(kind)) => {
+                link = kind;
+                continue
+            }
+            #[cfg(unix)]
+            Input::Job(crate::workers::Job::Lookup(id, reply)) => {
+                if let Some(stats) = flows.lookup_id(id) { let _ = reply.send(stats); }
+                continue
+            }
+            Input::Job(crate::workers::Job::Fence(reply)) => {
+                reply.send(counts.file_alerts()).map_err(|_| anyhow::anyhow!("packet dispatcher stopped"))?;
+                continue
+            }
+            Input::Job(crate::workers::Job::Sample(reply)) => {
+                capture.sample(&mut counts.capture);
+                let mut current = snapshot(&counts, received, &flows, &replay, &fragments, control);
+                current.store_hits = output.store_hits();
+                reply.send(current).map_err(|_| anyhow::anyhow!("stats coordinator stopped"))?;
+                continue
+            }
+            Input::Job(crate::workers::Job::Clock(time)) => {
+                clock.current = Some(time);
+                replay.ranges.tick(time);
+                sweep(time, None, &mut flows, &clock, &replay, control, &mut counts, output)?;
+                continue;
+            }
+            Input::Job(crate::workers::Job::Rules(updated)) => {
+                control.rules = updated;
+                continue;
+            }
+            Input::File { link: kind, path } => {
+                clock.first_in_file = true;
+                output.input_file(path, counts.packets + 1)?;
+                link = kind;
+                initial_alerts = counts.file_alerts();
+                continue;
+            }
+            Input::Complete(file) => {
+                output.flush()?;
+                file.finish(counts.file_alerts() != initial_alerts)?;
+                continue;
+            }
+            Input::Skip => continue,
+            Input::End => break,
+            Input::Idle if series => {
+                output.flush()?;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
+            Input::Idle if worker => {
+                // Expiry, rotation and shutdown commands come from the
+                // coordinator even when this socket receives no traffic.
+                if !waits { std::thread::sleep(std::time::Duration::from_millis(5)); }
+                continue
+            }
+            Input::Idle => {
+                let now = Utc::now();
+                fragments.tick(now);
+                replay.ranges.tick(now);
+                sweep(now, None, &mut flows, &clock, &replay, control, &mut counts, output)?;
+                output.flush()?;
+                if !waits { std::thread::sleep(std::time::Duration::from_millis(5)); }
+                continue;
+            }
+            #[cfg(target_os = "linux")]
+            Input::Repeated => {
+                counts.repeated += 1;
+                continue
+            }
+            #[cfg(target_os = "linux")]
+            Input::Queued { time, data, ticket, .. } => {
+                pending.queue = Some(ticket);
+                (time, data, None, crate::decoder_events::Ingress::default())
+            }
+            Input::Live { time, data, ref interface, ingress, .. } => {
+                #[cfg(target_os = "linux")]
+                pending.capture(interface, data, ingress.truncated);
+                if ingress.truncated {
+                    counts.invalid += 1;
+                    counts.events.increment("afpacket.trunc_pkt");
+                }
+                (time, data, Some(interface.as_ref()), ingress)
+            }
+            Input::Frame(time, frame, flags) => (time, frame, None, flags),
+        };
+        if !worker && last.is_none_or(|prev| time.timestamp() > prev.timestamp()) {
+            replay.ranges.tick(time);
+        }
+        last = Some(time);
+        fragments.tick(time);
+        if counts.bitmap_memuse != 0 && bitmap_epoch != Some(time.timestamp()) {
+            bitmap_epoch = Some(time.timestamp());
+            for filter in control.rules.iter().filter_map(|r| r.threshold.as_ref()) {
+                filter.expire_bitmaps(time, &mut counts);
+            }
+        }
+        if !live && !worker { clock.observe(time); }
+        counts.packets += 1;
+        received += 1;
+        let link = interface.map_or(link, |d| d.link);
+        let device = interface.map_or(0, |d| d.tracking);
+        counts.ethernet += u64::from(assembled.is_none() && link == 1);
+        // libpcap's DLT_IPV4 and DLT_IPV6 enter the raw decoder too.
+        // Only the captured frame counts, not IP tunnel children.
+        if assembled.is_none() && matches!(link, 228 | 229) { counts.link.raw += 1; }
+        counts.bytes += frame.len() as u64;
+        counts.max_pkt_size = counts.max_pkt_size.max(frame.len());
+        // In ordered replay the manager sweeps idle flows separately
+        // from the packet worker. A full managed table still performs
+        // the bounded row search before the next scheduled sweep.
+        if !batch_timeouts || (worker && flows.full()) ||
+                (!worker && !flows.managed() && (flows.full() || counts.packets.is_multiple_of(max_pending_packets))) {
+            let cursor = (batch_timeouts && single).then_some(counts.packets);
+            sweep(time, cursor, &mut flows, &clock, &replay, control, &mut counts, output)?;
+        } else if !worker && flows.manager_boundary(received) && flows.work_due(time) {
+            // Use capture progress to keep replay independent of host load.
+            let mut batch = flows.manager_pass(time, counts.memory.pressure)?;
+            drain_timeouts(|| Ok(batch.next()), Some(counts.packets), &clock, &replay,
+                control, &mut counts, output)?;
+        }
+        let all_rules = control.rules.as_ref();
+        // Decoder and link-layer rules can run before a transport
+        // tuple exists. Select their tenant from the available headers.
+        let early_rules = |mut context: crate::decode::Context| {
+            tunnels.apply(&mut context, interface.map(|d| d.name.as_ref()), all_rules.routes.as_deref());
+            all_rules.select(context.tenant_id).rules
+        };
+        let link = assembled.and_then(|c| c.gre).map_or(link, |g| g.link);
+        let wire = crate::decoder_events::Wire { ingress, interface: interface.map(|d| d.name.as_ref()),
+            time, frame, link, number: counts.packets };
+        if let Some(log) = output.pcap_log() { log.begin(wire)?; }
+        if !worker && auto_checksums {
+            verify = crate::input_files::sample_checksums(&mut sample, counts.packets, verify, &control.signals.diagnostics)?;
+        }
+        let suppress = ingress.checksum_pending || interface.is_some_and(|d| d.ignore_checksums);
+        let verify = verify && !suppress;
+        let ignore_checksum = ignore_checksums || suppress || (sample_checksums && !verify);
+        let mut last_fragment = false;
+        let mut inherited_drop = false;
+        let mut remaining = max_layers;
+        // Tunnel children are inspected before the carrier packet. Only
+        // the captured frame contributes a PCAP record and a final verdict.
+        let mut layers = Layers { next: Some(Layer { link, rebuilt: assembled, ..Default::default() }),
+            outer: Vec::new() };
+        while let Some(level) = layers.take() {
+        let link = level.link;
+        let frame = level.data.as_deref().unwrap_or(wire.frame);
+        let reassembled = level.rebuilt.is_some();
+        let decoded = if level.envelope {
+            // Decode the saved outer header without counting or validating
+            // it twice. No layer is ever pushed back more than once.
+            let mut budget = u8::MAX;
+            Packet::decode_level(link, frame, false, &mut budget, &mut Default::default(), reassembled)
+        } else {
+            Packet::decode_level(link, frame, false, &mut remaining, &mut counts.link, reassembled)
+        };
+        if !level.envelope { clock.record(decoded.as_ref().ok(), &flows); }
+        let error_rules = || {
+            let context = level.parent.or(level.rebuilt).or_else(||
+                crate::decode::link_layer(link, frame).ok().map(|(ctx, _, _)| ctx));
+            early_rules(context.unwrap_or_default())
+        };
+        let decoded = match decoded {
+            Err(name @ ("ipv4.fragment" | "ipv6.fragment")) => {
+                let rules = error_rules();
+                let index = usize::from(name == "ipv6.fragment");
+                counts.fragments[index] += 1;
+                let piece = crate::fragment::Piece::parse(link, frame).map(|p| p.on_device(device));
+                let result = piece.and_then(|piece| fragments.push(piece, time));
+                blocked_frame |= result.as_ref().is_ok_and(|r| r.blocked);
+                if let Some(name) = result.as_ref().ok().and_then(|r| r.overlap) {
+                    counts.events.increment(name);
+                    blocked_frame |= wire.inspect(Some(name), None, rules, &mut counts, output)?;
+                }
+                let result = result.map(|r| r.complete);
+                if let Ok(piece) = piece {
+                    let mut ip = piece.packet(ignore_checksum && level.data.is_none());
+                    if !ip.options.is_empty() {
+                        crate::decoder_events::ipv4_options(ip.options, |name| counts.events.increment(name));
+                    }
+                    tunnels.apply(&mut ip.context, interface.map(|d| d.name.as_ref()), all_rules.routes.as_deref());
+                    if matches!(result, Ok(Some(_))) && level.data.is_none() {
+                        last_fragment = true;
+                    } else {
+                        let selected = all_rules.select(ip.context.tenant_id);
+                        blocked_frame |= untracked(&ip, wire, selected, &mut payload_candidates, &mut counts, output)?;
+                    }
+                }
+                // Extension diagnostics belong to the captured fragments,
+                // including the one that completes the datagram.
+                if result.is_ok() && (index == 1 || decode_rules) {
+                    blocked_frame |= wire.inspect(None, None, rules, &mut counts, output)?;
+                }
+                match result {
+                    Ok(None) => continue,
+                    Ok(Some((bytes, context, rebuilt_link))) => {
+                        counts.reassembled[index] += 1;
+                        layers.next = Some(Layer { data: Some(bytes), link: rebuilt_link,
+                            rebuilt: Some(context), parent: level.parent, envelope: false });
+                        continue;
+                    }
+                    Err(event) => Err(event),
+                }
+            }
+            result => result,
+        };
+        // A failed checksum prevents stream processing, but does not erase
+        // the IP header, packet rule matches or flow accounting.
+        let packet = match decoded {
+            Ok(mut packet) => {
+                packet.context.device = device;
+                if let Some(ctx) = level.rebuilt.filter(|c| c.gre.is_some()) { packet.context = ctx; }
+                if let Some(ctx) = level.parent {
+                    packet.context.ip_depth = ctx.ip_depth;
+                    if packet.context.gre.is_none() { packet.context = ctx; }
+                }
+                packet
+            }
+            Err(event) => {
+                if let Ok((context, 0x0806, data, _)) = crate::decode::fragment_layer(link, frame) {
+                    if let Some(outer) = Packet::gre_header(link, frame) {
+                        if outer.src.is_ipv4() { counts.ipv4 += 1 } else { counts.ipv6 += 1 }
+                    }
+                    blocked_frame |= crate::arp::inspect(wire, context, data, early_rules(context), &mut counts, output)?;
+                    continue;
+                }
+                if event.starts_with("sctp.") { counts.sctp += 1; }
+                if event.starts_with("igmp.") { counts.igmp += 1; }
+                if event.starts_with("tcp.") { counts.tcp += 1; }
+                if event.starts_with("udp.") { counts.udp += 1; }
+                if !event.starts_with("ipv6.frag") && !event.starts_with("ipv4.frag") && event != "defrag.invalid" {
+                    if let Ok((_, kind, _)) = crate::decode::link_layer(link, frame) {
+                        if kind == 0x0800 { counts.ipv4 += 1; }
+                        if kind == 0x86dd { counts.ipv6 += 1; }
+                    }
+                }
+                if !reassembled && !wire.ingress.truncated && !crate::decoder_events::advisory(event) && !matches!(event, "ipv4.unknown_protocol" | "ipv6.unknown_next_header" | "unsupported.protocol" | "unsupported.ethertype" | "ethernet.unknown_ethertype" |
+                        "unsupported.inner_ethertype" | "unsupported.ppp" | "ppp.unsup_proto" | "nsh.unsupported_version" | "nsh.unsupported_type" |
+                        "nsh.reserved_type" | "nsh.unknown_payload" | "mpls.bad_label_router_alert" |
+                        "mpls.bad_label_implicit_null" | "mpls.bad_label_reserved") {
+                    counts.invalid += 1;
+                }
+                counts.events.increment(event);
+                if decode_rules || matches!(event, "unsupported.ethertype" | "unsupported.protocol" |
+                        "defrag.invalid" | "icmpv6.pkt_too_small") || event.starts_with("ipv6.") ||
+                        event.starts_with("tcp.") || event.starts_with("udp.") {
+                    blocked_frame |= wire.inspect(Some(event), None, error_rules(), &mut counts, output)?;
+                } else if crate::decoder_events::supported(event) {
+                    output.decoder(crate::decoder_events::Event { wire, rule: None, name: event,
+                        blocked: false, dropped: false })?;
+                }
+                // A short IP packet may not have a flow or transport tuple.
+                // It still needs a verdict under the default packet policy.
+                if let Some(fw) = control.firewall.as_ref().filter(|_| !blocked_frame) {
+                    counts.firewall.start(counts.packets);
+                    if fw.default_packet_drop() {
+                        counts.firewall.block("default_packet_policy");
+                        output.firewall_decode_drop(wire)?;
+                        blocked_frame = true;
+                    }
+                }
+                continue;
+            }
+        };
+        if let (Protocol::IpTunnel(proto), false) = (packet.proto, level.envelope) {
+            if remaining <= 1 {
+                counts.link.too_many_layers += 1;
+                counts.events.increment("too_many_layers");
+                if decode_rules { blocked_frame |= wire.inspect(Some("too_many_layers"), Some(&packet), early_rules(packet.context), &mut counts, output)?; }
+            } else {
+                remaining -= 1;
+                let kind = usize::from(packet.src.is_ipv6()) * 2 + usize::from(proto == 41);
+                counts.link.ip_tunnels[kind] += 1;
+                let mut context = packet.context;
+                if context.ip_depth == 0 {
+                    context.tunnel = Some((packet.src, packet.dst));
+                    context.ip_root_proto = proto;
+                }
+                context.ip_depth += 1;
+                context.ipv6_parent = packet.src.is_ipv6();
+                layers.next = Some(Layer { data: Some(packet.payload.to_vec()),
+                    link: if proto == 4 { 228 } else { 229 }, parent: Some(context), ..Default::default() });
+                layers.outer.push(Layer { envelope: true, ..level });
+                continue;
+            }
+        }
+        let mut middle = None;
+        use crate::overlay::{Kind, Payload};
+        let payload = overlay.inner(&packet);
+        if let Some(Payload::Unknown(kind)) = payload {
+            let name = match kind {
+                Kind::Vxlan => { counts.vxlan += 1; "vxlan.unknown_payload_type" }
+                Kind::Geneve => { counts.geneve += 1; "geneve.unknown_payload_type" }
+                Kind::Teredo => "teredo.invalid_header",
+            };
+            ingress.overlay_error = Some(name);
+            counts.invalid += 1;
+            counts.events.increment(name);
+        }
+        if matches!(payload, Some(Payload::Arp)) { counts.geneve += 1; }
+        let nested = if let Some(Payload::Tunnel(layer, child_link, data)) = payload {
+            match layer.kind {
+                crate::overlay::Kind::Vxlan => counts.vxlan += 1,
+                crate::overlay::Kind::Geneve => counts.geneve += 1,
+                crate::overlay::Kind::Teredo => counts.teredo += 1,
+            }
+            counts.ethernet += u64::from(child_link == 1);
+            if let Ok((mut context, 0x0806, arp)) = crate::decode::link_layer(child_link, data) {
+                context.overlay = Some(layer);
+                context.tunnel = Some((packet.src, packet.dst));
+                let child = crate::decoder_events::Wire { ingress: Default::default(), link: child_link, frame: data, ..wire };
+                blocked_frame |= crate::arp::inspect(child, context, arp, early_rules(context), &mut counts, output)?;
+            }
+            let child = Packet::decode_counted(child_link, data, false, max_layers, &mut counts.link);
+            child.ok().map(|mut ip| {
+                let root = Some((packet.src, packet.dst));
+                if ip.context.gre.is_some() {
+                    middle = Packet::gre_header(child_link, data).map(|mut gre| {
+                        gre.context.tunnel = root;
+                        gre.context.overlay = Some(layer);
+                        (gre, data, child_link, true)
+                    });
+                }
+                ip.context.tunnel = root;
+                ip.context.overlay = Some(layer);
+                (ip, data, child_link, true)
+            })
+        } else { teredo.inner(&packet).and_then(|data| {
+            let mut ip = match Packet::decode(229, data, false) {
+                Ok(ip) => ip,
+                Err("unsupported.protocol") => {
+                    // A valid IPv6 encapsulation can have no upper layer.
+                    counts.ipv6 += 1;
+                    counts.teredo += 1;
+                    return None
+                }
+                Err(_) => return None,
+            };
+            ip.context = packet.context.without_vlan();
+            ip.context.overlay = Some(crate::overlay::Layer { kind: Kind::Teredo, vni: 0, ports: packet.ports });
+            ip.context.tunnel = Some((packet.src, packet.dst));
+            Some((ip, data, 229, true))
+        }) };
+        let outer = if !reassembled && packet.context.gre.is_some() {
+            Packet::gre_header(link, frame).map(|ip| (ip, frame, link, false))
+        } else { None };
+        let carrier = packet;
+        let mut teredo_child = false;
+        let mut child_reject = None;
+        let mut packets = std::iter::once((packet, frame, link, false)).chain(nested).chain(middle).chain(outer);
+        let mut processed = false;
+        loop {
+            // FlowWorkerProcessLocalFlows runs after packet logging,
+            // including when a policy ended inspection early. Drain at
+            // most two local timeouts per packet, the rest at shutdown.
+            if processed && flows.has_local_timeouts() {
+                for _ in 0..2 {
+                    let Some(mut flow) = flows.local_timeout() else { break };
+                    if single { flow.last_packet = counts.packets; }
+                    finish(flow, &clock, &replay, control.firewall.as_ref(), &mut control.hosts, all_rules, &mut counts, output)?;
+                }
+            }
+            processed = true;
+            let Some((mut packet, frame, link, inner)) = packets.next() else { break };
+            if ips && inner && !blocked_frame &&
+                    packet.context.overlay.is_some_and(|layer| layer.kind == Kind::Teredo) {
+                teredo_child = true;
+            }
+            // Decapsulation and reassembly create separate packets. Only
+            // the captured frame inherits the device's checksum override.
+            packet.ignore_checksum = ignore_checksum && !reassembled && packet.context.tunnel.is_none();
+            packet.context.device = device;
+            tunnels.apply(&mut packet.context, interface.map(|d| d.name.as_ref()), all_rules.routes.as_deref());
+            let selected = all_rules.select(packet.context.tenant_id);
+            let rules = selected.rules;
+            let mut valid_transport = !verify || !packet.invalid_tcp_checksum();
+            if !valid_transport {
+                counts.tcp_invalid += 1;
+                if let Some(d) = interface { counts.devices.entry(d.name.clone()).or_default().invalid += 1; }
+                if !worker && !inner && !reassembled && level.data.is_none() && !level.envelope {
+                    sample.record_failure();
+                }
+            }
+            // Reserve a separate flow ID for a child created on the same frame.
+            let frame_number = (counts.packets - 1).wrapping_mul(stride).wrapping_add(owner + 1);
+            let layer_number = frame_number | (u64::from(packet.context.ip_depth) << 44);
+            let flow_number = if inner { layer_number | (1 << 51) } else { layer_number };
+            let wire = crate::decoder_events::Wire {
+                ingress: if inner || reassembled {
+                    crate::decoder_events::Ingress { timestamp_carry: ingress.timestamp_carry, ..Default::default() }
+                } else { ingress },
+                time, frame, link, number: counts.packets, interface: wire.interface,
+            };
+            output.packet(&packet, wire)?;
+            if packet.invalid_option_length() {
+                counts.ipv4 += 1;
+                counts.invalid += 1;
+                blocked_frame |= wire.inspect(None, Some(&packet), rules, &mut counts, output)?;
+                continue;
+            }
+            counts.observe_protocol(&packet);
+            let ip_events = crate::decoder_events::ip_events(&packet, reassembled, &mut counts);
+            let mut tcp_events = Vec::new();
+            match packet.proto {
+                Protocol::Sctp => {
+                    if let Some(chunks) = &packet.sctp {
+                        counts.chunks.observe(chunks);
+                        for name in chunks.events() {
+                            counts.events.increment(name);
+                            output.decoder(crate::decoder_events::Event { wire, rule: None, name,
+                                blocked: false, dropped: false })?;
+                        }
+                    }
+                }
+                Protocol::Fragment(_) | Protocol::Gre | Protocol::Igmp | Protocol::Other(_) => {
+                    if matches!(packet.proto, Protocol::Other(_)) {
+                        let event = if packet.src.is_ipv4() { "ipv4.unknown_protocol" } else { "ipv6.unknown_next_header" };
+                        counts.events.increment(event);
+                        blocked_frame |= wire.inspect(Some(event), Some(&packet), rules, &mut counts, output)?;
+                    }
+                    blocked_frame |= if let Some(fw) = &control.firewall {
+                        match fw.pre_flow(&packet, &wire, reassembled, &mut counts, output, rules)? {
+                            Some(blocked) => blocked,
+                            None => fw.untracked(&packet, &wire, reassembled, &mut counts, output, rules)?,
+                        }
+                    } else {
+                        untracked(&packet, wire, selected, &mut payload_candidates, &mut counts, output)?
+                    };
+                    continue
+                }
+                Protocol::Tcp if packet.header.len() > 20 && !reassembled => {
+                    if crate::decoder_events::tcp_options(&packet.header[20..], &mut tcp_events) {
+                        counts.invalid += 1;
+                    }
+                    for &event in &tcp_events { counts.events.increment(event); }
+                }
+                _ => {}
+            }
+            if let Some(fw) = &control.firewall {
+                if let Some(blocked) = fw.pre_flow(&packet, &wire, reassembled, &mut counts, output, rules)? {
+                    blocked_frame |= blocked;
+                    continue
+                }
+            }
+            if batch_timeouts { flows.expire_row(&packet, time); }
+            let prior = flows.reused(&packet);
+            let reused = prior.is_some();
+            let admission = if reused { Ok(prior) } else { flows.reserve(&packet, time) };
+            let admitted = admission.is_ok();
+            if let Ok(Some(evicted)) = admission {
+                if !reused { counts.flow_forced += 1; }
+                finish(evicted, &clock, &replay, control.firewall.as_ref(), &mut control.hosts, all_rules, &mut counts, output)?;
+            }
+            let mut reject = None;
+            if !admitted {
+                counts.flow_memcap += 1;
+                reject = match memcap_policy {
+                    ParserPolicy::Reject => Some(crate::verdict::Reject::Source),
+                    ParserPolicy::RejectBoth => Some(crate::verdict::Reject::Both),
+                    _ => None,
+                };
+                let drop = matches!(memcap_policy, ParserPolicy::DropPacket | ParserPolicy::DropFlow) || (ips && reject.is_some());
+                if drop || memcap_policy == ParserPolicy::PassPacket {
+                    if let Some(log) = output.pcap_log() { log.no_inspection(); }
+                    if ips && drop {
+                        blocked_frame = true;
+                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &packet,
+                            tracked: None, rule: None, first: true, tx: None, reason: Some("flow memcap") })?;
+                    }
+                    continue
+                }
+            }
+            let firewall = control.firewall.as_ref();
+            let mut pre_stream = None;
+            let mut early_drop = None;
+            let mut addresses = if ethernet { crate::flow::macs::Observation::from_frame(link, frame) } else { None };
+            let mut tracked = admitted.then(|| flows.track_filtered(&packet, time, flow_number, frame.len(), addresses.as_mut(), |flow, reverse| {
+                pre_stream = firewall.and_then(|fw| fw.before_stream(flow, &packet, reverse));
+                if pre_stream_rules && packet.proto == Protocol::Tcp && flow.action != Some(Action::Pass) {
+                    early_drop = rules.iter().find(|r| r.pre_stream &&
+                        r.matches(&packet, Some((flow, reverse)), None));
+                }
+                valid_transport && !(ips && early_drop.is_some()) &&
+                    pre_stream.as_ref().is_none_or(|d| !d.stops_stream())
+            }).unwrap_or_else(|event| {
+                counts.events.increment(event);
+                None
+            })).flatten();
+            let alerted_before = tracked.as_ref().is_some_and(|(flow, _)| flow.alerted);
+            if let Some((flow, _)) = &mut tracked {
+                flow.packet_carry = ingress.timestamp_carry;
+                if flow.packet_carry && flow.packets.iter().sum::<u64>() == 1 { flow.capture_start_carry(); }
+                if flow.end == time { flow.end_carry = flow.packet_carry; }
+            }
+            if let (Some(d), Some((flow, _))) = (interface, &mut tracked) {
+                // With device tracking disabled, one flow can traverse
+                // several devices. Wire events use the current one, while
+                // timeout packets inherit the original device.
+                if flow.interface.as_ref().is_none_or(|v| !std::sync::Arc::ptr_eq(v, &d.name)) {
+                    if flow.first_interface.is_none() { flow.first_interface = flow.interface.take(); }
+                    flow.interface = Some(d.name.clone());
+                }
+            }
+            if let Some((flow, reverse)) = &tracked { output.tracked(flow, *reverse, wire)?; }
+            if inner || packet.context.ip_depth != 0 {
+                if inner && packet.context.overlay.is_some_and(|layer| layer.kind == Kind::Teredo) {
+                    counts.teredo += 1;
+                }
+                if let Some((flow, _)) = &mut tracked { flow.last_packet = counts.packets; }
+            }
+            if packet.proto == Protocol::Icmp {
+                if let Some(name) = crate::decoder_events::icmp_event(packet.header[0], packet.header[1]) {
+                    counts.events.increment(name.trim_start_matches("decoder."));
+                    output.icmp_anomaly(tracked.as_ref().map(|(flow, _)| &**flow), &packet, wire, name)?;
+                }
+            }
+            alerts.items.clear();
+            alerts.one_direction_http = None;
+            alerts.http_anomalies.clear();
+            alerts.http_transactions.clear();
+            alerts.log_tls = false;
+            alerts.files.clear();
+            alerts.app_drop = None;
+            alerts.app_pass = None;
+            alerts.passive_drop = false;
+            alerts.dns_logs.clear();
+            alerts.datagram = None;
+            alerts.host_updates.clear();
+            use crate::rules::StreamEvents;
+            let mut script_results = Vec::new();
+            budget.take_failure();
+            let mut reassembly_anomaly = None;
+            let mut stream_events = StreamEvents::default();
+            let mut stream_drop = false;
+            let mut deferred_events = StreamEvents::default();
+            let mut inspected = false;
+            let original = packet;
+            let normalized = tracked.as_ref().and_then(|(flow, reverse)|
+                flow.raw.as_ref()?.normalize(flow, usize::from(*reverse), &packet));
+            let mut edits = Vec::new();
+            if let Some(data) = &normalized { edits.push((0, std::sync::Arc::from(data.as_slice()))); }
+            let original_frame = frame;
+            let adjusted = normalized.as_ref().and_then(|_|
+                crate::verdict::patched(frame, &original, &edits));
+            let frame = adjusted.as_deref().unwrap_or(frame);
+            let wire = crate::decoder_events::Wire { frame, ..wire };
+            let mut packet = original;
+            if let Some(data) = &normalized {
+                packet.payload = data;
+                if let Some(frame) = &adjusted {
+                    // patched() checked that this payload belongs to the original capture.
+                    let start = original.payload.as_ptr() as usize - original_frame.as_ptr() as usize;
+                    packet.header = &frame[start - original.header.len()..start];
+                }
+            }
+            if let Some((flow, reverse)) = &mut tracked {
+                flow.link = link;
+                output.packet_data(&packet, wire, *reverse)?;
+                flow.session.reused = reused;
+                let previous_gaps = (flow.gap, flow.gap_count);
+                stream_events = std::mem::take(&mut flow.session.events);
+                flow.session.overlap_events = 0;
+                if let (Some(restored), Some(window)) = (&normalized, &flow.session.segments) {
+                    let seq = u32::from_be_bytes(original.header[4..8].try_into().unwrap());
+                    let events = window.inline_events(usize::from(*reverse), seq, original.payload, restored);
+                    if events != 0 {
+                        flow.session.overlap_events = events;
+                        stream_events.insert(StreamEvents::REASSEMBLY_OVERLAP_DIFFERENT_DATA);
+                    }
+                }
+                for name in tcp_events {
+                    output.wire_anomaly(flow, wire, *reverse, "decode", &format!("decoder.{name}"))?;
+                }
+                if ips && drop_invalid && (flow.invalid_fin || flow.invalid_handshake) {
+                    // A failed handshake logs the drop before diagnostics.
+                    deferred_events = stream_events;
+                }
+                for name in stream_events.packet_names(flow.session.overlap_events) {
+                    counts.events.increment(name);
+                    if deferred_events.empty() {
+                        output.wire_anomaly(flow, wire, *reverse, "stream", name)?;
+                    }
+                }
+                flow.vars.packet = None;
+                flow.pending_tags.clear();
+                flow.detection.clear_events();
+                flow.reassembled = reassembled;
+                flow.firewall.pass_packet = false;
+                flow.firewall.td_drop_reason = None;
+                flow.firewall.hook_drop_reason = None;
+                if !flow.firewall.blocked { flow.session.before_hook = None; }
+                if let Some(observation) = addresses {
+                    for (max, count) in counts.max_mac_addrs.iter_mut().zip(observation.added) {
+                        *max = (*max).max(count);
+                    }
+                }
+                if !inner {
+                    if let Some(log) = output.pcap_log() {
+                        if flow.bypassed { log.bypass(); }
+                        if flow.progress.iter().any(|side| side.at_depth()) { log.depth_reached(); }
+                    }
+                }
+                if flow.bypassed {
+                    pending.bypass = true;
+                    if firewall.is_some_and(|fw| fw.has_pre_flow || packet.context.gre.is_some()) {
+                        counts.firewall.start(counts.packets);
+                        counts.accepted_bypass += 1;
+                    } else if flow.session.slot.policy == Some(ParserPolicy::Bypass) ||
+                            flow.reassembly_error == Some(ParserPolicy::Bypass) ||
+                            flow.app_error == Some(ParserPolicy::Bypass) ||
+                            flow.midstream == Some(crate::midstream::Policy::Bypass) {
+                        counts.accepted_bypass += 1;
+                    }
+                    counts.bypass_packets += 1;
+                    if let Some(d) = interface { counts.devices.entry(d.name.clone()).or_default().bypassed += 1; }
+                    // GRE retains the captured frame for logging. Charge
+                    // only the inner packet, just as the flow counters do.
+                    counts.bypass_bytes += packet.context.gre.map_or(frame.len() as u64, |gre| gre.size as u64);
+                    continue
+                }
+                if decode_rules && !reassembled {
+                    let events = wire.events(None, Some(&packet));
+                    for rule in rules.iter().filter(|r| r.decode_event.as_ref().is_some_and(|v| events.contains(&v.as_str()))) {
+                        let blocked = ips && rule.action == Action::Drop;
+                        if blocked { blocked_frame = true; counts.rule_drops += 1; }
+                        if !rule.noalert {
+                            flow.alerted = true;
+                            counts.alerts += 1;
+                            output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None, pre_flow: None, packet_vars: None, time, reassembled, frame, link, packet: &packet, number: counts.packets,
+                                rule, tracked: Some((flow, *reverse)), dns: None, blocked })?;
+                        }
+                        if rule.action == Action::Pass { break }
+                    }
+                }
+                if stream_events.contains(StreamEvents::PKT_INVALID_TIMESTAMP) ||
+                        flow.session.held_handshake || flow.session.before_base || flow.rejected_reset(&packet) || flow.early_peer_ack(&packet, *reverse) ||
+                        (flow.session.previous == Some("closed") && flow.tcp_state == "closed" &&
+                            flow.session.received_reset(usize::from(*reverse))) ||
+                        stream_events.rejected_handshake() ||
+                        // A rejected retransmission must not fill an
+                        // acknowledged hole in the application stream.
+                        stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) && !packet.payload.is_empty() ||
+                        stream_events.contains(StreamEvents::CLOSEWAIT_PKT_BEFORE_LAST_ACK) ||
+                        stream_events.contains(StreamEvents::PKT_BAD_WINDOW_UPDATE) ||
+                        stream_events.contains(StreamEvents::PKT_INVALID_ACK) ||
+                        (flow.tcp_state == "established" && stream_events.contains(StreamEvents::FIN_OUT_OF_WINDOW)) ||
+                        stream_events.contains(StreamEvents::THREE_ASYNC_WRONG_SEQ) ||
+                        (flow.tcp_state == "syn_sent" && packet.proto == Protocol::Tcp &&
+                            packet.header[13] & 0x12 == 0x10 && !asynchronous &&
+                            (flow.session.asymmetric || inline)) {
+                    valid_transport = false;
+                }
+                for event in ip_events {
+                    output.wire_anomaly(flow, wire, *reverse, "decode", &format!("decoder.{event}"))?;
+                }
+                // NEWKEYS itself still carries inspectable payload. Apply
+                // the packet mask starting with the following packet.
+                if flow.imap.as_ref().is_some_and(|s| s.compressed()) ||
+                        flow.ssh.as_ref().is_some_and(|s| s.detect_end) ||
+                        !inspect_encrypted && flow.tls.as_ref().is_some_and(|s| s.sides.iter().any(|side| side.data)) {
+                    flow.skip_payload = true;
+                }
+                if firewall.is_some() { counts.firewall.start(counts.packets); }
+                if let Some(decision) = pre_stream {
+                    if decision.apply(flow, &packet, *reverse, &mut counts, output)? {
+                        blocked_frame = true;
+                        trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
+                            flow.firewall.hook_drop_reason)?;
+                        continue
+                    }
+                    if flow.bypassed { pending.bypass = true; continue }
+                }
+                if let Some(rule) = early_drop {
+                    rule.vars.apply(&mut flow.vars);
+                    if !rule.noalert {
+                        counts.alerts += 1;
+                        flow.alerted = true;
+                        output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None, pre_flow: None, packet_vars: None, time, reassembled, frame, link, packet: &packet,
+                            number: counts.packets, rule, tracked: Some((flow, *reverse)), dns: None, blocked: ips })?;
+                    }
+                    if ips {
+                        // A pre-stream rule still runs on a dropped flow.
+                        // Preserve the first verdict reason on that packet.
+                        let dropped = flow.action == Some(Action::Drop);
+                        if dropped { counts.flow_drops += 1; } else { counts.rule_drops += 1; }
+                        flow.action = Some(Action::Drop);
+                        blocked_frame = true;
+                        crate::ssh::flush(flow, Some(counts.packets), output)?;
+                        let first = !std::mem::replace(&mut flow.drop_logged[usize::from(*reverse)], true);
+                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
+                            tracked: Some((flow, *reverse)), rule: Some(rule), first, tx: None,
+                            reason: dropped.then_some("flow drop") })?;
+                        continue
+                    }
+                }
+                if flow.inspection_dropped(ips) && packet.proto == Protocol::Tcp {
+                    if let Some(window) = &mut flow.session.segments { window.return_segments(); }
+                    crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
+                }
+                use crate::midstream::Policy as Midstream;
+                let pass_midstream = flow.session.slot.midstream_check && flow.midstream == Some(Midstream::Pass);
+                if pass_midstream {
+                    // The session policy may supersede this pass, even
+                    // on the same packet. Count both policy decisions.
+                    counts.midstream_pass += 1;
+                    flow.action = Some(Action::Pass);
+                }
+                if flow.session.slot.denied {
+                    use crate::stream::exception::{decide, Decision};
+                    if !inner && session_policy != ParserPolicy::Ignore {
+                        if let Some(log) = output.pcap_log() { log.no_inspection(); }
+                    }
+                    let decision = decide(flow, session_policy, ips);
+                    if ips && (drop_invalid || matches!(decision, Decision::Block(_))) {
+                        // Failure to create TCP state is itself a stream
+                        // error, even if the policy did not drop the packet.
+                        let (reason, reject) = if let Decision::Block(reject) = decision {
+                            counts.session_drops += 1;
+                            counts.session_rejects += u64::from(reject.is_some());
+                            ("stream memcap", reject)
+                        } else {
+                            counts.stream_drops += 1;
+                            ("stream error", None)
+                        };
+                        blocked_frame = true;
+                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject,
+                            time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
+                            rule: None, first: true, tx: None, reason: Some(reason) })?;
+                        trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events, Some(reason))?;
+                        continue
+                    }
+                    if !matches!(decision, Decision::Inspect) { continue }
+                    valid_transport = false;
+                }
+                let first_midstream = flow.midstream.is_some() && (flow.action.is_none() ||
+                    (flow.session.slot.policy.is_some() && flow.action != Some(Action::Drop)));
+                if !inner && (first_midstream && flow.midstream != Some(Midstream::Ignore) || pass_midstream) {
+                    if let Some(log) = output.pcap_log() { log.no_inspection(); }
+                }
+                // IDS records the requested rejection without installing
+                // an inline flow drop. Only the first IPS decision rejects.
+                let reject = match flow.midstream.filter(|_| first_midstream) {
+                    Some(Midstream::Reject) => {
+                        counts.midstream_rejects += 1;
+                        Some(crate::verdict::Reject::Source)
+                    }
+                    Some(Midstream::RejectBoth) => {
+                        counts.midstream_reject_both += 1;
+                        Some(crate::verdict::Reject::Both)
+                    }
+                    _ => None,
+                };
+                if !ips && flow.midstream == Some(Midstream::Drop) {
+                    flow.action = Some(Action::Drop);
+                }
+                if ips && matches!(flow.midstream, Some(Midstream::Drop | Midstream::DropPacket |
+                        Midstream::Reject | Midstream::RejectBoth)) {
+                    let child = reassembled || packet.context.gre.is_some();
+                    inherited_drop |= child;
+                    let reason = if first_midstream {
+                        counts.tunnel_midstream_drops += u64::from(child);
+                        if flow.midstream == Some(Midstream::DropPacket) {
+                            counts.midstream_packet_drops += 1;
+                        } else {
+                            flow.action = Some(Action::Drop);
+                        }
+                        counts.midstream_drops += 1;
+                        "stream midstream"
+                    } else {
+                        counts.tunnel_exception_drops += u64::from(child);
+                        counts.exception_drops += 1;
+                        "exception policy flow drop"
+                    };
+                    blocked_frame = true;
+                    output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &packet,
+                        tracked: Some((flow, *reverse)), rule: None, first: first_midstream, tx: None, reason: Some(reason) })?;
+                    continue;
+                }
+                if flow.midstream == Some(Midstream::Bypass) {
+                    pending.bypass = true;
+                    counts.midstream_bypass += 1;
+                    flow.action = Some(Action::Pass);
+                    flow.bypassed = true;
+                    continue
+                }
+                let no_stream = flow.midstream.is_some_and(|policy|
+                    !policy.permits_pickup() || (!pickup && !asynchronous));
+                if no_stream {
+                    valid_transport = false;
+                    if (flow.invalid_fin || stream_events.contains(StreamEvents::RST_BUT_NO_SESSION)) &&
+                            ips && drop_invalid {
+                        counts.stream_drops += 1;
+                        blocked_frame = true;
+                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
+                            tracked: Some((flow, *reverse)), rule: None, first: true, tx: None, reason: Some("stream error") })?;
+                        continue
+                    }
+                }
+                if flow.midstream == Some(Midstream::PassPacket) { continue }
+                if !ips {
+                    if flow.app_error == Some(ParserPolicy::DropFlow) { continue }
+                    match flow.reassembly_error {
+                        Some(ParserPolicy::DropFlow) => continue,
+                        Some(ParserPolicy::Reject | ParserPolicy::RejectBoth) => valid_transport = false,
+                        _ => (),
+                    }
+                }
+                match flow.action {
+                    // Region and parser failures can stop delivery.
+                    // A pass alone still allows transaction logging.
+                    Some(Action::Pass) if (flow.reassembly_error == Some(ParserPolicy::PassFlow) && flow.skip_payload)
+                            || (packet.proto == Protocol::Tcp &&
+                                flow.app_error == Some(ParserPolicy::PassFlow)) => continue,
+                    Some(Action::Drop) if flow.firewall.app_error => {
+                        counts.exception_drops += 1;
+                        blocked_frame = true;
+                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
+                            tracked: Some((flow, *reverse)), rule: None, first: false, tx: None,
+                            reason: Some("exception policy flow drop") })?;
+                        trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
+                            Some("exception policy flow drop"))?;
+                        continue;
+                    }
+                    Some(Action::Drop) => {
+                        if !ips { continue }
+                        if flow.firewall.blocked { counts.firewall.block("flow_drop"); }
+                        else { counts.flow_drops += 1; }
+                        let first = !std::mem::replace(&mut flow.drop_logged[usize::from(*reverse)], true);
+                        blocked_frame = true;
+                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                            time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
+                            rule: None, first, tx: None, reason: flow.firewall.blocked.then_some("firewall flow drop"),
+                        })?;
+                        trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
+                            flow.firewall.blocked.then_some("firewall flow drop"))?;
+                        continue;
+                    }
+                    _ => {}
+                }
+                if packet.proto == Protocol::Tcp && urgent.early_drop(packet.header[13], inline) {
+                    // The discarded bytes only become a gap if a later
+                    // segment leaves a hole confirmed by a peer ACK.
+                    if ips {
+                        counts.urgent_drops += 1;
+                        blocked_frame = true;
+                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                            time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
+                            rule: None, first: false, tx: None, reason: Some("stream urgent") })?;
+                    }
+                    trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events, Some("stream urgent"))?;
+                    continue;
+                }
+                // A pass suppresses detection for later packets. Continue
+                // through the same stream and application path so parsers
+                // can log transactions and release their bounded state.
+                let passed = flow.action == Some(Action::Pass) || flow.passive_drop;
+                let groups = selected.rules;
+                let selected = if passed { crate::rules::Selection::from(&[][..]) } else { selected };
+                let rules = selected.rules;
+                let firewall = firewall.filter(|_| !passed);
+                let mut parsed_datagram = None;
+                // Track windows with the original wire sequence numbers.
+                // Filtering a packet at the firewall hook or stopping
+                // application inspection does not stop stream accounting.
+                if valid_transport && !flow.invalid_fin && !flow.invalid_handshake && packet.proto == Protocol::Tcp &&
+                        !flow.session.repeated_fin(packet.header[13]) &&
+                        !stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) {
+                    let established = !asynchronous && flow.midstream.is_none() &&
+                        flow.packet_established() && flow.tcp_state == "established";
+                    let base = crate::stream::ack_base(flow, usize::from(!*reverse), replay.inline);
+                    // Closing acknowledgments update the advertised size,
+                    // but do not open new space for data after both FINs.
+                    let closing = match (flow.session.previous, flow.tcp_state) {
+                        (Some("last_ack" | "time_wait"), "closed") => packet.header[13] & 0x17 == 0x10,
+                        (Some("fin_wait1" | "fin_wait2"), "time_wait") => packet.header[13] & 0x17 == 0x11,
+                        _ => false,
+                    };
+                    if closing {
+                        flow.progress[usize::from(*reverse)].final_ack(&packet);
+                    } else if let Some(event) = crate::stream_size::window_event(&mut flow.progress,
+                            usize::from(*reverse), &packet, established, base, &stream_memory) {
+                        // A segment outside the advertised window can
+                        // still match packet rules but cannot enter the
+                        // stream or advance an application transaction.
+                        if event == "stream.est_packet_out_of_window" && !packet.payload.is_empty() {
+                            valid_transport = false;
+                        }
+                        if let Some(flag) = StreamEvents::parse(event.trim_start_matches("stream.")) {
+                            if !stream_events.contains(flag) {
+                                stream_events.insert(flag);
+                                counts.events.increment(event);
+                            }
+                        }
+                    } else if flow.session.previous == Some("established") && !flow.session.asynchronous &&
+                            !stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) &&
+                            packet.header[13] & 0x17 == 0x10 {
+                        // The last cumulative ACK can still be past all
+                        // observed bytes on a duplicate ACK.
+                        let dir = usize::from(*reverse);
+                        if flow.progress[dir].last_ack().zip(flow.progress[1 - dir].sender_position())
+                                .is_some_and(|(ack, end)| ack.wrapping_sub(end) as i32 > 0) {
+                            counts.ack_unseen += 1;
+                            flow.session.ack_unseen = true;
+                        }
+                    }
+                }
+                if let Some(fw) = firewall {
+                    // A parser error on an established UDP protocol is
+                    // handled before the packet filter evaluates its rules.
+                    if valid_transport && packet.proto == Protocol::Udp {
+                        if let Some(proto) = crate::datagram::Protocol::detect(flow, packet.payload)
+                                .filter(|p| datagram[*p as usize] == Some(true) && *p != crate::datagram::Protocol::Dht) {
+                            parsed_datagram = crate::datagram::Message::parse(proto, packet.payload);
+                            if parsed_datagram.is_some() && flow.datagram.is_none() {
+                                flow.datagram = Some(proto);
+                                counts.datagram_flows[proto as usize] += 1;
+                            } else if parsed_datagram.is_none() && flow.datagram.is_some() {
+                                counts.datagram_errors[proto as usize] += 1;
+                                flow.parser_failure(&mut counts, proto.name());
+                                if let Some(blocked) = handle_parser_failure(flow, &packet, *reverse,
+                                        inner, wire, &mut counts, output)? {
+                                    blocked_frame |= blocked;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    // Packet filter alerts carry the final packet verdict. Preview
+                    // stateless packet actions without applying counters or writes.
+                    flow.firewall.td_packet_drop = ips && !flow.firewall.pass_flow &&
+                        (flow.tls.is_some() || packet.payload.starts_with(&[22, 3])) &&
+                        rules.iter().filter(|rule| rule.action != Action::Alert && !rule.stream_only() &&
+                            rule.threshold.is_none() && rule.vars.empty() && rule.hosts.is_empty() &&
+                            rule.stream_events.empty())
+                        .find(|rule| rule.matches(&packet, Some((flow, *reverse)), None))
+                        .is_some_and(|rule| rule.action == Action::Drop);
+                    let denied = !fw.after_detection && fw.packet(flow, &packet, *reverse, &mut counts, output)?;
+                    if denied || (!fw.after_detection && flow.bypassed) {
+                        blocked_frame |= denied;
+                        pending.bypass |= flow.bypassed;
+                        // Filtering suppresses further detection hooks. Protocol
+                        // state and completed transactions still reach loggers.
+                        let transport = usize::from(packet.proto == Protocol::Tcp);
+                        if !flow.bypassed && valid_transport && matches!(packet.proto, Protocol::Tcp | Protocol::Udp) &&
+                                dns[transport].parse && dns[transport].accepts_midstream(flow, pickup) &&
+                                !(http && packet.proto == Protocol::Tcp &&
+                                  (flow.http.is_some() || crate::http::looks_like_http(packet.payload))) {
+                            let input = crate::dns::Input { firewall: None, kind: crate::dns::Kind::Dns,
+                                packet, wire, reassembled };
+                            crate::dns::packet(flow, input, *reverse, &replay, Default::default(), &mut counts, output,
+                                &mut Inspection::packet(&mut control.hosts, &mut alerts))?;
+                            crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
+                        }
+                        if flow.bypassed && valid_transport && http && packet.proto == Protocol::Tcp &&
+                                !flow.skip_payload && (flow.http.is_some() || crate::http::looks_like_http(packet.payload)) {
+                            // A bypass takes effect on the next packet. The
+                            // current request still starts a transaction.
+                            crate::http::packet(flow, &packet, wire, *reverse, &replay, Default::default(), &mut counts, output,
+                                &mut alerts, &mut control.hosts)?;
+                            crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
+                        }
+                        if denied && !flow.bypassed && valid_transport && tls && packet.proto == Protocol::Tcp &&
+                                !flow.skip_payload && crate::tls::detect(flow, packet.payload, &replay.probes.tls) {
+                            crate::tls::packet(flow, &packet, *reverse, &replay, Default::default(), &mut counts, output,
+                                &mut control.hosts, &mut alerts)?;
+                            crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
+                            crate::tls::inspect_pending(flow, *reverse, Default::default(), &mut counts, output,
+                                &mut control.hosts, &mut alerts)?;
+                            alerts.emit_app_logs(flow, rules, output, &mut counts)?;
+                        }
+                        if denied {
+                            trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
+                                flow.firewall.hook_drop_reason)?;
+                        }
+                        // IP-only side effects survive packet filtering even
+                        // when the resulting alerts are discarded.
+                        if flow.packets[usize::from(*reverse)] == 1 {
+                            for rule in rules.iter().filter(|rule| rule.ip_only_hostbits()) {
+                                if rule.matches(&packet, Some((flow, *reverse)), None) {
+                                    control.hosts.evaluate(&rule.hosts, &packet, time.timestamp_micros());
+                                }
+                            }
+                        }
+                        continue
+                    }
+                }
+                if packet.proto == Protocol::Tcp {
+                    let invalid = flow.invalid_fin || flow.invalid_handshake;
+                    stream_drop = ips && drop_invalid &&
+                        (invalid || flow.invalid_reset(&packet, *reverse) || stream_events.stream_error());
+                    if invalid || stream_drop { valid_transport = false; }
+                    if stream_drop {
+                        // The verdict is packet-local. Header and stream-event
+                        // rules can still match, but no payload is inspected.
+                        let child = reassembled || packet.context.gre.is_some();
+                        inherited_drop |= child;
+                        counts.tunnel_stream_drops += u64::from(child);
+                        counts.stream_drops += 1;
+                        blocked_frame = true;
+                    }
+                }
+                // Packet-phase HTTP scripts see flow state before this packet's
+                // transaction callbacks. Keep their results for alert ordering.
+                if packet_scripts && (flow.http.as_ref().is_some_and(|h| h.detected()) || flow.http2.is_some()) {
+                    for (rank, rule) in rules.iter().enumerate() {
+                        let Some(script) = rule.script.as_ref().filter(|_| rule.protocol_only()) else { continue };
+                        let hit = rule.matches(&packet, Some((flow, *reverse)), None) &&
+                            script.matches(rule, Some(flow), crate::lua::Event::Packet(&packet, wire));
+                        script_results.push((rank, hit));
+                    }
+                }
+                // Sequence translation is local to reassembly. Firewall
+                // decisions and drop logs must retain the captured headers.
+                let captured = packet;
+                let mut scratch = crate::urgent::Scratch::default();
+                let packet = if valid_transport && packet.proto == Protocol::Tcp &&
+                        (packet.header[13] & 32 != 0 || flow.urgent.is_some()) {
+                    let dir = usize::from(*reverse);
+                    let base = flow.raw.as_ref().and_then(|raw| raw.side(dir).base_seq());
+                    let app = flow.streams[dir].as_ref().and_then(|stream| stream.base_seq());
+                    let receiver = crate::urgent::Receiver {
+                        linux: hosts.linux_urgent(packet.dst),
+                        last_ack: flow.progress[1-dir].last_ack(),
+                        stored: flow.progress[dir].stored_end,
+                        base: match (base, app) {
+                            (Some(a), Some(b)) if a.wrapping_sub(b) as i32 > 0 => Some(b),
+                            _ => base.or(app),
+                        },
+                        memory: &stream_memory,
+                    };
+                    let (adjusted, outcome) = flow.urgent.get_or_insert_with(Default::default)
+                        .translate(packet, dir, urgent, receiver, &mut scratch);
+                    counts.urgent_oob += u64::from(outcome.oob);
+                    if outcome.reached || outcome.refused {
+                        let mut urgent_events = StreamEvents::default();
+                        if outcome.refused { urgent_events.insert(StreamEvents::REASSEMBLY_URGENT_OOB_NOT_KEPT); }
+                        if outcome.reached { urgent_events.insert(StreamEvents::REASSEMBLY_URGENT_OOB_LIMIT_REACHED); }
+                        stream_events.insert(urgent_events);
+                        for name in urgent_events.names() {
+                            counts.events.increment(name);
+                            output.wire_anomaly(flow, wire, *reverse, "stream", name)?;
+                        }
+                    }
+                    if outcome.gap || (outcome.drop && ips && !packet.payload.is_empty()) {
+                        flow.gap[dir] = true;
+                    }
+                    if outcome.drop && ips {
+                        counts.urgent_drops += 1;
+                        blocked_frame = true;
+                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
+                            tracked: Some((flow, *reverse)), rule: None, first: false, tx: None, reason: Some("stream urgent") })?;
+                        continue
+                    }
+                    adjusted
+                } else { packet };
+                let mut after_frames = None;
+                let mut smtp_parsed = false;
+                // Apply the depth selected by the parser to both the
+                // descriptor pool and the wire depth event. An unlimited
+                // parser depth (zero) is distinct from an absent parser.
+                let sender = usize::from(*reverse);
+                // After a fatal parser error the protocol-specific depth
+                // no longer applies, even when the policy permits traffic.
+                let limit = if flow.app_error.is_some() { depth } else {
+                    flow.streams[sender].as_ref().or(flow.streams[1 - sender].as_ref())
+                        .map_or_else(|| if output.forced() { output.file_depth().unwrap_or(depth) } else { depth },
+                            |stream| stream.depth())
+                };
+                // Failure to retain this payload does not invalidate its
+                // ACK of the peer's data or hide bytes from packet rules.
+                let received = packet;
+                // TLS track-only disables raw inspection but continues
+                // tracking the encrypted record stream and its ACKs.
+                let tracking = valid_transport && packet.proto == Protocol::Tcp && !flow.session.stopped[sender] &&
+                    (!flow.skip_payload || flow.tls.is_some() && !flow.bypassed);
+                let different = normalized.is_some() ||
+                    stream_events.contains(StreamEvents::REASSEMBLY_OVERLAP_DIFFERENT_DATA);
+                let packet = if tracking && !budget.track_segment(flow, usize::from(*reverse),
+                        &packet, limit, different, &mut counts) {
+                    flow.progress[sender].discarded();
+                    Packet { payload: &[], ..received }
+                } else { received };
+                if headers && tracking && !alerted_before && !inner && !packet.payload.is_empty() {
+                    if let Some(window) = &mut flow.session.segments {
+                        window.save(sender, &packet, || output.pcap_log()?.save(wire, packet.payload, &budget));
+                    }
+                }
+                if tracking {
+                    let flags = packet.header[13];
+                    let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap())
+                        .wrapping_add(u32::from(flags & 2 != 0));
+                    if flags & 4 == 0 {
+                        let dir = usize::from(*reverse);
+                        // Start the parser at the sequence learned during
+                        // the handshake. The first observed segment can be
+                        // on the far side of a hole, even without a FIN.
+                        let handshake = !flow.session.midstream && !flow.session.asynchronous &&
+                            !flow.session.ignored_syn_data && flow.session.previous == Some("established");
+                        if (handshake || flags & 1 != 0 && flow.session.previous == Some("syn_recv")) &&
+                                !packet.payload.is_empty() && flow.streams[dir].is_none() &&
+                                flow.progress[dir].stored_end.is_none() {
+                            if let Some(first) = flow.progress[dir].isn().map(|n| n.wrapping_add(1))
+                                    .filter(|&first| seq.wrapping_sub(first) as i32 > 0) {
+                                let mut stream = Box::new(budget.stream());
+                                stream.expect(first);
+                                flow.streams[dir] = Some(stream);
+                            }
+                        }
+                        flow.progress[dir].retained(seq, packet.payload.len());
+                    }
+                    if flags & 4 == 0 && flow.progress[usize::from(*reverse)]
+                        .crosses_depth(seq, packet.payload.len(), limit) {
+                        if !inner {
+                            if let Some(log) = output.pcap_log() { log.depth_reached(); }
+                        }
+                        stream_events.insert(StreamEvents::REASSEMBLY_DEPTH_REACHED);
+                        counts.stream_depth += 1;
+                    }
+                }
+                // Keep EVE up to date before any parser can flush an
+                // alert, including TLS record tracking after raw inspection.
+                if replay.payload_limit > 0 && tracking {
+                    crate::stream::record_payload(flow, &packet, *reverse, &replay);
+                }
+                if valid_transport && flow.skip_payload && packet.proto == Protocol::Tcp &&
+                        flow.tls.as_ref().is_some_and(|s| s.framing()) {
+                    crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
+                }
+                if valid_transport && !flow.skip_payload && packet.proto == Protocol::Tcp {
+                    if !replay.inline && !flow.session.ignored_syn_data &&
+                            flow.session.acknowledges_response(&packet, *reverse, flow.syn_ack) {
+                        crate::http::release_fast_open(flow);
+                    }
+                    let segment = crate::stream::Segment { packet: &packet, reverse: *reverse, wire, normalized: normalized.is_some() };
+                    // HTTP frame loggers run before detection emits a raw
+                    // alert on the same packet. Preserve the borrowed frame.
+                    let final_ack = flow.state() == "closed" && packet.header[13] & 0x17 == 0x10;
+                    if ((replay.log_frames || final_ack) && flow.http.is_some()) || flow.session.asynchronous ||
+                            flow.nfs.is_some() || flow.smtp.is_some() && smtp_frames {
+                        after_frames = Some(segment);
+                    } else {
+                        inspected = crate::stream::inspect(flow, segment, &replay, selected, &mut counts, output, &mut alerts)?;
+                    }
+                }
+                let mut parser_error = None;
+                // Test the packet protocol, not the flow's. An ICMP
+                // error can be associated with a UDP or TCP flow.
+                let udp = valid_transport && packet.proto == Protocol::Udp;
+                let transport = usize::from(packet.proto == Protocol::Tcp);
+                let nfs = nfs[transport];
+                let enip = enip[transport];
+                let dcerpc = dcerpc[transport].enabled();
+                let sip = sip[transport].enabled();
+                let kind = if dns[transport].accepts_midstream(flow, pickup) {
+                    Some((crate::dns::Kind::Dns, dns[transport].parse))
+                } else if llmnr[transport].accepts_midstream(flow, pickup) {
+                    Some((crate::dns::Kind::Llmnr, llmnr[transport].parse))
+                } else if packet.proto == Protocol::Udp && mdns.accepts_midstream(flow, pickup) {
+                    Some((crate::dns::Kind::Mdns, mdns.parse))
+                } else { None };
+                // A port hint cannot override a recognized HTTP message.
+                // A TCP handshake may have allocated empty DNS state.
+                let is_http = http && packet.proto == Protocol::Tcp && kind.is_some() &&
+                    (flow.http.is_some() || (flow.transactions == 0 && crate::http::looks_like_http(packet.payload)));
+                if is_http { flow.dns = None; }
+                if flow.detection.probe_only() {
+                    // Retain packet and raw stream inspection after protocol
+                    // identification, without dispatching another parser.
+                } else if let Some((kind, parse)) = kind.filter(|_| !is_http && valid_transport &&
+                        matches!(packet.proto, Protocol::Tcp | Protocol::Udp)) {
+                    let input = crate::dns::Input { firewall, kind, packet, wire, reassembled };
+                    if !parse {
+                        let (valid, _, _) = if transport == 1 { crate::dns::probe::probe_tcp(packet.payload) }
+                            else { crate::dns::probe::probe(packet.payload, packet.payload.len()) };
+                        if valid && flow.dns.is_none() {
+                            counts.dns_flows[kind.counter(transport)] += 1;
+                            let state = flow.dns.get_or_insert_with(Default::default);
+                            state.kind = kind;
+                            state.detect_only = true;
+                        }
+                    } else if crate::dns::packet(flow, input, *reverse, &replay, selected, &mut counts, output,
+                        &mut Inspection::packet(&mut control.hosts, &mut alerts))? {
+                        blocked_frame = true;
+                        continue;
+                    }
+                } else if let Some(settings) = enip.filter(|s| udp &&
+                        (flow.enip.is_some() || s.detect(flow.ports[1], packet.payload))) {
+                    crate::enip::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
+                } else if udp &&
+                        (flow.ldap.is_some() || ldap.detect(false, flow.ports[1], packet.payload, *reverse)) {
+                    let tx = selected.packet_app(Application::Ldap).then_some(&mut alerts);
+                    crate::ldap::packet(flow, &packet, *reverse, &ldap, &replay, rules, &mut counts, output, tx)?;
+                } else if udp &&
+                        (flow.ike.is_some() || (ike.accepts(flow) && crate::ike::probe(packet.payload))) {
+                    crate::ike::packet(flow, packet.payload, *reverse, ike.parse,
+                        PacketRules::new(selected, &mut alerts), &mut counts, output)?;
+                } else if udp &&
+                        (flow.krb.is_some() || (krb[0].accepts(flow) && crate::krb::probe(packet.payload, false))) {
+                    crate::krb::packet(flow, &packet, *reverse, krb[0].parse, &replay,
+                        PacketRules::new(selected, &mut alerts), &mut counts, output)?;
+                } else if dcerpc && udp &&
+                        (flow.dcerpc.is_some() || crate::dcerpc::probe(&packet)) {
+                    crate::dcerpc::packet(flow, &packet, *reverse, &replay, rules, &mut counts, output)?;
+                } else if tftp && udp &&
+                        !*reverse && packet.ports[1] == 69 {
+                    if let Some(tx) = crate::tftp::parse_tftp_request(packet.payload).filter(|_|
+                            !replay.detect_only.identify(flow, crate::app_proto::App::Tftp, &mut counts)) {
+                        if !flow.tftp { counts.tftp_flows += 1; }
+                        counts.tftp_tx += 1;
+                        flow.tftp = true;
+                        PacketRules::new(selected, &mut alerts).capture(Application::Tftp,
+                            flow.transactions, || Ok(tftp_metadata(&tx)))?;
+                        flow.transactions += 1;
+                        for rule in rules {
+                            if rule.header.tftp && rule.matches(&packet, Some((flow, false)), None) &&
+                                    rule.transaction_alert(flow, false, &mut counts, (flow.transactions - 1) as usize) {
+                                output.tftp(flow, counts.packets, &tx, Some(rule))?;
+                            }
+                        }
+                        output.tftp(flow, counts.packets, &tx, None)?;
+                    }
+                } else if udp &&
+                        nfs.is_some_and(|s| flow.ports[1] == s.port) {
+                    if let Some(settings) = nfs {
+                        crate::nfs::packet(flow, &packet, *reverse, wire, settings, &replay, selected, &mut counts, output)?;
+                    }
+                } else if udp &&
+                        quic.accepts(flow, packet.payload) {
+                    crate::quic::packet(flow, packet.payload, *reverse, &quic,
+                        PacketRules::new(selected, &mut alerts), &mut counts, output)?;
+                } else if udp &&
+                        crate::datagram::Protocol::detect(flow, packet.payload).is_some_and(|p| datagram[p as usize].is_some()) {
+                    if crate::datagram::packet(flow, &packet, *reverse, PacketRules::new(selected, &mut alerts),
+                            &mut counts, output, datagram, firewall, parsed_datagram)? {
+                        blocked_frame = true;
+                        continue;
+                    }
+                } else if udp && dhcp &&
+                        flow.sip.is_none() && packet.ports.iter().any(|p| matches!(p, 67 | 68)) {
+                    crate::dhcp::packet(flow, packet.payload, *reverse, &replay.detect_only,
+                        PacketRules::new(selected, &mut alerts), &mut counts, output)?;
+                } else if udp && sip &&
+                        (flow.sip.is_some() || (flow.http.is_none() && flow.http2.is_none() && flow.ssh.is_none() &&
+                            flow.tls.is_none() && flow.smtp.is_none() &&
+                            patterns::sip_datagram(packet.payload, *reverse))) {
+                    let tx = selected.packet_app(Application::Sip).then_some(&mut alerts);
+                    if !crate::sip::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, tx)? {
+                        parser_error = Some("sip_udp");
+                    }
+                } else if valid_transport && packet.proto == Protocol::Tcp {
+                    let tunneled = flow.tunnel;
+                    let upgrading = flow.protocol_change();
+                    let flushed = flow.inspection_finished();
+                    if flow.connect_pending && !packet.payload.is_empty() {
+                        flow.connect_pending = false;
+                        flow.tunnel = true;
+                        flow.transactions = 0;
+                    }
+                    // Retain short method prefixes until a split request target
+                    // distinguishes OPTIONS and UPDATE from their HTTP forms.
+                    let dir = usize::from(*reverse);
+                    let peer_offset = (!inline && flow.raw.is_some()).then(||
+                        flow.streams[1 - dir].as_ref().map_or(0, |s| s.consumed));
+                    let new_transfer = flow.transfer.is_none();
+                    let transfer = ftp_enabled && replay.expectations.attach(flow);
+                    if new_transfer && transfer { counts.ftp_data_flows += 1; }
+                    let probing = !transfer && flow.pop3.is_none() && flow.telnet.is_none() && flow.websocket.is_none() && flow.krb.is_none() && flow.dcerpc.is_none() && flow.pgsql.is_none() && flow.rdp.is_none() && flow.rfb.is_none() && flow.nfs.is_none() && flow.ldap.is_none() && flow.enip.is_none() && flow.modbus.is_none() && flow.dnp3.is_none() && flow.template.is_none() && flow.imap.is_none() && flow.smb.is_none() && flow.ftp.is_none() && flow.sip.is_none() && flow.http2.is_none() && flow.http.is_none() &&
+                        flow.ssh.is_none() && flow.tls.is_none() && flow.smtp.is_none() &&
+                        (flow.streams[dir].is_some() ||
+                         (smtp && !*reverse && (matches!(flow.ports[1], 25 | 465 | 587 | 2525) ||
+                             packet.payload.len() < 4 && crate::smtp::greeting(packet.payload))) ||
+                         (smtp && *reverse && flow.ftp.is_none() && packet.payload.starts_with(b"220")) ||
+                         (smb && flow.transactions == 0 && !packet.payload.is_empty() &&
+                            crate::smb::partial(packet.payload, replay.probes.smb.accepts(flow))) ||
+                         template.interested(flow, packet.payload) ||
+                         (dnp3.as_ref().is_some_and(|s| s.ports.accepts(flow)) && packet.payload.len() < 10 &&
+                            matches!(packet.payload.first(), Some(5 | b'D'))) ||
+                         (dcerpc && packet.payload.len() < 16 && packet.payload.first() == Some(&5)) ||
+                         pop3.accepts(flow) || telnet.accepts_midstream(flow, pickup) || krb[1].accepts(flow) || ldap.accepts(true, flow.ports[1]) || enip.is_some_and(|s| flow.ports[1] == s.port) ||
+                         modbus.as_ref().is_some_and(|s| s.ports.accepts(flow)) ||
+                         (packet.payload.len() < 32 &&
+                         packet.payload.first().is_some_and(u8::is_ascii_alphabetic) &&
+                         patterns::text(Protocol::Tcp, packet.payload, false, sip) == ProbeResult::Pending));
+                    if (probing || flow.tunnel) && flow.websocket.is_none() && flow.http2.is_none() && flow.http.is_none() && flow.tls.is_none() && flow.ssh.is_none() &&
+                            !packet.payload.is_empty() {
+                        let dir = usize::from(*reverse);
+                        flow.streams[dir].get_or_insert_with(|| Box::new(budget.stream())).accept(&packet);
+                    }
+                    if mqtt_limit.is_some() && replay.probes.mqtt.accepts_midstream(flow, pickup) && packet.header[13] & 2 != 0 {
+                        flow.streams[dir].get_or_insert_with(|| Box::new(budget.stream())).accept(&packet);
+                    }
+                    let prefix = if flow.progress[dir].at_depth() { &[][..] } else if probing || flow.tunnel {
+                        flow.streams[usize::from(*reverse)].as_ref().map_or(packet.payload, |s| s.pending())
+                    } else { packet.payload };
+                    let text = if (http || sip) && flow.http.is_none() && flow.sip.is_none() &&
+                            flow.ssh.is_none() && flow.tls.is_none() && flow.http2.is_none() && flow.smtp.is_none() {
+                        patterns::text(Protocol::Tcp, prefix, packet.header[13] & 5 != 0, sip)
+                    } else { ProbeResult::NoMatch };
+                    if transfer {
+                        crate::ftp::data::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
+                    } else if dcerpc && (flow.dcerpc.is_some() ||
+                            (flow.transactions == 0 && flow.smb.is_none() && flow.http.is_none() &&
+                             flow.tls.is_none() && crate::dcerpc::tcp_probe(prefix))) {
+                        crate::dcerpc::packet(flow, &packet, *reverse, &replay, rules, &mut counts, output)?;
+                    } else if let Some(settings) = pgsql.filter(|_| !flow.pgsql_tls && (flow.pgsql.is_some() ||
+                            (flow.ports[1] == 5432 && !prefix.is_empty()))) {
+                        crate::pgsql::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
+                    } else if let Some(settings) = rdp.as_ref().filter(|s| flow.rdp.is_some() ||
+                            (flow.tls.is_none() && flow.http.is_none() && s.detect(flow.ports[1], prefix))) {
+                        if crate::rdp::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts) {
+                            parser_error = Some("rdp");
+                        }
+                        crate::rdp::inspect(flow, *reverse, counts.packets, rules, &mut counts, output)?;
+                    } else if let Some(settings) = rfb.as_ref().filter(|s| flow.rfb.is_some() ||
+                            (*reverse && s.accepts(flow.ports[1]) && prefix.starts_with(b"RFB "))) {
+                        crate::rfb::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
+                    } else if let Some(settings) = nfs.filter(|s| flow.ports[1] == s.port) {
+                        crate::nfs::packet(flow, &packet, *reverse, wire, settings, &replay, selected, &mut counts, output)?;
+                    } else if let Some(settings) = enip.filter(|s| flow.enip.is_some() || s.detect(flow.ports[1], prefix)) {
+                        crate::enip::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
+                    } else if let Some(settings) = modbus.as_ref().filter(|s| flow.modbus.is_some() || s.detect(flow, prefix)) {
+                        if !crate::modbus::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)? {
+                            parser_error = Some("modbus");
+                        }
+                    } else if let Some(selected) = template.select(flow, prefix) {
+                        crate::template::packet(flow, &packet, *reverse, &template, selected, &replay, rules, &mut counts, output)?;
+                    } else if let Some(settings) = dnp3.as_ref().filter(|s| flow.dnp3.is_some() || s.detect(flow, prefix)) {
+                        if crate::dnp3::packet(flow, &packet, *reverse, wire, settings, &replay, firewall, rules, &mut counts, output)? {
+                            blocked_frame = true;
+                            continue
+                        }
+                    } else if flow.telnet.is_some() || (probing && prefix.len() >= 2 && telnet.accepts_midstream(flow, pickup)
+                            && !prefix.starts_with(b"SSH-") && !crate::http::looks_like_http(prefix)) {
+                        crate::telnet::packet(flow, &packet, *reverse, telnet.parse, &replay, rules, &mut counts, output)?;
+                    } else if flow.websocket.is_some() {
+                        crate::websocket::packet(flow, &packet, *reverse, &replay, rules, &mut counts, output)?;
+                    } else if flow.krb.is_some() || (krb[1].accepts(flow) && crate::krb::probe(prefix, true)) {
+                        crate::krb::packet(flow, &packet, *reverse, krb[1].parse, &replay,
+                            PacketRules::new(selected, &mut alerts), &mut counts, output)?;
+                    } else if !flow.ldap_tls && (flow.ldap.is_some() || ldap.detect(true, flow.ports[1], prefix, *reverse)) {
+                        crate::ldap::packet(flow, &packet, *reverse, &ldap, &replay, rules, &mut counts, output, None)?;
+                        // Only passive parsing can accept the LDAP reply
+                        // on the ACK carrying the client's next protocol.
+                        if tls && !inline && flow.ldap_tls && !packet.payload.is_empty() {
+                            crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
+                        }
+                    } else if flow.pop3_tls || flow.imap_tls || flow.pgsql_tls || flow.ldap_tls {
+                        if tls && (!flow.ldap_tls || flow.tls.is_some() || !packet.payload.is_empty()) { crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?; }
+                    } else if (probing || flow.pop3.is_some()) && pop3.detect(flow, prefix, *reverse) {
+                        crate::pop3::packet(flow, &packet, *reverse, &pop3, &replay, rules, &mut counts, output)?;
+                    } else if imap.enabled && crate::imap::detect(flow, prefix, *reverse) {
+                        crate::imap::packet(flow, &packet, *reverse, imap, &replay, rules, &mut counts, output)?;
+                    } else if smb && (flow.smb.is_some() || (flow.http.is_none() && flow.tls.is_none() &&
+                            flow.transactions == 0 && crate::smb::detect(prefix, replay.probes.smb.accepts(flow)))) {
+                        crate::smb::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
+                    } else if ftp_enabled && (flow.ftp.is_some() ||
+                            (flow.http.is_none() && flow.smtp.is_none() && flow.tls.is_none() &&
+                             ((!*reverse && crate::ftp::probe_request(prefix) && !packet.ports.contains(&110)) ||
+                              (*reverse && prefix.starts_with(b"220 (")))) ||
+                            (packet.ports.contains(&21) && flow.tls.is_none() &&
+                            (prefix.starts_with(b"220") || crate::ftp::command(prefix).is_some()))) {
+                        crate::ftp::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
+                    } else if let Some(limit) = mqtt_limit.filter(|_| flow.mqtt.is_some() ||
+                            (flow.sip.is_none() && flow.http.is_none() && flow.http2.is_none() && flow.tls.is_none() &&
+                            flow.ssh.is_none() && flow.smtp.is_none() && !prefix.is_empty() &&
+                            (replay.probes.mqtt.accepts_midstream(flow, pickup) || crate::mqtt::probe(prefix)))) {
+                        if !replay.detect_only.identify(flow, crate::app_proto::App::Mqtt, &mut counts) {
+                            if flow.mqtt.is_none() {
+                                flow.mqtt = Some(Box::new(crate::mqtt::State::new(limit, log_frames, rules)));
+                                flow.detection.defer_counter(crate::app_proto::App::Mqtt);
+                            }
+                            crate::mqtt::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
+                        }
+                    } else if sip && (flow.sip.is_some() || (flow.http.is_none() && flow.http2.is_none() &&
+                            flow.ssh.is_none() && flow.tls.is_none() && flow.smtp.is_none() &&
+                            text == ProbeResult::Match(Application::Sip))) {
+                        crate::sip::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, None)?;
+                    } else if probing && text == ProbeResult::Pending {
+                        // Await the rest of the method or URI scheme.
+                    } else if smtp && (flow.smtp.is_some() || (flow.http.is_none() && flow.http2.is_none() &&
+                            flow.ssh.is_none() && flow.tls.is_none() &&
+                            ((!*reverse && prefix.len() >= 4 && crate::smtp::greeting(prefix)) ||
+                             ((packet.ports.iter().any(|p| matches!(p, 25 | 465 | 587 | 2525)) ||
+                                replay.probes.smtp.accepts(flow)) && crate::smtp::probe(prefix))))) {
+                        crate::smtp::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
+                        smtp_parsed = true;
+                    } else if http2 && (flow.http2.is_some() || (flow.http.is_none() && flow.ssh.is_none() &&
+                            flow.tls.is_none() && (prefix.starts_with(b"PRI * HTTP/2.0") || (*reverse &&
+                                replay.probes.http2.accepts(flow) && prefix.len() >= 9 && prefix[3] == 4 && prefix[5..9] == [0; 4] && prefix[0] == 0)))) {
+                        crate::http2::packet(flow, &packet, *reverse, &replay, selected, groups, &mut counts, output)?;
+                    } else if ssh && (flow.ssh.is_some() || (flow.http.is_none() && flow.tls.is_none() && (prefix.starts_with(b"SSH-") || (packet.ports.contains(&22) && !packet.payload.is_empty() && !crate::http::looks_like_http(prefix))))) {
+                        crate::ssh::packet(flow, &packet, *reverse, &replay, selected, firewall, &mut counts, output,
+                            &mut Inspection::packet(&mut control.hosts, &mut alerts))?;
+                        if let Some(ssh) = &mut flow.ssh {
+                            if std::mem::take(&mut ssh.parser_error) { parser_error = Some("ssh"); }
+                        }
+                    } else if tls && crate::tls::detect(flow, prefix, &replay.probes.tls) {
+                        crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
+                    } else if http && (flow.http.is_some() || text == ProbeResult::Match(Application::Http)) {
+                        crate::http::packet(flow, &packet, wire, *reverse, &replay, selected, &mut counts, output, &mut alerts, &mut control.hosts)?;
+                    } else if !probing && !transfer && flow.detection.name().is_none() &&
+                            !packet.payload.is_empty() && flow.streams[dir].is_none() && !flow.progress[dir].at_depth() {
+                        // An unrecognized prefix is still stream data. A peer
+                        // may identify the parser that will need these bytes.
+                        let mut stream = Box::new(budget.stream());
+                        stream.accept(&packet);
+                        flow.streams[dir] = Some(stream);
+                    }
+                    if let Some(offset) = peer_offset {
+                        crate::stream::message_boundary(flow, 1 - dir, offset);
+                    }
+                    // The ACK for the first undetected tunnel data
+                    // releases the old protocol's raw inspection window
+                    // before the peer can select a different protocol.
+                    if tunneled && !inline && flow.http.is_none() && flow.tls.is_none() &&
+                            flow.http2.is_none() && flow.websocket.is_none() && flow.ssh.is_none() &&
+                            packet.header[13] & 0x10 != 0 && flow.streams[1 - dir].as_ref()
+                            .is_some_and(|s| !s.pending().is_empty()) {
+                        if let Some(mut raw) = flow.raw.take() {
+                            flow.protocol_switching = true;
+                            raw.inspect(flow, 1 - dir, None, selected, &mut counts, output, None)?;
+                            flow.protocol_switching = false;
+                            flow.raw = Some(raw);
+                        }
+                    }
+                    let changed = !upgrading && flow.protocol_change();
+                    if changed || flow.session.change_at.is_some() {
+                        let visible = std::array::from_fn(|i|
+                            flow.progress[i].detection_bytes(&flow.progress[1 - i], inline));
+                        if changed {
+                            flow.session.change_at = Some(visible);
+                        } else if flow.session.change_at != Some(visible) &&
+                                // A server SETTINGS frame can arrive first in
+                                // a CONNECT tunnel. HTTP/2 recognition waits
+                                // for delivery of the client's preface.
+                                !(flow.http2.is_some() && flow.session.change_at.is_some_and(|at| at[0] == visible[0])) &&
+                                (!flow.tunnel || flow.http.as_ref().is_some_and(|s| s.detected()) || flow.tls.is_some() ||
+                                    flow.http2.is_some() || flow.websocket.is_some() || flow.ssh.is_some()) {
+                            // Short or unidentified CONNECT prefixes
+                            // leave detection pending for another ACK.
+                            flow.session.change_at = None;
+                        }
+                    }
+                    // A pending protocol change and the first packet to
+                    // stop inspection both flush once per direction.
+                    if flow.session.change_at.is_some() && flow.tcp_state != "closed" ||
+                            (!flushed && flow.inspection_finished()) {
+                        detect_flush(flow, *reverse ^ inline, time, &mut counts, output)?;
+                        if flow.pending_starttls().is_some() || flow.websocket.is_some() ||
+                                (flow.connect_pending || flow.tunnel && flow.detection.current() == Application::Http) ||
+                                flow.imap.as_ref().is_some_and(|s| s.compressed()) ||
+                                flow.http2.as_ref().is_some_and(|s| s.upgrade_pending && !s.passive_drop) {
+                            Inspection::finish(&mut control.hosts).flush_pair(flow, *reverse ^ inline,
+                                selected, replay.guess_tx, &mut counts, output)?;
+                        }
+                        // A client can send the HTTP/2 preface on the ACK
+                        // delivering the upgrade response. The first flush
+                        // then completes protocol detection immediately.
+                        // Don't wait for a later ACK of the preface itself.
+                        if changed && flow.http2.as_ref().is_some_and(|s| s.prefaced) {
+                            flow.session.change_at = None;
+                        }
+                    }
+                }
+                if let Some(name) = parser_error { flow.parser_failure(&mut counts, name); }
+                if flow.parser_failed {
+                    // A conflicting responder is a detector event on the
+                    // packet which terminates DCE/RPC parsing. Its open
+                    // calls are logged after the exception verdict.
+                    let rpc_mismatch = !ignore_app_errors && !flow.detection.side_complete(1) &&
+                        flow.dcerpc.as_ref().is_some_and(|s| s.http_response);
+                    if rpc_mismatch {
+                        output.packet_anomaly(flow, counts.packets, *reverse, "dcerpc",
+                            "APPLAYER_MISMATCH_PROTOCOL_BOTH_DIRECTIONS")?;
+                    }
+                    if let Some(blocked) = handle_parser_failure(flow, &packet, *reverse,
+                            inner, wire, &mut counts, output)? {
+                        // The extractor may have identified the peer
+                        // on the very packet which stopped inspection.
+                        crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
+                        if packet.proto == Protocol::Tcp { flow.detection.account_tcp(&mut counts); }
+                        // The policy can end inspection before detection,
+                        // but the parser's completed logs still belong to
+                        // this packet, after the verdict.
+                        if rpc_mismatch {
+                            crate::dcerpc::mismatch(flow, counts.packets, output)?;
+                        }
+                        if flow.smtp.is_some() {
+                            crate::smtp::inspect_transactions(flow, *reverse, Default::default(), &mut counts, output)?;
+                        }
+                        alerts.emit_app_logs(flow, &[], output, &mut counts)?;
+                        if packet.proto == Protocol::Tcp {
+                            crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
+                        }
+                        blocked_frame |= blocked;
+                        continue;
+                    }
+                }
+                if replay.payload_limit > 0 && tracking {
+                    crate::stream::payload_progress(flow, *reverse, replay.log_frames);
+                }
+                if let Some(segment) = after_frames {
+                    inspected = crate::stream::inspect(flow, segment, &replay, selected, &mut counts, output, &mut alerts)?;
+                }
+                if valid_transport && !flow.skip_payload && packet.proto == Protocol::Tcp {
+                    let trigger = wire.trigger(packet.payload);
+                    crate::stream::deliver(flow, *reverse, trigger, selected, &mut counts, output, &mut alerts)?;
+                }
+                if valid_transport && packet.proto == Protocol::Tcp {
+                    crate::stream::payload_mask(flow, *reverse, &packet, replay.inspect_encrypted);
+                }
+                // Only a rejected TCP segment can trigger inspection of
+                // transactions parsed earlier in the opposite direction.
+                // An ICMP error can reference this flow without carrying
+                // a TCP header or advancing its session.
+                if packet.proto == Protocol::Tcp && !valid_transport && !stream_drop {
+                    // The established ACK handler can reject an update
+                    // while the packet still reaches transaction logging.
+                    // Failed FIN and RST validation exits before that step.
+                    let log_ack = flow.tcp_state == "established" &&
+                        (flow.session.before_base || stream_events.contains(StreamEvents::EST_INVALID_ACK) ||
+                         stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) ||
+                         stream_events.contains(StreamEvents::PKT_BAD_WINDOW_UPDATE));
+                    let log_reset = packet.header[13] & 4 != 0 && flow.tcp_state == "closed";
+                    if *reverse && !inline && (log_ack || log_reset) {
+                        if let Some(state) = &mut flow.http { state.flush_responses(&mut alerts); }
+                    }
+                    if flow.smtp.is_some() && packet.header[13] & 4 != 0 {
+                        crate::smtp::reset_frames(flow, *reverse, selected, &mut counts, output)?;
+                    }
+                    if flow.smb.is_some() {
+                        crate::smb::inspect_pending(flow, *reverse, selected, &mut counts, output)?;
+                    }
+                    if firewall.is_none() && flow.tls.as_ref().is_some_and(|s| s.framing()) &&
+                            (packet.header[13] & 4 != 0 ||
+                             packet.payload.is_empty() && flow.session.previous == Some("closed") &&
+                             flow.session.received_reset(usize::from(*reverse))) {
+                        crate::tls::flush_deferred(flow, *reverse, selected, &mut counts, output)?;
+                    }
+                    if flow.tls.is_some() && firewall.is_none() &&
+                            (flow.session.before_base || stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK)) {
+                        crate::tls::inspect_pending(flow, *reverse, selected, &mut counts, output,
+                            &mut control.hosts, &mut alerts)?;
+                    }
+                }
+                if smtp_parsed {
+                    crate::smtp::inspect_transactions(flow, *reverse, selected, &mut counts, output)?;
+                }
+                // A failed insertion still reaches packet rules. Only
+                // retained data can complete a directional probe.
+                let app_packet = packet;
+                let packet = received;
+                if let Some(why) = budget.take_failure() {
+                    use crate::stream::Failure;
+                    let event = match why {
+                        Failure::Memory => Some((StreamEvents::REASSEMBLY_INSERT_MEMCAP, "stream.reassembly_insert_memcap")),
+                        Failure::Regions => Some((StreamEvents::REASSEMBLY_REGION_LIMIT, "stream.reassembly_region_limit")),
+                        Failure::Limit => Some((StreamEvents::REASSEMBLY_INSERT_LIMIT, "stream.reassembly_insert_limit")),
+                        Failure::NoSegment => Some((StreamEvents::REASSEMBLY_NO_SEGMENT, "stream.reassembly_no_segment")),
+                        Failure::Buffer => None,
+                    };
+                    if matches!(why, Failure::Regions | Failure::Limit | Failure::Memory) {
+                        if flow.session.overlap { counts.overlap_failed += 1; }
+                        else { counts.insert_failed += 1; }
+                    }
+                    let name = event.map(|(event, name)| {
+                        stream_events.insert(event);
+                        counts.events.increment(name);
+                        name
+                    });
+                    counts.reassembly_failures += 1;
+                    use crate::stream::exception::{apply, Decision};
+                    match apply(flow, reassembly_policy, ips, why) {
+                        Decision::Inspect => reassembly_anomaly = name,
+                        Decision::Skip => {
+                            if output.tcp_trace_enabled() {
+                                output.tcp_trace(crate::stream_events::Trace {
+                                    flush_time: None,
+                                    flow, packet: Some(&packet), number: Some(counts.packets), reverse: *reverse,
+                                    events: stream_events, reason: None,
+                                })?;
+                            }
+                            if let Some(name) = name {
+                                output.wire_anomaly(flow, wire, *reverse, "stream", name)?;
+                            }
+                            continue
+                        }
+                        Decision::Block(reject) => {
+                            counts.reassembly_drops += 1;
+                            counts.reassembly_rejects += u64::from(reject.is_some());
+                            blocked_frame = true;
+                            output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &packet,
+                                tracked: Some((flow, *reverse)), rule: None, first: true, tx: None,
+                                reason: Some("stream reassembly") })?;
+                            if output.tcp_trace_enabled() {
+                                output.tcp_trace(crate::stream_events::Trace {
+                                    flush_time: None,
+                                    flow, packet: Some(&packet), number: Some(counts.packets), reverse: *reverse,
+                                    events: stream_events, reason: Some("stream reassembly"),
+                                })?;
+                            }
+                            if flow.action == Some(Action::Drop) {
+                                crate::stream::stop_reassembly(flow, usize::from(*reverse));
+                            }
+                            if let Some(name) = name {
+                                output.wire_anomaly(flow, wire, *reverse, "stream", name)?;
+                            }
+                            continue
+                        }
+                    }
+                }
+                if flow.connect_h2.is_some() && flow.tunnel && !flow.connect_pending &&
+                        (flow.tls.is_some() || flow.ssh.is_some() || flow.http.is_some()) {
+                    flow.connect_h2 = None;
+                }
+                if valid_transport && packet.proto == Protocol::Tcp && packet.header[13] & 0x14 == 0x10 &&
+                        flow.transactions == 0 && flow.detection.name().is_none() {
+                    let sender = usize::from(if inline { *reverse } else { !*reverse });
+                    let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+                    // A FIN completing the handshake flushes the sender's
+                    // stream inline even if the peer has yet to ACK data.
+                    let early_fin = inline && packet.header[13] & 1 != 0 && flow.session.previous == Some("syn_recv");
+                    // Until a parser consumes the hole, each passive
+                    // ACK reaching into it delivers the same gap again.
+                    if flow.streams[sender].as_ref().is_some_and(|s| s.leading_gap() &&
+                            (early_fin || !inline && s.inline_edge(Some(ack)).is_some())) {
+                        flow.gap[sender] = true;
+                        flow.gap_count[sender] += 1;
+                    }
+                }
+                if previous_gaps != (flow.gap, flow.gap_count) {
+                    stream_events.insert(StreamEvents::REASSEMBLY_SEQ_GAP);
+                    // PACKET_ENGINE_EVENT_MAX limits repeated decoder
+                    // events, while the bitset is for rule matching.
+                    let gaps = flow.gap_count.iter().zip(previous_gaps.1)
+                        .map(|(now, before)| now.saturating_sub(before)).sum::<u32>();
+                    for _ in 0..gaps.clamp(1, 15) {
+                        output.wire_anomaly(flow, wire, *reverse, "stream", "stream.reassembly_seq_gap")?;
+                    }
+                    if !inline && packet.proto == Protocol::Tcp && packet.header[13] & 16 != 0 {
+                        let sender = usize::from(!*reverse);
+                        let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+                        flow.progress[sender].confirm_gap(ack);
+                    }
+                }
+                crate::app_proto::update(flow, &app_packet, *reverse, &replay, depth);
+                if replay.guess_tx && packet.proto == Protocol::Tcp ||
+                        packet.proto == Protocol::Udp && (flow.nfs.is_some() && selected.packet_app(Application::Nfs) ||
+                            flow.enip.is_some() && selected.packet_app(Application::Enip)) {
+                    flow.prepare_packet_guess(usize::from(*reverse), false);
+                }
+                if packet.proto == Protocol::Tcp && (replay.log_frames || budget.has_frame_rules()) &&
+                        flow.tls.is_none() && flow.mqtt.is_none() && flow.http.is_none() && flow.sip.is_none() &&
+                        flow.telnet.is_none() && flow.dcerpc.is_none() && flow.smtp.is_none() &&
+                        !(flow.ftp.is_some() && inline && flow.session.previous == Some("closed")) &&
+                        flow.pgsql.as_ref().is_none_or(|s| flow.tcp_state == "closed" && s.identified(0)) &&
+                        crate::frames::closes(flow, &packet) {
+                    crate::frames::emit_stream(flow, usize::from(*reverse), crate::frames::End::Ack(counts.packets),
+                        rules, &mut counts, output)?;
+                } else if packet.proto == Protocol::Tcp && (replay.log_frames || budget.has_frame_rules()) {
+                    crate::frames::implicit_packet(flow, usize::from(*reverse), rules, &mut counts, output)?;
+                }
+                // UDP registers the first probe result even if the reply
+                // later identifies a protocol. TCP waits for probe exhaustion.
+                if packet.proto == Protocol::Udp && flow.packets.iter().sum::<u64>() == 1 &&
+                        flow.detection.name().is_none() {
+                    counts.failed_udp += 1;
+                } else if packet.proto == Protocol::Tcp {
+                    flow.detection.account_tcp(&mut counts);
+                }
+                if passed && !stream_drop {
+                    if replay.firewall && flow.http2.is_some() {
+                        crate::http2::after_firewall(flow, selected, &mut counts, output)?;
+                    }
+                    alerts.emit_app_logs(flow, rules, output, &mut counts)?;
+                    continue;
+                }
+                if ignore_app_errors && flow.http.as_ref().is_some_and(|s| s.parser_error) {
+                    flow.app_error = Some(ParserPolicy::Ignore);
+                }
+                if let Some(fw) = firewall {
+                    if fw.ssh_end(flow, &captured, *reverse, &mut counts, output)? ||
+                        (fw.after_detection && fw.packet(flow, &captured, *reverse, &mut counts, output)?) ||
+                        fw.application(flow, &captured, *reverse, &mut counts, output)? {
+                        blocked_frame = true;
+                        if flow.http2.is_some() {
+                            crate::http2::after_firewall(flow, Default::default(), &mut counts, output)?;
+                        }
+                        if flow.ftp.is_some() {
+                            crate::ftp::after_firewall(flow, *reverse, Default::default(), &mut counts, output)?;
+                        }
+                        if flow.tls.is_some() {
+                            crate::tls::inspect_pending(flow, *reverse, Default::default(), &mut counts, output,
+                                &mut control.hosts, &mut alerts)?;
+                        }
+                        if let Some(http) = flow.http.as_mut() {
+                            // The response parser can finish a transaction on
+                            // the same packet that a body hook then denies.
+                            if http.response_complete() {
+                                crate::http::after_firewall(flow, wire.trigger(packet.payload), *reverse, Default::default(), &mut counts,
+                                    output, &mut alerts, &mut control.hosts)?;
+                            } else {
+                                http.blocked_uploads(&mut alerts, flow.http_limits[0]);
+                            }
+                        }
+                        alerts.emit_app_logs(flow, rules, output, &mut counts)?;
+                        trace_drop(output, flow, &captured, counts.packets, *reverse, stream_events,
+                            flow.firewall.hook_drop_reason)?;
+                        continue;
+                    }
+                    if flow.http2.is_some() {
+                        let td_http = if flow.firewall.pass_flow || flow.firewall.pass_packet {
+                            Default::default()
+                        } else { selected };
+                        crate::http2::after_firewall(flow, td_http, &mut counts, output)?;
+                    }
+                    if flow.imap.is_some() {
+                        let td = if flow.firewall.pass_flow || flow.firewall.pass_packet { &[][..] } else { rules };
+                        crate::imap::after_firewall(flow, *reverse, td, &mut counts, output)?;
+                    }
+                    if flow.tls.is_some() && !flow.firewall.td_packet_drop {
+                        let td = if flow.firewall.pass_flow || flow.firewall.pass_packet { Default::default() } else { selected };
+                        crate::tls::inspect_pending(flow, *reverse, td, &mut counts, output, &mut control.hosts, &mut alerts)?;
+                    }
+                    let td = if flow.firewall.pass_flow || flow.firewall.pass_packet {
+                        Default::default()
+                    } else { selected };
+                    if flow.ftp.is_some() {
+                        crate::ftp::after_firewall(flow, *reverse, td, &mut counts, output)?;
+                    }
+                    if valid_transport && !flow.skip_payload && flow.http.is_some() && (!flow.bypassed || flow.firewall.http_td_limit.is_some()) {
+                        crate::http::after_firewall(flow, wire.trigger(packet.payload), *reverse, td, &mut counts, output, &mut alerts, &mut control.hosts)?;
+                    }
+                }
+            }
+            if let Some((flow, _)) = tracked.as_mut().filter(|(flow, _)| flow.bypassed) {
+                pending.bypass = true;
+                // A firewall bypass discards earlier queued IPS alerts
+                // on this packet, while retaining their side effects.
+                counts.alerts -= alerts.items.len() as u64;
+                alerts.emit_app_logs(flow, rules, output, &mut counts)?;
+                continue
+            }
+            if let Some((flow, _)) = &mut tracked {
+                // A passive datagram drop finishes detection on this
+                // packet, then stops parsing subsequent datagrams.
+                if packet.proto != Protocol::Tcp && std::mem::take(&mut flow.passive_drop) {
+                    alerts.passive_drop = true;
+                }
+                if let Some(decision) = &flow.packet_action {
+                    match decision.action {
+                        Action::Drop => alerts.app_drop = Some((decision.rank, decision.tx)),
+                        Action::Pass => alerts.app_pass = Some(decision.rank),
+                        Action::Alert => {}
+                    }
+                }
+                if let Some((rank, action)) = flow.tls.as_mut().and_then(|state| state.decision.take()) {
+                    if action == Action::Drop { alerts.app_drop = Some((rank, Some(0))); }
+                    else { alerts.app_pass = Some(rank); }
+                    if rules[rank].applies_to_flow() {
+                        if action == Action::Pass && firewall.is_some() { flow.firewall.pass_flow = true; }
+                        else { flow.action = Some(action); }
+                    }
+                }
+                if flow.firewall.pass_flow || flow.firewall.pass_packet { alerts.app_pass = Some(0); }
+            }
+            if alerts.passive_drop {
+                if let Some((flow, _)) = &mut tracked {
+                    if packet.proto == Protocol::Tcp { flow.passive_drop = true; }
+                    else { flow.action = Some(Action::Drop); }
+                }
+            }
+            let app_drop = !alerts.passive_drop && tracked.as_ref().is_some_and(|(flow, _)| flow.action == Some(Action::Drop));
+            let mut bypass = tracked.as_mut().is_some_and(|(flow, _)|
+                std::mem::take(&mut flow.bypass_pending));
+            let mut packet_vars = crate::variables::PacketVars::new();
+            let mut drop_rule = alerts.app_drop.map(|(rank, _)| &rules[rank]);
+            let mut reason = stream_drop.then_some("stream error");
+            if let (Some(rule), Some((flow, _))) = (drop_rule, &tracked) {
+                if flow.app_alerts.rate_drop(rule.rank) { reason = Some("threshold detection_filter"); }
+            }
+            let reverse = tracked.as_ref().is_some_and(|(_, reverse)| *reverse);
+            let raw = tracked.as_ref().filter(|_| inspected).and_then(|(f, _)| f.raw.as_deref());
+            let empty = packet.payload.is_empty();
+            let stream_data = raw.is_some_and(|s| s.delivered);
+            let inspection = if stream_drop || (empty && !stream_data) {
+                crate::rules::PacketInspection::Headers
+            } else if inspected && !empty {
+                crate::rules::PacketInspection::AfterStream { ips }
+            } else {
+                crate::rules::PacketInspection::All
+            };
+            for (index, rule) in selected.packet_candidates(&packet, reverse, inspection, &mut payload_candidates) {
+                if alerts.app_pass.is_some_and(|rank| index >= rank) { break }
+                if tracked.as_ref().is_some_and(|(flow, _)| flow.http2.as_ref().is_some_and(|state| state.passive_drop)) { break }
+                if stream_drop && (rule.inspects_packet_payload() ||
+                        tracked.as_ref().is_some_and(|(flow, _)| flow.action == Some(Action::Pass))) { continue }
+                if !stream_events.contains(rule.stream_events) { continue }
+                // tcp-stream uses a segment as its stream buffer when
+                // it was never admitted to reassembly. An explicit
+                // flow:only_stream condition still requires a stream.
+                if rule.pre_stream || rule.stream_only() && !(rule.header.stream_fallback &&
+                        !inspected && !empty && !ips && packet.proto == Protocol::Tcp) { continue }
+                // The request transaction ends immediately. A reply on the
+                // same tuple retains the protocol, without request metadata.
+                if rule.header.tftp && !tracked.as_ref().is_some_and(|(f, reverse)| f.tftp && *reverse) { continue }
+                let state = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
+                // The payload mask admits an empty packet only when the same
+                // dispatch supplied reassembled bytes. A stream miss can
+                // then fall back to a packet that contributed no segment.
+                if empty && !stream_data && rule.inspects_packet_payload() { continue }
+                if inspected && selected.inspects_stream(index, ips) && ((!empty && !rule.packet_bound()) ||
+                        state.and_then(|(flow, _)| flow.raw.as_ref()).is_some_and(|raw| raw.matched.contains(&index))) {
+                    continue
+                }
+                if rule.detection_only() && !state.is_some_and(|(flow, _)| flow.detection.done) { continue }
+                if rule.once_per_direction(packet.proto) && state.is_some_and(|(flow, reverse)| flow.packets[usize::from(reverse)] > 1) {
+                    continue
+                }
+                let mut values = crate::rules::ByteValues::default();
+                if let Some((_, hit)) = script_results.iter().find(|(rank, _)| *rank == index) {
+                    if !hit { continue }
+                } else {
+                    if !(rule.matches_with_bytes(&packet, state, None, &mut values, Some((&wire, &packet_vars))) || rule.link_matches(wire, false)) { continue }
+                    if let Some(script) = &rule.script {
+                        if !script.matches_with_bytes(rule, tracked.as_mut().map(|(f, _)| &mut **f),
+                                crate::lua::Event::Packet(&packet, wire), Some(&values)) { continue }
+                    }
+                }
+                if !control.hosts.evaluate(&rule.hosts, &packet, time.timestamp_micros()) { continue }
+                if !values.edits.is_empty() { edits.extend(values.edits); }
+                rule.capture_packet(tracked.as_mut().map(|(f, _)| &mut f.vars), packet.payload, &mut packet_vars);
+                let state = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
+                let stream = state.is_some_and(|(flow, _)| packet.proto == Protocol::Tcp && flow.packet_established());
+                let decision = if state.is_some() { rule.decide(state, &mut counts) }
+                    else { rule.decide_untracked(&packet, time, &mut counts) };
+                if rule.threshold.as_ref().is_some_and(|filter| filter.by_flow()) {
+                    if let Some((flow, _)) = &mut tracked { flow.vars.threshold = true; }
+                }
+                if decision == Decision::Skip { continue }
+                bypass |= rule.bypass;
+                if let Some((flow, _)) = &mut tracked { rule.vars.apply(&mut flow.vars); }
+                let action = match decision {
+                    Decision::Override(action) => match &rate_filter {
+                        Some(filter) => filter.resolve(rule, action)?,
+                        None => action,
+                    },
+                    _ => rule.action,
+                };
+                if let Decision::Override(_) = decision {
+                    if let Some((flow, _)) = &mut tracked {
+                        flow.app_alerts.rate(index, None, action);
+                    }
+                }
+                let blocked = ips && action == Action::Drop;
+                if let Some(reject) = rule.reject.filter(|_| action == Action::Drop) {
+                    if let Some((flow, _)) = &mut tracked {
+                        flow.packet_reject = Some(flow.packet_reject.map_or(reject, |previous| previous.min(reject)));
+                    }
+                }
+                // A passive protocol drop suppresses later detection. The
+                // stream can still deliver application data to loggers.
+                if !ips && action == Action::Drop && rule.reject.is_none() &&
+                        (rule.packet_protocol().is_some() || rule.tls_packet() || rule.protocol_only()) &&
+                        rule.packet_flow_action(stream) {
+                    if let Some((flow, _)) = &mut tracked {
+                        if packet.proto == Protocol::Tcp { flow.passive_drop = true; }
+                        else { flow.action = Some(action); }
+                    }
+                }
+                // A lower priority pass cannot supersede a packet drop.
+                if ((action == Action::Pass && drop_rule.is_none()) || blocked ||
+                        (rule.reject.is_some() && action == Action::Drop)) && rule.packet_flow_action(stream) {
+                    if let Some((flow, _)) = &mut tracked {
+                        if action == Action::Pass && firewall.is_some() { flow.firewall.pass_flow = true; }
+                        else if flow.action.is_none() { flow.action = Some(action); }
+                    }
+                }
+                if action == Action::Pass {
+                    if !rule.noalert && decision != Decision::Silent {
+                        if rule.explicit_alert {
+                            alerts.push(index, false, None, &mut counts);
+                            if let Some((flow, _)) = &mut tracked { flow.alerted = true; }
+                        } else {
+                            counts.alerts += 1;
+                            counts.silent_pass += 1;
+                        }
+                    }
+                    break;
+                }
+                if !rule.noalert && decision != Decision::Silent {
+                    if let Some((flow, _)) = &mut tracked { flow.alerted = true; }
+                    alerts.push(index, blocked, None, &mut counts);
+                }
+                if blocked && drop_rule.is_none() {
+                    drop_rule = Some(rule);
+                    if matches!(decision, Decision::Override(_)) { reason = Some("threshold detection_filter"); }
+                }
+            }
+            for (rank, src, dst, now) in alerts.host_updates.drain(..) {
+                control.hosts.apply(&rules[rank].hosts, src, dst, now);
+            }
+            if !edits.is_empty() && !inner && !reassembled && packet.context.tunnel.is_none() {
+                // Offline IPS also normalizes captures with a link-layer
+                // header. A live queue still accepts network packets only.
+                replacement = if ips && !live && normalized.is_some() {
+                    if edits.len() == 1 && !tracked.as_ref().is_some_and(|(f, _)| f.session.overlap) {
+                        None
+                    } else if edits.len() == 1 { adjusted.clone() }
+                    else { crate::verdict::patched(original_frame, &original, &edits) }
+                } else {
+                    crate::verdict::replace(original_frame, &original, &edits)
+                };
+            }
+            let bypass = bypass && !app_drop && drop_rule.is_none();
+            if bypass {
+                pending.bypass = true;
+                if let Some((flow, _)) = &mut tracked {
+                    flow.bypassed = true;
+                    counts.bypass_starts += 1;
+                }
+            }
+            // Packet metadata reflects all updates on this packet.
+            let mut tagged = false;
+            if let Some((flow, _)) = &tracked {
+                for &index in &flow.pending_tags {
+                    tagged = true;
+                    replay.tags.borrow_mut().install(&rules[index], flow, &packet);
+                }
+            }
+            for QueuedAlert { rank: index, blocked, source } in alerts.items.drain(..) {
+                let rule = &rules[index];
+                if let AlertSource::Tls(dir) = source {
+                    if let Some((flow, _)) = &tracked {
+                        if let Some(state) = &flow.tls {
+                            let trigger = wire.trigger(packet.payload);
+                            output.tls(crate::tls::Event { flow, state, number: Some(counts.packets), trigger: Some(trigger),
+                                alert: Some((rule, dir)), blocked })?;
+                        }
+                    }
+                    continue
+                }
+                if source == AlertSource::Raw {
+                    if let Some((flow, reverse)) = &mut tracked {
+                        if let Some(http) = &mut flow.http {
+                            http.record_guess(Some(*reverse));
+                        }
+                        let trigger = wire.trigger(packet.payload);
+                        output.raw(flow, rule, *reverse, Some(trigger))?;
+                    }
+                    continue
+                }
+                if source == AlertSource::Packet {
+                    if replay.guess_tx || matches!(rule.packet_protocol(), Some(Application::Nfs | Application::Enip)) && packet.proto == Protocol::Udp {
+                        if let Some((flow, _)) = &mut tracked { flow.record_packet_guess(); }
+                    }
+                    if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.http.as_mut()) {
+                        state.record_guess(None);
+                    }
+                    if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.tls.as_mut())
+                            .filter(|s| s.record_version(0) != 0 || s.record_version(1) != 0) {
+                        state.packet_alerts = state.packet_alerts.saturating_add(1);
+                    }
+                }
+                let tracked = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
+                if let Some((flow, _)) = tracked.filter(|_| !rule.tags.is_empty()) {
+                    tagged = true;
+                    replay.tags.borrow_mut().install(rule, flow, &packet);
+                }
+                if let (AlertSource::Http(id, reverse), Some((flow, _))) = (source, tracked) {
+                    if let Some(tx) = flow.http.as_ref().and_then(|s| s.transaction(id)) {
+                        let sids = alerts.files.iter().find(|(i, dir, _)| *i == id && *dir == reverse)
+                            .map(|(_, _, sids)| sids.as_slice())
+                            .or_else(|| flow.http.as_ref()?.store_rules(id, reverse))
+                            .unwrap_or_default();
+                        output.http(crate::http::Event { frame: None, flow, id, reverse, tx, number: Some(counts.packets),
+                            rule: Some(rule), part: None, file: false, file_sids: sids, file_expired: false, stored: None, whole: None, payload: Some(packet.payload), wire: Some(wire) })?;
+                    }
+                } else {
+                    // A UDP DNS packet carries at most one message. Queue
+                    // its transaction and packet matches in signature order.
+                    let dns = alerts.dns_logs.first().filter(|_| source == AlertSource::Dns)
+                        .map(|(id, message, _)| (*id, message));
+                    // UDP retains its message even when transaction
+                    // logging is suppressed. Build packet metadata once
+                    // on the first matching signature, sharing its count
+                    // with the other packet alerts for this transaction.
+                    let protocol = rule.packet_protocol();
+                    if packet.proto == Protocol::Udp && alerts.datagram.is_none() {
+                        if let [(id, msg, _)] = alerts.dns_logs.as_slice() {
+                            if protocol == Some(Application::dns(msg.kind)) {
+                                alerts.datagram = Some(msg.packet_tx(*id));
+                            }
+                        }
+                    }
+                    let datagram = alerts.datagram.as_mut().filter(|tx| protocol == Some(tx.app));
+                    let datagram = datagram.map(|tx| {
+                        tx.alerts = tx.alerts.saturating_add(1);
+                        &*tx
+                    });
+                    output.alert(Alert { datagram, timestamp_carry: wire.ingress.timestamp_carry, reject, pre_flow: None, time, reassembled, frame, link, packet: &packet, number: counts.packets,
+                        rule, tracked, dns, blocked, packet_vars: Some(&packet_vars) })?;
+                }
+            }
+            if let (Some(tx), Some((flow, _))) = (alerts.datagram.take(), &mut tracked) {
+                if let Some(state) = &mut flow.ldap {
+                    state.record_packet_alerts(tx.id, tx.alerts);
+                }
+                if let Some(state) = &mut flow.dns {
+                    state.record_packet_alerts(tx.id, tx.alerts);
+                }
+            }
+            if let Some((flow, _)) = &tracked {
+                if replay.tags.borrow_mut().check(flow, &packet, frame.len()) {
+                    tagged = true;
+                    output.tagged(flow, &packet, wire)?;
+                }
+                if !inner {
+                    if let Some(log) = output.pcap_log() {
+                        log.conditional(wire, flow, !alerted_before && flow.alerted, tagged, &mut counts)?;
+                    }
+                }
+            }
+            if bypass {
+                if let Some((flow, _)) = &mut tracked {
+                    crate::ssh::flush(flow, Some(counts.packets), output)?;
+                }
+            }
+            if let (Some(name), Some((flow, reverse))) = (reassembly_anomaly, &mut tracked) {
+                output.wire_anomaly(flow, wire, *reverse, "stream", name)?;
+            }
+            if stream_events.contains(StreamEvents::REASSEMBLY_DEPTH_REACHED) {
+                if let Some((flow, reverse)) = &mut tracked {
+                    output.wire_anomaly(flow, wire, *reverse, "stream", "stream.reassembly_depth_reached")?;
+                    if bypass_depth && !bypass && !app_drop && drop_rule.is_none() {
+                        pending.bypass = true;
+                        flow.bypassed = true;
+                        counts.bypass_starts += 1;
+                    }
+                }
+            }
+            if app_drop || drop_rule.is_some() {
+                blocked_frame = true;
+                if let Some((flow, _)) = &tracked {
+                    reason = flow.firewall.td_drop_reason.or(reason);
+                }
+                if !stream_drop && !tracked.as_ref().is_some_and(|(flow, _)| flow.firewall.td_drop_reason.is_some()) {
+                    if reason == Some("threshold detection_filter") {
+                        counts.rate_drops += 1;
+                    } else {
+                        counts.rule_drops += 1;
+                    }
+                    if tracked.as_ref().is_some_and(|(flow, _)| flow.packet_reject.is_some()) ||
+                            drop_rule.is_some_and(|r| r.reject.is_some()) {
+                        counts.rule_rejects += 1;
+                    }
+                }
+            }
+            if stream_drop && drop_rule.is_none() {
+                output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                    time, number: counts.packets, packet: &packet,
+                    tracked: tracked.as_ref().map(|(f, r)| (&**f, *r)), rule: None,
+                    first: false, tx: None, reason,
+                })?;
+            }
+            if let Some(rule) = drop_rule {
+                if let Some((flow, reverse)) = &mut tracked {
+                    flow.drop_logged[usize::from(*reverse)] = true;
+                    if !rule.header.ssh { crate::ssh::flush(flow, Some(counts.packets), output)?; }
+                }
+                blocked_frame = true;
+                output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                    time, number: counts.packets, packet: &packet,
+                    tracked: tracked.as_ref().map(|(f, r)| (&**f, *r)), rule: Some(rule), first: true,
+                    tx: alerts.app_drop.and_then(|(_, id)| id), reason,
+                })?;
+                if let Some((flow, _)) = &mut tracked {
+                    if rule.header.ssh && rule.applies_to_flow() {
+                        crate::ssh::flush(flow, Some(counts.packets), output)?;
+                    }
+                }
+            }
+            if let Some((flow, reverse)) = &mut tracked {
+                for (id, message, log) in alerts.dns_logs.drain(..) {
+                    if log { crate::dns::log(flow, &packet, wire, id, &message, output)?; }
+                }
+                for name in deferred_events.names() {
+                    output.wire_anomaly(flow, wire, *reverse, "stream", name)?;
+                }
+                if packet.proto == Protocol::Tcp && output.tcp_trace_enabled() {
+                    if !replay.firewall {
+                        let dir = usize::from(*reverse);
+                        if flow.http.is_some() && flow.session.disable_raw {
+                            crate::stream::trace::observe_http(flow, dir, &packet);
+                        } else if replay.inline {
+                            crate::stream::trace::observe_tls(flow, dir, &packet);
+                        }
+                    }
+                    output.tcp_trace(crate::stream_events::Trace {
+                        flush_time: None,
+                        flow, packet: Some(&packet), number: Some(counts.packets), reverse: *reverse,
+                        events: stream_events,
+                        reason,
+                    })?;
+                    if !flow.rejected_reset(&packet) {
+                        crate::stream::trace::prune(flow, usize::from(*reverse));
+                    }
+                }
+                if flow.detection.has_events() {
+                    use crate::app_proto::Event;
+                    if flow.detection.failed() && flow.detection.has_event(Event::WrongDirection) {
+                        output.anomaly(flow, Some(counts.packets), *reverse, "unknown",
+                            "APPLAYER_WRONG_DIRECTION_FIRST_DATA", 0)?;
+                    }
+                    if flow.tls.is_some() && flow.detection.has_event(Event::OneDirection) {
+                        output.packet_anomaly(flow, counts.packets, *reverse, "tls",
+                            "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
+                    }
+                    for (event, name) in [
+                        (Event::Mismatch, "APPLAYER_MISMATCH_PROTOCOL_BOTH_DIRECTIONS"),
+                        (Event::Unexpected, "APPLAYER_UNEXPECTED_PROTOCOL"),
+                        (Event::NoTls, "APPLAYER_NO_TLS_AFTER_STARTTLS"),
+                    ] {
+                        if flow.detection.has_event(event) {
+                            if event == Event::Mismatch && flow.tls.as_ref().is_some_and(|s| s.smtp_reply) {
+                                continue
+                            }
+                            output.packet_anomaly(flow, counts.packets, *reverse,
+                                flow.detection.name().unwrap_or("failed"), name)?;
+                            if event == Event::Mismatch && flow.dcerpc.is_some() {
+                                flow.app_error = ignore_app_errors.then_some(ParserPolicy::Ignore);
+                                crate::dcerpc::mismatch(flow, counts.packets, output)?;
+                            }
+                        }
+                    }
+                }
+                if flow.detection.has_event(crate::app_proto::Event::Unexpected) {
+                    if let Some(id) = flow.detection.failed_change {
+                        output.anomaly(flow, Some(counts.packets), *reverse, "http", "FAILED_PROTOCOL_CHANGE", id)?;
+                    }
+                }
+                crate::rdp::flush(flow, *reverse, Some(counts.packets), rules, output)?;
+                alerts.emit_app_logs(flow, rules, output, &mut counts)?;
+                if let Some(mut action) = flow.app_alerts.rate_verdict(ips) {
+                    if app_drop || drop_rule.is_some() { action = Action::Drop; }
+                    output.rate_verdict(flow.public_id, counts.packets, action)?;
+                }
+                crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
+            }
+            if teredo_child && inner {
+                child_reject = tracked.as_ref().and_then(|(flow, _)| flow.packet_reject);
+            }
+            // Early exits and packets that changed storage class still
+            // go through the table's normal settle step on the next lookup.
+            if tracked.is_some_and(|(flow, _)| flow.stays_cached()) {
+                flows.finish_cached();
+            }
+        }
+        // The outer UDP packet inherits the final disposition of its child.
+        // This includes a drop on an established inner flow, which can exit
+        // early without inspecting the rules again.
+        if teredo_child && blocked_frame {
+            if let Some((flow, reverse)) = flows.carrier(&carrier) {
+                flow.packet_reject = child_reject;
+                output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                    time, number: counts.packets, packet: &carrier, tracked: Some((flow, reverse)),
+                    rule: None, first: true, tx: None, reason: Some("tunnel packet drop"),
+                })?;
+            }
+        }
+        }
+        if let Some(log) = output.pcap_log() { log.record(wire, &mut counts)?; }
+        if let Some(piece) = last_fragment.then(|| crate::fragment::Piece::parse(wire.link, wire.frame).ok()).flatten() {
+            let mut ip = piece.packet(ignore_checksum);
+            tunnels.apply(&mut ip.context, interface.map(|d| d.name.as_ref()), all_rules.routes.as_deref());
+            let selected = all_rules.select(ip.context.tenant_id);
+            blocked_frame |= untracked(&ip, wire, selected, &mut payload_candidates, &mut counts, output)?;
+        }
+        if inherited_drop {
+            let parent = Packet::gre_header(wire.link, wire.frame).or_else(||
+                crate::fragment::Piece::parse(wire.link, wire.frame).ok().map(|p| p.packet(ignore_checksum)));
+            if let Some(packet) = parent {
+                output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                    time, number: counts.packets, packet: &packet, tracked: None,
+                    rule: None, first: true, tx: None, reason: Some("tunnel packet drop") })?;
+            }
+        }
+        output.complete_packet()?;
+    }
+    capture.sample(&mut counts.capture);
+    if let Source::Plugin(source) = &mut capture { source.shutdown()?; }
+    while let Some(mut flow) = flows.local_timeout() {
+        if single { flow.last_packet = counts.packets; }
+        finish(flow, &clock, &replay, control.firewall.as_ref(), &mut control.hosts, &control.rules, &mut counts, output)?;
+    }
+    counts.reports = control.reports.clone();
+    counts.last_reload = control.last_reload;
+    if let Some(time) = last { fragments.sweep(time); }
+    counts.defrag.merge(&fragments.counters);
+    counts.flows = flows.total;
+    if single { output.shutdown_cursor(Some(counts.packets))?; }
+    // Workers already received the dispatcher's final minimum clock.
+    // A worker's last packet can be well ahead of this clock.
+    if let Some(time) = last.filter(|_| !worker) {
+        if batch_timeouts {
+            if flows.finish_initial() {
+                let mut batch = flows.manager_pass(time, counts.memory.pressure)?;
+                drain_timeouts(|| Ok(batch.next()), single.then_some(counts.packets), &clock,
+                    &replay, control, &mut counts, output)?;
+            }
+            let mut batch = flows.manager_pass(time, counts.memory.pressure)?;
+            drain_timeouts(|| Ok(batch.next()), single.then_some(counts.packets), &clock,
+                &replay, control, &mut counts, output)?;
+        } else {
+            flows.maintain(time, counts.memory.pressure);
+        }
+    }
+    let rules = control.rules.as_ref();
+    (counts.emerg_entered, counts.emerg_over) = flows.emergencies();
+    counts.managers = flows.manager_counts(counts.memory.pressure);
+    counts.admission = flows.admission();
+    let flow_usage = flows.usage();
+    counts.protocols = flows.protocols;
+    let mut flush = control.firewall.as_ref();
+    let (remaining, sessions) = flows.shutdown(Flow::needs_reassembly)?;
+    counts.sessions = sessions;
+    for mut flow in remaining {
+        if let Some(fw) = flush {
+            if !flow.recycle {
+                fw.shutdown(&mut counts, output)?;
+                flush = None;
+            }
+        }
+        if single { flow.last_packet = counts.packets; }
+        finish(flow, &clock, &replay, control.firewall.as_ref(), &mut control.hosts, rules, &mut counts, output)?;
+    }
+    if single { output.shutdown_cursor(None)?; }
+    // Preserve the last flow-table allocation and high-water mark, but
+    // report only reassembly storage still owned after the final drain.
+    if let Some(usage) = usage {
+        usage.sample(&mut counts.memory, flow_usage.0, budget.usage().0);
+    } else {
+        counts.memory.sample(flow_usage, budget.usage());
+    }
+    counts.memory.include(counts.sessions.bytes, stream_memory.limit());
+    counts.lua = crate::lua::take_counters();
+    counts.store_hits = output.store_hits();
+    if worker {
+        // Packet numbers on dispatched jobs belong to the whole capture.
+        // Per-thread stats count only the frames processed by this worker.
+        counts.packets = received;
+        return Ok(counts)
+    }
+    crate::rules::save_loaded_datasets(rules.iter(), &control.reports, control.no_random)?;
+    if let Some(fw) = &control.firewall { fw.save_datasets(control.no_random)?; }
+    report(control, last.unwrap_or_else(Utc::now), &mut counts, output)?;
+    counts.checksum_failures = sample.failures();
+    if let Source::Files(files) = &capture {
+        counts.pcap_files = files.completed;
+        files.finish_last(counts.file_alerts() != initial_alerts)?;
+    }
+    Ok(counts)
+}
+
+pub(crate) fn publish(control: &mut crate::control::Control, time: DateTime<Utc>,
+                     counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    counts.store_open = output.store_open();
+    counts.retired.ensure_recyclers(output.recycler_count());
+    counts.host_memory = control.hosts.memory();
+    let ranges = output.ranges();
+    counts.range_memory = ranges.memory();
+    let (used, limit, failures) = ranges.budget.stats();
+    counts.memory.include(used, limit);
+    counts.http_memory = crate::stats::Allocation { memuse: used as u64, memcap: failures as u64 };
+    #[cfg(unix)]
+    if let Some(server) = &mut control.server { server.publish(counts); }
+    output.stats(time, counts)
+}
+
+pub(crate) fn report(control: &mut crate::control::Control, time: DateTime<Utc>,
+                     counts: &mut Stats, output: &mut impl Sink) -> Result<()> {
+    if let Some(log) = output.pcap_log() { log.shutdown()?; }
+    publish(control, time, counts, output)?;
+    output.flush()?;
+    eprintln!("Read {} frames, decoded {} packets, emitted {} alerts",
+        counts.packets, counts.ipv4 + counts.ipv6, counts.alerts);
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn test_run(capture: crate::pcap::Capture<impl BufRead>, rules: Vec<Rule>, verify: bool,
+            policy: Policy, output: &mut impl Sink) -> Result<()> {
+    test_run_source(Source::Classic(capture), rules, verify, policy, output)
+}
+
+#[cfg(test)]
+pub(crate) fn test_control(rules: Vec<Rule>) -> crate::control::Control<'static> {
+    static EMPTY: crate::keywords::Extensions = crate::keywords::Extensions::new();
+    crate::control::Control { delayed: None, keywords: &EMPTY, no_random: false, runmode: "single", last_reload: None, #[cfg(unix)] server: None, #[cfg(unix)] readiness: None, hosts: Default::default(), firewall: None, signals: Default::default(), reports: vec![crate::rules::Report { loaded: rules.len(), ..Default::default() }].into(), rules: crate::rules::Compiled::new(rules), load: &|_| Ok((Vec::new(), Vec::new())) }
+}
+
+#[cfg(test)]
+pub(crate) fn test_run_source(capture: Source<impl BufRead>, rules: Vec<Rule>, verify: bool,
+            policy: Policy, output: &mut impl Sink) -> Result<()> {
+    let mut control = test_control(rules);
+    run(capture, &mut control, verify, policy, output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transactions_with_equal_rank_use_descending_ids() {
+        let mut queue = AlertQueue::new(5);
+        let mut stats = Stats::default();
+        queue.push(2, false, None, &mut stats);
+        for id in [1, 0, 2] { queue.push(2, false, Some((id, true)), &mut stats); }
+        queue.raw(1, &mut stats);
+        assert!(queue.items[0].source == AlertSource::Raw);
+        for (index, id) in [2, 1, 0].into_iter().enumerate() {
+            assert!(queue.items[index + 1].source == AlertSource::Http(id, true));
+        }
+        assert!(queue.items[4].source == AlertSource::Packet);
+    }
+
+    #[test]
+    fn raw_and_packet_alerts_share_the_ranked_limit() {
+        let mut queue = AlertQueue::new(2);
+        let mut stats = Stats::default();
+        queue.push(3, false, None, &mut stats);
+        queue.raw(2, &mut stats);
+        queue.push(1, true, None, &mut stats);
+        queue.raw(4, &mut stats);
+        assert_eq!((stats.alerts, stats.overflow), (2, 2));
+        assert_eq!(queue.items.len(), 2);
+        assert!(queue.items[0].blocked && queue.items[0].source == AlertSource::Packet);
+        assert_eq!(queue.items[0].rank, 1);
+        assert!(queue.items[1].source == AlertSource::Raw);
+        assert_eq!(queue.items[1].rank, 2);
+        queue.tls(0, 1, false, &mut stats);
+        assert_eq!((stats.alerts, stats.overflow), (2, 3));
+        assert!(queue.items[0].source == AlertSource::Tls(1));
+        assert_eq!(queue.items[1].rank, 1);
+    }
+
+    #[test]
+    fn memory_pressure_tracks_owners_and_peak_after_release() {
+        let mut memory = Memory::default();
+        memory.sample((2, 10), (75, 100));
+        assert_eq!((memory.pressure, memory.peak), (75, 75));
+        memory.sample((3, 10), (0, 100));
+        assert_eq!((memory.pressure, memory.peak), (30, 75));
+        let mut second = Memory::default();
+        second.sample((2, 5), (1, 100));
+        memory.merge(&second);
+        assert_eq!((memory.flow, memory.reassembly, memory.pressure, memory.peak), (5, 1, 40, 75));
+    }
+
+    #[test]
+    fn unset_clock_reuses_this_files_last_sample() {
+        let epoch = DateTime::UNIX_EPOCH;
+        let tick = |us| epoch + chrono::TimeDelta::microseconds(us);
+        let mut clock = ReplayClock::new(1);
+        clock.observe(tick(200));
+        clock.observe(tick(400));
+        clock.observe(epoch);
+        assert_eq!(clock.timestamp(), Some(tick(200)));
+        clock.observe(tick(600));
+        assert_eq!(clock.timestamp(), Some(tick(600)));
+        clock.observe(epoch);
+        assert_eq!(clock.timestamp(), Some(tick(600)));
+        clock.first_in_file = true;
+        clock.observe(epoch);
+        assert_eq!(clock.timestamp(), Some(epoch));
+        clock.first_in_file = true;
+        clock.observe(tick(800));
+        clock.observe(epoch);
+        assert_eq!(clock.timestamp(), Some(tick(800)));
+    }
+
+    #[test]
+    fn offline_clock_excludes_idle_workers_after_five_seconds() {
+        let mut clock = ReplayClock::new(3);
+        let table = Table::new(Policy::from_config(&Default::default()).unwrap());
+        let start = DateTime::UNIX_EPOCH + chrono::TimeDelta::seconds(1);
+        clock.observe(start);
+        clock.observe(start + chrono::TimeDelta::seconds(5));
+        clock.record(None, &table);
+        assert_eq!(clock.timestamp(), Some(start));
+        let next = start + chrono::TimeDelta::microseconds(5_000_001);
+        clock.observe(next);
+        clock.record(None, &table);
+        assert_eq!(clock.timestamp(), Some(start + chrono::TimeDelta::seconds(5)));
+        let mut single = ReplayClock::new(1);
+        single.observe(start);
+        single.observe(next);
+        assert_eq!(single.timestamp(), Some(next));
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        events: Vec<&'static str>,
+        fail: Option<&'static str>,
+        counts: Option<Stats>,
+    }
+
+    impl Recorder {
+        fn record(&mut self, name: &'static str) -> io::Result<()> {
+            self.events.push(name);
+            if self.fail == Some(name) {
+                return Err(io::Error::other(name));
+            }
+            Ok(())
+        }
+    }
+
+    impl Sink for Recorder {
+        fn alert(&mut self, alert: Alert<'_>) -> io::Result<()> {
+            assert_eq!(alert.number, 1);
+            assert!(alert.tracked.unwrap().0.alerted);
+            self.record("alert")
+        }
+
+        fn flow(&mut self, flow: &Flow) -> io::Result<()> {
+            assert!(flow.alerted);
+            self.record("flow")
+        }
+
+        fn stats(&mut self, time: DateTime<Utc>, counts: &Stats) -> io::Result<()> {
+            if counts.packets > 0 {
+                assert_eq!(time.timestamp(), 2);
+            }
+            self.counts = Some(counts.clone());
+            self.record("stats")
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.record("flush")
+        }
+    }
+
+    fn replay(records: bool, sink: &mut Recorder) -> Result<()> {
+        let mut data: Vec<_> = [0xa1b2c3d4, 0x20004, 0, 0, 64, 1]
+            .into_iter().flat_map(u32::to_be_bytes).collect();
+        if records {
+            data.extend([1, 0, 42, 42].into_iter().flat_map(u32::to_be_bytes));
+            let mut frame = [0; 42];
+            frame[12] = 8;
+            frame[14] = 0x45;
+            frame[17] = 28;
+            frame[23] = 1;
+            frame[34] = 8;
+            data.extend(frame);
+            // A skipped frame still contributes to input totals and the last timestamp.
+            data.extend([2, 0, 4, 4, 0].into_iter().flat_map(u32::to_be_bytes));
+        }
+        let rule = Rule::parse("alert icmp any any -> any any (sid:1;)")?;
+        test_run(crate::pcap::Capture::open(data.as_slice())?, vec![rule], false, Policy::from_config(&Default::default())?, sink)
+    }
+
+    #[test]
+    fn shutdown_order_and_counts() {
+        let mut sink = Recorder::default();
+        replay(true, &mut sink).unwrap();
+        assert_eq!(sink.events, ["alert", "flow", "stats", "flush"]);
+        let mut protocols = crate::stats::Flows::default();
+        protocols.add(Protocol::Icmp);
+        assert_eq!(sink.counts.unwrap(), Stats {
+            protocols,
+            admission: crate::stats::flows::Admission { initial: 10000, borrowed: 100, sync: 1, ..Default::default() },
+            defrag: crate::fragment::Counters {
+                memuse: 4096 * if cfg!(target_pointer_width = "64") { 48 } else { 28 },
+                ..Default::default()
+            },
+            memory: Memory { flow: 7154304, reassembly: 2048 * crate::stream::segments::SLOT,
+                pressure: 21, peak: 21 },
+            sessions: crate::flow::sessions::Counters {
+                bytes: 2048 * crate::flow::sessions::SLOT,
+                ..Default::default()
+            },
+            reports: vec![crate::rules::Report { loaded: 1, ..Default::default() }].into(),
+            packets: 2, ethernet: 2, invalid: 1, bytes: 46, max_pkt_size: 42, icmpv4: 1, ipv4: 1, alerts: 1, flows: 1,
+            range_memory: crate::ranges::Shared::default().memory(),
+            host_memory: crate::hostbits::Table::default().memory(),
+            retired: crate::stats::flows::Retired::new_datagram(), events: [("ethernet.pkt_too_small", 1)].into(), ..Stats::default()
+        });
+    }
+
+    #[test]
+    fn empty_capture() {
+        let mut sink = Recorder::default();
+        replay(false, &mut sink).unwrap();
+        assert_eq!(sink.events, ["stats", "flush"]);
+        assert_eq!(sink.counts.unwrap(), Stats {
+            admission: crate::stats::flows::Admission { initial: 10000, ..Default::default() },
+            range_memory: crate::ranges::Shared::default().memory(),
+            host_memory: crate::hostbits::Table::default().memory(),
+            defrag: crate::fragment::Counters {
+                memuse: 4096 * if cfg!(target_pointer_width = "64") { 48 } else { 28 },
+                ..Default::default()
+            },
+            memory: Memory { flow: 7154304, reassembly: 2048 * crate::stream::segments::SLOT,
+                pressure: 21, peak: 21 },
+            sessions: crate::flow::sessions::Counters {
+                bytes: 2048 * crate::flow::sessions::SLOT,
+                ..Default::default()
+            },
+            reports: vec![crate::rules::Report { loaded: 1, ..Default::default() }].into(), ..Stats::default()
+        });
+    }
+
+    #[test]
+    fn stop_at_first_output_error() {
+        let order = ["alert", "flow", "stats", "flush"];
+        for (index, name) in order.into_iter().enumerate() {
+            let mut sink = Recorder { fail: Some(name), ..Recorder::default() };
+            assert_eq!(replay(true, &mut sink).unwrap_err().to_string(), name);
+            assert_eq!(sink.events, order[..=index]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod mixed {
+    use super::*;
+
+    #[derive(Default)]
+    struct Summary {
+        flows: Vec<(Protocol, [u64; 2], [u64; 2], &'static str)>,
+        counts: Stats,
+    }
+
+    impl Sink for Summary {
+        fn alert(&mut self, _: Alert<'_>) -> io::Result<()> {
+            panic!("unexpected alert")
+        }
+
+        fn flow(&mut self, flow: &Flow) -> io::Result<()> {
+            self.flows.push((flow.proto, flow.packets, flow.bytes, flow.reason));
+            Ok(())
+        }
+
+        fn stats(&mut self, _: DateTime<Utc>, counts: &Stats) -> io::Result<()> {
+            self.counts = counts.clone();
+            Ok(())
+        }
+
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    fn record(data: &mut Vec<u8>, second: u32, protocol: u8, reverse: bool) {
+        let len = if protocol == 6 { 40 } else { 28 };
+        data.extend([second, 0, len, len].into_iter().flat_map(u32::to_be_bytes));
+        let mut ip = vec![0; len as usize];
+        ip[0] = 0x45;
+        ip[3] = len as u8;
+        ip[9] = protocol;
+        ip[15] = if reverse { 2 } else { 1 };
+        ip[19] = if reverse { 1 } else { 2 };
+        ip[21] = ip[15];
+        ip[23] = ip[19];
+        match protocol {
+            1 => ip[20] = 8,
+            6 => ip[32] = 0x50,
+            17 => ip[25] = 8,
+            _ => {}
+        }
+        data.extend(ip);
+    }
+
+    #[test]
+    fn mixed_capture_expires_on_skipped_input() {
+        let mut data: Vec<_> = [0xa1b2c3d4, 0x20004, 0, 0, 64, 101]
+            .into_iter().flat_map(u32::to_be_bytes).collect();
+        record(&mut data, 1, 17, false);
+        record(&mut data, 2, 17, true);
+        record(&mut data, 3, 1, false);
+        record(&mut data, 4, 6, false);
+        record(&mut data, 5, 255, false);
+        let config = [("flow-timeouts.udp.established".into(), "3".into())].into();
+        let mut summary = Summary::default();
+        test_run(crate::pcap::Capture::open(data.as_slice()).unwrap(), vec![], false,
+            Policy::from_config(&config).unwrap(), &mut summary).unwrap();
+        assert_eq!(summary.flows, [
+            (Protocol::Udp, [1, 1], [28, 28], "timeout"),
+            (Protocol::Icmp, [1, 0], [28, 0], "shutdown"),
+            (Protocol::Tcp, [1, 0], [40, 0], "shutdown"),
+        ]);
+        assert_eq!(summary.counts.packets, 5);
+        assert_eq!(summary.counts.flows, 3);
+        assert_eq!(summary.counts.events.get("ipv4.unknown_protocol"), Some(1));
+        assert_eq!(summary.counts.ipv4, 5);
+    }
+}

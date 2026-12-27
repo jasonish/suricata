@@ -137,46 +137,7 @@ impl State<POP3Transaction> for POP3State {
     }
 }
 
-use nom8::{
-    bytes::complete::{take_while, take_while_m_n},
-    bytes::streaming::{tag, take_until},
-    combinator::map_res,
-    {AsChar, IResult, Parser},
-};
-
-#[inline]
-fn is_base64_char(b: u8) -> bool {
-    b.is_alphanum() || b"+/=".contains(&b)
-}
-
-fn parse_base64_message(input: &[u8]) -> IResult<&[u8], &[u8]> {
-    let (input, value) = take_while(is_base64_char).parse(input)?;
-    let (input, _) = tag("\r\n").parse(input)?;
-    return Ok((input, value));
-}
-
-fn find_end_of_header(input: &[u8]) -> IResult<&[u8], &[u8]> {
-    let (input, value) = take_until("\r\n").parse(input)?;
-    let (input, _) = tag("\r\n").parse(input)?;
-    return Ok((input, value));
-}
-
-fn find_end_of_message(input: &[u8]) -> IResult<&[u8], &[u8]> {
-    let (input, value) = take_until(".\r\n").parse(input)?;
-    let (input, _) = tag(".\r\n").parse(input)?;
-    return Ok((input, value));
-}
-
-fn parse_response_header_with_octets(input: &[u8]) -> IResult<&[u8], u32> {
-    let (input, size) = map_res(
-        take_while_m_n(1, 10, |b: u8| b.is_ascii_digit()),
-        std::str::from_utf8,
-    )
-    .parse(input)?;
-    let size: u32 = size.parse::<u32>().unwrap_or_default();
-    SCLogDebug!("size {}", size);
-    return Ok((input, size));
-}
+include!("scan.rs");
 
 impl POP3State {
     pub fn new() -> Self {
@@ -347,25 +308,6 @@ impl POP3State {
 
         // Input was fully consumed.
         return AppLayerResult::ok();
-    }
-
-    /// Search a multiline response for the end of message marker and return
-    /// the data after it. When an incomplete response is passed in again with
-    /// more data, resume where the previous search stopped instead of
-    /// searching the whole response again.
-    fn find_end_of_multiline<'a>(&mut self, start: &'a [u8]) -> Option<&'a [u8]> {
-        // Back up 2 bytes so a 3 byte marker split across calls is found.
-        let skip = std::cmp::min(self.eom_search_offset.saturating_sub(2), start.len());
-        match find_end_of_message(&start[skip..]) {
-            Ok((rem, _eom)) => {
-                self.eom_search_offset = 0;
-                Some(rem)
-            }
-            _ => {
-                self.eom_search_offset = start.len();
-                None
-            }
-        }
     }
 
     fn parse_response(&mut self, input: &[u8], flow: *mut Flow) -> AppLayerResult {
@@ -651,15 +593,6 @@ impl POP3State {
         return AppLayerResult::ok();
     }
 
-    fn on_request_gap(&mut self) {
-        self.request_gap = true;
-        self.auth_data_scanned = 0;
-    }
-
-    fn on_response_gap(&mut self) {
-        self.response_gap = true;
-        self.eom_search_offset = 0;
-    }
 }
 
 /// Reasonably need at least 5 bytes to determine
@@ -865,116 +798,8 @@ pub unsafe extern "C" fn SCRegisterPop3Parser() {
 mod tests {
     use super::*;
 
-    // The second call changes bytes the first call already searched so
-    // they hold a marker. Only a search that restarts from the beginning
-    // finds it.
-    #[test]
-    fn test_multiline_eom_search_resumes() {
-        let mut state = POP3State::new();
-        assert!(state
-            .find_end_of_multiline(b"+OK\r\nabc1 100\r\n")
-            .is_none());
-        let more = b"+OK\r\n.\r\n1 100\r\n2 200";
-        assert!(state.find_end_of_multiline(more).is_none());
-        assert_eq!(state.eom_search_offset, more.len());
-    }
+    include!("scan_tests.rs");
 
-    // The marker arrives split across two calls: "." in the first.
-    #[test]
-    fn test_multiline_eom_split_after_dot() {
-        let mut state = POP3State::new();
-        assert!(state.find_end_of_multiline(b"+OK\r\n1 100\r\n.").is_none());
-        assert_eq!(
-            state.find_end_of_multiline(b"+OK\r\n1 100\r\n.\r\nrest"),
-            Some(&b"rest"[..])
-        );
-        assert_eq!(state.eom_search_offset, 0);
-    }
-
-    // The marker arrives split across two calls: ".\r" in the first.
-    #[test]
-    fn test_multiline_eom_split_after_cr() {
-        let mut state = POP3State::new();
-        assert!(state
-            .find_end_of_multiline(b"+OK\r\n1 100\r\n.\r")
-            .is_none());
-        assert_eq!(
-            state.find_end_of_multiline(b"+OK\r\n1 100\r\n.\r\nrest"),
-            Some(&b"rest"[..])
-        );
-        assert_eq!(state.eom_search_offset, 0);
-    }
-
-    // The offset advances over several calls before the marker arrives.
-    #[test]
-    fn test_multiline_eom_search_three_calls() {
-        let mut state = POP3State::new();
-        let first = b"+OK\r\n1 100\r\n";
-        assert!(state.find_end_of_multiline(first).is_none());
-        assert_eq!(state.eom_search_offset, first.len());
-        let second = b"+OK\r\n1 100\r\n2 200\r\n";
-        assert!(state.find_end_of_multiline(second).is_none());
-        assert_eq!(state.eom_search_offset, second.len());
-        assert_eq!(
-            state.find_end_of_multiline(b"+OK\r\n1 100\r\n2 200\r\n.\r\nrest"),
-            Some(&b"rest"[..])
-        );
-        assert_eq!(state.eom_search_offset, 0);
-    }
-
-    // The whole marker arrives at the start of the next call's new data.
-    #[test]
-    fn test_multiline_eom_at_start_of_new_data() {
-        let mut state = POP3State::new();
-        assert!(state.find_end_of_multiline(b"+OK\r\n1 100\r\n").is_none());
-        assert_eq!(
-            state.find_end_of_multiline(b"+OK\r\n1 100\r\n.\r\n"),
-            Some(&b""[..])
-        );
-    }
-
-    // When fewer than 2 bytes were searched, the next search starts at 0.
-    #[test]
-    fn test_multiline_eom_short_input() {
-        let mut state = POP3State::new();
-        assert!(state.find_end_of_multiline(b"").is_none());
-        assert_eq!(state.eom_search_offset, 0);
-        assert!(state.find_end_of_multiline(b".").is_none());
-        assert_eq!(state.eom_search_offset, 1);
-        assert_eq!(state.find_end_of_multiline(b".\r\n"), Some(&b""[..]));
-    }
-
-    // The marker arrives one byte per call: ".", then "\r", then "\n".
-    #[test]
-    fn test_multiline_eom_split_three_calls() {
-        let mut state = POP3State::new();
-        assert!(state.find_end_of_multiline(b"+OK\r\n1 100\r\n.").is_none());
-        assert!(state
-            .find_end_of_multiline(b"+OK\r\n1 100\r\n.\r")
-            .is_none());
-        assert_eq!(
-            state.find_end_of_multiline(b"+OK\r\n1 100\r\n.\r\nrest"),
-            Some(&b"rest"[..])
-        );
-        assert_eq!(state.eom_search_offset, 0);
-    }
-
-    // An input shorter than the stored offset must not slice past its end.
-    // The parser only passes one in if a reset of the offset is missed.
-    #[test]
-    fn test_multiline_eom_input_shorter_than_offset() {
-        let mut state = POP3State::new();
-        assert!(state
-            .find_end_of_multiline(b"+OK\r\n1 100\r\n2 200\r\n3 300")
-            .is_none());
-        let short = b"+OK\r\n1";
-        assert!(state.find_end_of_multiline(short).is_none());
-        assert_eq!(state.eom_search_offset, short.len());
-    }
-
-    // The second call removes the status line's CRLF. A resumed call must
-    // not parse the status line again, so it waits for the marker instead
-    // of failing on the line.
     #[test]
     fn test_multiline_status_line_not_parsed_again() {
         let mut state = POP3State::new();
@@ -1074,17 +899,5 @@ mod tests {
         assert_eq!(state.auth_data_scanned, 8);
         state.on_request_gap();
         assert_eq!(state.auth_data_scanned, 0);
-    }
-
-    // After a response gap the next input is a different, shorter
-    // response. The search must start at its beginning.
-    #[test]
-    fn test_multiline_eom_search_reset_on_gap() {
-        let mut state = POP3State::new();
-        assert!(state
-            .find_end_of_multiline(b"+OK\r\n1 100\r\n2 200\r\n3 300")
-            .is_none());
-        state.on_response_gap();
-        assert_eq!(state.find_end_of_multiline(b"+OK\r\n.\r\n"), Some(&b""[..]));
     }
 }

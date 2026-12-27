@@ -1073,8 +1073,8 @@ threads will be pinned to CPUs on the other NUMA node.
 
 The option ``threading.autopin`` can be combined with the interface-specific CPU
 affinity settings.
-To use the ``autopin`` option, the system must have the ``hwloc``
-dependency installed and pass ``--enable-hwloc`` to the configure script.
+The ``autopin`` option requires hwloc. The Cargo build warns if
+``autopin`` is enabled and supports explicit CPU affinity settings.
 
 IP Defrag
 ---------
@@ -2325,8 +2325,8 @@ The engine logging system has the following log levels:
 - ``config``
 - ``debug``
 
-Note that debug level logging will only be emitted if Suricata was
-compiled with the ``--enable-debug`` configure option.
+Check ``Debug output enabled`` in ``suricata --build-info`` before
+selecting debug logging.
 
 The first option within the logging configuration is the
 ``default-log-level``. This option determines the severity/importance
@@ -2344,8 +2344,7 @@ Default Configuration Example
   # output about what Suricata is doing, like startup messages, errors, etc.
   logging:
     # The default log level, can be overridden in an output section.
-    # Note that debug level logging will only be emitted if Suricata was
-    # compiled with the --enable-debug configure option.
+    # Check debug logging support with suricata --build-info.
     #
     # This value is overridden by the SC_LOG_LEVEL env var.
     default-log-level: notice
@@ -2520,12 +2519,11 @@ passed packet descriptors.
 
     `High-level overview of DPDK application`
 
-To use DPDK capture module, Suricata must be compiled with DPDK option enabled.
-Support for DPDK can be enabled in configure step of the build process such as:
+.. note::
 
-.. code-block:: bash
-
-    ./configure --enable-dpdk
+    These settings require a build with DPDK support. Check the DPDK
+    line in ``suricata --build-info``. The Cargo build does not provide
+    this capture backend.
 
 Suricata makes use of DPDK for packet acquisition in workers runmode.
 The whole DPDK configuration resides in the ``dpdk:`` node. This node
@@ -3377,11 +3375,9 @@ packet-stats.log. Information in this file can be added to the last
 information that was saved there, or if the append option is set to
 no, the existing file will be overwritten.
 
-Per packet, you can send the output to a csv-file. This file contains
-one line for each packet with all profiling information of that
-packet. This option can be used only if Suricata is build
-with --enable-profiling and if the packet profiling option is enabled
-in yaml.
+CSV output requires a build with packet profiling support and the
+corresponding option enabled in YAML. The Cargo build has profiling
+disabled.
 
 It is best to use runmode 'single' if you would like to profile the
 speed of the code.  When using a single thread, there is no situation

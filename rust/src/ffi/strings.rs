@@ -31,11 +31,13 @@ use std::os::raw::c_char;
 /// Unsafe as this depends on the caller providing valid buf and size
 /// parameters.
 pub unsafe fn copy_to_c_char(src: String, buf: *mut c_char, size: usize) -> bool {
+    if buf.is_null() { return false; }
     if let Ok(src) = CString::new(src) {
         let src = src.as_bytes_with_nul();
         if size >= src.len() {
-            let buf = std::slice::from_raw_parts_mut(buf as *mut u8, size);
-            buf[0..src.len()].copy_from_slice(src);
+            // The caller provides space for size bytes. Do not form
+            // a slice over any uninitialized tail in that buffer.
+            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), buf.cast(), src.len()); }
             return true;
         }
     }
@@ -50,17 +52,13 @@ mod test {
     fn test_copy_to_c_char() {
         unsafe {
             const INPUT: &str = "1234567890";
-            let buf = [0_i8; INPUT.len() + 1];
+            let mut buf = [0 as c_char; INPUT.len() + 1];
             assert!(copy_to_c_char(
                 INPUT.to_string(),
-                buf.as_ptr() as *mut c_char,
+                buf.as_mut_ptr(),
                 buf.len()
             ));
-            // Note that while CStr::from_ptr is documented to take a
-            // *const i8, on Arm/Arm64 it actually takes a *const
-            // u8. So cast it c_char which is an alias for the correct
-            // type depending on the arch.
-            let output = std::ffi::CStr::from_ptr(buf.as_ptr() as *const c_char)
+            let output = std::ffi::CStr::from_ptr(buf.as_ptr())
                 .to_str()
                 .unwrap();
             assert_eq!(INPUT, output);
@@ -73,10 +71,10 @@ mod test {
     fn test_copy_to_c_char_short_output() {
         unsafe {
             const INPUT: &str = "1234567890";
-            let buf = [0_i8; INPUT.len()];
+            let mut buf = [0 as c_char; INPUT.len()];
             assert!(!copy_to_c_char(
                 INPUT.to_string(),
-                buf.as_ptr() as *mut c_char,
+                buf.as_mut_ptr(),
                 buf.len()
             ));
         };

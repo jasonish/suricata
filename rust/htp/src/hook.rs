@@ -6,6 +6,7 @@ use crate::{
 };
 
 /// External (C) callback function prototype
+#[cfg(any(test, not(feature = "native-only")))]
 pub(crate) type TxExternalCallbackFn =
     unsafe extern "C" fn(connp: *const ConnectionParser, tx: *mut Transaction) -> HtpStatus;
 
@@ -16,12 +17,15 @@ pub(crate) type TxNativeCallbackFn = fn(tx: &mut Transaction) -> Result<()>;
 pub(crate) type TxHook = Hook<TxExternalCallbackFn, TxNativeCallbackFn>;
 
 /// External (C) callback function prototype
+#[cfg(any(test, not(feature = "native-only")))]
 pub(crate) type TxCreateCallbackFn = unsafe extern "C" fn(req: bool) -> *mut libc::c_void;
 
 /// External (C) callback function prototype
+#[cfg(any(test, not(feature = "native-only")))]
 pub(crate) type TxDestroyCallbackFn = unsafe extern "C" fn(tx_ud: *mut libc::c_void);
 
 /// External (C) callback function prototype
+#[cfg(any(test, not(feature = "native-only")))]
 pub(crate) type DataExternalCallbackFn =
     unsafe extern "C" fn(connp: *const ConnectionParser, data: *mut Data) -> HtpStatus;
 
@@ -30,6 +34,12 @@ pub(crate) type DataNativeCallbackFn = fn(&mut Transaction, data: &ParserData) -
 
 /// Hook for Data
 pub(crate) type DataHook = Hook<DataExternalCallbackFn, DataNativeCallbackFn>;
+
+// In a native build external callbacks cannot be constructed or registered.
+#[cfg(all(feature = "native-only", not(test)))]
+type TxExternalCallbackFn = std::convert::Infallible;
+#[cfg(all(feature = "native-only", not(test)))]
+type DataExternalCallbackFn = std::convert::Infallible;
 
 /// Callback list
 #[derive(Clone)]
@@ -48,12 +58,13 @@ impl<E, N> Default for Hook<E, N> {
 }
 impl<E, N> Hook<E, N> {
     /// Register a native (rust) callback function
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-only"))]
     pub(crate) fn register(&mut self, cbk_fn: N) {
         self.callbacks.push(Callback::Native(cbk_fn))
     }
 
     /// Register an external (C) callback function
+    #[cfg(any(test, not(feature = "native-only")))]
     pub(crate) fn register_extern(&mut self, cbk_fn: E) {
         self.callbacks.push(Callback::External(cbk_fn))
     }
@@ -65,10 +76,14 @@ impl TxHook {
     /// This function will exit early if a callback fails to return HtpStatus::OK
     /// or HtpStatus::DECLINED.
     pub(crate) fn run_all(&self, connp: &mut ConnectionParser, tx_index: usize) -> Result<()> {
+        #[cfg(any(test, not(feature = "native-only")))]
         let connp_ptr: *mut ConnectionParser = connp as *mut ConnectionParser;
         if let Some(tx) = connp.tx_mut(tx_index) {
             for cbk_fn in &self.callbacks {
                 match cbk_fn {
+                    #[cfg(all(feature = "native-only", not(test)))]
+                    Callback::External(never) => match *never {},
+                    #[cfg(any(test, not(feature = "native-only")))]
                     Callback::External(cbk_fn) => {
                         let result = unsafe { cbk_fn(connp_ptr, tx) };
                         if result != HtpStatus::OK && result != HtpStatus::DECLINED {
@@ -94,9 +109,12 @@ impl DataHook {
     ///
     /// This function will exit early if a callback fails to return HtpStatus::OK
     /// or HtpStatus::DECLINED.
-    pub(crate) fn run_all(&self, connp: &ConnectionParser, data: &mut Data) -> Result<()> {
+    pub(crate) fn run_all(&self, connp: &mut ConnectionParser, data: &mut Data) -> Result<()> {
         for cbk_fn in &self.callbacks {
             match cbk_fn {
+                #[cfg(all(feature = "native-only", not(test)))]
+                Callback::External(never) => match *never {},
+                #[cfg(any(test, not(feature = "native-only")))]
                 Callback::External(cbk_fn) => {
                     let result = unsafe { cbk_fn(connp, data) };
                     if result != HtpStatus::OK && result != HtpStatus::DECLINED {
@@ -104,7 +122,8 @@ impl DataHook {
                     }
                 }
                 Callback::Native(cbk_fn) => {
-                    if let Err(e) = cbk_fn(unsafe { &mut *data.tx() }, data.parser_data()) {
+                    let tx = connp.tx_mut(data.tx_index).ok_or(HtpStatus::ERROR)?;
+                    if let Err(e) = cbk_fn(tx, data.parser_data()) {
                         if e != HtpStatus::DECLINED {
                             return Err(e);
                         }

@@ -24,5 +24,15 @@ pub mod detect;
 pub mod http2;
 mod huffman;
 pub mod logger;
+#[path = "signature.rs"]
 mod parser;
+#[path = "parser.rs"]
+mod wire;
+#[cfg(test)]
+use parser::HTTP2FrameType;
+
+fn table_limit() -> u32 {
+    // Legacy configuration is initialized before parsing starts.
+    unsafe { http2::HTTP2_MAX_TABLESIZE }
+}
 mod range;

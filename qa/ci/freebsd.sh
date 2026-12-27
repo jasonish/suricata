@@ -9,46 +9,20 @@ if [ "$(uname -s)" != "FreeBSD" ]; then
     exit 1
 fi
 
-: "${DEFAULT_CFLAGS:=-Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function}"
 : "${CPUS:=$(sysctl -n hw.ncpu)}"
 
 prepare()
 {
-    pkg install -y \
-        autoconf \
-        automake \
-        gmake \
-        jq \
-        rust-cbindgen \
-        jansson \
-        libpcap \
-        libtool \
-        libyaml \
-        pcre2 \
-        pkgconf \
-        python3 \
-        py312-pyyaml \
-        rust
+    pkg install -y git jq libpcap lz4 pcre2 pkgconf python3 py312-pyyaml rust
 }
 
 run()
 {
-    if [ -f prep/suricata-verify.tar.gz ]; then
-        tar xf prep/suricata-verify.tar.gz
-    fi
-
-    if [ ! -d suricata-verify ]; then
-        echo "ERROR: suricata-verify is required" >&2
-        exit 1
-    fi
-
-    if [ -f ./autogen.sh ]; then
-        ./autogen.sh
-    fi
-    CFLAGS="${DEFAULT_CFLAGS}" ./configure --enable-warnings --enable-unittests --enable-ipfw
-    gmake -j "${CPUS}"
-    ./src/suricata -u -l /tmp/
-    python3 ./suricata-verify/run.py -q --debug-failed
+    cargo build --locked -j "$CPUS"
+    cargo test --locked -j "$CPUS"
+    tar xzf prep/suricata-verify.tar.gz
+    python3 -B engine/survey.py --verify suricata-verify --binary target/debug/suricata \
+        --strict -j "$CPUS" "$@"
 }
 
 if [ "$#" -eq 0 ]; then
@@ -56,9 +30,10 @@ if [ "$#" -eq 0 ]; then
     run
 elif [ "$#" -eq 1 ] && [ "$1" = "prepare" ]; then
     prepare
-elif [ "$#" -eq 1 ] && [ "$1" = "run" ]; then
-    run
+elif [ "$1" = "run" ]; then
+    shift
+    run "$@"
 else
-    echo "Usage: $0 [prepare|run]" >&2
+    echo "Usage: $0 [prepare|run [--private-tmp]]" >&2
     exit 1
 fi
