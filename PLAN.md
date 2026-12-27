@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Application ports and transport counters
+
+- v2459 passed 5,075 Rust tests, strict Clippy and 716 new comparisons
+  of LDAP, ENIP, NFS, RDP and RFB registration, events and counters.
+  The stock RFB port setting is inactive in the C release. When only
+  one transport has a detector, keep unsuffixed counters. The feature
+  inventory now checks 123 focused scripts.
+- 9faab82d46 extends the transition queue fix from 6ca8216f8e to
+  HTTP CONNECT. Both HTTP frame groups and 12 proxy comparisons passed.
+
 ### 2026-12-27 · Directional protocol transitions
 
 Both v2447 builds passed 3,073 SV cases before an IMAP COMPRESS frame

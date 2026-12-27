@@ -106,9 +106,9 @@ mod detect {
 
 pub use detect::Field;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Settings {
-    pub port: u16,
+    pub ports: crate::app_proto::Probe,
     limit: usize,
     detect_only: bool,
 }
@@ -120,14 +120,17 @@ impl Settings {
         let detect_only = mode == crate::config::ParserMode::Detect;
         let transport = if tcp { "tcp" } else { "udp" };
         let get = |key| config.get(&format!("app-layer.protocols.enip.{key}")).map(String::as_str);
-        let ports = config.get(&format!("app-layer.protocols.enip.{transport}.detection-ports.dp"))
-            .map(String::as_str).or_else(|| get("detection-ports.dp"));
-        let port = ports.unwrap_or("44818").trim_matches(['[', ']']).parse()?;
-        Ok(Some(Self { port, limit: get("max-tx").unwrap_or("1024").parse()?, detect_only }))
+        let ports = crate::app_proto::Probe::load(config, "enip", transport, "44818")?;
+        Ok(Some(Self { ports, limit: get("max-tx").unwrap_or("1024").parse()?, detect_only }))
     }
 
-    pub fn detect(self, port: u16, data: &[u8]) -> bool {
-        self.port == port && association::accepts(data)
+    pub fn detect(&self, flow: &Flow, data: &[u8]) -> bool {
+        self.ports.accepts(flow) && association::accepts(data)
+    }
+
+    pub fn response(&self, packet: &Packet) -> bool {
+        self.ports.response(packet, true) && packet.ports[0] != packet.ports[1] &&
+            (packet.payload.is_empty() || association::accepts(packet.payload))
     }
 }
 
@@ -259,6 +262,10 @@ impl State {
     pub(crate) fn guess(&self, id: u64) -> Option<&Transaction> {
         self.retired.as_deref().filter(|tx| tx.id == id)
             .or_else(|| self.transactions.iter().find(|tx| tx.id == id))
+    }
+
+    pub(crate) fn unfinished(&self) -> bool {
+        self.transactions.iter().any(|tx| !tx.done)
     }
 
     pub(crate) fn inspected(&self, dir: usize) -> u64 {
@@ -408,7 +415,7 @@ impl State {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Settings, replay: &Replay,
+pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settings, replay: &Replay,
               rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     let tcp = flow.proto == Protocol::Tcp;
     let mut state = flow.enip.take().unwrap_or_else(|| {
@@ -445,6 +452,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
         }
         let delivery = (counts.packets, tcp && crate::frames::closes(flow, packet));
         state.inspect(flow, reverse, Some(delivery), rules, counts, output)?;
+    } else if tcp {
+        flow.finish_probe();
     }
     flow.enip = Some(state);
     Ok(())

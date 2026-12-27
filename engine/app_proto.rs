@@ -32,6 +32,22 @@ impl Probe {
         })
     }
 
+    fn expressions<'a>(config: &'a std::collections::BTreeMap<String, String>, node: &str)
+            -> (Option<&'a str>, Option<&'a str>) {
+        let value = |field| config.get(&format!("{node}.{field}")).map(String::as_str);
+        (value("dp").or_else(|| value("toserver")), value("sp").or_else(|| value("toclient")))
+    }
+
+    pub(crate) fn registers(config: &std::collections::BTreeMap<String, String>,
+                            app: &str, transport: &str) -> bool {
+        // Protocols with default ports only lose the detector when
+        // an explicit node contains no scalar registration.
+        Self::port_node(config, app, transport).is_none_or(|node| {
+            let (destination, source) = Self::expressions(config, &node);
+            destination.is_some() || source.is_some()
+        })
+    }
+
     pub fn load(config: &std::collections::BTreeMap<String, String>, app: &str,
                 transport: &str, defaults: &str) -> Result<Self> {
         // Dynamically loaded protocol names do not appear in the built-in
@@ -45,7 +61,6 @@ impl Probe {
         // An explicit node, including one with a YAML sequence rather
         // than a scalar port expression, suppresses the default ports.
         let node = Self::port_node(config, app, transport);
-        let value = |field| config.get(&format!("{}.{field}", node.as_ref()?)).map(String::as_str);
         let endpoint = |ports: &str| -> Result<_> {
             let list;
             let ports = if ports.contains(',') && !ports.trim_start().starts_with('[') {
@@ -54,10 +69,11 @@ impl Probe {
             } else { ports };
             Ok(std::sync::Arc::new(crate::header::Endpoint::probe(ports, config)?))
         };
-        let sp = value("sp").or_else(|| value("toclient"));
+        let (dp, sp) = match &node {
+            Some(node) => Self::expressions(config, node),
+            None => ((!defaults.is_empty()).then_some(defaults), None),
+        };
         let source = sp.map(endpoint).transpose()?;
-        let dp = value("dp").or_else(|| value("toserver"))
-            .or_else(|| (node.is_none() && !defaults.is_empty()).then_some(defaults));
         Ok(Self { destination: dp.map(endpoint).transpose()?, source,
             parse: mode == crate::config::ParserMode::Parse, default_ports: node.is_none() && !defaults.is_empty() })
     }
@@ -298,6 +314,7 @@ impl Detection {
         match std::mem::take(&mut self.pending_counter) {
             App::Tls => counts.tls += 1,
             App::Rdp => counts.rdp_flows += 1,
+            App::Ldap => counts.ldap_flows[1] += 1,
             App::Rfb => counts.rfb_flows += 1,
             App::Imap => counts.imap_flows += 1,
             App::Mqtt => counts.mqtt_flows += 1,
@@ -420,7 +437,7 @@ impl TcpProbes {
             // direction, or if neither tuple has a registered parser.
             for (name, default) in [
                 ("smtp", "25,465"), ("imap", "143"),
-                ("krb5", "88"), ("pop3", "110"), ("ldap", "389"), ("telnet", "23"),
+                ("krb5", "88"), ("pop3", "110"), ("ldap", "389,3268"), ("telnet", "23"),
                 ("nfs", "2049"), ("rdp", "3389"), ("enip", "44818"),
                 ("modbus", ""), ("dnp3", ""), ("pgsql", ""),
             ] {

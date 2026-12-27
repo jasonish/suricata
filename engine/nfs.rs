@@ -49,9 +49,28 @@ use serde_json::{json, Value};
 use std::{collections::{BTreeMap, VecDeque}, io};
 use types::*;
 
+#[derive(Clone)]
+pub struct Registration {
+    pub ports: crate::app_proto::Probe,
+    pub settings: Settings,
+}
+
+impl Registration {
+    pub fn load(config: &BTreeMap<String, String>, tcp: bool, midstream: bool) -> Result<Option<Self>> {
+        let Some(settings) = Settings::load_for(config, tcp)? else { return Ok(None) };
+        // Without midstream pickup the TCP parser registers directly
+        // on 2049. UDP always consults the configured probing ports.
+        let ports = if tcp && !midstream {
+            crate::app_proto::Probe::load(&BTreeMap::new(), "nfs", "tcp", "2049")?
+        } else {
+            crate::app_proto::Probe::load(config, "nfs", if tcp { "tcp" } else { "udp" }, "2049")?
+        };
+        Ok(Some(Self { ports, settings }))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Settings {
-    pub port: u16,
     detect_only: bool,
     limit: usize,
     requests: usize,
@@ -82,10 +101,7 @@ impl Settings {
         let mode = crate::config::transports(config, "nfs")?[usize::from(tcp)];
         if !mode.enabled() { return Ok(None) }
         let detect_only = mode == crate::config::ParserMode::Detect;
-        let transport = if tcp { "tcp" } else { "udp" };
         let get = |key| config.get(&format!("app-layer.protocols.nfs.{key}")).map(String::as_str);
-        let ports = config.get(&format!("app-layer.protocols.nfs.{transport}.detection-ports.dp"))
-            .map(String::as_str).or_else(|| get("detection-ports.dp"));
         let size = |key| -> Result<u32> {
             let value = crate::config::size::protocol_limit(config, &format!("nfs.{key}"), 16 << 20)?;
             Ok(if value == 0 { u32::MAX } else { value })
@@ -97,7 +113,6 @@ impl Settings {
         Ok(Some(Self {
             queue_size: [queue("max-write-queue-size", 67108864)?, queue("max-read-queue-size", 67108864)?],
             queue_count: [count("max-write-queue-cnt"), count("max-read-queue-cnt")],
-            port: ports.unwrap_or("2049").trim_matches(['[', ']']).parse()?,
             detect_only,
             limit: get("max-tx").unwrap_or("1024").parse()?,
             requests: get("max-requests").unwrap_or("512").parse::<usize>()?.max(1),
@@ -1395,7 +1410,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
     let mut state = flow.nfs.take().unwrap_or_default();
     if let Some(tx) = state.retired.as_mut() { tx.file_released = tx.file_logged; }
     if state.settings.is_none() {
-        state.frames = frames::Frames::new(packet.proto == Protocol::Tcp, replay.log_frames, rules.rules);
+        if !settings.detect_only {
+            state.frames = frames::Frames::new(packet.proto == Protocol::Tcp, replay.log_frames, rules.rules);
+        }
         state.detection_disabled = !replay.detection_enabled;
         state.logging = output.nfs_logging();
     }

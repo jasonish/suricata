@@ -39,6 +39,24 @@ pub fn transports(config: &Config, name: &str) -> Result<[ParserMode; 2]> {
     Ok(modes)
 }
 
+/// AppLayerSetupCounters only adds transport suffixes if both TCP
+/// and UDP detectors registered. Parser registration is independent:
+/// an empty port node can leave a parser with counters but no probe.
+pub(crate) fn shared_counters(config: &Config) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    for &name in BOTH {
+        let Ok(modes) = transports(config, name) else { continue };
+        if !modes.iter().any(|mode| mode.enabled()) { continue }
+        let registered = |tcp: bool| {
+            modes[usize::from(tcp)].enabled() && (matches!(name, "dcerpc" | "sip") ||
+                name == "nfs" && tcp && !super::flag(config, "stream.midstream", false) ||
+                crate::app_proto::Probe::registers(config, name, if tcp { "tcp" } else { "udp" }))
+        };
+        if !registered(false) || !registered(true) { names.push(name); }
+    }
+    names
+}
+
 /// Use the same registration and transport overrides for EVE and stats.log.
 /// The FTP data parser shares the control connection's configuration.
 pub(crate) fn counter_modes(config: &Config) -> Vec<(String, bool, ParserMode)> {

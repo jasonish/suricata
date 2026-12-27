@@ -4066,3 +4066,26 @@ IMAP pairs matched 204,616 records and 63,133 frame alerts. FTP
 upgrades, port probing, SMTP shutdown and the paired signature suite
 passed. A Rust test covers competition in both directions followed by
 another match on the triggering packet.
+
+### 2026-12-27 · Protocol registration and terminal work (v2453–2459)
+
+The C release on 1699232e2e, SV 4419875ec and the same Linux host
+were used for the following comparisons.
+
+- 9faab82d46 separates HTTP CONNECT frame selection from later alerts
+  on the original wire packet. The two HTTP groups matched 2,040
+  replays and 561,844 records. Twelve proxy runs matched 186,684
+  alerts, 34,558 guessed transactions and 3,180 flows.
+- check_probe_ports.py matched 716 comparisons, 4,472 flows, 3,404
+  frames and 8,688 records. Compare wire and per-flow order with the
+  normal flow labels, plus application, IPS, detection, TCP pseudo and
+  flow worker counters. Vary midstream and simulated IPS independently.
+  A YAML sequence and a scalar containing a port list differ. The
+  RFB detection-ports leaf is inactive in the reference, bringing
+  the stock inventory to 311 wired, 60 inactive, six partial and one
+  metadata. An exploratory LDAP dp=any comparison exceeded the 30 s
+  reference startup limit. The recurring check uses bounded ranges.
+- Closed ENIP requests and incomplete RFB version exchanges require
+  worker inspection in both directions. Detection-only sessions release
+  the initial probe bytes without parsing them again at shutdown.
+  All 5,075 Rust tests and strict Clippy passed.

@@ -149,10 +149,12 @@ impl State {
                 if self.tx.tc_server_protocol_version.is_some() {
                     self.error = Some("confused_state");
                     self.complete = true;
-                    self.phase = Skip;
-                    return bytes.len()
                 }
-                break
+                // A client version before the server banner retires
+                // parsing without creating a transaction. The stream
+                // frame still includes the delivered bytes.
+                self.phase = Skip;
+                return bytes.len()
             }
             let data = &bytes[pos..];
             let failure = self.phase == TCFailureReason;

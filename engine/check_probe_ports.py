@@ -1,0 +1,155 @@
+"""Compare application detection ports, both directions and TCP shutdown."""
+from collections import Counter
+from itertools import product
+from pathlib import Path
+import struct
+import sys
+import tempfile
+
+from check_protocol import write_stream
+from transaction_replay import compare_replay
+
+
+CONFIG = """%YAML 1.1
+---
+vars:
+  port-groups:
+    CUSTOM: "[19001,19004]"
+unix-command: {enabled: no}
+stats: {enabled: yes}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert,frame,anomaly,ldap,rdp,nfs,enip,rfb,flow,stats]
+"""
+DEFAULTS = {"ldap": (389, 3268), "nfs": (2049,), "enip": (44818,),
+            "rfb": (5900,), "rdp": (3389,)}
+OPTIONS = {
+    "default": {},
+    "destination": {"dp": "19002"},
+    "source": {"sp": "10002"},
+    "server": {"toserver": "19003"},
+    "client": {"toclient": "10003"},
+    "local-dp": {"local.dp": "19000"},
+    "local-sp": {"local.sp": "10000"},
+    "both": {"dp": "19003", "sp": "10000"},
+    "precedence": {"dp": "19003", "local.dp": "19002"},
+    "range": {"dp": "[19001:19003,!19002]"},
+    "list": {"dp": "[19001,19003]"},
+    "group": {"dp": "$CUSTOM"},
+    "detect": {"enabled": "detection-only"},
+    "disabled": {"enabled": "no"},
+}
+YAML_OPTIONS = {
+    "sequence": "detection-ports: {dp: [19004, 19003]}",
+    "scalar": 'detection-ports: {dp: "[19002,19001]"}',
+    "transport-disabled": "TRANSPORT: {enabled: no}",
+    "other-disabled": "OTHER: {enabled: no}",
+    "transport-detect": "TRANSPORT: {enabled: detection-only}",
+    "alias-dp": 'detection-ports: {dp: "19004", toserver: "19002"}',
+    "alias-sp": 'detection-ports: {sp: "10004", toclient: "10002"}',
+}
+CLOSE = {
+    "fin": [(0, 17, b""), (1, 17, b""), (0, 16, b"")],
+    "open": [],
+    "reset": [(0, 20, b"")],
+}
+
+
+def fixture(path, app, transport, end, server_first):
+    # LDAP Unbind, NFSv3 GETATTR, ENIP ListServices, RFB protocol version
+    # and TPKT with an X.224 connection request.
+    rpc = struct.pack(">12I", 1, 0, 2, 100003, 3, 1, 0, 0, 0, 0, 4, 1)
+    if transport == "tcp":
+        rpc = struct.pack(">I", 0x80000000 | len(rpc)) + rpc
+    request = {
+        "ldap": bytes.fromhex("30 05 02 01 03 42 00"),
+        "nfs": rpc,
+        "enip": struct.pack("<H", 4) + bytes(22),
+        "rfb": b"RFB 003.008\n",
+        "rdp": bytes.fromhex("03 00 00 0b 06 e0 00 00 00 00 00"),
+    }[app]
+    ports = tuple(range(19000, 19005)) + DEFAULTS[app]
+    with path.open("wb") as stream:
+        stream.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+        for i, port in enumerate(ports):
+            if transport == "tcp":
+                frames = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
+                if server_first:
+                    frames += [(1, 24, request), (0, 16, b"")]
+                frames += [(0, 24, request), (1, 16, b"")]
+                write_stream(stream, i, port, frames + CLOSE[end])
+            else:
+                udp = struct.pack(">HHHH", 10000 + i, port, 8 + len(request), 0) + request
+                ip = struct.pack(">BBHHHBBHII", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0,
+                                 0xc0000201, 0xc6336401)
+                size = len(ip) + len(udp)
+                stream.write(struct.pack(">IIII", 100, i, size, size) + ip + udp)
+    return ports
+
+
+def arguments(app, transport, settings, midstream, inline):
+    args = ["--no-random", "--init-errors-fatal", "--set", f"stream.midstream={midstream}"]
+    if inline:
+        args.append("--simulate-ips")
+    for key, value in {"enabled": "yes", **settings}.items():
+        if key.startswith("local."):
+            key = f"{transport}.detection-ports.{key.split('.')[1]}"
+        elif key != "enabled":
+            key = "detection-ports." + key
+        args += ["--set", f"app-layer.protocols.{app}.{key}={value}"]
+    return args
+
+
+def cases(app, transport):
+    for option, settings in OPTIONS.items():
+        yield option, settings, "fin", app == "rfb"
+    for option in YAML_OPTIONS:
+        if option == "other-disabled" and app in ("rfb", "rdp"):
+            continue
+        yield option, {}, "fin", app == "rfb"
+    if transport == "tcp":
+        for end in ("open", "reset"):
+            yield end, {}, end, app == "rfb"
+        if app == "rfb":
+            for end in CLOSE:
+                yield f"client-{end}", {}, end, False
+
+
+def check(reference, rust):
+    totals = Counter()
+    pairs = 0
+    with tempfile.TemporaryDirectory(prefix="probe-ports.") as directory:
+        root = Path(directory).resolve()
+        (root / "test.yaml").write_text("{}\n")
+        (root / "test.rules").touch()
+        for app in DEFAULTS:
+            transports = ("tcp",) if app in ("rfb", "rdp") else ("tcp", "udp")
+            for transport in transports:
+                other = "udp" if transport == "tcp" else "tcp"
+                for option, settings, end, first in cases(app, transport):
+                    config = CONFIG
+                    if option in YAML_OPTIONS:
+                        value = YAML_OPTIONS[option].replace("TRANSPORT", transport).replace("OTHER", other)
+                        config += f"app-layer:\n  protocols:\n    {app}:\n      {value}\n"
+                    (root / "check.yaml").write_text(config)
+                    ports = fixture(root / "input.pcap", app, transport, end, first)
+                    for midstream, inline in product(("no", "yes"), (False, True)):
+                        name = f"{app}-{transport}-{option}-{midstream}-{inline}"
+                        args = arguments(app, transport, settings, midstream, inline)
+                        counts, events = compare_replay(reference, rust, root, name, args)
+                        assert counts["flow"] == len(ports), name
+                        matched = {e["dest_port"] for e in events if e["event_type"] == "flow"
+                                   and e.get("app_proto") == app}
+                        if option in ("default", "other-disabled"):
+                            assert set(DEFAULTS[app]) <= matched, (name, matched)
+                        elif option == "disabled":
+                            assert not matched, (name, matched)
+                        totals.update(counts)
+                        pairs += 1
+    print(f"Matched {pairs} port comparisons, {totals['flow']} flows, {totals['frame']} frames, "
+          f"{sum(totals.values())} ordered records and counters")
+
+
+if __name__ == "__main__":
+    check(*sys.argv[1:])

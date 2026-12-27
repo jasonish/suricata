@@ -81,7 +81,7 @@ done
   conflicting options, configuration loading, ordered reports and invalid
   input exits. All 431 keyword definitions and 61 run-mode lines matched.
 - The active stock YAML has 629 nodes and 378 distinct settings. Of
-  these, 312 are wired, 59 inactive, six partial and one metadata. The
+  these, 311 are wired, 60 inactive, six partial and one metadata. The
   [setting inventory](config-coverage.tsv) also lists settings beyond
   the active tree. The six partial entries cover AF_XDP, exception
   policy, host mode, NFQ, plugins and Lua permissions. A path inventory

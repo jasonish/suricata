@@ -127,6 +127,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_connect.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_protocol_actions.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_detection_sessions.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_probe_ports.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_reputation.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_pass_logging.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_smb_transactions.py "$reference/src/suricata" target/debug/suricata

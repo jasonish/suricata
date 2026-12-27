@@ -33,23 +33,23 @@ pub(crate) mod detect {
 
 #[derive(Clone)]
 pub struct Settings {
-    ports: Vec<u16>,
     max: u32,
     detect_only: bool,
 }
 
 impl Settings {
     pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<Option<Self>> {
-        let get = |key| config.get(&format!("app-layer.protocols.rfb.{key}")).map(String::as_str);
-        if matches!(get("enabled"), Some("false" | "no" | "0")) { return Ok(None) }
-        let ports = if let Some(value) = get("detection-ports.dp") {
-            value.trim_matches(['[', ']']).split(',').map(|s| s.trim().parse()).collect::<Result<_, _>>()?
-        } else { (5900..=5909).collect() };
+        let mode = crate::config::transports(config, "rfb")?[1];
+        if !mode.enabled() { return Ok(None) }
         let max = crate::config::size::protocol_limit(config, "rfb.max-string-length", 4096)?;
-        Ok(Some(Self { ports, max, detect_only: get("enabled") == Some("detection-only") }))
+        Ok(Some(Self { max, detect_only: mode == crate::config::ParserMode::Detect }))
     }
+}
 
-    pub fn accepts(&self, port: u16) -> bool { self.ports.contains(&port) }
+// RFB registers a case-insensitive pattern for both directions without
+// a port-based probing parser.
+pub(crate) fn probe(prefix: &[u8]) -> bool {
+    prefix.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"RFB "))
 }
 
 #[derive(Default)]
@@ -104,6 +104,10 @@ impl State {
 
     pub(crate) fn complete(&self) -> bool { self.complete }
 
+    pub(crate) fn unfinished(&self) -> bool {
+        self.tx.tc_server_protocol_version.is_some() && !self.complete
+    }
+
     fn inspect(&mut self, flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: &[Rule],
                counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         let number = delivery.map(|d| d.0);
@@ -133,7 +137,15 @@ impl State {
                 output.rfb(Event { flow, number, reverse, tx: &self.tx, rule: Some(rule) })?;
             }
         }
-        if !self.logged && (self.complete || number.is_none() || flow.state() == "closed" || flow.gap.contains(&true)) {
+        if self.complete || number.is_none() || flow.gap.contains(&true) {
+            self.log_transaction(flow, reverse, number, output)?;
+        }
+        Ok(())
+    }
+
+    fn log_transaction(&mut self, flow: &Flow, reverse: bool, number: Option<u64>,
+                       output: &mut impl Sink) -> io::Result<()> {
+        if !self.logged && self.tx.tc_server_protocol_version.is_some() {
             output.rfb(Event { flow, tx: &self.tx, rule: None, reverse, number })?;
             self.logged = true;
         }
@@ -198,7 +210,8 @@ impl State {
 pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settings,
               replay: &Replay, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     let mut state = flow.rfb.take().unwrap_or_else(|| {
-        flow.detection.defer_counter(crate::app_proto::App::Rfb);
+        if settings.detect_only { counts.rfb_flows += 1; }
+        else { flow.detection.defer_counter(crate::app_proto::App::Rfb); }
         let mut state = State::new(settings.max);
         if replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("rfb")) {
             state.ids = [1; 2];
@@ -258,7 +271,14 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         }
         let hooks = !replay.inline || updated || packet.header[13] & 5 != 0;
         state.inspect(flow, reverse, Some((counts.packets, hooks)), rules, counts, output)?;
+        // Only a closing ACK in passive mode delivers the peer EOF
+        // here. Inline and reset closures log on the timeout packet.
+        if !replay.inline && packet.header[13] & 4 == 0 && crate::frames::closes(flow, packet) {
+            state.log_transaction(flow, reverse, number, output)?;
+        }
         state.deliver(flow, dir, number, updated && replay.inline, preview, rules, counts, output)?;
+    } else {
+        flow.finish_probe();
     }
     flow.rfb = Some(state);
     Ok(())

@@ -1047,8 +1047,10 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     flow.detection.finish_upgrade(replay.inline);
     // Some inline request-only sessions retire every transaction
     // before the last ACK. No EOF packet resolves the unused peer.
-    let missing_peer = replay.inline && (flow.krb.is_some() || flow.dns.is_some() ||
-        flow.dnp3.is_some()) && !flow.needs_reassembly();
+    let one_sided = (replay.inline || flow.flags.iter().any(|flags| flags & 4 != 0)) &&
+        (flow.ldap.is_some() || flow.rdp.is_some() || flow.rfb.is_some());
+    let missing_peer = (one_sided || replay.inline && (flow.krb.is_some() || flow.dns.is_some() ||
+        flow.dnp3.is_some())) && !flow.needs_reassembly();
     flow.vars.packet = None;
     flow.packet_action = None;
     flow.packet_reject = None;
@@ -1464,9 +1466,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let reassembly_policy = policy.reassembly_action();
     let parser_policy = policy.parser_action();
     let ignore_app_errors = parser_policy == ParserPolicy::Ignore;
-    let nfs = policy.nfs;
+    let nfs = policy.nfs.clone();
     let ldap = policy.ldap.clone();
-    let enip = policy.enip;
+    let enip = policy.enip.clone();
     let modbus = policy.modbus.clone();
     let dnp3 = policy.dnp3.clone();
     let template = policy.template.clone();
@@ -2782,8 +2784,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // error can be associated with a UDP or TCP flow.
                 let udp = valid_transport && packet.proto == Protocol::Udp;
                 let transport = usize::from(packet.proto == Protocol::Tcp);
-                let nfs = nfs[transport];
-                let enip = enip[transport];
+                let nfs = nfs[transport].as_ref();
+                let enip = enip[transport].as_ref();
                 let dcerpc = dcerpc[transport].enabled();
                 let sip = sip[transport].enabled();
                 let kind = if dns[transport].accepts_midstream(flow, pickup) {
@@ -2819,10 +2821,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         continue;
                     }
                 } else if let Some(settings) = enip.filter(|s| udp &&
-                        (flow.enip.is_some() || s.detect(flow.ports[1], packet.payload))) {
+                        (flow.enip.is_some() || s.detect(flow, packet.payload))) {
                     crate::enip::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
                 } else if udp &&
-                        (flow.ldap.is_some() || ldap.detect(false, flow.ports[1], packet.payload, *reverse)) {
+                        (flow.ldap.is_some() || ldap.detect(false, flow, packet.payload, *reverse)) {
                     let tx = selected.packet_app(Application::Ldap).then_some(&mut alerts);
                     crate::ldap::packet(flow, &packet, *reverse, &ldap, &replay, rules, &mut counts, output, tx)?;
                 } else if udp &&
@@ -2855,11 +2857,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                         output.tftp(flow, counts.packets, &tx, None)?;
                     }
-                } else if udp &&
-                        nfs.is_some_and(|s| flow.ports[1] == s.port) {
-                    if let Some(settings) = nfs {
-                        crate::nfs::packet(flow, &packet, *reverse, wire, settings, &replay, selected, &mut counts, output)?;
-                    }
+                } else if let Some(parser) = nfs.filter(|s| udp && s.ports.accepts(flow)) {
+                    crate::nfs::packet(flow, &packet, *reverse, wire, parser.settings, &replay, selected, &mut counts, output)?;
                 } else if udp &&
                         quic.accepts(flow, packet.payload) {
                     crate::quic::packet(flow, packet.payload, *reverse, &quic,
@@ -2912,7 +2911,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                          (dnp3.as_ref().is_some_and(|s| s.ports.accepts(flow)) && packet.payload.len() < 10 &&
                             matches!(packet.payload.first(), Some(5 | b'D'))) ||
                          (dcerpc && packet.payload.len() < 16 && packet.payload.first() == Some(&5)) ||
-                         pop3.accepts(flow) || telnet.accepts_midstream(flow, pickup) || krb[1].accepts(flow) || ldap.accepts(true, flow.ports[1]) || enip.is_some_and(|s| flow.ports[1] == s.port) ||
+                         pop3.accepts(flow) || telnet.accepts_midstream(flow, pickup) || krb[1].accepts(flow) || ldap.accepts(true, flow) || enip.is_some_and(|s| s.ports.accepts(flow)) ||
                          modbus.as_ref().is_some_and(|s| s.ports.accepts(flow)) ||
                          (packet.payload.len() < 32 &&
                          packet.payload.first().is_some_and(u8::is_ascii_alphabetic) &&
@@ -2942,17 +2941,17 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             (flow.ports[1] == 5432 && !prefix.is_empty()))) {
                         crate::pgsql::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
                     } else if let Some(settings) = rdp.as_ref().filter(|s| flow.rdp.is_some() ||
-                            (flow.tls.is_none() && flow.http.is_none() && s.detect(flow.ports[1], prefix))) {
+                            (flow.tls.is_none() && flow.http.is_none() && s.detect(flow, prefix))) {
                         if crate::rdp::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts) {
                             parser_error = Some("rdp");
                         }
                         crate::rdp::inspect(flow, *reverse, counts.packets, rules, &mut counts, output)?;
-                    } else if let Some(settings) = rfb.as_ref().filter(|s| flow.rfb.is_some() ||
-                            (*reverse && s.accepts(flow.ports[1]) && prefix.starts_with(b"RFB "))) {
+                    } else if let Some(settings) = rfb.as_ref().filter(|_| flow.rfb.is_some() ||
+                            crate::rfb::probe(prefix)) {
                         crate::rfb::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
-                    } else if let Some(settings) = nfs.filter(|s| flow.ports[1] == s.port) {
-                        crate::nfs::packet(flow, &packet, *reverse, wire, settings, &replay, selected, &mut counts, output)?;
-                    } else if let Some(settings) = enip.filter(|s| flow.enip.is_some() || s.detect(flow.ports[1], prefix)) {
+                    } else if let Some(parser) = nfs.filter(|s| s.ports.accepts(flow)) {
+                        crate::nfs::packet(flow, &packet, *reverse, wire, parser.settings, &replay, selected, &mut counts, output)?;
+                    } else if let Some(settings) = enip.filter(|s| flow.enip.is_some() || s.detect(flow, prefix)) {
                         crate::enip::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
                     } else if let Some(settings) = modbus.as_ref().filter(|s| flow.modbus.is_some() || s.detect(flow, prefix)) {
                         if !crate::modbus::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)? {
@@ -2973,7 +2972,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if flow.krb.is_some() || (krb[1].accepts(flow) && crate::krb::probe(prefix, true)) {
                         crate::krb::packet(flow, &packet, *reverse, krb[1].parse, &replay,
                             PacketRules::new(selected, &mut alerts), &mut counts, output)?;
-                    } else if !flow.ldap_tls && (flow.ldap.is_some() || ldap.detect(true, flow.ports[1], prefix, *reverse)) {
+                    } else if !flow.ldap_tls && (flow.ldap.is_some() || ldap.detect(true, flow, prefix, *reverse)) {
                         crate::ldap::packet(flow, &packet, *reverse, &ldap, &replay, rules, &mut counts, output, None)?;
                         // Only passive parsing can accept the LDAP reply
                         // on the ACK carrying the client's next protocol.

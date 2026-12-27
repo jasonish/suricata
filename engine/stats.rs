@@ -243,6 +243,7 @@ pub(crate) struct Format {
     event_prefix: String,
     stream_events: bool,
     protocols: Vec<(String, bool, crate::config::ParserMode)>,
+    shared_counters: Vec<&'static str>,
     per_proto_errors: bool,
     file_store: bool,
     nfqueue: bool,
@@ -294,6 +295,7 @@ impl Format {
                 .unwrap_or("decoder.event").to_owned(),
             stream_events: setting("stream-events") == Some(true),
             protocols: crate::config::protocols::counter_modes(config),
+            shared_counters: crate::config::protocols::shared_counters(config),
             per_proto_errors: boolean(value("stats.exception-policy.per-app-proto-errors")) == Some(true),
             nfqueue: value("engine.queue-mode") == Some("nfq"),
             file_store: config.iter().any(|(k, v)| k.ends_with(".file-store.enabled") &&
@@ -383,6 +385,16 @@ impl Format {
             if let Some(policy) = counts.app_error_policy.filter(|_| self.per_proto_errors) {
                 let hits = counts.app_errors.get(name.as_str()).copied().unwrap_or_default();
                 error.insert("exception_policy".into(), policy_counters(counts.ips, policy, hits));
+            }
+        }
+        for &name in &self.shared_counters {
+            for transport in ["tcp", "udp"] {
+                let key = format!("{name}_{transport}");
+                for group in ["flow", "tx", "error"] {
+                    if let Some(value) = app_layer[group].as_object_mut().unwrap().remove(&key) {
+                        merge_counters(&mut app_layer[group][name], value);
+                    }
+                }
             }
         }
         let tcp = counts.protocols.tcp;
@@ -716,6 +728,20 @@ impl Format {
     }
 }
 
+// The error tree can include TCP-only gap counters and nested policy
+// statistics. Preserve all fields when two parsers share a counter.
+fn merge_counters(target: &mut Value, source: Value) {
+    match (target, source) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (key, v) in b { merge_counters(a.entry(key).or_insert(Value::Null), v); }
+        }
+        (Value::Number(a), Value::Number(b)) => {
+            *a = a.as_u64().unwrap().saturating_add(b.as_u64().unwrap()).into();
+        }
+        (a, b) => *a = b,
+    }
+}
+
 fn json_tables(tables: Vec<(String, Value)>) -> Value {
     let mut value = json!({});
     for (name, table) in tables {
@@ -904,6 +930,27 @@ mod tests {
         assert_eq!(interval(&options), Some(Duration::from_secs(8)));
         options.insert("stats.interval".into(), "bad".into());
         assert_eq!(interval(&options), Some(Duration::from_secs(8)));
+    }
+
+    #[test]
+    fn protocol_counters_follow_registered_transports() {
+        let options = config(&[("app-layer.protocols.ldap.tcp.enabled", "no"),
+            ("app-layer.protocols.enip.tcp.detection-ports.dp.0", "44818"),
+            ("app-layer.protocols.nfs.tcp.detection-ports.dp.0", "2049"),
+            ("app-layer.protocols.dns.udp.enabled", "detection-only")]);
+        let stats = Stats { ldap_flows: [2, 0], enip_tx: [3, 0], enip_errors: [1, 0],
+            ..Stats::default() };
+        let tree = Format::eve(&options, "types.").counters(&stats);
+        let apps = &tree["app_layer"];
+        assert_eq!(apps["flow"]["ldap"], 2);
+        assert!(apps["flow"].get("ldap_udp").is_none());
+        assert!(apps["error"]["ldap"].get("gap").is_none());
+        assert_eq!(apps["tx"]["enip"], 3);
+        assert_eq!(apps["error"]["enip"]["parser"], 1);
+        assert_eq!(apps["error"]["enip"]["gap"], 0);
+        assert_eq!(apps["flow"]["nfs_tcp"], 0);
+        assert_eq!(apps["flow"]["dns_udp"], 0);
+        assert!(apps["tx"].get("dns_udp").is_none());
     }
 
     #[test]

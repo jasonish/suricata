@@ -1348,8 +1348,7 @@ data earlier than the reference. TCP stream and PDU frame inspection
 preserves message IDs across partial responses and limits EVE previews
 to acknowledged bytes. Missing ranges never become match input. StartTLS
 retires the LDAP frames before the first TLS record. Complete limit
-diagnostics, nonstandard port ranges and inline transaction actions
-remain open.
+diagnostics and inline transaction actions remain open.
 
 For both protocols compare application events, alerts and anomalies.
 Include TLS and frame events in the LDAP cases. Sort by packet number,
@@ -1719,6 +1718,15 @@ The paired verifier also runs the following focused comparisons.
   mode, transport overrides and detection ports. It checks the protocol
   and transaction count of each flow and the ownership and packet
   position of protocol alerts.
+* check_probe_ports.py compares LDAP, ENIP, NFS, RDP and RFB events
+  and worker counters with explicit lists, variables, ranges, source
+  and destination aliases, transport overrides and shutdown. A common
+  detection-ports node wins over the whole transport-specific node.
+  TCP NFS uses 2049 unless midstream pickup is enabled. RFB matches
+  its banner in either direction regardless of the configured ports.
+  When only one transport registers a detector the counters omit the
+  transport suffix. An empty node can keep parser counters enabled
+  without installing a detector.
 * check_ip_protocol.py checks rule load status, IP protocol aliases,
   transportless IP traffic and unsplit and split TCP content.
 * check_flow.py checks conflicting options, case and direction aliases,

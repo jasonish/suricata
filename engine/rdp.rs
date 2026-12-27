@@ -56,21 +56,18 @@ fn probe_tls_handshake(input: &[u8]) -> bool {
 
 #[derive(Clone)]
 pub struct Settings {
-    ports: Vec<u16>,
+    ports: crate::app_proto::Probe,
     detect_only: bool,
 }
 
 impl Settings {
     pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<Option<Self>> {
-        let get = |key| config.get(&format!("app-layer.protocols.rdp.{key}")).map(String::as_str);
-        if matches!(get("enabled"), Some("false" | "no" | "0")) { return Ok(None) }
-        let ports = get("detection-ports.dp").unwrap_or("3389").trim_matches(['[', ']'])
-            .split(',').map(|port| port.trim().parse()).collect::<Result<_, _>>()?;
-        Ok(Some(Self { ports, detect_only: get("enabled") == Some("detection-only") }))
+        let ports = crate::app_proto::Probe::load(config, "rdp", "tcp", "3389")?;
+        Ok(ports.enabled().then_some(Self { detect_only: !ports.parse, ports }))
     }
 
-    pub fn detect(&self, port: u16, prefix: &[u8]) -> bool {
-        self.ports.contains(&port) && probe_rdp(prefix)
+    pub fn detect(&self, flow: &Flow, prefix: &[u8]) -> bool {
+        self.ports.accepts(flow) && probe_rdp(prefix)
     }
 }
 
@@ -160,7 +157,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
               rules: &[Rule], counts: &mut Stats) -> bool {
     let before_errors = counts.rdp_errors;
     let state = flow.rdp.get_or_insert_with(|| {
-        flow.detection.defer_counter(crate::app_proto::App::Rdp);
+        if settings.detect_only { counts.rdp_flows += 1; }
+        else { flow.detection.defer_counter(crate::app_proto::App::Rdp); }
         Box::new(State { detect_only: settings.detect_only, guess_tx: replay.guess_tx, ..Default::default() })
     });
     // The RDP transaction parser stops after negotiation. The TCP
@@ -171,7 +169,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         return false
     }
     let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
-    stream.observe("rdp", replay, rules);
+    if !settings.detect_only { stream.observe("rdp", replay, rules); }
     stream.accept(packet);
     let side = if replay.inline { dir } else { 1 - dir };
     if let Some(stream) = &mut flow.streams[side] {

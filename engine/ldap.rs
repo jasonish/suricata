@@ -203,10 +203,8 @@ impl Event<'_> {
 
 #[derive(Clone)]
 pub struct Settings {
-    ports: [Vec<u16>; 2],
+    ports: [crate::app_proto::Probe; 2],
     limits: Limits,
-    enabled: [bool; 2],
-    detect_only: [bool; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -219,14 +217,10 @@ struct Limits {
 impl Settings {
     pub fn load(config: &BTreeMap<String, String>) -> Result<Self> {
         let get = |key| config.get(&format!("app-layer.protocols.ldap.{key}")).map(String::as_str);
-        let modes = crate::config::transports(config, "ldap")?;
         let limit = crate::flow::byte_size(get("max-message-size").unwrap_or("1 MiB"))?;
-        let ports = |key| get(key).unwrap_or("389, 3268").trim_matches(['[', ']'])
-            .split(',').map(|port| port.trim().parse()).collect::<Result<Vec<u16>, _>>();
+        let ports = |transport| crate::app_proto::Probe::load(config, "ldap", transport, "389,3268");
         Ok(Self {
-            ports: [ports("udp.detection-ports.dp")?, ports("tcp.detection-ports.dp")?],
-            enabled: modes.map(crate::config::ParserMode::enabled),
-            detect_only: modes.map(|m| m == crate::config::ParserMode::Detect),
+            ports: [ports("udp")?, ports("tcp")?],
             limits: Limits {
                 max_tx: get("max-tx").unwrap_or("256").parse()?,
                 max_responses: get("max-responses").unwrap_or("1024").parse()?,
@@ -235,14 +229,20 @@ impl Settings {
         })
     }
 
-    pub fn accepts(&self, tcp: bool, port: u16) -> bool {
-        let index = usize::from(tcp);
-        self.enabled[index] && self.ports[index].contains(&port)
+    pub fn accepts(&self, tcp: bool, flow: &Flow) -> bool {
+        self.ports[usize::from(tcp)].accepts(flow)
     }
 
-    pub fn detect(&self, tcp: bool, port: u16, prefix: &[u8], reverse: bool) -> bool {
-        self.accepts(tcp, port) &&
-            prefix.first() == Some(&0x30) && ldap_parse_msg(prefix, self.limits.limit)
+    pub fn response(&self, packet: &crate::decode::Packet) -> bool {
+        self.ports[1].response(packet, true) && self.message(packet.payload, true)
+    }
+
+    pub fn detect(&self, tcp: bool, flow: &Flow, prefix: &[u8], reverse: bool) -> bool {
+        self.accepts(tcp, flow) && self.message(prefix, reverse)
+    }
+
+    fn message(&self, prefix: &[u8], reverse: bool) -> bool {
+        prefix.first() == Some(&0x30) && ldap_parse_msg(prefix, self.limits.limit)
             .is_ok_and(|(_, msg)| if reverse { ldap_is_response(&msg) } else { ldap_is_request(&msg) })
     }
 }
@@ -617,12 +617,16 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
               datagram: Option<&mut crate::driver::AlertQueue>) -> io::Result<()> {
     let tcp = flow.proto == Protocol::Tcp;
     let mut state = flow.ldap.take().unwrap_or_else(|| {
-        counts.ldap_flows[usize::from(tcp)] += 1;
+        if tcp && settings.ports[1].parse {
+            flow.detection.defer_counter(crate::app_proto::App::Ldap);
+        } else {
+            counts.ldap_flows[usize::from(tcp)] += 1;
+        }
         Box::default()
     });
     state.retired = None;
     state.guess_tx = tcp && replay.guess_tx;
-    if !settings.detect_only[usize::from(tcp)] {
+    if settings.ports[usize::from(tcp)].parse {
         state.log_stream = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("ldap"));
         state.capture_frames = replay.log_frames || rules.iter().any(|r| r.inspects_frame("ldap", "pdu"));
         let settings = settings.limits;
@@ -706,6 +710,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
             let updated = !tcp || !replay.inline || !packet.payload.is_empty() || packet.header[13] & 5 != 0;
             state.inspect(flow, reverse, Some((counts.packets, updated)), rules, counts, output)?;
         }
+    } else if tcp {
+        flow.finish_probe();
     }
     flow.ldap = Some(state);
     Ok(())
@@ -885,10 +891,10 @@ mod tests {
             ("app-layer.protocols.ldap.tcp.detection-ports.dp".into(), "[1389, 3268]".into()),
             ("app-layer.protocols.ldap.udp.enabled".into(), "no".into()),
         ])).unwrap();
-        assert!(settings.detect(true, 1389, UNBIND, false));
-        assert!(!settings.detect(true, 389, UNBIND, false));
-        assert!(!settings.detect(false, 389, UNBIND, false));
-        assert!(!settings.detect(true, 3268, UNBIND, true));
+        assert!(settings.detect(true, &crate::legacy::tcp_flow(1389), UNBIND, false));
+        assert!(!settings.detect(true, &crate::legacy::tcp_flow(389), UNBIND, false));
+        assert!(!settings.detect(false, &crate::legacy::tcp_flow(389), UNBIND, false));
+        assert!(!settings.detect(true, &crate::legacy::tcp_flow(3268), UNBIND, true));
         let mut state = State::default();
         for n in 1..UNBIND.len() {
             assert_eq!(state.feed(0, &UNBIND[..n], settings.limits, false), 0);
