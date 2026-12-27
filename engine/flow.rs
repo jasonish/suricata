@@ -359,8 +359,10 @@ impl Flow {
     // prefix. Release it once the session has been identified so it
     // cannot cause a second delivery on a closed connection.
     pub(crate) fn finish_probe(&mut self) {
-        for stream in self.streams.iter_mut().flatten() {
-            stream.feed(None, <[u8]>::len);
+        self.session.borrowed_probe = false;
+        for (dir, stream) in self.streams.iter_mut().enumerate() {
+            let Some(stream) = stream else { continue };
+            stream.feed_record(self.raw.as_deref(), dir, None, <[u8]>::len);
             stream.release_cursor();
         }
     }

@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Inline protocol probe storage
+
+- v2553 reads unidentified prefixes from the normalization window
+  until a parser needs them or detection finishes. The selected
+  parser can inspect both directions on its first call.
+- 5,101 tests, strict Clippy and 2,078 window pairs passed. The two
+  outstanding non-SMB blocked counts at 32 KiB now match. Larger
+  caps exercise further SMB and NFS file delivery paths.
+
 ### 2026-12-27 · TCP buffer growth under pressure
 
 - v2551 doubles dense reservations up to 1 MiB and adds 1 MiB

@@ -4502,3 +4502,19 @@ counts were 57, 44 and 6. No new blocked-count differences since
 v2545. See target/med2550.jsonl and target/mid2550.jsonl. Some
 flow retirement reasons vary across repeated reference runs. No
 ASAN checks.
+
+### Inline protocol probe storage · 2026-12-27
+
+v2553 passed 197 segment pool and 2,078 application comparisons,
+including 1,146,856 ordered records (target/s2553-segment_pool.log).
+The new cases cover the TCP straddle and truncated DNS RNAME
+captures, both still unidentified at the point where a duplicate
+prefix previously exhausted the budget. All 5,101 tests passed,
+including 4,322 engine tests. Strict Clippy passed.
+
+With 1,469 captures per mode, blocked counts differ on 0, 3, 4,
+10 and 4 inputs at 4, 16, 32, 64 and 128 KiB respectively. The
+numbers of pairs with record differences are 77, 74, 56, 55 and
+40. Counters differ on 44, 56, 42, 49 and 32 pairs. See the low,
+med, mid, k and h 2553 JSONL files under target. These diagnostic
+runs include shutdown timing and file retirement differences.

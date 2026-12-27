@@ -2951,66 +2951,69 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                          patterns::text(Protocol::Tcp, packet.payload, false, sip) == ProbeResult::Pending));
                     if (probing || flow.tunnel) && flow.websocket.is_none() && flow.http2.is_none() && flow.http.is_none() && flow.tls.is_none() && flow.ssh.is_none() &&
                             !packet.payload.is_empty() {
-                        let dir = usize::from(*reverse);
-                        flow.streams[dir].get_or_insert_with(|| Box::new(budget.stream())).accept(&packet);
+                        if flow.session.borrowed_probe {
+                            flow.accept_probe(&replay, dir, &packet);
+                        } else {
+                            flow.streams[dir].get_or_insert_with(|| Box::new(budget.stream())).accept(&packet);
+                        }
                     }
                     if mqtt_limit.is_some() && replay.probes.mqtt.accepts_midstream(flow, pickup) && packet.header[13] & 2 != 0 {
                         flow.streams[dir].get_or_insert_with(|| Box::new(budget.stream())).accept(&packet);
                     }
                     let prefix = if flow.progress[dir].at_depth() { &[][..] } else if probing || flow.tunnel {
-                        flow.streams[usize::from(*reverse)].as_ref().map_or(packet.payload, |s| s.pending())
+                        flow.streams[dir].as_ref().map_or(packet.payload, |s| s.pending_data(flow.raw.as_deref(), dir))
                     } else { packet.payload };
                     let text = if (http || sip) && flow.http.is_none() && flow.sip.is_none() &&
                             flow.ssh.is_none() && flow.tls.is_none() && flow.http2.is_none() && flow.smtp.is_none() {
                         patterns::text(Protocol::Tcp, prefix, packet.header[13] & 5 != 0, sip)
                     } else { ProbeResult::NoMatch };
                     if transfer {
-                        crate::ftp::data::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
+                        crate::ftp::data::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;
                     } else if dcerpc && (flow.dcerpc.is_some() ||
                             (flow.transactions == 0 && flow.smb.is_none() && flow.http.is_none() &&
                              flow.tls.is_none() && crate::dcerpc::tcp_probe(prefix))) {
-                        crate::dcerpc::packet(flow, &packet, *reverse, &replay, rules, &mut counts, output)?;
+                        crate::dcerpc::packet(flow.parser_input(), &packet, *reverse, &replay, rules, &mut counts, output)?;
                     } else if let Some(settings) = pgsql.filter(|_| !flow.pgsql_tls && (flow.pgsql.is_some() ||
                             (!prefix.is_empty() && replay.probes.pgsql.accepts(flow)))) {
-                        crate::pgsql::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
+                        crate::pgsql::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
                     } else if let Some(settings) = rdp.as_ref().filter(|s| flow.rdp.is_some() ||
                             (flow.tls.is_none() && flow.http.is_none() && s.detect(flow, prefix))) {
-                        if crate::rdp::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts) {
+                        if crate::rdp::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts) {
                             parser_error = Some("rdp");
                         }
                         crate::rdp::inspect(flow, *reverse, counts.packets, rules, &mut counts, output)?;
                     } else if let Some(settings) = rfb.as_ref().filter(|_| flow.rfb.is_some() ||
                             crate::rfb::probe(prefix)) {
-                        crate::rfb::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
+                        crate::rfb::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
                     } else if let Some(parser) = nfs.filter(|s| s.ports.accepts(flow)) {
-                        crate::nfs::packet(flow, &packet, *reverse, wire, parser.settings, &replay, selected, &mut counts, output)?;
+                        crate::nfs::packet(flow.parser_input(), &packet, *reverse, wire, parser.settings, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = enip.filter(|s| flow.enip.is_some() || s.detect(flow, prefix)) {
-                        crate::enip::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
+                        crate::enip::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
                     } else if let Some(settings) = modbus.as_ref().filter(|s| flow.modbus.is_some() || s.detect(flow, prefix)) {
-                        if !crate::modbus::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)? {
+                        if !crate::modbus::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)? {
                             parser_error = Some("modbus");
                         }
                     } else if let Some(selected) = template.select(flow, prefix) {
-                        crate::template::packet(flow, &packet, *reverse, &template, selected, &replay, rules, &mut counts, output)?;
+                        crate::template::packet(flow.parser_input(), &packet, *reverse, &template, selected, &replay, rules, &mut counts, output)?;
                     } else if let Some(settings) = dnp3.as_ref().filter(|s| flow.dnp3.is_some() || s.detect(flow, prefix)) {
-                        if crate::dnp3::packet(flow, &packet, *reverse, wire, settings, &replay, firewall, rules, &mut counts, output)? {
+                        if crate::dnp3::packet(flow.parser_input(), &packet, *reverse, wire, settings, &replay, firewall, rules, &mut counts, output)? {
                             blocked_frame = true;
                             continue
                         }
                     } else if flow.telnet.is_some() || (probing && prefix.len() >= 2 && telnet.accepts_midstream(flow, pickup)
                             && !prefix.starts_with(b"SSH-") && !crate::http::looks_like_http(prefix)) {
-                        crate::telnet::packet(flow, &packet, *reverse, telnet.parse, &replay, rules, &mut counts, output)?;
+                        crate::telnet::packet(flow.parser_input(), &packet, *reverse, telnet.parse, &replay, rules, &mut counts, output)?;
                     } else if flow.websocket.is_some() {
-                        crate::websocket::packet(flow, &packet, *reverse, &replay, rules, &mut counts, output)?;
+                        crate::websocket::packet(flow.parser_input(), &packet, *reverse, &replay, rules, &mut counts, output)?;
                     } else if flow.krb.is_some() || (krb[1].accepts(flow) && crate::krb::probe(prefix, true)) {
-                        crate::krb::packet(flow, &packet, *reverse, krb[1].parse, &replay,
+                        crate::krb::packet(flow.parser_input(), &packet, *reverse, krb[1].parse, &replay,
                             PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                     } else if !flow.ldap_tls && (flow.ldap.is_some() || ldap.detect(true, flow, prefix, *reverse)) {
-                        crate::ldap::packet(flow, &packet, *reverse, &ldap, &replay, rules, &mut counts, output, None)?;
+                        crate::ldap::packet(flow.parser_input(), &packet, *reverse, &ldap, &replay, rules, &mut counts, output, None)?;
                         // Only passive parsing can accept the LDAP reply
                         // on the ACK carrying the client's next protocol.
                         if tls && !inline && flow.ldap_tls && !packet.payload.is_empty() {
-                            crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
+                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
                         }
                     } else if flow.detection.started_as_ftp() {
                         // An ACK of the FTP reply may have carried the
@@ -3018,23 +3021,23 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if tls && (crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls) ||
                                 flow.streams[1 - dir].as_ref().is_some_and(|stream|
                                     crate::tls::detect(flow, stream.pending(), !*reverse, &replay.probes.tls))) {
-                            crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output,
+                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output,
                                 &mut control.hosts, &mut alerts)?;
                         }
                     } else if flow.pop3_tls || flow.imap_tls || flow.pgsql_tls || flow.ldap_tls {
-                        if tls && (!flow.ldap_tls || flow.tls.is_some() || !packet.payload.is_empty()) { crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?; }
+                        if tls && (!flow.ldap_tls || flow.tls.is_some() || !packet.payload.is_empty()) { crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?; }
                     } else if (probing || flow.pop3.is_some()) && pop3.detect(flow, prefix, *reverse) {
-                        crate::pop3::packet(flow, &packet, *reverse, &pop3, &replay, rules, &mut counts, output)?;
+                        crate::pop3::packet(flow.parser_input(), &packet, *reverse, &pop3, &replay, rules, &mut counts, output)?;
                     } else if imap.enabled && crate::imap::detect(flow, prefix, *reverse,
                             replay.probes.imap.accepts_midstream(flow, pickup)) {
-                        crate::imap::packet(flow, &packet, *reverse, imap, &replay, rules, &mut counts, output)?;
+                        crate::imap::packet(flow.parser_input(), &packet, *reverse, imap, &replay, rules, &mut counts, output)?;
                     } else if smb && (flow.smb.is_some() || (flow.http.is_none() && flow.tls.is_none() &&
                             flow.transactions == 0 && crate::smb::detect(prefix, replay.probes.smb.accepts(flow)))) {
-                        crate::smb::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
+                        crate::smb::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;
                     } else if ftp_enabled && (flow.ftp.is_some() ||
                             (flow.http.is_none() && flow.smtp.is_none() && flow.tls.is_none() &&
                             crate::ftp::detect(flow, prefix, *reverse, &replay.probes.ftp))) {
-                        crate::ftp::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
+                        crate::ftp::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;
                     } else if let Some(limit) = mqtt_limit.filter(|_| flow.mqtt.is_some() ||
                             (flow.sip.is_none() && flow.http.is_none() && flow.http2.is_none() && flow.tls.is_none() &&
                             flow.ssh.is_none() && flow.smtp.is_none() && !prefix.is_empty() &&
@@ -3046,12 +3049,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 flow.mqtt = Some(Box::new(crate::mqtt::State::new(limit, log_frames, rules)));
                                 flow.detection.defer_counter(crate::app_proto::App::Mqtt);
                             }
-                            crate::mqtt::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
+                            crate::mqtt::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;
                         }
                     } else if sip && (flow.sip.is_some() || (flow.http.is_none() && flow.http2.is_none() &&
                             flow.ssh.is_none() && flow.tls.is_none() && flow.smtp.is_none() &&
                             text == ProbeResult::Match(Application::Sip))) {
-                        crate::sip::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, None)?;
+                        crate::sip::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, None)?;
                     } else if probing && text == ProbeResult::Pending {
                         // Await the rest of the method or URI scheme.
                     } else if smtp && (flow.smtp.is_some() || (flow.http.is_none() && flow.http2.is_none() &&
@@ -3059,29 +3062,27 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             ((!*reverse && crate::smtp::request_pattern(prefix, !replay.probes.ftp.accepts(flow))) ||
                              ((packet.ports.iter().any(|p| matches!(p, 25 | 465 | 587 | 2525)) ||
                                 replay.probes.smtp.accepts(flow)) && crate::smtp::probe(prefix))))) {
-                        crate::smtp::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
+                        crate::smtp::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;
                         smtp_parsed = true;
                     } else if http2 && (flow.http2.is_some() || (flow.http.is_none() && flow.ssh.is_none() &&
                             flow.tls.is_none() && (prefix.starts_with(b"PRI * HTTP/2.0") || (*reverse &&
                                 replay.probes.http2.accepts(flow) && prefix.len() >= 9 && prefix[3] == 4 && prefix[5..9] == [0; 4] && prefix[0] == 0)))) {
-                        crate::http2::packet(flow, &packet, *reverse, &replay, selected, groups, &mut counts, output)?;
+                        crate::http2::packet(flow.parser_input(), &packet, *reverse, &replay, selected, groups, &mut counts, output)?;
                     } else if ssh && (flow.ssh.is_some() || (flow.http.is_none() && flow.tls.is_none() && (prefix.starts_with(b"SSH-") || (packet.ports.contains(&22) && !packet.payload.is_empty() && !crate::http::looks_like_http(prefix))))) {
-                        crate::ssh::packet(flow, &packet, *reverse, &replay, selected, firewall, &mut counts, output,
+                        crate::ssh::packet(flow.parser_input(), &packet, *reverse, &replay, selected, firewall, &mut counts, output,
                             &mut Inspection::packet(&mut control.hosts, &mut alerts, rules))?;
                         if let Some(ssh) = &mut flow.ssh {
                             if std::mem::take(&mut ssh.parser_error) { parser_error = Some("ssh"); }
                         }
                     } else if tls && crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls) {
-                        crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
+                        crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
                     } else if http && (flow.http.is_some() || text == ProbeResult::Match(Application::Http)) {
-                        crate::http::packet(flow, &packet, wire, *reverse, &replay, selected, &mut counts, output, &mut alerts, &mut control.hosts)?;
+                        crate::http::packet(flow.parser_input(), &packet, wire, *reverse, &replay, selected, &mut counts, output, &mut alerts, &mut control.hosts)?;
                     } else if !probing && !transfer && flow.detection.name().is_none() &&
                             !packet.payload.is_empty() && flow.streams[dir].is_none() && !flow.progress[dir].at_depth() {
                         // An unrecognized prefix is still stream data. A peer
                         // may identify the parser that will need these bytes.
-                        let mut stream = Box::new(budget.stream());
-                        stream.accept(&packet);
-                        flow.streams[dir] = Some(stream);
+                        flow.accept_probe(&replay, dir, &packet);
                     }
                     if let Some(offset) = peer_offset {
                         crate::stream::message_boundary(flow, 1 - dir, offset);

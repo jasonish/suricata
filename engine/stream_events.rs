@@ -186,6 +186,7 @@ pub struct Session {
     pub fast_open: bool,
     pub ignored_syn_data: bool,
     pub disable_raw: bool,
+    pub(crate) borrowed_probe: bool,
     pub(crate) raw_disabled_at_start: bool,
     pub(crate) ack_unseen: bool,
     pub(crate) overlap: bool,

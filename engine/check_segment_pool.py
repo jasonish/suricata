@@ -145,6 +145,7 @@ def application_windows(reference, rust, root):
         "base64-decode-5885", "bug-4953", "community-id-ipv6", "filestore-filecontainer-smb",
         "http-sticky-location", "http-sticky-server", "ips-state-1", "lua/lua-transform-11-bug-8173",
         "flow-tx-cnt", "http-sha256-drop-02", "imap-pipelined-fetch-sets", "smb-length-5770",
+        "dns/dns-truncated-rname", "stream-tcp-straddle-ips",
     )
     configs = []
     for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb", "32kb"):

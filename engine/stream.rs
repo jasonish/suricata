@@ -578,11 +578,14 @@ impl Stream {
         self.queued.is_empty() && !self.reached && !self.stopped
     }
 
+    pub(crate) fn pending_data<'a>(&'a self, raw: Option<&'a Inspection>, dir: usize) -> &'a [u8] {
+        let Some(source) = self.inline_source(raw, dir) else { return self.pending() };
+        let offset = self.consumed.saturating_sub(source.consumed) as usize;
+        source.bytes.get(offset..).unwrap_or_default()
+    }
+
     pub(crate) fn pending_len(&self, raw: Option<&Inspection>, dir: usize) -> usize {
-        self.inline_source(raw, dir).map_or(self.bytes.len(), |source| {
-            let offset = self.consumed.saturating_sub(source.consumed);
-            source.bytes.len().saturating_sub(offset as usize)
-        })
+        self.pending_data(raw, dir).len()
     }
 
     pub(crate) fn feed_from(&mut self, raw: Option<&Stream>, ack: Option<u32>,
@@ -855,6 +858,32 @@ impl Stream {
             *resync = true;
         }
         Ok(gaps)
+    }
+}
+
+impl Flow {
+    // An unrecognized prefix may still belong to a parser selected
+    // by the peer. Keep the unconsumed bytes in the inline window
+    // while probing, even across a peer ACK.
+    pub(crate) fn accept_probe(&mut self, replay: &crate::driver::Replay, dir: usize, packet: &Packet) {
+        let share = self.borrow_inline(replay, dir);
+        let stream = self.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
+        stream.accept_delivery(self.raw.as_deref(), dir, packet, share);
+        self.session.borrowed_probe |= stream.inline_view;
+    }
+
+    // A parser can inspect either stream before accepting the packet
+    // that selected it. Hand off both prefixes at that boundary.
+    pub(crate) fn parser_input(&mut self) -> &mut Self {
+        if std::mem::take(&mut self.session.borrowed_probe) {
+            for (dir, stream) in self.streams.iter_mut().enumerate() {
+                let Some(stream) = stream else { continue };
+                if let Some(source) = stream.inline_source(self.raw.as_deref(), dir) {
+                    stream.own_inline(source);
+                }
+            }
+        }
+        self
     }
 }
 
@@ -1666,6 +1695,42 @@ mod tests {
         assert_eq!(app.consumed, 13);
         assert!(!app.incomplete());
         assert_eq!(budget.0.get(), 3);
+    }
+
+    #[test]
+    fn inline_probe_hands_both_prefixes_to_the_selected_parser() {
+        let frames = crate::legacy::tcp_exchange(8080, &[(false, b"abc"), (true, b"defg")]);
+        for detect_only in [false, true] {
+            let budget = Budget::new(0, 14);
+            let mut flow = crate::legacy::established_tcp(8080);
+            let mut raw = Box::new(Inspection::new(&budget, true, [16; 2]));
+            for (dir, index) in [3, 5].into_iter().enumerate() {
+                let packet = Packet::decode(101, &frames[index], false).unwrap();
+                raw.sides[dir].stream.accept(&packet);
+                let mut stream = budget.stream();
+                stream.accept_delivery(Some(&raw), dir, &packet, true);
+                assert_eq!(stream.pending_data(Some(&raw), dir), packet.payload);
+                flow.streams[dir] = Some(Box::new(stream));
+            }
+            flow.raw = Some(raw);
+            flow.session.borrowed_probe = true;
+            assert_eq!(budget.0.get(), 7);
+            if detect_only {
+                flow.finish_probe();
+                assert_eq!(budget.0.get(), 7);
+                assert_eq!(flow.streams[0].as_ref().unwrap().consumed, 3);
+                assert_eq!(flow.streams[1].as_ref().unwrap().consumed, 4);
+            } else {
+                let flow = flow.parser_input();
+                assert_eq!(flow.streams[0].as_ref().unwrap().pending(), b"abc");
+                assert_eq!(flow.streams[1].as_ref().unwrap().pending(), b"defg");
+                assert_eq!(budget.0.get(), 14);
+            }
+            assert!(!flow.session.borrowed_probe);
+            assert!(budget.take_failure().is_none());
+            drop(flow);
+            assert_eq!(budget.0.get(), 0);
+        }
     }
 
     #[test]
