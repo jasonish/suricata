@@ -204,7 +204,9 @@ impl Flow {
             event["flow"] = Value::Null;
         }
         if let Some(name) = self.interface.as_deref() { event["in_iface"] = json!(name); }
-        if let Some(tx) = &self.transfer { event["parent_id"] = json!(tx.parent); }
+        if let Some(tx) = self.transfer.as_ref().filter(|tx| tx.size != 0) {
+            event["parent_id"] = json!(tx.parent);
+        }
         if let Some(id) = self.context.tunnel_id { event["tunnel_id"] = json!(id); }
         if let Some(id) = self.context.tenant_id.filter(|&id| id != 0) { event["tenant_id"] = json!(id); }
         self.add_vars(&mut event);
@@ -2804,7 +2806,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         }
         event["parent_id"] = json!(transfer.parent);
         event["ftp_data"] = json!({"command":transfer.command});
-        if number.is_none() && !alert.is_some_and(|(rule, _)| rule.command_only()) {
+        if number.is_none() && !transfer.truncated && !alert.is_some_and(|(rule, _)| rule.command_only()) {
             event["timestamp"] = json!(capture_time(flow.start, flow.start_carry));
         }
         if alert.is_some() {
@@ -3458,6 +3460,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if let Some((flow, reverse)) = drop.tracked {
             flow.add_vars(&mut event);
             event["flow_id"] = json!(flow.public_id);
+            if let Some(transfer) = flow.transfer.as_ref().filter(|tx| tx.size != 0) {
+                event["parent_id"] = json!(transfer.parent);
+            }
             if let Some(name) = flow.interface.as_deref() { event["in_iface"] = json!(name); }
             self.community(&mut event, flow);
             event["direction"] = json!(if reverse { "to_client" } else { "to_server" });

@@ -311,6 +311,7 @@ impl Flow {
             self.nfs.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.smb.as_ref().is_some_and(|s| s.unfinished()) ||
             self.ftp.as_ref().is_some_and(|s| s.unfinished(dir)) ||
+            self.transfer.as_ref().is_some_and(|t| usize::from(t.reverse) == dir && t.awaits_eof(self)) ||
             self.imap.as_ref().is_some_and(|s| s.unfinished()) ||
             self.ldap.as_ref().is_some_and(|s| s.unfinished()) ||
             self.pop3.as_ref().is_some_and(|s| s.unfinished()) ||

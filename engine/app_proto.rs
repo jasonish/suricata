@@ -569,7 +569,7 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             App::dns(state.kind)
         } else { Unknown }
     }
-    else if flow.transfer.is_some() { FtpData }
+    else if flow.transfer.is_some() && flow.transactions != 0 { FtpData }
     else if flow.ftp.is_some() { Ftp }
     else if flow.pgsql.as_ref().is_some_and(|s| s.identified(side)) { Pgsql }
     else if flow.rdp.as_ref().is_some_and(|s| s.detected) { Rdp }

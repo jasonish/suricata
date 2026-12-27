@@ -276,6 +276,7 @@ impl Progress {
     }
 
     pub(crate) fn discarded(&mut self) { self.discarded = true; }
+    pub(crate) fn has_discarded_data(&self) -> bool { self.discarded }
 
     // A TCP ACK can cover data the reassembly window never stored.
     // Only the retained prefix can release bytes from that window.

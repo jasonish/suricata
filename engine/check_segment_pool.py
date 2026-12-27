@@ -157,6 +157,16 @@ def application_windows(reference, rust, root):
         "nfs3-ooo-gap-inside-chunk", "nfs4-partial-response-open-read", "nfs4-sequence-read-partial",
         "smtp-bug-5989", "smtp-bug-6053", "truncate-applayer-test-01",
     )
+    # A negotiated data connection can lose the first segment or
+    # part of an open file. Preserve the control link only if the
+    # parser actually received data. Test active and passive ports.
+    ftp = (
+        "bug-4877", "filestore-v2.7-stream-depth", "ftp/ftp-ippair-leak-5204",
+        "detect-ftp/ftp-reply-received-02", "firewall/ruletype-firewall-111-ftp-download-active",
+        "firewall/ruletype-firewall-112-ftp-download-passive",
+        "firewall/ruletype-firewall-113-ftp-upload-active",
+        "firewall/ruletype-firewall-114-ftp-upload-passive",
+    )
     configs = []
     regular_caps = ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb")
     for cap in (*regular_caps, "8kb", "32kb"):
@@ -202,7 +212,12 @@ def application_windows(reference, rust, root):
         split = product(records, (root / "app-64kb.yaml", root / "app-128kb.yaml"),
                         (False, True), (None, empty))
         probes = product(prefixes, (root / "app-8kb.yaml",), (True,), (None, empty))
-        totals = list(workers.map(pair, chain(regular, limited, files, inline, grow, large, split, probes)))
+        channels = product(ftp, (root / "app-8kb.yaml",), (False, True), (None, empty))
+        commands = product(("ftp/ftp-too-long-command-buffered", "bug-4877"),
+                           (root / "app-16kb.yaml", root / "app-32kb.yaml"), (False, True), (None, empty))
+        replies = product(("detect-ftp/ftp-mode-02",), (root / "app-4kb.yaml",), (False, True), (None, empty))
+        matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies)
+        totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 
 

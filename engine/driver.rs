@@ -1117,7 +1117,12 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     }
     crate::http::drain(&mut flow);
     let mut http_finished = false;
-    let ftp_guess = replay.guess_tx && protocol_packets && flow.ftp.is_some();
+    // A stream policy can end an inline flow before a transaction
+    // completes. The worker still owns it, but there is no timeout
+    // inspection to deliver unfinished transactions to the loggers.
+    let reassembly_drop = flow.action == Some(Action::Drop) && matches!(flow.reassembly_error,
+        Some(ParserPolicy::DropFlow | ParserPolicy::Reject | ParserPolicy::RejectBoth));
+    let ftp_guess = !reassembly_drop && replay.guess_tx && protocol_packets && flow.ftp.is_some();
     if ftp_guess { crate::ftp::drain(&mut flow, replay.inline, selected, counts, output)?; }
     if protocol_packets {
         if replay.guess_tx { crate::smtp::drain(&mut flow, counts); }
@@ -1204,11 +1209,6 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             flow.raw = Some(raw);
         }
     }
-    // A stream policy can end an inline flow before a transaction
-    // completes. The worker still owns it, but there is no timeout
-    // inspection to deliver unfinished transactions to the loggers.
-    let reassembly_drop = flow.action == Some(Action::Drop) && matches!(flow.reassembly_error,
-        Some(ParserPolicy::DropFlow | ParserPolicy::Reject | ParserPolicy::RejectBoth));
     if flow.smb.is_some() {
         crate::smb::finish(&mut flow, selected, counts, output)?;
         // A one-sided parser may be done without any detection
@@ -1224,9 +1224,15 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     }
     crate::dns::finish(&mut flow, selected, counts, output, &mut Inspection::finish(hosts))?;
     crate::tls::finish(&mut flow, selected, counts, output, hosts)?;
-    crate::ftp::data::finish(&mut flow, replay.inline, selected, counts, output)?;
-    if !ftp_guess { crate::ftp::drain(&mut flow, replay.inline, selected, counts, output)?; }
-    crate::ftp::finish(&mut flow, replay.inline, selected, counts, output)?;
+    if !reassembly_drop {
+        crate::ftp::data::finish(&mut flow, replay.inline, selected, counts, output)?;
+        if !ftp_guess { crate::ftp::drain(&mut flow, replay.inline, selected, counts, output)?; }
+        crate::ftp::finish(&mut flow, replay.inline, selected, counts, output)?;
+    } else if flow.transactions == 0 {
+        // The expectation reserved the port but no data reached the parser.
+        // A dropped flow cannot start a transfer during timeout inspection.
+        flow.transfer = None;
+    }
     if flow.ftp.is_some() || flow.detection.started_as_ftp() { replay.expectations.clean(&flow); }
     crate::smtp::finish(&mut flow, selected, counts, output)?;
     if flow.smtp.is_some() { counts.smtp_tx += flow.transactions; }
@@ -2930,9 +2936,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     let dir = usize::from(*reverse);
                     let peer_offset = (!inline && flow.raw.is_some()).then(||
                         flow.streams[1 - dir].as_ref().map_or(0, |s| s.consumed));
-                    let new_transfer = flow.transfer.is_none();
                     let transfer = ftp_enabled && replay.expectations.attach(flow);
-                    if new_transfer && transfer { counts.ftp_data_flows += 1; }
                     let probing = !transfer && flow.mqtt.is_none() && flow.pop3.is_none() && flow.telnet.is_none() && flow.websocket.is_none() && flow.krb.is_none() && flow.dcerpc.is_none() && flow.pgsql.is_none() && flow.rdp.is_none() && flow.rfb.is_none() && flow.nfs.is_none() && flow.ldap.is_none() && flow.enip.is_none() && flow.modbus.is_none() && flow.dnp3.is_none() && flow.template.is_none() && flow.imap.is_none() && flow.smb.is_none() && flow.ftp.is_none() && flow.sip.is_none() && flow.http2.is_none() && flow.http.is_none() &&
                         flow.ssh.is_none() && flow.tls.is_none() && flow.smtp.is_none() &&
                         (flow.streams[dir].is_some() ||

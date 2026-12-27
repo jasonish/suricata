@@ -4638,3 +4638,28 @@ can be checked against independent repeats. Both accepted and
 blocked totals still matched. All 116 Python tests passed.
 The v2565 NFS, SMTP and DCE/RPC frame checks completed, as did
 353 file metadata and 268 file selection comparisons.
+
+### FTP control links and interrupted data channels · 2026-12-27
+
+Keep the negotiated control ID on a data flow after the first
+file bytes, including subsequent inline drops. A rejected first
+segment cannot create an inline transaction. In passive mode a
+missing prefix can still identify the channel, without a parent
+link or a file. Retain a partially delivered file until timeout
+when FIN arrives beyond the last delivered byte. Use the shutdown
+time on truncation. A retransmission can complete the file normally.
+Leave the previous response open when missing request data would
+otherwise split a multiline reply.
+
+Using v2570 and the reference, target/windows2570ftp{,E}.json
+cover 50 captures with FTP counters, seven caps and both modes,
+first without detection and then with empty rules. Each run had
+zero differing counter sets and 28 record flags on two captures
+involving flow retirement or timestamps. The focused matrix in
+target/sgp2570.log matched 288 pairs and 20,918 records. FTP
+replies, worker ownership, probes, explicit upgrade, file metadata
+and selection checks passed along with 643 SV executions. See
+target/etc2570-*.log and target/regroup2570.log. With the v2571
+regression tests the segment checks passed 197 comparisons and
+2,210 pairs with 1,200,834 records. All 5,106 unit tests and
+strict Clippy passed.

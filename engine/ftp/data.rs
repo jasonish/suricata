@@ -168,6 +168,17 @@ pub struct Event<'a> {
 }
 
 impl Transfer {
+    // A FIN after discarded payload cannot close a partially delivered
+    // file. A retransmission can still fill the missing tail before EOF.
+    pub(crate) fn awaits_eof(&self, flow: &Flow) -> bool {
+        if self.closed || self.truncated || self.size == 0 { return false }
+        let side = &flow.progress[usize::from(self.reverse)];
+        side.has_discarded_data() && side.isn().zip(side.wire_next()).is_some_and(|(isn, next)| {
+            let delivered = isn.wrapping_add(1).wrapping_add(self.size as u32);
+            next.wrapping_sub(delivered) as i32 > 0
+        })
+    }
+
     fn consume(&mut self, bytes: &[u8]) -> usize {
         self.size += bytes.len();
         let n = bytes.len().min(2 * 1024 * 1024 - self.bytes.len());
@@ -282,9 +293,17 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     if !transfer.closed {
         // A negotiated port alone does not start a transaction. The
         // detector sees both directions even if only one carries a file.
-        if !packet.payload.is_empty() { flow.transactions = 1; }
+        // Passive delivery can acknowledge an entire missing prefix.
+        // The expectation identifies the data channel even if there
+        // are no file bytes to bind to the control transaction.
+        if flow.transactions == 0 && (!packet.payload.is_empty() ||
+                !replay.inline && flow.progress[usize::from(reverse)].has_discarded_data()) {
+            counts.ftp_data_flows += 1;
+            flow.transactions = 1;
+        }
         if flow.transactions == 0 {
             if flow.state() == "closed" && packet.header[13] & 1 == 0 {
+                counts.ftp_data_flows += 1;
                 transfer.closed = true;
                 // A reset only flushes the stream in its own direction.
                 if packet.header[13] & 4 == 0 || reverse == transfer.reverse {
@@ -311,7 +330,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         if replay.inline && !packet.payload.is_empty() && flow.state() != "closed" {
             transfer.command(flow, (reverse, Some(counts.packets)), false, rules, counts, output)?;
         }
-        if packet.header[13] & 1 == 0 || flow.state() != "closed" {
+        if flow.state() != "closed" || (packet.header[13] & 1 == 0 &&
+                (replay.inline || !transfer.awaits_eof(flow))) {
             transfer.emit(flow, Some((reverse, counts.packets)), replay.inline, rules, counts, output)?;
         }
     }
@@ -322,6 +342,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
 pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     if let Some(mut transfer) = flow.transfer.take() {
         if flow.transactions == 0 {
+            if !transfer.closed { counts.ftp_data_flows += 1; }
             if !transfer.closed && flow.established() {
                 flow.detection.empty_transfer();
                 output.anomaly(flow, None, transfer.reverse, "unknown",
@@ -332,6 +353,7 @@ pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut 
         if let Some(stream) = &mut flow.streams[usize::from(transfer.reverse)] {
             stream.feed(None, |bytes| transfer.consume(bytes));
         }
+        if !inline && transfer.awaits_eof(flow) { transfer.truncated = true; }
         if inline {
             for reverse in [false, true] {
                 transfer.command(flow, (reverse, None), true, rules, counts, output)?;
@@ -370,6 +392,27 @@ mod tests {
         assert!(state.attach(&mut tcp_flow(6011)));
         assert_eq!(state.len(), 0);
         assert!(state.pairs.is_empty());
+    }
+
+    #[test]
+    fn a_retransmitted_tail_can_complete_a_passive_file() {
+        let mut state = Expectations::default();
+        let tx = Transaction { command: Some("RETR"), ..Default::default() };
+        state.insert(&tcp_flow(21), &tx, 6000, false);
+        let mut data = tcp_flow(6000);
+        assert!(state.attach(&mut data));
+        let mut transfer = data.transfer.take().unwrap();
+        // Use a wrapping sequence number and a discarded segment in
+        // the other direction before losing the end of this file.
+        data.progress[1].restart(u32::MAX - 4);
+        data.progress[1].observe(u32::MAX - 3, false, 8);
+        data.progress[0].discarded();
+        transfer.consume(b"abcd");
+        assert!(!transfer.awaits_eof(&data));
+        data.progress[1].discarded();
+        assert!(transfer.awaits_eof(&data));
+        transfer.consume(b"efgh");
+        assert!(!transfer.awaits_eof(&data));
     }
 
     #[test]

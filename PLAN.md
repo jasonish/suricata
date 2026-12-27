@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · FTP control links and interrupted data channels
+
+- v2571 distinguishes a reserved data port from file delivery.
+  Do not finish a blocked conversation on a timeout packet. A
+  missing passive file tail can still be repaired before shutdown.
+- Passed 5,106 unit tests, strict Clippy, 643 SV executions, 197
+  segment checks and 2,210 paired window replays. In each detection
+  mode all 700 FTP pressure pairs matched the selected counters.
+
 ### 2026-12-27 · Reproducible reassembly pressure survey
 
 - Run engine/audit_windows.py on both saved application replays.

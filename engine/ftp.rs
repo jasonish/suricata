@@ -65,7 +65,7 @@ pub struct State {
     port: Option<(u16, bool)>,
     active_request: Option<Option<u16>>,
     settings: Option<Settings>,
-    detecting: bool,
+    keep_reply: bool,
 }
 
 #[derive(Default)]
@@ -252,7 +252,7 @@ impl State {
                 // Until the other direction has inspected a completed
                 // transaction, subsequent reply lines still belong to it.
                 self.pending.iter().position(|t| !t.finished).or(last_reply)
-                    .or_else(|| self.detecting.then(|| self.pending.len().checked_sub(1)).flatten())
+                    .or_else(|| self.keep_reply.then(|| self.pending.len().checked_sub(1)).flatten())
             } else { None };
             let index = index.unwrap_or(self.pending.len());
             let preliminary = dir == 1 && matches!(line,
@@ -424,7 +424,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             tx.command.is_none() && tx.inspected[1]) {
         state.retained -= state.pending.pop_front().unwrap().size;
     }
-    state.detecting = flow.action == Some(crate::rules::Action::Pass) ||
+    // A request lost to reassembly pressure cannot retire the last
+    // server-only transaction. A second reply on the next ACK can
+    // still belong to the same exchange.
+    state.keep_reply = (!replay.inline && flow.progress[0].has_discarded_data()) ||
+        flow.action == Some(crate::rules::Action::Pass) ||
         rules.rules.iter().any(|r| r.ftp_response(flow));
     if state.settings.is_none() && dir == 0 {
         // An inconclusive greeting on a non-standard port can precede
