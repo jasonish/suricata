@@ -488,7 +488,6 @@ pub struct State {
     // A partial WRITE tracks file offsets separately from the bytes
     // consumed on the TCP stream, which include RPC and XDR headers.
     partial_write_data: usize,
-    partial_write_id: Option<u64>,
     deliveries: [u32; 2],
     pub detected: bool,
     id: u64,
@@ -566,7 +565,8 @@ impl State {
         if complete && req.progver == 3 && self.partial[0] != Some(req.hdr.xid) {
             self.established_version = 3;
         }
-        if settings.detect_only || self.pending.iter().any(|tx| !tx.done && tx.xid == req.hdr.xid) {
+        if settings.detect_only || self.partial[0] != Some(req.hdr.xid) &&
+                self.pending.iter().any(|tx| !tx.done && tx.xid == req.hdr.xid) {
             return complete
         }
         let mut tx = Transaction { version: req.progver, proc: req.procedure, xid: req.hdr.xid,
@@ -643,8 +643,27 @@ impl State {
                 let header = req.prog_data.len() - write.file_data.len();
                 let add = chunk_queue_add(record_tail(req.prog_data_size, header + seen),
                     write.file_data.len().saturating_sub(seen), record_tail(write.file_len, seen)) as usize;
-                if let Some(file) = self.pending.iter_mut().find(|p| p.version == 3 &&
-                        p.write() && !p.last && !p.done && p.handle == write.handle.value) {
+                let index = self.pending.iter().position(|p| p.version == 3 &&
+                    p.write() && !p.last && !p.done && p.handle == write.handle.value);
+                let index = if let Some(i) = index { i } else if !continuing {
+                    // Opening the file precedes the rest of the RPC record.
+                    // An interrupted write still has a transaction and can
+                    // close an empty sparse file at depth or shutdown.
+                    self.id += 1;
+                    tx.id = self.id;
+                    tx.rpc = json!({"xid":tx.xid,"auth_type":"NULL","status":"ACCEPTED"});
+                    tx.offset = write.offset;
+                    tx.handle = write.handle.value.to_vec();
+                    if let Some(name) = self.names.get(&tx.handle) { tx.name.clone_from(name); }
+                    tx.data = Some(Vec::new());
+                    self.enqueue(tx, settings);
+                    self.pending.len() - 1
+                } else {
+                    // The original file was retired between deliveries.
+                    return false
+                };
+                {
+                    let file = &mut self.pending[index];
                     let ahead = write.offset > file.data.as_ref().map_or(0, Vec::len) as u64;
                     if ahead {
                         if let Err(error) = file.queued.check(false, settings.queue(0), write.offset, seen + add) {
@@ -667,22 +686,16 @@ impl State {
                             }
                         }
                     }
-                    if !continuing { file.chunks += 1; }
+                    if !continuing && file.xid != req.hdr.xid { file.chunks += 1; }
                     if !continuing || add != 0 { file.hooks.update(); }
-                    if ahead && write.stable == 2 {
+                    if ahead && write.stable == 2 && file.xid != req.hdr.xid {
                         file.write_response = true;
                         file.partial_terminal = true;
-                        file.last_xid = Some(tx.xid);
+                        file.last_xid = Some(req.hdr.xid);
                         file.truncated = true;
                     }
-                } else if !continuing {
-                    // The first partial WRITE has already started a file
-                    // transaction. It can outlive a reassembly failure
-                    // before the rest of the record becomes available.
-                    self.id += 1;
-                    self.partial_write_id = Some(self.id);
                 }
-                self.partial[0] = Some(tx.xid);
+                self.partial[0] = Some(req.hdr.xid);
                 if !continuing { self.deliveries[0] = 1; }
                 else if add != 0 { self.deliveries[0] += 1; }
                 self.partial_write_data = seen + add;
@@ -729,7 +742,6 @@ impl State {
             tx.rpc = json!({"xid":tx.xid,"auth_type":"NULL","status":"ACCEPTED"});
             let bytes = tx.data.take().unwrap_or_default();
             let split = self.partial[0].take() == Some(tx.xid);
-            if let Some(id) = self.partial_write_id.take().filter(|_| split) { tx.id = id; }
             if let Some(file) = self.pending.iter_mut().find(|p| p.version == tx.version && p.write() &&
                     !p.last && !p.done && p.handle == tx.handle) {
                 let pos = file.data.as_ref().map_or(0, Vec::len) as u64;
@@ -751,7 +763,7 @@ impl State {
                             file.write_response |= !split;
                             file.last_xid = Some(tx.xid);
                             file.truncated |= covered || !file.queued.is_empty();
-                            file.done = split;
+                            file.done = split && file.xid != tx.xid;
                         }
                     }
                 }
@@ -777,7 +789,7 @@ impl State {
         } else if tx.version == 4 && tx.proc <= 1 && tx.error.is_none() {
             // Keep the RPC association even when no operation generated a
             // transaction. A reply can supply GETFH, READ or a parse error.
-        } else if tx.id == 0 {
+        } else {
             self.id += 1;
             tx.id = self.id;
         }
@@ -1009,10 +1021,7 @@ impl State {
             record_tail(length, bytes.len() - 4) as usize
         }).unwrap_or(self.skip[dir]);
         let Some(xid) = self.partial[dir].take() else { return remaining };
-        if dir != 1 {
-            self.partial_write_id = None;
-            return remaining
-        }
+        if dir != 1 { return remaining }
         let Ok((_, reply)) = parse_rpc_reply(bytes, false) else { return remaining };
         if reply.hdr.xid != xid { return remaining }
         let Ok((_, read)) = parse_nfs3_reply_read(reply.prog_data, false) else { return remaining };
@@ -1345,7 +1354,11 @@ impl State {
             for side in [false, true] {
                 if tx.logged && !tx.read_file_pending { break }
                 if side && (wait_for_file || !tx.replied && !finish) { continue }
-                if !side && (tx.inspected || (reverse && !finish)) { continue }
+                // The prefix opens the file, but the first WRITE can
+                // still extend it. Preserve the initial request inspection
+                // until the record completes or the file is truncated.
+                if !side && (tx.inspected || (reverse && !finish) ||
+                        self.partial[0] == Some(tx.xid) && !file_ready) { continue }
                 let payload = &self.payload[usize::from(side)];
                 for rule in rules.nfs() {
                     if rule.hook().is_some() || rule.nfs_event() || !rule.matches_nfs(flow, tx, side, payload) ||
@@ -1899,6 +1912,22 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_sparse_write_keeps_an_empty_file() {
+        let settings = Settings::load(&BTreeMap::new()).unwrap().unwrap();
+        let mut state = State::default();
+        let mut words = vec![1, 0, 2, 100003, 3, 7, 0, 0, 0, 0, 4, 42, 0, 1, 512, 0, 512];
+        words.extend([42; 128]);
+        let write = record(&words);
+        let prefix = &write[..180];
+        assert_eq!(state.feed(0, prefix, settings), 0);
+        assert_eq!(state.interrupt_record(0, prefix, settings), write.len() - prefix.len());
+        assert_eq!(state.retained, 0);
+        assert_eq!(state.pending.len(), 1);
+        assert_eq!(state.pending[0].packet_file(), Some([].as_slice()));
+        assert!(state.unfinished(0));
+    }
+
+    #[test]
     fn split_write_finishes_before_xdr_padding() {
         let settings = Settings::load(&BTreeMap::new()).unwrap().unwrap();
         let mut state = State::default();
@@ -1917,6 +1946,9 @@ mod tests {
         assert_eq!(state.feed(0, &write[..180], settings), 0);
         assert_eq!(state.file_progress(0), 180);
         assert_eq!(state.id, 1);
+        assert_eq!(state.pending.len(), 1);
+        assert_eq!(state.pending[0].data.as_ref().unwrap().len(), 108);
+        assert!(state.unfinished(0));
         assert_eq!(state.feed(0, &write[..end], settings), end);
         assert_eq!(state.id, 1);
         assert_eq!(state.pending[0].id, 1);

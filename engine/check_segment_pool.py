@@ -116,7 +116,7 @@ def application_windows(reference, rust, root):
         "http2-host-noauth",
         "http2-multi-headers",
         "http2-push-promise-padding",
-        "http2-table-overflow",
+        "http2-table-overflow", "detect-email-received", "nfs3-ooo-write-queue",
     )
     # A few pages let a multi-segment file transfer start. Cover
     # repeated partial delivery and recovery after acknowledged holes.

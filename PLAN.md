@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Interrupted NFS files and banner retirement
+
+- v2531 opens a sparse file with the first partial WRITE, retains
+  the transaction for timeout logging and defers ordinary request
+  inspection until the record completes or truncates. An exhausted
+  server SMTP probe now waits for the client.
+- The 4 KiB comparison is down to 78 record differences across
+  2,938 replays with matching inline verdicts. Continue with duplicate
+  storage during inline parser delivery at 16 KiB.
+
 ### 2026-12-27 · Directional probes and partial NFS counts
 
 - v2526 recognizes server-first TLS alerts, holds incomplete SMTP

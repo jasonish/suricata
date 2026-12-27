@@ -706,7 +706,7 @@ impl State {
     }
 
     pub(crate) fn identified(&self, probe: bool) -> bool {
-        self.request_probe.is_some() || probe && !self.wait_client
+        self.request_probe.is_some() || probe && self.greeted && !self.wait_client
     }
 
     pub(crate) fn pending_request(&self, dir: usize) -> bool {
@@ -834,7 +834,13 @@ impl State {
         if dir == 1 && self.frames.offset[1] == 0 && self.request_probe.is_none() {
             // Without a matching request the server probe needs a
             // qualified domain after the 220 status code.
-            self.wait_client = !banner(data) || !data.contains(&b'\n');
+            // A still undecided port probe retires after its maximum
+            // length. Later replies cannot retroactively finish it.
+            if self.wait_client { return 0 }
+            // Still pass the first delivery to the line parser so a
+            // truncated banner retains its discard-until-newline state.
+            self.wait_client = if data.contains(&b'\n') { !banner(data) }
+                else { data.len() > 5 };
         }
         if dir == 1 && !self.greeted && !self.replied && self.frames.offset[1] == 0 &&
                 !data.starts_with(b"220") && data.len() < self.settings.response_depth {
@@ -1759,12 +1765,28 @@ STARTTLS
     #[test]
     fn server_probe_waits_for_a_complete_banner() {
         let mut state = State::default();
-        assert_eq!(state.receive(1, b"220 mail.example.com"), 0);
+        assert!(!state.identified(true));
+        assert_eq!(state.receive(1, b"220 m"), 0);
         assert!(!state.identified(true));
         let line = b"220 mail.example.com ready\r\n";
         assert_eq!(state.receive(1, line), line.len());
         assert!(state.identified(true));
         assert!(!state.identified(false));
+        let mut invalid = State::default();
+        assert_eq!(invalid.receive(1, b"220 \n"), 5);
+        assert!(!invalid.identified(true));
+    }
+
+    #[test]
+    fn exhausted_server_probe_waits_for_client_identification() {
+        let mut state = State::default();
+        assert_eq!(state.receive(1, b"220 mail.example.com"), 0);
+        let line = b"220 mail.example.com ready\r\n";
+        assert_eq!(state.receive(1, line), 0);
+        assert!(!state.identified(true));
+        state.receive(0, b"EHLO local\r\n");
+        assert!(state.identified(true));
+        assert_eq!(state.receive(1, line), line.len());
     }
 
     #[test]

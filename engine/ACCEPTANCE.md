@@ -4420,3 +4420,21 @@ drop records and IPS counters matched. The 16 KiB subset retained 27
 blocked-count differences. With default allocation, 1,829 captures in
 both modes produced 191,888 events on each build inline and 174,655
 versus 174,656 passive. The SIP anomaly count varies on C repeats.
+
+### Interrupted NFS files and banner retirement · 2026-12-27
+
+Linux x86_64, C release 1699232e2e and SV 4419875ec. The v2530
+segment pool check matched 197 startup comparisons and 981,682
+events in 1,968 application window comparisons. The new passive
+cases cover an incomplete SMTP greeting and an interrupted NFS
+sparse write. The 123 NFS, 70 SMTP and 505 firewall cases passed
+including the file data alert in issue-8009-nfs-filesync-extraction
+and the parser error in smtp-bug-6053. The SMTP shutdown, rule and
+file selection checks passed (target/s2530-*.log).
+
+v2531 also checks an invalid five-byte greeting. All 5,094 unit tests
+and strict Clippy passed. The full zero-preallocation 4 KiB sweep
+flagged 45 counter pairs and 78 event pairs, including 16 inline
+flow reason or timestamp differences (target/low2531.jsonl).
+At 16 KiB the SMTP and NFS subset still differs on three verdict
+counts (target/m2531.jsonl).
