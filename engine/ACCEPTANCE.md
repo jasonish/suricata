@@ -4149,3 +4149,21 @@ The v2476 workspace passed 5,080 tests and strict Clippy. Separately,
 running the application-action predicates with debug output matched
 95 of 128 file pairs. The remaining cases involve frame location
 and IDs, synthetic packet sources and payload flags.
+
+### Frame debug records and pending HTTP/2 data · 2026-12-27
+
+On reference 1699232e2e and SV 4419875ec, check_alert_debug.py also
+compares 128 application logs byte for byte. All matched on v2478
+including two empty SMB negative controls and 42,620,876 bytes. The
+HTTP/2 server can send SETTINGS before the client preface selects
+the parser. Keep the segment and its bytes until frame inspection.
+When logging frames, use their own optional transaction references.
+Use the transition packet for LDAP and SSH and reflect payload
+inspection state after QUIC detection.
+
+All 39 HTTP/2 SV cases passed with application counters matching in
+30 paired logs. The frame suite matched 406 HTTP/2 and DoH2 replays,
+407,311 records and 58,716 frame alerts. The workspace passed 5,080
+tests and strict Clippy. The preceding logger change also matched
+4,640 queue comparisons, 18 pressure cases, 156 IPv6 output pairs,
+the decoder threshold checks and 178 output startup checks.

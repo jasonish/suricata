@@ -247,6 +247,13 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Frame debug records and pending HTTP/2 data
+
+- All 128 application debug logs now match. Keep pending HTTP/2 frames
+  until inspection, preserve optional frame IDs and report protocol
+  changes separately from flow expiration. Verified the HTTP/2 SV group
+  and the paired HTTP/2 and DoH2 frame checks.
+
 ### 2026-12-27 · Debug and fast alert output
 
 - Wire alert-debug through the normal file lifecycle. Reuse the ranked

@@ -1260,6 +1260,7 @@ pub(crate) fn payload_progress(flow: &mut Flow, reverse: bool, log_frames: bool)
     }
     let partial = flow.smb.as_ref().map_or(0, |s| s.file_progress(dir, stream.consumed));
     let base = stream.capture.as_ref().map(|c| c.base).or_else(|| log_frames.then_some(0))
+        .or_else(|| flow.http2.as_ref().and_then(|s| s.oldest_frame(dir)))
         .or_else(|| flow.smb.as_ref().and_then(|s| s.oldest_frame(dir)));
     history.frame_progress(dir, stream.consumed + u64::from(partial), base);
 }

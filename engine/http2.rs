@@ -825,6 +825,13 @@ impl State {
         offset
     }
 
+    // Peer SETTINGS may be parsed before a client preface selects
+    // HTTP/2. Their TCP segments remain visible through the first
+    // inspection in that direction, including an inline data packet.
+    pub(crate) fn oldest_frame(&self, dir: usize) -> Option<u64> {
+        self.decoders[dir].pending.first().map(|frame| frame.offset)
+    }
+
     pub fn matches_frame(&self, rule: &Rule, dir: usize, tx: usize) -> bool {
         self.decoders[dir].pending.iter().any(|f| f.tx == Some(tx) && rule.matches_h2_frame(f))
     }

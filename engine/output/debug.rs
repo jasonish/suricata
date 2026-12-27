@@ -17,10 +17,12 @@ pub(super) enum Location {
     Packet,
     PacketTx(u64),
     Stream,
-    State(u64),
+    State(Option<u64>),
 }
 
 impl Location {
+    pub(super) fn transaction(id: u64) -> Self { Self::State(Some(id)) }
+
     fn stream(self) -> bool { matches!(self, Self::Stream | Self::State(_)) }
 }
 
@@ -104,7 +106,10 @@ impl Dump {
         writeln!(self, "FLOW PKTS TOSRC:   {}", flow.packets[1])?;
         writeln!(self, "FLOW Total Bytes:  {}", flow.bytes.iter().sum::<u64>())?;
         writeln!(self, "FLOW ACTION:       DROP: {}", yes(drop || flow.action == Some(Action::Drop) || flow.passive_drop))?;
-        writeln!(self, "FLOW PAYLOAD: {}, APP_LAYER: {}", yes(flow.skip_payload), yes(flow.app_error.is_some()))?;
+        let encrypted = flow.ssh.as_ref().is_some_and(|ssh| ssh.detect_end);
+        let disabled = encrypted || (flow.proto == Protocol::Tcp && flow.app_error.is_some());
+        let skipped = encrypted || flow.skip_payload || flow.quic.as_ref().is_some_and(|q| q.skip_payload);
+        writeln!(self, "FLOW PAYLOAD: {}, APP_LAYER: {}", yes(skipped), yes(disabled))?;
         let id = protocol(match flow.detection.current() {
             App::Unknown if flow.proto == Protocol::Udp => {
                 // Even a zero-length datagram completes the first probe.
@@ -192,8 +197,8 @@ impl Match {
             };
             writeln!(out, "ALERT FOUND IN [{i:02}]: {location}")?;
             match self.location {
-                Location::State(id) | Location::PacketTx(id) => writeln!(out, "ALERT IN TX [{i:02}]:    {id}")?,
-                _ => writeln!(out, "ALERT IN TX [{i:02}]:    N/A")?,
+                Location::State(Some(id)) | Location::PacketTx(id) => writeln!(out, "ALERT IN TX [{i:02}]:    {id}")?,
+                Location::State(None) | Location::Packet | Location::Stream => writeln!(out, "ALERT IN TX [{i:02}]:    N/A")?,
             }
         }
         Ok(())
@@ -279,8 +284,9 @@ impl Writer {
             group.payload(item.packet.payload)?;
         }
         let location = match item.dns {
+            Some((id, _)) if item.rule.dns_frame => Location::transaction(id + 1),
             Some((id, _)) if item.rule.guess_dns_transaction() => Location::PacketTx(id),
-            Some((id, _)) => Location::State(id),
+            Some((id, _)) => Location::transaction(id),
             None => Location::Packet,
         };
         group.alerts.push(Match::new(item.rule, location));
@@ -313,7 +319,8 @@ impl Writer {
         let group = self.groups.entry(current().id()).or_default();
         if key.is_some() && group.synthetic.is_none() {
             group.synthetic = key;
-            let change = flow.protocol_switching;
+            let change = flow.protocol_switching || flow.starttls_protocol().is_some() && flow.tls.is_none() ||
+                flow.ssh.as_ref().is_some_and(|state| state.detect_end && !state.hook_eof);
             let (time, source) = if change { (flow.packet_time, "stream (detect/log)") }
                                  else { (flow.timeout_time, "stream (flow timeout)") };
             group.header.header(time, self.cursor.filter(|_| self.pcap), source)?;

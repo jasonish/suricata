@@ -64,6 +64,7 @@ pub struct State {
     hello: [bool; 2],
     fragments: [(Vec<u8>, u32); 2],
     stopped: bool,
+    pub(crate) skip_payload: bool,
 }
 
 #[derive(Default)]
@@ -246,12 +247,11 @@ pub fn packet(flow: &mut Flow, data: &[u8], reverse: bool, settings: &Settings,
     });
     // The packet completing the second hello was admitted with a
     // payload. The encrypted-traffic mask applies to later datagrams.
-    if state.hello == [true; 2] {
-        flow.skip_payload |= !matches!(settings.handling, Handling::Full);
-    }
+    flow.skip_payload |= state.skip_payload;
     if !settings.probe.parse || state.stopped { return Ok(()) }
     let txs = state.parse(data, reverse);
     if state.hello == [true; 2] {
+        state.skip_payload = !matches!(settings.handling, Handling::Full);
         flow.bypass_pending |= matches!(settings.handling, Handling::Bypass);
     }
     if state.stopped {

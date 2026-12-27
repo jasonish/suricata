@@ -1,12 +1,17 @@
 """Byte comparisons for packet, stream, transaction and decoder alerts."""
+from concurrent.futures import ThreadPoolExecutor
 from ipaddress import IPv6Address
+from itertools import chain
+import filecmp
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
 
+import check_application_actions as actions
 from check_eve_addresses import ip, udp
+from check_protocol_packets import capture_paths, run_capture
 from check_protocol import mqtt_fixture, write_stream
 from check_transport_modes import datagram
 
@@ -114,6 +119,40 @@ def run(binary, root, capture, inline, options):
     return {p.name: p.read_bytes() for p in root.glob("*.log")}
 
 
+def applications(reference, rust, root):
+    """Include deferred frames, upgrades, alert hooks and multi-packet transactions."""
+    captures = capture_paths(root)
+    for label in ("smb2-named-pipe-unicode", "smb3-01"):
+        captures[label] = Path("../../verify/master/tests") / label / "input.pcap"
+
+    def compare(job):
+        (proto, label, tests), inline = job
+        config = actions.CONFIG.replace("VERDICT", "no")
+        if proto == "enip":
+            config = config.replace("new: 500, closed: 500",
+                                    "new: 410000000, established: 410000000, closed: 410000000")
+        with tempfile.TemporaryDirectory(dir=root) as directory:
+            path = Path(directory)
+            (path / "test.yaml").write_text(config + "  - alert-debug: {enabled: yes}\n")
+            rules = path / f"{proto.partition(':')[0]}.rules"
+            rules.write_text("".join(f"alert {proto} any any -> any any ({test} sid:{n};)\n"
+                                     for n, test in enumerate(tests, 1)))
+            for name, binary in (("reference", reference), ("rust", rust)):
+                run_capture(binary, path / name, captures[label], rules, inline)
+            a, b = (path / name / "alert-debug.log" for name in ("reference", "rust"))
+            size = a.stat().st_size
+            # SMB3 includes a negative control. Do not silently compare
+            # two empty log files for a positive case.
+            assert (size == 0) == (label == "smb3-01"), job
+            assert filecmp.cmp(a, b, shallow=False), (job, size, b.stat().st_size)
+            return size
+
+    cases = chain(actions.HTTP, actions.APPLICATIONS, actions.HOOKS, actions.FRAMES)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        sizes = list(pool.map(compare, ((case, mode) for case in cases for mode in (False, True))))
+    print(f"Matched {len(sizes)} application debug logs, {sizes.count(0)} empty and {sum(sizes)} bytes")
+
+
 def check(reference, rust):
     pairs = records = size = 0
     with tempfile.TemporaryDirectory(prefix="alert-debug.") as directory:
@@ -152,6 +191,7 @@ outputs:
                         raise AssertionError((case, key, offset, data[offset:offset+72], b[key][offset:offset+72]))
                     size += len(data)
                 pairs += 1
+        applications(reference, rust, root)
     print(f"Matched {pairs} debug and fast log pairs, {records} debug groups and {size} bytes")
 
 
