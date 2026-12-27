@@ -52,6 +52,7 @@ pub(super) struct Tracker {
     pub active: bool,
     pub final_ack: bool,
     pub acknowledged_close: bool,
+    pub server_closed_first: bool,
     pub reset: bool,
     pub after_boundary: bool,
     pub server_probe: bool,

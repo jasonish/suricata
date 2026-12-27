@@ -3954,3 +3954,34 @@ groups passed independently. The upgrade tests cover the control flow
 and parser handoff. Data transfer lifetimes and concurrent control
 connections have separate tests in check_ftp_channels.py and
 check_ftp_workers.py.
+
+### 2026-12-27 · SMTP at the end of a stream
+
+The v2417 paired run in target/compare.cKl7PCzY passed all 3,073
+cases on each build without skips or failures. The inventory covered
+36 parsers, 94 SV lists and 117 focused checks. It precedes the
+later protocol and signature work in d8fa9e0c4b and ec3bf32115.
+
+For the new SMTP shutdown comparison use the same release C build
+(1699232e2e, Linux x86_64) and SV revision (4419875ec) as above.
+
+```sh
+python3 -B engine/check_smtp_shutdown.py "$SURICATA_REFERENCE/src/suricata" target/debug/suricata
+```
+
+The test varies the first command, pipelining, acknowledgement,
+response length, FIN order, half closes, resets and an open capture.
+The 224 flows run under 16 configurations including frame logging,
+midstream, passive and simulated inline modes and two rule sets.
+At v2437, all 3,584 flows, 5,564 alerts, 10,800 frames, 8,368 anomalies
+and the selected counter trees matched. The broader shutdown check
+matched 246,456 values in 504 comparisons across 110 captures.
+
+A passive ACK can advance the response parser while running request
+inspection. The final request hooks at shutdown precede any additional
+reply bytes. A server-initiated close can expose a short reply that
+an open capture leaves with the detector. The trial at d8fa9e0c4b
+incorrectly advanced that reply at capture shutdown. Reproduced with
+smtp-rset-starttls in check_transaction_bits.py, corrected in ec3bf32115
+and extended the checks to both directions. The complete transaction
+bit comparison passed again with 95,404 ordered alerts.

@@ -6,9 +6,8 @@ import struct
 import sys
 import tempfile
 
-from check_frames import records
 from check_protocol import write_stream
-from check_protocol_packets import compare_order, ordered
+from transaction_replay import compare_replay
 
 
 CONFIG = """%YAML 1.1
@@ -76,25 +75,6 @@ def fixture(path, port):
     return len(cases)
 
 
-def replay(binary, root, out, args):
-    events = []
-    stats = None
-    for event in records(binary, root, root, out, args):
-        if event["event_type"] == "stats":
-            stats = event["stats"]
-        else:
-            events.append(event)
-    assert stats, out
-    counts = Counter(event["event_type"] for event in events)
-    worker = stats["flow"]["wrk"]
-    counters = (stats["app_layer"], stats.get("ips"), stats["detect"]["alert"], stats["tcp"]["pseudo"],
-                worker["flows_evicted_needs_work"], worker["flows_evicted_pkt_inject"])
-    assert {event["alert"]["signature_id"] for event in events if "alert" in event} == {2, 3, 4, 5}
-    assert sum(event.get("app_proto_orig") == "ftp" and event.get("app_proto") == "tls"
-               for event in events if event["event_type"] == "flow") == 2
-    return ordered(events), counts, counters
-
-
 def check(reference, rust):
     total = Counter()
     with tempfile.TemporaryDirectory(prefix="ftp-upgrade.", dir="target") as temp:
@@ -111,12 +91,11 @@ def check(reference, rust):
             if inline:
                 args.append("--simulate-ips")
             name = f"{port}-{frames}-{inline}"
-            a, expected, left = replay(reference, root, root / (name + "-reference"), args)
-            b, actual, right = replay(rust, root, root / (name + "-rust"), args)
+            expected, events = compare_replay(reference, rust, root, name, args)
             assert expected["flow"] == count and expected["ftp"] > count, name
-            assert expected == actual, (name, expected, actual)
-            compare_order(name, a, b)
-            assert left == right, (name, left, right)
+            assert {e["alert"]["signature_id"] for e in events if "alert" in e} == {2, 3, 4, 5}
+            assert sum(e.get("app_proto_orig") == "ftp" and e.get("app_proto") == "tls"
+                       for e in events if e["event_type"] == "flow") == 2
             total.update(expected)
     print(f"Matched {total['flow']} FTP flows, {total['ftp']} transactions, {total['alert']} alerts, "
           f"{total['frame']} frames, {total['anomaly']} anomalies and shutdown counters")

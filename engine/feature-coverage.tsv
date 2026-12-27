@@ -1,13 +1,13 @@
 kind	feature	implementation	reuse	native	groups	checks	review
 parser	http	http.rs,http/policy.rs,eve/http_log.rs	rust/htp/src/lib.rs,rust/src/mime/http.rs	zlib,zstd	http-event,http-exchange,http-file,http-frame,http-gap,uri	http_config,response_detection,http_ranges,file_xff,connect,record_lists	HTTP/1 policy selection, compression and ranges across connections
-parser	ftp	ftp.rs	rust/src/ftp/parser.rs,rust/src/ftp/response_native.rs	-	ftp	ftp_replies,ftp_upgrade,ftp_channels,sticky_buffers,record_lists	Multiline replies, TLS negotiation and active/passive channel lifetimes
-parser	smtp	smtp.rs,mail_part.rs	rust/src/mime/limits.rs	-	smtp	smtp_rules,recipients,protocol_events,sticky_buffers,record_lists	MIME nesting, client-only file selectors and expiry
-parser	tls	tls.rs,tls/frames.rs	tls-parser,rust/src/x509/timestamp.rs,rust/src/ja4/native.rs	-	tls,tls-action	protocol,transaction_actions,frames,connect,record_lists	Handshake fragmentation, certificate chains, bypass and frame delivery
-parser	ssh	ssh.rs,ssh/frames.rs	rust/src/ssh/parser.rs	-	ssh	frames,hooks,sticky_buffers,record_lists	Version exchange, key exchange records and encrypted transition
-parser	imap	imap.rs	rust/src/imap/parser.rs,rust/src/imap/state.rs	-	imap	protocol,frames,sticky_buffers,record_lists	Literal continuations, redaction and STARTTLS
+parser	ftp	ftp.rs	rust/src/ftp/parser.rs,rust/src/ftp/response_native.rs	-	ftp	ftp_replies,ftp_upgrade,ftp_channels,sticky_buffers,record_lists,ftp_probes,paired_transactions	Multiline replies, TLS negotiation and active/passive channel lifetimes
+parser	smtp	smtp.rs,mail_part.rs	rust/src/mime/limits.rs	-	smtp	smtp_rules,recipients,protocol_events,sticky_buffers,record_lists,ftp_probes,smtp_shutdown	MIME nesting, client-only file selectors and expiry
+parser	tls	tls.rs,tls/frames.rs	tls-parser,rust/src/x509/timestamp.rs,rust/src/ja4/native.rs	-	tls,tls-action	protocol,transaction_actions,frames,connect,record_lists,paired_transactions	Handshake fragmentation, certificate chains, bypass and frame delivery
+parser	ssh	ssh.rs,ssh/frames.rs	rust/src/ssh/parser.rs	-	ssh	frames,hooks,sticky_buffers,record_lists,paired_transactions	Version exchange, key exchange records and encrypted transition
+parser	imap	imap.rs	rust/src/imap/parser.rs,rust/src/imap/state.rs	-	imap	protocol,frames,sticky_buffers,record_lists,paired_transactions	Literal continuations, redaction and STARTTLS
 parser	smb	smb.rs	rust/src/smb/wire.rs,rust/src/smb/smb2_records.rs	-	smb	smb_transactions,protocol_events,sticky_buffers,record_lists	Compound requests, file completion and named pipe RPC
 parser	dcerpc	dcerpc.rs	rust/src/dcerpc/parser.rs,rust/src/dcerpc/conditions.rs	-	dcerpc	frames,hooks	RPC fragments and interface state over UDP, TCP and SMB
-parser	dns	dns.rs,dns_detect.rs,dns_eve.rs	rust/src/dns/parser.rs,rust/src/dns/probe.rs	-	dns,dnserr,dnstx,dnsv2	frames,protocol_events,dns_logging,record_lists	TCP message boundaries, UDP retransmissions and per-version EVE
+parser	dns	dns.rs,dns_detect.rs,dns_eve.rs	rust/src/dns/parser.rs,rust/src/dns/probe.rs	-	dns,dnserr,dnstx,dnsv2	frames,protocol_events,dns_logging,record_lists,paired_transactions	TCP message boundaries, UDP retransmissions and per-version EVE
 parser	modbus	modbus.rs	sawp-modbus,rust/src/modbus/state.rs	-	modbus	hooks,protocol_events	Outstanding request limits and asynchronous timeout hooks
 parser	enip	enip.rs	rust/src/enip/parser.rs,rust/src/enip/association.rs	-	enip	frames,hooks,sticky_buffers,record_lists	Connected and unconnected CIP, request association
 parser	dnp3	dnp3/mod.rs	rust/src/dnp3/fields.rs,crc	-	dnp3	protocol_events,headers,dnp3_detection,sticky_buffers,record_lists	Object selector validation, link frames and reassembly
@@ -17,15 +17,15 @@ parser	ftp-data	ftp.rs,driver.rs	rust/src/ftp/parser.rs	-	ftp	ftp_channels,ftp_w
 parser	tftp	flow.rs,driver.rs	rust/src/tftp/parser.rs	-	tftp	protocol,frames	Transfer IDs, options and direction
 parser	ike	ike.rs	ipsec-parser,rust/src/ike/parser.rs	-	ike	hooks,protocol	Version-specific exchanges and transaction logging
 parser	krb5	krb.rs	kerberos-parser,rust/src/krb/ticket.rs	-	krb	protocol,frames	Ticket metadata, message boundaries and errors
-parser	quic	quic.rs	rust/src/quic/parser.rs,rust/src/quic/frames.rs	-	quic	protocol,frames,record_lists	Version detection, Initial records and handshake metadata
+parser	quic	quic.rs	rust/src/quic/parser.rs,rust/src/quic/frames.rs	-	quic	protocol,frames,record_lists,paired_transactions	Version detection, Initial records and handshake metadata
 parser	dhcp	dhcp.rs	rust/src/dhcp/parser.rs	-	dhcp	protocol,hooks	Option lists, transactions and EVE modes
-parser	sip	sip.rs,sdp.rs	rust/src/sip/parser.rs,rust/src/sdp/parser.rs	-	sip	protocol,frames,sticky_buffers,record_lists	UDP and stream boundaries, SDP media sections
+parser	sip	sip.rs,sdp.rs	rust/src/sip/parser.rs,rust/src/sdp/parser.rs	-	sip	protocol,frames,sticky_buffers,record_lists,paired_transactions	UDP and stream boundaries, SDP media sections
 parser	rfb	rfb.rs	rust/src/rfb/parser.rs,rust/src/rfb/native.rs	-	rfb	protocol,frames,sticky_buffers,record_lists	Negotiation state, security result and server metadata
 parser	mqtt	mqtt.rs	rust/src/mqtt/parser.rs,rust/src/mqtt/keywords.rs	-	mqtt	protocol,frames,sticky_buffers,record_lists	Version-specific properties and pending message limits
 parser	pgsql	pgsql.rs	rust/src/pgsql/parser.rs,rust/src/pgsql/progress.rs	-	pgsql	protocol,frames,sticky_buffers,record_lists	Startup, negotiation, pipelining and progress
 parser	telnet	telnet.rs	rust/src/telnet/parser.rs	-	telnet	protocol,hooks	Negotiation and command boundaries
 parser	websocket	websocket.rs	rust/src/websocket/parser.rs	zlib	websocket	protocol,frames,sticky_buffers,record_lists	HTTP upgrade, message fragments and compression limits
-parser	ldap	ldap.rs	ldap-parser,rust/src/ldap/fields.rs	-	ldap	ldap,hooks,frames,sticky_buffers,record_lists	Message IDs, TCP frames, UDP detection and TLS transition
+parser	ldap	ldap.rs	ldap-parser,rust/src/ldap/fields.rs	-	ldap	ldap,hooks,frames,sticky_buffers,record_lists,paired_transactions	Message IDs, TCP frames, UDP detection and TLS transition
 parser	doh2	http2.rs,dns.rs,dns_eve.rs	rust/src/http2/parser.rs,rust/src/dns/parser.rs	zlib,zstd	h2,h2-firewall	frames,transport_modes	DNS transaction identity inside HTTP/2 streams
 parser	template	template.rs	rust/src/applayertemplate/parser.rs	-	link-events	inventory,hooks	Opt-in registration and coexistence with protocol plugins
 parser	rdp	rdp.rs	rust/src/rdp/parser.rs,rust/src/rdp/fields.rs	-	rdp	protocol,hooks	Connection negotiation and handoff to TLS

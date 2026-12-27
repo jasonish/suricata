@@ -243,9 +243,26 @@ PCAP logger no-alert case. Its stderr is under
 Do not count a release comparison as a passing sanitizer check.
 Check the runner output for skipped tests or disabled schema validation.
 Inspect paired output under `target/compare.*/{reference,rust}/`. The last
-complete comparison used `target/compare.NplyLy7q/`. Build outputs and
+complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-27 · SMTP transaction completion and shutdown
+
+- Local checkpoints on rust-rewrite/v1 include d8fa9e0c4b for parser
+  and rule work and ec3bf32115 for the initial passive SMTP correction.
+  The release C reference remains 1699232e2e with SV 4419875ec.
+- The v2417 paired run passed all 3,073 cases per side with no skips
+  or failures and 117 focused checks. See target/paired2417.log.
+  The later FTP, paired rule and SMTP tests bring the inventory to 120.
+- Send the final SMTP request hooks before an unacknowledged response
+  changes transaction progress. Preserve the server close order, the
+  outstanding peer inspection and the difference between an open stream
+  and a completed connection. All 3,584 synthetic SMTP flows matched.
+  The 70 SMTP SV cases, 622 protocol replays and 3,136 transaction bit
+  comparisons passed. The workspace now has 5,067 passing Rust tests.
+- Continue matching packet-alert-max across packet and application
+  signatures that share a delivery.
 
 ### 2026-12-27 · FTP upgrades, paired rules and inspection groups
 

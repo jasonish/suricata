@@ -129,6 +129,7 @@ pub(crate) struct State {
     frames: frames::Tracker,
     anomalies: Vec<&'static str>,
     eof_replies: Option<usize>,
+    exhausted_at_eof: bool,
     drained: bool,
     pipelining: bool,
     message_data: bool,
@@ -652,6 +653,11 @@ impl State {
         }
         if line.get(3) == Some(&b'-') { return }
         let Some((id, command)) = self.replies.pop_front() else {
+            // The first reply without a queued command is the
+            // welcome message, even on a command-first connection.
+            if !self.greeted && !line.starts_with(b"220") {
+                self.anomaly("INVALID_REPLY");
+            }
             self.greeted = true;
             return
         };
@@ -661,7 +667,6 @@ impl State {
         if id == self.id && matches!(command, Command::Chunk | Command::Last) && self.replies.is_empty() {
             self.remaining = 0;
         }
-        let awaiting_upgrade = self.replies.iter().any(|(i, cmd)| *i == id && matches!(cmd, Command::StartTls));
         let tx = if id == self.id { self } else {
             let Some(tx) = self.previous.iter_mut().find(|tx| tx.id == id) else { return };
             tx
@@ -677,13 +682,7 @@ impl State {
             }
             (Command::Chunk, _) => tx.progress[1] = 1,
             (Command::Body | Command::Last, _) => tx.progress[1] = 2,
-            (Command::Reset, b"250") if !awaiting_upgrade => {
-                // An inline reset reply completes the preceding request.
-                // Keep it available for the first packet of the next one.
-                tx.hook_pending[0] |= tx.settings.inline && tx.progress[0] != 2;
-                tx.progress = [2, 2];
-            }
-            (Command::Quit, b"221") => {
+            (Command::Reset, b"250") | (Command::Quit, b"221") => {
                 // A command-only exchange becomes complete in both
                 // directions on the response. Inline inspection has
                 // already visited the request at the earlier stage.
@@ -816,6 +815,11 @@ impl State {
                 self.entity.encoding.eq_ignore_ascii_case(b"quoted-printable")) {
             self.anomaly("MIME_LONG_ENC_LINE");
         }
+    }
+
+    fn exhausted_response(&self, data: &[u8]) -> bool {
+        self.frames.offset[1] == 0 && !self.greeted && !self.replied &&
+            !data.starts_with(b"220") && data.len() >= self.settings.response_depth
     }
 
     // The stream detector holds an unidentified short reply. Once
@@ -1001,27 +1005,23 @@ impl State {
     fn inspect(&mut self, flow: &mut Flow, delivery: Option<(usize, u64)>, rules: Selection<'_>,
                counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         self.inspect_frames(flow, delivery, rules, counts, output)?;
+        if self.exhausted_at_eof && !flow.detection.failed_response() {
+            flow.detection.fail_response();
+            output.detection_anomaly(flow, None, true, "smtp", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
+        }
         self.transactions(flow, delivery, rules, counts, output)
     }
 
     fn transactions(&mut self, flow: &mut Flow, delivery: Option<(usize, u64)>, rules: Selection<'_>,
                counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-        // Rank the rules before selecting the newest matching
-        // transaction. Stay eligible at the current, unfinished phase.
         if self.hooks {
-            for dir in 0..2 {
-                if delivery.is_some_and(|v| v.0 != dir) { continue }
-                let number = delivery.map(|v| v.1);
-                for rule in rules.smtp().filter(|r| r.header.smtp && r.plain_hook()) {
-                    self.hook(flow, number, dir, rule, counts, output)?;
-                    for tx in self.previous.iter_mut().rev() {
-                        tx.hook(flow, number, dir, rule, counts, output)?;
-                    }
-                }
-                // A request replayed when its reply identifies SMTP is
-                // still pending for inspection on the next client packet.
-                self.hook_pending[dir] = dir == 0 && std::mem::take(&mut self.replayed_request);
-                for tx in &mut self.previous { tx.hook_pending[dir] = false; }
+            if let Some((dir, number)) = delivery {
+                self.inspect_hooks(flow, dir, Some(number), rules, counts, output)?;
+            } else {
+                // During shutdown the request has already had its own
+                // pass, before the parser saw the remaining responses.
+                if !self.drained { self.inspect_hooks(flow, 0, None, rules, counts, output)?; }
+                self.inspect_hooks(flow, 1, None, rules, counts, output)?;
             }
         }
         if delivery.is_some_and(|d| d.0 == 1) {
@@ -1037,6 +1037,23 @@ impl State {
         }
         self.previous.retain(|tx| tx.pending() || self.frames.pending_response(tx));
         self.inspect_one(flow, delivery, rules, counts, output)
+    }
+
+    // Rank the rules before selecting the newest matching
+    // transaction. Stay eligible at the current, unfinished phase.
+    fn inspect_hooks(&mut self, flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_>,
+                     counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        for rule in rules.smtp().filter(|r| r.header.smtp && r.plain_hook()) {
+            self.hook(flow, number, dir, rule, counts, output)?;
+            for tx in self.previous.iter_mut().rev() {
+                tx.hook(flow, number, dir, rule, counts, output)?;
+            }
+        }
+        // A request replayed when its reply identifies SMTP is
+        // still pending for inspection on the next client packet.
+        self.hook_pending[dir] = dir == 0 && std::mem::take(&mut self.replayed_request);
+        for tx in &mut self.previous { tx.hook_pending[dir] = false; }
+        Ok(())
     }
 
     fn hook(&mut self, flow: &mut Flow, number: Option<u64>, dir: usize, rule: &Rule,
@@ -1187,7 +1204,14 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     // second FIN after the peer closed does not revisit the request.
     if !reverse && (!packet.payload.is_empty() || packet.header[13] & 4 != 0 ||
             packet.header[13] & 1 != 0 && flow.flags[1] & 1 == 0) {
+        // A reset or new client data can inspect an outstanding
+        // request hook. A FIN alone only moves the stream cursor.
+        state.hook_pending[dir] |= state.final_inspection.pending(dir) && state.progress[dir] == 2 &&
+            (packet.header[13] & 4 != 0 || !packet.payload.is_empty());
         state.final_inspection.inspect(dir);
+    }
+    if reverse && packet.header[13] & 5 != 0 && flow.flags[0] & 5 == 0 {
+        state.frames.server_closed_first = true;
     }
     state.frames.client_known = state.request_probe.is_some();
     let mut exhausted_response = false;
@@ -1215,9 +1239,14 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
             // Keep accepting replies while the truncated request is pending.
             state.at_depth = true;
         }
-        let inspect = if replay.inline { dir } else { 1 - dir };
+        // A reset ends the sender's stream. Its ACK does not deliver
+        // a pending response through the passive detection window.
+        let reset_probe = packet.header[13] & 4 != 0 && state.frames.offset[1] == 0 &&
+            state.request_probe == Some(true);
+        let inspect = if replay.inline || reset_probe { dir } else { 1 - dir };
         if (!state.at_depth || inspect == 1) && (replay.inline || packet.header[13] & 16 != 0) {
-            let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
+            let ack = (!replay.inline && !reset_probe)
+                .then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
             // Replay a previously unrecognized client prefix once the
             // acknowledged banner selects the SMTP parser.
             if state.client_first && inspect == 1 && flow.streams[1].as_ref().is_some_and(|s|
@@ -1241,14 +1270,17 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                             !greeting(data) && !data.get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"QUIT")) {
                         return 0
                     }
-                    exhausted_response = inspect == 1 && state.frames.offset[1] == 0 && !state.greeted &&
-                        !state.replied && !data.starts_with(b"220") && data.len() >= state.settings.response_depth;
+                    exhausted_response = inspect == 1 && state.exhausted_response(data);
                     state.receive(inspect, data)
                 });
             }
         }
     }
-    if replay.inline && std::mem::take(&mut state.request_complete) {
+    // Passive delivery on an ACK can complete the response while
+    // inspecting a request packet. A reset on that same side cannot
+    // release the response group. Inline completion runs on the reply.
+    if !replay.inline { state.final_inspection.inspect(dir); }
+    if std::mem::take(&mut state.request_complete) {
         state.final_inspection = crate::rules::FinalInspection::complete(rules, flow.ports[1], dir);
     }
     if !replay.inline && flow.flags.iter().all(|f| f & 5 == 1) &&
@@ -1299,6 +1331,9 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     state.frames.reset = packet.header[13] & 4 != 0;
     state.frames.final_ack = !state.frames.acknowledged_close && packet.header[13] & 0x17 == 0x10 &&
         flow.flags.iter().all(|f| f & 5 == 1);
+    if replay.inline && state.frames.final_ack && !reverse && state.progress[0] == 2 {
+        state.hook_pending[0] = true;
+    }
     state.frames.acknowledged_close |= replay.inline && state.frames.final_ack;
     if state.starttls && flow.detection.upgrading() {
         state.anomaly("FAILED_PROTOCOL_CHANGE");
@@ -1401,38 +1436,38 @@ pub(crate) fn inspect_transactions(flow: &mut Flow, reverse: bool, rules: Select
     Ok(())
 }
 
-fn drain_state(state: &mut State, flow: &mut Flow, counts: &mut Stats) {
-    // A short response still in protocol detection reaches the
-    // passive parser when the server closes the connection. An open
-    // stream at capture shutdown or a client reset leaves it pending.
-    let response_eof = flow.tcp_state == "closed" && flow.flags[1] & 5 != 0;
-    for dir in 0..2 {
-        if state.stopped { break }
-        if dir == 0 && state.at_depth { continue }
-        if let Some(stream) = &mut flow.streams[dir] {
-            // Both streams can deliver pending bytes at EOF. Keep reply
-            // direction while logging all transactions in ID order.
-            if dir == 1 { state.eof_replies = Some(state.anomalies.len()); }
-            stream.feed(None, |data| {
-                if dir == 1 && response_eof && !state.settings.inline && state.request_probe == Some(true) {
-                    state.feed(dir, data)
-                } else {
-                    state.receive(dir, data)
-                }
-            });
-            if state.stopped && !state.at_depth && state.progress != [2, 2] {
-                counts.smtp_errors += 1;
-                flow.parser_failure(counts, "smtp");
+fn drain_side(state: &mut State, flow: &mut Flow, counts: &mut Stats, dir: usize) {
+    if state.stopped || dir == 0 && state.at_depth { return }
+    if let Some(stream) = &mut flow.streams[dir] {
+        if dir == 1 { state.eof_replies = Some(state.anomalies.len()); }
+        // An open capture or a client reset leaves a short response
+        // with the probe. Inline only gets another delivery when the
+        // server initiated the close.
+        let response_eof = dir == 1 && flow.tcp_state == "closed" && flow.flags[1] & 5 != 0 &&
+            (!state.settings.inline || state.frames.server_closed_first);
+        stream.feed(None, |data| {
+            if dir == 1 && state.request_probe == Some(true) && state.exhausted_response(data) {
+                state.exhausted_at_eof = true;
             }
+            if response_eof && state.request_probe == Some(true) {
+                state.feed(dir, data)
+            } else {
+                state.receive(dir, data)
+            }
+        });
+        if state.stopped && !state.at_depth && state.progress != [2, 2] {
+            counts.smtp_errors += 1;
+            flow.parser_failure(counts, "smtp");
         }
     }
-    state.drained = true;
     if state.started { flow.transactions = state.id as u64 + 1; }
 }
 
 pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
     if let Some(mut state) = flow.smtp.take() {
-        drain_state(&mut state, flow, counts);
+        drain_side(&mut state, flow, counts, 0);
+        drain_side(&mut state, flow, counts, 1);
+        state.drained = true;
         flow.smtp = Some(state);
     }
 }
@@ -1440,13 +1475,20 @@ pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
 pub(crate) fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     if flow.action == Some(crate::rules::Action::Drop) { return Ok(()) }
     if let Some(mut state) = flow.smtp.take() {
-        if !state.drained { drain_state(&mut state, flow, counts); }
+        if !state.drained { drain_side(&mut state, flow, counts, 0); }
+        if state.hooks {
+            state.hook_pending[0] = true;
+            for tx in &mut state.previous { tx.hook_pending[0] = true; }
+            state.inspect_hooks(flow, 0, None, rules, counts, output)?;
+        }
+        if !state.drained { drain_side(&mut state, flow, counts, 1); }
+        state.drained = true;
         // At EOF the inspection engine revisits every unfinished
         // direction that had stream input, including shutdown after FIN.
         let server = state.frames.payload[1] || state.frames.offset[1] != 0 ||
             state.settings.inline && flow.flags[1] & 5 != 0;
-        state.hook_pending = [true, server];
-        for tx in &mut state.previous { tx.hook_pending = [true, server]; }
+        state.hook_pending = [false, server];
+        for tx in &mut state.previous { tx.hook_pending = [false, server]; }
         state.inspect(flow, None, rules, counts, output)?;
         flow.smtp = Some(state);
     }
@@ -1760,6 +1802,34 @@ STARTTLS
         assert_eq!(state.previous[0].progress, [2, 2]);
         assert_eq!(state.progress, [0, 0]);
         assert_eq!(state.replies.len(), 1);
+    }
+
+    #[test]
+    fn reset_completes_before_a_queued_upgrade() {
+        let mut state = State::default();
+        state.feed(0, b"EHLO local\r\nRSET\r\nSTARTTLS\r\n");
+        state.feed(1, b"250 OK\r\n250 OK\r\n");
+        assert_eq!(state.progress, [2, 2]);
+        assert!(state.request_complete);
+        assert!(!state.starttls);
+        state.feed(1, b"220 Ready\r\n");
+        assert!(state.starttls);
+    }
+
+    #[test]
+    fn first_unmatched_reply_is_the_server_welcome() {
+        let mut state = State::default();
+        state.feed(0, b"EHLO local\r\n");
+        state.feed(1, b"250 OK\r\n");
+        assert!(!state.greeted);
+        state.feed(1, b"250 OK\r\n");
+        assert!(state.greeted);
+        assert!(state.anomalies.contains(&"INVALID_REPLY"));
+        assert!(!state.stopped);
+        let mut normal = State::default();
+        normal.feed(1, b"220 Ready\r\n");
+        assert!(normal.greeted);
+        assert!(normal.anomalies.is_empty());
     }
 
     #[test]
