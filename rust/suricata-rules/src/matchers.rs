@@ -36,7 +36,7 @@ pub enum Matcher {
 }
 
 fn basename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+    path.rsplit(std::path::is_separator).next().unwrap_or(path)
 }
 
 impl Matcher {
@@ -316,6 +316,14 @@ mod test {
         assert!(!matches("group:trojan"));
         assert!(matches("filename: */malware.rules"));
         assert!(!matches("filename: malware.rules"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn test_group_of_local_file() {
+        let rule = Rule::parse(RULE, Some(r"\\?\C:\rules\local.rules")).unwrap();
+        let matcher = Matcher::parse("group:local.rules").unwrap();
+        assert!(matcher.is_match(&rule.unwrap()));
     }
 
     #[test]
