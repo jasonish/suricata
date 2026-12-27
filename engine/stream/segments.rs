@@ -57,10 +57,13 @@ impl Budget {
     pub(crate) fn track_segment(&self, flow: &mut Flow, dir: usize, p: &Packet,
                                 depth: usize, different: bool, counts: &mut Stats) -> bool {
         let flags = p.header[13];
-        // Only Fast Open can queue SYN data. A repeated FIN in the
-        // terminal states and a rejected CLOSE_WAIT retransmission
-        // do not insert a new segment into the reassembly tree.
+        // Packet rules can see payload even when the TCP state handler
+        // did not queue it. A reset can reopen an earlier state, but a
+        // session that stays closed cannot accept more stream data.
         if p.payload.is_empty() || flags & 4 != 0 || flow.ssh.as_ref().is_some_and(|s| s.detect_end) ||
+                flow.tcp_state == "none" ||
+                flow.session.previous == Some("closed") && flow.tcp_state == "closed" ||
+                flow.tcp_state == "syn_sent" && flags & 2 == 0 ||
                 flags & 2 != 0 && (!flow.session.fast_open || flow.session.ignored_syn_data) ||
                 flow.session.repeated_fin(flags) ||
                 flow.session.stopped[dir] || flow.progress[dir].at_depth() {

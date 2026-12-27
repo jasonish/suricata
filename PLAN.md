@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · TCP reuse and worker cleanup
+
+- Queue a replaced tuple for post-packet cleanup and keep its reservations
+  during admission. Do not allocate descriptors for a TCP session that
+  never started, remains in SYN_SENT without Fast Open or stayed closed.
+  The v2503 window suite passed 1,408 pairs. See the latest C control
+  and broader zero-preallocation comparison in engine/ACCEPTANCE.md.
+
 ### 2026-12-27 · Repeated handshakes and SSH failure accounting
 
 - A longer flow lifetime can keep an earlier connection active during a

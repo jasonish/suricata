@@ -61,10 +61,11 @@ def application_windows(reference, rust, root):
     # finishes. Exercise both consumers with and without detection, and
     # compare the packet logging the transaction as well as the counters.
     cases = (
-        "firewall/app-layer-protocol-unknown-tls-boundary",
+        "bug-4571-05", "firewall/app-layer-protocol-unknown-tls-boundary",
         # With long timeouts the next handshake lands on an established tuple.
         "firewall/xbits-track-tx-after-firewall-exit", "http2-brotli-large",
-        "imap", "mime/mime-dec-parse-full-msg-test01", "nfs-size-limit-zero",
+        "imap", "issue-3341-tcphdr-01", "mime/mime-dec-parse-full-msg-test01",
+        "nfs-size-limit-zero",
         "nfs3-inorder-partial-completion", "nfs3-ooo-fill-completion",
         "nfs3-ooo-padded-ooo-write-recovery", "nfs3-split-inside-fill-completion",
         "nfs3-straddle-fill-completion", "rdp-protocol", "rfb-partial-tx",
@@ -76,8 +77,9 @@ def application_windows(reference, rust, root):
         "ssh-hassh", "ssh-hassh-reassembled", "ssh-ids-drop-after-ready-failure",
         "ssh-long-banner-event", "ssh-lua-state-invalid-banner",
         "ssh-lua-state-invalid-record", "ssh-newkeys",
-        "tls-too-many-sans", "tls/tls13-draft14", "tls/tls13-draft18",
-        "tls/tls13-draft19",
+        "tcp-fastopen-10-syn-data-ignore", "tls-too-many-sans",
+        "tls/tls-sni-renegotiation-terminality", "tls/tls13-draft14",
+        "tls/tls13-draft18", "tls/tls13-draft19", "util-action-tests/util-action-03",
     )
     configs = []
     for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb"):

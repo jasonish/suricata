@@ -105,14 +105,20 @@ fn reset_before_synack_uses_peer_sequence() {
     assert_eq!(c.send(1, 2222, 0, 4).tcp_state, "syn_sent");
     let frame = crate::legacy::tcp_frame(80, 0, 3333, 0, 2, b"");
     let retry = Packet::decode(101, &frame, false).unwrap();
-    assert!(c.table.reused(&retry).is_none());
+    assert!(!c.table.defer_reuse(&retry));
     assert_eq!(c.track(&frame).packets, [2, 1]);
     assert_eq!(c.send(1, 4444, 3334, 18).tcp_state, "syn_recv");
 
     let mut c = Conversation::new(&[]);
     c.send(0, 1111, 0, 2);
     assert_eq!(c.send(1, 0, 1112, 20).tcp_state, "closed");
-    assert!(c.table.reused(&retry).is_some());
+    assert!(c.table.defer_reuse(&retry));
+    assert_eq!(c.track(&frame).packets, [1, 0]);
+    assert_eq!(c.table.session_counts().reused, 0);
+    let retired = c.table.local_timeout().unwrap();
+    assert_eq!(retired.reason, "tcp_reuse");
+    assert_eq!(retired.packets, [1, 1]);
+    assert!(!c.table.has_local_timeouts());
 }
 
 #[test]
@@ -125,7 +131,7 @@ fn closed_tuple_repeats_use_the_state_before_packet_processing() {
     // Repeated SYN with the same sequence number stays on this flow.
     let syn = crate::legacy::tcp_frame(80, 0, 1111, 0, 2, b"");
     let retry = Packet::decode(101, &syn, false).unwrap();
-    assert!(c.table.reused(&retry).is_none());
+    assert!(!c.table.defer_reuse(&retry));
     assert!(c.track(&syn).packet_established());
     assert!(c.send(1, 0, 1112, 20).packet_established());
 }

@@ -4297,3 +4297,29 @@ three sessions and no drops on this replay. Preserve both scenarios.
 The C established-state diagnostic compares the bare SYN ACK field
 to the initial sequence number. Use the same test when selecting the
 stream event.
+
+### TCP reuse and worker cleanup · 2026-12-27
+
+With C `1699232e2e` and SV `4419875ec` on Linux x86_64,
+`target/sgfull2503-segment_pool.log` passed 197 setup checks, 1,408
+pairs and 901,746 records on 44 captures. Rust passed 5,089 tests and
+strict Clippy. At v2501, the worker change passed check_flow.py, flow
+maintenance, memory and reporting, 776 exception pairs, 153 expected
+startup errors and 34 TCP counter comparisons. The earlier v2500
+stream boundary and action checks passed 454 and 744 pairs.
+
+An additional local sweep used 1,469 inputs with TCP descriptors and
+under 20,000 packets, 86,400-second TCP timeouts, zero segment
+preallocation and detection off. Compare both modes of replay_corpus
+APPLICATIONS. All 2,938 pairs matched inline counters where applicable.
+The strict event comparison flagged 21 pairs across 144,726 C and
+144,727 Rust records. These include one extra passive HTTP file record
+on transform-base64-7296 and time or retirement differences. Residual
+counter differences include PostgreSQL cancellation, segment pool,
+cache and reassembly consumption. See `target/nosp2503.jsonl`.
+
+The independent repeat in `target/varstock2490control.json` compared
+1,264,274 and 1,264,255 C events on all 3,386 C passes. It had 157
+strict flags and 92 after projection. Of 61 projected C/Rust flags,
+55 involve cases also flagged by this control. This is case overlap
+only. Keep the individual field, order and relationship checks.

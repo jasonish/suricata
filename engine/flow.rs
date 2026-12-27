@@ -1102,11 +1102,16 @@ impl Table {
         self.deadlines.first().copied().into_iter().chain(self.datagrams.first()).min()
     }
 
-    fn remove_key(&mut self, key: &Key, removal: Removal) -> Option<Flow> {
+    fn detach_full(&mut self, key: &Key) -> Option<Box<Flow>> {
         if self.active == Some(*key) { self.active = None; }
-        let mut flow = if let Some(f) = self.flows.remove(key) {
-            self.cached -= usize::from(f.cached);
-            self.deadlines.remove(&(f.scheduled, *key));
+        let flow = self.flows.remove(key)?;
+        self.cached -= usize::from(flow.cached);
+        self.deadlines.remove(&(flow.scheduled, *key));
+        Some(flow)
+    }
+
+    fn remove_key(&mut self, key: &Key, removal: Removal) -> Option<Flow> {
+        let mut flow = if let Some(f) = self.detach_full(key) {
             *f
         } else {
             self.datagrams.remove(key)?
@@ -1182,18 +1187,23 @@ impl Table {
         Some(flow)
     }
 
-    pub fn reused(&mut self, p: &Packet) -> Option<Flow> {
-        if p.proto != Protocol::Tcp || p.header[13] & 0x17 != 2 { return None }
+    pub fn defer_reuse(&mut self, p: &Packet) -> bool {
+        if p.proto != Protocol::Tcp || p.header[13] & 0x17 != 2 { return false }
         let key = Key::new(p, self.policy.vlan, self.policy.recursion);
-        let prior = self.flows.get(&key)?;
+        let Some(prior) = self.flows.get(&key) else { return false };
         let same_dir = (prior.src, prior.ports[0]) == (p.src, p.ports[0]);
         let seq = u32::from_be_bytes(p.header[4..8].try_into().unwrap());
         if !(same_dir && prior.session.ignored_syn_data) &&
                 (!matches!(prior.tcp_state, "last_ack" | "time_wait" | "closed") ||
                 (same_dir && prior.progress[0].isn() == Some(seq))) {
-            return None
+            return false
         }
-        self.remove_key(&key, Removal::Worker("tcp_reuse"))
+        // Keep the old session and its reservations until the worker
+        // has processed the packet that replaces this tuple.
+        let old = self.detach_full(&key).unwrap();
+        self.rows.remove(old.public_id, &key, false, true);
+        self.local.push_back(compact::Timeout::reused(old));
+        true
     }
 
     /// A child verdict can also be logged on the outer UDP packet.

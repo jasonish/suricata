@@ -127,22 +127,28 @@ impl Timeout {
         if let Some(pair) = Pair::from_key(key).filter(|_| eligible(&flow)) {
             Self(Stored::Compact(Box::new((pair, Datagram::pack(pair, &mut flow)))))
         } else {
+            flow.reason = "timeout";
             Self(Stored::Full(flow))
         }
+    }
+
+    pub(super) fn reused(mut flow: Box<Flow>) -> Self {
+        flow.reason = "tcp_reuse";
+        Self(Stored::Full(flow))
     }
 
     pub(super) fn compact(&self) -> bool { matches!(self.0, Stored::Compact(_)) }
 
     pub(super) fn finish(self) -> Flow {
-        let mut flow = match self.0 {
+        match self.0 {
             Stored::Full(flow) => *flow,
             Stored::Compact(entry) => {
                 let (pair, datagram) = *entry;
-                datagram.expand(pair)
+                let mut flow = datagram.expand(pair);
+                flow.reason = "timeout";
+                flow
             }
-        };
-        flow.reason = "timeout";
-        flow
+        }
     }
 }
 

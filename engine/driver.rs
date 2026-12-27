@@ -2086,12 +2086,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
             }
             if batch_timeouts { flows.expire_row(&packet, time); }
-            let prior = flows.reused(&packet);
-            let reused = prior.is_some();
-            let admission = if reused { Ok(prior) } else { flows.reserve(&packet, time) };
+            let reused = flows.defer_reuse(&packet);
+            let admission = flows.reserve(&packet, time);
             let admitted = admission.is_ok();
             if let Ok(Some(evicted)) = admission {
-                if !reused { counts.flow_forced += 1; }
+                counts.flow_forced += 1;
                 finish(evicted, &clock, &replay, control.firewall.as_ref(), &mut control.hosts, all_rules, &mut counts, output)?;
             }
             let mut reject = None;
