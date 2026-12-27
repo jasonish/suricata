@@ -22,7 +22,7 @@ parser	dhcp	dhcp.rs	rust/src/dhcp/parser.rs	-	dhcp	protocol,hooks	Option lists, 
 parser	sip	sip.rs,sdp.rs	rust/src/sip/parser.rs,rust/src/sdp/parser.rs	-	sip	protocol,frames,sticky_buffers,record_lists,paired_transactions	UDP and stream boundaries, SDP media sections
 parser	rfb	rfb.rs	rust/src/rfb/parser.rs,rust/src/rfb/native.rs	-	rfb	protocol,frames,sticky_buffers,record_lists,probe_ports	Negotiation state, security result and server metadata
 parser	mqtt	mqtt.rs	rust/src/mqtt/parser.rs,rust/src/mqtt/keywords.rs	-	mqtt	protocol,frames,sticky_buffers,record_lists	Version-specific properties and pending message limits
-parser	pgsql	pgsql.rs	rust/src/pgsql/parser.rs,rust/src/pgsql/progress.rs	-	pgsql	protocol,frames,sticky_buffers,record_lists	Startup, negotiation, pipelining and progress
+parser	pgsql	pgsql.rs	rust/src/pgsql/parser.rs,rust/src/pgsql/progress.rs	-	pgsql	protocol,frames,sticky_buffers,record_lists,pgsql_delivery	Startup, negotiation, pipelining and progress
 parser	telnet	telnet.rs	rust/src/telnet/parser.rs	-	telnet	protocol,hooks	Negotiation and command boundaries
 parser	websocket	websocket.rs	rust/src/websocket/parser.rs	zlib	websocket	protocol,frames,sticky_buffers,record_lists	HTTP upgrade, message fragments and compression limits
 parser	ldap	ldap.rs	ldap-parser,rust/src/ldap/fields.rs	-	ldap	ldap,hooks,frames,sticky_buffers,record_lists,paired_transactions,probe_ports	Message IDs, TCP frames, UDP detection and TLS transition

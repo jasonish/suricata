@@ -1258,6 +1258,13 @@ PostgreSQL, TLS, alert and anomaly records including transactions, ports
 and signature IDs. Worker scheduling can change the timestamp on stream
 events at flow timeout. See compare.py for the exact projection.
 
+check_pgsql_delivery.py compares 172 offline replays of simple queries,
+split messages, replies, terminal commands and pipelining. It checks
+registration on the default and configured ports and the relationship
+between stream frames and incomplete transaction logs. Passive close can
+deliver a final response on the wire after the last stream frame. An
+unanswered query stays pending until the timeout packet.
+
 check_hashing.py replays TLS, SMTP and files with and without
 --disable-hashing. It compares EVE excluding stats and maps flow IDs in
 order of appearance. Optional file hashes, JA3 and email hashes disappear.

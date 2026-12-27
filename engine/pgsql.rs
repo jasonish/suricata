@@ -34,14 +34,14 @@ pub struct Settings {
 impl Settings {
     pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<Option<Self>> {
         let get = |key| config.get(&format!("app-layer.protocols.pgsql.{key}")).map(String::as_str);
-        let enabled = get("enabled");
-        if !matches!(enabled, Some("yes" | "true" | "1" | "detection-only")) { return Ok(None) }
+        let mode = crate::config::transports(config, "pgsql")?[1];
+        if !mode.enabled() { return Ok(None) }
         Ok(Some(Self {
             max_tx: get("max-tx").unwrap_or("1024").parse::<u32>()? as usize,
             max_responses: get("max-responses").and_then(|v| v.parse().ok())
                 .filter(|v| (21..=64).contains(v)).unwrap_or(64),
             depth: crate::config::size::parser_depth(config, "pgsql")?.unwrap_or(0),
-            detect_only: enabled == Some("detection-only"),
+            detect_only: mode == crate::config::ParserMode::Detect,
         }))
     }
 }
@@ -126,7 +126,6 @@ pub struct PgsqlState {
     retired: Option<PgsqlTransaction>,
     guess_tx: bool,
     stopped: bool,
-    inline: bool,
     gap: [bool; 2],
 }
 
@@ -142,7 +141,7 @@ impl PgsqlState {
     fn new(settings: Settings) -> Self {
         Self { settings, raw_ready: false, state_progress: PgsqlStateProgress::IdleState, transactions: VecDeque::new(),
             tx_id: 0, pending: Default::default(), detected: false, identified: [false; 2], final_inspection: Default::default(), retired: None, guess_tx: false,
-            stopped: false, inline: false, gap: [false; 2] }
+            stopped: false, gap: [false; 2] }
     }
 
     pub(crate) fn identified(&self, side: usize) -> bool {
@@ -154,7 +153,7 @@ impl PgsqlState {
     }
 
     pub(crate) fn unfinished(&self) -> bool {
-        self.transactions.iter().any(|tx| !tx.logged)
+        self.transactions.iter().any(|tx| !tx.logged || tx.tx_res_state < PgsqlTxProgress::Done)
     }
 
     fn probe(dir: usize, bytes: &[u8]) -> bool {
@@ -345,17 +344,8 @@ impl PgsqlState {
             if dir == 0 { tx.inspected = true; }
             tx.checked[direction] = tx.events.len();
         }
-        let eof = number.is_none() || !self.inline && flow.state() == "closed";
-        // An incomplete request can survive a TCP gap. It must not
-        // delay logging completed responses to subsequent requests.
-        for tx in &mut self.transactions {
-            if number.is_some() && tx.incomplete_error() { continue }
-            if tx.tx_res_state < PgsqlTxProgress::Done && !eof { continue }
-            if !tx.logged {
-                output.pgsql(Event { flow, tx, number, rule: None, reverse: false, payload: &[] })?;
-                tx.logged = true;
-            }
-        }
+        let eof = number.is_none();
+        self.log(flow, number, eof, output)?;
         let hooks = rules.iter().any(|r| r.header.pgsql && r.hook().is_some());
         while self.transactions.front().is_some_and(|tx| tx.logged &&
                 (!hooks || eof || tx.hook_done == [true; 2]) &&
@@ -366,6 +356,30 @@ impl PgsqlState {
         }
         Ok(())
     }
+
+    fn log(&mut self, flow: &Flow, number: Option<u64>, eof: bool, output: &mut impl Sink) -> io::Result<()> {
+        // An incomplete request can survive a TCP gap. It must not
+        // delay logging completed responses to subsequent requests.
+        for tx in &mut self.transactions {
+            if number.is_some() && tx.incomplete_error() { continue }
+            if tx.tx_res_state < PgsqlTxProgress::Done && !eof { continue }
+            if !tx.logged {
+                output.pgsql(Event { flow, tx, number, rule: None, reverse: false, payload: &[] })?;
+                tx.logged = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+// A final passive ACK delivers peer EOF after the client's stream
+// frame. If the server never spoke, wait for a synthetic EOF instead.
+pub(crate) fn response_eof(flow: &mut Flow, number: u64, output: &mut impl Sink) -> io::Result<()> {
+    if let Some(mut state) = flow.pgsql.take() {
+        if state.identified[1] { state.log(flow, Some(number), true, output)?; }
+        flow.pgsql = Some(state);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -375,7 +389,6 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
         Box::new(PgsqlState::new(settings))
     });
     let dir = usize::from(reverse);
-    state.inline = replay.inline;
     state.guess_tx = replay.guess_tx;
     state.retired = None;
     if !state.stopped && (!settings.detect_only || !state.detected) {
@@ -389,8 +402,12 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
             state.identified[dir] = true;
             if !state.detected {
                 state.detected = true;
-                counts.pgsql_flows += 1;
-                if settings.detect_only { flow.streams = [None, None]; }
+                if settings.detect_only {
+                    counts.pgsql_flows += 1;
+                    flow.streams = [None, None];
+                } else {
+                    flow.detection.defer_counter(crate::app_proto::App::Pgsql);
+                }
             }
         }
     }
@@ -420,6 +437,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
             Some(std::mem::take(&mut state.pending[dir]))
         } else { None };
         if state.state_progress == PgsqlStateProgress::Finished {
+            // The next parser will own the deferred counter slot.
+            flow.detection.count_pending(counts);
             flow.pgsql_tls = true;
             state.inspect(flow, dir, None, rules, counts, output)?;
             flow.transactions = 0;
@@ -434,12 +453,18 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
     Ok(())
 }
 
-pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub(crate) fn drain(flow: &mut Flow) {
     if let Some(mut state) = flow.pgsql.take().filter(|s| s.detected) {
         for dir in 0..2 {
             state.pending[dir].clear();
             state.replay(flow, dir, None, false, 0);
         }
+        flow.pgsql = Some(state);
+    }
+}
+
+pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if let Some(mut state) = flow.pgsql.take() {
         state.inspect(flow, 1, None, rules, counts, output)?;
         flow.pgsql = Some(state);
     }
@@ -473,6 +498,18 @@ mod tests {
             ("app-layer.protocols.pgsql.max-responses".into(), "20".into()),
         ]);
         assert_eq!(Settings::load(&config).unwrap().unwrap().max_responses, 64);
+    }
+
+    #[test]
+    fn transport_registration_overrides_default_mode() {
+        let mut config = BTreeMap::from([
+            ("app-layer.protocols.pgsql.tcp.enabled".into(), "detection-only".into()),
+            ("app-layer.protocols.pgsql.detection-ports.dp".into(), "[15432,15433]".into()),
+        ]);
+        assert!(Settings::load(&config).unwrap().unwrap().detect_only);
+        config.insert("app-layer.protocols.pgsql.enabled".into(), "yes".into());
+        config.insert("app-layer.protocols.pgsql.tcp.enabled".into(), "no".into());
+        assert!(Settings::load(&config).unwrap().is_none());
     }
 
     #[test]

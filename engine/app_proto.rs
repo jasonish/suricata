@@ -313,6 +313,7 @@ impl Detection {
     pub(crate) fn count_pending(&mut self, counts: &mut crate::driver::Stats) {
         match std::mem::take(&mut self.pending_counter) {
             App::Tls => counts.tls += 1,
+            App::Pgsql => counts.pgsql_flows += 1,
             App::Rdp => counts.rdp_flows += 1,
             App::Ldap => counts.ldap_flows[1] += 1,
             App::Rfb => counts.rfb_flows += 1,
@@ -423,6 +424,7 @@ pub struct TcpProbes {
     pub smb: Probe,
     pub mqtt: Probe,
     pub smtp: Probe,
+    pub pgsql: Probe,
     pub dns: Probe,
     others: Vec<Probe>,
     midstream: bool,
@@ -439,7 +441,7 @@ impl TcpProbes {
                 ("smtp", "25,465"), ("imap", "143"),
                 ("krb5", "88"), ("pop3", "110"), ("ldap", "389,3268"), ("telnet", "23"),
                 ("nfs", "2049"), ("rdp", "3389"), ("enip", "44818"),
-                ("modbus", ""), ("dnp3", ""), ("pgsql", ""),
+                ("modbus", ""), ("dnp3", ""),
             ] {
                 let ports = Probe::load(config, name, "tcp", default)?;
                 if ports.enabled() { others.push(ports); }
@@ -452,6 +454,9 @@ impl TcpProbes {
             smb: Probe::load(config, "smb", "tcp", "445")?,
             mqtt: Probe::load(config, "mqtt", "tcp", "1883")?,
             smtp: Probe::load(config, "smtp", "tcp", "25,465")?,
+            pgsql: if crate::config::transports(config, "pgsql")?[1].enabled() {
+                Probe::load(config, "pgsql", "tcp", "5432")?
+            } else { Probe::default() },
             dns: dns.clone(), others, midstream,
         })
     }
@@ -470,7 +475,7 @@ impl TcpProbes {
     // parsers. With midstream detection enabled they also try the peer
     // direction before releasing the original stream to the parser.
     pub(crate) fn retry_request(&self, flow: &Flow) -> bool {
-        self.midstream && [&self.http2, &self.ftp, &self.dns, &self.smb, &self.mqtt, &self.tls].into_iter()
+        self.midstream && [&self.http2, &self.ftp, &self.dns, &self.smb, &self.mqtt, &self.tls, &self.pgsql].into_iter()
             .chain(&self.others).any(|probe| probe.accepts(flow))
     }
 
@@ -487,7 +492,7 @@ impl TcpProbes {
         }
         if !flow.session.midstream || flow.syn_ack.is_some() { return true }
         let mut inverse = false;
-        for probe in [&self.http2, &self.ftp, &self.dns, &self.smb, &self.mqtt, &self.tls].into_iter().chain(&self.others) {
+        for probe in [&self.http2, &self.ftp, &self.dns, &self.smb, &self.mqtt, &self.tls, &self.pgsql].into_iter().chain(&self.others) {
             if probe.accepts(flow) { return true }
             inverse |= probe.direction(flow.dst, flow.src, [flow.ports[1], flow.ports[0]]);
         }
@@ -906,7 +911,7 @@ mod tests {
         d.count_pending(&mut counts);
         assert_eq!(counts.tls, 1);
 
-        for app in [App::Rdp, App::Rfb] {
+        for app in [App::Rdp, App::Rfb, App::Ldap, App::Pgsql] {
             let mut d = Detection { current: app, sides: [app, App::Unknown], ..Default::default() };
             d.defer_counter(app);
             d.account_tcp(&mut counts);
@@ -914,6 +919,7 @@ mod tests {
             d.count_pending(&mut counts);
         }
         assert_eq!((counts.rdp_flows, counts.rfb_flows), (1, 1));
+        assert_eq!((counts.ldap_flows, counts.pgsql_flows), ([0, 1], 1));
 
         let mut d = Detection::default();
         d.defer_counter(App::Smtp);

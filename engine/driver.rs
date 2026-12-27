@@ -1048,7 +1048,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     // Some inline request-only sessions retire every transaction
     // before the last ACK. No EOF packet resolves the unused peer.
     let one_sided = (replay.inline || flow.flags.iter().any(|flags| flags & 4 != 0)) &&
-        (flow.ldap.is_some() || flow.rdp.is_some() || flow.rfb.is_some());
+        (flow.ldap.is_some() || flow.rdp.is_some() || flow.rfb.is_some() || flow.pgsql.is_some());
     let missing_peer = (one_sided || replay.inline && (flow.krb.is_some() || flow.dns.is_some() ||
         flow.dnp3.is_some())) && !flow.needs_reassembly();
     flow.vars.packet = None;
@@ -1247,7 +1247,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         counts.http_errors += u64::from(http.parser_error);
     }
     crate::mqtt::finish(&mut flow, selected, counts, output)?;
-    crate::pgsql::finish(&mut flow, rules, counts, output)?;
+    crate::pgsql::drain(&mut flow);
     crate::rdp::finish(&mut flow, rules, counts, output)?;
     // The reassembly policy can terminate an inline flow before a
     // transaction completes. There is no timeout packet to deliver
@@ -1274,6 +1274,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             output.complete_packet()?;
         }
     }
+    crate::pgsql::finish(&mut flow, rules, counts, output)?;
     // An unresolved leading hole has no parser cursor to advance.
     // A normal EOF revisits it once after the last ACK, or for the
     // first time in inline mode where the ACK carried no payload.
@@ -2938,7 +2939,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                              flow.tls.is_none() && crate::dcerpc::tcp_probe(prefix))) {
                         crate::dcerpc::packet(flow, &packet, *reverse, &replay, rules, &mut counts, output)?;
                     } else if let Some(settings) = pgsql.filter(|_| !flow.pgsql_tls && (flow.pgsql.is_some() ||
-                            (flow.ports[1] == 5432 && !prefix.is_empty()))) {
+                            (!prefix.is_empty() && replay.probes.pgsql.accepts(flow)))) {
                         crate::pgsql::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
                     } else if let Some(settings) = rdp.as_ref().filter(|s| flow.rdp.is_some() ||
                             (flow.tls.is_none() && flow.http.is_none() && s.detect(flow, prefix))) {
@@ -3303,6 +3304,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         rules, &mut counts, output)?;
                 } else if packet.proto == Protocol::Tcp && (replay.log_frames || budget.has_frame_rules()) {
                     crate::frames::implicit_packet(flow, usize::from(*reverse), rules, &mut counts, output)?;
+                }
+                if flow.pgsql.is_some() && !inline && !*reverse && packet.header[13] & 4 == 0 &&
+                        crate::frames::closes(flow, &packet) {
+                    crate::pgsql::response_eof(flow, counts.packets, output)?;
                 }
                 // UDP registers the first probe result even if the reply
                 // later identifies a protocol. TCP waits for probe exhaustion.

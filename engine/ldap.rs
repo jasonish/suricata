@@ -700,6 +700,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         if tcp && state.upgrade {
             // StartTLS retires LDAP on a pair of detection packets before
             // the TLS parser gets the next bytes, regardless of direction.
+            flow.detection.count_pending(counts);
             state.settings = None;
             for side in [false, true] {
                 state.inspect(flow, side, None, rules, counts, output)?;

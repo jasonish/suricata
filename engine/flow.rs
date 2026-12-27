@@ -1253,7 +1253,7 @@ impl Table {
                     })) || (p.proto == Protocol::Tcp &&
                     (p.header[13] & 0x12 == 0x12 ||
                      (self.policy.dcerpc[1].enabled() && p.header[13] & 2 == 0 && crate::dcerpc::response(p.payload)) ||
-                     (self.policy.pgsql.is_some() && p.ports[0] == 5432 && p.ports[1] != 5432) ||
+                     (self.policy.probes.pgsql.response(p, true) && p.ports[0] != p.ports[1]) ||
                      (self.policy.rfb.is_some() && crate::rfb::probe(p.payload)) ||
                      self.policy.nfs[1].as_ref().is_some_and(|s| s.ports.response(p, true) && p.ports[0] != p.ports[1] &&
                          crate::nfs::probe_rpc_reply(p.payload) >= 0) ||

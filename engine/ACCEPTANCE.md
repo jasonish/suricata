@@ -4089,3 +4089,21 @@ were used for the following comparisons.
   worker inspection in both directions. Detection-only sessions release
   the initial probe bytes without parsing them again at shutdown.
   All 5,075 Rust tests and strict Clippy passed.
+
+### 2026-12-27 · PostgreSQL and StartTLS (v2460–2463)
+
+- On 1699232e2e and SV 4419875ec, target/compare.CdxAr7wA passed
+  3,073 cases per engine before the separate application counter
+  comparison found the missing LDAP flow count on
+  ldap-starttls-client-hello. The LDAP group also missed one in
+  ldap-starttls. The new TLS parser could overwrite a deferred count
+  from the retiring parser. Count that protocol before handing off.
+  Both groups and PostgreSQL passed 71 cases and 41 counter trees on
+  the corrected build.
+- check_pgsql_delivery.py matched 172 comparisons with 204 transaction
+  logs, 252 frames and 1,032 flows, including configured port aliases
+  and lists, startup without a reply and incomplete pipelined queries.
+  PostgreSQL implicit frames matched 9,687 records in 432 replays.
+  Compare all logged fields with the usual flow ID labels and per-flow
+  shutdown ordering. The v2462 packet comparison matched 256,040
+  alerts and 1,186 flows in 622 replays.

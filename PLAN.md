@@ -247,6 +247,18 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · PostgreSQL and StartTLS
+
+- v2459 (ab6a46bdad) passed 3,073 SV cases per engine. The subsequent
+  comparison found two missing LDAP counters on StartTLS. Commit the
+  original protocol count before the TLS parser takes over. All 71
+  cases in change, LDAP and PostgreSQL passed, including counters in
+  41 logs. Keep the full paired check.
+- v2463 adds a PostgreSQL port and shutdown check to the inventory
+  (124 scripts). Incomplete transactions wait for the peer EOF and
+  stream frames. The 172 comparisons passed along with 432 PostgreSQL
+  stream replays.
+
 ### 2026-12-27 · Application ports and transport counters
 
 - v2459 passed 5,075 Rust tests, strict Clippy and 716 new comparisons
