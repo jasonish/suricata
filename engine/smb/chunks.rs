@@ -107,13 +107,20 @@ impl Chunks {
         self.queued.check(read, limit.queue, offset, len).err()
     }
 
-    pub fn append(&mut self, offset: u64, bytes: &[u8], read: bool, limit: Limits) -> Option<&'static str> {
+    #[cfg(test)]
+    fn append(&mut self, offset: u64, bytes: &[u8], read: bool, limit: Limits) -> Option<&'static str> {
+        self.append_part(offset, offset, bytes, read, limit)
+    }
+
+    pub fn append_part(&mut self, origin: u64, offset: u64, bytes: &[u8], read: bool,
+                       limit: Limits) -> Option<&'static str> {
         if self.stopped || bytes.is_empty() { return None }
         let end = self.data.len() as u64;
         let used = &self.budget.0;
-        if let Some(event) = self.check(offset, bytes.len(), read, limit) { return Some(event) }
+        let start = self.queued.part_start(origin, offset);
+        if let Some(event) = self.check(start, bytes.len(), read, limit) { return Some(event) }
         let mut retained = used.get();
-        if let Err(event) = self.queued.append(&mut self.data, offset, bytes, &mut retained, MAX_BYTES) {
+        if let Err(event) = self.queued.append_part(&mut self.data, start, offset, bytes, &mut retained, MAX_BYTES) {
             self.stopped = true;
             return Some(event)
         }

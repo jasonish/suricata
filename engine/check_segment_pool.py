@@ -237,8 +237,12 @@ def application_windows(reference, rust, root):
         sparse = product(("http2-table-overflow",), (root / "app-16kb.yaml", root / "app-64kb.yaml"),
                          (False,), (None, empty))
         doh2 = product(("dns-over-http2-post",), (root / "app-4kb.yaml",), (False,), (None, empty))
+        # Start the file transaction on a partial out-of-order
+        # chunk and keep its final log pending across a lost tail.
+        queued = product(("smb1-ooo-gap-queue", "smb1-ooo-read-queue"),
+                         (root / "app-8kb.yaml",), (False, True), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
-                       final, proxy, icmp, h2, gaps, sparse, doh2)
+                       final, proxy, icmp, h2, gaps, sparse, doh2, queued)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Fragmented SMB file queues
+
+- v2586 matched the two 8 KiB SMB1 transfers across both modes
+  and both rule profiles. Keep one queue entry per declared chunk
+  across fragments and wait for worker EOF on a lost tail.
+- Across 742 SMB pairs per rule profile, 26 passive counter flags
+  remain in each. The segment checks matched 201 comparisons and
+  2,280 window pairs. All 5,110 unit tests and strict Clippy passed.
+
 ### 2026-12-27 · HTTP/2 stream gaps and sparse regions
 
 - v2583 matched 952 HTTP/2 and DNS-over-HTTP/2 pressure pairs,

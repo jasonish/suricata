@@ -434,7 +434,7 @@ impl Files {
     }
 
     fn data(&mut self, r: &Record, packet: &mut Inspection<'_, impl Sink>, dialect: Option<&str>,
-            handle: Handle, offset: u64, bytes: &[u8]) -> io::Result<()> {
+            handle: Handle, (offset, declared): (u64, usize), bytes: &[u8]) -> io::Result<()> {
         let read = r.status.is_some();
         if r.version == 2 && r.command == 9 && !read {
             self.remember(r, handle);
@@ -468,19 +468,31 @@ impl Files {
                 sids: Vec::new(), event: None, event_count: 0, inspected: 0, magic: None, reserved: None, gap_end: None, closed_read: None, queue_full: false });
         }
         let file = self.transfers.get_mut(&key).unwrap();
-        let progress = self.progress[usize::from(read)].take();
-        let (offset, bytes) = if let Some(prev) = progress.filter(|prev| prev.handle == handle &&
-                prev.key == message(r) && prev.offset == offset) {
+        let dir = usize::from(read);
+        let progress = self.progress[dir].as_ref().filter(|prev| prev.handle == handle &&
+                prev.key == message(r) && prev.offset == offset);
+        // Check the complete declared range once, even when the
+        // first fragment only contains part of a queued chunk.
+        if declared > bytes.len() && progress.is_none() && file.gap_end != Some(offset) {
+            if let Some(event) = file.chunks.check(offset, declared, read, self.settings.limits[dir]) {
+                file.report(packet, event)?;
+                self.rejected[dir] = Some((r.session, r.message, r.command));
+                return Ok(())
+            }
+        }
+        let origin = offset;
+        let (offset, bytes) = if let Some(prev) = progress {
             let skip = prev.seen.max(file.chunks.bytes().len().saturating_sub(offset as usize));
             let Some(tail) = bytes.get(skip..) else { return Ok(()) };
             let Some(start) = offset.checked_add(skip as u64) else { return Ok(()) };
             (start, tail)
         } else { (offset, bytes) };
-        self.append(packet, key, offset, bytes)
+        self.progress[dir] = None;
+        self.append(packet, key, origin, offset, bytes)
     }
 
     fn append(&mut self, packet: &mut Inspection<'_, impl Sink>, key: (Handle, bool),
-              offset: u64, bytes: &[u8]) -> io::Result<()> {
+              origin: u64, offset: u64, bytes: &[u8]) -> io::Result<()> {
         let Some(file) = self.transfers.get_mut(&key) else { return Ok(()) };
         let read = key.1;
         // A gap prevents hashing or storing the complete object. Keep
@@ -494,7 +506,7 @@ impl Files {
             return Ok(())
         }
         let limit = self.settings.limits[usize::from(read)];
-        if let Some(event) = file.chunks.append(offset, bytes, read, limit) {
+        if let Some(event) = file.chunks.append_part(origin, offset, bytes, read, limit) {
             if event == "truncated_file_data" {
                 file.queue_full = true;
                 return Ok(())
@@ -568,7 +580,7 @@ impl Files {
         let Some((handle, offset)) = self.reads.remove(&message(r)) else { return Ok(()) };
         let Some(mut chunk) = Chunk::new(offset, read.len as usize) else { return Ok(()) };
         let (start, bytes) = chunk.take(read.data);
-        self.data(r, packet, dialect, handle, start, bytes)?;
+        self.data(r, packet, dialect, handle, (start, read.len as usize), bytes)?;
         chunk.gap(record_length);
         let end = chunk.offset;
         if let Some(file) = self.transfers.get_mut(&(handle, true)) {
@@ -634,26 +646,20 @@ impl Files {
             self.rejected[dir] = Some(id);
             return Ok(None)
         }
-        // Out-of-order chunks are charged and accepted atomically. Never
-        // bypass the configured queue limits by splitting a pending chunk.
-        if let Some(file) = self.transfers.get_mut(&(handle, read)) {
-            if let Some(event) = file.chunks.check(offset, bytes.len(), read, self.settings.limits[dir]) {
-                file.report(packet, event)?;
-                self.rejected[dir] = Some(id);
-                return Ok(None)
-            }
-            if file.gap_end != Some(offset) && offset > file.chunks.bytes().len() as u64 { return Ok(None) }
-        } else if offset != 0 { return Ok(None) }
+        // A queued fragment owns the file transaction even if the
+        // missing prefix has not yet arrived on the wire.
         let Some(mut chunk) = Chunk::new(offset, len as usize) else { return Ok(None) };
         let (offset, bytes) = chunk.take(bytes);
-        self.data(r, packet, dialect, handle, offset, bytes)?;
+        self.data(r, packet, dialect, handle, (offset, len as usize), bytes)?;
+        if self.rejected[dir] == Some(id) { return Ok(None) }
         if let Some(file) = self.transfers.get(&(handle, read)).filter(|_| chunk.left > 0) {
             self.progress[dir] = Some(Progress { key, handle, offset, seen: bytes.len() });
             let contiguous = !file.chunks.incomplete() &&
                 chunk.offset == file.gap_end.unwrap_or(file.chunks.bytes().len() as u64);
-            let standalone = r.version == 2 || r.command == 0x2f && r.write_parent.is_none() &&
+            let queued = offset > file.chunks.bytes().len() as u64 && file.gap_end.is_none();
+            let standalone = r.version == 2 || matches!(r.command, 0x2e | 0x2f) && r.write_parent.is_none() &&
                 r.offset == SMB1_HEADER_SIZE && r.data.get(1) == Some(&0xff);
-            return Ok(Some(Tail { key, range: chunk, streamable: contiguous && standalone, version: r.version }))
+            return Ok(Some(Tail { key, range: chunk, streamable: (contiguous || queued) && standalone, version: r.version }))
         }
         Ok(None)
     }
@@ -665,12 +671,13 @@ impl Files {
         let progress = &mut self.progress[dir];
         if let Some(p) = progress.as_mut().filter(|p| p.key == tail.key) {
             let handle = p.handle;
+            let origin = p.offset;
             p.seen += bytes.len();
             if tail.left() == 0 {
                 *progress = None;
                 if read { self.reads.remove(&tail.key); }
             }
-            self.append(packet, (handle, read), offset, bytes)?;
+            self.append(packet, (handle, read), origin, offset, bytes)?;
         }
         Ok(bytes.len())
     }
@@ -761,7 +768,7 @@ impl Files {
                     if self.exceeds(r, true, len, negotiated) || len as usize > bytes.len() {
                         packet.state_event = Some("read_response_too_large");
                     } else {
-                        self.data(r, packet, dialect, handle, offset, bytes)?;
+                        self.data(r, packet, dialect, handle, (offset, len as usize), bytes)?;
                     }
                 }
             }
@@ -779,7 +786,7 @@ impl Files {
                     if self.exceeds(r, false, len, negotiated) || len as usize > bytes.len() {
                         packet.state_event = Some("write_request_too_large");
                     } else if let Some(handle) = Handle::from_id(r.session, id) {
-                        self.data(r, packet, dialect, handle, offset, bytes)?;
+                        self.data(r, packet, dialect, handle, (offset, len as usize), bytes)?;
                         if r.command == 0x2c { self.close(handle, packet, false)?; }
                     }
                 }
@@ -792,9 +799,12 @@ impl Files {
 
     pub fn inspect(&mut self, packet: &mut Inspection<'_, impl Sink>) -> io::Result<()> {
         // The final ACK after both FINs flushes pending file transactions
-        // even when no SMB CLOSE made it into the capture.
+        // even when no SMB CLOSE made it into the capture. If a
+        // discarded tail prevented delivery to the end, the worker
+        // still owns the final file and transaction flush.
         let finish = packet.number.is_none() || packet.flow.parser_failed || (packet.flow.tcp_state == "closed" &&
-            packet.flow.flags.iter().all(|flags| flags & 5 == 1));
+            packet.flow.flags.iter().all(|flags| flags & 5 == 1) &&
+            !packet.flow.progress.iter().any(|side| side.missing_tail()));
         if finish {
             for read in [false, true] {
                 packet.reverse = read;
@@ -891,6 +901,50 @@ mod tests {
         assert_eq!(files.transfers[&(handle, false)].chunks.bytes(), b"abcdefghi");
         assert!(files.progress[0].is_none());
         assert_eq!(packet.flow.transactions, 1);
+    }
+
+    #[test]
+    fn split_out_of_order_read_uses_one_queue_entry() {
+        for max_bytes in [8, 9] {
+            let mut files = Files::new(Settings::load(&BTreeMap::new()).unwrap(), Budget::default());
+            files.settings.limits[1].queue.bytes = max_bytes;
+            files.settings.limits[1].queue.chunks = 1;
+            let mut packet = Inspection { state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(),
+                counts: &mut Stats::default(), output: &mut Alerts::default(), number: Some(3), reverse: false };
+            let handle = Handle::from_id(1, &[1, 0]).unwrap();
+            let mut body = vec![0; 27];
+            body[0] = 12;
+            body[1] = 0xff;
+            body[11] = 9;
+            body[25] = 9;
+            body.extend_from_slice(b"bcd");
+            let mut read = record(1, 0x2e, 1, &body);
+            read.status = Some(0);
+            files.reads.insert(message(&read), (handle, 1));
+            let tail = files.partial(&read, &mut packet, None, None, 6).unwrap();
+            assert_eq!(packet.flow.transactions, 1);
+            if max_bytes < 9 {
+                assert!(tail.is_none());
+                assert!(files.progress[1].is_none());
+                let file = &files.transfers[&(handle, true)];
+                assert_eq!(file.event, Some("read_queue_size_exceeded"));
+                assert!(!file.chunks.incomplete());
+                continue
+            }
+            let mut tail = tail.unwrap();
+            assert!(tail.streamable);
+            assert_eq!(files.continue_file(1, &mut tail, b"ef", &mut packet).unwrap(), 2);
+            assert_eq!(files.continue_file(1, &mut tail, b"ghijMORE", &mut packet).unwrap(), 4);
+            assert!(files.progress[1].is_none());
+            assert!(!files.reads.contains_key(&message(&read)));
+            let file = &files.transfers[&(handle, true)];
+            assert!(file.chunks.bytes().is_empty());
+            assert_eq!(file.event_count, 0);
+            files.append(&mut packet, (handle, true), 0, 0, b"a").unwrap();
+            let file = &files.transfers[&(handle, true)];
+            assert_eq!(file.chunks.bytes(), b"abcdefghij");
+            assert!(!file.chunks.incomplete());
+        }
     }
 
     #[test]

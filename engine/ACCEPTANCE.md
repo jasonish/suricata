@@ -4733,3 +4733,25 @@ records and 58,716 alerts across 406 runs. Three SV groups passed
 window pairs with 1,230,512 records. Only the order of IKEv1
 payload names changed since v2577 on the standard profiles.
 All 5,109 unit tests and strict Clippy passed.
+
+### Fragmented SMB file queues · 2026-12-27
+
+An SMB read or write that starts beyond the contiguous prefix
+still opens a file transaction on the first fragment. Check the
+declared length against the queue bound. Keep continuations of the
+same chunk in one queue entry, charging the retained bytes as
+they arrive. A new unit test covers the size limit, the count
+limit and release after an earlier byte arrives. A lost TCP tail
+leaves the final file log to worker EOF.
+
+At v2586 the 53 SMB captures at seven caps in both modes matched
+accepted and blocked totals, with all inline counters matching.
+See target/windows2586smb{,E}.json. Each profile had 26 passive
+counter differences. Record differences numbered 93 with detection
+disabled and 95 with empty rules, including flow timestamps and end
+reasons. Both 8 KiB SMB1 queue cases now match in all four modes.
+Three SV groups passed 189 executions and the segment check matched
+201 pool comparisons and 2,280 pairs with 1,288,104 records. All
+5,110 unit tests and strict Clippy passed. Before the final ACK
+change, the SMB frame suite matched 1,372 replays, 2,097,870
+records and 286,577 alerts at v2584.

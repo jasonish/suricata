@@ -79,14 +79,30 @@ impl Queue {
         Ok(())
     }
 
+    // A single out-of-order file chunk can span TCP deliveries.
+    // Only join a continuation at the end of the same queued chunk.
+    pub fn part_start(&self, start: u64, offset: u64) -> u64 {
+        if start < offset && self.parts.get(&start).is_some_and(|part| offset - start == part.len() as u64) {
+            start
+        } else { offset }
+    }
+
     /// Charge only unseen bytes to the caller's shared budget. The first
     /// contiguous copy takes precedence over a retransmission. A queued
     /// part can now start inside the prefix and extend beyond it.
     pub fn append(&mut self, data: &mut Vec<u8>, offset: u64, bytes: &[u8],
                   retained: &mut usize, capacity: usize) -> Result<(), &'static str> {
+        self.append_part(data, offset, offset, bytes, retained, capacity)
+    }
+
+    pub fn append_part(&mut self, data: &mut Vec<u8>, start: u64, offset: u64, bytes: &[u8],
+                       retained: &mut usize, capacity: usize) -> Result<(), &'static str> {
         let pos = data.len() as u64;
         let mut chunk = Chunk::new(offset, bytes.len()).ok_or("truncated_file_data")?;
-        let covered = if offset > pos {
+        let covered = if start != offset {
+            debug_assert_eq!(self.part_start(start, offset), start);
+            0
+        } else if offset > pos {
             self.parts.get(&offset).map_or(0, Vec::len)
         } else { (pos - offset) as usize };
         let tail = &bytes[chunk.gap(covered)..];
@@ -94,7 +110,7 @@ impl Queue {
         if tail.len() > capacity.saturating_sub(*retained) { return Err("truncated_file_data") }
         *retained += tail.len();
         if offset > pos {
-            self.parts.entry(offset).or_default().extend_from_slice(tail);
+            self.parts.entry(start).or_default().extend_from_slice(tail);
             self.bytes += tail.len();
         } else {
             data.extend_from_slice(tail);
