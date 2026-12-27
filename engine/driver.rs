@@ -378,6 +378,9 @@ pub trait Sink {
     fn input_file(&mut self, _: &std::path::Path, _: u64) -> io::Result<()> { Ok(()) }
     fn shutdown_cursor(&mut self, _: Option<u64>) -> io::Result<()> { Ok(()) }
     fn has_pending(&self) -> bool { false }
+    fn alert_debug(&self) -> bool { false }
+    fn alert_context(&mut self, _: &Packet, _: crate::decoder_events::Wire,
+            _: Option<(&Flow, bool)>, _: &crate::variables::PacketVars) -> io::Result<()> { Ok(()) }
     fn rate_verdict(&mut self, _: u64, _: u64, _: Action) -> io::Result<()> { Ok(()) }
     fn order_alerts(&mut self, _: &AlertOrder) -> io::Result<()> { Ok(()) }
     fn complete_packet(&mut self) -> io::Result<()> { Ok(()) }
@@ -1879,7 +1882,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         event.starts_with("tcp.") || event.starts_with("udp.") {
                     blocked_frame |= wire.inspect(Some(event), None, error_rules(), &mut counts, output)?;
                 } else if crate::decoder_events::supported(event) {
-                    output.decoder(crate::decoder_events::Event { wire, rule: None, name: event,
+                    output.decoder(crate::decoder_events::Event { packet: None, wire, rule: None, name: event,
                         blocked: false, dropped: false })?;
                 }
                 // A short IP packet may not have a flow or transport tuple.
@@ -2040,7 +2043,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         counts.chunks.observe(chunks);
                         for name in chunks.events() {
                             counts.events.increment(name);
-                            output.decoder(crate::decoder_events::Event { wire, rule: None, name,
+                            output.decoder(crate::decoder_events::Event { packet: None, wire, rule: None, name,
                                 blocked: false, dropped: false })?;
                         }
                     }
@@ -3672,6 +3675,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
             }
             if let Some(order) = order { output.order_alerts(&order)?; }
+            // Debug output groups the final, ranked alerts under one wire
+            // header. Borrow the packet and the post-inspection flow here.
+            if output.alert_debug() {
+                let current = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
+                output.alert_context(&packet, wire, current, &packet_vars)?;
+            }
             if let (Some(tx), Some((flow, _))) = (alerts.datagram.take(), &mut tracked) {
                 if let Some(state) = &mut flow.ldap {
                     state.record_packet_alerts(tx.id, tx.alerts);

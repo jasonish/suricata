@@ -251,6 +251,16 @@ impl Window {
 
     pub(crate) fn pending(&self) -> bool { self.sides.iter().any(|s| !s.spans.is_empty()) }
 
+    // Convert the ordered, retained segment descriptors to offsets in
+    // the payload logger's window. Either consumer may have retired
+    // more of the prefix. All sequence comparisons allow TCP wrap.
+    pub(super) fn spans(&self, dir: usize, origin: u32) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let side = &self.sides[dir];
+        let left = i64::from(side.base.unwrap_or(origin).wrapping_sub(origin) as i32);
+        let position = move |n: u64| (left + n.saturating_sub(side.offset) as i64).max(0) as usize;
+        side.spans.iter().map(move |&(first, last)| (position(first), position(last)))
+    }
+
     pub(crate) fn before_base(&self, dir: usize, end: u32) -> bool {
         self.sides[dir].base.is_some_and(|base| end.wrapping_sub(base) as i32 <= 0)
     }
@@ -485,6 +495,24 @@ mod tests {
         second.clear(0);
         assert_eq!(used.used(), 2 * SLOT);
         assert_eq!((counts.segment_pool, counts.segment_cache, counts.segment_denied), (2, 1, 1));
+    }
+
+    #[test]
+    fn payload_offsets_cross_wrap_and_clip_retired_prefixes() {
+        let budget = Budget::new(0, usize::MAX);
+        let mut counts = Stats::default();
+        let mut window = Window::new(&budget.0);
+        let start = u32::MAX - 2;
+        for seq in [start, 2] {
+            budget.acquire(&mut counts).unwrap();
+            assert!(window.insert(0, start, seq, 5, budget.2).failure.is_none());
+        }
+        assert_eq!(window.spans(0, start).collect::<Vec<_>>(), [(0, 5), (5, 10)]);
+        window.sides[0].slide(1, 0, &budget.0);
+        assert_eq!(window.spans(0, start).collect::<Vec<_>>(), [(4, 5), (5, 10)]);
+        assert_eq!(window.spans(0, 2).collect::<Vec<_>>(), [(0, 0), (0, 5)]);
+        window.sides[0].slide(2, 0, &budget.0);
+        assert_eq!(window.spans(0, 3).collect::<Vec<_>>(), [(0, 4)]);
     }
 
     #[test]

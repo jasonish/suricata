@@ -36,6 +36,7 @@ pub struct Ingress {
 
 #[derive(Clone, Copy)]
 pub struct Event<'a> {
+    pub packet: Option<&'a Packet<'a>>,
     pub wire: Wire<'a>,
     pub rule: Option<&'a Rule>,
     pub name: &'static str,
@@ -464,7 +465,7 @@ impl Wire<'_> {
         // tuple. Run IP-only rules without constructing a partial Packet.
         let partial = error.filter(|e| e.starts_with("tcp.") || e.starts_with("udp."))
             .and_then(|name| {
-                let event = Event { wire: *self, name, rule: None, blocked: false, dropped: false };
+                let event = Event { packet, wire: *self, name, rule: None, blocked: false, dropped: false };
                 let (src, dst, _) = event.endpoints()?;
                 let proto = if name.starts_with("tcp.") { Protocol::Tcp } else { Protocol::Udp };
                 Some((src, dst, proto, name))
@@ -485,7 +486,7 @@ impl Wire<'_> {
             // admission. The reference skips threshold evaluation on
             // frames with no IP tuple, even for a by-rule threshold.
             use crate::threshold::{Decision, Subject};
-            let event = Event { wire: *self, rule: Some(rule), name, blocked: false, dropped: false };
+            let event = Event { packet, wire: *self, rule: Some(rule), name, blocked: false, dropped: false };
             let subject = packet.map(|p| Subject::packet(p, self.time)).or_else(||
                 event.endpoints().map(|(src, dst, _)| Subject::decoder(src, dst, self.time)));
             let decision = subject.map_or(Decision::Alert, |s| rule.decide_subject(s, counts));
@@ -504,11 +505,11 @@ impl Wire<'_> {
             // The capture reader already counted a truncated frame,
             // including when AutoFP handed it to another worker.
             if Some(name) != error && name != "afpacket.trunc_pkt" { counts.events.increment(name); }
-            output.decoder(Event { wire: *self, rule: None, name, blocked: false, dropped: false })?;
+            output.decoder(Event { packet, wire: *self, rule: None, name, blocked: false, dropped: false })?;
         }
         if let Some((rule, name)) = drop {
             counts.rule_drops += 1;
-            output.decoder(Event { wire: *self, rule: Some(rule), name, blocked: true, dropped: true })?;
+            output.decoder(Event { packet, wire: *self, rule: Some(rule), name, blocked: true, dropped: true })?;
         }
         Ok(drop.is_some())
     }

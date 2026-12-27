@@ -220,9 +220,9 @@ nflog.#.max-size	inactive	-	check_inventory.py	Unavailable in the paired Linux r
 nflog.#.qthreshold	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
 nflog.#.qtimeout	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
 nfq	partial	lib.rs	check_nfq.py	Queue, mark and verdict settings, kernel limits on replacement in a user namespace
-outputs.#.alert-debug.append	wired	output.rs	check_log_rotation.py	Alert sink paths, enable and append
-outputs.#.alert-debug.enabled	wired	output.rs	check_log_rotation.py	Alert sink paths, enable and append
-outputs.#.alert-debug.filename	wired	output.rs	check_log_rotation.py	Alert sink paths, enable and append
+outputs.#.alert-debug.append	wired	output.rs,output/debug.rs	check_log_rotation.py,check_alert_debug.py	Debug record grouping, paths, enable, append and rotation
+outputs.#.alert-debug.enabled	wired	output.rs,output/debug.rs	check_log_rotation.py,check_alert_debug.py	Debug record grouping, paths, enable, append and rotation
+outputs.#.alert-debug.filename	wired	output.rs,output/debug.rs	check_log_rotation.py,check_alert_debug.py	Debug record grouping, paths, enable, append and rotation
 outputs.#.eve-log.community-id	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.community-id-seed	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity

@@ -92,6 +92,31 @@ impl History {
         stream.accept(packet);
     }
 
+    // The debug log prints one block for each original TCP segment.
+    // Passive capture selects segments by the first byte acknowledged,
+    // while inline capture and synthetic packets include pending bytes.
+    pub(crate) fn segments(&self, window: &super::segments::Window, reverse: bool, all: bool,
+            mut show: impl FnMut(&[u8]) -> std::io::Result<bool>) -> std::io::Result<()> {
+        let dir = usize::from(reverse);
+        let stream = &self.sides[dir];
+        let Some(next) = stream.next else { return Ok(()) };
+        let base = next.wrapping_sub(stream.bytes.len() as u32);
+        let edge = if all { usize::MAX } else {
+            self.ack[dir].map_or(0, |ack| (ack.wrapping_sub(base) as i32).max(0) as usize)
+        };
+        let queued = stream.queued.runs(next).map(|(offset, data)| (stream.bytes.len() + offset, data));
+        let mut blocks = std::iter::once((0, &stream.bytes[..])).chain(queued).peekable();
+        for (start, end) in window.spans(dir, base) {
+            if start >= edge { break }
+            while blocks.peek().is_some_and(|(at, bytes)| at + bytes.len() <= start) { blocks.next(); }
+            let Some(&(offset, bytes)) = blocks.peek() else { break };
+            let left = start.saturating_sub(offset);
+            let right = end.saturating_sub(offset).min(bytes.len());
+            if right > left && !show(&bytes[left..right])? { break }
+        }
+        Ok(())
+    }
+
     // The alert logger reads acknowledged bytes, including in inline
     // mode and on timeout packets. Detection may see more data.
     pub fn render(&self, reverse: bool, capacity: usize) -> Vec<u8> {

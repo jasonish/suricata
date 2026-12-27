@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Debug and fast alert output
+
+- Wire alert-debug through the normal file lifecycle. Reuse the ranked
+  packet queue and original TCP segment boundaries. Include non-IP
+  decoder alerts in fast logs. The dedicated 48 comparisons passed.
+- In a broader byte comparison 33 of 128 pairs still differ, mostly
+  on application frames. Check optional transaction references and
+  protocol transitions separately.
+
 ### 2026-12-27 · Embedded file output and recycling
 
 - Keep borrowed plugin callbacks on the owning thread and submit file

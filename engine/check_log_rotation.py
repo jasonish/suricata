@@ -31,12 +31,14 @@ def command(binary, root, kind, settings, capture="replay.pcap"):
             "--runmode", "single", "-k", "none"]
 
 
-def read(path):
+def read(path, kind="eve-log"):
     lines = path.read_text().splitlines()
     before = bool(lines and lines[0] == "before")
     if before:
         lines.pop(0)
-    if path.suffix == ".json":
+    if kind == "alert-debug":
+        sids = [int(line.split()[-1]) for line in lines if line.startswith("ALERT SID [")]
+    elif path.suffix == ".json":
         sids = [json.loads(line)["alert"]["signature_id"] for line in lines]
     else:
         sids = [7 if "[1:7:" in line else None for line in lines]
@@ -59,7 +61,7 @@ def replay(binary, kind, settings):
             return proc.returncode, None
         files = sorted(path.parent.glob("*"))
         assert files == [path], (binary, files)
-        return proc.returncode, read(path)
+        return proc.returncode, read(path, kind)
 
 
 def file_creation_mask(binaries):
@@ -70,7 +72,7 @@ def file_creation_mask(binaries):
         ("+77", None, 0o600), ("08", None, 0o640), ("bad", None, 0o640),
         ("077", "0640", 0o640),
     ]
-    for kind in ("eve-log", "fast"):
+    for kind in ("eve-log", "fast", "alert-debug"):
         for mask, override, wanted in masks:
             for binary in binaries:
                 with tempfile.TemporaryDirectory(dir="target") as folder:
@@ -84,9 +86,9 @@ def file_creation_mask(binaries):
                     if mask:
                         args.extend(["--set", f"umask={mask}"])
                     proc = subprocess.run(args, capture_output=True, timeout=20, umask=0o027, check=True)
-                    assert read(root / name) == (False, wanted, [7] * 12), (binary, kind, mask, override)
+                    assert read(root / name, kind) == (False, wanted, [7] * 12), (binary, kind, mask, override)
                     assert (b"Extra characters following numeric value" in proc.stdout + proc.stderr) == (mask == "08")
-    print(f"Matched {len(masks)*2} log creation masks and explicit modes")
+    print(f"Matched {len(masks)*3} log creation masks and explicit modes")
 
 
 def timed(binary, buffered=False, threaded=False):
@@ -158,7 +160,7 @@ def check(*binaries):
         a, b = [heartbeat(binary, value) for binary in binaries]
         assert a == b, (value, a, b)
     count = 0
-    for kind in ["eve-log", "fast"]:
+    for kind in ["eve-log", "fast", "alert-debug"]:
         for i, interval in enumerate(["minute", "hour", "day", "2", "1s", "2m", "3h", "4d", "5w"]):
             append = i % 2 == 0
             settings = {"append": "yes" if append else "no", "filemode": "0640",

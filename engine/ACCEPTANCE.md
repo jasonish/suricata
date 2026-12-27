@@ -4132,3 +4132,20 @@ multi-output example explicitly disables ENIP to match the stock
 engine/suricata.yaml used in the other runs. Retain the byte checks,
 including protocol counters and flow.recycler.queue_max. The same
 code passed 5,077 Rust tests and strict Clippy.
+
+### Debug and fast alert output · 2026-12-27
+
+On Linux x86_64 with reference 1699232e2e and SV 4419875ec,
+engine/check_alert_debug.py matched 48 passive and simulated inline
+pairs, 107 debug groups and 2,276,664 total bytes. Compare complete
+files without normalization, including ICMP, IPv6, DNS, split HTTP,
+open-flow timeout, MQTT, captures, rule actions and a non-IP decoder
+event. The volume case sets packet-alert-max to 64 and checks the
+1,048,575 byte record limit. The default queue fills first.
+
+engine/check_log_rotation.py matched 21 mask and mode combinations,
+36 regular settings, seven heartbeat intervals and idle maintenance.
+The v2476 workspace passed 5,080 tests and strict Clippy. Separately,
+running the application-action predicates with debug output matched
+95 of 128 file pairs. The remaining cases involve frame location
+and IDs, synthetic packet sources and payload flags.

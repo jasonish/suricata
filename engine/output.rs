@@ -13,6 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod data;
+mod debug;
+use debug::Location;
 mod recycle;
 pub(crate) use recycle::Maintenance;
 
@@ -34,6 +36,7 @@ pub(crate) struct Files {
     interface: Option<String>,
     interval: Option<std::time::Duration>,
     tcp_trace: bool,
+    alert_debug: bool,
     file_logging: bool,
     file_options: crate::config::outputs::FileOptions,
     tls_logging: bool,
@@ -324,15 +327,21 @@ impl<'a> Outputs<'a> {
             let name = match kind.as_str() {
                 "eve-log" => "eve.json",
                 "fast" => "fast.log",
+                "alert-debug" => "alert-debug.log",
                 _ => continue,
             };
             let builtin = get("filetype").is_none_or(crate::control::Target::builtin);
             let path = dir.join(get("filename").unwrap_or(name));
-            if kind == "fast" {
+            if matches!(kind.as_str(), "fast" | "alert-debug") {
                 let file = Log::open(path.clone(), input.clone(), signals, get, &heartbeat, target)
                     .with_context(|| path.display().to_string())?;
                 let compress = get("ipv6-compress").and_then(crate::config::boolean) == Some(true);
-                sinks.push(Box::new(Fast { file, compress, ips: origin.ips, delivery: Default::default() }));
+                let output = if kind == "alert-debug" {
+                    Text::Debug(debug::Writer::new(file, compress, !origin.omit_pcap_count, origin.ips))
+                } else {
+                    Text::Fast(Fast { file, compress, ips: origin.ips, pcap: !origin.omit_pcap_count, delivery: Default::default() })
+                };
+                sinks.push(Box::new(output));
                 continue
             }
             // EVE opens its destination before initializing the individual
@@ -399,6 +408,7 @@ impl<'a> Outputs<'a> {
             for sink in &mut plugins { sink.transaction_loggers(&tx_loggers); }
         }
         let file_logging = sinks.iter().any(|s| s.file_logging()) || plugins.iter().any(|s| s.file_logging());
+        let alert_debug = sinks.iter().any(|s| s.alert_debug());
         let tcp_trace = sinks.iter().any(|s| s.tcp_trace_enabled()) ||
             plugins.iter().any(|s| s.tcp_trace_enabled());
         let packet_data = sinks.iter().any(|s| s.needs_packet_data()) ||
@@ -406,7 +416,7 @@ impl<'a> Outputs<'a> {
         let payload_limit = sinks.iter().map(|s| s.payload_limit())
             .chain(plugins.iter().map(|s| s.payload_limit())).max().unwrap_or(0);
         let file_options = crate::config::outputs::FileOptions::from_config(config);
-        let files = Files { file_options, threaded: threaded_files && plugins.is_empty(), counters: None, recyclers: None, ranges: crate::ranges::Shared::load(config)?, expectations: Default::default(), heartbeat, payload_limit, tcp_trace, file_logging, tls_logging: tx_loggers.contains("tls"), nfs_logging: tx_loggers.contains("nfs") || tx_loggers.contains("files"), thread_stats, interface: origin.iface, interval, sinks: Arc::new(std::sync::Mutex::new(sinks)), store, packet_logger, packet_data, streaming };
+        let files = Files { file_options, threaded: threaded_files && plugins.is_empty(), counters: None, recyclers: None, ranges: crate::ranges::Shared::load(config)?, expectations: Default::default(), heartbeat, payload_limit, tcp_trace, alert_debug, file_logging, tls_logging: tx_loggers.contains("tls"), nfs_logging: tx_loggers.contains("nfs") || tx_loggers.contains("files"), thread_stats, interface: origin.iface, interval, sinks: Arc::new(std::sync::Mutex::new(sinks)), store, packet_logger, packet_data, streaming };
         Ok(Self { files, plugins, pcap, pending: false, store_hits: 0 })
     }
 }
@@ -443,6 +453,12 @@ impl Sink for Outputs<'_> {
 
     dispatch!(shutdown_cursor, number: Option<u64>);
     dispatch!(order_alerts, order: &crate::driver::AlertOrder);
+    fn alert_debug(&self) -> bool { self.files.alert_debug }
+    fn alert_context(&mut self, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire,
+            current: Option<(&Flow, bool)>, vars: &crate::variables::PacketVars) -> io::Result<()> {
+        if !self.pending { return Ok(()) }
+        fanout!(self, alert_context, packet, wire, current, vars)
+    }
     dispatch!(rate_verdict, flow_id: u64, number: u64, action: crate::rules::Action);
 
     fn complete_packet(&mut self) -> io::Result<()> {
@@ -659,6 +675,7 @@ struct Fast {
     file: Log,
     compress: bool,
     ips: bool,
+    pcap: bool,
     delivery: crate::eve::PacketDelivery,
 }
 
@@ -714,9 +731,7 @@ impl Sink for Certificates {
 }
 
 impl Fast {
-    fn write(&mut self, time: DateTime<Utc>, rule: &Rule, blocked: bool, proto: Protocol,
-             addresses: [IpAddr; 2], ports: [u16; 2]) -> io::Result<()> {
-        let print = |ip| crate::eve::format_ip(ip, self.compress);
+    fn start(time: DateTime<Utc>, rule: &Rule, blocked: bool) -> io::Result<Vec<u8>> {
         let action = match (rule.action, blocked) {
             (Action::Drop, true) => "[Drop] ",
             (Action::Drop, false) => "[wDrop] ",
@@ -724,15 +739,49 @@ impl Fast {
         };
         fn text(s: &str) -> &str { if s.is_empty() { "(null)" } else { s } }
         let mut line = Vec::new();
-        writeln!(&mut line, "{}  {action}[**] [{}:{}:{}] {} [**] [Classification: {}] [Priority: {}] {{{}}} {}:{} -> {}:{}",
+        write!(&mut line, "{}  {action}[**] [{}:{}:{}] {} [**] [Classification: {}] [Priority: {}]",
             crate::eve::fast_time(time), rule.gid, rule.sid, rule.rev,
-            text(&rule.message), text(&rule.category), rule.priority, proto.name(),
-            print(addresses[0]), ports[0], print(addresses[1]), ports[1])?;
+            text(&rule.message), text(&rule.category), rule.priority)?;
+        Ok(line)
+    }
+
+    fn finish(&mut self, rule: &Rule, mut line: Vec<u8>) -> io::Result<()> {
+        line.truncate(2047);
         self.delivery.packet_record(&mut self.file, 0, 0, Some((rule.gid, rule.sid)), &mut line)
     }
-}
 
-impl Fast {
+    fn write(&mut self, time: DateTime<Utc>, rule: &Rule, blocked: bool, proto: &str,
+             addresses: [IpAddr; 2], ports: [u16; 2]) -> io::Result<()> {
+        let print = |ip| crate::eve::format_ip(ip, self.compress);
+        let mut line = Self::start(time, rule, blocked)?;
+        writeln!(&mut line, " {{{proto}}} {}:{} -> {}:{}",
+            print(addresses[0]), ports[0], print(addresses[1]), ports[1])?;
+        self.finish(rule, line)
+    }
+
+    fn packet(&mut self, time: DateTime<Utc>, rule: &Rule, blocked: bool, p: &crate::decode::Packet) -> io::Result<()> {
+        let ports = if p.proto.is_icmp() && p.header.len() >= 2 {
+            [p.header[0].into(), p.header[1].into()]
+        } else { p.ports };
+        self.write(time, rule, blocked, p.proto.name(), [p.src, p.dst], ports)
+    }
+
+    fn decoder(&mut self, event: crate::decoder_events::Event<'_>, rule: &Rule) -> io::Result<()> {
+        let wire = event.wire;
+        if let Some(packet) = event.packet {
+            return self.packet(wire.time, rule, event.blocked, packet)
+        }
+        if let Some((src, dst, proto)) = event.endpoints() {
+            return self.write(wire.time, rule, event.blocked, &proto, [src, dst], [0; 2])
+        }
+        let mut line = Self::start(wire.time, rule, event.blocked)?;
+        write!(line, " [**] [Raw pkt: ")?;
+        for byte in wire.frame.iter().take(32) { write!(line, "{byte:02X} ")?; }
+        if self.pcap && wire.number != 0 { write!(line, "] [pcap file packet: {}", wire.number)?; }
+        writeln!(line, "]")?;
+        self.finish(rule, line)
+    }
+
     fn flow_alert(&mut self, flow: &Flow, rule: &Rule, reverse: bool, number: Option<u64>) -> io::Result<()> {
         let mut addresses = [flow.src, flow.dst];
         let mut ports = flow.ports;
@@ -743,215 +792,271 @@ impl Fast {
         let time = if number.is_some() || flow.protocol_switching { flow.packet_time } else { flow.timeout_time };
         let blocked = self.ips && (flow.verdict() == Some(Action::Drop) ||
             flow.ssh.as_ref().is_some_and(|state| state.packet_drop));
-        self.write(time, rule, blocked, flow.proto, addresses, ports)
+        self.write(time, rule, blocked, flow.proto.name(), addresses, ports)
     }
 }
 
-impl Sink for Fast {
-    fn has_pending(&self) -> bool { self.delivery.pending() }
+enum Text {
+    Fast(Fast),
+    Debug(debug::Writer),
+}
 
-    fn order_alerts(&mut self, order: &crate::driver::AlertOrder) -> io::Result<()> {
-        self.delivery.order_alerts(order);
+impl Text {
+    fn flow_alert(&mut self, flow: &Flow, rule: &Rule, reverse: bool, number: Option<u64>,
+            location: Location) -> io::Result<()> {
+        match self {
+            Self::Fast(writer) => writer.flow_alert(flow, rule, reverse, number),
+            Self::Debug(writer) => writer.application(flow, rule, reverse, number, location),
+        }
+    }
+}
+
+impl Sink for Text {
+    fn has_pending(&self) -> bool {
+        match self {
+            Self::Fast(writer) => writer.delivery.pending(),
+            Self::Debug(writer) => writer.pending(),
+        }
+    }
+
+    fn alert_debug(&self) -> bool { matches!(self, Self::Debug(_)) }
+    fn payload_limit(&self) -> usize { if self.alert_debug() { debug::LIMIT } else { 0 } }
+
+    fn alert_context(&mut self, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire,
+            current: Option<(&Flow, bool)>, vars: &crate::variables::PacketVars) -> io::Result<()> {
+        if let Self::Debug(writer) = self { writer.context(packet, wire, current, vars)?; }
         Ok(())
     }
 
-    fn complete_packet(&mut self) -> io::Result<()> { self.delivery.complete(&mut self.file) }
+    fn shutdown_cursor(&mut self, number: Option<u64>) -> io::Result<()> {
+        if let Self::Debug(writer) = self { writer.cursor = number; }
+        Ok(())
+    }
 
-    fn dns_timeout(&mut self, flow: &Flow, rule: &Rule, reverse: bool, _: u64, _: &crate::dns::Message) -> io::Result<()> {
-        self.flow_alert(flow, rule, reverse, None)
+    fn decoder(&mut self, event: crate::decoder_events::Event<'_>) -> io::Result<()> {
+        // The drop notification that follows an inline alert belongs
+        // to the drop logger, not a second copy of the signature.
+        let Some(rule) = event.rule.filter(|_| !event.dropped) else { return Ok(()) };
+        match self {
+            Self::Fast(writer) => writer.decoder(event, rule),
+            Self::Debug(writer) => writer.decoder(event, rule),
+        }
+    }
+
+    fn order_alerts(&mut self, order: &crate::driver::AlertOrder) -> io::Result<()> {
+        match self {
+            Self::Fast(writer) => writer.delivery.order_alerts(order),
+            Self::Debug(writer) => writer.order(order),
+        }
+        Ok(())
+    }
+
+    fn complete_packet(&mut self) -> io::Result<()> {
+        match self {
+            Self::Fast(writer) => writer.delivery.complete(&mut writer.file),
+            Self::Debug(writer) => writer.complete(),
+        }
+    }
+
+    fn dns_timeout(&mut self, flow: &Flow, rule: &Rule, reverse: bool, id: u64, _: &crate::dns::Message) -> io::Result<()> {
+        self.flow_alert(flow, rule, reverse, None, Location::State(id))
     }
 
     fn raw(&mut self, flow: &Flow, rule: &Rule, reverse: bool, trigger: Option<crate::stream::Trigger<'_>>) -> io::Result<()> {
-        self.flow_alert(flow, rule, reverse, trigger.map(|t| t.number))
+        self.flow_alert(flow, rule, reverse, trigger.map(|t| t.number), Location::Stream)
     }
 
     fn mqtt(&mut self, item: crate::mqtt::Event<'_>) -> io::Result<()> {
         if let Some(rule) = item.rule {
-            self.flow_alert(item.flow, rule, item.tx.reverse, item.number)?;
+            self.flow_alert(item.flow, rule, item.tx.reverse, item.number, Location::State(item.tx.id))?;
         }
         Ok(())
     }
 
     fn smb(&mut self, item: crate::smb::Event<'_>) -> io::Result<()> {
         if let Some(rule) = item.rule {
-            self.flow_alert(item.flow, rule, item.reverse, item.number)?;
+            self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx["id"].as_u64().unwrap_or(1).saturating_sub(1)))?;
         }
         Ok(())
     }
 
     fn pgsql(&mut self, item: crate::pgsql::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.tx_id.saturating_sub(1)))?; }
         Ok(())
     }
 
     fn rfb(&mut self, item: crate::rfb::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(0))?; }
         Ok(())
     }
 
     fn dcerpc(&mut self, item: crate::dcerpc::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.id))?; }
         Ok(())
     }
 
     fn nfs(&mut self, item: crate::nfs::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.id.saturating_sub(1)))?; }
         Ok(())
     }
 
     fn ldap(&mut self, item: crate::ldap::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.id as u64))?; }
         Ok(())
     }
     fn enip(&mut self, item: crate::enip::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.id))?; }
         Ok(())
     }
     fn modbus(&mut self, item: crate::modbus::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.id.saturating_sub(1)))?; }
         Ok(())
     }
 
     fn template(&mut self, item: crate::template::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.id))?; }
         Ok(())
     }
 
     fn dnp3(&mut self, item: crate::dnp3::Event<'_>) -> io::Result<()> {
         if let Some(rule) = item.rule {
-            self.flow_alert(item.flow, rule, !item.tx.is_request, item.wire.map(|w| w.number))?;
+            self.flow_alert(item.flow, rule, !item.tx.is_request, item.wire.map(|w| w.number), Location::State(item.tx.tx_num.saturating_sub(1)))?;
         }
         Ok(())
     }
 
     fn imap(&mut self, item: crate::imap::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.tx_id.saturating_sub(1)))?; }
         Ok(())
     }
 
     fn krb(&mut self, item: crate::krb::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.id))?; }
         Ok(())
     }
 
     fn rdp(&mut self, flow: &Flow, reverse: bool, number: Option<u64>,
-           _: &crate::rdp::Transaction, rule: Option<&Rule>) -> io::Result<()> {
-        if let Some(rule) = rule { self.flow_alert(flow, rule, reverse, number)?; }
+           tx: &crate::rdp::Transaction, rule: Option<&Rule>) -> io::Result<()> {
+        if let Some(rule) = rule { self.flow_alert(flow, rule, reverse, number, Location::State(tx.id.saturating_sub(1)))?; }
         Ok(())
     }
 
     fn application_frame(&mut self, item: crate::frames::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::Packet)?; }
         Ok(())
     }
 
     fn websocket(&mut self, item: crate::websocket::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.map_or(0, |tx| tx.id)))?; }
         Ok(())
     }
 
     fn pop3(&mut self, item: crate::pop3::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.id))?; }
         Ok(())
     }
 
     fn ike(&mut self, item: crate::ike::Event<'_>) -> io::Result<()> {
-        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number)?; }
+        if let Some(rule) = item.rule { self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.id))?; }
         Ok(())
     }
 
     fn quic(&mut self, item: crate::quic::Event<'_>) -> io::Result<()> {
         if let Some(rule) = item.rule {
-            self.flow_alert(item.flow, rule, item.tx.reverse, Some(item.number))?;
+            self.flow_alert(item.flow, rule, item.tx.reverse, Some(item.number), Location::State(item.id))?;
         }
         Ok(())
     }
 
     fn datagram(&mut self, item: crate::datagram::Event<'_>) -> io::Result<()> {
         if let Some(rule) = item.rule {
-            self.flow_alert(item.flow, rule, item.reverse, Some(item.number))?;
+            self.flow_alert(item.flow, rule, item.reverse, Some(item.number), Location::State(item.flow.transactions.saturating_sub(1)))?;
         }
         Ok(())
     }
 
     fn dhcp(&mut self, item: crate::dhcp::Event<'_>) -> io::Result<()> {
         if let Some(rule) = item.rule {
-            self.flow_alert(item.flow, rule, item.reverse, Some(item.number))?;
+            self.flow_alert(item.flow, rule, item.reverse, Some(item.number), Location::State(item.flow.transactions.saturating_sub(1)))?;
         }
         Ok(())
     }
 
     fn sip(&mut self, item: crate::sip::Event<'_>) -> io::Result<()> {
         if let Some(rule) = item.rule {
-            self.flow_alert(item.flow, rule, item.reverse, item.number)?;
+            self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.tx.id))?;
         }
         Ok(())
     }
 
     fn tftp(&mut self, flow: &Flow, number: u64, _: &crate::tftp::Request, rule: Option<&Rule>) -> io::Result<()> {
-        if let Some(rule) = rule { self.flow_alert(flow, rule, false, Some(number))?; }
+        if let Some(rule) = rule { self.flow_alert(flow, rule, false, Some(number), Location::State(flow.transactions.saturating_sub(1)))?; }
         Ok(())
     }
 
     fn transfer(&mut self, item: crate::ftp::data::Event<'_>) -> io::Result<()> {
         if let Some((rule, reverse)) = item.alert {
-            self.flow_alert(item.flow, rule, reverse, item.number)?;
+            self.flow_alert(item.flow, rule, reverse, item.number, Location::State(0))?;
         }
         Ok(())
     }
 
     fn ftp(&mut self, item: crate::ftp::Event<'_>) -> io::Result<()> {
         if let Some((rule, reverse)) = item.alert {
-            self.flow_alert(item.flow, rule, reverse, item.number)?;
+            self.flow_alert(item.flow, rule, reverse, item.number, Location::State(item.tx.id as u64))?;
         }
         Ok(())
     }
 
     fn smtp(&mut self, item: crate::smtp::Event<'_>) -> io::Result<()> {
         if let Some((rule, reverse)) = item.alert {
-            self.flow_alert(item.flow, rule, reverse, item.number)?;
+            self.flow_alert(item.flow, rule, reverse, item.number, Location::State(item.state.id as u64))?;
         }
         Ok(())
     }
 
     fn http2(&mut self, item: crate::http2::Event<'_>) -> io::Result<()> {
         if let Some((rule, reverse)) = item.alert {
-            self.flow_alert(item.flow, rule, reverse, item.number)?;
+            self.flow_alert(item.flow, rule, reverse, item.number, Location::State(item.tx.id as u64))?;
         }
         Ok(())
     }
 
     fn ssh(&mut self, flow: &Flow, number: Option<u64>, alert: Option<(&Rule, bool)>,
            _: Option<&crate::ssh::Frame>) -> io::Result<()> {
-        if let Some((rule, reverse)) = alert { self.flow_alert(flow, rule, reverse, number)?; }
+        if let Some((rule, reverse)) = alert { self.flow_alert(flow, rule, reverse, number, Location::State(0))?; }
         Ok(())
     }
 
     fn tls(&mut self, item: crate::tls::Event<'_>) -> io::Result<()> {
         if let Some((rule, dir)) = item.alert {
-            self.flow_alert(item.flow, rule, dir == 1, item.number)?;
+            self.flow_alert(item.flow, rule, dir == 1, item.number, Location::State(0))?;
         }
         Ok(())
     }
 
     fn http(&mut self, item: crate::http::Event<'_>) -> io::Result<()> {
         if let Some(rule) = item.rule {
-            self.flow_alert(item.flow, rule, item.reverse, item.number)?;
+            self.flow_alert(item.flow, rule, item.reverse, item.number, Location::State(item.id as u64))?;
         }
         Ok(())
     }
 
     fn alert(&mut self, item: Alert<'_>) -> io::Result<()> {
-        let p = item.packet;
-        let ports = if p.proto.is_icmp() { [p.header[0].into(), p.header[1].into()] } else { p.ports };
-        self.write(item.time, item.rule, item.blocked, p.proto, [p.src, p.dst], ports)
+        match self {
+            Self::Debug(writer) => writer.alert(item),
+            Self::Fast(writer) => writer.packet(item.time, item.rule, item.blocked, item.packet),
+        }
     }
 
     fn stats(&mut self, _: DateTime<Utc>, _: &Stats) -> io::Result<()> { Ok(()) }
     fn flow(&mut self, _: &Flow) -> io::Result<()> { Ok(()) }
     fn flush(&mut self) -> io::Result<()> {
         self.complete_packet()?;
-        self.file.flush()
+        match self {
+            Self::Fast(writer) => writer.file.flush(),
+            Self::Debug(writer) => writer.file.flush(),
+        }
     }
 }
 
