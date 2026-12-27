@@ -227,10 +227,18 @@ def application_windows(reference, rust, root):
         final = product(terminal, (root / "app-8kb.yaml",), (False, True), (None, empty))
         # CONNECT flushes both directions. An ICMP message referring
         # to the TCP flow cannot release acknowledged data on its own.
-        proxy = product(("bug-2482-01", "http2-basic"), (root / "app-8kb.yaml",), (True,), (None, empty))
+        proxy = product(("bug-2482-01",), (root / "app-8kb.yaml",), (True,), (None, empty))
         icmp = product(("filestore-5408",), (root / "app-8kb.yaml",), (False, True), (None, empty))
+        # Distinguish a lost response tail, a split header block,
+        # a new sparse region and a never-buffered DoH2 response.
+        h2 = product(("http2-basic",), (root / "app-8kb.yaml", root / "app-64kb.yaml"),
+                     (False, True), (None, empty))
+        gaps = product(("http2-header-rebuild-oom",), (root / "app-32kb.yaml",), (False,), (None, empty))
+        sparse = product(("http2-table-overflow",), (root / "app-16kb.yaml", root / "app-64kb.yaml"),
+                         (False,), (None, empty))
+        doh2 = product(("dns-over-http2-post",), (root / "app-4kb.yaml",), (False,), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
-                       final, proxy, icmp)
+                       final, proxy, icmp, h2, gaps, sparse, doh2)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

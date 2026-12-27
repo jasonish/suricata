@@ -182,6 +182,7 @@ fn merge(total: &mut Stats, part: Stats) {
     for i in 0..2 {
         total.h2_tx[i] += part.h2_tx[i];
         total.h2_errors[i] += part.h2_errors[i];
+        total.h2_gaps[i] += part.h2_gaps[i];
         total.krb_flows[i] += part.krb_flows[i];
         total.krb_tx[i] += part.krb_tx[i];
         total.krb_errors[i] += part.krb_errors[i];
@@ -836,7 +837,7 @@ mod tests {
     #[test]
     fn merge_preserves_protocol_counters() {
         let mut total = Stats::default();
-        let mut part = Stats { h2_flows: 1, h2_tx: [1, 3], h2_errors: [2, 0], http_errors: 1,
+        let mut part = Stats { h2_flows: 1, h2_tx: [1, 3], h2_errors: [2, 0], h2_gaps: [1, 2], http_errors: 1,
             app_error_drops: 2, pcap_filtered: 3, pcap_written: 4, bitmap_memuse: 8192, bitmap_alloc_fail: 1,
             sctp: 3, igmp: 5, dhcp_tx: 2, datagram_errors: [2, 1, 0], ..Stats::default() };
         part.link.vntag = 3;
@@ -845,6 +846,7 @@ mod tests {
         assert_eq!(total, part);
         merge(&mut total, part);
         assert_eq!(total.h2_tx, [2, 6]);
+        assert_eq!(total.h2_gaps, [2, 4]);
         assert_eq!(total.link.nested_ethernet, 4);
         assert_eq!(total.dhcp_tx, 4);
         assert_eq!(total.app_error_drops, 4);

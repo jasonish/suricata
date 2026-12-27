@@ -302,6 +302,18 @@ impl Drop for Stream {
 }
 
 impl Stream {
+    // A borrowed inline view follows the raw stream's holes. A
+    // parser with its own queue can use the packet ACK directly
+    // in passive mode or infer a delivery edge from the peer ACK.
+    pub(crate) fn delivery_gap(&mut self, raw: Option<&Inspection>, dir: usize,
+                               ack: Option<u32>, last_ack: Option<u32>) -> bool {
+        if let Some(source) = self.inline_source(raw, dir) {
+            source.inline_edge(last_ack).is_some()
+        } else {
+            ack.or_else(|| self.inline_edge(last_ack)).is_some_and(|end| self.acknowledged_gap(end))
+        }
+    }
+
     pub fn acknowledged_gap(&mut self, ack: u32) -> bool {
         // An ACK may arrive ahead of captured data. Wait for a segment on
         // the far side of the hole before reporting it to the parser.

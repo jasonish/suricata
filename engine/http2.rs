@@ -257,6 +257,12 @@ fn valid_range(input: &[u8]) -> bool {
 }
 
 impl Side {
+    pub(crate) fn has_headers(&self) -> bool {
+        // A split block already has a HEADERS frame while its fields
+        // are still waiting for the final CONTINUATION.
+        !self.headers.is_empty() || self.frames.iter().any(|f| matches!(f.kind, 1 | 5 | 9))
+    }
+
     fn validate_headers(&mut self, dir: usize) {
         let mut seen = BTreeMap::new();
         for block in &self.headers {
@@ -426,6 +432,7 @@ pub(crate) struct State {
     seen: [bool; 2],
     inspect_direction: [bool; 2],
     parser_error: bool,
+    stream_gap: bool,
     limits: Limits,
     alert_limit: Option<usize>,
     final_ack: bool,
@@ -1093,7 +1100,7 @@ impl State {
                 // The stream can reach its reassembly depth before an
                 // END_STREAM frame. Publish the truncated file on this
                 // packet without advancing the HTTP/2 transaction.
-                if delivery.is_none_or(|v| v.dir == dir && (side.progress >= 3 ||
+                if self.stream_gap || delivery.is_none_or(|v| v.dir == dir && (side.progress >= 3 ||
                         flow.streams[dir].as_ref().is_some_and(|stream| stream.at_depth()))) {
                     let save = output.storing() && (output.forced() || !side.file_sids.is_empty() ||
                         !self.flow_sids[dir].is_empty());
@@ -1132,7 +1139,7 @@ impl State {
             // the client preface only on a configured responder port.
             // A forced DoH2 change identifies both directions even
             // when no response bytes made it to reassembly.
-            let ready = self.final_ack && (self.doh2 || self.seen == [true; 2]) ||
+            let ready = self.stream_gap || self.final_ack && (self.doh2 || self.seen == [true; 2]) ||
                 tx.complete() || self.doh2 && tx.sides.iter().all(|s| s.progress >= 2);
             let connection = tx.stream == 0 && (self.server_probe || counts.ips && self.seen[1]);
             if !tx.logged && ((self.prefaced && ready) || connection || delivery.is_none()) {
@@ -1157,7 +1164,10 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     let mut state = flow.http2.take().or_else(|| flow.connect_h2.take()).unwrap_or_default();
     state.file_logging = output.file_logging() || output.storing();
     state.disable_doh2 = !replay.doh2;
-    state.final_ack = !replay.inline && flow.state() == "closed" && packet.header[13] & 0x11 == 0x10;
+    // FIN cannot release records beyond the last retained segment.
+    // Leave incomplete transactions to the worker drain in that case.
+    state.final_ack = !replay.inline && flow.state() == "closed" && packet.header[13] & 0x11 == 0x10 &&
+        !flow.progress.iter().any(|side| side.missing_tail());
     state.server_probe = replay.probes.http2.accepts(flow);
     state.limits = replay.h2_limits;
     state.frames = FrameConfig::new(replay.log_frames, rules);
@@ -1217,11 +1227,23 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                 stream.keep_frame_prefix();
                 if let Some(history) = &mut flow.payloads { history.keep_prefix(inspect); }
             }
-            let base = stream.consumed;
-            stream.feed_record(flow.raw.as_deref(), inspect, ack,
-                |data| state.parse(inspect, data, base, counts));
-            if std::mem::take(&mut state.decoders[inspect].raw_ready) && !replay.inline {
-                if let Some(raw) = &mut flow.raw { raw.trigger(inspect); }
+            // An acknowledged hole invalidates framing and both
+            // compression tables. End all streams on this packet,
+            // leaving unfinished files marked as truncated.
+            let last_ack = flow.progress[1 - inspect].last_ack();
+            if stream.delivery_gap(flow.raw.as_deref(), inspect, ack, last_ack) {
+                flow.gap[inspect] = true;
+                counts.h2_gaps[usize::from(state.doh2)] += 1;
+                state.stream_gap = true;
+                state.parser_error = true;
+                for decoder in &mut state.decoders { decoder.stopped = true; }
+            } else {
+                let base = stream.consumed;
+                stream.feed_record(flow.raw.as_deref(), inspect, ack,
+                    |data| state.parse(inspect, data, base, counts));
+                if std::mem::take(&mut state.decoders[inspect].raw_ready) && !replay.inline {
+                    if let Some(raw) = &mut flow.raw { raw.trigger(inspect); }
+                }
             }
         }
     }
@@ -1490,9 +1512,7 @@ impl Transaction {
         use serde_json::json;
         let mut http = json!({"version": "2", "http2": {"stream_id": self.stream}});
         for (key, side) in ["request", "response"].into_iter().zip(&self.sides) {
-            // A split block already has a HEADERS frame while its fields
-            // are still waiting for the final CONTINUATION.
-            if !side.headers.is_empty() || side.frames.iter().any(|f| matches!(f.kind, 1 | 5 | 9)) {
+            if side.has_headers() {
                 http[format!("{key}_headers")] = json!(side.headers.iter().filter_map(|h| match h {
                     Block::SizeUpdate(size) => Some(json!({"table_size_update": size})),
                     Block::Value(_) => Some(json!({"name": String::from_utf8_lossy(h.name()), "value": String::from_utf8_lossy(h.value())})),

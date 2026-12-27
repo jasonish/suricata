@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · HTTP/2 stream gaps and sparse regions
+
+- v2583 matched 952 HTTP/2 and DNS-over-HTTP/2 pressure pairs,
+  406 frame replays and 61 SV executions. The TCP regression suite
+  matched 201 pool checks and 2,272 window pairs. All 5,109 unit
+  tests and strict Clippy passed.
+- End HTTP/2 streams on a confirmed gap. Preserve the partial header
+  record, report the protocol gap and delay final ACK completion
+  when a retained prefix lacks its tail. Charge the first auxiliary
+  buffer at the exact requested size above a page.
+
 ### 2026-12-27 · TCP keepalives and acknowledged prefixes
 
 - At v2580 all 20,566 reassembly pressure runs agreed on accepted

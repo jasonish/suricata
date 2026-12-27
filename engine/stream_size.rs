@@ -278,6 +278,11 @@ impl Progress {
     pub(crate) fn discarded(&mut self) { self.discarded = true; }
     pub(crate) fn has_discarded_data(&self) -> bool { self.discarded }
 
+    pub(crate) fn missing_tail(&self) -> bool {
+        self.discarded && self.observed_end.is_some_and(|end|
+            self.stored_end.is_some_and(|stored| end.wrapping_sub(stored) as i32 > 0))
+    }
+
     // A TCP ACK can cover data the reassembly window never stored.
     // Only the retained prefix can release bytes from that window.
     pub(crate) fn prune_edge(&self, ack: u32) -> Option<u32> {

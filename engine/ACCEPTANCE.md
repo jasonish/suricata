@@ -4708,3 +4708,28 @@ flow end reason or timestamps. The eight SV groups passed 635
 executions. The v2581 segment pool check matched 201 comparisons
 and 2,258 window pairs with 1,230,198 records. All 5,108 unit
 tests and strict Clippy passed.
+
+### HTTP/2 stream gaps and sparse regions · 2026-12-27
+
+Use the same gap check for TLS and HTTP/2 across borrowed and
+owned streams. A confirmed HTTP/2 gap invalidates framing in
+both directions. Publish transaction and incomplete file records
+on the delivery packet and count the gap under the selected
+protocol, including DoH2. A HEADERS frame awaiting CONTINUATION
+is sufficient for a log with an empty array. Once a direction has
+retained bytes, an absent tail can defer final ACK logging to
+the worker drain. A wholly absent direction has no such prefix.
+
+A new auxiliary region uses the larger of one page and the
+segment length within the space before the next region. Round
+later growth and consolidation to a page. An oversized initial
+charge used to reject a queued segment that exposed a gap.
+
+At v2583 the 34 captures in both modes at seven caps matched
+with detection disabled and with empty rules. See
+target/windows2583h2{,E}.json. The frame suite matched 407,311
+records and 58,716 alerts across 406 runs. Three SV groups passed
+61 cases. The segment check matched 201 comparisons and 2,272
+window pairs with 1,230,512 records. Only the order of IKEv1
+payload names changed since v2577 on the standard profiles.
+All 5,109 unit tests and strict Clippy passed.

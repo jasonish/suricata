@@ -227,6 +227,7 @@ pub struct Stats {
     pub h2_flows: u64,
     pub h2_tx: [u64; 2],
     pub h2_errors: [u64; 2],
+    pub h2_gaps: [u64; 2],
     pub http_tx: u64,
     pub smtp_flows: u64,
     pub smtp_tx: u64,

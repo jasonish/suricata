@@ -254,7 +254,15 @@ impl Side {
         }
         let start = if primary { self.offset } else if new { left } else { left.min(sparse[first].start) };
         let mut stop = if first == past { right } else { right.max(sparse[past - 1].end()) };
-        let mut capacity = (stop - start).next_multiple_of(PAGE as u64);
+        // A new auxiliary region takes the exact segment length,
+        // with one initial page as a minimum. Only consolidation
+        // and growth round up to a multiple of the page size.
+        let mut capacity = if new {
+            let available = sparse.get(first).map_or(u64::MAX, |r| r.start - start);
+            (stop - start).max(PAGE as u64).min(available)
+        } else {
+            (stop - start).next_multiple_of(PAGE as u64)
+        };
         // Rounding a growth up to a page can touch another region.
         while let Some(r) = sparse.get(past).filter(|r| r.start < start + capacity) {
             stop = stop.max(r.end());
@@ -804,6 +812,23 @@ mod tests {
         side.slide(100 + start as u32 + 1, 0, &b.0);
         assert_eq!(b.0.get(), 2 * PAGE);
         assert_eq!(side.capacity, 2 * PAGE);
+    }
+
+    #[test]
+    fn new_sparse_region_charges_exact_length_above_one_page() {
+        let b = Budget::new(0, usize::MAX);
+        let mut window = Window::new(&b.0);
+        let side = &mut window.sides[0];
+        let start = u64::from(b.0.limits.get().gap) + 1;
+        let len = PAGE + 37;
+        let span = (start, start + len as u64);
+        let cost = len + REGION_HEADER;
+        assert_eq!(side.reserve(span, &b.0, cost - 1), Err(Failure::Buffer));
+        assert_eq!(b.0.get(), 0);
+        side.reserve(span, &b.0, cost).unwrap();
+        assert_eq!(b.0.get(), cost);
+        drop(window);
+        assert_eq!(b.0.get(), 0);
     }
 
     #[test]

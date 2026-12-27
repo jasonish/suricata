@@ -2989,7 +2989,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             self.write_event(&mut event)?;
             return self.range(flow, &mut event, item.whole)
         }
-        if (if proto == "doh2" { self.doh2.is_some() } else { self.http2 }) && tx.sides.iter().any(|s| !s.headers.is_empty() || !s.settings.is_empty() ||
+        if (if proto == "doh2" { self.doh2.is_some() } else { self.http2 }) && tx.sides.iter().any(|s| s.has_headers() || !s.settings.is_empty() ||
                 s.error.is_some() || s.priority.is_some() || s.length > 0) {
             event["event_type"] = json!("http");
             self.write_event(&mut event)?;

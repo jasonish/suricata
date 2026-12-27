@@ -1495,13 +1495,7 @@ pub fn inspect_pending(flow: &mut Flow, reverse: bool, rules: Selection<'_>, cou
 fn check_gap(state: &mut State, flow: &mut Flow, dir: usize, ack: Option<u32>, counts: &mut Stats) {
     let Some(stream) = &mut flow.streams[dir] else { return };
     let last_ack = flow.progress[1 - dir].last_ack();
-    let gap = if let Some(raw) = stream.inline_source(flow.raw.as_deref(), dir) {
-        raw.inline_edge(last_ack).is_some()
-    } else {
-        let edge = ack.or_else(|| stream.inline_edge(last_ack));
-        edge.is_some_and(|end| stream.acknowledged_gap(end))
-    };
-    if gap {
+    if stream.delivery_gap(flow.raw.as_deref(), dir, ack, last_ack) {
         flow.gap[dir] = true;
         counts.tls_gaps += 1;
         flow.parser_failure(counts, "tls");
