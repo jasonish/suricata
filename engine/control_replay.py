@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 from threading import Event
 
@@ -34,6 +35,21 @@ def with_traffic(feed, command, *args, **kwargs):
 
 
 @contextmanager
+def control_path(root):
+    path = root / "control"
+    # A long checkout path can exceed sockaddr_un.sun_path. The C
+    # reference then listens on a truncated name and the test hangs.
+    if len(os.fsencode(path)) < 104:
+        yield path
+        return
+    with tempfile.TemporaryDirectory(prefix="sc-") as short:
+        path = Path(short) / "control"
+        if len(os.fsencode(path)) >= 104:
+            raise ValueError("Choose a shorter TMPDIR for the Unix socket")
+        yield path
+
+
+@contextmanager
 def active(binary, root, config, signatures, *, seed=SEED, mode="single", extra=()):
     """Run the directory owner with a copy of each input capture."""
     cfg = root / "suricata.yaml"
@@ -41,7 +57,6 @@ def active(binary, root, config, signatures, *, seed=SEED, mode="single", extra=
     rules = root / "test.rules"
     if signatures is not None:
         rules.write_text(signatures)
-    path = root / "control"
     folder = root / "input"
     folder.mkdir()
     index = 0
@@ -59,7 +74,7 @@ def active(binary, root, config, signatures, *, seed=SEED, mode="single", extra=
     first = enqueue(seed)
     args = [Path(binary).resolve(), "-c", cfg, "-l", root, "-r", folder, "-k", "none",
             "--runmode", mode, "--init-errors-fatal", "--no-random", "--pcap-file-continuous", "--pcap-file-delete",
-            "--set", f"unix-command.filename={path}", "--set", "pcap-file.delay=1",
+            "--set", "pcap-file.delay=1",
             "--set", "pcap-file.poll-interval=1"]
     args.extend(extra)
     if signatures is not None:
@@ -68,7 +83,8 @@ def active(binary, root, config, signatures, *, seed=SEED, mode="single", extra=
         args.extend(["--set", "threading.set-cpu-affinity=yes",
                      "--set", "threading.cpu-affinity.worker-cpu-set.threads=4"])
     replies = []
-    with (root / "log").open("w") as log:
+    with control_path(root) as path, (root / "log").open("w") as log:
+        args.extend(["--set", f"unix-command.filename={path}"])
         proc = subprocess.Popen(args, cwd=root, stdout=log, stderr=log)
         try:
             wait_for(proc, lambda: path.is_socket() and not first.exists())
