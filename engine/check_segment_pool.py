@@ -105,14 +105,26 @@ def application_windows(reference, rust, root):
         "decode-erspan-typeIII-03", "firewall/ruletype-firewall-203-bypass-keyword-gre-stats",
         "vxlan-decoder-03", "tcp-urgp-01-oob", "tcp-urgp-04-2byte-XY",
     )
+    # A few pages let a multi-segment file transfer start. Cover
+    # repeated partial delivery and recovery after acknowledged holes.
+    transfers = (
+        "bug-8629", "fileext-01", "http-pipeline-files-with-gap", "http-request-invalid",
+        "nfs3-ooo-backward-chunk", "nfs3-ooo-read-queue", "nfs3-ooo-write-queue",
+        "nfs4-ooo-read-queue", "nfs4-ooo-write-queue", "smb-length-5786",
+        "smb1-ooo-read-queue", "smb1-ooo-write-queue-cnt", "smb1-ooo-write-queue-size",
+        "smb1-write-queue-reject-accumulate", "tcp-rst-unacked-stream-09",
+        "tcp-rst-unacked-stream-11", "truncate-applayer-test-01",
+    )
     configs = []
     for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb"):
         # Measure retention through the last ACK and the shutdown drain.
         # The background manager can otherwise retire an idle connection
         # during a PCAP clock jump, even on repeated reference runs.
+        # Keep UDP carriers alive for the same interval as inner TCP.
         settings = APPLICATIONS + """
 flow-timeouts:
   tcp: {new: 86400, established: 86400, closed: 86400}
+  udp: {new: 86400, established: 86400}
 """
         if cap != "default":
             settings += "\nstream:\n  reassembly:\n    segment-prealloc: 0\n"
@@ -149,7 +161,8 @@ flow-timeouts:
     with ThreadPoolExecutor(max_workers=4) as workers:
         regular = product(cases, configs, (False, True), (None, empty))
         limited = product(pressure, (root / "app-4kb.yaml",), (False, True), (None, empty))
-        totals = list(workers.map(pair, chain(regular, limited)))
+        files = product(transfers, (root / "app-16kb.yaml",), (False, True), (None, empty))
+        totals = list(workers.map(pair, chain(regular, limited, files)))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 
 

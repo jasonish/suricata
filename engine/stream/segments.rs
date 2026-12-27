@@ -454,7 +454,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
                 else if let Some(smb) = &flow.smb { smb.file_progress(dir, stream.consumed) as usize }
                 else if let Some(ssh) = &flow.ssh { ssh.sides[dir].partial_progress }
                 else { 0 };
-            let progress = parsed.min(stream.pending().len());
+            let progress = parsed.min(stream.pending_len(flow.raw.as_deref(), dir));
             let mut cursor = base.wrapping_add(progress as u32);
             // An open stream frame pins the last 2500 bytes of parser
             // progress even after its prefix was logged. Retransmits

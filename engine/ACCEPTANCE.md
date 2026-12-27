@@ -4381,3 +4381,24 @@ summaries. The parallel sweep in target/med2518.jsonl used
 16 KiB and flagged 125 event comparisons including 49 differences in
 inline block totals. Large NFS and SMB transfers dominate the latter.
 All these sweeps used the long TCP timeouts and zero preallocation.
+
+### TCP gaps and contiguous SMB delivery · 2026-12-27
+
+v2522 matched 197 startup checks, 1,908 application window pairs and
+952,152 events against C 1699232e2e on Linux using SV 4419875ec
+(target/s2522u-segment_pool.log). The 17 additional cases exercise
+16 KiB reassembly with partial NFS, SMB and HTTP delivery. The VXLAN
+flow timestamp varied in one of 24 C repeats with default UDP timeouts.
+Keep UDP carriers and inner TCP alive for the same 24 hours in this
+test. All 40 repeats per build matched their respective initial runs.
+No timestamp field was excluded.
+
+The 4 KiB sweep still flagged 98 of 2,938 replay pairs, including 31
+flow-only differences inline. At 16 KiB 105 event pairs were flagged.
+Of 49 original verdict differences 23 matched and one additional SMB
+replay differed by one packet. C totals on that replay also varied by
+one across runs. Keep target/med2522.jsonl and target/low2522.jsonl
+as baselines. All 39 SMB comparisons, 504 shutdown comparisons and
+34 TCP counter cases passed. The independent dc0ce500ca paired
+verification finished with all 3,073 cases passing per build and all
+follow-up checks through CLI and inventory passing (target/paired2490.log).

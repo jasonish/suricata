@@ -492,6 +492,17 @@ impl Stream {
 
     pub(crate) fn incomplete(&self) -> bool { self.inline_view || !self.bytes.is_empty() }
 
+    pub(crate) fn contiguous(&self) -> bool {
+        self.queued.is_empty() && !self.reached && !self.stopped
+    }
+
+    fn pending_len(&self, raw: Option<&Inspection>, dir: usize) -> usize {
+        self.inline_source(raw, dir).map_or(self.bytes.len(), |source| {
+            let offset = self.consumed.saturating_sub(source.consumed);
+            source.bytes.len().saturating_sub(offset as usize)
+        })
+    }
+
     pub(crate) fn feed_from(&mut self, raw: Option<&Stream>, ack: Option<u32>,
                             consume: impl FnOnce(&[u8]) -> usize) {
         let Some(raw) = raw else { return self.feed(ack, consume) };
@@ -929,6 +940,23 @@ impl Window {
         (app.consumed + u64::from(offset) == self.stream.consumed).then_some(offset as usize)
     }
 
+    // The parser may have resumed beyond a confirmed gap. Raw
+    // inspection is off, so retire acknowledged data up to the same
+    // position instead of retaining every following packet as a hole.
+    fn retire_processed(&mut self, app: &Stream, ack: u32) {
+        if app.consumed <= self.stream.consumed || self.stream.stopped || app.stopped { return }
+        let (Some(start), Some(end)) = (self.stream.base_seq(), app.base_seq()) else { return };
+        let offset = end.wrapping_sub(start);
+        if self.stream.consumed + u64::from(offset) != app.consumed { return }
+        let step = (ack.wrapping_sub(start) as i32).max(0) as u32;
+        let step = step.min(offset);
+        if step == 0 { return }
+        self.stream.advance_to(self.stream.consumed + u64::from(step));
+        self.base = self.stream.consumed as usize;
+        self.scanned = self.scanned.saturating_sub(step as usize);
+        self.shared = 0;
+    }
+
     fn share_prefix(&mut self, app: &Stream, ack: u32) {
         let count = self.scanned.min(self.stream.available(Some(ack)));
         if count == 0 { return }
@@ -1361,6 +1389,7 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
     if replay.inline && flow.session.disable_raw && !replay.check_overlap &&
             !flow.session.asynchronous && !output.streaming(false) && !packet.payload.is_empty() {
         if let (Some(app), Some(ack)) = (&flow.streams[dir], flow.progress[1-dir].last_ack()) {
+            side.retire_processed(app, ack);
             side.share_prefix(app, ack);
         }
     }
@@ -1500,6 +1529,28 @@ mod tests {
         assert!(side.prefix(&app).is_none());
         drop((app, raw));
         assert_eq!(budget.0.get(), 0);
+    }
+
+    #[test]
+    fn inline_retirement_tracks_the_parser_across_a_gap() {
+        let budget = Budget::default();
+        let mut raw = Inspection::new(&budget, true, [16; 2]);
+        let side = &mut raw.sides[0];
+        let mut app = budget.stream();
+        for stream in [&mut app, &mut side.stream] {
+            stream.push(101, b"abc");
+            stream.push(110, b"def");
+        }
+        side.scanned = 3;
+        app.feed(None, |data| data.len());
+        assert_eq!(app.resume_gap(110), Some(6));
+        side.retire_processed(&app, 102);
+        assert_eq!((side.base, side.scanned), (1, 2));
+        assert_eq!(side.stream.pending(), b"bc");
+        side.retire_processed(&app, 113);
+        assert_eq!((side.base, side.scanned), (9, 0));
+        assert_eq!(side.stream.pending(), b"def");
+        assert_eq!(budget.0.get(), 6);
     }
 
     #[test]

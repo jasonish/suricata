@@ -875,12 +875,17 @@ impl State {
         let reverse = ack.map_or(dir == 1, |_| dir == 0);
         let Some(mut stream) = flow.streams[dir].take() else { return Ok(()) };
         let ack = ack.or_else(|| stream.inline_edge(flow.progress[1-dir].last_ack()));
+        // The parser updates the flow and file loggers while reading
+        // from the inline window. Keep its storage outside the mutable
+        // flow borrow until this delivery completes.
+        let shared = flow.raw.take_if(|raw| stream.inline_source(Some(raw), dir).is_some());
+        let source = stream.inline_source(shared.as_deref(), dir);
         let mut hooks = self.hooks.take();
         let mut packet = files::Inspection { state_event: None, flow, rules, counts, output, number, reverse, hooks: hooks.as_deref_mut() };
         loop {
             let offset = stream.consumed;
             let mut result = Ok(());
-            stream.feed(ack, |data| match self.consume(dir, offset, data, &mut packet) {
+            stream.feed_from(source, ack, |data| match self.consume(dir, offset, data, &mut packet) {
                 Ok(n) => {
                     if let Some(frames) = &mut self.frames { frames.offered(dir, offset, data, n); }
                     n
@@ -933,6 +938,7 @@ impl State {
                     reverse: packet.reverse, tx: &tx, rule: None })?;
             }
         }
+        if shared.is_some() { packet.flow.raw = shared; }
         packet.flow.streams[dir] = Some(stream);
         self.hooks = hooks;
         Ok(())
@@ -1017,7 +1023,13 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
     }
     stream.file_depth(Some(depth));
     if state.frames.is_some() { stream.observe("smb", replay, rules.rules); }
-    stream.accept(p);
+    // A large NBSS transfer can span several unacknowledged
+    // segments. Use the inline buffer for contiguous delivery and
+    // materialize the outstanding record if a hole needs recovery.
+    let share = replay.inline && flow.session.disable_raw && !flow.session.asynchronous &&
+        state.frames.is_none() && !flow.skip_payload &&
+        flow.raw.as_ref().is_some_and(|r| r.side(dir).contiguous());
+    stream.accept_inline(flow.raw.as_deref(), dir, p, share);
     if let Some(frames) = &mut state.frames {
         frames.extend_previews(dir, stream.consumed, stream.pending());
     }

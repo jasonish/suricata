@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · TCP gaps and contiguous SMB delivery
+
+- Release acknowledged inline data after the parser has advanced,
+  including across confirmed gaps. Borrow contiguous SMB data directly
+  from the inline queue. Keep the owned queue for gaps and frame logging.
+- v2522 passed 5,091 unit tests and strict Clippy. The pool suite now
+  covers 1,908 window pairs. At 16 KiB, 27 of 1,469 inline captures
+  differ on verdict totals. All five large NFS differences are resolved.
+  See engine/ACCEPTANCE.md for the 4 KiB and scheduling controls.
+
 ### 2026-12-27 · Encapsulated reassembly drops
 
 - Apply the inner stream drop to the wire carrier. Keep the drop
