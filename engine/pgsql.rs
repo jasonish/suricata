@@ -179,9 +179,13 @@ impl PgsqlState {
 
     fn request(&mut self, req: PgsqlFEMessage) {
         use PgsqlStateProgress::*;
-        let Some(state) = self.request_next_state(&req) else { return };
-        self.state_progress = state;
+        let next = self.request_next_state(&req);
+        if let Some(state) = next { self.state_progress = state; }
+        // Every complete message participates in transaction selection.
+        // An unrecognized frontend message keeps the current state and
+        // can allocate an ID without supplying a loggable request.
         let Some(tx) = self.find_or_create_tx() else { return };
+        let Some(state) = next else { return };
         if let PgsqlFEMessage::ConsolidatedCopyDataIn(msg) = &req {
             tx.sum_data_size(msg.data_size);
             tx.data_row_cnt += 1;
@@ -376,7 +380,11 @@ impl PgsqlState {
 // frame. If the server never spoke, wait for a synthetic EOF instead.
 pub(crate) fn response_eof(flow: &mut Flow, number: u64, output: &mut impl Sink) -> io::Result<()> {
     if let Some(mut state) = flow.pgsql.take() {
-        if state.identified[1] { state.log(flow, Some(number), true, output)?; }
+        // The closing ACK cannot finish an incomplete response whose
+        // tail never reached the stream. The worker will log it at EOF.
+        let incomplete = flow.progress[1].has_discarded_data() &&
+            flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty());
+        if state.identified[1] && !incomplete { state.log(flow, Some(number), true, output)?; }
         flow.pgsql = Some(state);
     }
     Ok(())
@@ -425,6 +433,12 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
         // the new transaction. In passive mode the next packet from
         // the sender inspects the data that its peer acknowledged.
         if state.tx_id > before {
+            // A cancel connection carries a single request. The peer
+            // closes without a reply, so there is no second probe to
+            // publish the deferred application flow counter.
+            if state.state_progress == PgsqlStateProgress::CancelRequestReceived {
+                flow.detection.count_pending(counts);
+            }
             state.final_inspection = if matches!(state.state_progress,
                     PgsqlStateProgress::ConnectionTerminated | PgsqlStateProgress::CancelRequestReceived) {
                 crate::rules::FinalInspection::complete(rules.into(), flow.ports[1], dir)
@@ -510,6 +524,17 @@ mod tests {
         config.insert("app-layer.protocols.pgsql.enabled".into(), "yes".into());
         config.insert("app-layer.protocols.pgsql.tcp.enabled".into(), "no".into());
         assert!(Settings::load(&config).unwrap().is_none());
+    }
+
+    #[test]
+    fn flush_preserves_query_state_and_selects_a_transaction() {
+        let mut state = state();
+        let requests = b"Q\x00\x00\x00\x0dselect 1\x00H\x00\x00\x00\x04";
+        assert_eq!(state.feed(0, requests), requests.len());
+        assert_eq!(state.state_progress, PgsqlStateProgress::SimpleQueryReceived);
+        assert_eq!(state.transactions.len(), 2);
+        assert_eq!(state.transactions[0].requests.len(), 1);
+        assert!(state.transactions[1].requests.is_empty());
     }
 
     #[test]

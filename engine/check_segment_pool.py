@@ -95,6 +95,7 @@ def application_windows(reference, rust, root):
         "ldap-extended", "modbus", "modbus-read-registers-length", "mqtt-connect-rules",
         "mqtt-events-unassigned-msgtype", "mqtt5-pub-qos2", "mqtt-frames-xpdu",
         "nfs4-gss-none-read", "pgsql/pgsql-7263-max-responses-01",
+        "pgsql/pgsql-5524", "pgsql/pgsql-bug-8863-copy-in", "pgsql/pgsql-cancel-request",
         "pgsql/pgsql-5000-query-results", "pgsql/pgsql-upgrade-tls",
         "pop3-02-bug-7709", "pop3-03-bug-7709", "smb1-02", "smb2-async-read",
         "smb-length-5770", "smb2-09-trunc-file-logging",
@@ -122,6 +123,7 @@ def application_windows(reference, rust, root):
     # repeated partial delivery and recovery after acknowledged holes.
     transfers = (
         "bug-8629", "fileext-01", "http-pipeline-files-with-gap", "http-request-invalid",
+        "pgsql/pgsql-5000-query-results",
         "nfs3-ooo-backward-chunk", "nfs3-ooo-read-queue", "nfs3-ooo-write-queue",
         "nfs4-ooo-read-queue", "nfs4-ooo-write-queue", "smb-length-5786",
         "smb1-ooo-read-queue", "smb1-ooo-write-queue-cnt", "smb1-ooo-write-queue-size",
@@ -166,6 +168,12 @@ def application_windows(reference, rust, root):
         "firewall/ruletype-firewall-112-ftp-download-passive",
         "firewall/ruletype-firewall-113-ftp-upload-active",
         "firewall/ruletype-firewall-114-ftp-upload-passive",
+    )
+    # A passive close can reveal an acknowledged hole in the last
+    # record. An inline drop must not complete the same record at EOF.
+    terminal = (
+        "tls/tls-issuer-zero", "tls/tls-subject-zero", "tls-alpn-log-detect-02",
+        "pgsql/pgsql-cancel-request", "pgsql/pgsql-5000-query-results", "pgsql/pgsql-bug-8863-copy-in",
     )
     configs = []
     regular_caps = ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb")
@@ -216,7 +224,8 @@ def application_windows(reference, rust, root):
         commands = product(("ftp/ftp-too-long-command-buffered", "bug-4877"),
                            (root / "app-16kb.yaml", root / "app-32kb.yaml"), (False, True), (None, empty))
         replies = product(("detect-ftp/ftp-mode-02",), (root / "app-4kb.yaml",), (False, True), (None, empty))
-        matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies)
+        final = product(terminal, (root / "app-8kb.yaml",), (False, True), (None, empty))
+        matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies, final)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

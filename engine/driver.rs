@@ -1133,7 +1133,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             // A peer first delivered at EOF contributes its protocol
             // before packet signatures inspect that direction.
             if flow.tls.is_some() {
-                crate::tls::drain(&mut flow, dir, selected);
+                crate::tls::drain(&mut flow, dir, selected, counts);
             }
             // A CONNECT accepted on the server timeout packet flushes
             // its two detect/log packets before that packet's alerts.
@@ -1223,8 +1223,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         counts.smb_tx += flow.transactions;
     }
     crate::dns::finish(&mut flow, selected, counts, output, &mut Inspection::finish(hosts))?;
-    crate::tls::finish(&mut flow, selected, counts, output, hosts)?;
     if !reassembly_drop {
+        crate::tls::finish(&mut flow, selected, counts, output, hosts)?;
         crate::ftp::data::finish(&mut flow, replay.inline, selected, counts, output)?;
         if !ftp_guess { crate::ftp::drain(&mut flow, replay.inline, selected, counts, output)?; }
         crate::ftp::finish(&mut flow, replay.inline, selected, counts, output)?;

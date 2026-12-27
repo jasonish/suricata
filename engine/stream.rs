@@ -1358,7 +1358,7 @@ impl Inspection {
             if output.streaming(false) { self.sides[dir].log(flow, dir == 1, false, output)?; }
             if !flow.skip_payload {
                 if self.pending(dir) && flow.tls.is_some() {
-                    crate::tls::drain(flow, dir, rules);
+                    crate::tls::drain(flow, dir, rules, counts);
                 }
                 self.inspect(flow, dir, None, rules, counts, output, None)?;
             }

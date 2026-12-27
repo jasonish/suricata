@@ -1132,6 +1132,11 @@ impl State {
         }
     }
 
+    fn can_report_gap(&self, flow: &Flow, dir: usize) -> bool {
+        (!self.sides[dir].stopped || self.sides[dir].data) &&
+            !flow.gap.contains(&true) && !self.parser_failed()
+    }
+
     fn feed(&mut self, dir: usize, bytes: &[u8], rules: Selection<'_>) -> usize {
         let consumed = self.records(dir, bytes);
         self.sides[dir].partial_record = consumed < bytes.len();
@@ -1414,24 +1419,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     // Validate the stream being delivered, after inserting the current
     // segment. An earlier ACK can already confirm the newly exposed gap.
     if packet.header[13] & 0x16 == 0x10 && flow.flags[side] & 1 == 0 &&
-            (!state.sides[side].stopped || state.sides[side].data) &&
-            !flow.gap.contains(&true) && !state.parser_failed() {
-        let stream = flow.streams[side].get_or_insert_with(|| Box::new(replay.budget.stream()));
-        let last_ack = flow.progress[1-side].last_ack();
-        let gap = if let Some(raw) = stream.inline_source(flow.raw.as_deref(), side) {
-            raw.inline_edge(last_ack).is_some()
-        } else {
-            let edge = ack.or_else(|| stream.inline_edge(last_ack));
-            edge.is_some_and(|end| stream.acknowledged_gap(end))
-        };
-        if gap {
-            flow.gap[side] = true;
-            counts.tls_gaps += 1;
-            flow.parser_failure(counts, "tls");
-            // The TLS parser cannot recover framing after a confirmed gap.
-            for side in &mut state.sides { side.stopped = true; }
-            flow.streams = [None, None];
-        }
+            state.can_report_gap(flow, side) {
+        flow.streams[side].get_or_insert_with(|| Box::new(replay.budget.stream()));
+        check_gap(&mut state, flow, side, ack, counts);
     }
     // After encryption starts we track the stream edge without
     // retaining ciphertext. Bytes outstanding at the second FIN
@@ -1502,9 +1492,33 @@ pub fn inspect_pending(flow: &mut Flow, reverse: bool, rules: Selection<'_>, cou
     Ok(())
 }
 
-fn drain_side(state: &mut State, flow: &mut Flow, dir: usize, rules: Selection<'_>) {
+fn check_gap(state: &mut State, flow: &mut Flow, dir: usize, ack: Option<u32>, counts: &mut Stats) {
+    let Some(stream) = &mut flow.streams[dir] else { return };
+    let last_ack = flow.progress[1 - dir].last_ack();
+    let gap = if let Some(raw) = stream.inline_source(flow.raw.as_deref(), dir) {
+        raw.inline_edge(last_ack).is_some()
+    } else {
+        let edge = ack.or_else(|| stream.inline_edge(last_ack));
+        edge.is_some_and(|end| stream.acknowledged_gap(end))
+    };
+    if gap {
+        flow.gap[dir] = true;
+        counts.tls_gaps += 1;
+        flow.parser_failure(counts, "tls");
+        // TLS cannot recover framing after a confirmed gap.
+        for side in &mut state.sides { side.stopped = true; }
+        flow.streams = [None, None];
+    }
+}
+
+fn drain_side(state: &mut State, flow: &mut Flow, dir: usize, rules: Selection<'_>, counts: &mut Stats) {
     if state.drained[dir] { return }
     state.drained[dir] = true;
+    // A passive ACK may precede the last queued record. The worker
+    // must check for an acknowledged hole before delivering EOF.
+    if !state.inline && flow.flags[dir] & 1 == 0 && state.can_report_gap(flow, dir) {
+        check_gap(state, flow, dir, flow.progress[1 - dir].last_ack(), counts);
+    }
     if !state.sides[dir].stopped {
         if let Some(stream) = &mut flow.streams[dir] {
             stream.feed(None, |bytes| {
@@ -1517,10 +1531,10 @@ fn drain_side(state: &mut State, flow: &mut Flow, dir: usize, rules: Selection<'
     }
 }
 
-pub(crate) fn drain(flow: &mut Flow, dir: usize, rules: Selection<'_>) {
+pub(crate) fn drain(flow: &mut Flow, dir: usize, rules: Selection<'_>, counts: &mut Stats) {
     if let Some(mut state) = flow.tls.take() {
         state.timeout_guess(flow, dir);
-        drain_side(&mut state, flow, dir, rules);
+        drain_side(&mut state, flow, dir, rules, counts);
         if dir == 1 && state.smtp_reply { flow.detection.smtp_reply_to_tls(); }
         flow.tls = Some(state);
     }
@@ -1529,7 +1543,7 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize, rules: Selection<'_>) {
 pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink, hosts: &mut crate::hostbits::Table) -> io::Result<()> {
     if let Some(mut state) = flow.tls.take() {
         for dir in 0..2 {
-            drain_side(&mut state, flow, dir, rules);
+            drain_side(&mut state, flow, dir, rules, counts);
             // A passive close drains both sides. An otherwise inactive
             // peer can also advance when the final bytes reach the
             // parser after the last protocol detection update.

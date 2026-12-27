@@ -4663,3 +4663,29 @@ target/etc2570-*.log and target/regroup2570.log. With the v2571
 regression tests the segment checks passed 197 comparisons and
 2,210 pairs with 1,200,834 records. All 5,106 unit tests and
 strict Clippy passed.
+
+### TLS gap delivery and PostgreSQL transaction selection · 2026-12-27
+
+A queued server record can arrive after an ACK has confirmed
+a hole. Check that condition on passive TLS drain as well as wire
+delivery. Suppress synthetic completion on a dropped inline flow.
+The 8 KiB checks now include three TLS captures. In the wider TLS
+and PostgreSQL survey at v2575, the five TLS and six PostgreSQL
+inline or passive differences targeted by those changes cleared.
+
+Like the original PostgreSQL parser, select a transaction even
+when a complete frontend message does not change state. Its
+transaction ID can be the only logged field. Count a successful
+CancelRequest without waiting for a response. Keep an incomplete
+response with a discarded tail for worker EOF. At v2577 all 280
+pairs in each of target/windows2577pg{,E}.json passed. The separate
+delivery check matched 172 comparisons, 204 transactions, 252
+frames and 1,032 flows. The four SV groups passed 109 executions.
+
+The segment pool check passed 197 comparisons and 2,250 pairs
+with 1,204,354 records. All 5,107 unit tests and strict Clippy
+passed. The standard application profiles flagged 30 passive
+and 27 inline inputs. The only changed comparisons from v2565
+were IKEv1 payload names on two inputs in both modes. Sorting
+those name sets alone removed the differences between the two
+Rust runs. See target/recordsapp{,ips}2577.json.

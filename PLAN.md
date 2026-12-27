@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · TLS gap delivery and PostgreSQL transaction selection
+
+- v2577 handles the last acknowledged TLS hole at shutdown, skips
+  synthetic TLS completion after a reassembly drop and records
+  PostgreSQL cancellation and request progress. Matched 280 pairs
+  per detection mode on all 20 PostgreSQL captures at seven limits.
+- Passed 5,107 unit tests, strict Clippy, 197 segment checks and
+  2,250 application window comparisons.
+
 ### 2026-12-27 · FTP control links and interrupted data channels
 
 - v2571 distinguishes a reserved data port from file delivery.
