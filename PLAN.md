@@ -247,6 +247,18 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Shared delivery of inline application records
+
+- v2537 keeps unconsumed records in the normalization window when
+  there is no raw detection or frame reader. HTTP, SSH and SMTP take
+  ownership of a deferred suffix. NFS READ keeps incremental delivery.
+  The EOF path keeps the shared bytes alive for the last parser call.
+- 5,096 unit tests, strict Clippy and all 2,016 segment pool pairs pass.
+  At 16 KiB, 15 of 1,469 inline verdict counts still differ. The
+  protocol action check exposed a missing passive SMTP QUIT timeout
+  alert dating to the previous probe change. Fix that independently
+  before continuing with out-of-order HTTP and large SMB records.
+
 ### 2026-12-27 · Interrupted NFS files and banner retirement
 
 - v2531 opens a sparse file with the first partial WRITE, retains

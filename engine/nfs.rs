@@ -1482,13 +1482,16 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
         }
     } else {
         let dir = usize::from(reverse);
+        // A READ response can release each file prefix as it arrives.
+        // Keep its gap recovery and delivery ahead of raw inspection.
+        let share = dir == 0 && flow.borrow_inline(replay, dir) && state.frames.is_none();
         let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
         // RPC headers are parsed incrementally, but a file operation
         // retains its contiguous record until the XDR extent is complete.
         stream.record_window(settings.body_limit());
         if state.frames.is_some() { stream.observe("nfs", replay, rules.rules); }
         let reached = stream.at_depth();
-        stream.accept(packet);
+        stream.accept_delivery(flow.raw.as_deref(), dir, packet, share);
         state.at_depth[dir] = stream.at_depth();
         let depth_flush = !reached && stream.at_depth();
         if replay.inline || packet.header[13] & 16 != 0 {
@@ -1509,7 +1512,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
                     }
                 }
                 let offset = stream.consumed;
-                stream.feed(ack, |data| state.stream(side, offset, data, settings));
+                stream.feed_record(flow.raw.as_deref(), side, ack,
+                    |data| state.stream(side, offset, data, settings));
                 if let Some(ack) = ack {
                     while stream.acknowledged_gap(ack) {
                         let remaining = state.interrupt_record(side, stream.pending(), settings);
@@ -1564,7 +1568,8 @@ pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
                 if let Some(stream) = stream {
                     state.at_depth[dir] = stream.at_depth();
                     let offset = stream.consumed;
-                    stream.feed(None, |data| state.stream(dir, offset, data, settings));
+                    stream.feed_record(flow.raw.as_deref(), dir, None,
+                        |data| state.stream(dir, offset, data, settings));
                 }
             }
             if !detected && state.detected { flow.detection.defer_counter(crate::app_proto::App::Nfs); }

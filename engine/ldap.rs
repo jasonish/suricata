@@ -652,9 +652,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
                 }
             }
             state.settings = Some(settings);
+            let share = flow.borrow_inline(replay, dir) && !state.response_probe;
             let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
             stream.observe("ldap", replay, rules);
-            stream.accept(packet);
+            stream.accept_delivery(flow.raw.as_deref(), dir, packet, share);
             let side = if replay.inline { dir } else { 1 - dir };
             if state.response_probe && side == 1 {
                 let ready = flow.streams[1].as_ref().is_some_and(|s|
@@ -676,7 +677,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
                     else { Some(u32::from_be_bytes(packet.header[8..12].try_into().unwrap())) };
                 loop {
                     state.frame_offset[side] = stream.consumed;
-                    stream.feed(ack, |data| state.feed(side, data, settings, false));
+                    stream.feed_record(flow.raw.as_deref(), side, ack,
+                        |data| state.feed(side, data, settings, false));
                     let Some(gap) = ack.and_then(|a| stream.resume_line_gap(a)) else { break };
                     state.gap(side, gap);
                     flow.gap[side] = true;
@@ -724,7 +726,8 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
             for (dir, stream) in flow.streams.iter_mut().enumerate() {
                 if let Some(stream) = stream {
                     state.frame_offset[dir] = stream.consumed;
-                    stream.feed(None, |bytes| state.feed(dir, bytes, settings, false));
+                    stream.feed_record(flow.raw.as_deref(), dir, None,
+                        |bytes| state.feed(dir, bytes, settings, false));
                 }
             }
             flow.ldap_tls = state.upgrade;

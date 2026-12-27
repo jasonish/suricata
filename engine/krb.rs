@@ -300,7 +300,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, parse: bool, repl
 pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
     if let Some(state) = flow.krb.as_mut().filter(|s| !s.stopped) {
         if let Some(stream) = &mut flow.streams[dir] {
-            stream.feed(None, |bytes| state.feed(bytes, dir));
+            stream.feed_record(flow.raw.as_deref(), dir, None, |bytes| state.feed(bytes, dir));
         }
         counts.krb_tx[1] += state.next - flow.transactions;
         flow.transactions = state.next;

@@ -269,6 +269,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
               counts: &mut Stats, output: &mut impl Sink, inspection: &mut crate::driver::Inspection) -> io::Result<()> {
     if replay.detect_only.identify(flow, crate::app_proto::App::Ssh, counts) { return Ok(()) }
     if packet.header[13] & 4 != 0 && flow.tcp_state != "closed" { return Ok(()) }
+    let dir = usize::from(reverse);
+    let share = flow.borrow_inline(replay, dir);
     let state = flow.ssh.get_or_insert_with(Default::default);
     state.firewall_frames.clear();
     state.inline = replay.inline;
@@ -277,12 +279,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         r.ssh_frame.is_some() || r.stream_frame() == Some("ssh"));
     state.packet_drop = false;
     state.hassh |= replay.hassh || rules.ssh().any(|(_, r)| r.hassh());
-    let dir = usize::from(reverse);
     if !state.stopped() && (!state.sides[dir].done ||
             state.framing && !replay.inline && !state.detect_end && state.sides[dir].new_keys) {
         let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
         stream.observe("ssh", replay, rules.rules);
-        stream.accept(packet);
+        stream.accept_delivery(flow.raw.as_deref(), dir, packet, share && !state.framing);
     }
     let encrypted = state.encrypted();
     let inspect = if replay.inline { dir } else { 1 - dir };
@@ -545,8 +546,8 @@ fn process(flow: &mut Flow, delivery: (usize, Option<u32>, Option<u64>), rules: 
         // cannot advance the new list until its next parser update.
         let opening = state.framing && enabled & 8 == 0 && state.records.iter().all(|r| !r.opened());
         let records = &mut state.records[inspect];
-        if stream.available(ack) != 0 { state.hooks.parsed(inspect); }
-        stream.feed(ack, |bytes| {
+        stream.feed_delivery(flow.raw.as_deref(), inspect, ack, |bytes| {
+            state.hooks.parsed(inspect);
             let waiting = side.waiting_kex;
             let mut end = 0;
             let used = side.feed(bytes, inspect == 1, state.hassh, |index, pos, pdu| {

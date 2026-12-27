@@ -193,7 +193,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, parse: bool, repl
         // A trailing line without a terminator belongs to the EOF
         // packet, along with its enclosing stream frame.
         let closed = crate::frames::closes(flow, packet) &&
-            flow.streams[dir].as_ref().is_none_or(|s| s.pending().is_empty());
+            flow.streams[dir].as_ref().is_none_or(|s| !s.incomplete());
         let delivery = (counts.packets, closed);
         state.inspect(flow, dir, Some(delivery), rules, counts, output)?;
     } else {

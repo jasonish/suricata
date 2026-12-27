@@ -22,12 +22,14 @@ pub use payload::History;
 pub fn application(flow: &mut crate::flow::Flow, packet: &Packet, reverse: bool,
                    replay: &crate::driver::Replay, consume: impl FnOnce(usize, u64, &[u8]) -> usize) -> bool {
     let dir = usize::from(reverse);
-    flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream())).accept(packet);
+    let share = flow.borrow_inline(replay, dir);
+    flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()))
+        .accept_delivery(flow.raw.as_deref(), dir, packet, share);
     let side = if replay.inline { dir } else { 1 - dir };
     if let Some(stream) = &mut flow.streams[side] {
         let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
         let offset = stream.consumed;
-        stream.feed(ack, |bytes| consume(side, offset, bytes));
+        stream.feed_record(flow.raw.as_deref(), side, ack, |bytes| consume(side, offset, bytes));
         if ack.is_some_and(|n| stream.acknowledged_gap(n)) {
             flow.gap[side] = true;
             return false
@@ -69,7 +71,7 @@ pub fn finish_application(flow: &mut crate::flow::Flow, mut consume: impl FnMut(
     for (dir, stream) in flow.streams.iter_mut().enumerate() {
         if let Some(stream) = stream {
             let offset = stream.consumed;
-            stream.feed(None, |bytes| consume(dir, offset, bytes));
+            stream.feed_record(flow.raw.as_deref(), dir, None, |bytes| consume(dir, offset, bytes));
         }
     }
 }
@@ -448,6 +450,39 @@ impl Stream {
         }
     }
 
+    // Join only a contiguous window already held for normalization.
+    // Respect the parser's own depth and maximum retained record even
+    // when the raw stream would allow a longer record.
+    pub(crate) fn accept_delivery(&mut self, raw: Option<&Inspection>, dir: usize,
+                                 packet: &Packet, share: bool) {
+        let share = share && raw.is_some_and(|r| {
+            let source = r.side(dir);
+            let end = source.consumed + source.bytes.len() as u64;
+            // When the application has a shallower limit, a future
+            // segment can cross it before the raw stream reaches depth.
+            // Leave the accepted prefix in application-owned storage.
+            source.contiguous() && end.saturating_sub(self.consumed) <= self.window as u64 &&
+                (self.depth == 0 || source.depth != 0 && source.depth <= self.depth)
+        });
+        self.accept_inline(raw, dir, packet, share);
+    }
+
+    pub(crate) fn feed_record(&mut self, raw: Option<&Inspection>, dir: usize,
+                             ack: Option<u32>, consume: impl FnOnce(&[u8]) -> usize) {
+        self.feed_from(self.inline_source(raw, dir), ack, consume);
+    }
+
+    // A parser that defers a suffix (for example HTTP DATA_OTHER)
+    // needs to see it from pending() even on a peer ACK or at EOF.
+    pub(crate) fn feed_delivery(&mut self, raw: Option<&Inspection>, dir: usize,
+                               ack: Option<u32>, consume: impl FnOnce(&[u8]) -> usize) {
+        let source = self.inline_source(raw, dir);
+        self.feed_from(source, ack, consume);
+        if let Some(source) = source.filter(|_| self.inline_view) {
+            self.own_inline(source);
+        }
+    }
+
     // Inline normalization runs before the application. It already
     // owns these bytes and any out-of-order segments. Join only at an
     // empty, aligned cursor so a protocol change cannot skip a prefix.
@@ -472,18 +507,20 @@ impl Stream {
                                 packet: &Packet, share: bool) {
         if let Some(raw) = raw.map(|r| r.side(dir)) {
             if share && self.use_inline(raw, packet) { return }
-            if self.inline_view {
-                // Raw inspection can stop on one side's first encrypted
-                // record while the peer still has an incomplete message.
-                self.inline_view = false;
-                let offset = self.consumed.saturating_sub(raw.consumed) as usize;
-                if let Some(data) = raw.bytes.get(offset..).filter(|s| !s.is_empty()) {
-                    self.push(self.next.unwrap(), data);
-                }
-                for (seq, bytes) in raw.queued.iter() { self.push(*seq, bytes); }
-            }
+            // Raw inspection can stop on one side's first encrypted
+            // record while the peer still has an incomplete message.
+            if self.inline_view { self.own_inline(raw); }
         }
         self.accept(packet);
+    }
+
+    fn own_inline(&mut self, raw: &Stream) {
+        self.inline_view = false;
+        let offset = self.consumed.saturating_sub(raw.consumed) as usize;
+        if let Some(data) = raw.bytes.get(offset..).filter(|s| !s.is_empty()) {
+            self.push(self.next.unwrap(), data);
+        }
+        for (seq, bytes) in raw.queued.iter() { self.push(*seq, bytes); }
     }
 
     pub(crate) fn inline_source<'a>(&self, raw: Option<&'a Inspection>, dir: usize) -> Option<&'a Stream> {
@@ -1551,6 +1588,56 @@ mod tests {
         assert_eq!((side.base, side.scanned), (9, 0));
         assert_eq!(side.stream.pending(), b"def");
         assert_eq!(budget.0.get(), 6);
+    }
+
+    #[test]
+    fn inline_record_survives_ack_and_split_delivery() {
+        let frames = crate::legacy::tcp_exchange(443, &[(false, b"abcde"), (false, b"fg")]);
+        let first = Packet::decode(101, &frames[3], false).unwrap();
+        let next = Packet::decode(101, &frames[5], false).unwrap();
+        let budget = Budget::new(0, 7);
+        let mut raw = Inspection::new(&budget, true, [16; 2]);
+        let mut app = budget.stream();
+        raw.sides[0].stream.accept(&first);
+        app.accept_delivery(Some(&raw), 0, &first, true);
+        app.feed_record(Some(&raw), 0, None, |_| 2);
+        raw.sides[0].retire_processed(&app, 106);
+        assert_eq!(raw.side(0).pending(), b"cde");
+        raw.sides[0].stream.accept(&next);
+        app.accept_delivery(Some(&raw), 0, &next, true);
+        app.feed_record(Some(&raw), 0, None, |data| {
+            assert_eq!(data, b"cdefg");
+            data.len()
+        });
+        assert_eq!(app.consumed, 7);
+        assert!(!app.incomplete());
+        assert_eq!(budget.0.get(), 5);
+        assert!(budget.take_failure().is_none());
+    }
+
+    #[test]
+    fn deferred_inline_suffix_and_shorter_app_depth() {
+        let frames = crate::legacy::tcp_exchange(443, &[(false, b"abcde"), (false, b"fg")]);
+        let first = Packet::decode(101, &frames[3], false).unwrap();
+        let next = Packet::decode(101, &frames[5], false).unwrap();
+        let budget = Budget::new(7, 32);
+        let mut raw = Inspection::new(&budget, true, [16; 2]);
+        raw.sides[0].stream.accept(&first);
+        let mut app = budget.stream();
+        app.accept_delivery(Some(&raw), 0, &first, true);
+        assert_eq!(budget.0.get(), 5);
+        app.feed_delivery(Some(&raw), 0, None, |_| 2);
+        assert_eq!(app.pending(), b"cde");
+        assert_eq!(budget.0.get(), 8);
+        let mut limited = budget.stream();
+        limited.file_depth(Some(6));
+        limited.accept_delivery(Some(&raw), 0, &first, true);
+        limited.feed_record(Some(&raw), 0, None, |_| 2);
+        raw.sides[0].stream.accept(&next);
+        limited.accept_delivery(Some(&raw), 0, &next, true);
+        assert!(!raw.side(0).at_depth());
+        assert!(limited.at_depth());
+        assert_eq!(limited.pending(), b"cde");
     }
 
     #[test]

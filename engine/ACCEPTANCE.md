@@ -4438,3 +4438,21 @@ flagged 45 counter pairs and 78 event pairs, including 16 inline
 flow reason or timestamp differences (target/low2531.jsonl).
 At 16 KiB the SMTP and NFS subset still differs on three verdict
 counts (target/m2531.jsonl).
+
+### Shared delivery of inline application records · 2026-12-27
+
+C release 1699232e2e, SV 4419875ec, Linux x86_64. v2537 passed
+197 startup and 2,016 window pairs with 985,300 ordered events
+(target/s2537-segment_pool.log). Of the 15 additional 16 KiB cases,
+nine cover both modes and six are inline only. The latter have
+known passive differences (target/sgp2535.log). Two new unit tests
+cover a shared prefix through an ACK, deferred bytes and a shorter
+application depth. All 5,096 tests and strict Clippy passed.
+
+The 16 KiB zero-preallocation sweep now flags 86 of 2,938 pairs
+for events and 76 for counters (target/med2537.jsonl). Blocked
+totals differ on 15 inline inputs, down from 27. Under default
+allocation, both modes on 1,829 captures retained the v2526
+differences except for variable IKE payload ordering. The independent
+protocol action check reported three Rust events instead of four
+for smtp-quit-drop-0-ids, also reproduced at v2531.

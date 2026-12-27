@@ -1190,9 +1190,10 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     });
     let protocol = if state.doh2 { "doh2" } else { "http2" };
     if !state.decoders[dir].stopped {
+        let share = flow.borrow_inline(replay, dir);
         let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
         stream.observe(protocol, replay, rules.rules);
-        stream.accept(packet);
+        stream.accept_delivery(flow.raw.as_deref(), dir, packet, share);
     }
     // On non-standard ports an earlier server SETTINGS can be
     // pending until the client preface selects the HTTP/2 parser.
@@ -1200,7 +1201,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         if let Some(peer) = &mut flow.streams[1] {
             peer.observe(protocol, replay, rules.rules);
             let base = peer.consumed;
-            peer.feed(None, |data| state.parse(1, data, base, counts));
+            peer.feed_record(flow.raw.as_deref(), 1, None, |data| state.parse(1, data, base, counts));
         }
     }
     let prefaced = state.prefaced;
@@ -1217,7 +1218,8 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                 if let Some(history) = &mut flow.payloads { history.keep_prefix(inspect); }
             }
             let base = stream.consumed;
-            stream.feed(ack, |data| state.parse(inspect, data, base, counts));
+            stream.feed_record(flow.raw.as_deref(), inspect, ack,
+                |data| state.parse(inspect, data, base, counts));
             if std::mem::take(&mut state.decoders[inspect].raw_ready) && !replay.inline {
                 if let Some(raw) = &mut flow.raw { raw.trigger(inspect); }
             }
@@ -1271,7 +1273,8 @@ fn drain_side(state: &mut State, flow: &mut Flow, dir: usize,
     if !state.decoders[dir].stopped {
         if let Some(stream) = &mut flow.streams[dir] {
             let base = stream.consumed;
-            stream.feed(None, |data| state.parse(dir, data, base, counts));
+            stream.feed_record(flow.raw.as_deref(), dir, None,
+                |data| state.parse(dir, data, base, counts));
             state.flushed[dir] = stream.consumed > base;
         }
     }

@@ -387,7 +387,7 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
     if let Some(state) = flow.websocket.as_mut().filter(|s| !s.stopped) {
         if let Some(stream) = &mut flow.streams[dir] {
             let offset = stream.consumed;
-            stream.feed(None, |bytes| state.feed(dir, offset, bytes));
+            stream.feed_record(flow.raw.as_deref(), dir, None, |bytes| state.feed(dir, offset, bytes));
         }
         counts.websocket_tx += state.next - flow.transactions;
         flow.transactions = state.next;

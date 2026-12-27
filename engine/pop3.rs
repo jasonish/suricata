@@ -245,7 +245,7 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
     if let (Some(state), Some(stream)) = (&mut flow.pop3, &mut flow.streams[dir]) {
         if state.stopped { return }
         let limit = state.limit;
-        stream.feed(None, |data| state.feed(dir, data, limit));
+        stream.feed_record(flow.raw.as_deref(), dir, None, |data| state.feed(dir, data, limit));
         counts.pop3_tx += state.next - flow.transactions;
         flow.transactions = state.next;
     }

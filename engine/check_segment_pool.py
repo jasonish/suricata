@@ -127,6 +127,16 @@ def application_windows(reference, rust, root):
         "smb1-ooo-read-queue", "smb1-ooo-write-queue-cnt", "smb1-ooo-write-queue-size",
         "smb1-write-queue-reject-accumulate", "tcp-rst-unacked-stream-09",
         "tcp-rst-unacked-stream-11", "truncate-applayer-test-01",
+        "imap-parser-events", "imap-pipelined-responses", "http2-header-rebuild-oom",
+        "imap-command-metadata-limit", "ldap-filter-recursion", "pop3",
+        "nfs4-partial-request-read-write", "firewall/ruletype-firewall-imap-count-limits",
+        "firewall/ruletype-firewall-imap-fetch-streaming",
+    )
+    # Inline normalization and the parser both need the unacknowledged
+    # payload. Check the shared buffer with and without a detection group.
+    shared = (
+        "bug-5392", "file-match-crossed", "ssh-hassh-long-kexinit",
+        "http2-compression-bug", "smtp-bug-5989", "imap-line-budget",
     )
     configs = []
     for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb"):
@@ -175,7 +185,8 @@ flow-timeouts:
         regular = product(cases, configs, (False, True), (None, empty))
         limited = product(pressure, (root / "app-4kb.yaml",), (False, True), (None, empty))
         files = product(transfers, (root / "app-16kb.yaml",), (False, True), (None, empty))
-        totals = list(workers.map(pair, chain(regular, limited, files)))
+        inline = product(shared, (root / "app-16kb.yaml",), (True,), (None, empty))
+        totals = list(workers.map(pair, chain(regular, limited, files, inline)))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 
 

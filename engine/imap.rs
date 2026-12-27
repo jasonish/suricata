@@ -348,7 +348,8 @@ impl ImapState {
             let offered = self.state_data.offered[dir];
             let occupied = self.state_data.pdus[dir].occupied() + usize::from(self.state_data.reserve_stream);
             let hooks = Hooks { occupied, ..Hooks::default() };
-            stream.feed(ack, |data| self.consume(dir, offset, data, frames, &hooks));
+            stream.feed_record(flow.raw.as_deref(), dir, ack,
+                |data| self.consume(dir, offset, data, frames, &hooks));
             if hooks.raw.get() {
                 if let Some(raw) = &mut flow.raw { raw.trigger(dir); }
             }
@@ -577,11 +578,12 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
         return Ok(())
     }
     let dir = usize::from(reverse);
+    let share = flow.borrow_inline(replay, dir);
     let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
     stream.observe("imap", replay, rules);
     stream.file_depth(Some(settings.depth));
     stream.record_window(IMAP_MAX_PENDING_LINE + 65536);
-    stream.accept(packet);
+    stream.accept_delivery(flow.raw.as_deref(), dir, packet, share);
     state.state_data.log_frames = replay.log_frames;
     state.state_data.final_ack = crate::frames::closes(flow, packet);
     state.state_data.reserve_stream = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("imap"));

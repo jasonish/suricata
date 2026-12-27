@@ -1197,6 +1197,11 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             flow.raw = Some(raw);
             crate::stream::segments::prune(&mut flow, 0, replay);
             flow.raw = None;
+        } else if flow.streams.iter().enumerate().any(|(dir, s)|
+                s.as_ref().is_some_and(|s| s.inline_source(Some(&raw), dir).is_some())) {
+            // An incomplete application record still refers to the raw
+            // buffer during the protocol-specific EOF delivery.
+            flow.raw = Some(raw);
         }
     }
     // A stream policy can end an inline flow before a transaction
@@ -1274,7 +1279,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     }
     crate::dnp3::finish(&mut flow, rules, counts, output)?;
     crate::template::finish(&mut flow, rules, counts, output)?;
-    crate::imap::finish(&mut flow, rules, counts, output)?;
+    if !reassembly_drop { crate::imap::finish(&mut flow, rules, counts, output)?; }
     crate::sip::finish(&mut flow, selected, counts, output)?;
     crate::ssh::finish(&mut flow, selected, counts, output, &mut Inspection::finish(hosts), replay.inline)?;
     for dir in 0..2 {
@@ -2796,7 +2801,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // alert on the same packet. Preserve the borrowed frame.
                     let final_ack = flow.state() == "closed" && packet.header[13] & 0x17 == 0x10;
                     if ((replay.log_frames || final_ack) && flow.http.is_some()) || flow.session.asynchronous ||
-                            flow.nfs.is_some() || flow.smtp.is_some() && smtp_frames {
+                            flow.nfs.is_some() && (*reverse || !flow.borrow_inline(&replay, 0)) ||
+                            flow.smtp.is_some() && smtp_frames {
                         after_frames = Some(segment);
                     } else {
                         inspected = crate::stream::inspect(flow, segment, &replay, selected, &mut counts, output, &mut alerts)?;

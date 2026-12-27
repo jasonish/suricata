@@ -1248,7 +1248,10 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                 }
             }
         }
-        flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream())).accept(packet);
+        let share = flow.borrow_inline(replay, dir) && !state.client_first &&
+            !state.settings.tracks_frames() && (dir == 1 || !state.at_depth);
+        flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()))
+            .accept_delivery(flow.raw.as_deref(), dir, packet, share);
         if dir == 0 && !state.at_depth && state.in_data && flow.streams[dir].as_ref().is_some_and(|s| s.at_depth()) {
             // The reassembly limit applies independently to each direction.
             // Keep accepting replies while the truncated request is pending.
@@ -1273,7 +1276,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                 }
             }
             if let Some(stream) = &mut flow.streams[inspect] {
-                stream.feed(ack, |data| {
+                stream.feed_delivery(flow.raw.as_deref(), inspect, ack, |data| {
                     if state.client_first && inspect == 0 { return 0 }
                     if inspect == 0 && state.request_probe.is_none() &&
                             matches!(data, [22, 3, 0..=4, _, _, 1, ..]) {

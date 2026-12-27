@@ -279,6 +279,12 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
 }
 
 impl Flow {
+    pub(crate) fn borrow_inline(&self, replay: &crate::driver::Replay, dir: usize) -> bool {
+        replay.inline && !replay.firewall && self.session.disable_raw &&
+            !self.session.asynchronous && !self.skip_payload && !self.gap[dir] &&
+            self.urgent.is_none() && !self.tunnel && !replay.log_frames
+    }
+
     pub(crate) fn lossy(&self) -> bool {
         self.reassembly_error.is_some() || self.gap.contains(&true) || self.gap_count.iter().any(|&n| n > 0)
     }

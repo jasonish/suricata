@@ -1048,7 +1048,7 @@ impl State {
             loop {
                 let mut wait_for_peer = false;
                 let base = stream.consumed;
-                stream.feed(ack, |data| {
+                stream.feed_delivery(flow.raw.as_deref(), dir, ack, |data| {
                     let (result, consumed) = self.parser.feed(dir != 0, data);
                     if let Some(batch) = &mut self.frames { batch.sides[dir].updated |= consumed != 0; }
                     wait_for_peer = result == HtpStreamState::DATA_OTHER;
@@ -1820,6 +1820,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         flow.http = Some(state);
         return Ok(())
     }
+    let share = flow.borrow_inline(replay, dir) && state.frames.is_none() &&
+        state.request_probe == RequestProbe::None && !state.stopped && !state.closed;
     let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
     if state.frames.is_some() { stream.observe("http", replay, rules.rules); }
     // A pure ACK can already carry a sequence beyond missing data.
@@ -1842,7 +1844,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
     let duplicate = !(first_tunnel && replay.inline) && stream.retransmission(packet) &&
         (!reverse || state.next_file >= state.logged || flow.flags[0] & 1 != 0);
     let reset = packet.header[13] & 4 != 0;
-    if !reset { stream.accept(packet); }
+    if !reset {
+        stream.accept_delivery(flow.raw.as_deref(), dir, packet, share && !state.initial_request_gap);
+    }
     if replay.firewall && replay.inline && output.tcp_trace_enabled() {
         flow.session.before_hook = Some(Box::new((dir, stream.consumed as u32, stream.diagnostics())));
     }
