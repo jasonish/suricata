@@ -1455,7 +1455,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let (http, tls) = (policy.http, policy.tls);
     let log_frames = policy.log_frames;
     let mqtt_limit = policy.mqtt_limit;
-    let tftp = policy.tftp_enabled;
+    let tftp = policy.tftp.clone();
     let pgsql = policy.pgsql;
     let rdp = policy.rdp.clone();
     let rfb = policy.rfb.clone();
@@ -1474,7 +1474,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let dnp3 = policy.dnp3.clone();
     let template = policy.template.clone();
     let imap = policy.imap;
-    let datagram = policy.datagram;
+    let datagram = policy.datagram.clone();
     let ike = policy.ike.clone();
     let pop3 = policy.pop3.clone();
     let telnet = policy.telnet.clone();
@@ -2493,6 +2493,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let selected = if passed { crate::rules::Selection::from(&[][..]) } else { selected };
                 let rules = selected.rules;
                 let firewall = firewall.filter(|_| !passed);
+                let candidate = if valid_transport && packet.proto == Protocol::Udp {
+                    datagram.select(flow, packet.payload)
+                } else { None };
                 let mut parsed_datagram = None;
                 // Track windows with the original wire sequence numbers.
                 // Filtering a packet at the firewall hook or stopping
@@ -2546,8 +2549,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // A parser error on an established UDP protocol is
                     // handled before the packet filter evaluates its rules.
                     if valid_transport && packet.proto == Protocol::Udp {
-                        if let Some(proto) = crate::datagram::Protocol::detect(flow, packet.payload)
-                                .filter(|p| datagram[*p as usize] == Some(true) && *p != crate::datagram::Protocol::Dht) {
+                        if let Some((proto, true)) = candidate.filter(|(p, _)| *p != crate::datagram::Protocol::Dht) {
                             parsed_datagram = crate::datagram::Message::parse(proto, packet.payload);
                             if parsed_datagram.is_some() && flow.datagram.is_none() {
                                 flow.datagram = Some(proto);
@@ -2839,8 +2841,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 } else if dcerpc && udp &&
                         (flow.dcerpc.is_some() || crate::dcerpc::probe(&packet)) {
                     crate::dcerpc::packet(flow, &packet, *reverse, &replay, rules, &mut counts, output)?;
-                } else if tftp && udp &&
-                        !*reverse && packet.ports[1] == 69 {
+                } else if udp && !*reverse && tftp.accepts(flow) {
                     if let Some(tx) = crate::tftp::parse_tftp_request(packet.payload).filter(|_|
                             !replay.detect_only.identify(flow, crate::app_proto::App::Tftp, &mut counts)) {
                         if !flow.tftp { counts.tftp_flows += 1; }
@@ -2864,10 +2865,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         quic.accepts(flow, packet.payload) {
                     crate::quic::packet(flow, packet.payload, *reverse, &quic,
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
-                } else if udp &&
-                        crate::datagram::Protocol::detect(flow, packet.payload).is_some_and(|p| datagram[p as usize].is_some()) {
+                } else if let Some(candidate) = candidate {
                     if crate::datagram::packet(flow, &packet, *reverse, PacketRules::new(selected, &mut alerts),
-                            &mut counts, output, datagram, firewall, parsed_datagram)? {
+                            &mut counts, output, candidate, firewall, parsed_datagram)? {
                         blocked_frame = true;
                         continue;
                     }

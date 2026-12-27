@@ -23,7 +23,8 @@ outputs:
       types: [alert,frame,anomaly,ldap,rdp,nfs,enip,rfb,flow,stats]
 """
 DEFAULTS = {"ldap": (389, 3268), "nfs": (2049,), "enip": (44818,),
-            "rfb": (5900,), "rdp": (3389,)}
+            "rfb": (5900,), "rdp": (3389,), "ntp": (123,), "tftp": (69,)}
+TRANSPORTS = {"rfb": ("tcp",), "rdp": ("tcp",), "ntp": ("udp",), "tftp": ("udp",)}
 OPTIONS = {
     "default": {},
     "destination": {"dp": "19002"},
@@ -65,6 +66,8 @@ def fixture(path, app, transport, end, server_first):
     request = {
         "ldap": bytes.fromhex("30 05 02 01 03 42 00"),
         "nfs": rpc,
+        "ntp": b"\x23" + bytes(47),
+        "tftp": b"\x00\x01example\x00octet\x00",
         "enip": struct.pack("<H", 4) + bytes(22),
         "rfb": b"RFB 003.008\n",
         "rdp": bytes.fromhex("03 00 00 0b 06 e0 00 00 00 00 00"),
@@ -105,7 +108,7 @@ def cases(app, transport):
     for option, settings in OPTIONS.items():
         yield option, settings, "fin", app == "rfb"
     for option in YAML_OPTIONS:
-        if option == "other-disabled" and app in ("rfb", "rdp"):
+        if option == "other-disabled" and app in TRANSPORTS:
             continue
         yield option, {}, "fin", app == "rfb"
     if transport == "tcp":
@@ -116,6 +119,26 @@ def cases(app, transport):
                 yield f"client-{end}", {}, end, False
 
 
+def check_snmp(reference, rust, root, totals):
+    # Exercise the two default SNMP registrations on an existing fixture.
+    (root / "check.yaml").write_text(CONFIG.replace("types: [", "types: [snmp,"))
+    options = {
+        "default": {},
+        "replace": {"dp": "19002"},
+        "local": {"local.dp": "[160:162]"},
+        "precedence": {"local.dp": "161", "dp": "19001"},
+        "list": {"dp": "[161,162]"},
+        "detect": {"enabled": "detection-only"},
+    }
+    for option, inline in product(options, (False, True)):
+        name = f"snmp-{option}-{inline}"
+        args = arguments("snmp", "udp", options[option], "no", inline)
+        counts, _ = compare_replay(reference, rust, root, name, args, "snmp-v2c-get")
+        assert bool(counts["snmp"]) == (option in ("default", "local", "list")), name
+        totals.update(counts)
+    return len(options) * 2
+
+
 def check(reference, rust):
     totals = Counter()
     pairs = 0
@@ -123,12 +146,14 @@ def check(reference, rust):
         root = Path(directory).resolve()
         (root / "test.yaml").write_text("{}\n")
         (root / "test.rules").touch()
+        pairs += check_snmp(reference, rust, root, totals)
         for app in DEFAULTS:
-            transports = ("tcp",) if app in ("rfb", "rdp") else ("tcp", "udp")
-            for transport in transports:
+            for transport in TRANSPORTS.get(app, ("tcp", "udp")):
                 other = "udp" if transport == "tcp" else "tcp"
                 for option, settings, end, first in cases(app, transport):
                     config = CONFIG
+                    if app == "tftp" or app == "ntp" and option not in ("disabled", "transport-disabled"):
+                        config = CONFIG.replace("types: [", f"types: [{app},")
                     if option in YAML_OPTIONS:
                         value = YAML_OPTIONS[option].replace("TRANSPORT", transport).replace("OTHER", other)
                         config += f"app-layer:\n  protocols:\n    {app}:\n      {value}\n"

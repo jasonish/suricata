@@ -12,9 +12,9 @@ parser	modbus	modbus.rs	sawp-modbus,rust/src/modbus/state.rs	-	modbus	hooks,prot
 parser	enip	enip.rs	rust/src/enip/parser.rs,rust/src/enip/association.rs	-	enip	frames,hooks,sticky_buffers,record_lists,probe_ports	Connected and unconnected CIP, request association
 parser	dnp3	dnp3/mod.rs	rust/src/dnp3/fields.rs,crc	-	dnp3	protocol_events,headers,dnp3_detection,sticky_buffers,record_lists	Object selector validation, link frames and reassembly
 parser	nfs	nfs.rs	rust/src/nfs/rpc_records.rs,rust/src/nfs/nfs4_records.rs	-	nfs	frames,hooks,record_lists,probe_ports	RPC record fragments and file offsets across versions
-parser	ntp	datagram.rs	ntp-parser,rust/src/ntp/native.rs	-	datagram,lua	hooks,protocol,sticky_buffers,record_lists	Mode and version detection and script fields
+parser	ntp	datagram.rs	ntp-parser,rust/src/ntp/native.rs	-	datagram,lua	hooks,protocol,sticky_buffers,record_lists,probe_ports	Mode and version detection and script fields
 parser	ftp-data	ftp.rs,driver.rs	rust/src/ftp/parser.rs	-	ftp	ftp_channels,ftp_workers	Transfer association and ownership after worker dispatch
-parser	tftp	flow.rs,driver.rs	rust/src/tftp/parser.rs	-	tftp	protocol,frames	Transfer IDs, options and direction
+parser	tftp	flow.rs,driver.rs	rust/src/tftp/parser.rs	-	tftp	protocol,frames,probe_ports	Transfer IDs, options and direction
 parser	ike	ike.rs	ipsec-parser,rust/src/ike/parser.rs	-	ike	hooks,protocol	Version-specific exchanges and transaction logging
 parser	krb5	krb.rs	kerberos-parser,rust/src/krb/ticket.rs	-	krb	protocol,frames	Ticket metadata, message boundaries and errors
 parser	quic	quic.rs	rust/src/quic/parser.rs,rust/src/quic/frames.rs	-	quic	protocol,frames,record_lists,paired_transactions	Version detection, Initial records and handshake metadata
@@ -34,7 +34,7 @@ parser	bittorrent-dht	bittorrent_dht.rs,datagram.rs	bendy,rust/src/bittorrent_dh
 parser	pop3	pop3.rs	sawp-pop3,rust/src/pop3/native.rs	-	pop3	protocol,frames	Multiline responses, MIME delivery and STARTTLS
 parser	mdns	dns.rs,dns_detect.rs,dns_eve.rs	rust/src/dns/parser.rs	-	localdns	transport_modes,app_protocol	Multicast and unsolicited responses
 parser	llmnr	dns.rs,dns_detect.rs,dns_eve.rs	rust/src/dns/parser.rs	-	localdns	transport_modes,app_protocol	TCP reassembly and shared DNS sticky buffers
-parser	snmp	datagram.rs	snmp-parser	-	datagram	protocol,hooks	Version and PDU detection, community and trap metadata
+parser	snmp	datagram.rs	snmp-parser	-	datagram	protocol,hooks,probe_ports	Version and PDU detection, community and trap metadata
 inspection	protocol-detection	app_proto.rs,driver.rs	-	-	app,appproto,change	app_protocol,detection_sessions,inferred_protocol,transport_modes,protocol_packets	Direction, port selection and protocol changes with asymmetric data
 inspection	rule-loading	rules.rs,keywords.rs,rules/analysis.rs	rust/src/detect/uint_native.rs	PCRE2	analysis,requires,event-rules,metadata	inventory,shipped_rules,rule_protocols,revisions,variables	Declaration versus runtime support, distribution rules and metadata
 inspection	payload	rules/content.rs,rules/bytes.rs,rules/ordered.rs,rules/prefilter.rs,rules/prefilter/http.rs,rules/analysis.rs,rules/analysis/buffers.rs,rules/analysis/text.rs,rules/analysis/patterns.rs,transforms.rs	aho-corasick,memchr	PCRE2	payload,cursor,bytes,encoded,xor,subslice	content,fast_pattern,headers,base64_decode,transform_chains,inspection_reports,analysis_files,etopen	Fast patterns versus full evaluation and relative cursors

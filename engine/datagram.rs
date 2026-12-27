@@ -1,4 +1,6 @@
 //! UDP protocols with one transaction per datagram.
+use crate::app_proto::Probe;
+use crate::config::ParserMode;
 use crate::driver::{Sink, Stats};
 use crate::flow::Flow;
 use crate::ntp;
@@ -15,15 +17,38 @@ impl Protocol {
     pub fn name(self) -> &'static str {
         match self { Self::Ntp => "ntp", Self::Snmp => "snmp", Self::Dht => "bittorrent-dht" }
     }
+}
 
-    pub fn detect(flow: &Flow, data: &[u8]) -> Option<Self> {
-        if let Some(proto) = flow.datagram { return Some(proto) }
-        if data.starts_with(b"d1:ad2:id20:") { return Some(Self::Dht) }
-        match flow.ports[1] {
-            123 => Some(Self::Ntp),
-            161 | 162 => Some(Self::Snmp),
-            _ => None,
-        }
+#[derive(Clone)]
+pub struct Registration {
+    ntp: Probe,
+    snmp: Probe,
+    dht: ParserMode,
+}
+
+impl Registration {
+    pub fn load(config: &std::collections::BTreeMap<String, String>) -> Result<Self> {
+        Ok(Self {
+            ntp: Probe::load(config, "ntp", "udp", "123")?,
+            snmp: Probe::load(config, "snmp", "udp", "161,162")?,
+            dht: crate::config::transports(config, "bittorrent-dht")?[0],
+        })
+    }
+
+    // Keep an established protocol in both directions. Pattern matches
+    // have priority over port probes on a new flow.
+    pub fn select(&self, flow: &Flow, data: &[u8]) -> Option<(Protocol, bool)> {
+        let proto = if let Some(proto) = flow.datagram { proto }
+            else if self.dht.enabled() && data.starts_with(b"d1:ad2:id20:") { Protocol::Dht }
+            else if self.ntp.accepts(flow) { Protocol::Ntp }
+            else if self.snmp.accepts(flow) { Protocol::Snmp }
+            else { return None };
+        let parse = match proto {
+            Protocol::Ntp => self.ntp.parse,
+            Protocol::Snmp => self.snmp.parse,
+            Protocol::Dht => self.dht == ParserMode::Parse,
+        };
+        Some((proto, parse))
     }
 }
 
@@ -214,12 +239,10 @@ pub struct Event<'a> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn packet(flow: &mut Flow, packet: &crate::decode::Packet, reverse: bool, mut rules: crate::driver::PacketRules<'_>,
-              counts: &mut Stats, output: &mut impl Sink, modes: [Option<bool>; 3],
+              counts: &mut Stats, output: &mut impl Sink, (proto, parse): (Protocol, bool),
               firewall: Option<&crate::firewall::Firewall>, parsed: Option<Message>) -> io::Result<bool> {
     let data = packet.payload;
-    let Some(proto) = Protocol::detect(flow, data) else { return Ok(false) };
     let index = proto as usize;
-    let Some(parse) = modes[index] else { return Ok(false) };
     let mut malformed = false;
     let message = match proto {
         Protocol::Dht => {

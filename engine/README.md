@@ -1725,7 +1725,8 @@ The paired verifier also runs the following focused comparisons.
   mode, transport overrides and detection ports. It checks the protocol
   and transaction count of each flow and the ownership and packet
   position of protocol alerts.
-* check_probe_ports.py compares LDAP, ENIP, NFS, RDP and RFB events
+* check_probe_ports.py compares LDAP, ENIP, NFS, RDP, RFB, NTP, SNMP
+  and TFTP events
   and worker counters with explicit lists, variables, ranges, source
   and destination aliases, transport overrides and shutdown. A common
   detection-ports node wins over the whole transport-specific node.

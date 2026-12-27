@@ -634,7 +634,7 @@ pub struct Policy {
     pub smb_enabled: bool,
     pub smb_settings: crate::smb::Settings,
     pub ftp_enabled: bool,
-    pub tftp_enabled: bool,
+    pub tftp: crate::app_proto::Probe,
     pub smtp: bool,
     pub mime: crate::smtp::Settings,
     pub log_frames: bool,
@@ -655,7 +655,7 @@ pub struct Policy {
     pub dnp3: Option<crate::dnp3::Settings>,
     pub template: crate::template::Settings,
     pub imap: crate::imap::Settings,
-    pub datagram: [Option<bool>; 3],
+    pub datagram: crate::datagram::Registration,
     pub ike: crate::app_proto::Probe,
     pub pop3: crate::pop3::Settings,
     pub telnet: crate::app_proto::Probe,
@@ -911,8 +911,8 @@ impl Policy {
         let stream_cap = if stream_cap == 0 { usize::MAX } else { stream_cap };
         let alert_limit = config.get("packet-alert-max").and_then(|v| v.parse::<u8>().ok())
             .filter(|&v| v > 0).unwrap_or(15).into();
-        let datagram = ["ntp", "snmp", "bittorrent-dht"].map(|name| enabled(name).then(||
-            !matches!(config.get(&format!("app-layer.protocols.{name}.enabled")).map(String::as_str), Some("detection-only"))));
+        let datagram = crate::datagram::Registration::load(config)?;
+        let tftp = crate::app_proto::Probe::load(config, "tftp", "udp", "69")?;
         let krb = [crate::app_proto::Probe::load(config, "krb5", "udp", "88")?,
             crate::app_proto::Probe::load(config, "krb5", "tcp", "88")?];
         let websocket = enabled("websocket").then(|| crate::websocket::Settings::load(config)).transpose()?;
@@ -937,7 +937,7 @@ impl Policy {
             flow_memory: crate::memory::Pool::new(bytes), partition: None,
             defrag_memory: crate::memory::Pool::new(defrag.limit()),
             ftp_failures: Default::default(),
-            hash_seed, managers: Default::default(), spares: capacity.spares(), ethernet, session_policy, reassembly_policy, stream_limits: crate::stream::Limits::load(config)?, stream_memory, session_prealloc, segment_prealloc, detect_only, max_pending_packets, packet_size, max_syn, max_synack, check_overlap, raw_enabled, detection_enabled: !flag(config, "engine.disable-detection", false), drop_invalid, host_policies: crate::stream::Policies::load(config)?, liberal_timestamps, parser_policy, memcap_policy, ike, pop3, telnet, websocket, krb, quic: crate::quic::Settings::load(config)?, urgent: crate::urgent::Policy::load(config)?, tunnels: Default::default(), pgsql: crate::pgsql::Settings::load(config)?, rdp: crate::rdp::Settings::load(config)?, rfb: crate::rfb::Settings::load(config)?, dcerpc: crate::config::transports(config, "dcerpc")?, nfs: [crate::nfs::Registration::load(config, false, midstream)?, crate::nfs::Registration::load(config, true, midstream)?], ldap: crate::ldap::Settings::load(config)?, enip: [crate::enip::Settings::load_for(config, false)?, crate::enip::Settings::load_for(config, true)?], modbus: crate::modbus::Settings::load(config)?, dnp3: crate::dnp3::Settings::load(config)?, template: crate::template::Settings::load(config)?, imap: crate::imap::Settings::load(config)?, datagram, llmnr, mdns, teredo: crate::decode::Teredo::load(config)?, overlay: crate::overlay::Settings::load(config)?, alert_limit, depth, stream_cap, midstream_policy: Default::default(), sample_checksums: false, ignore_checksums: false, ips, inspect_encrypted, bypass_tls, http_profiles, max_layers, defrag, single, replay_queues: 0, scheduler, guess_tx, chunk, thresholds, bypass_depth, bypass_ssh, ftp: crate::ftp::Settings::load(config)?, smb_enabled: enabled("smb"), smb_settings: crate::smb::Settings::load(config)?, ftp_enabled: enabled("ftp"), tftp_enabled: enabled("tftp"), mime: crate::smtp::Settings::load(config), smtp: enabled("smtp"), log_frames, mqtt_limit, dhcp: enabled("dhcp"), sip: crate::config::transports(config, "sip")?, ssh: enabled("ssh"), hassh, midstream, asynchronous, tls: enabled("tls"),
+            hash_seed, managers: Default::default(), spares: capacity.spares(), ethernet, session_policy, reassembly_policy, stream_limits: crate::stream::Limits::load(config)?, stream_memory, session_prealloc, segment_prealloc, detect_only, max_pending_packets, packet_size, max_syn, max_synack, check_overlap, raw_enabled, detection_enabled: !flag(config, "engine.disable-detection", false), drop_invalid, host_policies: crate::stream::Policies::load(config)?, liberal_timestamps, parser_policy, memcap_policy, ike, pop3, telnet, websocket, krb, quic: crate::quic::Settings::load(config)?, urgent: crate::urgent::Policy::load(config)?, tunnels: Default::default(), pgsql: crate::pgsql::Settings::load(config)?, rdp: crate::rdp::Settings::load(config)?, rfb: crate::rfb::Settings::load(config)?, dcerpc: crate::config::transports(config, "dcerpc")?, nfs: [crate::nfs::Registration::load(config, false, midstream)?, crate::nfs::Registration::load(config, true, midstream)?], ldap: crate::ldap::Settings::load(config)?, enip: [crate::enip::Settings::load_for(config, false)?, crate::enip::Settings::load_for(config, true)?], modbus: crate::modbus::Settings::load(config)?, dnp3: crate::dnp3::Settings::load(config)?, template: crate::template::Settings::load(config)?, imap: crate::imap::Settings::load(config)?, datagram, llmnr, mdns, teredo: crate::decode::Teredo::load(config)?, overlay: crate::overlay::Settings::load(config)?, alert_limit, depth, stream_cap, midstream_policy: Default::default(), sample_checksums: false, ignore_checksums: false, ips, inspect_encrypted, bypass_tls, http_profiles, max_layers, defrag, single, replay_queues: 0, scheduler, guess_tx, chunk, thresholds, bypass_depth, bypass_ssh, ftp: crate::ftp::Settings::load(config)?, smb_enabled: enabled("smb"), smb_settings: crate::smb::Settings::load(config)?, ftp_enabled: enabled("ftp"), tftp, mime: crate::smtp::Settings::load(config), smtp: enabled("smtp"), log_frames, mqtt_limit, dhcp: enabled("dhcp"), sip: crate::config::transports(config, "sip")?, ssh: enabled("ssh"), hassh, midstream, asynchronous, tls: enabled("tls"),
             disable_ja3: matches!(config.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("no" | "false" | "0")), http: enabled("http"), http2: enabled("http2"), probes, doh2: enabled("doh2"), h2_limits: crate::http2::Limits::load(config), rate, capacity, vlan, recursion, timeouts, inline, dns })
     }
 
