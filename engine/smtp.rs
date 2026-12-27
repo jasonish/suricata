@@ -1402,6 +1402,10 @@ pub(crate) fn inspect_transactions(flow: &mut Flow, reverse: bool, rules: Select
 }
 
 fn drain_state(state: &mut State, flow: &mut Flow, counts: &mut Stats) {
+    // A short response still in protocol detection reaches the
+    // passive parser when the server closes the connection. An open
+    // stream at capture shutdown or a client reset leaves it pending.
+    let response_eof = flow.tcp_state == "closed" && flow.flags[1] & 5 != 0;
     for dir in 0..2 {
         if state.stopped { break }
         if dir == 0 && state.at_depth { continue }
@@ -1409,11 +1413,8 @@ fn drain_state(state: &mut State, flow: &mut Flow, counts: &mut Stats) {
             // Both streams can deliver pending bytes at EOF. Keep reply
             // direction while logging all transactions in ID order.
             if dir == 1 { state.eof_replies = Some(state.anomalies.len()); }
-            // A recognized client command can leave a short reply
-            // waiting for the passive protocol probe. The response
-            // timeout delivers it to the parser at the final edge.
             stream.feed(None, |data| {
-                if dir == 1 && !state.settings.inline && state.request_probe == Some(true) {
+                if dir == 1 && response_eof && !state.settings.inline && state.request_probe == Some(true) {
                     state.feed(dir, data)
                 } else {
                     state.receive(dir, data)
