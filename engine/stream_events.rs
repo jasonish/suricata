@@ -633,9 +633,15 @@ impl Session {
         // A retransmitted data segment may start before it.
         let stale_fin = fin && state == "established" &&
             peer.last_ack().is_some_and(|last| (seq.wrapping_sub(last) as i32) < 0);
+        // A bare peer ACK after an orphan FIN started the session in
+        // reverse. Until more data arrives the sender has only the
+        // inferred ACK boundary and no available send window.
+        let unconfirmed_fin = fin && state == "established" && reverse &&
+            self.reverse_pickup && !self.reversed_tuple &&
+            us.last_ack().is_some_and(|last| seq != last || size != 0);
         let stale_close = fin && state == "close_wait" && size == 0 &&
             us.wire_next().is_some_and(|next| (seq.wrapping_sub(next) as i32) < 0);
-        if !policy.asynchronous && (stale_fin || stale_close || !peer.accepts_data(seq, size)) {
+        if !policy.asynchronous && (stale_fin || unconfirmed_fin || stale_close || !peer.accepts_data(seq, size)) {
             if state == "close_wait" {
                 events.insert(if fin { E::CLOSEWAIT_FIN_OUT_OF_WINDOW } else { E::CLOSEWAIT_ACK_OUT_OF_WINDOW });
             } else if fin { events.insert(E::FIN_OUT_OF_WINDOW); }

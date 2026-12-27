@@ -3787,3 +3787,170 @@ pairs with 186,684 alerts, 34,558 guesses and 3,180 final flow records.
   record it and allow two more reference samples. Require exact equality
   to the one native sample. Any other difference fails immediately.
   Repeated all 16 expiry cases 15 times after this change.
+
+### 2026-12-27 · Body limits, file selection and clean build
+
+- v2338 in target/source.IiNCdHJS built all four programs with bare
+  cargo build. Bare cargo test ran 5,047 tests including 4,268 engine
+  tests. The native audit found 173,365 Rust lines and 298 local C or
+  header lines, including tests. All 2,834 C registrations and 142
+  moved Rust tests reconciled. In target/release.gtjfwpuc the CLI,
+  companion tools, shared and static clients, C++ client, plugin
+  cleanup and Lua checks passed.
+- The stock YAML survey in target/survey.xfv7f9dc passed 3,375 and
+  skipped 96 out of 3,471. The reference in target/survey.rtvrs3j9
+  passed 3,386 and skipped 85. The 11 LIBNET feature skips are tested
+  separately. The strict record comparison flagged 167 of 3,375 pairs
+  and the diagnostic projection left 58, including 36 flow retirement
+  reasons and seven linked FTP flow order differences. The
+  threshold-rule-flow-backoff protocol label now agrees. This case
+  still differed in HTTP timing and flow retirement. Retain all three
+  reports in target/{stats,audit,var}stock2338.json. Four application
+  counter trees still differ on a variable SIP capture. The delivery
+  differences were datasets-lua-01, bug-6942-6887-defrag-eth-ip-gre-ppp-ip-udp-data,
+  subslice-01 and detection_filter-ids-by-flow-vs-by-src.
+- v2338 and v2341 passed the expanded file metadata comparison of
+  353 pairs, 1,758 EVE records including 270 alerts, 744 Lua callbacks,
+  300 sidecars and 252 objects. In the 90,112-byte HTTP/2 replay a
+  16 KiB depth leaves one complete 8,192-byte DATA frame. Emit the
+  truncated response on packet 10, previously reported on packet 32
+  at timeout. Both directions and both modes matched on 17 depths.
+- v2341 also passed 268 file selection comparisons with 462 alerts,
+  496 Lua callbacks, 222 sidecars and 203 objects. The plain HTTP
+  file.data selector covers POST and PUT. Multipart hashes cover
+  individual file data. Size and hash checks use the same completed
+  part, while the name or data can match another part. Forced file
+  classification runs after alerts. Do not show a completed digest on
+  an open part. Store configuration booleans use the common parser.
+  All 5,047 Rust tests and strict Clippy passed.
+
+### 2026-12-27 · Output cost and repeated application buffers
+
+- v2343 through v2346 emit HTTP metadata and alerts directly when no
+  enrichment or alternate output requires a mutable event. Reuse the
+  signature and flow serializers. Borrow the DNS alert payload until
+  output. Unit checks compare the complete records with the mutable
+  path. Replaying 1,829 inputs in both modes at v2356 changed only the
+  order of IKE payload names relative to v2345.
+- The 10,000-flow DNS and HTTP measurements used the same private
+  captures and alternating Rust builds on CPU 3. Median passive elapsed
+  times changed from 0.706 to 0.659 seconds for v2341 to v2343, from
+  0.638 to 0.575 for v2343 to v2345 and from 0.579 to 0.544 for v2345
+  to v2346. Simulated IPS times changed from 0.742 to 0.697, 0.675 to
+  0.605 and 0.606 to 0.559 respectively. See target/timestudy.5hq_9zpw,
+  target/timestudy.lla5sfic and target/timestudy.o9pda6ns. The subsequent
+  lazy flow table trial increased memory without a reliable time gain
+  and was dropped. Use the installed swap for release comparisons.
+- The v2338 and v2348 paired SV groups passed 3,073 cases per engine.
+  Focused hook checks then stopped on a Modbus and an SMTP timer
+  respectively. On Modbus cap 1, early delivery occurred on 13 of 160
+  C replays and one of 40 Rust replays. On smtp-errors each engine ran
+  72 times at the default alert limit and at caps 1 and 3. Early
+  expirations occurred on 15, 15 and 14 C replays and on 11, 10 and 14
+  Rust replays. Every sample matched its complete sequence under the
+  timer checks in engine/README.md. The paired v2357 hook check passed
+  including a C SMTP expiry and a Rust Modbus expiry.
+- check_sticky_buffers.py matched 429 declarations and 8,912 alerts on
+  168 passive and simulated IPS pairs. check_record_lists.py matched
+  360 additional declarations and 4,331 alerts on 120 pairs at v2366,
+  including 914 alerts on 40 TLS pairs. Preserve the DNS question,
+  MQTT topic, TLS direction and multipart part boundaries in these
+  checks. A single TLS transaction can alert in both directions. The
+  full random and its two subfields can become available on different
+  packets. Added direct Rust checks for multiple sizes, window offsets,
+  list cursors and per-direction progress at v2367.
+
+### 2026-12-27 · State, hooks and TCP shutdown
+
+On rust-rewrite/v1, compare the optimized release C executable from
+1699232e2e against the local Rust build on Linux x86_64 with SV 4419875ec.
+Use the reference directory from PLAN.md and run each check from the
+source root, for example
+
+```sh
+for check in application_state transaction_bits application_shutdown response_detection
+do
+    python3 -B "engine/check_${check}.py" "$SURICATA_REFERENCE/src/suricata" target/debug/suricata
+done
+```
+
+- `target/hs2386-application_state.log` matched 18 pairs of signatures
+  on 74 application cases in both modes. All 2,664 comparisons and
+  38,267 ordered records matched. The threshold and action checks also
+  matched 1,184 and 1,990 pairs, including 9,327 suppressed alerts.
+- `target/tb2400-transaction_bits.log` matched 95,404 alerts across
+  3,136 replays. Exercise 14 rule sets on 192 hooks in 36 protocols.
+  Two names, a failed predicate, a silent writer and readers in later
+  phases exercise transaction identity. Compare detection and IPS
+  counters apart from the engine reload timestamp. The state and bit
+  checks preserve wire order and per-flow order through shutdown.
+  Independent timeout walks have different hash orders. Relabel flow
+  IDs using the corresponding flow events. Sort the unordered IKEv1
+  payload names.
+- `target/s2405-application_shutdown.log` matched 246,456 values across
+  504 comparisons. Replay 110 distinct captures in both modes with and
+  without frame logging. Four cases also exercise four nonempty groups.
+  Compare decoder, application, TCP, IPS, selected flow and alert counters.
+  Exclude memory, pool and cache values, timer batch sizes and manager
+  and recycler scheduling. Hold the long Modbus, SMTP errors, FTP data
+  and SMB1 captures until shutdown using large TCP timeouts. The bit
+  check uses those timeouts on the first three.
+- `target/t2405-response_detection.log` matched 3,072 HTTP flows, 3,408
+  transactions, 4,336 alerts and 5,872 frames. Generate 256 independent
+  conversations, changing method, port, presence of a length header,
+  ACKs and the close sequence. Run passive and simulated inline with
+  and without frame logging for disabled midstream detection, default
+  probes and a moved HTTP/2 port. Check all non-statistics EVE records
+  by flow, retaining packet numbers, timestamps and cross-type order.
+  Check global wire order for alerts, drops and frames. Compare the
+  application and IPS trees, alert totals and pending worker deliveries.
+- `target/recordsapp2402.json` compared 174,655 reference and 174,656
+  candidate records on 1,829 inputs, flagging 30 captures. The simulated
+  inline report compared 191,888 records on each side and flagged 25.
+  Differences from v2385 were limited to unordered IKEv1 payload names.
+  These are comparisons against stored reference output. They do not
+  replace a fresh stock SV run or a clean deployment comparison.
+
+### 2026-12-27 · Control protocols and paired transactions
+
+Compared Linux x86_64 on rust-rewrite/v1 through v2432, C release
+1699232e2e and SV 4419875ec. For build features and the two reference
+paths see [COMPATIBILITY.md](COMPATIBILITY.md). Run from the source root.
+
+```sh
+for check in ftp_upgrade ftp_probes paired_transactions
+do
+    python3 -B "engine/check_${check}.py" "$SURICATA_REFERENCE/src/suricata" target/debug/suricata
+done
+```
+
+| Check | Flows | Alerts | Frames | Additional evidence |
+| --- | ---: | ---: | ---: | --- |
+| ftp_upgrade | 168 | 268 | 248 | 492 FTP transactions and 208 anomalies |
+| ftp_probes | 1,248 | 964 | 1,470 | 928 FTP records, 336 SMTP records and 864 anomalies |
+| paired_transactions | 256 | 802 | 2,273 | 49 accepted or rejected forms across seven protocols plus shared TLS/QUIC searches |
+
+Each comparison runs with and without simulated IPS. The tests exercise
+frame logging, generic transport headers, alternative FTP ports, midstream
+pickup, incomplete and pipelined messages, invalid direction combinations,
+and single versus full pattern contexts. A separate run of the inferred
+protocol check matched 189 declarations and 156 alerts. The rule report
+and analysis comparisons matched 87 startup reports, 1,517 JSON reports,
+109 pattern lists and seven file sets.
+
+The transaction comparator uses the same flow ID grouping as
+check_protocol_packets.py. It compares alerts, drops and frames in wire
+order and all records within each flow. It also compares application and
+IPS counters, alert totals, TCP pseudo packets, and the worker counters
+for retired flows needing work and packets generated for that work.
+Neither record counts alone nor the presence of a final ACK establish
+that both engines completed the same inspection work.
+
+The v2405 paired run exposed a missed DOH2 transaction-bit read. When a
+response sets a new bit the earlier request hook can become eligible for
+inspection. Replayed all 39 h2 cases and 3,136 transactional comparisons
+after fixing the scheduling. Dedicated FTP, SMTP, LDAP and IMAP case
+groups passed independently. The upgrade tests cover the control flow
+and parser handoff. Data transfer lifetimes and concurrent control
+connections have separate tests in check_ftp_channels.py and
+check_ftp_workers.py.

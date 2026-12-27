@@ -8,7 +8,9 @@ import sys
 import tempfile
 
 
-def write_stream(stream, i, port, frames):
+def write_stream(stream, i, port, frames, *, start=None):
+    if start is None:
+        start = i * len(frames)
     endpoints = [(0xC0000201, 10000 + i), (0xC6336401, port)]
     seq = [100, 400]
     for j, (direction, flags, payload) in enumerate(frames):
@@ -18,7 +20,7 @@ def write_stream(stream, i, port, frames):
         tcp = struct.pack(">HHIIHHHH", src[1], dst[1], seq[direction], ack, 0x5000|flags, 32768, 0, 0)
         seq[direction] += len(payload) + (1 if flags & 3 else 0)
         frame = header + tcp + payload
-        stream.write(struct.pack(">IIII", 100, i * len(frames) + j, len(frame), len(frame)) + frame)
+        stream.write(struct.pack(">IIII", 100, start + j, len(frame), len(frame)) + frame)
 
 
 def mqtt_fixture(path):

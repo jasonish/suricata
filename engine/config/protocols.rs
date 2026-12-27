@@ -44,7 +44,6 @@ pub fn transports(config: &Config, name: &str) -> Result<[ParserMode; 2]> {
 pub(crate) fn counter_modes(config: &Config) -> Vec<(String, bool, ParserMode)> {
     let mut entries = Vec::new();
     for &name in TCP.iter().chain(UDP).chain(BOTH) {
-        if name == "template" { continue }
         let Ok(modes) = transports(config, name) else { continue };
         for (index, mode) in modes.into_iter().enumerate() {
             let tcp = index == 1;
@@ -61,6 +60,15 @@ pub(crate) fn counter_modes(config: &Config) -> Vec<(String, bool, ParserMode)> 
             entries.push((key, tcp, mode));
             if name == "ftp" { entries.push(("ftp_data".into(), tcp, mode)); }
         }
+    }
+    // Extension protocols are registered before output setup. The
+    // counter tree must exist before their first matching packet.
+    for name in crate::template::names(config) {
+        let key = format!("app-layer.protocols.{name}");
+        let mode = ParserMode::read(config, &format!("{key}.tcp.enabled")).ok().flatten()
+            .or_else(|| ParserMode::read(config, &format!("{key}.enabled")).ok().flatten())
+            .unwrap_or(ParserMode::Parse);
+        entries.push((name.to_owned(), true, mode));
     }
     entries
 }

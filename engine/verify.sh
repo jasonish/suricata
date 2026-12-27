@@ -82,6 +82,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 engine/check_store.py "$out/store-reference" "$out/store-rust"
     python3 -B engine/check_erf.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_protocol.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_response_detection.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_http_config.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_data.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_stream_logging.py "$reference/src/suricata" target/debug/suricata
@@ -91,6 +92,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_pcap_history.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_frames.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_hooks.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_transaction_bits.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_packets.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_iponly.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_ip_protocol.py "$reference/src/suricata" target/debug/suricata
@@ -107,17 +109,21 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_stream_settings.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_segment_pool.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_tcp_counters.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_application_shutdown.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_application_records.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_eve_destinations.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_decisions.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_threshold.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_application_thresholds.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_application_state.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_threshold_workers.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_settings.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_rule_report.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_lua_settings.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_app_protocol.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_protocol_packets.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_sticky_buffers.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_record_lists.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_connect.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_protocol_actions.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_detection_sessions.py "$reference/src/suricata" target/debug/suricata
@@ -140,8 +146,10 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_http_ranges.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_file_xff.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_file_metadata.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_file_selection.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_protocol_events.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_ftp_replies.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_ftp_upgrade.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_ftp_channels.py "$reference/src/suricata" target/debug/suricata
     SURICATA_BIN=target/debug/suricata python3 -B engine/check_workers.py
     python3 -B engine/check_flow_maintenance.py "$reference/src/suricata" target/debug/suricata

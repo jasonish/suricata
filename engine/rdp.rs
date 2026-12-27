@@ -26,6 +26,7 @@ mod fields {
 }
 
 pub struct Transaction {
+    bits: crate::hooks::Bits,
     pub id: u64,
     item: RdpTransactionItem,
 }
@@ -148,7 +149,7 @@ impl State {
             if let Some(item) = item {
                 counts.rdp_tx += 1;
                 *flow_tx += 1;
-                self.pending.push(Transaction { id: *flow_tx, item });
+                self.pending.push(Transaction { id: *flow_tx, item, bits: Default::default() });
             }
         }
         if self.stopped { input.len() } else { input.len() - bytes.len() }
@@ -199,7 +200,7 @@ impl State {
             if !rule.matches_hook(flow, reverse, 1) { continue }
             let current = self.pending.iter().filter(|tx| tx.dir() == dir);
             for tx in self.inspect[dir].iter().chain(current).rev() {
-                if rule.transaction_alert(flow, reverse, counts, (tx.id - 1) as usize) {
+                if rule.scoped_alert(flow, reverse, counts, (tx.id - 1) as usize, &tx.bits) {
                     output.rdp(flow, reverse, number, tx, Some(rule))?;
                 }
             }

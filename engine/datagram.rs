@@ -269,10 +269,11 @@ pub fn packet(flow: &mut Flow, packet: &crate::decode::Packet, reverse: bool, mu
         policy == Ignore || !counts.ips && matches!(policy, Reject | RejectBoth)
     });
     let signatures = if inspect { rules.selected.rules } else { &[] };
+    let bits = crate::hooks::Bits::default();
     for rule in signatures {
         if rule.matches_datagram(flow, &tx, reverse) {
             if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Datagram(&tx))) { continue }
-            if !rule.transaction_alert(flow, reverse, counts, (flow.transactions - 1) as usize) { continue }
+            if !rule.scoped_alert(flow, reverse, counts, (flow.transactions - 1) as usize, &bits) { continue }
             output.datagram(Event { flow, number: counts.packets, reverse, tx: &tx, rule: Some(rule) })?;
         }
     }

@@ -133,6 +133,7 @@ impl Settings {
 
 #[derive(Default)]
 pub struct Transaction {
+    bits: crate::hooks::Bits,
     pub id: u64,
     request: Option<EnipPdu>,
     response: Option<EnipPdu>,
@@ -345,7 +346,7 @@ impl State {
                 for tx in self.transactions.iter().rev().filter(|tx| tx.pending(side)) {
                     for frame in &tx.frames[side] {
                         if !rule.matches_enip(flow, tx, reverse, Some(frame)) { continue }
-                        if !rule.transaction_alert(flow, reverse, counts, tx.id as usize) { continue }
+                        if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
                         output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame: Some(frame) })?;
                     }
                 }
@@ -354,7 +355,7 @@ impl State {
                     if tx.inspected[side] { continue }
                     if !tx.pending(side) && (tx.limit_events == 0 || !rule.enip_limit()) { continue }
                     if !rule.matches_enip(flow, tx, reverse, None) { continue }
-                    if !rule.transaction_alert(flow, reverse, counts, tx.id as usize) { continue }
+                    if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
                     output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame: None })?;
                 }
             }

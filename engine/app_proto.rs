@@ -208,11 +208,12 @@ impl Detection {
     pub fn has_events(&self) -> bool { self.events != 0 }
     pub fn has_event(&self, event: Event) -> bool { self.events & (1 << event as u8) != 0 }
 
-    pub fn starttls(&mut self, counts: &mut crate::driver::Stats) {
+    pub fn starttls(&mut self, original: App, counts: &mut crate::driver::Stats) {
         self.count_pending(counts);
-        *self = Self { original: App::Smtp, expected: App::Tls, ..Default::default() };
+        *self = Self { original, expected: App::Tls, ..Default::default() };
     }
 
+    pub fn started_as_ftp(&self) -> bool { self.original == App::Ftp }
     pub fn started_as_smtp(&self) -> bool { self.original == App::Smtp }
     pub fn started_as_http(&self) -> bool { self.original == App::Http }
 
@@ -400,12 +401,14 @@ impl Detection {
 #[derive(Clone)]
 pub struct TcpProbes {
     pub http2: Probe,
+    pub ftp: Probe,
     pub tls: Probe,
     pub smb: Probe,
     pub mqtt: Probe,
     pub smtp: Probe,
     pub dns: Probe,
     others: Vec<Probe>,
+    midstream: bool,
 }
 
 impl TcpProbes {
@@ -416,7 +419,7 @@ impl TcpProbes {
             // pickup. PP_DONE is only updated by probes in the original
             // direction, or if neither tuple has a registered parser.
             for (name, default) in [
-                ("ftp", "21"), ("smtp", "25,465"), ("imap", "143"),
+                ("smtp", "25,465"), ("imap", "143"),
                 ("krb5", "88"), ("pop3", "110"), ("ldap", "389"), ("telnet", "23"),
                 ("nfs", "2049"), ("rdp", "3389"), ("enip", "44818"),
                 ("modbus", ""), ("dnp3", ""), ("pgsql", ""),
@@ -427,11 +430,12 @@ impl TcpProbes {
         }
         Ok(Self {
             http2: Probe::load(config, "http2", "tcp", "80")?,
+            ftp: Probe::load(config, "ftp", "tcp", "21")?,
             tls: Probe::load(config, "tls", "tcp", "443")?,
             smb: Probe::load(config, "smb", "tcp", "445")?,
             mqtt: Probe::load(config, "mqtt", "tcp", "1883")?,
             smtp: Probe::load(config, "smtp", "tcp", "25,465")?,
-            dns: dns.clone(), others,
+            dns: dns.clone(), others, midstream,
         })
     }
 
@@ -445,6 +449,20 @@ impl TcpProbes {
             (midstream || (response >= 10 && !self.dns.pending(flow, response, 14)))
     }
 
+    // A response pattern match reopens the unknown request's probing
+    // parsers. With midstream detection enabled they also try the peer
+    // direction before releasing the original stream to the parser.
+    pub(crate) fn retry_request(&self, flow: &Flow) -> bool {
+        self.midstream && [&self.http2, &self.ftp, &self.dns, &self.smb, &self.mqtt, &self.tls].into_iter()
+            .chain(&self.others).any(|probe| probe.accepts(flow))
+    }
+
+    // With midstream pickup, response detection also tries the
+    // request patterns before releasing an unrecognized prefix.
+    pub(crate) fn response_depth(&self) -> usize {
+        if self.midstream { 17 } else { 10 }
+    }
+
     pub(crate) fn request_exhausted(&self, flow: &Flow, bytes: u32) -> bool {
         if bytes < 17 || self.http2.pending(flow, bytes, 24) ||
                 (bytes < crate::smb::MIN_REC_SIZE as u32 && self.smb.accepts(flow)) {
@@ -452,7 +470,7 @@ impl TcpProbes {
         }
         if !flow.session.midstream || flow.syn_ack.is_some() { return true }
         let mut inverse = false;
-        for probe in [&self.http2, &self.dns, &self.smb, &self.mqtt, &self.tls].into_iter().chain(&self.others) {
+        for probe in [&self.http2, &self.ftp, &self.dns, &self.smb, &self.mqtt, &self.tls].into_iter().chain(&self.others) {
             if probe.accepts(flow) { return true }
             inverse |= probe.direction(flow.dst, flow.src, [flow.ports[1], flow.ports[0]]);
         }
@@ -560,6 +578,22 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     else if flow.sip.is_some() { Sip }
     else if flow.mqtt.is_some() { Mqtt }
     else { Unknown };
+    if detection.started_as_ftp() && detection.upgrading() && app == Unknown {
+        // The first cleartext exchange has been flushed. Only bytes
+        // following the upgrade can resolve the new protocol.
+        let visible = std::array::from_fn(|i|
+            flow.progress[i].detection_bytes(&flow.progress[1 - i], inline));
+        if flow.session.change_at != Some(visible) || flow.tcp_state == "closed" {
+            // While TLS recognition is unresolved, every inspection
+            // of the pending bytes reports a fresh protocol mismatch.
+            detection.events |= (1 << Event::Unexpected as u8) | (1 << Event::NoTls as u8);
+            if flow.tcp_state == "closed" {
+                detection.finish_unknown(inline);
+                flow.session.change_at = None;
+            }
+        }
+        return
+    }
     if starttls.is_some() { return }
     if app == Unknown {
         // Progress includes the cleartext exchange before STARTTLS. Those
@@ -866,7 +900,7 @@ mod tests {
 
         let mut d = Detection::default();
         d.defer_counter(App::Smtp);
-        d.starttls(&mut counts);
+        d.starttls(App::Smtp, &mut counts);
         d.defer_counter(App::Tls);
         d.count_pending(&mut counts);
         d.count_pending(&mut counts);

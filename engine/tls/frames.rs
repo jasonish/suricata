@@ -60,6 +60,10 @@ impl Frames {
     // match data separate from the missing-byte label.
     pub fn reset_tail(&mut self) { self.missing_from = Some(self.origin + self.end); }
 
+    pub(super) fn pending_stream(&self) -> bool {
+        self.stream && !self.closed && !self.failed && self.end != 0
+    }
+
     pub fn close(&mut self) { self.closed = true; }
 
     pub fn fail(&mut self) {

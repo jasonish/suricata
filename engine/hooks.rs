@@ -28,6 +28,34 @@ impl Updates {
     }
 }
 
+// A successful transaction-bit condition completes its inspection
+// list. A writer without a read can run again at the same hook. Keep
+// both the names and completed readers until this transaction retires.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Bits(std::cell::RefCell<Option<Box<BitState>>>);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct BitState {
+    names: std::collections::BTreeSet<String>,
+    readers: std::collections::BTreeSet<(u32, u32)>,
+}
+
+impl Bits {
+    pub(crate) fn allows(&self, rule: &crate::rules::Rule) -> bool {
+        rule.tx_required.is_empty() || self.0.borrow().as_ref().is_some_and(|state|
+            !state.readers.contains(&(rule.gid, rule.sid)) &&
+            rule.tx_required.iter().all(|name| state.names.contains(name)))
+    }
+
+    pub(crate) fn record(&self, rule: &crate::rules::Rule) {
+        if rule.tx_set.is_empty() && rule.tx_required.is_empty() { return }
+        let mut inner = self.0.borrow_mut();
+        let state = inner.get_or_insert_with(Default::default);
+        state.names.extend(rule.tx_set.iter().cloned());
+        if !rule.tx_required.is_empty() { state.readers.insert((rule.gid, rule.sid)); }
+    }
+}
+
 /// A single transaction shared by both directions. Parser updates and
 /// packet delivery can occur on different sides of a passive connection.
 #[derive(Default)]

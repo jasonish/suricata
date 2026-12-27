@@ -10,21 +10,31 @@ pub(crate) struct FileOptions {
     pub magic: Option<String>,
     pub hashes: crate::rules::FileHashes,
     pub hashing: bool,
+    pub store: bool,
+    pub forced: bool,
 }
 
 impl FileOptions {
     pub(crate) fn setting(key: &str) -> bool {
-        key == "magic-file" || key == "engine.disable-hashing" ||
+        key == "magic-file" || key == "engine.disable-hashing" || key.ends_with(".file-store.enabled") ||
             ((key.contains(".files.") || key.contains(".file-store.")) &&
              (key.ends_with(".force-magic") || key.contains(".force-hash.")))
     }
 
     pub(crate) fn from_config(config: &BTreeMap<String, String>) -> Self {
         let mut magic = false;
+        let mut store = false;
+        let mut forced = false;
         let mut hashes = crate::rules::FileHashes::default();
         for (key, value) in config {
             if !Self::setting(key) { continue }
-            if key.ends_with(".force-magic") {
+            if key.ends_with(".file-store.enabled") {
+                if super::boolean(value) == Some(true) {
+                    store = true;
+                    let prefix = key.trim_end_matches(".enabled");
+                    forced |= super::flag(config, &format!("{prefix}.force-filestore"), false);
+                }
+            } else if key.ends_with(".force-magic") {
                 magic |= super::boolean(value) == Some(true);
             } else if key.contains(".force-hash.") {
                 match value.as_str() {
@@ -35,7 +45,7 @@ impl FileOptions {
                 }
             }
         }
-        Self { hashes, hashing: !config.contains_key("engine.disable-hashing"),
+        Self { hashes, store, forced, hashing: !config.contains_key("engine.disable-hashing"),
             magic: magic.then(|| config.get("magic-file").cloned().unwrap_or_default()) }
     }
 }
@@ -118,10 +128,12 @@ outputs:
     select(&mut config);
     let first = FileOptions::from_config(&config);
     assert!(first.hashes.md5 && first.hashes.sha1 && !first.hashes.sha256);
-    assert!(first.magic.is_none());
+    assert!(first.magic.is_none() && first.store && !first.forced);
+    config.insert("outputs.2.file-store.force-filestore".into(), "TRUE".into());
     config.insert("outputs.2.file-store.force-magic".into(), "On".into());
     let next = FileOptions::from_config(&config);
     assert_eq!(next.magic.as_deref(), Some("test.db"));
+    assert!(next.forced);
 }
 
 #[test]

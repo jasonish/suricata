@@ -61,6 +61,7 @@ impl Interface {
 
 #[derive(Default)]
 pub struct Call {
+    bits: crate::hooks::Bits,
     pub id: u64,
     pub call: u32,
     minor: u8,
@@ -500,9 +501,12 @@ impl State {
         Ok(())
     }
 
-    fn inspect(&mut self, flow: &mut Flow, packet: Option<(Option<u64>, bool)>, rules: &[Rule],
-               counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-        let number = packet.and_then(|p| p.0);
+    fn inspect(&mut self, flow: &mut Flow, delivery: (Option<u64>, bool), finish: bool,
+               rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let (number, sender) = delivery;
+        // Final logging drains both sides. The first synthetic packet
+        // has already visited its own transaction hooks.
+        let packet = (!finish).then_some(delivery);
         let protocol = usize::from(flow.proto == Protocol::Tcp);
         if self.errors != 0 { flow.parser_failure(counts, if protocol == 1 { "dcerpc_tcp" } else { "dcerpc_udp" }); }
         counts.dcerpc_errors[protocol] += std::mem::take(&mut self.errors);
@@ -514,7 +518,7 @@ impl State {
             let parsed = self.parsed.take();
             for dir in 0..2 {
                 let reverse = dir == 1;
-                if packet.is_some_and(|(_, rev)| rev != reverse) { continue }
+                if sender != reverse { continue }
                 let delivery = number.map(|_| self.updates.packet(dir, parsed));
                 let mut ready = Vec::new();
                 for tx in self.calls.iter_mut().rev() {
@@ -533,7 +537,7 @@ impl State {
                     for &tx in &ready {
                         if (rule.hook() == Some(0) || tx.complete[dir]) &&
                                 rule.matches_dcerpc(flow, tx, reverse, None) &&
-                                rule.transaction_alert(flow, reverse, counts, tx.id as usize) {
+                                rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) {
                             output.dcerpc(Event { flow, tx, rule: Some(rule), reverse, number })?;
                         }
                     }
@@ -561,7 +565,7 @@ impl State {
                     if hooks && rule.hook().is_some() { continue }
                     if rule.dcerpc_stub() && !stub_ready || !rule.dcerpc_stub() && tx.inspected[dir] { continue }
                     if !rule.matches_dcerpc(flow, tx, reverse, None) { continue }
-                    if !rule.transaction_alert(flow, reverse, counts, tx.id as usize) { continue }
+                    if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
                     output.dcerpc(Event { flow, tx, rule: Some(rule), reverse, number })?;
                 }
                 tx.inspected[dir] = true;
@@ -673,7 +677,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     }
     state.closing = packet.proto == Protocol::Tcp && flow.tcp_state == "closed" &&
         crate::frames::closes(flow, packet) && !(replay.inline && flow.session.previous == Some("closed"));
-    state.inspect(flow, Some((Some(counts.packets), reverse)), rules, counts, output)?;
+    state.inspect(flow, (Some(counts.packets), reverse), false, rules, counts, output)?;
     flow.dcerpc = Some(state);
     Ok(())
 }
@@ -703,11 +707,11 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
                 stream.feed(None, |data| state.feed(dir, data));
             }
             if dir == first {
-                state.inspect(flow, Some((None, dir == 1)), rules, counts, output)?;
+                state.inspect(flow, (None, dir == 1), false, rules, counts, output)?;
                 if state.capture_frames || state.stream_frames { output.complete_packet()?; }
             }
         }
-        state.inspect(flow, None, rules, counts, output)?;
+        state.inspect(flow, (None, first == 0), true, rules, counts, output)?;
         flow.dcerpc = Some(state);
     }
     Ok(())

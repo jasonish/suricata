@@ -192,7 +192,9 @@ impl Stream {
     }
 
     pub(crate) fn pending_preview(&self) -> bool {
-        self.capture.as_ref().is_some_and(|c| c.length != 0 && (c.log || c.inspect))
+        // Logging the prefix of a long frame does not close it. A
+        // directional EOF still needs to release that parser cursor.
+        self.capture.as_ref().is_some_and(|c| c.length != 0)
     }
 
     pub(crate) fn frame_enabled(&self) -> bool { self.capture.is_some() }

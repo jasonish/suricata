@@ -194,7 +194,7 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Field {
     Version, Sni, UserAgent, Cyu(bool), Ja3(bool, bool), Ja4,
 }
@@ -267,10 +267,11 @@ pub fn packet(flow: &mut Flow, data: &[u8], reverse: bool, settings: &Settings,
         if index == 0 {
             rules.capture(crate::app_proto::App::Quic, id, || Ok(tx.metadata()))?;
         }
+        let bits = crate::hooks::Bits::default();
         for rule in rules.selected.rules {
-            if !rule.matches_quic(flow, tx) { continue }
+            if !rule.matches_quic(flow, tx, rules.selected.rules) { continue }
             if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Quic(tx))) { continue }
-            if rule.transaction_alert(flow, reverse, counts, id as usize) {
+            if rule.scoped_alert(flow, reverse, counts, id as usize, &bits) {
                 output.quic(Event { flow, tx, number, id, rule: Some(rule) })?;
             }
             if rule.action == Action::Pass { break }

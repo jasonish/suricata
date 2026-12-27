@@ -91,6 +91,7 @@ pub struct Event<'a> {
 
 #[derive(Default)]
 pub struct Message {
+    bits: crate::hooks::Bits,
     pub log: Value,
     pub id: u64,
     errors: u8,
@@ -235,7 +236,9 @@ fn inspect(flow: &mut Flow, messages: &[Message], dir: usize, number: Option<u64
                 Some(name) => tx.frame_tx(name),
                 None => Some(tx.id),
             };
-            if !rule.inspect_application(flow, reverse, counts, id.map(|id| id as usize)) { continue }
+            if frame.is_none() {
+                if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
+            } else if !rule.inspect_application(flow, reverse, counts, id.map(|id| id as usize)) { continue }
             output.sip(Event { flow, number, reverse, tx, rule: Some(rule) })?;
         }
     }

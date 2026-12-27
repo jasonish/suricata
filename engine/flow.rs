@@ -242,6 +242,9 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     if flow.raw.as_ref().is_some_and(|raw| raw.awaiting_edge(flow, dir)) { return true }
     if flow.tcp_state == "syn_sent" && !flow.session.asynchronous { return false }
     let side = flow.streams[dir].as_ref();
+    // Retained frames belong to the worker even when the parser and
+    // raw stream have both reached the final ACK.
+    if side.is_some_and(|s| s.pending_preview()) { return true }
     // A reset may itself carry data. Only outstanding bytes from
     // before the reset belong to application reassembly.
     let parsing = !flow.detection.failed() && !flow.unidentified_tunnel() &&
@@ -262,6 +265,7 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     // inspection even if FIN or RST already closed the TCP session.
     let transaction = flow.tcp_state == "closed" && (flow.unfinished(dir) ||
             flow.pgsql.as_ref().is_some_and(|s| s.pending_terminal(dir)) ||
+            flow.imap.as_ref().is_some_and(|s| s.pending_terminal(dir)) ||
             flow.dns.as_ref().is_some_and(|s| s.final_inspection.pending(dir)) ||
             flow.smtp.as_ref().is_some_and(|s| s.pending_request(dir))) ||
         flow.tls.as_ref().is_some_and(|t| t.needs_eof(flow, dir)) ||
@@ -294,8 +298,9 @@ impl Flow {
             self.dnp3.as_ref().is_some_and(|s| s.unfinished()) ||
             self.nfs.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.smb.as_ref().is_some_and(|s| s.unfinished()) ||
-            self.ftp.as_ref().is_some_and(|s| s.pending.iter().any(|tx| !tx.finished)) ||
+            self.ftp.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.imap.as_ref().is_some_and(|s| s.unfinished()) ||
+            self.ldap.as_ref().is_some_and(|s| s.unfinished()) ||
             self.pop3.as_ref().is_some_and(|s| s.unfinished()) ||
             self.smtp.as_ref().is_some_and(|s| s.unfinished()) ||
             self.dcerpc.as_ref().is_some_and(|s| s.unfinished())
@@ -320,6 +325,7 @@ impl Flow {
         else if self.pgsql_tls { Some(App::Pgsql) }
         else if self.imap_tls { Some(App::Imap) }
         else if self.pop3_tls { Some(App::Pop3) }
+        else if self.detection.started_as_ftp() { Some(App::Ftp) }
         else if self.detection.started_as_smtp() { Some(App::Smtp) }
         else { None }
     }
@@ -338,10 +344,7 @@ impl Flow {
     }
 
     pub(crate) fn needs_reassembly(&self) -> bool {
-        // An IMAP stream frame still belongs to its worker after a
-        // closing ACK. Keep these deliveries in the first shutdown pass.
-        self.imap.is_some() && self.streams.iter().flatten().any(|s| s.pending_preview()) ||
-            (0..2).any(|dir| needs_timeout(self, dir, false))
+        (0..2).any(|dir| needs_timeout(self, dir, false))
     }
 
     #[inline]
@@ -1211,7 +1214,11 @@ impl Table {
                     (self.policy.asynchronous && self.policy.midstream_policy.permits_pickup() &&
                         p.proto == Protocol::Tcp && p.header[13] & 0x12 == 0x12) ||
                     self.policy.midstream &&
-                    (p.proto != Protocol::Tcp || self.policy.midstream_policy.permits_pickup()) &&
+                    // A SYN establishes the initiator even when its source
+                    // port is a configured service port. Port-based pickup
+                    // applies only when the opening SYN was not observed.
+                    (p.proto != Protocol::Tcp || p.header[13] & 0x12 != 2 &&
+                        self.policy.midstream_policy.permits_pickup()) &&
                     ((dns.response(p, true) &&
                     matches!(p.proto, Protocol::Udp | Protocol::Tcp) && p.ports[0] != p.ports[1] &&
                     (p.proto == Protocol::Udp || p.payload.is_empty() || {
@@ -1520,6 +1527,9 @@ impl Table {
                                 .is_some_and(|(end, ack)| end.wrapping_sub(ack) as i32 > 0);
                             tls.reset(unacked);
                         }
+                        if let Some(http) = flow.http.as_mut() {
+                            http.before_reset(&flow.progress);
+                        }
                         flow.session.record_reset(dir, before, pending, flow.transactions == 0);
                         if !matches!(before, "syn_sent" | "syn_recv" | "none") {
                             let seq = u32::from_be_bytes(p.header[4..8].try_into().unwrap());
@@ -1772,6 +1782,25 @@ mod tests {
         let owner = policy.affinity(&p);
         p.header = &[8, 0, 0, 0, 0, 2, 0, 0];
         assert_eq!(owner, policy.affinity(&p));
+    }
+
+    #[test]
+    fn midstream_probe_does_not_reverse_a_syn_from_a_service_port() {
+        let config = BTreeMap::from([("stream.midstream".into(), "yes".into()),
+            ("app-layer.protocols.modbus.enabled".into(), "yes".into())]);
+        for port in [502, 5432, 445] {
+            let mut flows = Table::new(Policy::from_config(&config).unwrap());
+            let mut p = packet();
+            p.proto = Protocol::Tcp;
+            p.ports = [port, 32100];
+            let mut header = [0; 20];
+            header[13] = 2;
+            p.header = &header;
+            let (flow, reverse) = flows.track(&p, DateTime::UNIX_EPOCH, 1, 54).unwrap().unwrap();
+            assert!(!reverse);
+            assert_eq!(flow.ports, p.ports);
+            assert_eq!(flow.tcp_state, "syn_sent");
+        }
     }
 
     #[test]

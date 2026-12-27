@@ -588,7 +588,7 @@ enum Delivery<'a> {
 }
 
 #[derive(PartialEq, Eq)]
-enum RequestProbe { None, Short, Exhausted, Gap }
+enum RequestProbe { None, Short, Retry, Exhausted, Gap }
 
 impl RequestProbe {
     fn pending(flow: &Flow, replay: &Replay) -> Self {
@@ -602,10 +602,14 @@ impl RequestProbe {
         if flow.progress[0].isn().is_some_and(|seq| stream.base_seq() != Some(seq.wrapping_add(1))) {
             return Self::Gap
         }
-        if replay.probes.request_exhausted(flow, retained as u32) {
+        if replay.probes.retry_request(flow) {
+            Self::Retry
+        } else if replay.probes.request_exhausted(flow, retained as u32) {
             Self::Exhausted
         } else { Self::Short }
     }
+
+    fn waiting(&self) -> bool { matches!(self, Self::Short | Self::Retry) }
 
     fn replay(&self) -> bool { matches!(self, Self::Exhausted | Self::Gap) }
 }
@@ -618,6 +622,12 @@ struct Guesses {
     inspected: [usize; 2],
     packet: Option<usize>,
     alerts: std::collections::BTreeMap<usize, u16>,
+}
+
+#[derive(Clone, Copy)]
+enum RuleMatch {
+    Partial(crate::rules::UploadProgress),
+    Complete(usize),
 }
 
 pub struct State {
@@ -670,7 +680,7 @@ pub struct State {
     // storage only for uploads. Retain the match separately from storage.
     scope_matches: std::collections::BTreeMap<(usize, bool), Vec<u32>>,
     inline: bool,
-    matched: std::collections::BTreeMap<(usize, u32, u32), usize>,
+    matched: std::collections::BTreeMap<(usize, u32, u32), RuleMatch>,
     log_disabled: std::collections::BTreeSet<usize>,
     download_sids: std::collections::BTreeMap<usize, Vec<u32>>,
     upload_sids: std::collections::BTreeMap<usize, Vec<u32>>,
@@ -775,6 +785,10 @@ impl State {
             1 + u64::from(later.max(exhausted))
         } else if self.response_prefix.starts_with(b"HTTP/") { 1 }
         else { u64::from(flow.gap_count[1].max(1)) }
+    }
+
+    pub(crate) fn pending_request_probe(&self) -> bool {
+        self.request_probe == RequestProbe::Retry
     }
 
     // An acknowledged prefix alone cannot confirm that the peer speaks
@@ -1086,7 +1100,9 @@ impl State {
         let packet = trigger.map(|t| (t.number, reverse, t.payload));
         // A final packet from the peer can still advance inspection
         // after both FINs, without feeding the closed parser again.
-        if packet.is_some() { self.final_inspection.inspect(usize::from(reverse)); }
+        let pending_replay = self.inline && !reverse && flow.detection.failed_request() &&
+            flow.tcp_state != "closed" && packet.is_some_and(|(_, _, payload)| payload.is_empty());
+        if packet.is_some() && !pending_replay { self.final_inspection.inspect(usize::from(reverse)); }
         let mut pending = AlertQueue::new(self.alert_limit);
         let deferred = queue.is_none();
         let queue = queue.unwrap_or(&mut pending);
@@ -1219,12 +1235,11 @@ impl State {
                 if complete && self.raw_complete[dir] <= id {
                     self.raw_complete[dir] = id + 1;
                     if let Some(raw) = &mut flow.raw { raw.trigger(dir); }
-                    // The last ACK can complete the peer's HTTP message
-                    // after its last inspection pass. Logging can already
-                    // finish on this ACK. Only a matching signature group
+                    // A passive ACK or a response selecting the parser
+                    // can complete the peer's message after its last
+                    // inspection pass. Only a matching signature group
                     // still needs a packet in the peer's direction.
-                    if self.closed && packet.is_some() && dir != usize::from(reverse) &&
-                            flow.flags.iter().all(|f| f & 1 != 0) {
+                    if packet.is_some() && dir != usize::from(reverse) {
                         self.final_inspection = crate::rules::FinalInspection::complete(
                             rules, flow.ports[1], usize::from(reverse));
                     }
@@ -1292,6 +1307,14 @@ impl State {
                 if (self.defer_response && dir == 1) || self.bodies[dir] > id ||
                         (!ready && !interim && !has_events && !started) { continue }
                 if packet.is_some_and(|(_, reverse, _)| usize::from(reverse) != dir) { continue }
+                if dir == 0 && id == 0 {
+                    // The peer may first identify HTTP at timeout,
+                    // after the request inspection pass is over. Inline
+                    // replay on a server packet also requires a new
+                    // client delivery before inspecting the request.
+                    if !self.inline && self.request_probe == RequestProbe::Exhausted { continue }
+                    if pending_replay { continue }
+                }
                 let progress = [request as usize, response as usize][dir];
                 let line = self.lines[dir] <= id;
                 let headers = self.inspected[dir] <= id &&
@@ -1395,9 +1418,9 @@ impl State {
                         (rule.early_header(reverse) || (!reverse && rule.early_user_agent() &&
                             tx.request_header(b"user-agent").is_some()));
                     let upload = !reverse && !rule.header.paired && files.is_some();
-                    let size_check = upload && rule.upload_size();
+                    let property_check = upload && rule.upload_properties();
                     let data_check = upload && rule.upload_data();
-                    if (size_check && closed <= first) || (data_check && available <= first) { continue }
+                    if (property_check && closed <= first) || (data_check && available <= first) { continue }
                     // A plain filestore rule acts on the first body bytes. It
                     // must select the file before the HTTP body limit closes
                     // it, even if the inspection minimum has not been met.
@@ -1405,7 +1428,11 @@ impl State {
                         !rule.has_app_test() && if reverse { tx.length() > 0 }
                         else { !multipart && tx.request_length() > 0 };
                     let start = if !reverse && !multipart && rule.upload_data() { file_start } else { start };
-                    let streaming = !body && (store_open || size_check || data_check || (!reverse && multipart &&
+                    let magic_ready = rule.magic_file.is_some() && if upload {
+                        files.is_some_and(|items| items.iter().skip(first)
+                            .any(|p| p.closed || p.data.len() >= 512))
+                    } else { tx.body(reverse).len() >= 512 };
+                    let streaming = !body && (store_open || property_check || data_check || (!reverse && multipart &&
                             (rule.part_name_test() || (rule.filestore && rule.store_scope.is_none() &&
                                 uploads.as_ref().is_some_and(|(parts, _)| !parts.is_empty())))) ||
                         ((!reverse && !multipart && upload_method(tx) && tx.request_length() > 0 ||
@@ -1415,13 +1442,14 @@ impl State {
                         (rule.http_streaming(reverse) && if rule.http_frame() {
                             self.inline && !tx.body(reverse).is_empty()
                         } else { start.is_some() }) ||
-                        (rule.magic_file.is_some() && tx.body(reverse).len() >= 512));
+                        magic_ready);
                     let ready = match rule.http_hook() {
                         Some(1 | 2) => line,
-                        Some(3) => headers,
+                        Some(3) => headers || self.inline && advanced && progress == 2,
                         // Reaching stream depth triggers the remaining
                         // hooks without advancing HTP beyond its last ACK.
-                        Some(4) => depth || (advanced && progress >= 3),
+                        Some(4) => depth || (advanced && progress >= 3) ||
+                            (self.inline && packet.is_none() && progress == 3),
                         Some(5) => depth || progress >= 4,
                         Some(6) => depth || progress >= 5,
                         _ => match rule.http_phase(rule.header.paired.then_some(reverse)) {
@@ -1442,28 +1470,52 @@ impl State {
                     // A later file in a multipart transaction can satisfy the
                     // same signature. Do not inspect the matched prefix again.
                     let select = !reverse && multipart && rule.filestore && rule.store_scope.is_none();
-                    if let Some(&start) = self.matched.get(&key) {
-                        if !select || start >= parts.map_or(0, <[_]>::len) { continue }
-                        parts = parts.map(|p| &p[start..]);
+                    let previous = self.matched.get(&key).copied();
+                    if let Some(RuleMatch::Complete(start)) = previous {
+                        if !(select || property_check) || start >= parts.map_or(0, <[_]>::len) { continue }
+                        // A file-store match can remain active across a
+                        // later file open. Only file properties must be
+                        // checked again against the new file.
+                        if !select { parts = parts.map(|p| &p[start..]); }
                     }
                     let mut file_data = None;
-                    if data_check || size_check {
-                        // A new file resets the size test. A completed data
-                        // condition can persist across files that open later.
-                        let from = if size_check { data_start } else { first };
+                    if data_check || property_check {
+                        // A new file resets size and hash checks. A completed
+                        // data condition can persist across later files.
+                        let from = if property_check { data_start }
+                            else if select && matches!(previous, Some(RuleMatch::Complete(_))) { 0 } else { first };
                         file_data = files.and_then(|items| items.get(from..available));
+                        parts = files.and_then(|items| items.get(first..));
+                    } else if upload && !select && rule.part_name_test() {
                         parts = files.and_then(|items| items.get(first..));
                     }
                     let inspection = Inspection { whole: self.whole(id), swf: self.swf, extra, parts, file_data, body_start: start.unwrap_or(0) };
-                    if rule.http_bits_match(flow, id) && rule.matches_http(flow, tx, reverse, packet.map(|p| p.2), &digests, inspection) {
+                    if !rule.http_bits_match(flow, id) { continue }
+                    let matched = if upload {
+                        let mut progress = match previous {
+                            Some(RuleMatch::Partial(saved)) => saved,
+                            _ => Default::default(),
+                        };
+                        let side = crate::rules::FileSide::Request(&mut progress);
+                        let matched = rule.matches_http_file(flow, tx, side, packet.map(|p| p.2),
+                            &digests, inspection);
+                        if !matched && progress != Default::default() && !matches!(previous, Some(RuleMatch::Complete(_))) {
+                            self.matched.insert(key, RuleMatch::Partial(progress));
+                        }
+                        matched
+                    } else {
+                        rule.matches_http(flow, tx, reverse, packet.map(|p| p.2), &digests, inspection)
+                    };
+                    if matched {
                         if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Http(tx))) { continue }
                         let (src, dst) = if reverse { (flow.dst, flow.src) } else { (flow.src, flow.dst) };
                         if !hosts.evaluate_ips(&rule.hosts, src, dst, flow.end.timestamp_micros()) { continue }
                         // A split trailer exposes the combined header block
                         // again, but the last file bytes were already tested.
-                        if !size_check && (streaming || interim || early_header || event_ready || rule.header.paired ||
-                                (in_trailer && !rule.http_trailer())) {
-                            self.matched.insert(key, uploads.as_ref().map_or(0, |(p, _)| p.len()));
+                        if !rule.tx_required.is_empty() || streaming || interim || early_header || event_ready || rule.header.paired ||
+                                (in_trailer && !rule.http_trailer()) {
+                            let count = uploads.as_ref().map_or(0, |(p, _)| p.len());
+                            self.matched.insert(key, RuleMatch::Complete(count));
                         }
                         let decision = rule.transaction_decision(flow, reverse, counts, Some(id));
                         if decision == crate::threshold::Decision::Skip { continue }
@@ -1485,8 +1537,12 @@ impl State {
                             let start = self.parts.get(&id).map_or(0, |range| range.end);
                             let end = uploads.as_ref().map_or(0, |(parts, _)| parts.len());
                             for index in start..end {
-                                let sids = self.part_sids.entry((id, index)).or_default();
-                                if !sids.contains(&rule.sid) { sids.push(rule.sid); }
+                                if property_check && !files.is_some_and(|parts| rule.upload_matches(&parts[index])) {
+                                    continue
+                                }
+                                // Log each selection. A later part opening
+                                // can select the still-visible file again.
+                                self.part_sids.entry((id, index)).or_default().push(rule.sid);
                             }
                         } else if let Some(scope) = rule.store_scope {
                             if !scope.directions[dir] {
@@ -1728,7 +1784,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
     // If only the response matched a probe, the short client prefix
     // stays in reassembly until more request bytes arrive or timeout
     // flushes that side. A pure ACK cannot make the probe conclusive.
-    if state.request_probe == RequestProbe::Short && !reverse && !packet.payload.is_empty() {
+    if state.request_probe.waiting() && !reverse && !packet.payload.is_empty() {
         state.request_probe = RequestProbe::None;
     }
     if response_first && flow.streams[0].as_ref().is_some_and(|s| !s.pending().is_empty()) {
@@ -1781,13 +1837,21 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
     if replay.firewall && replay.inline && output.tcp_trace_enabled() {
         flow.session.before_hook = Some(Box::new((dir, stream.consumed as u32, stream.diagnostics())));
     }
-    if state.request_probe.replay() && (replay.inline || flow.session.asynchronous) {
+    let responded = state.detected();
+    if state.request_probe.replay() && (replay.inline || flow.session.asynchronous ||
+            reset && reverse && state.request_probe == RequestProbe::Exhausted) {
         // When the reply identifies HTTP, deliver the acknowledged
         // request gap before passing the reply to HTP. Otherwise a
         // later ACK creates a second, unpaired transaction.
         let edge = flow.streams[0].as_ref().filter(|_| replay.inline)
             .and_then(|s| s.inline_edge(flow.progress[1].last_ack()));
         state.process(flow, 0, edge);
+        if reset && reverse && state.request_probe == RequestProbe::Exhausted &&
+                flow.streams[0].as_ref().is_some_and(|s| s.pending().is_empty()) {
+            // The reset itself consumed the request. Only an outstanding
+            // signature group can still require inspection at timeout.
+            flow.session.reset_pending[0] = false;
+        }
     }
     if replay.inline || flow.session.asynchronous || reset {
         // Before a parser is selected, a server reset can also
@@ -1813,7 +1877,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         // file, without treating the reset as an ACK for the peer.
         if reset && flow.tcp_state == "closed" && flow.gap[dir] && !replay.inline {
             state.drain_side(flow, dir);
-        } else {
+        } else if reverse || state.request_probe != RequestProbe::Retry {
+            // A pure ACK does not retry a registered client probe.
             state.process(flow, dir, end);
         }
         if reset && flow.tcp_state == "closed" && flow.session.previous != Some("closed") {
@@ -1824,7 +1889,14 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
             // data to deliver. Closing both HTP sides here would
             // misinterpret the remaining request headers as a new tx.
             if !reverse { state.parser.finish_request(); }
-            else if !state.response_prefix.is_empty() { state.parser.finish(); }
+            else if !state.response_prefix.is_empty() {
+                state.parser.finish();
+                // A server reset terminates a pending retry once the
+                // response was delivered on an earlier packet.
+                if state.request_probe == RequestProbe::Retry && (responded || replay.inline) {
+                    state.closed = true;
+                }
+            }
         }
     } else if packet.header[13] & 0x10 != 0 {
         let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
@@ -1846,8 +1918,16 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         }
     }
     // With both FINs seen, the final ACK drains any EOF-delimited response.
-    if !state.closed && state.request_probe != RequestProbe::Short &&
-            flow.state() == "closed" && packet.header[13] & 0x17 == 0x10 {
+    let final_ack = !state.closed && flow.state() == "closed" && packet.header[13] & 0x17 == 0x10;
+    if final_ack && state.request_probe == RequestProbe::Retry && (reverse || !replay.inline) {
+        // An EOF-delimited response can finish on the final ACK while
+        // the request is still awaiting protocol detection. A passive
+        // stream can deliver those bytes at timeout after logging it.
+        state.parser.finish();
+        state.reset_eof = true;
+        state.closed = replay.inline;
+    }
+    if final_ack && !state.request_probe.waiting() {
         // The last ACK can close only the request side. When the sole
         // HTTP candidate is a response that the client never acknowledged,
         // there is no confirmed protocol to drain through the parser.
@@ -2041,7 +2121,26 @@ pub fn drain(flow: &mut Flow) {
                 pending_upload || pending_frame) {
             state.defer_response = true;
         }
-        state.drain_side(flow, 0);
+        // An unresolved request is retried on a fresh delivery. If the
+        // response itself is first identified at timeout, the request
+        // direction has already had its last turn.
+        let retry = state.request_probe == RequestProbe::Retry;
+        // Deliver request alerts and frames on their own EOF packet,
+        // before the response inspection and transaction logger.
+        if retry || flow.detection.failed_request() && state.inspected[0] == 0 {
+            state.defer_response = true;
+        }
+        if !retry || state.detected() && (flow.flags[0] & 5 != 0 || !state.inline && state.reset_eof) {
+            state.drain_side(flow, 0);
+            // If the response has already been logged, finish this
+            // new request before flushing the peer's retained frames.
+            if retry && !state.inline && state.logged < state.parser.count() &&
+                    state.reset_eof && flow.flags[0] & 4 == 0 {
+                state.parser.finish();
+                state.closed = true;
+                state.defer_response = true;
+            }
+        }
         if !state.closed && state.response_prefix.is_empty() && state.parser.count() > 0 &&
                 (flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty()) ||
                  state.guesses.is_some() && flow.packets[1] == 0) {
@@ -2071,8 +2170,13 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
         let failed_probe = state.request_probe == RequestProbe::Exhausted && !state.response_pending() &&
             !flow.detection.failed_request();
         if failed_probe {
+            // The client's last frame delivery predates selection of
+            // the parser on the response-side timeout.
+            if let Some(batch) = &mut state.frames {
+                if let Some(stream) = &mut flow.streams[0] { stream.take_frame(); }
+                batch.sides[0].done = true;
+            }
             flow.detection.fail_request();
-            state.request_probe = RequestProbe::None;
         }
         if !state.closed {
             for (dir, stream) in flow.streams.iter().enumerate() {

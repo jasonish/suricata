@@ -417,7 +417,15 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
             let parsed = if let Some(nfs) = &flow.nfs { nfs.file_progress(dir) }
                 else if let Some(smb) = &flow.smb { smb.file_progress(dir, stream.consumed) as usize }
                 else { 0 };
-            let cursor = base.wrapping_add(parsed.min(stream.pending().len()) as u32);
+            let progress = parsed.min(stream.pending().len());
+            let mut cursor = base.wrapping_add(progress as u32);
+            // An open stream frame pins the last 2500 bytes of parser
+            // progress even after its prefix was logged. Retransmits
+            // inside that window still overlap retained descriptors.
+            if let Some(frame) = stream.capture.as_ref().filter(|c| c.length != 0) {
+                let available = (stream.consumed + progress as u64).saturating_sub(frame.base);
+                cursor = cursor.wrapping_sub(available.min(super::frame::WINDOW) as u32);
+            }
             if (cursor.wrapping_sub(edge) as i32) < 0 { edge = cursor; }
         }
     }

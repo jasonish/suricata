@@ -69,6 +69,7 @@ impl Shared {
 }
 
 pub struct Transfer {
+    bits: crate::hooks::Bits,
     pub parent: u64,
     pub command: &'static str,
     pub filename: Option<String>,
@@ -82,6 +83,7 @@ pub struct Transfer {
     pub truncated: bool,
     pub file_sids: Vec<u32>,
     inspected: [bool; 2],
+    hook_done: [bool; 2],
 }
 
 impl Expectations {
@@ -112,8 +114,9 @@ impl Expectations {
         let list = self.pairs.entry(key).or_default();
         if list.len() == MAX_PER_PAIR { list.pop(); } else { self.count += 1; }
         list.insert(0, Pending { owner: flow.id, source, port, time, transfer: Transfer {
+            bits: Default::default(),
             command, filename, reverse, parent: flow.public_id, bytes: Vec::new(), size: 0,
-            inspected: [false; 2], magic: None, matched: Vec::new(), closed: false, stored: None, truncated: false, file_sids: Vec::new(),
+            inspected: [false; 2], hook_done: [false; 2], magic: None, matched: Vec::new(), closed: false, stored: None, truncated: false, file_sids: Vec::new(),
         }});
     }
 
@@ -172,14 +175,18 @@ impl Transfer {
         bytes.len()
     }
 
-    fn command(&mut self, flow: &mut Flow, reverse: bool, number: Option<u64>, rules: Selection<'_>,
-               counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-        if self.size == 0 || std::mem::replace(&mut self.inspected[usize::from(reverse)], true) {
-            return Ok(())
-        }
+    fn command(&mut self, flow: &mut Flow, delivery: (bool, Option<u64>), complete: bool,
+               rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let (reverse, number) = delivery;
+        let dir = usize::from(reverse);
+        if self.size == 0 || self.hook_done[dir] { return Ok(()) }
+        let prior = std::mem::replace(&mut self.inspected[dir], true);
+        self.hook_done[dir] = complete;
         for rule in rules.ftp_data() {
-            if !rule.command_only() || !rule.matches_transfer(flow, self, reverse) { continue }
-            if !rule.transaction_alert(flow, reverse, counts, 0) { continue }
+            if !rule.command_only() || (prior && !rule.plain_hook()) ||
+                    rule.hook().is_some_and(|min| min > usize::from(complete)) ||
+                    !rule.matches_transfer(flow, self, reverse) { continue }
+            if !rule.scoped_alert(flow, reverse, counts, 0, &self.bits) { continue }
             output.transfer(Event { flow, transfer: self, number, alert: Some((rule, reverse)), file: false })?;
         }
         Ok(())
@@ -211,7 +218,7 @@ impl Transfer {
             for rule in rules.ftp_data() {
                 if !rule.filestore || !rule.matches_transfer(flow, self, self.reverse) { continue }
                 self.file_sids.push(rule.sid);
-                if rule.transaction_alert(flow, self.reverse, counts, 0) {
+                if rule.scoped_alert(flow, self.reverse, counts, 0, &self.bits) {
                     output.transfer(Event { flow, transfer: self, number, alert: Some((rule, self.reverse)), file: false })?;
                 }
             }
@@ -228,6 +235,13 @@ impl Transfer {
                 }
             }
         }
+        // File state and hashes are final when the closing ACK
+        // delivers the completion hooks in its own direction.
+        if inline && self.closed {
+            if let Some((reverse, n)) = delivery {
+                self.command(flow, (reverse, Some(n)), true, rules, counts, output)?;
+            }
+        }
         // Passive reassembly inspects a command on the packet that
         // acknowledges the data. At EOF the client side flushes first.
         if !inline && self.size > 0 {
@@ -235,7 +249,7 @@ impl Transfer {
             for reverse in [first, !first] {
                 if !self.closed && reverse != first { continue }
                 if delivery.is_none() && !reverse && self.reverse && !self.inspected[1] { continue }
-                self.command(flow, reverse, Some(number.unwrap_or(flow.last_packet)), rules, counts, output)?;
+                self.command(flow, (reverse, number.or(Some(flow.last_packet))), true, rules, counts, output)?;
             }
         }
         for rule in rules.ftp_data() {
@@ -247,7 +261,7 @@ impl Transfer {
             let reverse = self.reverse;
             if self.matched.contains(&key) || !rule.matches_transfer(flow, self, reverse) { continue }
             if !self.closed { self.matched.push(key); }
-            if rule.transaction_alert(flow, reverse, counts, 0) {
+            if rule.scoped_alert(flow, reverse, counts, 0, &self.bits) {
                 output.transfer(Event { flow, transfer: self, number, alert: Some((rule, reverse)), file: false })?;
             }
         }
@@ -294,8 +308,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         }
         // Inline inspection advances on data, not on a bare peer ACK.
         // The opposite direction can still match on a later EOF packet.
-        if replay.inline && !packet.payload.is_empty() {
-            transfer.command(flow, reverse, Some(counts.packets), rules, counts, output)?;
+        if replay.inline && !packet.payload.is_empty() && flow.state() != "closed" {
+            transfer.command(flow, (reverse, Some(counts.packets)), false, rules, counts, output)?;
         }
         if packet.header[13] & 1 == 0 || flow.state() != "closed" {
             transfer.emit(flow, Some((reverse, counts.packets)), replay.inline, rules, counts, output)?;
@@ -320,7 +334,7 @@ pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut 
         }
         if inline {
             for reverse in [false, true] {
-                transfer.command(flow, reverse, None, rules, counts, output)?;
+                transfer.command(flow, (reverse, None), true, rules, counts, output)?;
             }
         }
         transfer.emit(flow, None, inline, rules, counts, output)?;

@@ -22,7 +22,7 @@ impl Candidates {
 /// Return the first parser-specific option for ordering checks. A shared
 /// fingerprint buffer alone never prevents a later app-layer-protocol.
 pub(super) fn infer(parsed: &mut Header, name: &str, generic_ip: bool, options: &str) -> Result<Option<usize>> {
-    use App::{FtpData, Quic, Tls};
+    use App::{Ftp, FtpData, Imap, Ldap, Quic, Sip, Ssh, Tls};
     if !generic_ip && !matches!(name, "tcp" | "tcp-stream" | "tcp-pkt" | "udp") { return Ok(None) }
     let mut selected = Candidates::default();
     let mut first = None;
@@ -35,6 +35,21 @@ pub(super) fn infer(parsed: &mut Header, name: &str, generic_ip: bool, options: 
             selected.restrict(&[Tls, Quic])?;
             buffer = true;
             continue
+        } else if key.starts_with("ftp.") {
+            selected.restrict(&[Ftp])?;
+            buffer = true;
+        } else if matches!(key, "imap.request" | "imap.response") {
+            selected.restrict(&[Imap])?;
+            buffer = true;
+        } else if key.starts_with("ldap.") {
+            selected.restrict(&[Ldap])?;
+            buffer = true;
+        } else if key.starts_with("sip.") || key.starts_with("sdp.") {
+            selected.restrict(&[Sip])?;
+            buffer = true;
+        } else if key.starts_with("ssh.") && crate::ssh::Buffer::parse(key).is_some() {
+            selected.restrict(&[Ssh])?;
+            buffer = true;
         } else if key.eq_ignore_ascii_case("ftpdata_command") {
             selected.restrict(&[FtpData])?;
         } else if key.get(..5).is_some_and(|k| k.eq_ignore_ascii_case("quic.")) {
@@ -48,13 +63,27 @@ pub(super) fn infer(parsed: &mut Header, name: &str, generic_ip: bool, options: 
         } else { continue }
         first.get_or_insert(index);
     }
+    if parsed.paired {
+        // A generic transport header can select application buffers
+        // later in parsing, including the HTTP and DNS families.
+        parsed.plain_tcp = false;
+        parsed.stream = None;
+    }
     if selected.0.is_empty() { return Ok(None) }
     ensure!(name != "tcp-pkt", "packet rule selects an application buffer");
     if buffer {
         parsed.plain_tcp = false;
         parsed.stream = None;
     }
+    let transport = parsed.proto;
     match selected.0.as_slice() {
+        // Keep the declared transport. Application keywords on an
+        // incompatible transport can load but cannot match that flow.
+        [Ftp] => parsed.ftp = true,
+        [Imap] => parsed.imap = true,
+        [Ldap] => parsed.ldap = true,
+        [Sip] => parsed.sip = true,
+        [Ssh] => parsed.ssh = true,
         [FtpData] => parsed.transfer = true,
         [Tls] => {
             ensure!(buffer || parsed.proto.is_none_or(|p| p == Protocol::Tcp), "TLS frame requires TCP");
@@ -72,6 +101,9 @@ pub(super) fn infer(parsed: &mut Header, name: &str, generic_ip: bool, options: 
             parsed.tls = true;
         }
         _ => unreachable!(),
+    }
+    if parsed.proto != transport {
+        parsed.group_proto = transport;
     }
     Ok(Some(first.unwrap_or(usize::MAX)))
 }

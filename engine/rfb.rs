@@ -54,6 +54,7 @@ impl Settings {
 
 #[derive(Default)]
 pub struct RFBTransaction {
+    bits: crate::hooks::Bits,
     pub error: Option<&'static str>,
     pub chosen_security_type: Option<u32>,
     tc_server_protocol_version: Option<parser::ProtocolVersion>,
@@ -103,8 +104,10 @@ impl State {
 
     pub(crate) fn complete(&self) -> bool { self.complete }
 
-    fn inspect(&mut self, flow: &mut Flow, reverse: bool, number: Option<u64>, rules: &[Rule],
+    fn inspect(&mut self, flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: &[Rule],
                counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let number = delivery.map(|d| d.0);
+        let inspect_hooks = delivery.is_none_or(|d| d.1);
         if self.tx.tc_server_protocol_version.is_none() { return Ok(()) }
         if flow.transactions == 0 { flow.transactions = 1; counts.rfb_tx += 1; }
         if let Some(error) = self.error.take() {
@@ -112,10 +115,10 @@ impl State {
             output.anomaly(flow, number, reverse, "rfb", error, 0)?;
         }
         let side = usize::from(reverse);
-        if std::mem::take(&mut self.hook_pending[side]) {
+        if inspect_hooks && std::mem::take(&mut self.hook_pending[side]) {
             for rule in rules {
                 if rule.hook().is_some_and(|index| index <= usize::from(self.complete)) &&
-                        rule.matches_rfb(flow, &self.tx, reverse, &[]) && rule.transaction_alert(flow, reverse, counts, 0) {
+                        rule.matches_rfb(flow, &self.tx, reverse, &[]) && rule.scoped_alert(flow, reverse, counts, 0, &self.tx.bits) {
                     output.rfb(Event { flow, number, reverse, tx: &self.tx, rule: Some(rule) })?;
                 }
             }
@@ -126,7 +129,7 @@ impl State {
                 if rule.hook().is_some() || !rule.rfb_event() || rule.rfb_frame() || self.alerted.contains(&rule.sid) ||
                         !rule.matches_rfb(flow, &self.tx, reverse, &[]) { continue }
                 self.alerted.push(rule.sid);
-                if !rule.transaction_alert(flow, reverse, counts, 0) { continue }
+                if !rule.scoped_alert(flow, reverse, counts, 0, &self.tx.bits) { continue }
                 output.rfb(Event { flow, number, reverse, tx: &self.tx, rule: Some(rule) })?;
             }
         }
@@ -169,12 +172,12 @@ impl State {
                     if self.alerted.contains(&rule.sid) { continue }
                     self.alerted.push(rule.sid);
                 }
-                let tx = (!rule.rfb_frame()).then_some(0);
-                if !rule.inspect_application(flow, reverse, counts, tx) { continue }
                 if rule.rfb_frame() {
+                    if !rule.frame_alert(flow, reverse, counts) { continue }
                     output.application_frame(crate::frames::Event { flow, protocol: "rfb", number, reverse,
                         frame: frame.view(), rule: Some(rule) })?;
                 } else {
+                    if !rule.scoped_alert(flow, reverse, counts, 0, &self.tx.bits) { continue }
                     output.rfb(Event { flow, number, reverse, tx: &self.tx, rule: Some(rule) })?;
                 }
             }
@@ -253,7 +256,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
             // EOF, and subsequent ACKs must not reopen the same frame.
             if limit { flow.streams[dir].as_mut().unwrap().take_frame(); }
         }
-        state.inspect(flow, reverse, number, rules, counts, output)?;
+        let hooks = !replay.inline || updated || packet.header[13] & 5 != 0;
+        state.inspect(flow, reverse, Some((counts.packets, hooks)), rules, counts, output)?;
         state.deliver(flow, dir, number, updated && replay.inline, preview, rules, counts, output)?;
     }
     flow.rfb = Some(state);

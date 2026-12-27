@@ -27,6 +27,7 @@ impl Pipe {
 
 struct Pending {
     version: u8,
+    message: u64,
     tx: Value,
     inspected: [bool; 2],
 }
@@ -74,8 +75,19 @@ impl Pipes {
                           outstanding: &mut Vec<Value>) -> io::Result<bool> {
         let known_pipe = files.pipe(r);
         let Some((handle, data)) = self.payload(r, files, outstanding) else { return Ok(false) };
-        let Some(data) = data else { return Ok(true) };
-        let Some(pipe) = self.open.get_mut(&handle) else { return Ok(false) };
+        let Some(pipe) = self.open.get_mut(&handle) else { return Ok(data.is_none()) };
+        let Some(data) = data else {
+            // A pending IOCTL has an SMB status before the nested
+            // DCE/RPC response arrives. Keep the call open for it.
+            if r.status == Some(smb_status::SMB_NTSTATUS_PENDING) && (r.version, r.command) == (2, 11) {
+                if let Some(call) = pipe.pending.values_mut().find(|p| p.message == r.message) {
+                    call.tx["status"] = json!("STATUS_PENDING");
+                    call.tx["status_code"] = json!("0x103");
+                    packet.observe(call.version, &call.tx);
+                }
+            }
+            return Ok(true)
+        };
         let reply = r.status.is_some();
         let mut combined;
         let prefix = if reply { self.prefixes.remove(&handle) } else { None };
@@ -180,7 +192,7 @@ impl Pipes {
         } else {
             if pipe.pending.len() >= 128 { return Ok(false) }
             packet.flow.transactions += 1;
-            Pending { version: r.version, inspected: [false; 2], tx: json!({"id":packet.flow.transactions,
+            Pending { version: r.version, message: r.message, inspected: [false; 2], tx: json!({"id":packet.flow.transactions,
                 "dialect":dialect.unwrap_or("unknown"),"command":r.name(),
                 "session_id":r.session,"tree_id":r.tree,"request_done":!more,"response_done":false}) }
         };

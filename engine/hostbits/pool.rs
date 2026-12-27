@@ -133,8 +133,10 @@ impl Pool {
         hash % ((self.hash / BUCKET) as u32).max(1)
     }
 
+    pub(super) fn full(&self) -> bool { self.active >= self.capacity() }
+
     pub(super) fn admit(&mut self, key: Key) -> Admission {
-        if self.active < self.capacity() {
+        if !self.full() {
             self.allocated = self.allocated.max(self.active + 1);
             return Admission::Spare
         }

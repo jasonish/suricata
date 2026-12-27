@@ -368,6 +368,8 @@ impl Operation {
 
     // A transformed result (including a parsed number) has no implicit
     // byte width. Only a literal-width binary extraction can supply one.
+    pub fn is_extract(&self) -> bool { matches!(self.action, Action::Extract(_)) }
+
     pub fn extracted_width(&self) -> Option<u8> {
         if self.base.is_some() || self.multiplier.is_some() || self.align.is_some() { return None }
         match (&self.action, self.width) {

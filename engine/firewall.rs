@@ -1275,7 +1275,7 @@ impl Firewall {
             rule.vars.apply(&mut flow.vars);
             if protocol == Protocol::Http { rule.set_http_bits(flow, tx); }
             if let Some(tx) = flow.ftp.as_mut().and_then(|s| s.pending.iter_mut().find(|t| t.id == tx)) {
-                tx.bits.extend(rule.tx_set.iter().cloned());
+                tx.bits.record(rule);
             }
             if let Some(state) = &mut flow.smtp {
                 state.bits.extend(rule.tx_set.iter().cloned());

@@ -321,7 +321,7 @@ limits retain interpreter behavior.
 - `check_cli.py` checks the stock dump, overrides, includes, rule selection
   and selected exit codes. It strips debug include notices from dump output.
 - `check_build.sh` uses a fresh tree of tracked and nonignored untracked
-  sources, including the uncommitted port. It verifies compiler flags, tool
+  sources, including new files under development. It verifies compiler flags, tool
   help and tests without generated Autotools input.
 - `python3 -B engine/survey.py` copies the SV fixtures to target, records
   per-test results in results.tsv and runs the reviewed offline hooks
@@ -780,11 +780,12 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   HTTP/1 and HTTP/2 range output uses a shared bounded table across
   workers. Versions, hashes, IDs and sidecars are tested with EVE both
   enabled and disabled by check_http_ranges.py.
-  MD5 and SHA-256 rule checks use complete contiguous data. Multipart
-  requests use the shared Rust HTTP MIME parser within the retained
-  prefix and the configured request limit. File names and upload data
-  are matched within a part. Per-part hash rules, unbounded streaming,
-  accurate delivery timing, file magic and shared body budgets remain open.
+  Multipart requests use the shared Rust HTTP MIME parser within the
+  retained prefix and the configured request limit. MD5, SHA1, SHA256
+  and size conditions must hold on the same completed file. A file.name
+  or file.data selector can match another visible part. See the file
+  selection comparison below. The retention cap also limits unbounded
+  streaming and classification beyond that prefix.
   The stock example sets both body limits to 100 KiB. With the settings
   omitted, the parser defaults to 4 KiB. Zero removes the configured
   limit and leaves the retention cap in place.
@@ -804,8 +805,8 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
 - HTTP `=>` rules inspect both sides of one transaction. Fields such as
   http.connection and file.data require a direction. An inline body may
   match before completion. HTTP/1 inspection retains a bounded prefix and
-  suppresses repeated matches. Other protocols and arbitrary paired
-  payload rules remain open.
+  suppresses repeated matches. See the paired signatures section for
+  additional protocols. Arbitrary paired payload rules remain open.
 - The packet alert queue ranks packet and HTTP/1 alerts and counts overflow.
   Other transaction sources still emit separately. Actions can survive
   alert truncation. Pass handling and transaction scope remain incomplete.
@@ -892,8 +893,9 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   Track the matched rule IDs separately from storage eligibility and
   carry selection into later files for transaction and flow scopes.
   File names, extensions and decoded data are visible while a MIME part
-  is open. Size and digest matching require completion. Metadata sidecars
-  remain open. The SMTP `max-tx` setting defaults to 256 live envelopes.
+  is open. Size and digest matching require completion. The SMTP file
+  logger writes metadata sidecars for published attachments. The SMTP
+  `max-tx` setting defaults to 256 live envelopes.
   The default `max-rcpt` is 1,000 and `max-rcpt-size` is 64 KiB. A zero
   recipient limit disables the respective check. Retained addresses cost
   their wire length plus four pointer widths across live envelopes.
@@ -2294,23 +2296,22 @@ work is needed on mixed packet, frame and transaction rule ordering.
 
 ### Asynchronous Modbus and SMTP expiry
 
-The Modbus trace spans 24 minutes. During replay the reference can close
-the connection on port 2579 before shutdown. If only the unindexed timeout
-alerts move, require all original wire records in order, every timeout
-record in sequence and a time within the connection and shutdown clocks.
-Run the reference up to three more times with identical settings. Only
-an exact match to a full reference sequence passes. The expiry-at-eof
-variant keeps flows alive to check the shutdown cursor explicitly.
+The Modbus trace spans 24 minutes. smtp-errors contains four TCP flows
+from February 2014 to April 2020. Either flow manager may expire one
+or more connections during replay. For SMTP, group timeout records by
+connection after checking the wire order and ensuring that no later
+wire alert uses a closed connection. For each unindexed timeout group,
+check the full original sequence against the same engine with identical
+settings, allowing up to seven more samples to observe shutdown. All
+indexed records must agree exactly. Only the timestamp and missing
+capture index on an unindexed timeout can differ. Require one clock
+per connection within its start and shutdown interval. Fail if no
+complete sequence was observed. Then compare both shutdown sequences
+without dropping any fields.
 
-smtp-errors contains four TCP flows recorded from February 2014 to
-April 2020. A flow manager tick can expire the oldest connection while
-the reference still reads packets. On the default run keep wire order
-and the full sequence within each flow. Compare the timeout group by
-flow. If the reference emits an asynchronous timeout with no packet
-index, require both timestamps to fall between flow start and trace end.
-All other fields must match. The expiry-at-eof run uses 315360000 seconds
-for new, established and closed TCP timeouts on both sides and requires
-the full timestamp and packet index on all 65 alerts.
+The expiry-at-eof variant uses 315360000 seconds for new, established
+and closed TCP timeouts on both sides. It compares every packet index
+and timestamp directly, including all 65 SMTP alerts.
 
 ### Transaction actions and live policy
 
@@ -2923,3 +2924,131 @@ default digest decision also depends on whether detection was disabled
 or the first packet opened the file. An empty ruleset leaves detection
 enabled. check_file_metadata.py compares two EVE sinks, Lua callbacks,
 published sidecars and stored bytes on the same capture.
+
+### File selection and multipart requests
+
+Run check_file_selection.py with the same reference and native arguments
+as check_file_metadata.py. The checker generates uploads spanning one or
+more deliveries, distinct and repeated contents, and limits both inside
+a part and between two parts. It compares the packet carrying each
+alert, visible files, selected SIDs, both EVE sinks, Lua callbacks, the
+stored bytes and sidecars. A second file opening can cause another
+selection of a still-visible part. Keep each matching SID occurrence.
+The enabled file store can also request a SHA256 digest for a completed
+file that was never selected for publication.
+
+In HTTP/1 a request body rule can run as soon as the configured limit is
+reached. A file rule may have to wait for the next body callback to
+close the truncated file. Completion on the same callback can still
+produce a closed file with a shorter captured prefix. In HTTP/2 reaching
+TCP depth publishes a pending truncated file on the current packet,
+without advancing the transaction to END_STREAM.
+
+### Application buffer lists and file progress
+
+Each selected list has its own cursor, transforms and length checks.
+A repeated selector on a multi-instance buffer may start a new list.
+For example, two contents on one dns.query must both occur on one
+name. Repeating dns.query lets each condition use a different question.
+The same rule applies to MQTT topics and to separate file.data and
+file.name lists. A size-only list still binds its tests to one record.
+For a sliding window, bsize adds the retired prefix to the transformed
+length. A leading byte_extract can read the original buffer before the
+next operation starts on the transformed data with a new cursor.
+
+For multipart requests, keep partial list progress under the transaction
+and signature alongside the completed file cursor. The filename list
+selected by the fast pattern runs first. Only a newly available window
+can start another file data prefilter search. Dispose of the cursor
+with the transaction. Preserve the shared file requirement for size and
+hash tests and keep file publication independent of the inspection
+window.
+
+TLS buffer rules can alert once per direction. Suricata 9 registers
+tls.random at initial progress and uses the opposite hello to decide
+when the buffer exists. The slices require local hello progress or
+an EOF on that side. An empty inline ACK alone cannot deliver an
+update. A passive ACK may release peer data. Keep the recorded progress
+of an inactive peer on timeout.
+
+Run check_sticky_buffers.py and check_record_lists.py with the release
+reference and native binary. The first covers cursor movement, negative
+tests, relative PCRE, transforms, sizes, byte operations and growing
+DNP3 fragments. The second adds multi-question DNS, split multipart
+uploads, fingerprint validation and 20 TLS captures. Both check flow
+ownership, wire order and the complete alert sequence within each flow.
+The separate record audit compares retirement reasons and clocks.
+
+### Application state, hooks and shutdown
+
+Transaction bits live with the parser transaction. An unset name cannot
+satisfy an `xbits:isset,...,track tx` test. Evaluate all guards before
+publishing writes. Readers keep their signature identity through later
+updates to the same transaction. A later transaction starts with empty
+state. Silent rules can establish state for another signature at the
+same parser update. Detection order and alert output order can differ,
+especially with several replies in one delivery.
+
+The frame path has its own matching rules. The reference checks for
+flow variables on a frame signature requiring them. That gate does not
+compare each named packet variable. The regular transaction path checks
+the named variables. Keep frame writes in ranked order, including silent
+ones. Host state is shared through the same table as packet rules. An
+expired host bit is removed by a read. A repeated set before removal
+retains the original deadline. Host state must survive the rule and
+tenant reload paths that retain this table.
+
+TCP reassembly keeps a window for an open stream frame even when its
+first 2,500 bytes have already been logged. A closed TCP session can
+still require an EOF delivery. An inspection group on one side can
+advance before a group on the other side. A parser waiting on an
+incomplete message and a fully inspected transaction have different
+cleanup requirements. See `rules/prefilter.rs`, `flow.rs`, and the
+protocol-specific `unfinished` and `needs_eof` methods.
+
+For HTTP, a response can select the parser after a method missed the
+request patterns. The reference retries probes on the original tuple
+when midstream detection is enabled, including connections with a full
+handshake. Consult the configured ports. An unresolved request may reach
+HTP after an unmatched response, or remain unparsed after the last EOF
+delivery. A server reset can release buffered response data, whereas a
+reset acknowledging a request without a response cannot. Keep frame
+lengths bounded by the acknowledgment before reset. Separate the
+request alert pass from the later response timeout pass.
+
+### Control protocol detection and paired signatures
+
+For FTP, the command that arms the TLS change is the case-insensitive
+token `AUTH_TLS`. The two words `AUTH TLS` are parsed as AUTH plus data.
+Only a successful 234 reply to the upgrade command changes the protocol.
+Finish and log the FTP transaction before handing later bytes to the TLS
+parser. Keep unacknowledged stream bytes available for the next delivery.
+The two parsers have independent transaction numbering. A preliminary
+reply can satisfy `ftp.reply_received:no` before a final reply arrives.
+
+The FTP port probe is selected by `app-layer.protocols.ftp.detection-ports.dp`.
+A port alone does not identify the protocol. A client command and a delayed
+server banner can arrive in separate deliveries. FTP and SMTP share the
+response probe window. Short replies at EOF and an unacknowledged peer
+FIN can still need a final parser or detection pass.
+
+Paired (`=>`) signatures inspect one parser transaction and use the
+initiator's endpoints. Both request and response conditions are required.
+They can be written in either order. FTP, IMAP and LDAP associate the
+reply with its request. DNS and SIP keep separate message transactions.
+SSH keeps both directions in one exchange. On QUIC, each record has its
+own transaction. A paired test can inspect the current response through
+both JA3 selectors. A matching request pattern from an earlier record
+cannot select that response.
+
+Generic headers infer the parser from the rule options. For TLS and QUIC
+preserve the original TCP or UDP signature group separately from the
+parser that can supply the requested field. A shared fast pattern search
+can admit a positive literal from another transport group when an active
+rule searches the same buffer and transforms on this server port. With
+`detect.sgh-mpm-context: full` the searches are independent. At flow
+shutdown the original group determines which side still needs inspection.
+
+Use check_ftp_upgrade.py, check_ftp_probes.py and check_paired_transactions.py
+with the two binaries. They compare packet order and per-flow delivery,
+including the final packets generated by the engine at shutdown.

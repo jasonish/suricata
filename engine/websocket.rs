@@ -102,6 +102,7 @@ impl Field {
 }
 
 pub struct Transaction {
+    bits: crate::hooks::Bits,
     pub id: u64,
     offset: u64,
     frame_ids: [u64; 3],
@@ -252,7 +253,7 @@ impl State {
                 side.count += 1;
                 side.count + u64::from(self.reserve_stream)
             });
-            let mut tx = Transaction { id: self.next, frame_ids, offset: offset + pos as u64,
+            let mut tx = Transaction { id: self.next, bits: Default::default(), frame_ids, offset: offset + pos as u64,
                 header: end - pos - pdu.payload.len(), raw: input[pos..end].to_vec(), pdu, events: Vec::new() };
             side.message(&mut tx, self.settings);
             self.pending[dir].push(tx);
@@ -303,7 +304,7 @@ impl State {
                     // A transaction alert uses the engine's zero-based ID.
                     let frame = rule.websocket_frame().map(|part| (tx, part));
                     let id = tx.id as usize + usize::from(frame.is_some());
-                    if !rule.transaction_alert(flow, reverse, counts, id) { continue }
+                    if !rule.scoped_alert(flow, reverse, counts, id, &tx.bits) { continue }
                     let detail = if frame.is_some() {
                         // The first EOF packet cannot refer to messages
                         // first parsed on the peer's later EOF packet.

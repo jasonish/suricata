@@ -95,10 +95,15 @@ fn imap_progress(event: &mut Value, tx: &crate::imap::ImapTransaction) {
     event["tc_progress"] = json!(if response { "response_complete" } else { "response_in_progress" });
 }
 
-fn http_progress(event: &mut Value, tx: suricata_htp::native::View<'_>) {
+fn http_progress_labels(tx: suricata_htp::native::View<'_>) -> [Option<&'static str>; 2] {
     let (req, resp) = tx.progress();
-    for (key, side, progress) in [("ts_progress", 0, req as usize), ("tc_progress", 1, resp as usize)] {
-        if let Some(label) = crate::firewall::HTTP[side].get(progress) {
+    [crate::firewall::HTTP[0].get(req as usize).copied(),
+        crate::firewall::HTTP[1].get(resp as usize).copied()]
+}
+
+fn http_progress(event: &mut Value, tx: suricata_htp::native::View<'_>) {
+    for (key, progress) in ["ts_progress", "tc_progress"].into_iter().zip(http_progress_labels(tx)) {
+        if let Some(label) = progress {
             event[key] = json!(label);
         }
     }
@@ -679,6 +684,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
     }
 
     fn http_alert_files(&self, event: &mut Value, item: crate::http::Event<'_>) {
+        if let Some(files) = self.http_file_list(item) { event["files"] = files; }
+    }
+
+    fn http_file_list(&self, item: crate::http::Event<'_>) -> Option<Value> {
         let crate::http::Event { flow, tx, id, number, reverse, file_sids, .. } = item;
         if !reverse {
             if let Some(parts) = crate::multipart::parts(tx, flow.http_limits[0]) {
@@ -694,8 +703,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                     }
                     value
                 }).collect::<Vec<_>>();
-                if !files.is_empty() { event["files"] = json!(files); }
-                return
+                return (!files.is_empty()).then_some(Value::Array(files))
             }
         }
         let size = if reverse { tx.length() } else { tx.request_length() };
@@ -715,9 +723,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 if let Some(whole) = item.assembled() {
                     files.push(self.range_info(flow, &files[0], &files[0]["filename"], whole));
                 }
-                event["files"] = Value::Array(files);
+                return Some(Value::Array(files))
             }
         }
+        None
     }
 
     fn transfer_info(&self, flow: &Flow, transfer: &crate::ftp::data::Transfer, name: &str) -> Value {
@@ -740,7 +749,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             if self.file_sha1 || flow.file_hashes.sha1 {
                 info["sha1"] = json!(hex::encode(sha1::Sha1::digest(&transfer.bytes)));
             }
-            if self.file_sha256 || flow.file_hashes.sha256 || transfer.stored.is_some() {
+            if self.file_sha256 || flow.file_hashes.sha256 || self.file_store || transfer.stored.is_some() {
                 info["sha256"] = json!(hex::encode(Sha256::digest(&transfer.bytes)));
             }
             if self.file_md5 || flow.file_hashes.md5 { info["md5"] = json!(hex::encode(md5::Md5::digest(&transfer.bytes))); }
@@ -795,18 +804,18 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         let mut info = json!({"filename":text(&p.name), "size":p.data.len(),
             "stored":false, "tx_id":id, "gaps":gaps,
             "state":if p.closed { "CLOSED" } else { "TRUNCATED" }});
-        if self.file_sha1 || flow.file_hashes.sha1 {
+        if p.closed && (self.file_sha1 || flow.file_hashes.sha1) {
             info["sha1"] = json!(hex::encode(sha1::Sha1::digest(p.data)));
         }
-        if self.file_sha256 || flow.file_hashes.sha256 || (self.file_store && p.closed) {
+        if (p.closed || file) && (self.file_sha256 || flow.file_hashes.sha256 || self.file_store) {
             info["sha256"] = json!(hex::encode(sha2::Sha256::digest(p.data)));
         }
         if let Some(db) = &flow.file_magic[0] {
             if let Some(name) = crate::http::magic(db, p.data, p.closed) {
                 info["magic"] = json!(name);
             }
-        } else if file || !self.firewall { self.identify(&mut info, p.data); }
-        if self.file_md5 || flow.file_hashes.md5 {
+        } else if file { self.identify(&mut info, p.data); }
+        if p.closed && (self.file_md5 || flow.file_hashes.md5) {
             info["md5"] = json!(hex::encode(md5::Md5::digest(p.data)));
         }
         info
@@ -990,7 +999,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             if !tx.name.is_empty() { info["filename"] = json!(text(&tx.name)); }
             if let Some(stored) = tx.stored {
                 Self::stored(&mut info, Some(stored));
-            } else if (default_hashes || self.file_sha256) && tx.last && !tx.truncated {
+            } else if (default_hashes || self.file_sha256 || self.file_store) && tx.last && !tx.truncated {
                 use sha2::Digest as _;
                 info["sha256"] = json!(hex::encode(sha2::Sha256::digest(data)));
             }
@@ -1098,7 +1107,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         if alert && self.websocket_base64 { event["websocket"]["payload_base64"] = json!(STANDARD.encode(data)); }
     }
 
-    fn packet_application(&self, event: &mut Value, alert: Alert<'_>) -> io::Result<()> {
+    // DNS comes last in the packet application fields. Keep the records
+    // borrowed until a logger or hook needs to materialize them.
+    fn packet_application<'a>(&self, event: &mut Value, alert: Alert<'a>)
+            -> io::Result<Option<crate::dns_eve::Payload<'a>>> {
         let Alert { tracked, rule, packet: p, dns, .. } = alert;
         if let Some((flow, reverse)) = tracked {
             if p.proto == Protocol::Udp && flow.sip.is_some() { event["app_proto"] = json!("sip"); }
@@ -1199,11 +1211,11 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                     event.as_object_mut().unwrap().remove("tx_id");
                 } else {
                     if guess { event["tx_guessed"] = json!(true); }
-                    event["dns"] = crate::dns_eve::Settings::alert(message, id).unwrap();
+                    return Ok(crate::dns_eve::Settings::alert_payload(message, id))
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn encode(record: &mut Vec<u8>, prefix: &str, event: &impl serde::Serialize) -> io::Result<()> {
@@ -1224,6 +1236,16 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             (None, Some(1)) => "unknown",
             _ => path,
         }
+    }
+
+    fn deliver_transaction(&mut self) -> io::Result<()> {
+        if let Some(queue) = &mut self.delivery {
+            queue.transaction(&mut self.out, &mut self.record)?;
+        } else {
+            self.out.write_all(&self.record)?;
+        }
+        if self.record.capacity() > 64 * 1024 { self.record = Vec::new(); }
+        Ok(())
     }
 
     fn deliver_alert(&mut self, rank: Option<usize>) -> io::Result<()> {
@@ -1415,6 +1437,7 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
         if flow.ldap_tls { tls["from_proto"] = json!("ldap"); }
         if flow.pop3_tls { tls["from_proto"] = json!("pop3"); }
         if flow.imap_tls { tls["from_proto"] = json!("imap"); }
+        if flow.detection.started_as_ftp() { tls["from_proto"] = json!("ftp"); }
         if flow.detection.started_as_smtp() { tls["from_proto"] = json!("smtp"); }
         // The fingerprint option controls rule availability. The EVE
         // logger derives JA4 directly from the recorded handshake.
@@ -1654,14 +1677,11 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
             anomaly_header: type_option(".anomaly.packethdr", false),
             transaction_loggers: None,
             anomalies: anomaly("applayer"), decode_anomaly: anomaly("decode"), stream_anomaly: anomaly("stream"),
-            file_store: config.iter().any(|(k, v)| k.ends_with(".file-store.enabled") &&
-                matches!(v.as_str(), "yes" | "true" | "1")),
+            file_store: files.store,
             file_sha256: files.hashes.sha256,
             magic: files.magic,
             file_md5: files.hashes.md5,
-            storing: config.iter().any(|(k, v)| k.ends_with(".file-store.force-filestore") &&
-                matches!(v.as_str(), "yes" | "true") && k.strip_suffix("force-filestore")
-                    .and_then(|p| config.get(&format!("{p}enabled"))).is_some_and(|s| matches!(s.as_str(), "true" | "yes"))),
+            storing: files.forced,
             application_frames: config.iter().any(|(k, v)| k.starts_with(&types) &&
                 ((k.ends_with(".frame.enabled") && matches!(v.as_str(), "yes" | "true")) ||
                 (v == "frame" && !config.contains_key(&format!("{k}.frame.enabled"))))),
@@ -2394,9 +2414,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             if protocol == "http" && flow.connect_pending {
                 event["pkt_src"] = json!("stream (detect/log)");
             } else if (protocol == "ssh" && flow.ssh.as_ref().is_some_and(|s| s.detect_end)) ||
-                    (matches!(protocol, "http" | "imap" | "pgsql" | "pop3") && flow.protocol_switching) ||
+                    (matches!(protocol, "http" | "imap" | "pgsql" | "pop3" | "ftp") && flow.protocol_switching) ||
                     (protocol == "ldap" && flow.ldap_tls) {
-                if (matches!(protocol, "ldap" | "pgsql" | "pop3") || protocol == "imap" && flow.imap_tls) && rule.is_some() {
+                if (matches!(protocol, "ldap" | "pgsql" | "pop3" | "ftp") || protocol == "imap" && flow.imap_tls) && rule.is_some() {
                     event["app_proto_expected"] = json!("tls");
                 }
                 event["pkt_src"] = json!("stream (detect/log)");
@@ -2746,9 +2766,13 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 event.as_object_mut().unwrap().remove("flow");
                 return self.write_event(&mut event);
             }
-            let closed = (number.is_none() && !flow.bypassed) ||
-                (flow.tcp_state == "closed" && alert.is_some_and(|(r, _)| r.plain_hook()));
-            tls_progress(&mut event, state, [closed; 2]);
+            let closing_hook = flow.tcp_state == "closed" && alert.is_some_and(|(r, _)| r.plain_hook());
+            let closed = if number.is_none() && !flow.bypassed || closing_hook && state.inline {
+                state.packet_eof
+            } else {
+                [closing_hook; 2]
+            };
+            tls_progress(&mut event, state, closed);
         }
         let tls = self.tls_metadata(flow, state, alert.is_some());
         event["tls"] = tls;
@@ -2794,8 +2818,15 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if (alert.is_some() && !self.alerts) || (alert.is_none() && !self.ftp) { return Ok(()) }
         let mut event = self.application_event(flow, "ftp", number, alert.map(|a| a.0), alert.is_some_and(|a| a.1));
         self.community(&mut event, flow);
-        if alert.is_some() { event["tx_id"] = json!(tx.id); }
-        if number.is_none() && alert.is_some_and(|(r, _)| r.hook().is_some()) {
+        if alert.is_some() {
+            event["tx_id"] = json!(tx.id);
+            if flow.detection.failed_request() || flow.detection.failed_response() { flow.detection.metadata(&mut event); }
+        }
+        if number.is_none() && flow.protocol_switching {
+            event["pkt_src"] = json!("stream (detect/log)");
+            event["timestamp"] = json!(capture_time(flow.packet_time, flow.packet_carry));
+            if alert.is_some() { event["app_proto_expected"] = json!("tls"); }
+        } else if number.is_none() && alert.is_some_and(|(r, _)| r.hook().is_some()) {
             event["timestamp"] = json!(timestamp(flow.timeout_time));
             self.timeout_cursor(flow, &mut event);
         } else if number.is_none() && !self.single && !tx.failed { event["timestamp"] = json!(capture_time(flow.start, flow.start_carry)); }
@@ -2955,6 +2986,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
     fn http(&mut self, item: crate::http::Event<'_>) -> io::Result<()> {
         let crate::http::Event { flow, tx, id, number, rule, reverse, file, part, file_sids, stored, payload, wire, .. } = item;
         if (rule.is_some() && !self.alerts) || (rule.is_none() && !file && !self.http) || (file && !self.files) { return Ok(()) }
+        if self.http_record(item)? { return Ok(()) }
         let mut event = self.application_event(flow, "http", number, rule, reverse);
         if number.is_none() && (flow.detection.failed_change.is_some() ||
                 (!crate::http::h2c(tx) && !crate::http::websocket_upgrade(tx))) {
@@ -2981,9 +3013,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             if blocked { event["alert"]["action"] = json!("blocked"); }
         }
         if let Some(rule) = rule {
-            if flow.detection.failed_request() || flow.detection.failed_response() ||
-                    flow.detection.different_response() || flow.detection.started_as_smtp() ||
-                    tx.events().contains(&suricata_htp::log::HtpLogCode::REQUEST_LINE_NO_PROTOCOL) {
+            if http_log::protocol_metadata(item) {
                 flow.detection.metadata(&mut event);
             }
             if let Some(alert) = item.frame {
@@ -3209,7 +3239,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event["pcap_cnt"] = json!(number);
             event["pkt_src"] = json!("wire/pcap");
         }
-        self.packet_application(&mut event, alert)?;
+        if let Some(dns) = self.packet_application(&mut event, alert)? {
+            event["dns"] = json!(dns);
+        }
         let rate_drop = tracked.is_some_and(|(f, _)| f.app_alerts.rate_drop(rule.rank));
         // Derive the signature endpoints after applying a forwarded
         // address. Keep the header on the packet alert as well.
@@ -3521,7 +3553,10 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         }
         if flow.sip.is_some() { event["app_proto"] = json!("sip"); }
         if flow.imap.is_some() { event["app_proto"] = json!("imap"); flow.detection.metadata(&mut event); }
-        if flow.ftp.is_some() { event["app_proto"] = json!("ftp"); }
+        if let Some(ftp) = &flow.ftp {
+            event["app_proto"] = json!("ftp");
+            if ftp.starttls { event["app_proto_expected"] = json!("tls"); }
+        }
         if flow.smtp.is_some() && flow.detection.name() == Some("smtp") {
             event["app_proto"] = json!("smtp");
         }
@@ -3556,7 +3591,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if flow.quic.is_some() { event["app_proto"] = json!("quic"); }
         if let Some(proto) = flow.datagram { event["app_proto"] = json!(proto.name()); }
         if flow.detection.probe_only() || flow.detection.failed() || flow.detection.failed_response() || matches!(flow.detection.name(), Some("doh2" | "dcerpc")) || flow.detection.different_response() ||
-                ((flow.smtp.is_some() || flow.ftp.is_some() || flow.dns.is_some() || flow.http.is_some() || flow.smb.is_some()) && flow.detection.failed_request()) || flow.detection.started_as_smtp() || flow.detection.smtp_mismatch() || flow.detection.failed_change.is_some() { flow.detection.metadata(&mut event); }
+                ((flow.smtp.is_some() || flow.ftp.is_some() || flow.dns.is_some() || flow.http.is_some() || flow.smb.is_some()) && flow.detection.failed_request()) || flow.detection.started_as_ftp() || flow.detection.started_as_smtp() || flow.detection.smtp_mismatch() || flow.detection.failed_change.is_some() { flow.detection.metadata(&mut event); }
         if flow.proto == Protocol::Tcp {
             let [ts, tc] = flow.flags;
             let flags = ts | tc;

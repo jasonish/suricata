@@ -224,8 +224,15 @@ impl Settings {
             detailed: show("DETAILED"), grouped: show("GROUPED") }
     }
 
+    pub(crate) fn alert_payload(msg: &DNSMessage, id: u64) -> Option<Payload<'_>> {
+        // Alerts use detailed v3 for both directions and all record types.
+        static ALERT: std::sync::LazyLock<Settings> = std::sync::LazyLock::new(||
+            Settings { grouped: false, ..Settings::default() });
+        ALERT.payload(msg, id)
+    }
+
     pub fn alert(msg: &DNSMessage, id: u64) -> Option<Value> {
-        Self { grouped: false, ..Self::default() }.message(msg, id)
+        Self::alert_payload(msg, id).map(|payload| json!(payload))
     }
 
     fn allowed(&self, kind: &str) -> bool {

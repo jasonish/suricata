@@ -859,7 +859,8 @@ impl RawView<'_> {
             } else {
                 (data, self.base, old..self.new.end)
             };
-            if rule.stream_matches(flow, dir == 1, bytes, base, new, &mut values) {
+            if rule.stream_matches(flow, dir == 1, bytes, base, new, &mut values) &&
+                    rule.application_hosts(flow, dir == 1) {
                 if rule.script.as_ref().is_some_and(|s| !s.matches_with_bytes(rule, Some(flow), crate::lua::Event::Stream, Some(&values))) { continue }
                 // Extract from the block that actually matched. A later
                 // ACK may carry no packet payload of its own.

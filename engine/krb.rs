@@ -33,6 +33,7 @@ pub fn probe(data: &[u8], tcp: bool) -> bool {
 }
 
 pub struct Transaction {
+    bits: crate::hooks::Bits,
     pub id: u64,
     msg_type: MessageType,
     cname: Option<PrincipalName>,
@@ -136,7 +137,7 @@ impl State {
             return
         };
         if hdr.class() != Class::Application { self.stopped = true; return }
-        let mut tx = Transaction { id: self.next, msg_type: MessageType(hdr.tag().0), cname: None, sname: None,
+        let mut tx = Transaction { id: self.next, bits: Default::default(), msg_type: MessageType(hdr.tag().0), cname: None, sname: None,
             realm: None, etype: None, ticket_etype: None, error: None, malformed: false, request: None };
         match tx.msg_type.0 {
             tag @ (10 | 12) => {
@@ -222,7 +223,7 @@ impl State {
                 }
                 for tx in pending.iter().rev() {
                     if !rule.matches_krb(flow, tx, reverse) { continue }
-                    if rule.transaction_alert(flow, reverse, counts, tx.id as usize) {
+                    if rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) {
                         output.krb(Event { flow, tx, number, reverse, rule: Some(rule) })?;
                     }
                 }

@@ -74,6 +74,27 @@ pub(super) fn pattern(rule: &Rule) -> Option<&Content> {
 }
 
 impl Rule {
+    /// A literal in another transport group can only reach inspection
+    /// through the same shared buffer search on the active server port.
+    /// Negated contents and full per-group matchers stay in their group.
+    pub(crate) fn tls_quic_candidate(&self, group: &[Rule], flow: &crate::flow::Flow) -> bool {
+        if self.header.group_proto.is_none_or(|proto| proto == flow.proto) { return true }
+        if self.detection.full_context { return false }
+        let Some(needle) = pattern(self).filter(|p| !p.negative) else { return false };
+        let field = needle.buffer.fingerprint_alias();
+        let reverse = !self.header.paired && match field {
+            Buffer::Tls(f) => f.direction().unwrap_or(false),
+            _ => false,
+        };
+        group.iter().any(|rule| {
+            let h = &rule.header;
+            (h.tls || h.quic) && h.group_protocol().is_none_or(|proto| proto == flow.proto) &&
+                h.server_port_group(flow.ports[1], reverse && !h.paired) &&
+                pattern(rule).is_some_and(|p| !p.negative && p.transforms == needle.transforms &&
+                    p.buffer.fingerprint_alias() == field)
+        })
+    }
+
     /// HTTP modifiers select the parser independently of the rule's
     /// transport. A non-TCP header alone never enables HTTP inspection.
     /// In the shared pattern context, a UDP literal can be a candidate
@@ -335,6 +356,7 @@ impl Drop for RuleGroup {
 pub(crate) struct Compiled {
     pub(crate) routes: Option<Arc<crate::tunnels::Settings>>,
     pub(crate) thresholds: crate::threshold::Binding,
+    hosts: crate::hostbits::Table,
     groups: BTreeMap<Option<u32>, Arc<RuleGroup>>,
     skip_prefilter: bool,
 }
@@ -343,8 +365,13 @@ impl Compiled {
     #[cfg(test)]
     pub(crate) fn new(rules: Vec<Rule>) -> Arc<Self> { Self::compile(rules, false) }
 
-    pub(crate) fn compile(mut rules: Vec<Rule>, skip_prefilter: bool) -> Arc<Self> {
-        let mut result = Self { routes: None, thresholds: Default::default(), groups: BTreeMap::new(), skip_prefilter };
+    #[cfg(test)]
+    pub(crate) fn compile(rules: Vec<Rule>, skip_prefilter: bool) -> Arc<Self> {
+        Self::with_hosts(rules, skip_prefilter, Default::default())
+    }
+
+    pub(crate) fn with_hosts(mut rules: Vec<Rule>, skip_prefilter: bool, hosts: crate::hostbits::Table) -> Arc<Self> {
+        let mut result = Self { routes: None, hosts, thresholds: Default::default(), groups: BTreeMap::new(), skip_prefilter };
         // Each tenant is ordered independently, then appended in ascending
         // ID order. Keep the original allocation for the default group.
         while let Some(last) = rules.last() {
@@ -358,6 +385,11 @@ impl Compiled {
 
     fn insert(&mut self, tenant: Option<u32>, mut rules: Vec<Rule>) {
         debug_assert!(rules.iter().all(|r| r.tenant == tenant));
+        // All signatures, including later reloads and new tenants, use
+        // the same host and IP-pair budgets as packet and socket updates.
+        for rule in &mut rules {
+            if !rule.hosts.is_empty() { rule.host_table = Some(self.hosts.clone()); }
+        }
         let slots = self.thresholds.bind(&mut rules);
         if !self.skip_prefilter {
             for rule in &mut rules { rule.prepare_stream(); }
@@ -394,7 +426,7 @@ impl Compiled {
 
     pub(crate) fn reload(&self, rules: Vec<Rule>) -> Arc<Self> {
         if self.routes.is_none() && self.groups.keys().all(Option::is_none) {
-            return Self::compile(rules, self.skip_prefilter)
+            return Self::with_hosts(rules, self.skip_prefilter, self.hosts.clone())
         }
         let mut updated = self.clone();
         updated.insert(None, rules);
@@ -438,7 +470,7 @@ pub(crate) struct FinalInspection {
 
 impl FinalInspection {
     pub(crate) fn complete(rules: Selection<'_>, server: u16, dir: usize) -> Self {
-        Self { peer: 1 - dir, pending: rules.pending_tcp(server, [dir == 0, dir == 1]) }
+        Self { peer: 1 - dir, pending: rules.pending_tcp(server, [dir == 0, dir == 1], [true; 2]) }
     }
 
     pub(crate) fn inspect(&mut self, dir: usize) {
@@ -457,7 +489,10 @@ fn terminal_transaction_waits_for_the_remaining_signature_group() {
         ("dsize:>0;", [true, false]),
     ] {
         let rules = [Rule::parse(&format!("alert tcp any any -> any any ({predicate} sid:1;)")).unwrap()];
-        let mut state = FinalInspection::complete(Selection::from(&rules[..]), 25, 1);
+        let selected = Selection::from(&rules[..]);
+        let incomplete = selected.pending_tcp(25, [false, true], [false, true]);
+        assert_eq!(incomplete, [true, matches!(predicate, "" | "flow:to_server;")], "{predicate}");
+        let mut state = FinalInspection::complete(selected, 25, 1);
         state.inspect(1);
         assert_eq!(state.pending, expected, "{predicate}");
         state.inspect(0);
@@ -557,11 +592,17 @@ impl<'a> Selection<'a> {
     /// A completed transaction can be released once each direction
     /// with a signature group has inspected it. Until then the cursor
     /// on an ungrouped side has not advanced either.
-    pub(crate) fn pending_tcp(self, server: u16, seen: [bool; 2]) -> [bool; 2] {
+    /// If the parser is still waiting for its peer, only a direction
+    /// actually inspected on the wire can have advanced independently.
+    pub(crate) fn pending_tcp(self, server: u16, seen: [bool; 2], complete: [bool; 2]) -> [bool; 2] {
         if seen == [true; 2] { return [false; 2] }
-        let group = [false, true].map(|reverse| self.rules.iter().any(|r| r.tcp_group(server, reverse)));
-        if (0..2).all(|i| !group[i] || seen[i]) { return [false; 2] }
+        let group = [false, true].map(|reverse| self.tcp_group(server, reverse));
+        if complete == [true; 2] && (0..2).all(|i| !group[i] || seen[i]) { return [false; 2] }
         [0, 1].map(|i| !group[i] || !seen[i])
+    }
+
+    pub(crate) fn tcp_group(self, server: u16, reverse: bool) -> bool {
+        self.rules.iter().any(|r| r.tcp_group(server, reverse))
     }
 
     pub(crate) fn has_stream(self, ips: bool) -> bool {
@@ -863,6 +904,61 @@ mod tests {
             rule.tenant = tenant;
             rule
         }).collect()
+    }
+
+    #[test]
+    fn application_bits_survive_reload_and_share_the_packet_table() {
+        for simple in [true, false] {
+            let table = crate::hostbits::Table::default();
+            let flow = tcp_flow(21);
+            let signatures = |op: &str| vec![Rule::parse(&format!(
+                r#"alert ftp any any -> any any (ftp.command; content:"QUIT"; xbits:{op},seen,track ip_src; sid:1;)"#)).unwrap()];
+            let initial = Compiled::with_hosts(signatures("set"), simple, table.clone());
+            assert!(initial.select(None).rules[0].application_hosts(&flow, false));
+            let replaced = initial.reload(signatures("isset"));
+            let reader = &replaced.select(None).rules[0];
+            assert!(reader.application_hosts(&flow, false));
+            assert!(!reader.application_hosts(&flow, true));
+            let clear = signatures("unset");
+            table.apply(&clear[0].hosts, flow.src, flow.dst, 0);
+            assert!(!reader.application_hosts(&flow, false));
+            #[cfg(unix)]
+            {
+                let additional = replaced.tenants(Default::default(), vec![(2, group(Some(2),
+                    &["xbits:set,seen,track ip_dst;"]))], None);
+                assert!(additional.select(Some(2)).rules[0].application_hosts(&flow, true));
+                assert!(reader.application_hosts(&flow, false));
+            }
+        }
+    }
+
+    #[test]
+    fn queued_updates_are_visible_to_later_transactions_before_packet_commit() {
+        let table = crate::hostbits::Table::default();
+        let f = tcp_flow(53);
+        let rules = group(None, &["xbits:set,seen,track ip_pair;", "xbits:toggle,seen,track ip_pair;",
+            "xbits:isset,seen,track ip_pair;", "xbits:isset,seen,track ip_src;"]);
+        let changes = [(0, f.src, f.dst, 0), (1, f.dst, f.src, 0)];
+        let visible = |i: usize, n| table.test_pending(&rules[i].hosts, f.dst, f.src, 0, &changes[..n], &rules);
+        assert!(!visible(2, 0));
+        assert!(visible(2, 1));
+        assert!(!visible(3, 1));
+        assert!(!visible(2, 2));
+        assert!(!visible(2, 0));
+    }
+
+    #[test]
+    fn frame_header_checks_storage_only_at_delivery() {
+        let mut flow = tcp_flow(53);
+        let frame = Rule::parse(r#"alert dns any any -> any any (frame:dns.pdu; content:"x"; flowbits:isset,mark; sid:1;)"#).unwrap();
+        let tx = Rule::parse(r#"alert dns any any -> any any (dns.query; content:"x"; flowbits:isset,mark; sid:2;)"#).unwrap();
+        assert!(frame.matches_variables(&flow));
+        assert!(!frame.frame_header(&flow));
+        flow.vars.integers.insert("other".into(), 1);
+        assert!(frame.frame_header(&flow));
+        assert!(!tx.matches_variables(&flow));
+        flow.vars.bits.insert("mark".into());
+        assert!(tx.matches_variables(&flow));
     }
 
     #[test]

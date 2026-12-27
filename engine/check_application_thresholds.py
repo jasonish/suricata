@@ -59,14 +59,19 @@ def compare_rules(reference, native, folder, capture, proto, text, directives):
         yield a[3], a[1].get("alerts_suppressed", 0)
 
 
-def check(reference, native):
-    root = Path(tempfile.mkdtemp(prefix="application-thresholds.", dir="target")).resolve()
-    print(root, flush=True)
+def application_captures(root):
     captures = capture_paths(root)
     tests = Path("../../verify/master/tests")
     for proto, label, _ in CASES:
         if label not in captures:
             captures[label] = (tests / "ftp" if proto == "ftp-data" else tests) / label / "input.pcap"
+    return captures
+
+
+def check(reference, native):
+    root = Path(tempfile.mkdtemp(prefix="application-thresholds.", dir="target")).resolve()
+    print(root, flush=True)
+    captures = application_captures(root)
     count = records = suppressed = 0
     for index, (proto, label, predicates) in enumerate(CASES):
         for mode, (first, second, directives) in FILTERS.items():

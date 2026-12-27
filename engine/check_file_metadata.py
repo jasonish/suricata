@@ -177,10 +177,16 @@ def replay(binary, root, capture, out, case, inline, overrides):
             data = path.read_bytes()
             assert sha256(data).hexdigest() == path.name, (out, path.name)
             objects[path.relative_to(out)] = data
+    stored = [e for e in second if e["fileinfo"]["stored"]]
     if case in ("disabled", "rule", "memory", "no-detection"):
-        assert not objects and not sidecars, out
+        assert not objects and not sidecars and not stored, out
+    elif case == "no-sidecars":
+        assert objects and not sidecars and stored == second, out
     else:
-        assert len(second) == len(sidecars) and objects, out
+        if case != "select":
+            assert stored == second and objects, out
+        assert len(stored) == len(sidecars), out
+        assert {p.name for p in objects} == {e["fileinfo"]["sha256"] for e in stored}, out
         for record in sidecars.values():
             if record in second:
                 continue

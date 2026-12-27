@@ -32,8 +32,6 @@ impl Views {
                 Condition::Content(c) => (c.buffer, &c.transforms),
                 Condition::Dataset(buffer, set) => (*buffer, &set.transforms),
                 Condition::BufferSize(field, _, transforms, _) => (Buffer::Http(*field), transforms),
-                Condition::TlsSize(field, _, transforms) => (Buffer::Tls(*field), transforms),
-                Condition::DnsSize(field, _, transforms) => (Buffer::Dns(*field), transforms),
                 _ => continue,
             };
             if !transforms.is_empty() && !transforms.decode.is_some_and(|d| d.legacy) {

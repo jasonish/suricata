@@ -22,7 +22,7 @@ pub fn display(bytes: &[u8]) -> String {
     value
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Buffer { Protocol, Software, Hash(bool), Algorithms(bool) }
 
 impl Buffer {
@@ -206,6 +206,7 @@ pub struct Frame {
 
 #[derive(Default)]
 pub struct State {
+    bits: crate::hooks::Bits,
     pub sides: [Side; 2],
     alerted: [std::collections::BTreeSet<(u32, u32)>; 2],
     logged: bool,
@@ -317,7 +318,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         let first = usize::from(reverse ^ replay.inline);
         for side in [first, 1 - first] {
             flow.app_alerts = Default::default();
-            hook_alerts(flow, side, None, rules, counts, output, inspection)?;
+            // The inline parser has already inspected the side that
+            // supplied NEWKEYS on the wire packet.
+            if !replay.inline || side != first {
+                hook_alerts(flow, side, None, rules, counts, output, inspection)?;
+            }
             deliver(flow, side, None, rules, counts, output, inspection)?;
             // The first synthetic packet logs its frames, then
             // finishes the transaction before the other direction.
@@ -409,7 +414,12 @@ fn hook_alerts(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selectio
         if inspection.passed(rank) { break }
         if !rule.header.ssh || !rule.plain_hook() || rule.action == crate::rules::Action::Pass { continue }
         let key = (rule.gid, rule.sid);
-        if flow.ssh.as_ref().unwrap().alerted[dir].contains(&key) || !rule.matches_ssh(flow, dir) { continue }
+        let state = flow.ssh.as_ref().unwrap();
+        if state.alerted[dir].contains(&key) || !rule.matches_ssh(flow, dir) { continue }
+        if !inspection.publish(rule, rank, flow, dir == 1, Some(&state.bits)) {
+            if rule.missed_bit_hook(progress) { flow.ssh.as_mut().unwrap().alerted[dir].insert(key); }
+            continue
+        }
         if rule.hook() != Some(progress) {
             flow.ssh.as_mut().unwrap().alerted[dir].insert(key);
         }
@@ -463,7 +473,7 @@ fn deliver(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_
             if inspection.passed(rank) { break }
             if rule.stream_frame().is_some() || rule.ssh_protocol_pass() || rule.protocol_hostbits() || rule.plain_hook() ||
                     !rule.matches_ssh(flow, dir) { continue }
-            if !rule.hosts.is_empty() && !inspection.host_test(rule, flow, dir == 1) {
+            if !rule.frame_rule && !rule.hosts.is_empty() && !inspection.host_test(rule, flow, dir == 1) {
                 flow.ssh.as_mut().unwrap().sides[dir].updated = true;
                 continue
             }
@@ -476,6 +486,8 @@ fn deliver(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_
                 flow.ssh = Some(state);
                 if !matched { continue }
             }
+            let bits = &flow.ssh.as_ref().unwrap().bits;
+            if !inspection.publish(rule, rank, flow, dir == 1, Some(bits)) { continue }
             if !inspection.matched(rule, rank, 0, flow, dir == 1, counts) { continue }
             output.ssh(flow, number, Some((rule, dir == 1)), None)?;
         }
@@ -494,7 +506,8 @@ fn deliver(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_
                 let alert = rule.transaction_alert(flow, dir == 1, counts, 0);
                 flow.ssh.as_mut().unwrap().packet_drop = flow.verdict() == Some(crate::rules::Action::Drop);
                 if !alert { continue }
-            } else if !inspection.matched(rule, rank, 0, flow, dir == 1, counts) { continue }
+            } else if !inspection.publish(rule, rank, flow, dir == 1, None) ||
+                    !inspection.matched(rule, rank, 0, flow, dir == 1, counts) { continue }
             output.ssh(flow, number, Some((rule, dir == 1)), frame.as_ref())?;
         }
     }

@@ -49,13 +49,20 @@ pub(super) fn buffer_direction(condition: &Condition) -> Option<bool> {
         Condition::Content(c) => &c.buffer,
         Condition::Dataset(field, _) => field,
         Condition::BufferSize(field, ..) | Condition::HttpAbsent(field) => return field.direction(),
-        Condition::TlsSize(field, ..) => return field.direction(),
-        Condition::EmailSize(_, _) => return Some(false),
-        Condition::DnsSize(field, ..) | Condition::DnsAbsent(field) => return field.direction(),
+        Condition::DnsAbsent(field) => return field.direction(),
+        Condition::Ldap(field) => return field.direction(),
+        Condition::FtpReceived(_) => return Some(true),
         _ => return None,
     };
     match buffer {
-        Buffer::Email(_) => Some(false),
+        Buffer::Email(_) | Buffer::Imap("request") | Buffer::Ftp("ftp.command" | "ftp.command_data") => Some(false),
+        Buffer::Imap("response") | Buffer::Ftp("ftp.completion_code" | "ftp.reply") => Some(true),
+        Buffer::Ldap(field) => Some(field.reverse()),
+        Buffer::Sip("sip.method" | "sip.request_line" | "sip.uri") => Some(false),
+        Buffer::Sip("sip.stat_code" | "sip.stat_msg" | "sip.response_line") => Some(true),
+        Buffer::Ssh(crate::ssh::Buffer::Hash(server) | crate::ssh::Buffer::Algorithms(server)) => Some(*server),
+        Buffer::Quic(crate::quic::Field::Ja3(server, _)) => Some(*server),
+        Buffer::Quic(crate::quic::Field::Ja4) => Some(false),
         Buffer::Http(field) => field.direction(),
         Buffer::Tls(field) => field.direction(),
         Buffer::Dns(field) => field.direction(),
@@ -79,7 +86,7 @@ impl Rule {
     // when it has a signature group. This is a group membership test,
     // before address, data and other per-packet predicates are applied.
     pub(crate) fn tcp_group(&self, server: u16, reverse: bool) -> bool {
-        matches!(self.header.proto, None | Some(Protocol::Tcp)) &&
+        matches!(self.header.group_protocol(), None | Some(Protocol::Tcp)) &&
             !self.header.arp && !self.header.ether &&
             self.header.ip_protocols.as_ref().is_none_or(|set| set.contains(Protocol::Tcp.number())) &&
             !self.once_per_direction(Protocol::Tcp) && self.group_direction(reverse) &&
@@ -95,6 +102,9 @@ fn response_group_uses_server_port_and_rule_direction() {
         ("tcp any 80 -> any any", "dsize:>0;", false),
         ("tcp any any -> any any", "flow:to_server; dsize:>0;", false),
         ("udp any any -> any any", "dsize:>0;", false),
+        ("udp any any -> any any", "ja3s.string; content:\",\";", false),
+        ("tcp any any -> any any", "ja3s.string; content:\",\";", true),
+        ("ip any any -> any any", "ja3s.string; content:\",\";", true),
         ("http any any -> any any", "http.uri; content:\"a\";", false),
         ("http any any -> any any", "http.stat_code; content:\"200\";", true),
         ("ip any any -> any any", "", false),
@@ -142,11 +152,11 @@ impl Ports {
             // ordinary packet header matcher. Keep them in every mask.
             if packet && (rule.header.both || rule.header.paired || rule.header.ether ||
                     rule.header.arp || rule.script.is_some() || rule.app_protocol() ||
-                    !matches!(rule.header.proto, Some(Protocol::Tcp | Protocol::Udp))) {
+                    !matches!(rule.header.group_protocol(), Some(Protocol::Tcp | Protocol::Udp))) {
                 fallback.set(rank, true);
                 continue;
             }
-            if rule.header.proto != Some(proto) || !direction(rule, reverse) { continue }
+            if rule.header.group_protocol() != Some(proto) || !direction(rule, reverse) { continue }
             for (start, end) in rule.header.intervals(reverse) {
                 intervals += 1;
                 if packet && intervals > MAX_INTERVALS { return None }

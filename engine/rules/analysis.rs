@@ -355,7 +355,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         Condition::Content(Content { buffer: Buffer::DceStub, .. })));
     let tls_tx = rule.header.tls && rule.conditions.iter().any(|c| matches!(c,
         Condition::Content(Content { buffer: Buffer::Tls(_), .. }) |
-        Condition::Dataset(Buffer::Tls(_), _) | Condition::TlsSize(..)));
+        Condition::Dataset(Buffer::Tls(_), _)));
     let dns_tx = (rule.header.dns.is_some() || rule.header.doh2) && rule.has_app_test();
     let inspect_side = |reverse| if tls_tx || dns_tx { rule.group_direction(reverse) } else { direction(rule, reverse) };
     let http_event = rule.conditions.iter().any(|c| matches!(c, Condition::HttpEvent(_)));
@@ -536,10 +536,6 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                 list.insert(test.position.min(list.len()), json!({"name":test.keyword()}));
                 continue
             }
-            Condition::TlsSize(field, _, transforms) => {
-                inspection_list(&mut tls, (*field, field.direction()), transforms).push(json!({"name":"bsize"}));
-                continue
-            }
             Condition::Dataset(Buffer::Dns(field), test) => {
                 let list = inspection_list(&mut queries, *field, &test.transforms);
                 list.insert(test.position.min(list.len()), json!({"name":test.keyword()}));
@@ -547,10 +543,6 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
             }
             Condition::DnsAbsent(field) => {
                 inspection_list(&mut queries, *field, &plain).push(json!({"name":"absent","absent":{"or_else":false}}));
-                continue
-            }
-            Condition::DnsSize(field, _, transforms) => {
-                inspection_list(&mut queries, *field, transforms).push(json!({"name":"bsize"}));
                 continue
             }
             Condition::Dataset(Buffer::Http(field), test) => {
@@ -600,6 +592,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         let mut chain_bounds = super::sequence::chain_bounds(first).into_iter();
         let mut decoded = false;
         for (index, c) in std::iter::once(first).chain(&first.following).enumerate() {
+            if c.size_only() { continue }
             // The sequence compiler records a legacy decoder only at
             // the transition. Later tests still inspect base64_data.
             decoded |= c.transforms.decode.is_some_and(|d| d.legacy);
@@ -684,7 +677,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                 row["mpm"] = info;
             }
         }
-        if let Some(size) = &first.decoded_size {
+        for size in first.sizes.iter().rev() {
             matches.insert((start + size.position).min(matches.len()), json!({"name":"bsize"}));
         }
     }

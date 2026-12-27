@@ -67,13 +67,15 @@ NEGATIVE = {("dcerpc", "dcerpc/dcerpc-3109"), ("telnet", "telnet/telnet-01"),
             ("dnp3", "dnp3/dnp3-eve"), ("smtp", "smtp-tls-protodetect")}
 
 
-def alerts(binary, root, case, out, extra, mode, timers=False):
+def alerts(binary, root, case, out, extra, mode, timers=False, *, stats=None):
     flows, events, ids = {}, [], {}
     for event in records(binary, root, case, out, extra, mode=mode):
         if event["event_type"] == "flow":
             flows[event["flow_id"]] = event
         elif event["event_type"] == "alert":
             events.append(event)
+        elif stats is not None and event["event_type"] == "stats":
+            stats.append(event["stats"])
     # At shutdown the reference walks a hash table. Keep packet order
     # and the entire sequence on each flow. Only group the final timeout
     # records that share a capture index, by the connection they describe.
@@ -90,8 +92,8 @@ def alerts(binary, root, case, out, extra, mode, timers=False):
 
         events[last:] = sorted(events[last:], key=connection)
         if timers:
-            # This trace spans six years. The reference flow manager can
-            # drain the oldest flow during replay instead of at shutdown.
+            # This trace spans six years. Either manager may drain one
+            # or more connections before shutdown.
             # Preserve wire order and every connection's full sequence.
             wire, expired, closed = [], [], set()
             for event in events:
@@ -120,8 +122,8 @@ def alerts(binary, root, case, out, extra, mode, timers=False):
     return events
 
 
-def async_expiry(reference, rust):
-    """Identify timer-only differences that merit another exact reference run."""
+def async_expiry(earlier, final):
+    """Check an early delivery against the same engine's complete EOF run."""
     def split(events):
         wire, timers, closed = [], [], set()
         for event in events:
@@ -134,18 +136,47 @@ def async_expiry(reference, rust):
                 wire.append(event)
         return wire, timers
 
-    left, early = split(reference)
-    right, at_end = split(rust)
+    left, early = split(earlier)
+    right, at_end = split(final)
     if left is None or left != right or not early or len(early) != len(at_end):
         return False
+    delivery = {}
     for a, b in zip(early, at_end):
-        if "pcap_cnt" in a or "pcap_cnt" not in b:
+        clock = (a.get("pcap_cnt"), a["timestamp"])
+        if delivery.setdefault(a["flow_id"], clock) != clock:
             return False
+        if "pcap_cnt" not in b:
+            return False
+        if "pcap_cnt" in a:
+            if a != b:
+                return False
+            continue
         if not a["flow"]["start"] <= a["timestamp"] <= b["timestamp"]:
             return False
         if dict(a, pcap_cnt=b["pcap_cnt"], timestamp=b["timestamp"]) != b:
             return False
-    return True
+    return any("pcap_cnt" not in event for event in early)
+
+
+def compare_at_eof(label, initial, replay):
+    """Require all observed sequences to agree except for a manager tick."""
+    def unindexed(events):
+        return any(e.get("pkt_src") == "stream (flow timeout)" and
+                   "pcap_cnt" not in e for e in events)
+
+    if not unindexed(initial):
+        return initial
+    early = [initial]
+    for attempt in range(1, 8):
+        final = replay(attempt)
+        if unindexed(final):
+            early.append(final)
+            continue
+        if not all(async_expiry(sample, final) for sample in early):
+            sys.exit(f"{label} changed beyond the position and clock of timer alerts")
+        print(f"{label} validated {len(early)} early expiries against the complete EOF sequence")
+        return final
+    sys.exit(f"{label} no complete EOF sequence in eight samples")
 
 
 def check(reference, rust):
@@ -173,7 +204,8 @@ def check(reference, rust):
                 limits = ()
                 if protocol == "websocket":
                     limits = (1, 3, 64)
-                elif case == exercise.get(protocol, cases.split()[0]) and (protocol, case) not in NEGATIVE:
+                elif case == "smtp-errors" or (case == exercise.get(protocol, cases.split()[0])
+                        and (protocol, case) not in NEGATIVE):
                     limits = (1, 3)
                 variants = [("default", args, "single")]
                 for limit in limits:
@@ -192,36 +224,22 @@ def check(reference, rust):
                 for variant, extra, mode in variants:
                     path = root / protocol / case / variant
                     label = f"{protocol} {case} {variant}"
-                    timers = case == "smtp-errors" and variant == "default"
+                    timers = case == "smtp-errors" and variant != "expiry-at-eof"
                     a = alerts(reference, root, case, path / "reference", extra, mode, timers)
                     b = alerts(rust, root, case, path / "rust", extra, mode, timers)
                     if bool(a) == ((protocol, case) in NEGATIVE):
                         sys.exit(f"{label} unexpected reference count {len(a)}")
                     if len(a) != len(b):
                         sys.exit(f"{label} expected {len(a)} alerts, got {len(b)}")
-                    if case == "modbus" and variant != "expiry-at-eof" and async_expiry(a, b):
-                        # A reference flow-manager tick can deliver the same
-                        # four alerts between wire packets. Require an exact
-                        # match from a fresh run with the original settings.
-                        for attempt in range(1, 4):
-                            again = alerts(reference, root, case, path / f"reference-{attempt}", extra, mode)
-                            if again == b:
-                                print(f"{label} matched full reference sequence on replay {attempt}")
-                                a = again
-                                break
-                            if not async_expiry(again, b):
-                                break
+                    if case in ("smtp-errors", "modbus") and variant != "expiry-at-eof":
+                        # Both managers can expire this connection during the
+                        # trace. Verify each early sequence against an exact
+                        # replay, then compare both EOF sequences in full.
+                        a = compare_at_eof(f"{label} reference", a, lambda i:
+                            alerts(reference, root, case, path / f"reference-{i}", extra, mode, timers))
+                        b = compare_at_eof(f"{label} rust", b, lambda i:
+                            alerts(rust, root, case, path / f"rust-{i}", extra, mode, timers))
                     for i, (left, right) in enumerate(zip(a, b), 1):
-                        if timers and "pcap_cnt" not in left and left.get("pkt_src") == "stream (flow timeout)":
-                            # An asynchronous timeout has the flow manager's
-                            # clock and no associated wire packet. Require a
-                            # time within the trace on both sides.
-                            end = max(e["timestamp"] for e in a if "pcap_cnt" in e)
-                            for record in (left, right):
-                                if not record["flow"]["start"] <= record["timestamp"] <= end:
-                                    sys.exit(f"{label} alert {i} invalid timer timestamp")
-                            left = {k: v for k, v in left.items() if k != "timestamp"}
-                            right = {k: v for k, v in right.items() if k not in ("timestamp", "pcap_cnt")}
                         if left != right:
                             keys = [k for k in left.keys() | right.keys()
                                     if k not in left or k not in right or left[k] != right[k]]

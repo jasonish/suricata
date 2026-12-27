@@ -242,7 +242,7 @@ impl crate::stream::frame::Capture {
         // TLS packet. SSH may likewise have queued post-NEWKEYS bytes
         // in the other direction. Bypass stops at the parsed edge.
         let pending = if switched && (flow.bypassed ||
-                !(matches!(protocol, "ssh" | "http") || protocol == "imap" && flow.imap_tls)) {
+                !(matches!(protocol, "ssh" | "http" | "ftp") || protocol == "imap" && flow.imap_tls)) {
             &[][..]
         } else { stream.pending() };
         let length = self.length + pending.len() as u64;

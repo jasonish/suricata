@@ -22,6 +22,12 @@ pub struct Variables {
 }
 
 impl Variables {
+    // Only storage attached to the flow satisfies SIG_FLAG_REQUIRE_FLOWVAR.
+    pub(crate) fn has_flowvar(&self) -> bool {
+        self.threshold || self.unnamed_bit || !self.bits.is_empty() ||
+            !self.strings.is_empty() || !self.integers.is_empty()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         // A compact flow must not discard any state. List every field
         // here so new kinds of variables require an explicit decision.

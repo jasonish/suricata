@@ -49,6 +49,16 @@ pub struct State {
     pub(crate) pending: VecDeque<Transaction>,
     discard: [bool; 2],
     raw_ready: bool,
+    auth_tls: bool,
+    timeout_reply: bool,
+    response_eof: bool,
+    pending_inspection: [bool; 2],
+    client_identified: bool,
+    server_identified: bool,
+    deferred_banner: bool,
+    pending_response: bool,
+    pub(crate) pending_probe: bool,
+    pub(crate) starttls: bool,
     retained: usize,
     stopped: bool,
     tx_limit: bool,
@@ -62,7 +72,7 @@ pub struct State {
 pub struct Transaction {
     pub id: usize,
     pub updated: bool,
-    pub bits: std::collections::BTreeSet<String>,
+    pub(crate) bits: crate::hooks::Bits,
     pub command: Option<&'static str>,
     request_line: Vec<u8>,
     pub port_payload: Vec<u8>,
@@ -80,6 +90,7 @@ pub struct Transaction {
     inspected: [bool; 2],
     hook_pending: [bool; 2],
     preliminary: usize,
+    checked_preliminary: bool,
     size: usize,
 }
 
@@ -91,7 +102,23 @@ pub struct Event<'a> {
     pub alert: Option<(&'a Rule, bool)>,
 }
 
-pub fn probe_request(bytes: &[u8]) -> bool {
+fn quit(flow: &Flow, data: &[u8], probe: &crate::app_proto::Probe) -> bool {
+    probe.default_ports && flow.ports[1] == 21 && data.len() >= 5 && data.starts_with(b"QUIT")
+}
+
+fn banner(data: &[u8]) -> bool {
+    matches!(data, [b'2', b'2', b'0', b' ' | b'-', ..]) && data[4..].contains(&b'\n')
+}
+
+pub(crate) fn detect(flow: &Flow, data: &[u8], reverse: bool, probe: &crate::app_proto::Probe) -> bool {
+    if reverse {
+        data.starts_with(b"220 (") || probe.accepts(flow) && banner(data)
+    } else {
+        (probe_request(data) && !flow.ports.contains(&110)) || quit(flow, data, probe)
+    }
+}
+
+fn probe_request(bytes: &[u8]) -> bool {
     bytes.starts_with(b"USER ") ||
         bytes.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"FEAT")) ||
         bytes.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"PORT "))
@@ -183,6 +210,11 @@ impl Transaction {
 }
 
 impl State {
+    pub(crate) fn unfinished(&self, dir: usize) -> bool {
+        if self.response_eof { self.pending_inspection[dir] }
+        else { self.pending.iter().any(|tx| !tx.finished) }
+    }
+
     fn feed(&mut self, dir: usize, data: &[u8], settings: Settings, next: &mut u64) -> usize {
         let mut offset = 0;
         let mut last_reply = None;
@@ -212,6 +244,7 @@ impl State {
             // before deciding whether it creates a transaction.
             if dir == 0 && command(line).is_none() {
                 self.active_request = None;
+                self.auth_tls = false;
                 continue;
             }
             if dir == 0 { self.raw_ready = true; }
@@ -283,6 +316,7 @@ impl State {
                     tx.events.push("request_command_too_long");
                 }
                 tx.request(line);
+                self.auth_tls = tx.command == Some("AUTH_TLS");
                 tx.port_payload = port_payload.to_vec();
                 self.active_request = matches!(tx.command, Some("PORT" | "EPRT")).then_some(tx.proposed_port);
                 // RETR, STOR and APPE require at least one byte after the
@@ -303,28 +337,30 @@ impl State {
                     tx.port = Some(port);
                 }
                 tx.response(line, preliminary, truncated);
+                if self.auth_tls && line.starts_with(b"234 ") {
+                    self.starttls = true;
+                    break
+                }
                 if let (Some(port), Some(mode)) = (tx.port, tx.mode()) { self.port = Some((port, mode == "active")); }
             }
         }
         if self.stopped { data.len() } else { offset }
     }
 
-    fn emit(&mut self, flow: &mut Flow, delivery: Option<(usize, u64)>, rules: Selection<'_>,
+    fn emit(&mut self, flow: &mut Flow, side: Option<usize>, number: Option<u64>, rules: Selection<'_>,
             counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-        let number = delivery.map(|v| v.1);
         // FTP marks the updated direction explicitly. A greeting has
         // only a response, and a preliminary reply can be inspected
         // before the command receives its final completion code.
         let hooks = rules.ftp().any(|r| r.header.ftp && r.hook().is_some());
         if hooks {
             for dir in 0..2 {
-                if delivery.is_some_and(|v| v.0 != dir) { continue }
+                if side.is_some_and(|v| v != dir) { continue }
                 for rule in rules.ftp().filter(|r| r.header.ftp && r.hook().is_some()) {
                     for tx in self.pending.iter_mut().rev().filter(|t| t.hook_pending[dir]) {
                         if dir == 1 && !tx.finished && rule.hook() != Some(0) { continue }
                         if !rule.matches_ftp(flow, tx, dir) { continue }
-                        tx.bits.extend(rule.tx_set.iter().cloned());
-                        if rule.transaction_alert(flow, dir == 1, counts, tx.id) {
+                        if rule.scoped_alert(flow, dir == 1, counts, tx.id, &tx.bits) {
                             output.ftp(Event { flow, tx, number, alert: Some((rule, dir == 1)) })?;
                         }
                     }
@@ -332,26 +368,34 @@ impl State {
                 for tx in &mut self.pending { tx.hook_pending[dir] = false; }
             }
         }
-        for tx in &mut self.pending {
-            for dir in 0..2 {
-                if delivery.is_some_and(|v| v.0 != dir) || tx.inspected[dir] { continue }
-                if dir == 1 && !tx.finished && !tx.events.contains(&"too_many_preliminary_responses") && delivery.is_some() { continue }
-                tx.inspected[dir] = true;
-                if tx.command.is_none() { continue }
-                for rule in rules.ftp() {
-                    if rule.hook().is_some() { continue }
+        for dir in 0..2 {
+            if side.is_some_and(|v| v != dir) { continue }
+            // One packet can complete several replies. Alert order is
+            // by signature, then newest matching transaction first.
+            for rule in rules.ftp().filter(|r| r.hook().is_none()) {
+                for tx in self.pending.iter().rev() {
+                    if tx.inspected[dir] || tx.command.is_none() { continue }
+                    if dir == 1 && !tx.finished && !tx.events.contains(&"too_many_preliminary_responses") &&
+                            (tx.checked_preliminary || tx.preliminary == 0 && side.is_some()) { continue }
                     if !rule.matches_ftp(flow, tx, dir) ||
-                            !rule.transaction_alert(flow, dir == 1, counts, tx.id) { continue }
+                            !rule.scoped_alert(flow, dir == 1, counts, tx.id, &tx.bits) { continue }
                     output.ftp(Event { flow, tx, number, alert: Some((rule, dir == 1)) })?;
+                }
+            }
+            for tx in &mut self.pending {
+                if dir == 1 && !tx.finished && !tx.events.contains(&"too_many_preliminary_responses") && side.is_some() {
+                    tx.checked_preliminary |= tx.preliminary > 0;
+                } else {
+                    tx.inspected[dir] = true;
                 }
             }
         }
         for tx in &mut self.pending {
             for name in &tx.events[tx.reported..] {
-                output.anomaly(flow, number, delivery.is_some_and(|v| v.0 == 1), "ftp", name, tx.id)?;
+                output.anomaly(flow, number, side == Some(1), "ftp", name, tx.id)?;
             }
             tx.reported = tx.events.len();
-            if !tx.logged && (tx.finished || delivery.is_none()) {
+            if !tx.logged && (tx.finished || side.is_none() || self.response_eof) {
                 tx.logged = true;
                 output.ftp(Event { flow, tx, number, alert: None })?;
             }
@@ -382,21 +426,57 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     }
     state.detecting = flow.action == Some(crate::rules::Action::Pass) ||
         rules.rules.iter().any(|r| r.ftp_response(flow));
+    if state.settings.is_none() && dir == 0 {
+        // An inconclusive greeting on a non-standard port can precede
+        // the first command recognized by the pattern matcher.
+        if let Some(stream) = flow.streams[1].as_mut().filter(|s| banner(s.pending())) {
+            stream.observe("ftp", replay, rules.rules);
+            state.deferred_banner = true;
+        }
+    }
     state.settings = Some(replay.ftp);
     let active = !state.stopped;
     let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
     stream.observe("ftp", replay, rules.rules);
     stream.accept(packet);
     let side = if replay.inline { dir } else { 1 - dir };
-    if side == 0 && flow.streams[0].as_ref().is_some_and(|s| {
-        let bytes = s.pending();
-        bytes.contains(&b'\n') && !probe_request(bytes) && command(bytes).is_none()
-    }) && flow.transactions <= 1 && !flow.detection.failed_request() {
-        flow.detection.fail_request();
-        output.packet_anomaly(flow, counts.packets, reverse, "ftp", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
+    let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
+    if side == 0 && !state.client_identified {
+        if let Some(stream) = &flow.streams[0] {
+            // A server banner can select FTP before the client probe
+            // finishes. Only recognized prefixes or exhaustion of the
+            // pattern depth release the request on a wire packet.
+            let bytes = &stream.pending()[..stream.available(ack)];
+            let known = probe_request(bytes) || quit(flow, bytes, &replay.probes.ftp);
+            state.pending_probe = !known && !bytes.is_empty() && bytes.len() < 17;
+            state.client_identified = known || bytes.len() >= 17;
+            if state.client_identified && !known && !flow.detection.failed_request() {
+                flow.detection.fail_request();
+                output.packet_anomaly(flow, counts.packets, reverse, "ftp", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
+            }
+        }
     }
-    if let Some(stream) = &mut flow.streams[side] {
-        let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
+    if state.deferred_banner && state.client_identified {
+        state.deferred_banner = false;
+        state.server_identified = true;
+        let edge = (!replay.inline).then(|| flow.progress[0].last_ack()).flatten();
+        if let Some(stream) = &mut flow.streams[1] {
+            stream.feed(edge, |bytes| state.feed(1, bytes, replay.ftp, &mut flow.transactions));
+        }
+    }
+    if side == 1 && !state.server_identified && !state.deferred_banner {
+        if let Some(stream) = &flow.streams[1] {
+            let bytes = &stream.pending()[..stream.available(ack)];
+            let known = banner(bytes) || bytes.starts_with(b"220 (");
+            state.server_identified = known || bytes.len() >= replay.probes.response_depth();
+            state.pending_response = !bytes.is_empty() && !state.server_identified;
+            if state.server_identified && !known && flow.detection.fail_response() {
+                output.packet_anomaly(flow, counts.packets, reverse, "ftp", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
+            }
+        }
+    }
+    let pending = if side == 0 { state.pending_probe } else { state.pending_response || state.deferred_banner };
+    if let Some(stream) = flow.streams[side].as_mut().filter(|_| !pending) {
         stream.feed(ack, |bytes| state.feed(side, bytes, replay.ftp, &mut flow.transactions));
         // Unknown commands and preliminary responses keep the raw
         // window open for the next complete exchange.
@@ -421,41 +501,122 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             replay.ftp_failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
-    if !replay.firewall { state.emit(flow, Some((dir, counts.packets)), rules, counts, output)?; }
-    **flow.ftp.as_mut().unwrap() = state;
+    if !replay.inline && !reverse && crate::frames::closes(flow, packet) &&
+            flow.streams[1].as_ref().is_some_and(|s| s.consumed > 0) {
+        // The final ACK logs unanswered commands. Inspection of
+        // reply_received:no still belongs to the response delivery.
+        state.response_eof = true;
+        if state.pending.iter().any(|tx| !tx.finished) {
+            state.pending_inspection = rules.pending_tcp(flow.ports[1], [true, false], [true, false]);
+        }
+    }
+    if state.starttls {
+        // Finish the old parser in the two detect/log deliveries. A
+        // negotiated TLS connection owns a new transaction namespace.
+        flow.protocol_switching = true;
+        for direction in 0..2 {
+            crate::frames::finish_upgrade(flow, direction, rules.rules, counts, output)?;
+            state.emit(flow, Some(direction), None, rules, counts, output)?;
+            output.complete_packet()?;
+        }
+        flow.protocol_switching = false;
+        flow.ftp = None;
+        flow.transactions = 0;
+        flow.detection.starttls(crate::app_proto::App::Ftp, counts);
+    } else {
+        // A pure inline ACK carries no parser update. Do not retire
+        // a delayed banner before the first response inspection.
+        if !replay.firewall && !(replay.inline && reverse && packet.payload.is_empty() && packet.header[13] & 5 == 0 &&
+                state.pending.front().is_some_and(|t| t.command.is_none() && t.logged && !t.inspected[1])) {
+            state.emit(flow, Some(dir), Some(counts.packets), rules, counts, output)?;
+        }
+        **flow.ftp.as_mut().unwrap() = state;
+    }
     Ok(())
 }
 
 pub fn after_firewall(flow: &mut Flow, reverse: bool, rules: Selection<'_>, counts: &mut Stats,
                       output: &mut impl Sink) -> io::Result<()> {
     let Some(mut state) = flow.ftp.take() else { return Ok(()) };
-    state.emit(flow, Some((usize::from(reverse), counts.packets)), rules, counts, output)?;
+    state.emit(flow, Some(usize::from(reverse)), Some(counts.packets), rules, counts, output)?;
     for tx in &mut state.pending { tx.updated = false; }
     flow.ftp = Some(state);
     Ok(())
 }
 
-pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
-    if flow.firewall.blocked { return }
-    if let Some(state) = &mut flow.ftp {
-        if let Some(settings) = state.settings {
-            let previous = flow.transactions;
-            let active = !state.stopped;
-            for (dir, stream) in flow.streams.iter_mut().enumerate() {
-                if let Some(stream) = stream {
-                    stream.feed(None, |bytes| state.feed(dir, bytes, settings, &mut flow.transactions));
-                }
+pub(crate) fn drain(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut Stats,
+                    output: &mut impl Sink) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
+    let Some(mut state) = flow.ftp.take() else { return Ok(()) };
+    if let Some(settings) = state.settings {
+        let previous = flow.transactions;
+        let active = !state.stopped;
+        for dir in 0..2 {
+            if dir == 1 && inline && state.pending_response {
+                // The inline detector has already seen the prefix. EOF
+                // cannot deliver it a second time as cleartext.
+                if let Some(stream) = &mut flow.streams[1] { stream.take_frame(); }
+                continue
             }
-            if active && state.tx_limit { counts.ftp_errors += 1; }
-            else { counts.ftp_tx += flow.transactions - previous; }
+            if dir == 1 && !inline && flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty()) {
+                state.timeout_reply = true;
+                // On passive streams the client timeout packet precedes
+                // delivery of any unacknowledged reply. Request rules
+                // must see the transaction without that reply.
+                crate::frames::emit_stream(flow, 0, crate::frames::End::Timeout, rules.rules, counts, output)?;
+                state.emit(flow, Some(0), None, rules, counts, output)?;
+                output.complete_packet()?;
+            }
+            if let Some(stream) = &mut flow.streams[dir] {
+                stream.feed(None, |bytes| state.feed(dir, bytes, settings, &mut flow.transactions));
+            }
         }
+        if active && state.tx_limit { counts.ftp_errors += 1; }
+        else { counts.ftp_tx += flow.transactions - previous; }
     }
+    flow.ftp = Some(state);
+    Ok(())
 }
 
-pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     if flow.firewall.blocked { return Ok(()) }
     if let Some(mut state) = flow.ftp.take() {
-        state.emit(flow, None, rules, counts, output)?;
+        if inline && flow.flags[1] & 5 != 0 {
+            for tx in &mut state.pending { tx.hook_pending[1] |= !tx.finished; }
+        }
+        if state.pending_probe {
+            // The timeout worker chose directions before the client
+            // probe produced a transaction. A response rule can run
+            // only if the peer already had stream or frame work.
+            let peer = state.timeout_reply || crate::flow::needs_timeout(flow, 1, false);
+            state.response_eof |= !peer;
+            crate::frames::emit_stream(flow, 0, crate::frames::End::Timeout, rules.rules, counts, output)?;
+            state.emit(flow, Some(0), None, rules, counts, output)?;
+            output.complete_packet()?;
+            if !peer {
+                flow.ftp = Some(state);
+                return Ok(())
+            }
+        }
+        if state.starttls {
+            // A reply first delivered at EOF triggers detect/log on
+            // the timeout clock. No wire packet can start the TLS probe.
+            flow.protocol_switching = true;
+            let packet = (flow.packet_time, flow.packet_carry);
+            flow.packet_time = flow.timeout_time;
+            flow.packet_carry = false;
+            crate::frames::emit_stream(flow, 1, crate::frames::End::Timeout, rules.rules, counts, output)?;
+            state.emit(flow, Some(1), None, rules, counts, output)?;
+            output.complete_packet()?;
+            crate::driver::detect_flush(flow, true, flow.timeout_time, counts, output)?;
+            (flow.packet_time, flow.packet_carry) = packet;
+            flow.protocol_switching = false;
+        } else {
+            if state.timeout_reply || state.pending_probe || inline && state.pending.iter().any(|tx| !tx.finished) {
+                crate::frames::emit_stream(flow, 1, crate::frames::End::Timeout, rules.rules, counts, output)?;
+            }
+            state.emit(flow, None, None, rules, counts, output)?;
+        }
         flow.ftp = Some(state);
     }
     Ok(())
@@ -463,6 +624,26 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
 
 #[cfg(test)]
 mod legacy;
+
+#[test]
+fn paired_reply_stays_with_its_command_and_uses_request_endpoints() {
+    let settings = Settings::load(&BTreeMap::new()).unwrap();
+    let mut state = State::default();
+    let mut next = 0;
+    let flow = crate::legacy::tcp_flow(21);
+    let parse = |port, command| Rule::parse(&format!(
+        r#"alert ftp any 4000 => any {port} (ftp.command; content:"{command}"; ftp.reply; content:"Ready"; sid:1;)"#)).unwrap();
+    let rule = parse(21, "NOOP");
+    state.feed(0, b"HELP sample\r\nNOOP\r\n", settings, &mut next);
+    state.feed(1, b"214 Details\r\n150 Opening\r\n", settings, &mut next);
+    assert!(!rule.matches_ftp(&flow, &state.pending[1], 1));
+    state.feed(1, b"200 Ready\r\n", settings, &mut next);
+    assert!(rule.matches_ftp(&flow, &state.pending[1], 1));
+    assert!(!rule.matches_ftp(&flow, &state.pending[1], 0));
+    assert!(!rule.matches_ftp(&flow, &state.pending[0], 1));
+    assert!(!parse(21, "HELP").matches_ftp(&flow, &state.pending[1], 1));
+    assert!(!parse(2121, "NOOP").matches_ftp(&flow, &state.pending[1], 1));
+}
 
 #[test]
 fn required_file_name_precedes_port_consumption() {

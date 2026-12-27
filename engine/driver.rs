@@ -508,20 +508,22 @@ struct QueuedAlert {
 pub(crate) struct Inspection<'a> {
     hosts: &'a mut crate::hostbits::Table,
     queue: Option<&'a mut AlertQueue>,
+    rules: &'a [Rule],
 }
 
 impl<'a> Inspection<'a> {
-    fn packet(hosts: &'a mut crate::hostbits::Table, queue: &'a mut AlertQueue) -> Self {
-        Self { hosts, queue: Some(queue) }
+    fn packet(hosts: &'a mut crate::hostbits::Table, queue: &'a mut AlertQueue, rules: &'a [Rule]) -> Self {
+        Self { hosts, queue: Some(queue), rules }
     }
 
     pub fn finish(hosts: &'a mut crate::hostbits::Table) -> Self {
-        Self { hosts, queue: None }
+        Self { hosts, queue: None, rules: &[] }
     }
 
     pub fn host_test(&mut self, rule: &Rule, flow: &Flow, reverse: bool) -> bool {
         let (src, dst) = if reverse { (flow.dst, flow.src) } else { (flow.src, flow.dst) };
-        self.hosts.test(&rule.hosts, src, dst, flow.end.timestamp_micros())
+        let pending = self.queue.as_deref().map_or(&[][..], |q| q.host_updates.as_slice());
+        self.hosts.test_pending(&rule.hosts, src, dst, flow.end.timestamp_micros(), pending, self.rules)
     }
 
     pub fn host_match(&mut self, rule: &Rule, flow: &Flow, reverse: bool) -> bool {
@@ -594,19 +596,30 @@ impl<'a> Inspection<'a> {
         self.queue.as_ref().and_then(|q| q.app_pass).is_some_and(|limit| rank >= limit)
     }
 
+    // Check every predicate before publishing either kind of bit.
+    // Alert suppression and queue limits apply after the state update.
+    pub fn publish(&mut self, rule: &Rule, rank: usize, flow: &Flow, reverse: bool,
+                   bits: Option<&crate::hooks::Bits>) -> bool {
+        if bits.is_some_and(|b| !b.allows(rule)) { return false }
+        if !rule.hosts.is_empty() {
+            // Packet predicates precede transaction post-match writes.
+            // Later transactions on this packet can see the queued bits.
+            if self.queue.is_some() {
+                if rule.frame_rule {
+                    if !rule.frame_header(flow) { return false }
+                } else if !self.host_test(rule, flow, reverse) { return false }
+                if let Some(queue) = self.queue.as_deref_mut() {
+                    let (src, dst) = if reverse { (flow.dst, flow.src) } else { (flow.src, flow.dst) };
+                    queue.host_updates.push((rank, src, dst, flow.end.timestamp_micros()));
+                }
+            } else if !rule.application_hosts(flow, reverse) { return false }
+        }
+        if let Some(bits) = bits { bits.record(rule); }
+        true
+    }
+
     pub fn matched(&mut self, rule: &Rule, rank: usize, tx: usize, flow: &mut Flow,
                    reverse: bool, counts: &mut Stats) -> bool {
-        if !rule.hosts.is_empty() {
-            // Host writes are post-match operations. In particular, an
-            // application rule cannot satisfy a packet test on the same
-            // wire packet merely because its parser ran first.
-            if let Some(queue) = self.queue.as_deref_mut() {
-                let (src, dst) = if reverse { (flow.dst, flow.src) } else { (flow.src, flow.dst) };
-                let now = flow.end.timestamp_micros();
-                if !self.hosts.test(&rule.hosts, src, dst, now) { return false }
-                queue.host_updates.push((rank, src, dst, now));
-            } else if !self.host_match(rule, flow, reverse) { return false }
-        }
         let decision = rule.application_decision(flow, reverse, counts);
         if decision == Decision::Skip { return false }
         rule.vars.apply(&mut flow.vars);
@@ -698,7 +711,7 @@ pub struct AlertQueue {
     pub app_pass: Option<usize>,
     passive_drop: bool,
     dns_logs: Vec<(u64, crate::dns::Message, bool)>,
-    host_updates: Vec<(usize, std::net::IpAddr, std::net::IpAddr, i64)>,
+    host_updates: Vec<crate::hostbits::Pending>,
 }
 
 impl AlertQueue {
@@ -1039,7 +1052,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     crate::http::drain(&mut flow);
     let mut http_finished = false;
     let ftp_guess = replay.guess_tx && protocol_packets && flow.ftp.is_some();
-    if ftp_guess { crate::ftp::drain(&mut flow, counts); }
+    if ftp_guess { crate::ftp::drain(&mut flow, replay.inline, selected, counts, output)?; }
     if protocol_packets {
         if replay.guess_tx { crate::smtp::drain(&mut flow, counts); }
         // Flow timeout packets go through protocol-only detection too.
@@ -1135,9 +1148,9 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     crate::dns::finish(&mut flow, selected, counts, output, &mut Inspection::finish(hosts))?;
     crate::tls::finish(&mut flow, selected, counts, output, hosts)?;
     crate::ftp::data::finish(&mut flow, replay.inline, selected, counts, output)?;
-    if !ftp_guess { crate::ftp::drain(&mut flow, counts); }
-    crate::ftp::finish(&mut flow, selected, counts, output)?;
-    if flow.ftp.is_some() { replay.expectations.clean(&flow); }
+    if !ftp_guess { crate::ftp::drain(&mut flow, replay.inline, selected, counts, output)?; }
+    crate::ftp::finish(&mut flow, replay.inline, selected, counts, output)?;
+    if flow.ftp.is_some() || flow.detection.started_as_ftp() { replay.expectations.clean(&flow); }
     crate::smtp::finish(&mut flow, selected, counts, output)?;
     if flow.smtp.is_some() { counts.smtp_tx += flow.transactions; }
     crate::websocket::finish(&mut flow, rules, counts, output)?;
@@ -1155,7 +1168,12 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         // on that packet and no later EOF inspection on a drained flow.
         let server_close = replay.inline && flow.tcp_state == "closed" &&
             flow.session.previous == Some("time_wait") && flow.progress[0].stored_end.is_none();
-        let reset_response = (flow.flags[1] & 4 != 0 || server_close) &&
+        // A response identifying HTTP on reset can release an earlier
+        // request probe. A reset merely acknowledging the request
+        // without any response data cannot do so.
+        let paired_probe = flow.progress.iter().all(|p| p.stored_end.is_some()) &&
+            (flow.detection.failed_request() || http.pending_request_probe());
+        let reset_response = (flow.flags[1] & 4 != 0 || server_close) && !paired_probe &&
             (!flow.detection.side_complete(0) || reset_before_parse && !reset_inspection);
         let failed_change = flow.detection.failed_change.is_some() && flow.detection.failed();
         if http.alloc_error {
@@ -2445,7 +2463,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 counts.events.increment(event);
                             }
                         }
+                    } else if inline && flow.session.reversed_detection && flow.packets == [0, 1] {
+                        flow.progress[1].reverse_inline_pickup();
                     } else if flow.session.previous == Some("established") && !flow.session.asynchronous &&
+                            (!flow.session.reverse_pickup || flow.session.reversed_tuple) &&
                             !stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) &&
                             packet.header[13] & 0x17 == 0x10 {
                         // The last cumulative ACK can still be past all
@@ -2502,7 +2523,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             let input = crate::dns::Input { firewall: None, kind: crate::dns::Kind::Dns,
                                 packet, wire, reassembled };
                             crate::dns::packet(flow, input, *reverse, &replay, Default::default(), &mut counts, output,
-                                &mut Inspection::packet(&mut control.hosts, &mut alerts))?;
+                                &mut Inspection::packet(&mut control.hosts, &mut alerts, rules))?;
                             crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
                         }
                         if flow.bypassed && valid_transport && http && packet.proto == Protocol::Tcp &&
@@ -2733,7 +2754,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             state.detect_only = true;
                         }
                     } else if crate::dns::packet(flow, input, *reverse, &replay, selected, &mut counts, output,
-                        &mut Inspection::packet(&mut control.hosts, &mut alerts))? {
+                        &mut Inspection::packet(&mut control.hosts, &mut alerts, rules))? {
                         blocked_frame = true;
                         continue;
                     }
@@ -2765,9 +2786,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         PacketRules::new(selected, &mut alerts).capture(Application::Tftp,
                             flow.transactions, || Ok(tftp_metadata(&tx)))?;
                         flow.transactions += 1;
+                        let bits = crate::hooks::Bits::default();
                         for rule in rules {
                             if rule.header.tftp && rule.matches(&packet, Some((flow, false)), None) &&
-                                    rule.transaction_alert(flow, false, &mut counts, (flow.transactions - 1) as usize) {
+                                    rule.scoped_alert(flow, false, &mut counts, (flow.transactions - 1) as usize, &bits) {
                                 output.tftp(flow, counts.packets, &tx, Some(rule))?;
                             }
                         }
@@ -2898,6 +2920,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if tls && !inline && flow.ldap_tls && !packet.payload.is_empty() {
                             crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
                         }
+                    } else if flow.detection.started_as_ftp() {
+                        // An ACK of the FTP reply may have carried the
+                        // beginning of the encrypted stream itself.
+                        if tls && (crate::tls::detect(flow, prefix, &replay.probes.tls) ||
+                                flow.streams[1 - dir].as_ref().is_some_and(|stream|
+                                    crate::tls::detect(flow, stream.pending(), &replay.probes.tls))) {
+                            crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output,
+                                &mut control.hosts, &mut alerts)?;
+                        }
                     } else if flow.pop3_tls || flow.imap_tls || flow.pgsql_tls || flow.ldap_tls {
                         if tls && (!flow.ldap_tls || flow.tls.is_some() || !packet.payload.is_empty()) { crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?; }
                     } else if (probing || flow.pop3.is_some()) && pop3.detect(flow, prefix, *reverse) {
@@ -2909,10 +2940,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::smb::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
                     } else if ftp_enabled && (flow.ftp.is_some() ||
                             (flow.http.is_none() && flow.smtp.is_none() && flow.tls.is_none() &&
-                             ((!*reverse && crate::ftp::probe_request(prefix) && !packet.ports.contains(&110)) ||
-                              (*reverse && prefix.starts_with(b"220 (")))) ||
-                            (packet.ports.contains(&21) && flow.tls.is_none() &&
-                            (prefix.starts_with(b"220") || crate::ftp::command(prefix).is_some()))) {
+                            crate::ftp::detect(flow, prefix, *reverse, &replay.probes.ftp))) {
                         crate::ftp::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
                     } else if let Some(limit) = mqtt_limit.filter(|_| flow.mqtt.is_some() ||
                             (flow.sip.is_none() && flow.http.is_none() && flow.http2.is_none() && flow.tls.is_none() &&
@@ -2933,7 +2961,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         // Await the rest of the method or URI scheme.
                     } else if smtp && (flow.smtp.is_some() || (flow.http.is_none() && flow.http2.is_none() &&
                             flow.ssh.is_none() && flow.tls.is_none() &&
-                            ((!*reverse && prefix.len() >= 4 && crate::smtp::greeting(prefix)) ||
+                            ((!*reverse && prefix.len() >= 4 && (crate::smtp::greeting(prefix) ||
+                                !replay.probes.ftp.accepts(flow) && prefix[..4].eq_ignore_ascii_case(b"QUIT"))) ||
                              ((packet.ports.iter().any(|p| matches!(p, 25 | 465 | 587 | 2525)) ||
                                 replay.probes.smtp.accepts(flow)) && crate::smtp::probe(prefix))))) {
                         crate::smtp::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
@@ -2944,7 +2973,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::http2::packet(flow, &packet, *reverse, &replay, selected, groups, &mut counts, output)?;
                     } else if ssh && (flow.ssh.is_some() || (flow.http.is_none() && flow.tls.is_none() && (prefix.starts_with(b"SSH-") || (packet.ports.contains(&22) && !packet.payload.is_empty() && !crate::http::looks_like_http(prefix))))) {
                         crate::ssh::packet(flow, &packet, *reverse, &replay, selected, firewall, &mut counts, output,
-                            &mut Inspection::packet(&mut control.hosts, &mut alerts))?;
+                            &mut Inspection::packet(&mut control.hosts, &mut alerts, rules))?;
                         if let Some(ssh) = &mut flow.ssh {
                             if std::mem::take(&mut ssh.parser_error) { parser_error = Some("ssh"); }
                         }
@@ -2984,6 +3013,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if changed {
                             flow.session.change_at = Some(visible);
                         } else if flow.session.change_at != Some(visible) &&
+                                (!flow.detection.started_as_ftp() || flow.tls.is_some()) &&
                                 // A server SETTINGS frame can arrive first in
                                 // a CONNECT tunnel. HTTP/2 recognition waits
                                 // for delivery of the client's preface.
@@ -3206,7 +3236,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if packet.proto == Protocol::Tcp && (replay.log_frames || budget.has_frame_rules()) &&
                         flow.tls.is_none() && flow.mqtt.is_none() && flow.http.is_none() && flow.sip.is_none() &&
                         flow.telnet.is_none() && flow.dcerpc.is_none() && flow.smtp.is_none() &&
-                        !(flow.ftp.is_some() && inline && flow.session.previous == Some("closed")) &&
+                        !flow.ftp.as_ref().is_some_and(|ftp| (inline && flow.session.previous == Some("closed")) ||
+                            (!*reverse && ftp.pending_probe)) &&
                         flow.pgsql.as_ref().is_none_or(|s| flow.tcp_state == "closed" && s.identified(0)) &&
                         crate::frames::closes(flow, &packet) {
                     crate::frames::emit_stream(flow, usize::from(*reverse), crate::frames::End::Ack(counts.packets),
@@ -3670,17 +3701,31 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         output.packet_anomaly(flow, counts.packets, *reverse, "tls",
                             "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
                     }
-                    for (event, name) in [
+                    // A passive FIN can drive both directions of a
+                    // pending upgrade. Each delivery logs its own pair
+                    // of anomalies. Packet rules still run only once.
+                    let both = !inline && flow.detection.started_as_ftp() && packet.header[13] & 1 != 0 &&
+                        flow.session.change_at.is_some_and(|at| (0..2).all(|i|
+                            flow.progress[i].detection_bytes(&flow.progress[1 - i], false) > at[i]));
+                    let events = [
                         (Event::Mismatch, "APPLAYER_MISMATCH_PROTOCOL_BOTH_DIRECTIONS"),
                         (Event::Unexpected, "APPLAYER_UNEXPECTED_PROTOCOL"),
                         (Event::NoTls, "APPLAYER_NO_TLS_AFTER_STARTTLS"),
-                    ] {
+                    ];
+                    for (event, name) in std::iter::repeat_n(events, if both { 2 } else { 1 }).flatten() {
                         if flow.detection.has_event(event) {
                             if event == Event::Mismatch && flow.tls.as_ref().is_some_and(|s| s.smtp_reply) {
                                 continue
                             }
-                            output.packet_anomaly(flow, counts.packets, *reverse,
-                                flow.detection.name().unwrap_or("failed"), name)?;
+                            if flow.detection.started_as_ftp() && matches!(event, Event::Unexpected | Event::NoTls) &&
+                                    flow.tcp_state == "closed" {
+                                output.anomaly(flow, Some(counts.packets), *reverse, "unknown", name, 0)?;
+                            } else {
+                                let app = if flow.detection.started_as_ftp() && flow.detection.upgrading() {
+                                    "ftp"
+                                } else { flow.detection.name().unwrap_or("failed") };
+                                output.packet_anomaly(flow, counts.packets, *reverse, app, name)?;
+                            }
                             if event == Event::Mismatch && flow.dcerpc.is_some() {
                                 flow.app_error = ignore_app_errors.then_some(ParserPolicy::Ignore);
                                 crate::dcerpc::mismatch(flow, counts.packets, output)?;

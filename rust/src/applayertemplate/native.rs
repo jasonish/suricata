@@ -21,6 +21,7 @@ use super::parser::{self, probe};
 use std::collections::VecDeque;
 
 pub struct Transaction {
+    pub(super) bits: crate::hooks::Bits,
     pub id: u64,
     pub request: String,
     pub response: Option<String>,
@@ -116,7 +117,7 @@ impl TemplateState {
             }
             if dir == 0 {
                 self.retained += message.len();
-                self.pending.push_back(Transaction { id: self.next, request: message, response: None,
+                self.pending.push_back(Transaction { id: self.next, bits: Default::default(), request: message, response: None,
                     inspected: [false; 2], request_inspected: false, logged: false });
                 self.next += 1;
                 self.stopped = self.pending.len() >= self.limit;

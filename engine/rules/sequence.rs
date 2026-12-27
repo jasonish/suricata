@@ -12,6 +12,7 @@ pub(super) struct Modifiers {
     pub within: Option<usize>,
     pub(super) variables: Vec<(String, usize)>,
     pub operation: Option<Operation>,
+    pub extract_original: bool,
 }
 
 impl Modifiers {
@@ -29,27 +30,13 @@ impl Modifiers {
     }
 }
 
-pub(super) fn pcre_anchor(conditions: &[Condition], field: Buffer) -> bool {
+pub(super) fn pcre_anchor(conditions: &[Condition], field: Buffer, instance: usize) -> bool {
     conditions.iter().any(|condition| {
         let Condition::Content(prev) = condition else { return false };
-        same(field, prev.buffer) && std::iter::once(prev).chain(&prev.following).any(|c|
+        field == prev.buffer && prev.record_instance == instance && !prev.size_only() &&
+            std::iter::once(prev).chain(&prev.following).any(|c|
             c.modifiers.as_ref().and_then(|m| m.operation.as_ref()).is_none_or(Operation::advances))
     })
-}
-
-pub(super) fn same(a: Buffer, b: Buffer) -> bool {
-    match (a, b) {
-        (Buffer::IpHeader(x), Buffer::IpHeader(y)) => x == y,
-        (Buffer::Dns(x), Buffer::Dns(y)) => x == y,
-        (Buffer::Tls(x), Buffer::Tls(y)) => x == y,
-        (Buffer::Http(x), Buffer::Http(y)) => x == y,
-        (Buffer::Email(x), Buffer::Email(y)) => x == y,
-        (Buffer::Smb(a), Buffer::Smb(b)) | (Buffer::Datagram(a), Buffer::Datagram(b)) => a == b,
-        (Buffer::FileMagic, Buffer::FileMagic) => true,
-        (Buffer::SctpData, Buffer::SctpData) | (Buffer::DceStub, Buffer::DceStub) | (Buffer::Payload, Buffer::Payload) => true,
-        (Buffer::Header(x), Buffer::Header(y)) => x == y,
-        _ => false,
-    }
 }
 
 pub(super) fn compile(conditions: &mut Vec<Condition>) -> Result<()> {
@@ -62,13 +49,16 @@ pub(super) fn compile(conditions: &mut Vec<Condition>) -> Result<()> {
     let mut items = std::mem::take(conditions).into_iter();
     while let Some(item) = items.next() {
         let Condition::Content(mut content) = item else { conditions.push(item); continue };
-        ensure!(!content.negative || matches!(content.buffer, Buffer::FileMagic | Buffer::Smb(_) | Buffer::DceStub | Buffer::Tls(_) | Buffer::Dns(_) | Buffer::Http(_) | Buffer::Header(_) | Buffer::IpHeader(_) | Buffer::Payload | Buffer::Ftp("ftp.command_data" | "ftp.command")),
-            "negation unsupported in this buffer");
+        if content.size_only() {
+            conditions.push(Condition::Content(content));
+            continue
+        }
         if let Some(settings) = content.transforms.decode {
             // Enter a decoded buffer once. Keep all its tests together so a
             // relative decode uses the cursor of the preceding raw match.
             let prior = conditions.iter_mut().rev().find_map(|c| match c {
-                Condition::Content(c) if c.side == content.side && c.file_instance == content.file_instance && same(c.buffer, content.buffer) => Some(c),
+                Condition::Content(c) if c.side == content.side && c.file_instance == content.file_instance &&
+                    c.record_instance == content.record_instance && c.buffer == content.buffer && !c.size_only() => Some(c),
                 _ => None,
             });
             let continuing = prior.as_ref().is_some_and(|p| p.transforms == content.transforms ||
@@ -86,30 +76,28 @@ pub(super) fn compile(conditions: &mut Vec<Condition>) -> Result<()> {
         let m = content.modifiers.as_deref();
         let operation = m.is_some_and(|m| m.operation.is_some());
         let variable = m.is_some_and(|m| !m.variables.is_empty());
-        if m.is_some() {
-            ensure!(matches!(content.buffer, Buffer::Dns(_) | Buffer::Tls(_) | Buffer::Http(_) | Buffer::Email(_) | Buffer::Ftp("data") | Buffer::Template | Buffer::FileMagic | Buffer::Smb(_) | Buffer::DceStub | Buffer::Payload | Buffer::SctpData | Buffer::Header(_) | Buffer::IpHeader(_)), "unsupported relative buffer");
-        }
         if operation || variable {
             let (buf, side) = *byte_buffer.get_or_insert((content.buffer, content.side));
             let header = |buffer| matches!(buffer, Buffer::Header(_) | Buffer::IpHeader(_));
             // A transaction shares byte variables across its payload and
             // HTTP fields, but each buffer has its own match cursor.
             let http = |buffer| matches!(buffer, Buffer::Payload | Buffer::Http(_));
-            ensure!((same(buf, content.buffer) || (header(buf) && header(content.buffer)) ||
+            ensure!((buf == content.buffer || (header(buf) && header(content.buffer)) ||
                     (http(buf) && http(content.buffer))) &&
                 side == content.side, "byte variables cannot cross buffers");
             if !matches!(content.buffer, Buffer::Payload) &&
                     m.and_then(|m| m.operation.as_ref()).is_some_and(Operation::needs_anchor) {
-                ensure!(conditions.iter().any(|c| matches!(c, Condition::Content(prev) if same(prev.buffer, content.buffer))),
+                ensure!(conditions.iter().any(|c| matches!(c, Condition::Content(prev) if prev.buffer == content.buffer)),
                     "relative specified without previous pattern match");
             }
             byte_buffer = Some((content.buffer, content.side));
         }
         let relative = m.is_some_and(|m| m.within.is_some() || m.distance.is_some() ||
             m.variables.iter().any(|(k, _)| matches!(k.as_str(), "distance" | "within")));
-        if relative && content.pattern.is_some() && !matches!(content.buffer,
-                Buffer::DceStub | Buffer::FileMagic | Buffer::Http(_) | Buffer::Smb(_)) {
-            ensure!(pcre_anchor(conditions, content.buffer), "relative pcre needs preceding match");
+        // A sticky selector establishes its own initial cursor. A raw
+        // payload expression with /R still needs a prior payload match.
+        if relative && content.pattern.is_some() && matches!(content.buffer, Buffer::Payload) {
+            ensure!(pcre_anchor(conditions, content.buffer, content.record_instance), "relative pcre needs preceding match");
         }
         if relative {
             ensure!(content.offset == 0 && content.depth.is_none() && !content.start &&
@@ -118,28 +106,26 @@ pub(super) fn compile(conditions: &mut Vec<Condition>) -> Result<()> {
         }
         // Multiple tests of one DNS name or TLS certificate must all
         // succeed on a single instance of that buffer.
-        let repeated = content.file_instance != 0 || matches!(content.buffer, Buffer::Dns(_) | Buffer::Tls(_));
+        let repeated = content.file_instance != 0 || content.record_instance != 0 ||
+            matches!(content.buffer, Buffer::Dns(_) | Buffer::Tls(_));
         // An independent negative test leaves the previous cursor
         // intact for a relative test that follows it in the same list.
         let keep_cursor = content.negative && items.as_slice().iter().find_map(|item| {
             let Condition::Content(next) = item else { return None };
-            if !same(next.buffer, content.buffer) || next.side != content.side ||
-                    next.file_instance != content.file_instance { return None }
+            if !next.same_list(&content) || next.size_only() { return None }
             let relative = next.modifiers.as_ref().is_some_and(|m|
                 m.distance.is_some() || m.within.is_some() || m.operation.as_ref().is_some_and(Operation::relative));
             (relative || !next.negative).then_some(relative)
         }).unwrap_or(false);
         if repeated || relative || keep_cursor || (!content.transforms.has_xor() &&
-                byte_buffer.is_some_and(|(b, side)| same(content.buffer, b) && side == content.side)) {
+                byte_buffer.is_some_and(|(b, side)| content.buffer == b && side == content.side)) {
             if let Some(prior) = conditions.iter_mut().rev().find_map(|c| match c {
-                Condition::Content(c) if c.side == content.side && c.file_instance == content.file_instance && same(c.buffer, content.buffer) &&
-                    (!repeated || c.transforms == content.transforms) => Some(c),
+                Condition::Content(c) if c.same_list(&content) && !c.size_only() => Some(c),
                 _ => None,
             }) {
                 ensure!(prior.following.len() < 64, "too many relative conditions");
                 ensure!(!relative || !prior.following.last().unwrap_or(prior).only,
                     "relative content cannot follow fast_pattern:only");
-                ensure!(content.transforms == prior.transforms, "relative transforms differ");
                 prior.following.push(content);
                 continue;
             }
@@ -147,7 +133,8 @@ pub(super) fn compile(conditions: &mut Vec<Condition>) -> Result<()> {
         conditions.push(Condition::Content(content));
     }
     validate_sizes(conditions)?;
-    bind_record_sizes(conditions)
+    bind_record_sizes(conditions);
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -268,13 +255,16 @@ pub(super) fn convertible(distance: Option<isize>, within: Option<usize>) -> boo
 
 fn validate_sizes(conditions: &[Condition]) -> Result<()> {
     use crate::uint::DetectUintMode::*;
+    let plain = super::Transforms::default();
     for condition in conditions {
         let (buffer, size, transforms) = match condition {
+            Condition::Content(c) if c.size_only() =>
+                (c.buffer, &c.sizes[0].test, Some(&c.transforms)),
             Condition::Size(size) => (Buffer::Payload, size, None),
+            Condition::DceSize(size) => (Buffer::DceStub, size, Some(&plain)),
+            Condition::FrameSize(buffer, size) => (*buffer, size, Some(&plain)),
             Condition::BufferSize(field, size, tx, super::LengthKeyword::Buffer) =>
                 (Buffer::Http(*field), size, Some(tx)),
-            Condition::DnsSize(field, size, tx) => (Buffer::Dns(*field), &size.test, Some(tx)),
-            Condition::TlsSize(field, size, tx) => (Buffer::Tls(*field), &size.test, Some(tx)),
             _ => continue,
         };
         // The compiler uses the literal upper edge. Strict inequalities
@@ -290,7 +280,8 @@ fn validate_sizes(conditions: &[Condition]) -> Result<()> {
         let mut first = true;
         for part in conditions {
             let Condition::Content(head) = part else { continue };
-            if !same(buffer, head.buffer) || byte_operations(head) ||
+            if buffer != head.buffer || byte_operations(head) ||
+                    matches!(condition, Condition::Content(c) if !c.same_list(head)) ||
                     transforms.is_some_and(|t| *t != head.transforms) { continue }
             for c in std::iter::once(head).chain(&head.following) {
                 if c.pattern.is_some() || c.bytes.is_empty() { continue }
@@ -326,26 +317,38 @@ fn validate_sizes(conditions: &[Condition]) -> Result<()> {
     Ok(())
 }
 
-// Keep bsize on the same transformed record as its content regardless of
-// option order. Size-only buffers keep their standalone condition.
-fn bind_record_sizes(conditions: &mut Vec<Condition>) -> Result<()> {
-    for index in (0..conditions.len()).rev() {
-        let (buffer, transforms) = match &conditions[index] {
-            Condition::DnsSize(field, _, tx) => (Buffer::Dns(*field), tx),
-            Condition::TlsSize(field, _, tx) => (Buffer::Tls(*field), tx),
-            _ => continue,
-        };
-        let Some(target) = conditions.iter().position(|c| matches!(c,
-            Condition::Content(c) if same(buffer, c.buffer) && *transforms == c.transforms)) else { continue };
-        let size = match conditions.remove(index) {
-            Condition::DnsSize(_, size, _) | Condition::TlsSize(_, size, _) => size,
-            _ => unreachable!(),
-        };
-        let Condition::Content(content) = &mut conditions[target - usize::from(target > index)] else { unreachable!() };
-        ensure!(content.decoded_size.is_none(), "multiple sizes for one buffer");
-        content.decoded_size = Some(Box::new(size));
+// Bind every bsize to the same record as its content, regardless of
+// option order. A list containing only size tests still inspects one
+// record, so two different names cannot satisfy disjoint bounds.
+fn bind_record_sizes(conditions: &mut Vec<Condition>) {
+    let mut index = 0;
+    while index < conditions.len() {
+        let Condition::Content(first) = &conditions[index] else { index += 1; continue };
+        if !first.size_only() { index += 1; continue }
+        let mut target = index;
+        let mut sizes = Vec::new();
+        let mut remove = Vec::new();
+        for (i, condition) in conditions.iter().enumerate() {
+            let Condition::Content(c) = condition else { continue };
+            if !first.same_list(c) { continue }
+            if c.size_only() {
+                remove.push(i);
+            } else if target == index {
+                target = i;
+            }
+        }
+        if target == index && remove.len() == 1 { index += 1; continue }
+        for &i in &remove {
+            let Condition::Content(c) = &mut conditions[i] else { unreachable!() };
+            sizes.extend(std::mem::take(&mut c.sizes).into_vec());
+        }
+        let Condition::Content(c) = &mut conditions[target] else { unreachable!() };
+        c.sizes = sizes.into_boxed_slice();
+        for i in remove.into_iter().rev() {
+            if i != target { conditions.remove(i); }
+        }
+        if target == index { index += 1; }
     }
-    Ok(())
 }
 
 pub(super) fn byte_operations(first: &Content) -> bool {
@@ -385,6 +388,13 @@ struct Window {
     old: usize,
 }
 
+impl Window {
+    // bsize sees the transformed window plus the previously retired prefix.
+    fn length(self, data: &[u8]) -> u64 {
+        (self.base as u64).saturating_add(data.len() as u64)
+    }
+}
+
 // Count recursive calls, including retries, across independent chains
 // in one inspection buffer. The reference stops on entry to call N.
 // Keep single chains allocation free. A static lower bound also covers
@@ -397,8 +407,8 @@ pub(super) fn limits(conditions: &mut [Condition], limit: u32) {
         item.attempts = attempts;
         for prior in before.iter_mut().rev() {
             let Condition::Content(c) = prior else { continue };
-            if item.file_instance != c.file_instance || item.side != c.side ||
-                    !same(c.buffer, item.buffer) || c.transforms != item.transforms { continue }
+            if item.record_instance != c.record_instance || item.file_instance != c.file_instance || item.side != c.side ||
+                    c.buffer != item.buffer || c.transforms != item.transforms { continue }
             let group = *c.inspection_group.get_or_insert(i);
             item.inspection_group = Some(group);
             item.minimum_calls = c.minimum_calls + 1 + c.following.len() as u32;
@@ -408,33 +418,28 @@ pub(super) fn limits(conditions: &mut [Condition], limit: u32) {
 }
 
 pub(super) fn stream_matches(first: &Content, data: &[u8], old: usize, values: &mut Values) -> bool {
-    search(first, &first.following, data, 0, values, Window { base: 0, old })
-}
-
-pub(super) fn packet_matches(first: &Content, data: &[u8], values: &mut Values) -> bool {
-    window_matches(first, data, 0, values)
+    search(first, data, values, Window { base: 0, old })
 }
 
 pub(super) fn window_matches(first: &Content, data: &[u8], base: usize, values: &mut Values) -> bool {
-    search(first, &first.following, data, 0, values, Window { base, old: 0 })
+    search(first, data, values, Window { base, old: 0 })
 }
 
 pub(super) fn stub_matches(first: &Content, data: &[u8], little: bool) -> bool {
     let mut values = Values { little, ..Values::default() };
-    search(first, &first.following, data, 0, &mut values, Window::default())
+    first.matches_with_bytes(data, &mut values)
 }
 
 // Retry overlapping occurrences when a later test fails. Cap both the chain
 // depth at compile time and the number of match attempts per inspection.
-fn search(c: &Content, rest: &[Content], data: &[u8], cursor: usize,
-          values: &mut Values, bounds: Window) -> bool {
+fn search(c: &Content, data: &[u8], values: &mut Values, bounds: Window) -> bool {
     let mut used = c.minimum_calls;
     if let Some(index) = c.inspection_group {
         if values.calls.len() <= index { values.calls.resize(index + 1, 0); }
         if used > 0 { used = used.max(values.calls[index]); }
     }
     let mut remaining = c.attempts.saturating_sub(used);
-    let matched = visit(c, rest, data, cursor, values, bounds, &mut remaining) == Search::Matched;
+    let matched = inspect(c, data, values, bounds, &mut remaining) == Search::Matched;
     if let Some(index) = c.inspection_group {
         values.calls[index] = c.attempts - remaining;
     }
@@ -443,6 +448,38 @@ fn search(c: &Content, rest: &[Content], data: &[u8], cursor: usize,
 
 #[derive(PartialEq)]
 enum Search { Matched, Retry, Stop }
+
+fn inspect(first: &Content, data: &[u8], values: &mut Values, bounds: Window,
+           budget: &mut u32) -> Search {
+    let mut current = Some((first, first.following.as_slice()));
+    // byte_extract uses the current inspection list without activating
+    // pending transforms. The first subsequent test switches to the
+    // transformed list with a fresh cursor and the same variable slots.
+    let raw = first.modifiers.as_ref().is_some_and(|m| m.extract_original);
+    if raw {
+        let mut cursor = 0;
+        while let Some((head, rest)) = current {
+            let Some(op) = head.modifiers.as_ref().and_then(|m| m.operation.as_ref())
+                .filter(|op| op.is_extract()) else { break };
+            if *budget == 0 { return Search::Stop }
+            *budget -= 1;
+            let Some(next) = op.apply(data, cursor, values) else { return Search::Retry };
+            cursor = next;
+            current = rest.split_first();
+        }
+        if current.is_none() && first.sizes.is_empty() { return Search::Matched }
+    }
+    let data = first.transforms.apply_with_values(data, values);
+    // A size bound to the prefix still tests the transformed field, even
+    // if no content condition follows the extraction.
+    if raw && first.sizes.iter().any(|s| !s.matches(bounds.length(&data))) {
+        return Search::Retry
+    }
+    match current {
+        Some((head, rest)) => visit(head, rest, &data, 0, values, bounds, budget),
+        None => Search::Matched,
+    }
+}
 
 // A distance-only positive literal can search the entire remaining
 // buffer. Moving its anchor cannot reveal a new occurrence. A bounded
@@ -477,8 +514,9 @@ fn visit(c: &Content, rest: &[Content], data: &[u8], cursor: usize,
     } else {
         (data, cursor)
     };
-    if c.decoded_size.as_ref().is_some_and(|cmp| !cmp.matches(data.len() as u64)) {
-        return Retry;
+    if !c.sizes.is_empty() {
+        if c.sizes.iter().any(|s| !s.matches(bounds.length(data))) { return Retry }
+        if c.size_only() { return Matched }
     }
     let defaults = Modifiers::default();
     let m = c.modifiers.as_deref().unwrap_or(&defaults);
@@ -626,6 +664,49 @@ mod tests {
         assert!(!field.matches(&state, 1, |data| c.matches(data)));
         state.chain.push(b"startxy".to_vec());
         assert!(field.matches(&state, 1, |data| c.matches(data)));
+    }
+
+    #[test]
+    fn repeated_size_bounds_share_one_transformed_record() {
+        let sizes = content("dns.query; bsize:>6; bsize:<8;");
+        assert!(!sizes.matches(b"a.co"));
+        assert!(!sizes.matches(b"www.example"));
+        assert!(sizes.matches(b"www.org"));
+        for options in [r#"dns.query; bsize:>6; content:"org"; bsize:<8;"#,
+                        r#"dns.query; content:"org"; bsize:>6; bsize:<8;"#,
+                        r#"dns.query; bsize:>6; bsize:<8; content:"org";"#] {
+            let check = content(options);
+            assert!(check.matches(b"www.org"));
+            assert!(!check.matches(b"www.net"));
+            assert!(!check.matches(b"a.org"));
+            assert!(!check.matches(b"www.example.org"));
+        }
+        let check = content(r#"tls.alpn; subslice:0,2; bsize:2; bsize:>1; content:"h";"#);
+        assert!(check.matches(b"http/1.1"));
+        assert!(!check.matches(b"h"));
+    }
+
+    #[test]
+    fn size_is_measured_from_the_start_of_the_stream() {
+        for options in [r#"file.data; bsize:32;"#, r#"file.data; content:"z"; bsize:32;"#] {
+            let c = content(options);
+            assert!(!c.matches(b"xyz"));
+            assert!(!c.matches_at(b"xyz", 28, &mut Values::default()));
+            assert!(c.matches_at(b"xyz", 29, &mut Values::default()));
+        }
+    }
+
+    #[test]
+    fn repeated_selectors_and_transformed_lists_start_new_cursors() {
+        for options in [r#"dns.query; content:"abc"; dns.query; content:"a"; distance:0; bsize:1;"#,
+                        r#"tls.alpn; content:"abc"; tls.alpn; content:"a"; distance:0; bsize:1;"#,
+                        r#"http.host; content:"abc"; http.host; to_uppercase; content:"A"; within:1;"#] {
+            let rule = Rule::parse(&format!("alert tcp any any -> any any ({options} sid:1;)")).unwrap();
+            let [Condition::Content(first), Condition::Content(next)] = rule.conditions.as_slice() else { panic!() };
+            assert!(first.matches(b"abc"));
+            assert!(next.matches(b"a"));
+            assert!(!next.matches(b"ba"));
+        }
     }
 
     #[test]
@@ -805,6 +886,59 @@ mod tests {
         assert!(c.matches(b"a1xa2xb"));
         assert!(!c.matches(b"a1xa1xb"));
         assert!(!c.matches(b"axb"));
+    }
+
+    fn mqtt_buffers(body: &str) -> Vec<Content> {
+        Rule::parse(&format!("alert mqtt any any -> any any ({body} sid:1;)")).unwrap()
+            .conditions.into_iter().map(|condition| {
+                let Condition::Content(content) = condition else { panic!() };
+                content
+            }).collect()
+    }
+
+    #[test]
+    fn mqtt_topic_selectors_preserve_instance_boundaries() {
+        let tests = mqtt_buffers(r#"mqtt.subscribe.topic; content:"topicX"; content:"topicY";"#);
+        assert_eq!(tests.len(), 1);
+        assert!(!tests[0].matches(b"topicX") && !tests[0].matches(b"topicY"));
+        assert!(tests[0].matches(b"topicX topicY"));
+        let tests = mqtt_buffers(r#"mqtt.subscribe.topic; to_lowercase; content:"topicx";
+            mqtt.subscribe.topic; content:"topicY"; bsize:6;"#);
+        assert_eq!(tests.len(), 2);
+        assert!(tests[0].matches(b"topicX"));
+        assert!(tests[1].matches(b"topicY"));
+        assert!(!tests[1].matches(b"topicY2"));
+        assert!(!tests[1].matches(b"topicy"));
+    }
+
+    #[test]
+    fn pending_transforms_start_a_new_cursor_after_extraction() {
+        let test = |options| {
+            let tests = mqtt_buffers(&format!("mqtt.connect.protocol_string; {options}"));
+            assert_eq!(tests.len(), 1);
+            tests[0].matches(b"MQTT")
+        };
+        assert!(!test("to_lowercase; byte_extract:1,0,n; byte_test:1,=,n,0;"));
+        assert!(test(r#"to_lowercase; content:"m"; byte_extract:1,0,n; byte_test:1,=,n,0;"#));
+        assert!(test(r#"to_lowercase; byte_extract:1,0,n; content:"m"; within:1;"#));
+        assert!(test("subslice:1,1; byte_extract:1,2,n; bsize:1;"));
+        assert!(!test("subslice:1,1; byte_extract:1,2,n; bsize:2;"));
+        assert!(test("subslice:1,1; isdataat:0;"));
+        assert!(!test("subslice:1,1; isdataat:1;"));
+    }
+
+    #[test]
+    fn application_buffer_cursors_use_the_selected_field() {
+        let tests = mqtt_buffers(r#"mqtt.connect.protocol_string; pcre:"/M/R";
+            content:!"z"; within:1; content:"Q"; distance:0; within:1;"#);
+        assert_eq!(tests.len(), 1);
+        assert!(tests[0].matches(b"MQTT"));
+        assert!(!tests[0].matches(b"M"));
+        assert!(!tests[0].matches(b"MZQ"));
+        assert!(!tests[0].matches(b"QM"));
+        let sizes = mqtt_buffers("mqtt.connect.protocol_string; subslice:0,2; bsize:2;");
+        assert!(sizes[0].matches(b"MQTT"));
+        assert!(!sizes[0].matches(b"M"));
     }
 
     #[test]

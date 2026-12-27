@@ -97,7 +97,7 @@ pub fn probe(bytes: &[u8]) -> bool {
         (34..=37).contains(&hdr.exch_type) && hdr.length as usize == bytes.len())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Buffer { Initiator, Responder, Vendor, Nonce, Key }
 
 impl Buffer {
@@ -201,9 +201,10 @@ pub fn packet(flow: &mut Flow, data: &[u8], reverse: bool, parse: bool, mut rule
             rules.capture(crate::app_proto::App::Ike, tx.id, ||
                 Event { flow, number, reverse, tx, rule: None }.metadata(true))?;
         }
+        let bits = crate::hooks::Bits::default();
         for rule in rules.selected.rules {
             if !rule.matches_ike(flow, tx, reverse) { continue }
-            if rule.transaction_alert(flow, reverse, counts, tx.id as usize) {
+            if rule.scoped_alert(flow, reverse, counts, tx.id as usize, &bits) {
                 output.ike(Event { flow, number, reverse, tx, rule: Some(rule) })?;
             }
             if flow.action == Some(Action::Pass) { break }

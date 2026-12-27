@@ -48,6 +48,14 @@ impl Field {
         })
     }
 
+    pub(crate) fn direction(&self) -> Option<bool> {
+        match self {
+            Self::Request(_) | Self::Version(_) | Self::Authentication(_) => Some(false),
+            Self::Response(_) | Self::ResultCode(_) | Self::Count(_) => Some(true),
+            Self::Event(_) => None,
+        }
+    }
+
     pub fn matches(&self, tx: &Transaction, reverse: bool) -> bool {
         if let Self::Event(name) = self { return tx.events.contains(name) }
         if reverse {
@@ -89,6 +97,10 @@ impl Buffer {
             "ldap.bind_request.sasl.credentials" => Self::Credentials,
             _ => bail!("unsupported LDAP buffer {key}"),
         })
+    }
+
+    pub(crate) fn reverse(self) -> bool {
+        matches!(self, Self::ResponseDn | Self::Message | Self::ResponseAttribute)
     }
 
     pub fn matches(self, tx: &Transaction, reverse: bool, test: impl Fn(&[u8]) -> bool) -> bool {
@@ -142,6 +154,7 @@ impl Buffer {
 
 #[derive(Default)]
 pub struct Transaction {
+    bits: crate::hooks::Bits,
     pub id: usize,
     request: Option<LdapMessage<'static>>,
     responses: Vec<LdapMessage<'static>>,
@@ -275,6 +288,7 @@ pub struct State {
     response_probe: bool,
     defer_request: bool,
     closing: bool,
+    response_eof: bool,
     failed_response: bool,
     invalid: bool,
     upgrade: bool,
@@ -288,6 +302,10 @@ fn resync_accepts(input: &[u8], limit: usize) -> bool {
 }
 
 impl State {
+    pub(crate) fn unfinished(&self) -> bool {
+        self.transactions.iter().any(|tx| !tx.complete)
+    }
+
     pub(crate) fn guess(&self) -> Option<&Transaction> {
         match self.transactions.as_slice() {
             [] => self.retired.as_deref(),
@@ -517,8 +535,10 @@ impl State {
         Ok(())
     }
 
-    fn inspect(&mut self, flow: &mut Flow, reverse: bool, number: Option<u64>, rules: &[Rule],
+    fn inspect(&mut self, flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: &[Rule],
                counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let number = delivery.map(|d| d.0);
+        let inspect_hooks = delivery.is_none_or(|d| d.1);
         let dir = usize::from(reverse);
         if std::mem::take(&mut self.failed_response) && flow.detection.fail_response() {
             output.detection_anomaly(flow, number, reverse, "ldap", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
@@ -536,28 +556,27 @@ impl State {
         let total = self.next as u64;
         counts.ldap_tx[usize::from(flow.proto == Protocol::Tcp)] += total.saturating_sub(flow.transactions);
         flow.transactions = flow.transactions.max(total);
-        // The alert queue visits the latest transaction first. Anomalies
-        // and transaction records are then emitted in creation order.
-        for tx in self.transactions.iter_mut().rev() {
-            if !tx.complete || !tx.hook_done[dir] {
-                for rule in rules.iter().filter(|r| r.hook().is_some_and(|phase| phase <= usize::from(tx.complete))) {
-                    if rule.matches_ldap(flow, tx, reverse) && rule.transaction_alert(flow, reverse, counts, tx.id) {
-                        output.ldap(Event { flow, number, reverse, tx, frame: None, rule: Some(rule) })?;
-                    }
+        // Rank alerts by signature and then by descending transaction
+        // ID. Keep updates visible until every signature has inspected
+        // them, including pipelined requests and out-of-order replies.
+        for rule in rules.iter().filter(|r| r.header.ldap) {
+            let hook = rule.hook();
+            for tx in self.transactions.iter_mut().rev() {
+                if let Some(phase) = hook {
+                    if !inspect_hooks || tx.hook_done[dir] || phase > usize::from(tx.complete) { continue }
+                } else if !tx.dirty[dir] || tx.matched[dir].contains(&rule.sid) {
+                    continue
                 }
-                tx.hook_done[dir] = tx.complete;
-            }
-            if std::mem::take(&mut tx.dirty[dir]) {
-                for rule in rules {
-                    if rule.hook().is_none() && !tx.matched[dir].contains(&rule.sid) && rule.matches_ldap(flow, tx, reverse) {
-                        tx.matched[dir].insert(rule.sid);
-                        if !rule.transaction_alert(flow, reverse, counts, tx.id) { continue }
-                        output.ldap(Event { flow, number, reverse, tx, frame: None, rule: Some(rule) })?;
-                    }
+                if !rule.matches_ldap(flow, tx, reverse) { continue }
+                if hook.is_none() { tx.matched[dir].insert(rule.sid); }
+                if rule.scoped_alert(flow, reverse, counts, tx.id, &tx.bits) {
+                    output.ldap(Event { flow, number, reverse, tx, frame: None, rule: Some(rule) })?;
                 }
             }
         }
         for tx in &mut self.transactions {
+            tx.dirty[dir] = false;
+            if inspect_hooks { tx.hook_done[dir] = tx.complete; }
             for name in &tx.events[tx.reported..] {
                 output.anomaly(flow, number, reverse, "ldap", name, tx.id)?;
             }
@@ -566,14 +585,14 @@ impl State {
             // gets a synthetic stream end to flush partial transactions.
             // Give both directions a chance to inspect their remaining
             // frames before declaring an unanswered request final.
-            let last = number.is_none() && reverse && flow.proto == Protocol::Tcp;
+            let last = self.response_eof || number.is_none() && reverse && flow.proto == Protocol::Tcp;
             if !tx.logged && (tx.complete || last) {
                 output.ldap(Event { flow, number, reverse: false, tx, frame: None, rule: None })?;
                 tx.logged = true;
             }
         }
         let hooks = rules.iter().any(|r| r.header.ldap && r.hook().is_some());
-        let done = |tx: &Transaction| tx.logged && !tx.dirty.contains(&true) &&
+        let done = |tx: &Transaction| tx.complete && tx.logged && !tx.dirty.contains(&true) &&
             (!hooks || tx.hook_done == [true; 2]);
         if self.guess_tx && self.transactions.len() == 1 && done(&self.transactions[0]) {
             let tx = self.transactions.pop().unwrap();
@@ -614,6 +633,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
                 return Ok(())
             }
             state.closing = crate::frames::closes(flow, packet);
+            // The final passive ACK can bring an established reply
+            // stream to EOF. An unanswered request stays pending until
+            // the peer's timeout delivery when it sent no bytes.
+            state.response_eof = state.closing && !replay.inline && !reverse &&
+                flow.streams[1].as_ref().is_some_and(|s| s.consumed != 0);
             if !reverse && (!replay.inline || !packet.payload.is_empty() || state.closing) {
                 state.defer_request = false;
             }
@@ -679,7 +703,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
             }
             state.log_stream = false;
         } else {
-            state.inspect(flow, reverse, Some(counts.packets), rules, counts, output)?;
+            let updated = !tcp || !replay.inline || !packet.payload.is_empty() || packet.header[13] & 5 != 0;
+            state.inspect(flow, reverse, Some((counts.packets, updated)), rules, counts, output)?;
         }
     }
     flow.ldap = Some(state);

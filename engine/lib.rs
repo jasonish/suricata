@@ -945,7 +945,8 @@ where
         server: None,
         #[cfg(unix)]
         readiness,
-        hosts, firewall, reports: reports.into(), rules: rules::Compiled::compile(rules, args.qa_skip_prefilter), load: &load, signals,
+        rules: rules::Compiled::with_hosts(rules, args.qa_skip_prefilter, hosts.clone()),
+        hosts, firewall, reports: reports.into(), load: &load, signals,
     };
     #[cfg(unix)]
     if let Some(original) = original {
@@ -1089,7 +1090,7 @@ where
         let mut control = control;
         if delayed {
             control.delayed = Some(control::delayed::Pending::launch(scope, &config,
-                args.qa_skip_prefilter, || load_rules(false, &[]))?);
+                args.qa_skip_prefilter, control.hosts.clone(), || load_rules(false, &[]))?);
         }
         let counts = if let Some(plan) = plan {
             workers::run(capture, &mut control, verify, policy, &mut output, plan, placement)?

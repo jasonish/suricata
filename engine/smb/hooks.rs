@@ -13,6 +13,7 @@ struct Entry {
     file_logged: bool,
     progress: [bool; 2],
     seen: Transaction,
+    bits: crate::hooks::Bits,
 }
 
 pub(super) struct Hooks {
@@ -35,15 +36,14 @@ impl Hooks {
         if self.entries.len() >= self.limit && !self.entries.contains_key(&id) {
             self.entries.pop_first();
         }
-        let prior = self.entries.get(&id);
-        let file_logged = prior.is_some_and(|e| e.file_logged);
-        let mut seen = prior.map(|e| e.seen).unwrap_or_default();
+        let prior = self.entries.remove(&id);
+        let (file_logged, mut seen, bits) = prior.map(|e| (e.file_logged, e.seen, e.bits)).unwrap_or_default();
         seen.update();
         let response = tx["response_done"] == true;
         let request = if file.is_some() {
             response || tx["status"] == "STATUS_END_OF_FILE"
         } else { tx["request_done"] == true };
-        self.entries.insert(id, Entry { version, tx: tx.clone(), file, file_logged, progress: [request, response], seen });
+        self.entries.insert(id, Entry { version, bits, tx: tx.clone(), file, file_logged, progress: [request, response], seen });
     }
 
     pub fn inspect(&mut self, packet: &mut Inspection<'_, impl Sink>) -> io::Result<()> {
@@ -58,7 +58,7 @@ impl Hooks {
             for &entry in &ready {
                 if rule.hook() != Some(0) && !entry.progress[dir] { continue }
                 if !rule.matches_smb(packet.flow, reverse, entry.version, &entry.tx, false) ||
-                        !rule.transaction_alert(packet.flow, reverse, packet.counts, (entry.tx["id"].as_u64().unwrap() - 1) as usize) { continue }
+                        !rule.scoped_alert(packet.flow, reverse, packet.counts, (entry.tx["id"].as_u64().unwrap() - 1) as usize, &entry.bits) { continue }
                 let file = entry.file.as_ref().filter(|f| !entry.file_logged && f.0 == reverse).map(|f| &f.1);
                 packet.output.smb(Event { flow: packet.flow, number: packet.number,
                     reverse, tx: &entry.tx, rule: Some(rule), file })?;
@@ -67,7 +67,7 @@ impl Hooks {
         // A read EOF closes the file before SMB CLOSE finishes the
         // transaction. Only the first inspection can still see the file.
         self.entries.retain(|_, e| {
-            e.file_logged |= e.file.as_ref().is_some_and(|(read, info)|
+            e.file_logged |= delivery.is_none_or(|d| d.active) && e.file.as_ref().is_some_and(|(read, info)|
                 *read == reverse && info["state"] == "CLOSED");
             !e.seen.finished()
         });

@@ -224,6 +224,18 @@ impl Progress {
         window.size = u32::from(crate::decode::word(&packet.header[14..])) << self.scale.unwrap_or(0);
     }
 
+    // On a data-first pickup the initial window belongs to the sender.
+    // If inline detection swaps the streams on that very packet, the
+    // peer's ACK boundary moves with it, without an advertised window.
+    pub(crate) fn reverse_inline_pickup(&mut self) {
+        if self.pickup {
+            if let Some(w) = &mut self.advertised {
+                w.size = 0;
+                w.end = w.ack;
+            }
+        }
+    }
+
     pub(crate) fn offered_scale(&self) -> Option<u8> { self.scale }
 
     pub(crate) fn select_synack(&mut self, seq: u32, ack: u32, window: u16, scale: Option<u8>) {
@@ -568,6 +580,23 @@ mod tests {
         assert_eq!(pair[0].wire_next(), Some(101));
         assert!(pair[0].accepts_data(401, 259));
         assert!(pair[0].accepts_data(660, 0));
+    }
+
+    #[test]
+    fn inline_pickup_keeps_the_unadvertised_peer_boundary_after_reversal() {
+        let frames = crate::legacy::tcp_exchange(80, &[(true, b"test")]);
+        let packet = crate::decode::Packet::decode(101, &frames[3], false).unwrap();
+        let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+        let mut pair = [Progress::default(), Progress::default()];
+        midstream(&mut pair, 1, &packet);
+        let memory = crate::memory::Pool::new(0);
+        assert_eq!(window_event(&mut pair, 1, &packet, false, None, &memory), None);
+        pair[1].reverse_inline_pickup();
+        assert!(pair[1].accepts_ack(ack));
+        assert!(!pair[1].accepts_ack(ack + 1));
+        assert_eq!(pair[1].window(), (0, ack, 14));
+        assert_eq!(window_event(&mut pair, 1, &packet, false, None, &memory), None);
+        assert!(pair[1].accepts_ack(ack + 1));
     }
 
     #[test]

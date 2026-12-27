@@ -677,7 +677,12 @@ impl State {
             }
             (Command::Chunk, _) => tx.progress[1] = 1,
             (Command::Body | Command::Last, _) => tx.progress[1] = 2,
-            (Command::Reset, b"250") if !awaiting_upgrade => tx.progress = [2, 2],
+            (Command::Reset, b"250") if !awaiting_upgrade => {
+                // An inline reset reply completes the preceding request.
+                // Keep it available for the first packet of the next one.
+                tx.hook_pending[0] |= tx.settings.inline && tx.progress[0] != 2;
+                tx.progress = [2, 2];
+            }
             (Command::Quit, b"221") => {
                 // A command-only exchange becomes complete in both
                 // directions on the response. Inline inspection has
@@ -700,7 +705,7 @@ impl State {
     }
 
     pub(crate) fn pending_request(&self, dir: usize) -> bool {
-        self.final_inspection.pending(dir)
+        self.final_inspection.pending(dir) || self.frames.pending_stream(dir)
     }
 
     pub(crate) fn unfinished(&self) -> bool {
@@ -711,7 +716,7 @@ impl State {
     fn pending(&self) -> bool {
         // A response can have completed and been logged on an ACK
         // before a server packet delivers its final hook.
-        !self.logged || (self.hooks && self.hook_pending[1])
+        !self.logged || (self.hooks && self.hook_pending.contains(&true))
     }
 
     fn next(&mut self) {
@@ -947,7 +952,10 @@ impl State {
             let tx = if dir == 1 && self.settings.frames && (base + pos != 0 || !self.frames.first_reply) {
                 match self.replies.front() {
                     Some(&(id, _)) if id != self.id => self.previous.iter().any(|tx| tx.id == id).then_some(id),
-                    _ => (self.started && !self.logged).then_some(self.id),
+                    // A short reply held by detection can arrive after
+                    // logging closed the request at the final ACK.
+                    _ => (self.started && (!self.logged || self.eof_replies.is_some() &&
+                        base == 0 && self.request_probe == Some(true))).then_some(self.id),
                 }
             } else { None };
             // DATA forwards a trailing CR immediately to MIME. If the
@@ -1034,12 +1042,20 @@ impl State {
     fn hook(&mut self, flow: &mut Flow, number: Option<u64>, dir: usize, rule: &Rule,
             counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         let key = (rule.gid, rule.sid, dir);
-        if !self.started || !self.hook_pending[dir] || self.alerted.contains(&key) ||
-                !rule.matches_smtp(flow, self, dir) { return Ok(()) }
-        if self.progress[dir] == 2 || rule.hook() != Some(self.progress[dir]) {
+        if !self.started || !self.hook_pending[dir] || self.alerted.contains(&key) { return Ok(()) }
+        if !rule.matches_smtp(flow, self, dir) {
+            if self.progress[dir] == 2 || rule.missed_bit_hook(self.progress[dir]) {
+                self.alerted.insert(key);
+            }
+            return Ok(())
+        }
+        if flow.transaction_passed(rule.rank) || !rule.application_hosts(flow, dir == 1) { return Ok(()) }
+        self.bits.extend(rule.tx_set.iter().cloned());
+        rule.vars.apply(&mut flow.vars);
+        if !rule.tx_required.is_empty() || self.progress[dir] == 2 || rule.hook() != Some(self.progress[dir]) {
             self.alerted.insert(key);
         }
-        if rule.transaction_alert(flow, dir == 1, counts, self.id) {
+        if rule.deliver_transaction(flow, dir == 1, counts, self.id) {
             self.first_file = self.files_logged;
             output.smtp(Event { flow, state: self, number, frame: None, file: None,
                 alert: Some((rule, dir == 1)) })?;
@@ -1069,8 +1085,9 @@ impl State {
                 if delivery.is_none() && dir == 1 && !self.frames.payload[dir] && rule.hook().is_some() { continue }
                 if rule.plain_hook() || rule.smtp_packet() || !rule.matches_smtp(flow, self, dir) { continue }
                 if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Smtp(self))) { continue }
+                if self.alerted.contains(&(rule.gid, rule.sid, dir)) || !rule.application_hosts(flow, dir != 0) { continue }
                 if rule.filestore && !self.select_files(rule, output.storing()) { continue }
-                if !self.alerted.insert((rule.gid, rule.sid, dir)) { continue }
+                self.alerted.insert((rule.gid, rule.sid, dir));
                 if flow.transaction_passed(rule.rank) { continue }
                 let decision = rule.application_decision(flow, dir != 0, counts);
                 if decision == crate::threshold::Decision::Skip { continue }
@@ -1166,10 +1183,14 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
             ..Default::default() })
     });
     let dir = usize::from(reverse);
-    if !reverse && (!packet.payload.is_empty() || packet.header[13] & 4 != 0) {
+    // The first FIN advances the sender's inspection cursor. A
+    // second FIN after the peer closed does not revisit the request.
+    if !reverse && (!packet.payload.is_empty() || packet.header[13] & 4 != 0 ||
+            packet.header[13] & 1 != 0 && flow.flags[1] & 1 == 0) {
         state.final_inspection.inspect(dir);
     }
     state.frames.client_known = state.request_probe.is_some();
+    let mut exhausted_response = false;
     let active = !state.stopped;
     if active {
         if state.frames.inspect_stream {
@@ -1220,6 +1241,8 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                             !greeting(data) && !data.get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"QUIT")) {
                         return 0
                     }
+                    exhausted_response = inspect == 1 && state.frames.offset[1] == 0 && !state.greeted &&
+                        !state.replied && !data.starts_with(b"220") && data.len() >= state.settings.response_depth;
                     state.receive(inspect, data)
                 });
             }
@@ -1229,9 +1252,10 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         state.final_inspection = crate::rules::FinalInspection::complete(rules, flow.ports[1], dir);
     }
     if !replay.inline && flow.flags.iter().all(|f| f & 5 == 1) &&
-            packet.header[13] & 1 == 0 && state.started && !state.in_data {
+            packet.header[13] & 1 == 0 && state.started && !state.in_data && state.frames.offset[1] != 0 {
         // A final TCP ACK can flush the transaction log without
-        // advancing the SMTP request or response to completion.
+        // advancing parser progress. If response detection still
+        // owns the prefix, the logger waits for its timeout instead.
         state.closed = true;
     }
     if active && state.stopped && !state.at_depth && state.progress != [2, 2] {
@@ -1293,7 +1317,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         output.complete_packet()?;
         counts.smtp_tx += flow.transactions;
         flow.transactions = 0;
-        flow.detection.starttls(counts);
+        flow.detection.starttls(crate::app_proto::App::Smtp, counts);
         if !state.greeted {
             flow.detection.fail_request();
             output.packet_anomaly(flow, counts.packets, reverse, "smtp", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
@@ -1303,7 +1327,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         // response protocol. The opposite probe can still select SMTP.
         let request = flow.progress[0].detection_bytes(&flow.progress[1], replay.inline);
         let invalid_response = state.request_probe == Some(true) && !flow.detection.failed_response() &&
-            (state.truncated_banner ||
+            (exhausted_response || state.truncated_banner ||
              state.frames.offset[1] == 0 && flow.streams[1].as_ref().is_some_and(|s|
                 s.pending().starts_with(b"220") && !s.pending().contains(&b'\n') && s.pending().len() >= 10));
         let invalid_request = state.request_probe == Some(false) && !flow.detection.failed_request() &&
@@ -1385,7 +1409,16 @@ fn drain_state(state: &mut State, flow: &mut Flow, counts: &mut Stats) {
             // Both streams can deliver pending bytes at EOF. Keep reply
             // direction while logging all transactions in ID order.
             if dir == 1 { state.eof_replies = Some(state.anomalies.len()); }
-            stream.feed(None, |data| state.receive(dir, data));
+            // A recognized client command can leave a short reply
+            // waiting for the passive protocol probe. The response
+            // timeout delivers it to the parser at the final edge.
+            stream.feed(None, |data| {
+                if dir == 1 && !state.settings.inline && state.request_probe == Some(true) {
+                    state.feed(dir, data)
+                } else {
+                    state.receive(dir, data)
+                }
+            });
             if state.stopped && !state.at_depth && state.progress != [2, 2] {
                 counts.smtp_errors += 1;
                 flow.parser_failure(counts, "smtp");
@@ -1409,7 +1442,8 @@ pub(crate) fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, 
         if !state.drained { drain_state(&mut state, flow, counts); }
         // At EOF the inspection engine revisits every unfinished
         // direction that had stream input, including shutdown after FIN.
-        let server = state.frames.payload[1] || state.frames.offset[1] != 0;
+        let server = state.frames.payload[1] || state.frames.offset[1] != 0 ||
+            state.settings.inline && flow.flags[1] & 5 != 0;
         state.hook_pending = [true, server];
         for tx in &mut state.previous { tx.hook_pending = [true, server]; }
         state.inspect(flow, None, rules, counts, output)?;

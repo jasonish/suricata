@@ -16,6 +16,8 @@ enum Key {
 #[derive(Clone, Copy)]
 enum Track { Src, Dst, Pair, Unspecified }
 
+pub(crate) type Pending = (usize, IpAddr, IpAddr, i64);
+
 pub struct Operation {
     pub name: String,
     track: Track,
@@ -204,7 +206,7 @@ impl Table {
         self.evaluate_ips(ops, packet.src, packet.dst, now)
     }
 
-    pub fn evaluate_ips(&mut self, ops: &[Operation], src: IpAddr, dst: IpAddr, now: i64) -> bool {
+    pub fn evaluate_ips(&self, ops: &[Operation], src: IpAddr, dst: IpAddr, now: i64) -> bool {
         if ops.is_empty() { return true }
         let mut state = self.0.lock().unwrap();
         if !state.test(ops, src, dst, now) { return false }
@@ -212,11 +214,12 @@ impl Table {
         true
     }
 
-    pub fn test(&mut self, ops: &[Operation], src: IpAddr, dst: IpAddr, now: i64) -> bool {
-        ops.is_empty() || self.0.lock().unwrap().test(ops, src, dst, now)
+    pub(crate) fn test_pending(&self, ops: &[Operation], src: IpAddr, dst: IpAddr, now: i64,
+                               pending: &[Pending], rules: &[crate::rules::Rule]) -> bool {
+        ops.is_empty() || self.0.lock().unwrap().test_pending(ops, src, dst, now, pending, rules)
     }
 
-    pub fn apply(&mut self, ops: &[Operation], src: IpAddr, dst: IpAddr, now: i64) {
+    pub fn apply(&self, ops: &[Operation], src: IpAddr, dst: IpAddr, now: i64) {
         if !ops.is_empty() { self.0.lock().unwrap().apply(ops, src, dst, now); }
     }
 }
@@ -272,11 +275,13 @@ impl State {
     }
 
     fn set_key(&mut self, ip: Key, name: &str, now: i64, seconds: u32) -> bool {
-        self.expire(now);
-        // HostBitSet and IPPairBitSet only add an absent bit.
-        if let Some(entry) = self.lookup(ip) {
-            if entry.bits.contains_key(name) { return true }
-        } else {
+        // Set does not check the deadline of an existing bit. A read
+        // after expiry removes the old bit before the next set.
+        if self.lookup(ip).is_some_and(|entry| entry.bits.contains_key(name)) { return true }
+        if !self.hosts.contains_key(&ip) {
+            // Only reclaim unrelated entries when admitting a new host
+            // would otherwise recycle or exhaust the pool.
+            if self.pools[ip.pool()].full() { self.expire(now); }
             let pool = &mut self.pools[ip.pool()];
             match pool.admit(ip) {
                 Admission::Unavailable => return false,
@@ -306,13 +311,31 @@ impl State {
     }
 
     fn test(&mut self, ops: &[Operation], src: IpAddr, dst: IpAddr, now: i64) -> bool {
-        self.expire(now);
+        self.test_pending(ops, src, dst, now, &[], &[])
+    }
+
+    fn test_pending(&mut self, ops: &[Operation], src: IpAddr, dst: IpAddr, now: i64,
+                    pending: &[Pending], rules: &[crate::rules::Rule]) -> bool {
         for op in ops {
-            if let Action::Test(want) = op.action {
-                let Some(ip) = op.key(src, dst) else { return false };
-                let present = self.lookup(ip).is_some_and(|host| host.bits.contains_key(&op.name));
-                if present != want { return false }
+            let Action::Test(want) = op.action else { continue };
+            let Some(ip) = op.key(src, dst) else { return false };
+            let mut deadline = self.lookup(ip).and_then(|host| host.bits.get(&op.name).copied());
+            for &(rank, from, to, stamp) in pending {
+                for update in &rules[rank].hosts {
+                    if op.name != update.name || update.key(from, to) != Some(ip) { continue }
+                    match update.action {
+                        Action::Test(_) => continue,
+                        Action::Unset => deadline = None,
+                        Action::Toggle if deadline.is_some() => deadline = None,
+                        _ => { deadline.get_or_insert(stamp.saturating_add(i64::from(update.seconds) * SECOND)); }
+                    }
+                }
             }
+            if deadline.is_some_and(|t| t < now) {
+                self.remove_key(ip, &op.name);
+                deadline = None;
+            }
+            if deadline.is_some() != want { return false }
         }
         true
     }
@@ -353,7 +376,7 @@ mod tests {
         std::thread::scope(|scope| {
             let mut workers = Vec::new();
             for _ in 0..8 {
-                let mut table = control.clone();
+                let table = control.clone();
                 let (ops, barrier) = (&ops, &barrier);
                 workers.push(scope.spawn(move || {
                     barrier.wait();
@@ -362,11 +385,11 @@ mod tests {
             }
             assert_eq!(workers.into_iter().map(|w| u8::from(w.join().unwrap())).sum::<u8>(), 1);
         });
-        assert!(!control.test(&ops, dst, src, 100 + 2 * SECOND));
-        assert!(control.test(&ops, dst, src, 101 + 2 * SECOND));
-        let mut worker = control.clone();
+        assert!(!control.test_pending(&ops, dst, src, 100 + 2 * SECOND, &[], &[]));
+        assert!(control.test_pending(&ops, dst, src, 101 + 2 * SECOND, &[], &[]));
+        let worker = control.clone();
         assert!(control.set(src, "local", 3 * SECOND, 10));
-        assert!(worker.test(&[operation("isset,local,track ip_src", true)], src, dst, 4 * SECOND));
+        assert!(worker.test_pending(&[operation("isset,local,track ip_src", true)], src, dst, 4 * SECOND, &[], &[]));
     }
 
     #[test]
@@ -453,7 +476,7 @@ mod tests {
     #[test]
     fn repeated_pair_set_keeps_the_original_subsecond_deadline_in_both_directions() {
         let [a, b] = ["192.0.2.2", "192.0.2.1"].map(|s| s.parse().unwrap());
-        let mut table = Table::default();
+        let table = Table::default();
         let set = [operation("set,short,track ip_pair,expire 2", true)];
         let check = [operation("isset,short,track ip_pair", true)];
         assert!(table.evaluate_ips(&set, a, b, 400_000));
@@ -463,6 +486,21 @@ mod tests {
         assert!(table.evaluate_ips(&check, b, a, 2_400_000));
         assert!(!table.evaluate_ips(&check, b, a, 2_400_001));
         assert!(table.0.lock().unwrap().deadlines.is_empty());
+    }
+
+    #[test]
+    fn expired_bit_is_removed_on_read_even_after_a_repeated_set() {
+        let [a, b] = ["192.0.2.2", "192.0.2.1"].map(|s| s.parse().unwrap());
+        for track in ["ip_src", "ip_pair"] {
+            let table = Table::default();
+            let set = [operation(&format!("set,x,track {track},expire 2"), true)];
+            let check = [operation(&format!("isset,x,track {track}"), true)];
+            assert!(table.evaluate_ips(&set, a, b, 0));
+            assert!(table.evaluate_ips(&set, a, b, 3 * SECOND));
+            assert!(!table.evaluate_ips(&check, a, b, 3 * SECOND));
+            assert!(table.evaluate_ips(&set, a, b, 3 * SECOND));
+            assert!(table.evaluate_ips(&check, a, b, 5 * SECOND));
+        }
     }
 
     #[test]

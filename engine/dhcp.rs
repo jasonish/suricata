@@ -155,9 +155,10 @@ pub(crate) fn packet(flow: &mut Flow, data: &[u8], reverse: bool,
     counts.dhcp_tx += 1;
     let number = counts.packets;
     rules.capture(crate::app_proto::App::Dhcp, id as u64, || Ok(log(&tx, true)))?;
+    let bits = crate::hooks::Bits::default();
     for rule in rules.selected.rules {
         if !rule.matches_dhcp(flow, &tx, reverse) { continue }
-        if !rule.transaction_alert(flow, reverse, counts, id) { continue }
+        if !rule.scoped_alert(flow, reverse, counts, id, &bits) { continue }
         output.dhcp(Event { flow, number, reverse, tx: &tx, rule: Some(rule) })?;
     }
     for (flag, name) in [(tx.malformed_options, "malformed_options"), (tx.truncated_options, "truncated_options")] {

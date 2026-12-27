@@ -146,9 +146,18 @@ impl Buffer {
                 test(if hash { fp.hash.as_bytes() } else { fp.string.as_bytes() })),
             Self::Sni => dir == 0 && state.sni.as_deref().is_some_and(test),
             Self::Alpn => side.alpns.iter().any(|v| test(v)),
-            Self::Random => side.random.as_deref().is_some_and(test),
-            Self::RandomTime => side.random.as_ref().is_some_and(|r| test(&r[..4])),
-            Self::RandomBytes => side.random.as_ref().is_some_and(|r| test(&r[4..])),
+            // Suricata 9 gates each sender's random on the peer's hello.
+            // The full buffer is registered at progress zero and initially
+            // zero-filled. The slices require hello progress or an EOF
+            // delivered to this side.
+            Self::Random | Self::RandomTime | Self::RandomBytes
+                if side.random_unavailable || state.sides[1 - dir].random.is_none() => false,
+            Self::Random => test(side.random.as_deref().unwrap_or(&[0; 32])),
+            Self::RandomTime | Self::RandomBytes => {
+                if side.random.is_none() && !state.packet_eof[dir] { return false }
+                let bytes = side.random.as_deref().unwrap_or(&[0; 32]);
+                test(if self == Self::RandomTime { &bytes[..4] } else { &bytes[4..] })
+            }
             _ => {
                 let cert = if dir == 1 { &state.cert } else { &state.client };
                 let Some(cert) = cert else { return false };
@@ -453,6 +462,7 @@ pub struct Side {
     pub compatible_hello: bool,
     pub alpns: Vec<Vec<u8>>,
     pub random: Option<Vec<u8>>,
+    random_unavailable: bool,
     pub cipher_change: bool,
     pub data: bool,
     stopped: bool,
@@ -469,8 +479,9 @@ enum ParserStatus {
 
 #[derive(Default)]
 pub struct State {
+    bits: crate::hooks::Bits,
     pub sides: [Side; 2],
-    inline: bool,
+    pub(crate) inline: bool,
     fatal_alert: bool,
     data_at_close: bool,
     unacked_at_reset: bool,
@@ -595,6 +606,7 @@ impl State {
         // A packet-scope firewall verdict skips the transaction pass.
         // Accepting the entire flow still advances the sender's cursor.
         if flow.firewall.skip_app && !flow.firewall.accepted { return true }
+        if self.frames.as_ref().is_some_and(|frames| frames[dir].pending_stream()) { return true }
         // The active transaction is the earlier of the inspection and
         // logging cursors. With detection enabled only the sender of a
         // closing packet advances its inspection cursor. A still-pending
@@ -604,7 +616,10 @@ impl State {
                     flow.progress[dir].unacked_at_fin(&flow.progress[1 - dir])) {
                 return true
             }
-            let ready = self.sides[1].phase >= Phase::Data || (!self.inline && self.logged);
+            // An exchange consisting only of TLS alerts has no
+            // certificate to log once both EOFs have reached the parser.
+            let ready = self.sides[1].phase >= Phase::Data || (!self.inline && self.logged) ||
+                self.packet_eof == [true; 2] && self.sides.iter().all(|s| s.alert);
             // Without a transaction logger, a normal handshake no
             // longer has a pending certificate to hold the logger open.
             if ready || self.fatal_alert && self.inline || self.no_logger && !self.fatal_alert {
@@ -1172,22 +1187,41 @@ impl State {
             // SSLv2 parser adds the same event at the protocol boundary.
             if reset { output.anomaly(flow, number, dir == 1, "tls", "INVALID_SSL_RECORD", 0)?; }
         }
+        // A buffer missing after this direction has passed the hello
+        // inspection cannot be selected on a later packet in the flight.
+        if self.sides[dir].random.is_some() && self.sides[1 - dir].random.is_none() {
+            self.sides[dir].random_unavailable = true;
+        }
         // Rules on this packet all contribute to the metadata seen by EVE.
         let mut alerts = Vec::new();
         let hook_update = number.is_none() || self.hooks.deliver(dir) || flow.tcp_state == "closed";
         let progress = self.progress(dir, flow.state() == "closed");
-        if !self.sides[dir].pending.is_empty() || self.sides[dir].version != 0 || self.sides[dir].partial_version != 0 || self.current != 0 {
+        let active = !self.sides[dir].pending.is_empty() || self.sides[dir].version != 0 ||
+            self.sides[dir].partial_version != 0 || self.current != 0;
+        // A passive ACK or EOF can deliver the peer's last update even
+        // if this direction never carried a record.
+        let peer_random = self.sides[1 - dir].random.is_some() && (!self.inline || hook_update);
+        if active || peer_random {
             let mut candidates = Vec::new();
             for (index, rule) in rules.tls_candidates(self, dir, &mut candidates) {
                 // Firewall hooks invoke matches_tls at their explicit
                 // phase, even when the signature has no TLS predicates.
-                if !rule.header.tls || rule.tls_packet() { continue }
-                if rule.plain_hook() && !hook_update { continue }
+                if !rule.header.tls || rule.tls_packet() || (!active && !rule.tls_random_buffer()) { continue }
+                // The progress-zero buffer only becomes available on a
+                // parser update. An inline ACK alone does not deliver it.
+                if !hook_update && rule.plain_hook() { continue }
+                if self.sides[dir].random.is_none() && !peer_random && rule.tls_random_buffer() { continue }
                 let key = (index, if rule.per_side_tls() { dir } else { 0 });
-                if !self.alerted.contains(&key) && rule.matches_tls(flow, self, dir, self.payload_hits[dir].contains(&index)) {
+                if !self.alerted.contains(&key) && rule.tls_quic_candidate(rules.rules, flow) &&
+                        rule.matches_tls(flow, self, dir, self.payload_hits[dir].contains(&index)) {
+                    if !self.bits.allows(rule) {
+                        if rule.missed_bit_hook(progress) { self.alerted.insert(key); }
+                        continue
+                    }
                     if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Tls(self))) { continue }
                     let (src, dst) = if dir == 0 { (flow.src, flow.dst) } else { (flow.dst, flow.src) };
                     if !hosts.evaluate_ips(&rule.hosts, src, dst, flow.end.timestamp_micros()) { continue }
+                    self.bits.record(rule);
                     if !rule.plain_hook() || rule.hook() != Some(progress) || progress == Phase::Finished as usize {
                         self.alerted.insert(key);
                     }
@@ -1318,7 +1352,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             if flow.session.previous != Some("closed") || !replay.inline {
                 state.inspected_eof[dir] = true;
                 if !replay.firewall {
-                    state.pending_inspection = Some(rules.pending_tcp(flow.ports[1], state.inspected_eof));
+                    state.pending_inspection = Some(rules.pending_tcp(flow.ports[1], state.inspected_eof, state.packet_eof));
                 }
             }
         } else {
@@ -1485,7 +1519,15 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize, rules: Selection<'_>) {
 
 pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink, hosts: &mut crate::hostbits::Table) -> io::Result<()> {
     if let Some(mut state) = flow.tls.take() {
-        for dir in 0..2 { drain_side(&mut state, flow, dir, rules); }
+        for dir in 0..2 {
+            drain_side(&mut state, flow, dir, rules);
+            // A passive close drains both sides. An otherwise inactive
+            // peer can also advance when the final bytes reach the
+            // parser after the last protocol detection update.
+            state.packet_eof[dir] |= flow.detection.side_complete(dir) ||
+                state.sides[dir].phase > Phase::Started ||
+                (!state.inline && flow.tcp_state == "closed");
+        }
         // A passive capture can expose the server hello only at EOF.
         // As with delivery on an ACK, the SSLv2 response does not
         // satisfy the independent TLS responder probe.
@@ -1548,6 +1590,26 @@ mod tests {
         assert_eq!(state.version(), "TLS 1.2");
         state.sides[1].version = 0x304;
         assert_eq!(state.version(), "TLS 1.3");
+    }
+
+    #[test]
+    fn random_and_its_slices_observe_distinct_progress() {
+        let mut state = State::default();
+        let any = |bytes: &[u8]| !bytes.is_empty();
+        assert!(!Buffer::Random.matches(&state, 0, any));
+        state.sides[0].random = Some(vec![1; 32]);
+        assert!(!Buffer::Random.matches(&state, 0, any));
+        assert!(Buffer::Random.matches(&state, 1, |v| v == [0; 32]));
+        assert!(!Buffer::RandomTime.matches(&state, 1, any));
+        assert!(!Buffer::RandomBytes.matches(&state, 1, any));
+        state.packet_eof[1] = true;
+        assert!(Buffer::RandomTime.matches(&state, 1, |v| v == [0; 4]));
+        assert!(Buffer::RandomBytes.matches(&state, 1, |v| v == [0; 28]));
+        state.sides[1].random = Some(vec![2; 32]);
+        assert!(Buffer::Random.matches(&state, 0, |v| v == [1; 32]));
+        assert!(Buffer::Random.matches(&state, 1, |v| v == [2; 32]));
+        state.sides[0].random_unavailable = true;
+        assert!(!Buffer::RandomTime.matches(&state, 0, any));
     }
 
     #[test]

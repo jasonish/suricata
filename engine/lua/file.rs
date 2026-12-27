@@ -41,7 +41,7 @@ impl FileOptions {
         if let Some(bytes) = data.filter(|b| self.hashing && b.len() as u64 == info.size) {
             if info.closed && (self.hashes.md5 || hashes.md5) { info.md5 = Some(hex::encode(md5::Md5::digest(bytes))); }
             if info.closed && (self.hashes.sha1 || hashes.sha1) { info.sha1 = Some(hex::encode(sha1::Sha1::digest(bytes))); }
-            if self.hashes.sha256 || hashes.sha256 || info.stored.is_some() {
+            if self.hashes.sha256 || hashes.sha256 || self.store || info.stored.is_some() {
                 info.sha256 = Some(hex::encode(sha2::Sha256::digest(bytes)));
             }
         }
@@ -116,7 +116,7 @@ impl FileOptions {
         if self.hashing {
             if self.hashes.md5 || hashes.md5 { info.md5 = side.md5.map(hex::encode); }
             if self.hashes.sha1 || hashes.sha1 { info.sha1 = side.sha1.map(hex::encode); }
-            if self.hashes.sha256 || hashes.sha256 || stored.is_some() {
+            if self.hashes.sha256 || hashes.sha256 || self.store || stored.is_some() {
                 info.sha256 = stored.map(|s| s.digest).or(side.sha256).map(hex::encode);
             }
         }

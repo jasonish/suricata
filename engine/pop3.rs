@@ -52,6 +52,7 @@ pub struct Transaction {
     pub events: Vec<&'static str>,
     complete: bool,
     hook_progress: [u8; 2],
+    bits: crate::hooks::Bits,
 }
 
 impl Transaction {
@@ -110,14 +111,20 @@ impl State {
             if reverse { tx.response.is_some() } else { tx.request.is_some() };
         // A request exposes its pending response hook immediately. Completed
         // replies remain inspectable on the next packet from the server.
-        for rule in rules.iter().filter(|r| r.header.pop3 && r.hook().is_some()) {
-            for tx in self.queue.iter().rev().chain(self.hook_queue[dir].iter().rev()) {
-                let progress = usize::from(ready(tx));
-                if tx.hook_progress[dir] > progress as u8 || rule.hook().is_some_and(|p| p > progress) ||
-                        !rule.matches_pop3(flow, tx, reverse) { continue }
-                if rule.transaction_alert(flow, reverse, counts, tx.id as usize) {
-                    output.pop3(Event { flow, number, reverse, tx, rule: Some(rule) })?;
+        let mut matches = Vec::new();
+        for tx in self.hook_queue[dir].iter().chain(&self.queue) {
+            let progress = usize::from(ready(tx));
+            if tx.hook_progress[dir] > progress as u8 { continue }
+            for rule in rules.iter().filter(|r| r.header.pop3 && r.hook().is_some_and(|p| p <= progress)) {
+                if rule.matches_pop3(flow, tx, reverse) && rule.stage_transaction(flow, reverse, &tx.bits) {
+                    matches.push((rule, tx));
                 }
+            }
+        }
+        matches.sort_unstable_by_key(|(rule, tx)| (rule.rank, std::cmp::Reverse(tx.id)));
+        for (rule, tx) in matches {
+            if rule.deliver_transaction(flow, reverse, counts, tx.id as usize) {
+                output.pop3(Event { flow, number, reverse, tx, rule: Some(rule) })?;
             }
         }
         for tx in &mut self.queue {
@@ -141,7 +148,7 @@ impl State {
             let tx = self.queue.pop_front().unwrap();
             for rule in rules.iter().filter(|r| r.header.pop3 && r.hook().is_none()) {
                 if !rule.matches_pop3(flow, &tx, reverse) { continue }
-                if rule.transaction_alert(flow, reverse, counts, tx.id as usize) {
+                if rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) {
                     output.pop3(Event { flow, number, reverse, tx: &tx, rule: Some(rule) })?;
                 }
                 if flow.action == Some(Action::Pass) { break }

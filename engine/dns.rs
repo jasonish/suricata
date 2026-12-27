@@ -331,6 +331,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
             let discard = history.len().saturating_sub(chunk[dir].clamp(1, 256 * 1024));
             history.drain(..discard);
         }
+        let bits = crate::hooks::Bits::default();
         for (rank, rule) in selected.dns(message, history, &mut candidates) {
             if inspect_rules.passed(rank) { break }
             if rule.dns_frame && !frame_eligible { continue }
@@ -343,13 +344,15 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
                 } else { crate::lua::Event::Dns(message) };
                 if !script.matches(rule, Some(flow), event) { continue }
             }
+            let defer_frame = transport == 1 && rule.dns_frame;
+            if !defer_frame && !inspect_rules.publish(rule, rank, flow, reverse, Some(&bits)) { continue }
             if rule.disable_tx_log {
                 disabled.insert(*id);
                 if message.header.flags & 0x8000 == 0 {
                     state.config.get_or_insert_with(Default::default).add(message.header.tx_id);
                 }
             }
-            if transport == 1 && rule.dns_frame {
+            if defer_frame {
                 hits.push((rank, Some(index)));
                 continue
             }
@@ -447,6 +450,7 @@ pub(crate) fn finish(flow: &mut Flow, selected: Selection<'_>, counts: &mut Stat
             frames::link(&mut pending, None);
         }
         for (index, (id, msg)) in pending.iter().enumerate() {
+            let bits = crate::hooks::Bits::default();
             for (rank, rule) in selected.dns(msg, &[], &mut candidates) {
                 if !rule.dns_timeout(flow, dir == 1, msg) { continue }
                 if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Dns(msg))) { continue }
@@ -454,6 +458,7 @@ pub(crate) fn finish(flow: &mut Flow, selected: Selection<'_>, counts: &mut Stat
                     hits.push((rank, Some(index)));
                     continue
                 }
+                if !inspect_rules.publish(rule, rank, flow, dir == 1, Some(&bits)) { continue }
                 if !inspect_rules.matched(rule, rank, *id as usize, flow, dir == 1, counts) { continue }
                 output.dns_timeout(flow, rule, dir == 1, *id, msg)?;
             }

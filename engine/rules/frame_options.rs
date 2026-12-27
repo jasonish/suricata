@@ -91,7 +91,7 @@ impl Rule {
             decoded.as_slice()
         } else { data };
         let mut values = ByteValues::default();
-        self.header.flow_matches(flow, reverse) && self.vars.matches(&flow.vars) &&
+        self.header.flow_matches(flow, reverse) && self.matches_variables(flow) &&
             self.conditions.iter().all(|c| match c {
                 // An open stream has no declared length. The frame
                 // engine applies endswith and negation to the current
@@ -110,7 +110,7 @@ impl Rule {
     pub(crate) fn matches_http_regions(&self, flow: &crate::flow::Flow, reverse: bool,
             frame: &suricata_htp::native::Frame, offset: usize) -> bool {
         let mut values = ByteValues::default();
-        self.header.flow_matches(flow, reverse) && self.vars.matches(&flow.vars) &&
+        self.header.flow_matches(flow, reverse) && self.matches_variables(flow) &&
             self.conditions.iter().all(|c| match c {
                 Condition::Content(content) => content.matches_frame_from(frame, offset, &mut values),
                 Condition::FrameSize(_, size) => size.matches(frame.data.len() as u64),
@@ -143,7 +143,7 @@ impl Rule {
 
     pub(super) fn validate_frame(&self) -> Result<()> {
         ensure!(self.frame_filter.is_none() || (self.header.protocols.is_empty() &&
-            self.script.is_none() && self.hosts.is_empty() && self.app_phase.is_none() &&
+            self.script.is_none() && self.app_phase.is_none() &&
             self.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_) |
                 Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::Payload, .. })))),
             "incompatible frame conditions");

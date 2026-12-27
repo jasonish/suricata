@@ -269,9 +269,9 @@ impl<'a> Outputs<'a> {
                 store = Some(Arc::new(Store {
                     limit: FileLimit { max, ..Default::default() },
                     depth,
-                    force: matches!(get("force-filestore"), Some("yes" | "true" | "1")),
+                    force: get("force-filestore").and_then(crate::config::boolean) == Some(true),
                     origin: origin.clone(),
-                    metadata: matches!(get("write-fileinfo"), Some("yes" | "true" | "1")),
+                    metadata: get("write-fileinfo").and_then(crate::config::boolean) == Some(true),
                     // The sidecar writer uses an empty prefix. Give it
                     // the file-store's own XFF configuration and capture
                     // cursor independently of all eve-log outputs.

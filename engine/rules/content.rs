@@ -175,6 +175,10 @@ pub(super) fn fingerprints(conditions: &mut [Condition], direction: Option<bool>
     for condition in conditions {
         let Condition::Content(c) = condition else { continue };
         let (server, hash) = match c.buffer {
+            Buffer::Ssh(crate::ssh::Buffer::Hash(_)) | Buffer::Quic(crate::quic::Field::Cyu(true)) => {
+                fingerprint_hex(c)?;
+                continue
+            }
             Buffer::Tls(crate::tls::Buffer::Ja3(server, hash)) |
             Buffer::Quic(crate::quic::Field::Ja3(server, hash)) => (server, hash),
             Buffer::Tls(crate::tls::Buffer::Ja4) | Buffer::Quic(crate::quic::Field::Ja4) => (false, false),
@@ -193,15 +197,20 @@ pub(super) fn fingerprints(conditions: &mut [Condition], direction: Option<bool>
             ensure!(side.is_none_or(|s| s == server), "incompatible fingerprint direction");
             side = Some(server);
         }
-        if !hash || !c.transforms.is_empty() || c.pattern.is_some() || c.literal_pcre || c.bytes.is_empty() { continue }
-        if c.bytes.len() != 32 {
-            return Err(invalid("detect-engine", "Invalid length for md5-like keyword (should be 32 characters long). This rule will therefore never match."));
-        }
-        if !c.bytes.iter().all(u8::is_ascii_hexdigit) {
-            return Err(invalid("detect-engine", "Invalid md5-like string (should be string of hexadecimal characters).This rule will therefore never match."));
-        }
-        c.bytes.make_ascii_lowercase();
+        if hash { fingerprint_hex(c)?; }
     }
+    Ok(())
+}
+
+fn fingerprint_hex(c: &mut super::Content) -> Result<()> {
+    if !c.transforms.is_empty() || c.pattern.is_some() || c.literal_pcre || c.bytes.is_empty() { return Ok(()) }
+    if c.bytes.len() != 32 {
+        return Err(invalid("detect-engine", "Invalid length for md5-like keyword (should be 32 characters long). This rule will therefore never match."));
+    }
+    if !c.bytes.iter().all(u8::is_ascii_hexdigit) {
+        return Err(invalid("detect-engine", "Invalid md5-like string (should be string of hexadecimal characters).This rule will therefore never match."));
+    }
+    c.bytes.make_ascii_lowercase();
     Ok(())
 }
 
@@ -239,7 +248,8 @@ pub(super) fn certificate(conditions: &mut [Condition]) -> Result<()> {
 pub(super) fn validate_host(conditions: &[Condition], sid: u32) -> Result<()> {
     for condition in conditions {
         let Condition::Content(c) = condition else { continue };
-        if !matches!(c.buffer, Buffer::Http(crate::http::Buffer::Host)) || c.pattern.is_some() { continue }
+        if !matches!(c.buffer, Buffer::Http(crate::http::Buffer::Host)) ||
+                !c.transforms.is_empty() || c.pattern.is_some() { continue }
         if c.nocase {
             return Err(invalid("detect-http-host", format!("rule {sid}: http.host keyword specified along with \"nocase\". The hostname buffer is normalized to lowercase, specifying nocase is redundant.")))
         }

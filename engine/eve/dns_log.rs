@@ -57,12 +57,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             suricata_version: self.version.then_some(env!("CARGO_PKG_VERSION")),
         };
         Self::encode(&mut self.record, &self.prefix, &record)?;
-        if let Some(queue) = &mut self.delivery {
-            queue.transaction(&mut self.out, &mut self.record)?;
-        } else {
-            self.out.write_all(&self.record)?;
-        }
-        if self.record.capacity() > 64 * 1024 { self.record = Vec::new(); }
+        self.deliver_transaction()?;
         Ok(true)
     }
 }

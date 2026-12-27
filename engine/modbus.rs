@@ -37,6 +37,7 @@ mod modbus {
     }
 
     pub struct ModbusTransaction {
+        pub(super) bits: crate::hooks::Bits,
         pub id: u64,
         pub request: Option<Message>,
         pub response: Option<Message>,
@@ -49,7 +50,7 @@ mod modbus {
 
     impl ModbusTransaction {
         fn new(id: u64) -> Self {
-            Self { id, request: None, response: None, events: Vec::new(), updated: true, reported: 0, inspected: [false; 2], hooks: Default::default() }
+            Self { id, bits: Default::default(), request: None, response: None, events: Vec::new(), updated: true, reported: 0, inspected: [false; 2], hooks: Default::default() }
         }
 
         fn mark_updated(&mut self) { self.updated = true; self.hooks.update(); }
@@ -287,7 +288,7 @@ impl State {
             for rule in rules.iter().filter(|r| r.header.modbus && r.hook().is_some()) {
                 for &tx in &ready {
                     if (rule.hook() == Some(0) || tx.response.is_some()) && rule.matches_modbus(flow, tx, reverse) &&
-                            rule.transaction_alert(flow, reverse, counts, (tx.id - 1) as usize) {
+                            rule.scoped_alert(flow, reverse, counts, (tx.id - 1) as usize, &tx.bits) {
                         output.modbus(Event { flow, number, reverse, tx, rule: Some(rule) })?;
                     }
                 }
@@ -301,7 +302,7 @@ impl State {
             if !tx.inspected[dir] && (if reverse { tx.response.is_some() } else { tx.request.is_some() }) {
                 for rule in rules {
                     if rule.hook().is_none() && rule.matches_modbus(flow, tx, reverse) &&
-                            rule.transaction_alert(flow, reverse, counts, (tx.id - 1) as usize) {
+                            rule.scoped_alert(flow, reverse, counts, (tx.id - 1) as usize, &tx.bits) {
                         output.modbus(Event { flow, number, reverse, tx, rule: Some(rule) })?;
                     }
                 }
@@ -348,6 +349,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         }
         if ok && replay.inline {
             ok = state.deliver(flow, dir, None, replay.budget, counts);
+            if flow.state() == "closed" && packet.header[13] & 0x17 == 0x10 {
+                state.parsed = Some(dir);
+            }
         }
         state.inspect(flow, reverse, Some(counts.packets), rules, counts, output)?;
     }

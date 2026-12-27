@@ -20,15 +20,14 @@ evidence, reproduction commands, performance and rollback.
 | Base and reference source | `1699232e2e` |
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
-| Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are uncommitted. Preserve the working tree. |
+| Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
 | Last result | Both builds passed 3,073 paired SV cases. The schema-validated staged survey passed 3,375 and skipped 96. Four of 2,399 application counter trees differed on repeated SIP replays. The same fields vary between C runs. A clean Cargo build matched decoder, application and TCP gap counters in both modes on 1,829 inputs. All simulated IPS counters matched. See engine/ACCEPTANCE.md for record and deployment differences. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
 Before changing code, check `git status -sb` and read the
-[implementation notes](engine/README.md). A checkout of the current commit
-alone does not contain the initial port. For a handoff to another machine,
-transfer the untracked files as well as the tracked changes.
+[implementation notes](engine/README.md). Transfer any uncommitted work as well as the local branch for a handoff
+to another machine. Local v-numbers identify comparison snapshots.
 
 ## Architecture decisions
 
@@ -244,9 +243,69 @@ PCAP logger no-alert case. Its stderr is under
 Do not count a release comparison as a passing sanitizer check.
 Check the runner output for skipped tests or disabled schema validation.
 Inspect paired output under `target/compare.*/{reference,rust}/`. The last
-complete comparison used `target/compare.qsSGOoMo/`. Build outputs and
+complete comparison used `target/compare.NplyLy7q/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-27 · FTP upgrades, paired rules and inspection groups
+
+- The local checkpoint 39e7e7d661 captures the tested v2338 port, along
+  with the HTP feature declaration. Keep the comparison source pinned to
+  1699232e2e and SV 4419875ec. Use the release C build. ASAN work is deferred.
+- Recheck pending transaction bit readers on the opposite HTTP/2 hook
+  when the writer first sets a bit. The 39 HTTP/2 cases including
+  doh2-xbits-track-tx and all 3,136 hook comparisons passed.
+- Reproduce the FTP control parser's AUTH_TLS upgrade, including the
+  reply boundary, parser handoff, frame completion and new TLS transaction.
+  Reconcile command-first probing, TCP shutdown and delayed replies with
+  SMTP. Added 168 upgrade and 1,248 FTP/SMTP flow comparisons.
+- Extend paired application rules to FTP, IMAP, LDAP, SIP, DNS, SSH and
+  QUIC. Keep the original transport group when inferring a parser.
+  Compared 49 rule forms, 802 alerts and 2,273 frames on 256 flows,
+  including mixed TLS and QUIC rule groups.
+- See engine/ACCEPTANCE.md for reproduction and the remaining limits.
+  Continue queue and output comparisons, including under resource pressure.
+
+### 2026-12-27 · Application state and response-first HTTP
+
+- On rust-rewrite/v1 with the uncommitted root Cargo and engine files,
+  use the Linux release reference from 1699232e2e and SV 4419875ec.
+  Keep using the non-ASAN release for the paired comparisons.
+- The v2379 comparison passed 3,073 SV cases per engine with no
+  paired skips or failures. See target/paired2379.log. The three new
+  transaction bit, HTTP and shutdown tests were run separately.
+- Implemented rule state across application frames, transaction hooks,
+  parser updates and output. Preserve host expiration, rule order and
+  the lifetime of a transaction bit even when logging is disabled.
+  check_application_state.py passed 2,664 comparisons and
+  check_transaction_bits.py passed 3,136 across 192 hooks.
+- Retain open stream frames after logging the prefix. Keep directional
+  inspection cursors when a TCP reset or an ACK completes a message for
+  the other side. check_application_shutdown.py matched 246,456 counter
+  values in 504 replays, including groups in just one direction.
+- check_response_detection.py matched 3,072 flows and 3,408 transactions
+  across 12 configurations. Include a moved HTTP/2 probe, late protocol
+  selection, both close orders, partial sessions and server resets.
+  See engine/ACCEPTANCE.md for the exact comparison and output paths.
+- The 1,829-input survey at v2402 retained the previous differences.
+  Only unordered IKEv1 names changed in the field report since v2385.
+  Keep checking data retention and the traffic clock under pressure
+  against the release reference before claiming deployment parity.
+
+### 2026-12-27 · Repeated application buffers and output cost
+
+- Added check_file_selection.py to compare rule-driven stores and
+  multipart uploads. The file metadata and selection checks passed
+  353 and 268 pairs. HTTP and DNS alerts share serializers with the
+  ordinary output path. See engine/ACCEPTANCE.md for timings.
+- Preserve per-record cursors, multiple bsize predicates and file
+  selection across inspection windows. Compare per-direction TLS
+  delivery through shutdown. The two application buffer checks cover
+  789 declarations and 13,243 ordered alerts in 288 pairs.
+- Either flow manager can expire a connection early on long traces.
+  check_hooks.py validates every early sequence against its engine's
+  shutdown replay and then compares both complete sequences. The
+  v2357 hook comparison passed after reproducing both interleavings.
 
 ### 2026-12-27 · File inspection, Lua and flow output
 

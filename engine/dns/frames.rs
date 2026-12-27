@@ -46,6 +46,7 @@ pub(super) fn deliver(flow: &mut Flow, dir: usize, kind: Kind, ready: &[(u64, Me
             continue
         };
         let (id, message) = &ready[index];
+        if !inspection.publish(rule, rank, flow, reverse, None) { continue }
         if !inspection.matched(rule, rank, *id as usize + 1, flow, reverse, counts) { continue }
         if let Some((packet, wire, reassembled, replay)) = wire {
             if !rule.tags.is_empty() { replay.tags.borrow_mut().install(rule, flow, packet); }

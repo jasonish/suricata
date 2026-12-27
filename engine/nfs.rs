@@ -144,6 +144,7 @@ impl Field {
 
 #[derive(Default)]
 pub struct Transaction {
+    bits: crate::hooks::Bits,
     pub id: u64,
     xid: u32,
     version: u32,
@@ -449,6 +450,7 @@ pub struct State {
     closing: bool,
     release_reads: bool,
     detection_disabled: bool,
+    grouped: [bool; 2],
     logging: bool,
     incomplete_at_close: [bool; 2],
     inspected_through: [u64; 2],
@@ -504,7 +506,7 @@ impl State {
         // Without detection, cleanup advances both cursors together.
         // Loggers can catch up on the closing ACK even if inspection
         // stopped earlier. Packet guessing uses only inspection progress.
-        self.uninspected(dir) || self.detection_disabled && self.uninspected(1 - dir) ||
+        self.uninspected(dir) || (self.detection_disabled || !self.grouped[dir]) && self.uninspected(1 - dir) ||
             self.logging && (self.retired_gap ||
                 self.pending.iter().any(|tx| tx.id != 0 && !tx.logged && !tx.done))
     }
@@ -1221,7 +1223,7 @@ impl State {
                 for &index in list.iter().rev() {
                     let tx = &self.pending[index];
                     if (rule.hook() == Some(0) || tx.progress(dir)) &&
-                            rule.matches_nfs(flow, tx, reverse, payload) && rule.transaction_alert(flow, reverse, counts, (tx.id - 1) as usize) {
+                            rule.matches_nfs(flow, tx, reverse, payload) && rule.scoped_alert(flow, reverse, counts, (tx.id - 1) as usize, &tx.bits) {
                         output.nfs(Event { flow, wire, payload, tx, number, reverse, rule: Some(rule), file: false })?;
                     }
                 }
@@ -1249,7 +1251,7 @@ impl State {
                 for rule in rules.nfs().filter(|r| r.nfs_event()) {
                     for side in [false, true] {
                         let payload = &self.payload[usize::from(side)];
-                        if rule.matches_nfs(flow, tx, side, payload) && rule.transaction_alert(flow, side, counts, (tx.id - 1) as usize) {
+                        if rule.matches_nfs(flow, tx, side, payload) && rule.scoped_alert(flow, side, counts, (tx.id - 1) as usize, &tx.bits) {
                             output.nfs(Event { flow, wire, payload, tx, number, reverse: side,
                                 rule: Some(rule), file: false })?;
                         }
@@ -1314,7 +1316,7 @@ impl State {
                 let payload = &self.payload[usize::from(side)];
                 for rule in rules.nfs() {
                     if rule.hook().is_some() || rule.nfs_event() || !rule.matches_nfs(flow, tx, side, payload) ||
-                            !rule.transaction_alert(flow, side, counts, (tx.id - 1) as usize) {
+                            !rule.scoped_alert(flow, side, counts, (tx.id - 1) as usize, &tx.bits) {
                         continue
                     }
                     output.nfs(Event { flow, wire, payload, tx, number, reverse: side, rule: Some(rule), file: false })?;
@@ -1396,6 +1398,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
         state.frames = frames::Frames::new(packet.proto == Protocol::Tcp, replay.log_frames, rules.rules);
         state.detection_disabled = !replay.detection_enabled;
         state.logging = output.nfs_logging();
+    }
+    if flow.tcp_state == "closed" && replay.detection_enabled {
+        // Only now can cleanup depend on the direction of the
+        // remaining group. Use the rules active at the close.
+        state.grouped = [false, true].map(|reverse| rules.tcp_group(flow.ports[1], reverse));
     }
     state.settings = Some(settings);
     state.passive = packet.proto == Protocol::Tcp && !replay.inline;
@@ -1547,7 +1554,7 @@ mod tests {
 
     #[test]
     fn completed_read_still_needs_request_inspection() {
-        let mut state = State { id: 2, inspected_through: [1, 2], ..Default::default() };
+        let mut state = State { id: 2, grouped: [true; 2], inspected_through: [1, 2], ..Default::default() };
         state.pending.push_back(Transaction {
             version: 3, proc: NFSPROC3_READ, id: 2, last: true, done: true,
             read_file_pending: true, ..Default::default()
@@ -1565,6 +1572,8 @@ mod tests {
     fn reply_holds_both_directions_for_logging_and_cleanup_only() {
         let mut state = State { id: 1, ..Default::default() };
         state.pending.push_back(Transaction { version: 3, proc: 1, id: 1, ..Default::default() });
+        assert!(state.unfinished(0) && state.unfinished(1));
+        state.grouped = [true; 2];
         assert!(!state.unfinished(0) && state.unfinished(1));
         state.logging = true;
         assert!(state.unfinished(0) && state.unfinished(1));

@@ -27,13 +27,14 @@ Linux executable links libpcap, libpcre2-8, libunwind, libxdp, zlib and
 system runtime libraries. It has no dependency on the old executable.
 
 The local numbers in [the run history](ACCEPTANCE.md) identify source
-snapshots within one uncommitted worktree. They are not Git revisions.
-The source archive in `target/source.1oLIFOla` (v2308) excluded `src/`,
+snapshots of the development worktree. The first Git checkpoint
+`39e7e7d661` records the v2338 baseline and the HTP feature declaration.
+The source archive in `target/source.IiNCdHJS` (v2338) excluded `src/`,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,039 tests ran, including
-4,260 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,047 tests ran, including
+4,268 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The local source audit counted 172,565 Rust lines and 298 C and header
+The local source audit counted 173,365 Rust lines and 298 C and header
 lines including tests, or 99.83% Rust. This count excludes dependencies.
 
 ## Reproduction
@@ -48,7 +49,7 @@ and need working Unix sockets and IPC.
 export SURICATA_REFERENCE=target/reference-release-1699232e2e
 ref=$PWD/$SURICATA_REFERENCE/src/suricata
 sh engine/check_build.sh
-source_dir=$PWD/target/source.1oLIFOla
+source_dir=$PWD/target/source.IiNCdHJS
 build=$source_dir/source/target/debug
 python3 -B engine/check_release.py "$build"
 python3 -B -m unittest discover -s engine
@@ -86,22 +87,22 @@ done
   policy, host mode, NFQ, plugins and Lua permissions. A path inventory
   is insufficient to establish every option's runtime effect.
 - The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.
-  Rust `target/survey.iydzfais` (v2308) passed 3,375 and skipped 96.
+  Rust `target/survey.xfv7f9dc` (v2338) passed 3,375 and skipped 96.
   Neither had failures among 3,471 tests. The 11 extra skips follow
   the LIBNET feature probe. Keep the survey output for per-test reasons.
 - `audit_records.py` compares parsed events, generated ID ownership,
   parent links, event multiplicity and emitter order per flow. It ignores
   JSON key order and interleaving of unrelated flows. Across 3,375 common
-  cases, 1,263,910 reference and 1,263,914 Rust records produced 169
+  cases, 1,263,910 reference and 1,263,914 Rust records produced 167
   strict flags. `audit_variation.py` retains those flags. Its separate
   projection accounts for generated paths, unordered IKE payload names,
-  selected engine diagnostics and synthetic clocks. The 62 remaining
-  flags include 37 flow retirement reasons and nine linked flow orders.
-  See `target/varstock2308.json` for the precise field and case lists.
-- `target/statsstock2308.json` compares 2,400 final statistics trees.
-  There were 2,275 differing pairs across 36 fields, including reload
+  selected engine diagnostics and synthetic clocks. The 58 remaining
+  flags include 36 flow retirement reasons and seven linked flow orders.
+  See `target/varstock2338.json` for the precise field and case lists.
+- `target/statsstock2338.json` compares 2,400 final statistics trees.
+  There were 2,270 differing pairs across 36 fields, including reload
   times, scheduling and allocation counters. The application audit in
-  `target/auditstock2308.json` flagged four of 2,399 cases on one SIP
+  `target/auditstock2338.json` flagged four of 2,399 cases on one SIP
   capture whose result also varies across C replays. Preserve both raw
   and projected reports when repeating these checks.
 
@@ -177,7 +178,7 @@ No performance tolerance has been agreed.
 
 ## Deployment and recovery
 
-- The staged package in `target/release.cpeseabk` exercised companion
+- The staged package in `target/release.gtjfwpuc` exercised companion
   commands, EVE output, plugin failure cleanup and C, C++ and static
   clients. Existing native extensions require migration and recompilation.
   See [the API examples and lifecycle](INTEGRATIONS.md).

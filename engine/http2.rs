@@ -364,6 +364,7 @@ pub(crate) struct Transaction {
     pub files_logged: [bool; 2],
     inspected: [bool; 2],
     hook_seen: [bool; 2],
+    new_bits: [bool; 2],
     // HTTP/1 upgrade copies the request before the new client parser
     // has consumed any bytes from this connection.
     upgraded: bool,
@@ -873,15 +874,22 @@ impl State {
                 // first call to the HTTP/2 frame parser.
                 if dir == 0 && tx.upgraded && !self.prefaced && delivery.is_some() { continue }
                 let empty = side.frames.is_empty() && side.events.is_empty();
-                let hook_delivery = delivery.is_some() || eof_dir.is_some();
+                let hook_delivery = delivery.is_some_and(|d| d.can_start || d.frame_end ||
+                    flow.state() == "closed") || eof_dir.is_some();
                 let updated = hook_delivery && !std::mem::replace(&mut tx.hook_seen[dir], true);
+                let changed = hook_delivery && std::mem::take(&mut tx.new_bits[dir]);
                 // A bare inline ACK cannot retire the request side
                 // after a response closed the stream on the prior packet.
                 if delivery.is_some_and(|d| d.can_start) { tx.inspected[dir] = !empty; }
                 for (rank, rule) in rules.http2(tx, dir, flow, &mut candidates) {
                     if rule.frame.is_some() { continue }
                     let hook = rule.header.http_version == Some(2) && rule.plain_hook();
-                    if hook && (!updated || (tx.stream == 0 && tx.origin != dir) ||
+                    // A writer on the opposite side can make a previously
+                    // visited hook eligible without another update to
+                    // this stream. Successful readers retire below.
+                    let retry = changed && !rule.tx_required.is_empty() &&
+                        rule.hook() == Some(tx.sides[dir].progress);
+                    if hook && ((!updated && !retry) || (tx.stream == 0 && tx.origin != dir) ||
                             (rule.header.doh2 && tx.sides[dir].dns.is_none())) { continue }
                     if !hook && empty && (delivery.is_none_or(|v| !v.can_start) || !rule.h2_started()) &&
                             (tx.sides[1 - dir].events.is_empty() || !rule.h2_event()) { continue }
@@ -890,12 +898,22 @@ impl State {
                         tx.sides[1 - dir].alerted.contains(&(rule.gid, rule.sid))) { continue }
                     if rule.protocol_only() ||
                             !rule.http_candidate(rules.rules, flow.ports[1], dir == 1, 2) ||
-                            !rule.matches_h2(flow, tx, dir, self.doh2) ||
                             tx.sides[dir].alerted.contains(&(rule.gid, rule.sid)) { continue }
+                    // A later stream can change a variable on this flow or
+                    // host. A completed side does not retry its failed
+                    // state predicates on the next ACK or at EOF.
+                    let matched = rule.matches_h2(flow, tx, dir, self.doh2);
+                    if !matched || !rule.application_hosts(flow, dir == 1) {
+                        if (tx.sides[dir].progress >= 3 && (matched || !rule.matches_variables(flow))) ||
+                                (hook && !rule.header.doh2 && rule.missed_bit_hook(tx.sides[dir].progress)) {
+                            tx.sides[dir].alerted.insert((rule.gid, rule.sid));
+                        }
+                        continue
+                    }
                     // Do not invoke the same Lua hook again on every ACK
                     // after the transaction reached its inspection phase.
                     let progress = tx.sides[dir].progress;
-                    if !hook || tx.complete() || (!rule.header.doh2 && rule.hook() != Some(progress)) {
+                    if !hook || !rule.tx_required.is_empty() || tx.complete() || (!rule.header.doh2 && rule.hook() != Some(progress)) {
                         tx.sides[dir].alerted.insert((rule.gid, rule.sid));
                     }
                     // A packet pass suppresses the lower-ranked result
@@ -914,7 +932,9 @@ impl State {
                     }
                     tx.log_disabled |= rule.disable_tx_log;
                     rule.capture_headers(flow, &tx.sides[dir]);
-                    tx.bits.extend(rule.tx_set.iter().cloned());
+                    for bit in &rule.tx_set {
+                        if tx.bits.insert(bit.clone()) { tx.new_bits[1 - dir] = true; }
+                    }
                     rule.vars.apply(&mut flow.vars);
                     matches.push((rank, std::cmp::Reverse(tx.id), dir));
                 }

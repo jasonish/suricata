@@ -18,7 +18,15 @@ pub fn report(tx: View<'_>, limit: usize) -> Option<(Vec<Part<'_>>, u32)> {
     if !header.get(..10)?.eq_ignore_ascii_case(b"multipart/") { return None }
     let data = if tx.has_gap(false) { tx.body(false) }
         else { tx.file_data(false).unwrap_or_else(|| tx.body(false)) };
-    parse(header, &data[..limit.min(data.len())])
+    let (mut parts, warnings) = parse(header, &data[..limit.min(data.len())])?;
+    // The final body callback may reach the capture limit inside a
+    // part. HTP closes that file normally if the message finishes on
+    // this callback. A later callback would have truncated it.
+    if data.len() > limit && tx.file_complete(false) && !tx.past_body_limit(false, limit) &&
+            !tx.has_gap(false) {
+        if let Some(part) = parts.last_mut() { part.closed = true; }
+    }
+    Some((parts, warnings))
 }
 
 fn parse<'a>(header: &[u8], data: &'a [u8]) -> Option<(Vec<Part<'a>>, u32)> {

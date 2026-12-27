@@ -38,7 +38,7 @@ impl Pending {
     /// for readiness. Any early error drops the sender and releases it.
     pub(crate) fn launch<'scope>(
         scope: &'scope thread::Scope<'scope, '_>, config: &'scope Config, skip_prefilter: bool,
-        load: impl FnOnce() -> Result<(Vec<Rule>, Vec<Report>)> + Send + 'scope,
+        hosts: crate::hostbits::Table, load: impl FnOnce() -> Result<(Vec<Rule>, Vec<Report>)> + Send + 'scope,
     ) -> Result<Self> {
         let (start, wait) = mpsc::channel();
         let (send, finished) = mpsc::channel();
@@ -48,7 +48,7 @@ impl Pending {
             let result = modules.scope(|| {
                 crate::logging::write(config, "Notice: detect: rule reload starting")?;
                 let (rules, reports) = load()?;
-                Ok((Compiled::compile(rules, skip_prefilter), reports))
+                Ok((Compiled::with_hosts(rules, skip_prefilter, hosts), reports))
             });
             let _ = send.send(result);
         })?;
@@ -101,7 +101,7 @@ mod tests {
         let (release, barrier) = mpsc::channel();
         thread::scope(|scope| {
             let mut control = crate::driver::test_control(Vec::new());
-            control.delayed = Some(Pending::launch(scope, &config, false, move || {
+            control.delayed = Some(Pending::launch(scope, &config, false, control.hosts.clone(), move || {
                 started.send(()).unwrap();
                 barrier.recv_timeout(Duration::from_secs(5)).unwrap();
                 Ok((vec![Rule::parse("alert udp any any -> any any (sid:720;)")?],
@@ -130,7 +130,7 @@ mod tests {
     fn early_shutdown_releases_the_waiting_loader() {
         let config = Config::default();
         thread::scope(|scope| {
-            let pending = Pending::launch(scope, &config, false, || panic!("capture was not ready")).unwrap();
+            let pending = Pending::launch(scope, &config, false, Default::default(), || panic!("capture was not ready")).unwrap();
             drop(pending);
         });
     }

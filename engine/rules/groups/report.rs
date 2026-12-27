@@ -31,7 +31,7 @@ impl<'a> Signature<'a> {
                 h.ip_protocols.as_ref().is_some_and(|set| !set.contains(proto.number())) {
             return false
         }
-        match h.proto {
+        match h.group_protocol() {
             Some(Protocol::Icmp) if h.ipv6.is_none() => proto.is_icmp(),
             Some(p) => proto == p,
             None if self.rule.app_protocol() => matches!(proto, Protocol::Tcp | Protocol::Udp),
@@ -108,7 +108,7 @@ impl Report {
         // Non-TCP/UDP protocols share the table across both directions.
         let mut unique = BTreeSet::new();
         let candidates: Vec<_> = signatures.iter().enumerate().filter(|(_, sig)|
-            !matches!(sig.rule.header.proto, Some(Protocol::Tcp | Protocol::Udp)) &&
+            !matches!(sig.rule.header.group_protocol(), Some(Protocol::Tcp | Protocol::Udp)) &&
             !sig.rule.app_protocol()).collect();
         for side in 0..2 {
             let mut count = 0;

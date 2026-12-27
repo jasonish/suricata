@@ -32,11 +32,13 @@ pub fn event_id(name: &str) -> Option<u8> {
 
 #[derive(Debug, Default)]
 struct Updates {
+    bits: crate::hooks::Bits,
     updated_ts: bool,
     updated_tc: bool,
     events: Vec<u8>,
     reported: usize,
     inspected: [bool; 2],
+    hook_seen: [bool; 2],
     skipped: Option<usize>,
     logged: bool,
     matches: Vec<(bool, u32, u32)>,
@@ -253,6 +255,17 @@ impl ImapState {
         self.state_data.incomplete_at_close || self.transactions.iter().any(|tx| tx.progress() != [true; 2])
     }
 
+    pub(crate) fn pending_terminal(&self, dir: usize) -> bool {
+        // On a passive closing ACK both parsers can finish while only
+        // the packet direction gets an inspection pass. A completed
+        // transaction stays live until the peer group has also run.
+        let group = self.state_data.inspect_transactions;
+        self.state_data.final_ack && !self.state_data.inline && self.transactions.iter().any(|tx| {
+            let seen = tx.tx_data.0.inspected;
+            tx.complete() && (!group[dir] || !seen[dir]) && (0..2).any(|i| group[i] && !seen[i])
+        })
+    }
+
     // Inline hooks inspect every delivery while the side is open, then
     // the completion transition once. Keep pipelined transactions distinct.
     pub fn latest(&self, tx: &ImapTransaction) -> bool { self.tx_id == tx.tx_id }
@@ -359,34 +372,38 @@ impl ImapState {
             self.state_data.pending_log = Some(reverse);
             return self.inspect_frames(flow, dir, rules, counts, output, number)
         }
-        // A new two-sided transaction initially exposes both started hooks.
-        // One-sided greeting and unsolicited transactions skip their peer.
-        for rule in rules.iter().filter(|r| r.header.imap && r.hook().is_some()) {
-            for tx in self.transactions.iter().rev() {
+        // One packet can advance several pipelined commands. Alerts are
+        // ranked by signature, newest transaction first within each rank.
+        // Keep progress visible to all rules before clearing update flags.
+        for rule in rules.iter().filter(|r| r.header.imap && !r.imap_frame()) {
+            let hook = rule.hook().is_some();
+            let key = (reverse, rule.gid, rule.sid);
+            for tx in self.transactions.iter_mut().rev() {
                 let data = &tx.tx_data.0;
+                if data.inspected[dir] { continue }
                 let changed = if reverse { data.updated_tc } else { data.updated_ts };
-                if data.inspected[dir] || (!changed && tx.tx_id <= previous && !tx.progress()[dir]) ||
-                        !rule.matches_imap(flow, Some(tx), reverse, None) { continue }
-                if rule.transaction_alert(flow, reverse, counts, (tx.tx_id - 1) as usize) {
+                if hook {
+                    // A new two-sided transaction exposes both started
+                    // hooks. One-sided greetings skip their peer.
+                    if !changed && tx.tx_id <= previous && !tx.progress()[dir] &&
+                            (!self.state_data.inline || data.hook_seen[dir]) { continue }
+                } else if (!changed && !tx.progress()[dir] && data.events.is_empty()) ||
+                        data.matches.contains(&key) {
+                    continue
+                }
+                if !rule.matches_imap(flow, Some(tx), reverse, None) { continue }
+                if !hook { tx.tx_data.0.matches.push(key); }
+                if rule.scoped_alert(flow, reverse, counts, (tx.tx_id - 1) as usize, &tx.tx_data.0.bits) {
                     output.imap(Event { flow, number, reverse, tx, rule: Some(rule), frame: None })?;
                 }
             }
         }
         for tx in &mut self.transactions {
-            let updated = if reverse { &mut tx.tx_data.0.updated_tc } else { &mut tx.tx_data.0.updated_ts };
-            let changed = std::mem::take(updated);
-            if (changed || tx.progress()[dir] || !tx.tx_data.0.events.is_empty()) && !tx.tx_data.0.inspected[dir] {
-                tx.tx_data.0.inspected[dir] = tx.progress()[dir];
-                for rule in rules.iter().filter(|r| r.header.imap && r.hook().is_none()) {
-                    let key = (reverse, rule.gid, rule.sid);
-                    if tx.tx_data.0.matches.contains(&key) { continue }
-                    if rule.imap_frame() { continue }
-                    if !rule.matches_imap(flow, Some(tx), reverse, None) { continue }
-                    tx.tx_data.0.matches.push(key);
-                    if !rule.transaction_alert(flow, reverse, counts, (tx.tx_id - 1) as usize) { continue }
-                    output.imap(Event { flow, number, reverse, tx, rule: Some(rule), frame: None })?;
-                }
-            }
+            let complete = tx.progress()[dir];
+            let data = &mut tx.tx_data.0;
+            if reverse { data.updated_tc = false; } else { data.updated_ts = false; }
+            data.hook_seen[dir] = true;
+            data.inspected[dir] |= complete;
         }
         if self.state_data.started_tls || self.compressed {
             // STARTTLS and COMPRESS retire both directions. In passive mode the
@@ -578,8 +595,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
         if replay.inline {
             state.complete_transactions_at_eof(Direction::from_dir(dir));
         } else {
-            state.complete_transactions_at_eof(Direction::ToServer);
-            state.complete_transactions_at_eof(Direction::ToClient);
+            for (side, stream) in flow.streams.iter().enumerate() {
+                if stream.as_ref().is_some_and(|s| s.consumed != 0) {
+                    state.complete_transactions_at_eof(Direction::from_dir(side));
+                }
+            }
         }
     }
     if state.state_data.started_tls || state.compressed {

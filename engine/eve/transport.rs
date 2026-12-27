@@ -27,7 +27,7 @@ impl<'a> Signature<'a> {
 }
 
 #[derive(Serialize)]
-struct Summary<'a> {
+pub(super) struct Summary<'a> {
     pkts_toserver: u64,
     pkts_toclient: u64,
     bytes_toserver: u64,
@@ -37,6 +37,17 @@ struct Summary<'a> {
     dest_ip: &'a str,
     src_port: u16,
     dest_port: u16,
+}
+
+impl<'a> Summary<'a> {
+    pub(super) fn new(flow: &Flow, client: &'a str, server: &'a str) -> Self {
+        Self {
+            pkts_toserver: flow.packets[0], pkts_toclient: flow.packets[1],
+            bytes_toserver: flow.bytes[0], bytes_toclient: flow.bytes[1],
+            start: capture_time(flow.start, flow.start_carry), src_ip: client, dest_ip: server,
+            src_port: flow.ports[0], dest_port: flow.ports[1],
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -57,6 +68,8 @@ struct Record<'a> {
     pkt_src: &'static str,
     #[serde(flatten)]
     application: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dns: Option<crate::dns_eve::Payload<'a>>,
     alert: Signature<'a>,
 }
 
@@ -127,23 +140,29 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         Ok(FlowRecord::Encoded(line))
     }
 
+    pub(super) fn plain_signature(&self, rule: &Rule) -> bool {
+        self.alert_flow && self.alert_app && !self.packet && !self.alert_verdict &&
+            self.payload_limit() == 0 && rule.target.is_none() && rule.tenant.is_none() &&
+            (!self.alert_raw || rule.source.is_none()) &&
+            (!self.alert_references || rule.references.is_empty()) &&
+            (!self.alert_rule || rule.metadata.is_empty())
+    }
+
     pub(super) fn transport_alert(&mut self, item: Alert<'_>) -> io::Result<bool> {
         let Some((flow, reverse)) = item.tracked else { return Ok(false) };
         let p = item.packet;
         let rule = item.rule;
         if !matches!(p.proto, Protocol::Tcp | Protocol::Udp) || flow.proto != p.proto ||
-                item.reassembled || item.dns.is_some() || item.pre_flow.is_some() ||
-                self.firewall || self.hooks.needs_event() || !self.alert_flow || !self.alert_app ||
-                self.packet || self.alert_verdict || self.community_seed.is_some() ||
-                self.payload_limit() != 0 || self.filename.is_some() || self.sensor.is_some() ||
+                item.reassembled || item.pre_flow.is_some() ||
+                self.firewall || self.hooks.needs_event() || self.community_seed.is_some() ||
+                self.filename.is_some() || self.sensor.is_some() ||
                 self.version || self.origin.iface.is_some() || flow.interface.is_some() ||
                 self.ethernet && flow.macs().is_some() || flow.bypassed || flow.transfer.is_some() ||
                 p.context != Default::default() || flow.context != Default::default() ||
                 flow.http.is_some() || !flow.vars.is_empty() ||
                 item.packet_vars.is_some_and(|v| !v.is_empty()) ||
-                rule.target.is_some() || rule.tenant.is_some() || rule.has_packet_context() ||
-                self.alert_raw && rule.source.is_some() || self.alert_references && !rule.references.is_empty() ||
-                self.alert_rule && !rule.metadata.is_empty() {
+                !self.plain_signature(rule) || rule.has_packet_context() ||
+                item.dns.is_some() && rule.has_application_context() {
             return Ok(false)
         }
 
@@ -151,21 +170,16 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         let (src, dst) = (render(p.src), render(p.dst));
         let (client, server) = if reverse { (&dst, &src) } else { (&src, &dst) };
         let mut application = Value::Object(Default::default());
-        self.packet_application(&mut application, item)?;
+        let dns = self.packet_application(&mut application, item)?;
         let record = Record {
             timestamp: capture_time(item.time, item.timestamp_carry),
             flow_id: flow.public_id, event_type: "alert", src_ip: &src, dest_ip: &dst,
             proto: p.proto.name(), ip_v: if p.src.is_ipv4() { 4 } else { 6 },
-            flow: Summary {
-                pkts_toserver: flow.packets[0], pkts_toclient: flow.packets[1],
-                bytes_toserver: flow.bytes[0], bytes_toclient: flow.bytes[1],
-                start: capture_time(flow.start, flow.start_carry), src_ip: client, dest_ip: server,
-                src_port: flow.ports[0], dest_port: flow.ports[1],
-            },
+            flow: Summary::new(flow, client, server),
             src_port: p.ports[0], dest_port: p.ports[1],
             direction: if reverse { "to_client" } else { "to_server" },
             pcap_cnt: (!self.origin.omit_pcap_count).then_some(item.number),
-            pkt_src: "wire/pcap", application: &application,
+            pkt_src: "wire/pcap", application: &application, dns,
             alert: Signature::new(rule, item.blocked || flow.app_alerts.rate_drop(rule.rank)),
         };
         Self::encode(&mut self.record, &self.prefix, &record)?;
@@ -277,7 +291,10 @@ mod tests {
                 let item = Alert { datagram: None, timestamp_carry: reverse, reject: None, pre_flow: None, packet_vars: None,
                     time: flow.packet_time, reassembled: false, frame: &[], link: 101, packet: &packet,
                     number: 37, dns: None, blocked: reverse, rule: &rule, tracked: Some((&flow, reverse)) };
-                for queued in [false, true] {
+                let dns = crate::dns::parse(
+                    b"\0\x01\x01\0\0\x01\0\0\0\0\0\0\x03www\0\0\x01\0\x01", false).unwrap();
+                for (queued, message) in [(false, None), (true, None), (false, Some((3, &dns))), (true, Some((3, &dns)))] {
+                    let item = Alert { dns: message, ..item };
                     let mut cfg = Settings::from([("eve.types.0.alert".into(), "".into())]);
                     if queued { cfg.insert("eve.types.1".into(), "stream".into()); }
                     let mut fast = Writer::new(Vec::new(), &cfg, "eve", false, Default::default()).ordered();

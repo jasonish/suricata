@@ -47,6 +47,7 @@ impl Settings {
 }
 
 pub struct PgsqlTransaction {
+    bits: crate::hooks::Bits,
     pub tx_id: u64,
     tx_req_state: PgsqlTxProgress,
     tx_res_state: PgsqlTxProgress,
@@ -172,7 +173,7 @@ impl PgsqlState {
             }
             old.checked = [old.events.len(); 2];
         }
-        PgsqlTransaction { tx_id: self.tx_id, tx_req_state: PgsqlTxProgress::Init,
+        PgsqlTransaction { tx_id: self.tx_id, bits: Default::default(), tx_req_state: PgsqlTxProgress::Init,
             tx_res_state: PgsqlTxProgress::Init, requests: vec![], responses: vec![],
             data_row_cnt: 0, data_size: 0, events: vec![], reported: 0, inspected: false, hook_done: [false; 2], checked: [0; 2], logged: false }
     }
@@ -284,9 +285,9 @@ impl PgsqlState {
         loop {
             stream.feed(ack, |data| {
                 let used = self.feed(dir, data);
+                delivered |= used > 0;
                 if capture && used > 0 && !self.gap[dir] {
                     let pending = &mut self.pending[dir];
-                    delivered = true;
                     let size = used.min(65535);
                     let keep = overlap.min(65535 - size);
                     if pending.len() > keep { pending.drain(..pending.len() - keep); }
@@ -306,8 +307,10 @@ impl PgsqlState {
         delivered
     }
 
-    fn inspect(&mut self, flow: &mut Flow, dir: usize, number: Option<u64>,
+    fn inspect(&mut self, flow: &mut Flow, dir: usize, delivery: Option<(u64, bool)>,
                rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let number = delivery.map(|d| d.0);
+        let inspect_hooks = delivery.is_none_or(|d| d.1);
         counts.pgsql_tx += self.tx_id.saturating_sub(flow.transactions);
         flow.transactions = self.tx_id;
         let payload = &self.pending[dir];
@@ -324,21 +327,21 @@ impl PgsqlState {
             for rule in rules {
                 if !rule.header.pgsql { continue }
                 if let Some(minimum) = rule.hook() {
-                    if tx.hook_done[direction] || minimum > usize::from(complete) { continue }
+                    if !inspect_hooks || tx.hook_done[direction] || minimum > usize::from(complete) { continue }
                     if rule.matches_pgsql(flow, direction == 1, tx, events, payload, false) &&
-                            rule.transaction_alert(flow, direction == 1, counts, (tx.tx_id - 1) as usize) {
+                            rule.scoped_alert(flow, direction == 1, counts, (tx.tx_id - 1) as usize, &tx.bits) {
                         output.pgsql(Event { flow, tx, number, rule: Some(rule), reverse: direction == 1, payload })?;
                     }
                     continue
                 }
                 if rule.pgsql_payload() && (!last || payload.is_empty()) { continue }
                 if rule.matches_pgsql(flow, direction == 1, tx, events, payload, tx.inspected) &&
-                        rule.transaction_alert(flow, direction == 1, counts, (tx.tx_id - 1) as usize) {
+                        rule.scoped_alert(flow, direction == 1, counts, (tx.tx_id - 1) as usize, &tx.bits) {
                     output.pgsql(Event { flow, tx, number, rule: Some(rule), reverse: direction == 1, payload })?;
                 }
             }
             last = false;
-            tx.hook_done[direction] |= complete;
+            tx.hook_done[direction] |= complete && inspect_hooks;
             if dir == 0 { tx.inspected = true; }
             tx.checked[direction] = tx.events.len();
         }
@@ -422,7 +425,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
             flow.transactions = 0;
             return Ok(());
         }
-        state.inspect(flow, dir, Some(counts.packets), rules, counts, output)?;
+        let updated = !replay.inline || delivered;
+        state.inspect(flow, dir, Some((counts.packets, updated)), rules, counts, output)?;
         if let Some(saved) = saved { state.pending[dir] = saved; }
         if !replay.inline { state.pending[dir].clear(); }
     }

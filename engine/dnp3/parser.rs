@@ -251,6 +251,10 @@ pub struct Dnp3Transaction {
     pub flood_done: bool,
     pub logged: bool,
     pub events: Vec<Dnp3Event>,
+    // A transport fragment can satisfy a rule before the application
+    // body is complete. Track successful rules across fragment arrivals.
+    pub(super) inspected: usize,
+    pub(super) matched: Vec<(u32, u32)>,
 }
 
 impl Dnp3Transaction {
@@ -269,6 +273,8 @@ impl Dnp3Transaction {
             flood_done: false,
             logged: false,
             events: Vec::new(),
+            inspected: 0,
+            matched: Vec::new(),
         }
     }
 

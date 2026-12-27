@@ -20,7 +20,7 @@ fn release(state: &mut State) {
     let mut output = Alerts::default();
     let mut counts = Stats::default();
     for dir in 0..2 {
-        state.emit(&mut flow, Some((dir, 1)), Default::default(), &mut counts, &mut output).unwrap();
+        state.emit(&mut flow, Some(dir), Some(1), Default::default(), &mut counts, &mut output).unwrap();
     }
 }
 

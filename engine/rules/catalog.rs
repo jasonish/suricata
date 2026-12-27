@@ -27,7 +27,7 @@ pub(crate) struct Catalog {
 
 impl Catalog {
     pub(super) fn view_order(&mut self, field: super::Buffer, transforms: &super::Transforms) -> usize {
-        self.views.iter().position(|(b, t)| super::sequence::same(*b, field) && t == transforms)
+        self.views.iter().position(|(b, t)| *b == field && t == transforms)
             .unwrap_or_else(|| {
                 self.views.push((field, transforms.clone()));
                 self.views.len() - 1

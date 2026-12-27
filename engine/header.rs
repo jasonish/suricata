@@ -62,6 +62,9 @@ pub struct Header {
     pub plain_tcp: bool,
     pub paired: bool,
     pub proto: Option<Protocol>,
+    // A shared application buffer can select a different parser transport.
+    // Keep the original TCP/UDP group for fast pattern selection.
+    pub(crate) group_proto: Option<Protocol>,
     pub(crate) ip_protocols: Option<Box<crate::ip_protocol::Set>>,
     pub dns: Option<crate::dns::Kind>,
     pub http: bool,
@@ -143,7 +146,9 @@ impl Header {
             _ if extension => Some(Protocol::Tcp),
             _ => bail!("unsupported protocol {protocol}"),
         };
-        let paired = *dir == "=>" && matches!(*protocol, "tls" | "http" | "http1" | "http2" | "doh2");
+        let paired = *dir == "=>" && matches!(*protocol,
+            "ip" | "ip4" | "ip6" | "ipv4" | "ipv6" | "tcp" | "tcp-stream" | "udp" |
+            "dns" | "ftp" | "imap" | "ldap" | "sip" | "ssh" | "tls" | "quic" | "http" | "http1" | "http2" | "doh2");
         ensure!(paired || matches!(*dir, "->" | "<>"), "invalid direction");
         if !matches!(*protocol, "ip" | "ip4" | "ip6" | "ipv4" | "ipv6" | "enip" | "ldap" | "dcerpc" | "nfs" | "dns" | "llmnr" | "mdns" | "sip") && !matches!(proto, Some(Protocol::Tcp | Protocol::Udp | Protocol::Sctp)) {
             ensure!(sport.eq_ignore_ascii_case("any") && dport.eq_ignore_ascii_case("any"), "unsupported ports for {protocol}");
@@ -190,7 +195,7 @@ impl Header {
                 _ => None,
             },
             arp: *protocol == "arp", ether: *protocol == "ether",
-            proto, smb: *protocol == "smb", pkthdr: *protocol == "pkthdr", mqtt: *protocol == "mqtt", dhcp: *protocol == "dhcp", sip: *protocol == "sip", transfer: *protocol == "ftp-data", tftp: *protocol == "tftp", ftp: *protocol == "ftp", imap: *protocol == "imap", smtp: *protocol == "smtp", ssh: *protocol == "ssh", tls: *protocol == "tls", krb: *protocol == "krb5", websocket: *protocol == "websocket", telnet: *protocol == "telnet", pop3: *protocol == "pop3", ike: matches!(*protocol, "ike" | "ikev2"), quic: *protocol == "quic", http: matches!(*protocol, "http" | "http1" | "http2" | "doh2"), dns: crate::dns::Kind::parse(protocol), src, dst,
+            group_proto: None, proto, smb: *protocol == "smb", pkthdr: *protocol == "pkthdr", mqtt: *protocol == "mqtt", dhcp: *protocol == "dhcp", sip: *protocol == "sip", transfer: *protocol == "ftp-data", tftp: *protocol == "tftp", ftp: *protocol == "ftp", imap: *protocol == "imap", smtp: *protocol == "smtp", ssh: *protocol == "ssh", tls: *protocol == "tls", krb: *protocol == "krb5", websocket: *protocol == "websocket", telnet: *protocol == "telnet", pop3: *protocol == "pop3", ike: matches!(*protocol, "ike" | "ikev2"), quic: *protocol == "quic", http: matches!(*protocol, "http" | "http1" | "http2" | "doh2"), dns: crate::dns::Kind::parse(protocol), src, dst,
             both,
         })
     }
@@ -222,6 +227,10 @@ impl Header {
 
     pub fn sizes_match(&self, flow: &crate::flow::Flow) -> bool {
         self.sizes.is_empty() || (flow.tcp_state != "none" && self.sizes.iter().all(|s| s.matches(&flow.progress)))
+    }
+
+    pub(crate) fn group_protocol(&self) -> Option<Protocol> {
+        self.group_proto.or(self.proto)
     }
 
     pub(crate) fn server_port_group(&self, port: u16, reverse: bool) -> bool {

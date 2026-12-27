@@ -362,8 +362,11 @@ impl Format {
         // Only registered parsers own transaction and error counters.
         // Detection-only protocols still report matched flows.
         for (name, tcp, mode) in &self.protocols {
-            if !mode.enabled() {
-                app_layer["flow"].as_object_mut().unwrap().remove(name);
+            let flows = app_layer["flow"].as_object_mut().unwrap();
+            if mode.enabled() {
+                flows.entry(name.as_str()).or_insert(json!(0));
+            } else {
+                flows.remove(name);
             }
             if *mode != crate::config::ParserMode::Parse {
                 for group in ["tx", "error"] {

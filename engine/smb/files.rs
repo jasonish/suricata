@@ -213,7 +213,7 @@ impl Transfer {
                 file["sha256"] = json!(hex::encode(Sha256::digest(data)));
             }
         }
-        if packet.output.storing() && self.gap_end.is_none() {
+        if packet.output.storing() && (selected || done) && self.gap_end.is_none() {
             let digest: [u8; 32] = Sha256::digest(data).into();
             file["sha256"] = json!(hex::encode(digest));
             if selected {

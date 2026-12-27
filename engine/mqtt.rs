@@ -81,6 +81,7 @@ pub(crate) struct Event<'a> {
 }
 
 pub(crate) struct Transaction {
+    bits: crate::hooks::Bits,
     pub id: u64,
     pub reverse: bool,
     inner: mqtt::MQTTTransaction,
@@ -219,7 +220,7 @@ impl State {
         // transaction. It remains subject to max-tx and EOF logging.
         self.pending.push_back(Transaction {
             id: *next, reverse, key, complete, dirty: true, logged: false, version: self.version,
-            events, reported: 0, matched: Vec::new(), size,
+            bits: Default::default(), events, reported: 0, matched: Vec::new(), size,
             topic_limits: [self.limit.subscribe, self.limit.unsubscribe],
             inner: mqtt::MQTTTransaction { msg: msg.into_iter().collect() },
         });
@@ -304,8 +305,10 @@ fn deliver(flow: &mut Flow, dir: usize, ack: Option<u32>, counts: &mut Stats) {
     }
 }
 
-fn emit(flow: &mut Flow, reverse: bool, number: Option<u64>, rules: Selection<'_>,
+fn emit(flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: Selection<'_>,
         counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let number = delivery.map(|v| v.0);
+    let active = delivery.is_none_or(|v| v.1);
     let mut state = flow.mqtt.take().unwrap();
     let dir = usize::from(reverse);
     if state.stopped {
@@ -324,10 +327,11 @@ fn emit(flow: &mut Flow, reverse: bool, number: Option<u64>, rules: Selection<'_
     for (_, rule) in rules.mqtt() {
         if rule.mqtt_frame().is_some() || rule.stream_frame().is_some() || !rule.header.mqtt { continue }
         for tx in state.pending.iter_mut().rev() {
-            if !tx.dirty || tx.reverse != reverse || tx.matched.contains(&rule.sid) ||
+            if !active || !tx.dirty || tx.reverse != reverse || tx.matched.contains(&rule.sid) ||
+                    rule.hook().is_some_and(|min| min > usize::from(tx.complete)) ||
                     !rule.matches_mqtt(flow, tx) { continue }
-            tx.matched.push(rule.sid);
-            if !rule.transaction_alert(flow, reverse, counts, tx.id as usize) { continue }
+            if tx.complete || !rule.plain_hook() { tx.matched.push(rule.sid); }
+            if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
             output.mqtt(Event { flow, number, tx, rule: Some(rule) })?;
         }
     }
@@ -340,7 +344,7 @@ fn emit(flow: &mut Flow, reverse: bool, number: Option<u64>, rules: Selection<'_
     let eof = number.is_none() && reverse;
     let reply = state.frames[1].received != 0;
     for tx in &mut state.pending {
-        if tx.reverse == reverse { tx.dirty = false; }
+        if active && tx.reverse == reverse { tx.dirty = false; }
         for name in &tx.events[tx.reported..] {
             output.anomaly(flow, number, reverse, "mqtt", name, tx.id as usize)?;
         }
@@ -365,7 +369,7 @@ fn emit(flow: &mut Flow, reverse: bool, number: Option<u64>, rules: Selection<'_
 pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
                      rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     if flow.mqtt.as_ref().is_some_and(|s| s.stopped()) {
-        return emit(flow, reverse, Some(counts.packets), rules, counts, output)
+        return emit(flow, reverse, Some((counts.packets, true)), rules, counts, output)
     }
     let dir = usize::from(reverse);
     let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
@@ -384,7 +388,10 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     let state = flow.mqtt.as_mut().unwrap();
     state.guess_tx = replay.guess_tx;
     state.retired = None;
-    let result = emit(flow, reverse, Some(counts.packets), rules, counts, output);
+    // An inline ACK alone cannot deliver the transaction updated
+    // by a reply. Keep that update pending for the next message or EOF.
+    let active = !replay.inline || !packet.payload.is_empty() || flow.state() == "closed";
+    let result = emit(flow, reverse, Some((counts.packets, active)), rules, counts, output);
     if packet.header[13] & 1 != 0 {
         flow.mqtt.as_mut().unwrap().frames[dir].fin = true;
     }

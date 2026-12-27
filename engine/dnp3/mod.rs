@@ -81,7 +81,6 @@ pub enum Field {
     Object(u8, u8),
     Indicators(DetectUintData<u16>),
     Event(String),
-    DataAt(usize, bool),
 }
 
 // StringParseUint8 uses strict base-zero conversion. Leading whitespace
@@ -133,7 +132,6 @@ impl Field {
             Self::Indicators(c) => !tx.is_request && detect_match_uint(c, iin),
             Self::Event(name) => tx.events.iter().any(|e| e.name() == name ||
                 (name == "MAX_POINTS_PER_OBJECT" && e.name() == "TOO_MANY_POINTS")),
-            Self::DataAt(n, inverted) => (tx.buffer.len() > *n) != *inverted,
         }
     }
 }
@@ -219,10 +217,12 @@ impl State {
                counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         let mut release = Vec::new();
         for tx in &mut self.parser.transactions {
-            if !tx.done && !tx.flood_done { continue }
+            let finished = tx.done || tx.flood_done;
+            let inspect = tx.is_request != reverse || wire.is_none();
+            if !finished && (!inspect || tx.buffer.len() <= tx.inspected) { continue }
             let dir = usize::from(!tx.is_request);
             let payload = &self.payload[dir];
-            if !tx.logged {
+            if finished && !tx.logged {
                 for error in &tx.events {
                     output.anomaly(flow, wire.map(|w| w.number), reverse, "dnp3", error.name(), tx.tx_num as usize - 1)?;
                 }
@@ -231,16 +231,19 @@ impl State {
             // Without inspection rules the logger is the last consumer.
             // A later framing error needs its own transaction even if
             // the parser ran on an ACK from the opposite direction.
-            if tx.is_request != reverse || wire.is_none() || rules.is_empty() {
+            if inspect || rules.is_empty() {
                 for rule in rules {
-                    if !rule.matches_dnp3(flow, tx) { continue }
+                    let key = (rule.gid, rule.sid);
+                    if tx.matched.contains(&key) || !rule.matches_dnp3(flow, tx) { continue }
                     if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Dnp3(tx))) { continue }
+                    if !finished { tx.matched.push(key); }
                     if !rule.transaction_alert(flow, !tx.is_request, counts, (tx.tx_num - 1) as usize) { continue }
                     output.dnp3(Event { flow, tx, wire, rule: Some(rule), payload })?;
                 }
-                release.push(tx.tx_num - 1);
+                tx.inspected = tx.buffer.len();
+                if finished { release.push(tx.tx_num - 1); }
             }
-            tx.logged = true;
+            tx.logged = finished;
         }
         self.retired = None;
         for id in release {

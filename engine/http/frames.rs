@@ -25,11 +25,12 @@ pub(super) struct Side {
     pub(super) updated: bool,
     pub(super) replayed: bool,
     pub(super) base: u64,
-    done: bool,
+    pub(super) done: bool,
     next: usize,
     serial: u64,
     pending: std::collections::BTreeMap<usize, Pending>,
     left: u64,
+    reset_limit: Option<u64>,
 }
 
 struct Pending {
@@ -134,15 +135,36 @@ fn preview(message: &Message, data: &[u8], length: usize, complete: bool,
 }
 
 impl State {
+    // The TCP reset advances sequence tracking without supplying any
+    // more acknowledged input to HTP's final completion callback.
+    pub(crate) fn before_reset(&mut self, progress: &[crate::stream_size::Progress; 2]) {
+        let Some(batch) = &mut self.frames else { return };
+        for (dir, side) in batch.sides.iter_mut().enumerate() {
+            side.reset_limit = progress[dir].isn().zip(progress[1 - dir].last_ack()).map(|(isn, ack)|
+                u64::from(ack.wrapping_sub(isn).saturating_sub(1)));
+        }
+    }
+
     pub(super) fn deliver_frames(&mut self, flow: &mut Flow, dir: usize, trigger: Option<crate::stream::Trigger>,
             rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         let Some(batch) = self.frames.as_mut() else { return Ok(()) };
         let number = trigger.map(|t| t.number);
         let side = &mut batch.sides[dir];
         if side.done { return Ok(()) }
+        if dir == 0 && self.request_probe == super::RequestProbe::Retry &&
+                flow.streams[0].as_ref().is_some_and(|s| s.consumed == 0) {
+            // Detection has not released a request to HTP yet. An ACK
+            // can close the peer without opening a client stream frame.
+            if number.is_none() {
+                if let Some(stream) = &mut flow.streams[0] { stream.take_frame(); }
+                side.done = true;
+            }
+            return Ok(())
+        }
         // The response identified HTTP after the peer had already
         // reset its closed request stream. It has no request frames.
-        if dir == 0 && self.defer_response && self.request_probe == super::RequestProbe::Exhausted {
+        if dir == 0 && self.request_probe == super::RequestProbe::Exhausted &&
+                (self.defer_response || self.reset_eof && self.response_prefix.is_empty()) {
             if let Some(stream) = &mut flow.streams[0] { stream.take_frame(); }
             side.done = true;
             return Ok(())
@@ -220,7 +242,8 @@ impl State {
             if closed && !switched && !self.inline && !message.complete && !flow.gap[dir] && side.base == 0 {
                 // When the final slice closes a body, the callback's
                 // consumed count is relative to the empty EOF input.
-                length = length.min(ack.saturating_sub(offset) as usize);
+                let limit = side.reset_limit.filter(|_| flow.tcp_state == "closed").unwrap_or(ack);
+                length = length.min(limit.saturating_sub(offset) as usize);
             }
             let complete = declared && offset + length as u64 <= received;
             if !complete { oldest.get_or_insert(offset); }
