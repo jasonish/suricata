@@ -854,10 +854,12 @@ impl State {
         #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
         enum Source { Transaction, Section(usize), Stream }
         let mut alerts = Vec::new();
+        let mut overflow = 0;
         let limit = self.alert_limit.unwrap_or(15);
         let mut queue = |candidate, counts: &mut Stats| {
             let index = alerts.partition_point(|item| *item <= candidate);
             if alerts.len() == limit {
+                overflow += 1;
                 counts.overflow += 1;
                 if index == alerts.len() { return }
                 alerts.pop();
@@ -996,8 +998,14 @@ impl State {
                 }
             }
         }
+        if delivery.is_some() { flow.app_alerts.overflow += overflow; }
         for (rank, std::cmp::Reverse(id), dir, source) in alerts {
-            if delivery.is_some() { flow.app_alerts.rendered.push(rank); }
+            if delivery.is_some() {
+                // Transfer the charge from the local transaction queue
+                // to the packet shared with other inspection passes.
+                counts.alerts -= 1;
+                if !flow.record_alert(rank, dir != 0, counts) { continue }
+            }
             // The one-based ID published by the frame API is also the
             // zero-based index passed to the EVE enrichment lookup.
             let rule = &rules.rules[rank];

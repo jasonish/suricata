@@ -366,8 +366,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
             let drop = counts.ips && action == crate::rules::Action::Drop;
             if mixed && inspect_rules.defer_dns_alert(rank, drop, counts) {
                 // A deferred DNS record already has a packet queue entry.
-                let rendered = flow.app_alerts.rendered.pop();
-                debug_assert_eq!(rendered, Some(rank));
+                flow.app_alerts.defer(rank);
                 continue
             }
             output.alert(Alert { datagram: None, timestamp_carry: flow.packet_carry, reject: None, pre_flow: None, packet_vars: None, time, frame, link, reassembled, packet: &packet, number: counts.packets,

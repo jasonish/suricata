@@ -727,6 +727,7 @@ pub struct AlertQueue {
     pub(crate) datagram: Option<DatagramTx>,
     limit: usize,
     items: Vec<QueuedAlert>,
+    overflow: u64,
     pub one_direction_http: Option<bool>,
     pub http_anomalies: Vec<(usize, bool, &'static str)>,
     pub http_transactions: Vec<(usize, bool)>,
@@ -741,7 +742,7 @@ pub struct AlertQueue {
 
 impl AlertQueue {
     pub fn new(limit: usize) -> Self {
-        Self { datagram: None, limit, items: Vec::new(), one_direction_http: None, http_anomalies: Vec::new(), http_transactions: Vec::new(), log_tls: false, files: Vec::new(), app_drop: None, app_pass: None, passive_drop: false, dns_logs: Vec::new(), host_updates: Vec::new() }
+        Self { datagram: None, limit, items: Vec::new(), overflow: 0, one_direction_http: None, http_anomalies: Vec::new(), http_transactions: Vec::new(), log_tls: false, files: Vec::new(), app_drop: None, app_pass: None, passive_drop: false, dns_logs: Vec::new(), host_updates: Vec::new() }
     }
 
     fn emit_app_logs(&mut self, flow: &mut Flow, rules: &[Rule], output: &mut impl Sink, counts: &mut Stats) -> io::Result<()> {
@@ -812,21 +813,27 @@ impl AlertQueue {
         self.insert(QueuedAlert { rank, blocked: false, source: AlertSource::Raw }, stats);
     }
 
-    fn merge_rendered(&mut self, rendered: &[usize], rules: &[Rule], stats: &mut Stats,
+    fn merge_rendered(&mut self, rendered: Option<&crate::hooks::Rendered>, rules: &[Rule], stats: &mut Stats,
                       pass: Option<usize>) -> Option<AlertOrder> {
         if let Some(rank) = pass {
             let before = self.items.len();
             self.items.retain(|item| item.rank <= rank);
             stats.alerts -= (before - self.items.len()) as u64;
         }
-        if rendered.is_empty() || pass.is_none() && self.items.is_empty() && rendered.len() <= self.limit {
+        let rendered = rendered?;
+        if rendered.displaced.is_empty() && (rendered.ranks.is_empty() ||
+                pass.is_none() && self.items.is_empty() && rendered.ranks.len() == 1) {
             return None
         }
         // The parser already charged each rendered alert. Reinsert it
         // into the packet queue without repeating actions or side effects.
         let mut order = AlertOrder::default();
-        stats.alerts -= rendered.len() as u64;
-        for &rank in rendered {
+        for &rank in &rendered.displaced {
+            let rule = &rules[rank];
+            order.signatures.insert((rule.gid, rule.sid), (rank, 0));
+        }
+        stats.alerts -= rendered.ranks.len() as u64;
+        for &rank in &rendered.ranks {
             let rule = &rules[rank];
             order.signatures.insert((rule.gid, rule.sid), (rank, 0));
             if pass.is_none_or(|end| rank <= end) {
@@ -849,6 +856,7 @@ impl AlertQueue {
         };
         let index = self.items.partition_point(|item| key(item) <= key(&alert));
         if self.items.len() == self.limit {
+            self.overflow += 1;
             stats.overflow += 1;
             if index == self.limit { return }
             self.items.pop();
@@ -2140,7 +2148,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
             }
             alerts.items.clear();
-            let overflow_before = counts.overflow;
+            alerts.overflow = 0;
             let visible_before = counts.file_alerts();
             alerts.one_direction_http = None;
             alerts.http_anomalies.clear();
@@ -3430,7 +3438,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             } else {
                 crate::rules::PacketInspection::All
             };
-            let mut packet_pass = None;
+            // A pass can be discovered after another parser has
+            // finished its alert records. Apply it to those records too.
+            let mut packet_pass = alerts.app_pass.filter(|_| firewall.is_none());
             for (index, rule) in selected.packet_candidates(&packet, reverse, inspection, &mut payload_candidates) {
                 if alerts.app_pass.is_some_and(|rank| index >= rank) { break }
                 if tracked.as_ref().is_some_and(|(flow, _)| flow.http2.as_ref().is_some_and(|state| state.passive_drop)) { break }
@@ -3571,15 +3581,17 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
             }
             let order = tracked.as_mut().and_then(|(flow, _)| {
-                let rendered = &flow.app_alerts.rendered;
-                let order = alerts.merge_rendered(rendered, rules, &mut counts, packet_pass);
+                let rendered = flow.app_alerts.rendered.take();
+                let order = alerts.merge_rendered(rendered.as_deref(), rules, &mut counts, packet_pass);
                 if packet_pass.is_some() {
                     // A pass ends the alert walk before lower priority
                     // matches can count toward the packet's alert limit.
                     // A protocol switch can flush its own synthetic
                     // packets before the wire signature pass.
                     flow.alerted = alerted_before || counts.file_alerts() > visible_before;
-                    if alerts.items.len() < alerts.limit { counts.overflow = overflow_before; }
+                    if alerts.items.len() < alerts.limit {
+                        counts.overflow -= alerts.overflow + flow.app_alerts.overflow;
+                    }
                 }
                 order
             });
@@ -3992,7 +4004,8 @@ mod tests {
         let mut queue = AlertQueue::new(2);
         let mut stats = Stats { alerts: 2, ..Default::default() };
         queue.push(0, false, None, &mut stats);
-        let plan = queue.merge_rendered(&[1, 1], &rules, &mut stats, None).unwrap();
+        let rendered = crate::hooks::Rendered { ranks: vec![1, 1], ..Default::default() };
+        let plan = queue.merge_rendered(Some(&rendered), &rules, &mut stats, None).unwrap();
         assert_eq!((stats.alerts, stats.overflow), (2, 1));
         // Both outputs use the same selection. A non-alert record is
         // never counted against the limit.
@@ -4005,6 +4018,25 @@ mod tests {
     }
 
     #[test]
+    fn later_frame_replaces_one_of_two_rendered_matches() {
+        let rules = [1, 2].map(|sid| Rule::parse(&format!(
+            "alert tcp any any -> any any (dsize:>0; sid:{sid};)")).unwrap());
+        let mut stats = Stats::default();
+        let mut packet = crate::hooks::Alerts::default();
+        packet.reset();
+        for rank in [1, 1, 0] {
+            assert!(packet.render(rank, false, 2, &mut stats));
+        }
+        let mut queue = AlertQueue::new(2);
+        let plan = queue.merge_rendered(packet.rendered.as_deref(), &rules, &mut stats, None).unwrap();
+        assert_eq!((stats.alerts, stats.overflow), (2, 1));
+        let mut logs = vec![(2, 0, 2), (2, 0, 1), (1, 0, 0)];
+        plan.apply(&mut logs, |(sid, rank, _)| Some(((1, *sid), rank)));
+        logs.sort_by_key(|entry| entry.1);
+        assert_eq!(logs, [(1, 0, 0), (2, 1, 2)]);
+    }
+
+    #[test]
     fn packet_pass_stops_lower_ranked_buffered_alerts() {
         let rules = [1, 2, 3].map(|sid| Rule::parse(&format!(
             "alert tcp any any -> any any (dsize:>0; sid:{sid};)")).unwrap());
@@ -4012,7 +4044,8 @@ mod tests {
         let mut stats = Stats { alerts: 1, ..Default::default() };
         queue.push(0, false, None, &mut stats);
         queue.raw(2, &mut stats);
-        let plan = queue.merge_rendered(&[2], &rules, &mut stats, Some(1)).unwrap();
+        let rendered = crate::hooks::Rendered { ranks: vec![2], ..Default::default() };
+        let plan = queue.merge_rendered(Some(&rendered), &rules, &mut stats, Some(1)).unwrap();
         assert_eq!((stats.alerts, stats.overflow), (1, 0));
         let mut logs = vec![(3, 0), (1, 0)];
         plan.apply(&mut logs, |(sid, rank)| Some(((1, *sid), rank)));

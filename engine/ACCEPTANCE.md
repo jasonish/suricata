@@ -4019,3 +4019,17 @@ The 41 FTP inputs matched in both modes with logging and with a stream
 size signature. The extended check matched 1,280 flows, 1,016 FTP and
 336 SMTP records, 1,028 alerts, 1,502 frames, 864 anomalies and the
 selected counters. The upgrade, paired and SMTP shutdown checks passed.
+
+### 2026-12-27 · Mixed application signatures (v2447)
+
+Interleave different transaction, frame and hook rules on each shared
+fixture in check_alert_queue.py. The first run on a8eb2564cf found
+173 ordering or selection differences in 1,488 alert comparisons.
+The initial ordering fix left 70 packet pass differences in the 1,488
+action comparisons. An application pass can arrive after a different
+inspection pass has already rendered records. Apply the cutoff to
+those records and retain the overflow count of any independent
+synthetic packets. The new run matched all 4,640 combined comparisons,
+82,233 overflows and 169,083 fast alerts. A separate large SIP record
+test with EVE packet data enabled still exposed premature writes above
+the 1 MiB delivery buffer. Run it separately when checking that bound.

@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Frame and transaction alert priority
+
+- FTP timeout correction ebde67b4d7 passed 5,786 frame replays from
+  implicit frames through the size checks, covering 1,427,183 records.
+- Allow later application matches to replace lower priority records.
+  Keep the selected ranks bounded by packet-alert-max and account for
+  passes within the current packet. The expanded test matched 4,640
+  comparisons and 82,233 overflows. All 5,071 Rust tests and strict
+  Clippy passed. Address early delivery of large EVE groups next.
+
 ### 2026-12-27 · FTP timeout frame order
 
 The v2438 comparison passed the two 3,073-case SV runs then stopped

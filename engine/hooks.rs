@@ -103,15 +103,39 @@ impl Transaction {
     pub(crate) fn finished(&self) -> bool { self.done == [true; 2] }
 }
 
-/// Dedicated transaction loggers emit in rule order. Track slots on the
-/// current packet, including separate pseudo packets for the two EOF
-/// directions. Rule actions and side effects run before this check.
+/// Some parsers release their transactions before packet inspection
+/// finishes. Keep at most packet-alert-max ranks and remember which
+/// signatures have records to discard when a later pass displaces them.
+#[derive(Default)]
+pub(crate) struct Rendered {
+    pub ranks: Vec<usize>,
+    pub displaced: std::collections::BTreeSet<usize>,
+}
+
+impl Rendered {
+    fn insert(&mut self, rank: usize, limit: usize, counts: &mut crate::driver::Stats) -> bool {
+        let pos = self.ranks.partition_point(|&prior| prior <= rank);
+        if self.ranks.len() == limit {
+            counts.overflow += 1;
+            if pos == limit { return false }
+            self.displaced.insert(self.ranks.pop().unwrap());
+        } else {
+            counts.alerts += 1;
+        }
+        self.ranks.insert(pos, rank);
+        true
+    }
+}
+
+/// Frame and transaction inspection can finish in different orders.
+/// Merge their wire matches before logging. EOF has separate synthetic
+/// packets for the two directions. Rule side effects precede selection.
 #[derive(Default)]
 pub(crate) struct Alerts {
     used: [u8; 2],
-    // Some application loggers borrow a transaction that the parser
-    // retires before packet rules run. Keep its rank, not the transaction.
-    pub(crate) rendered: Vec<usize>,
+    wire: bool,
+    pub(crate) rendered: Option<Box<Rendered>>,
+    pub(crate) overflow: u64,
     // Rate filters change the action on a match without modifying the
     // shared signature. Deferred HTTP records also need the transaction.
     rates: Vec<(usize, Option<usize>, crate::rules::Action)>,
@@ -119,8 +143,10 @@ pub(crate) struct Alerts {
 
 impl Alerts {
     pub(crate) fn reset(&mut self) {
+        self.wire = true;
         self.used = [0; 2];
-        self.rendered.clear();
+        self.rendered = None;
+        self.overflow = 0;
         self.rates.clear();
     }
 
@@ -142,7 +168,24 @@ impl Alerts {
         self.rates.iter().any(|&(i, _, action)| i == rank && action == crate::rules::Action::Drop)
     }
 
-    pub(crate) fn record(&mut self, reverse: bool, limit: u8, counts: &mut crate::driver::Stats) -> bool {
+    pub(crate) fn render(&mut self, rank: usize, reverse: bool, limit: u8,
+                         counts: &mut crate::driver::Stats) -> bool {
+        if !self.wire { return self.record(reverse, limit, counts) }
+        let queue = self.rendered.get_or_insert_with(Default::default);
+        let before = counts.overflow;
+        let accepted = queue.insert(rank, limit.into(), counts);
+        self.overflow += counts.overflow - before;
+        accepted
+    }
+
+    pub(crate) fn defer(&mut self, rank: usize) {
+        if let Some(queue) = &mut self.rendered {
+            let index = queue.ranks.binary_search(&rank).expect("just rendered");
+            queue.ranks.remove(index);
+        }
+    }
+
+    fn record(&mut self, reverse: bool, limit: u8, counts: &mut crate::driver::Stats) -> bool {
         let used = &mut self.used[usize::from(reverse)];
         if *used >= limit {
             counts.overflow += 1;
@@ -196,6 +239,24 @@ mod tests {
         session.parsed(1);
         assert!(session.deliver(1));
         assert!(!session.deliver(0));
+    }
+
+    #[test]
+    fn frame_pass_can_displace_transaction_matches_on_the_wire() {
+        let mut packet = Alerts::default();
+        let mut counts = crate::driver::Stats::default();
+        packet.reset();
+        for rank in [7, 7, 8, 5, 6, 1] {
+            assert_eq!(packet.render(rank, rank % 2 == 0, 2, &mut counts), rank != 8);
+            assert!(packet.rendered.as_ref().unwrap().ranks.len() <= 2);
+        }
+        let queue = packet.rendered.as_ref().unwrap();
+        assert_eq!(queue.ranks, [1, 5]);
+        assert_eq!(queue.displaced.iter().copied().collect::<Vec<_>>(), [6, 7]);
+        assert_eq!((counts.alerts, counts.overflow, packet.overflow), (2, 4, 4));
+        packet.reset();
+        assert!(packet.rendered.is_none());
+        assert_eq!(packet.overflow, 0);
     }
 
     #[test]

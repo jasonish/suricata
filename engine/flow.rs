@@ -463,8 +463,7 @@ impl Flow {
     }
 
     pub(crate) fn record_alert(&mut self, rank: usize, reverse: bool, counts: &mut crate::driver::Stats) -> bool {
-        if !self.app_alerts.record(reverse, self.alert_limit, counts) { return false }
-        self.app_alerts.rendered.push(rank);
+        if !self.app_alerts.render(rank, reverse, self.alert_limit, counts) { return false }
         self.alerted = true;
         true
     }

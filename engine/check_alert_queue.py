@@ -1,6 +1,7 @@
 """Compare packet and application matches sharing a bounded alert queue."""
 from concurrent.futures import ThreadPoolExecutor
-from itertools import chain, product
+from collections import defaultdict
+from itertools import chain, permutations, product
 from pathlib import Path
 import sys
 import tempfile
@@ -31,6 +32,31 @@ def groups(proto, label, predicate):
         yield 2, True, transaction(1, action) + packet(2) + transaction(3) + packet(4)
 
 
+def comparisons():
+    fields = defaultdict(list)
+    for proto, label, tests in chain(actions.HTTP, actions.APPLICATIONS, actions.HOOKS, actions.FRAMES):
+        for group, inline in product(groups(proto, label, tests[0]), (False, True)):
+            yield proto, label, *group, inline
+        for test in tests:
+            if (proto, test) not in fields[label]:
+                fields[label].append((proto, test))
+
+    # A frame and a transaction may reach the same logger in either
+    # order. Interleave their signature ranks across the queue cutoff.
+    for label, pairs in fields.items():
+        for (first, one), (second, two) in permutations(pairs, 2):
+            for action in ("alert", "pass:packet", "drop:packet"):
+                text = (
+                    f"{action} {first} any any -> any any ({one} sid:1;)\n"
+                    f"alert {second} any any -> any any ({two} sid:2;)\n"
+                    f"alert {first} any any -> any any ({one} sid:3;)\n"
+                    f"alert {second} any any -> any any ({two} sid:4;)\n"
+                )
+                limits = (1, 2, 3, 4) if action == "alert" else (1, 4)
+                for limit, inline in product(limits, (False, True)):
+                    yield first, label, limit, True, text, inline
+
+
 def replay(binary, out, capture, rules, inline):
     rows = run_capture(binary, out, capture, rules, inline)
     stats = next(row["stats"] for row in reversed(rows) if "stats" in row)
@@ -48,10 +74,7 @@ def check(reference, rust):
         captures = capture_paths(root)
         for label in ("smb2-named-pipe-unicode", "smb3-01"):
             captures[label] = Path("../../verify/master/tests") / label / "input.pcap"
-        jobs = []
-        for proto, label, fields in chain(actions.HTTP, actions.APPLICATIONS, actions.HOOKS, actions.FRAMES):
-            jobs.extend((proto, label, *group, inline)
-                        for group, inline in product(groups(proto, label, fields[0]), (False, True)))
+        jobs = list(comparisons())
 
         def compare(job):
             proto, label, limit, verdict, text, inline = job
