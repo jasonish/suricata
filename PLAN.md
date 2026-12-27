@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · TCP probe registration and one-sided delivery
+
+Use configured TCP ports for IMAP and MQTT. Keep the separate IMAP
+banner and CAPABILITY patterns. Release probe storage in detection-only
+mode. Resolve one-sided TCP counts at the peer probe or EOF and preserve
+wire versus timeout delivery on SMTP, MQTT and SSH. DNS query direction
+wins over the source port on UDP pickup. The expanded port check matched
+2,056 pairs. Replaying 1,829 inputs in both modes introduced no new
+record differences apart from IKE payload order.
+
 ### 2026-12-27 · Local alert syslog
 
 - Restore the legacy Unix alert destination with its deprecation

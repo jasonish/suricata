@@ -188,7 +188,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         state.guess_tx = replay.guess_tx;
         Box::new(state)
     });
-    if !settings.ports.parse { state.stopped = true; }
+    if !settings.ports.parse {
+        flow.finish_probe();
+        state.stopped = true;
+    }
     if !state.stopped {
         if let Some(depth) = settings.depth {
             flow.streams[usize::from(reverse)].get_or_insert_with(|| Box::new(replay.budget.stream())).file_depth(Some(depth));

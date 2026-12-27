@@ -483,8 +483,13 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     let dir = usize::from(reverse);
     let number = Some(counts.packets);
     if flow.sip.is_none() {
-        counts.sip_flows[usize::from(flow.proto == Protocol::Tcp)] += 1;
-        let mode = replay.sip[usize::from(flow.proto == Protocol::Tcp)];
+        let transport = usize::from(flow.proto == Protocol::Tcp);
+        let mode = replay.sip[transport];
+        if flow.proto == Protocol::Tcp && mode == crate::config::ParserMode::Parse {
+            flow.detection.defer_counter(crate::app_proto::App::Sip);
+        } else {
+            counts.sip_flows[transport] += 1;
+        }
         let stream = flow.proto == Protocol::Tcp && (replay.log_frames ||
             rules.rules.iter().any(|r| r.stream_frame() == Some("sip")));
         let capture = replay.log_frames || rules.sip().any(|r| r.sip_frame().is_some());

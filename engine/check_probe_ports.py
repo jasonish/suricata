@@ -20,11 +20,16 @@ stats: {enabled: yes}
 outputs:
   - eve-log:
       enabled: yes
-      types: [alert,frame,anomaly,ldap,rdp,nfs,enip,rfb,flow,stats]
+      types: [alert,frame,anomaly,ldap,rdp,nfs,enip,rfb,imap,mqtt,smtp,pop3,modbus,ssh,sip,dns,llmnr,flow,stats]
 """
 DEFAULTS = {"ldap": (389, 3268), "nfs": (2049,), "enip": (44818,),
-            "rfb": (5900,), "rdp": (3389,), "ntp": (123,), "tftp": (69,)}
-TRANSPORTS = {"rfb": ("tcp",), "rdp": ("tcp",), "ntp": ("udp",), "tftp": ("udp",)}
+            "rfb": (5900,), "rdp": (3389,), "ntp": (123,), "tftp": (69,),
+            "imap": (143,), "mqtt": (1883,), "smtp": (25,), "pop3": (110,),
+            "telnet": (23,), "modbus": (502,), "ssh": (22,), "sip": (5060,),
+            "dns": (53,), "llmnr": (5355,)}
+TCP_ONLY = ("rfb", "rdp", "imap", "mqtt", "smtp", "pop3", "telnet", "modbus", "ssh")
+TRANSPORTS = {app: ("tcp",) for app in TCP_ONLY}
+TRANSPORTS.update({"ntp": ("udp",), "tftp": ("udp",)})
 OPTIONS = {
     "default": {},
     "destination": {"dp": "19002"},
@@ -57,12 +62,16 @@ CLOSE = {
 }
 
 
-def fixture(path, app, transport, end, server_first):
+def fixture(path, app, transport, end, server_first, payload=None):
     # LDAP Unbind, NFSv3 GETATTR, ENIP ListServices, RFB protocol version
     # and TPKT with an X.224 connection request.
     rpc = struct.pack(">12I", 1, 0, 2, 100003, 3, 1, 0, 0, 0, 0, 4, 1)
     if transport == "tcp":
         rpc = struct.pack(">I", 0x80000000 | len(rpc)) + rpc
+    query = struct.pack(">6H", 0x1234, 0 if app == "llmnr" else 0x100, 1, 0, 0, 0)
+    query += b"\x07example\x03org\x00\x00\x01\x00\x01"
+    if transport == "tcp":
+        query = struct.pack(">H", len(query)) + query
     request = {
         "ldap": bytes.fromhex("30 05 02 01 03 42 00"),
         "nfs": rpc,
@@ -71,7 +80,19 @@ def fixture(path, app, transport, end, server_first):
         "enip": struct.pack("<H", 4) + bytes(22),
         "rfb": b"RFB 003.008\n",
         "rdp": bytes.fromhex("03 00 00 0b 06 e0 00 00 00 00 00"),
+        "imap": b"1 CAPABILITY\r\n",
+        "mqtt": b"\x10\x0e\x00\x04MQTT\x04\x02\x00\x3c\x00\x02sv",
+        "pop3": b"CAPA\r\n",
+        "smtp": b"EHLO example.org\r\n",
+        "modbus": bytes.fromhex("00 01 00 00 00 06 01 03 00 00 00 01"),
+        "telnet": b"\xff\xfd\x03",
+        "ssh": b"SSH-2.0-Example\r\n",
+        "sip": b"OPTIONS sip:example.org SIP/2.0\r\nContent-Length: 0\r\n\r\n",
+        "dns": query,
+        "llmnr": query,
     }[app]
+    if payload is not None:
+        request = payload
     ports = tuple(range(19000, 19005)) + DEFAULTS[app]
     with path.open("wb") as stream:
         stream.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
@@ -139,6 +160,31 @@ def check_snmp(reference, rust, root, totals):
     return len(options) * 2
 
 
+def check_prefixes(reference, rust, root, totals):
+    # A successful port-independent IMAP probe must fit in the first
+    # 17 bytes. A complete MQTT PINGREQ has no pending reply at EOF.
+    (root / "check.yaml").write_text(CONFIG)
+    pairs = 0
+    for app, payload, off_port in (
+        ("imap", b"AB1234 CAPABILITY\r\n", True),
+        ("imap", b"AB12345 CAPABILITY\r\n", False),
+        ("imap", b"1 CAPABILITY\r\n2 NOOP\r\n", True),
+        ("mqtt", b"\xc0\x00", False),
+    ):
+        for end in CLOSE:
+            ports = fixture(root / "input.pcap", app, "tcp", end, False, payload)
+            for inline in (False, True):
+                name = f"{app}-probe-{pairs}-{end}-{inline}"
+                args = arguments(app, "tcp", {}, "no", inline)
+                counts, events = compare_replay(reference, rust, root, name, args)
+                matched = {e["dest_port"] for e in events if e["event_type"] == "flow"
+                           and e.get("app_proto") == app}
+                assert matched == set(ports if off_port else DEFAULTS[app]), (name, matched)
+                totals.update(counts)
+                pairs += 1
+    return pairs
+
+
 def check(reference, rust):
     totals = Counter()
     pairs = 0
@@ -147,6 +193,7 @@ def check(reference, rust):
         (root / "test.yaml").write_text("{}\n")
         (root / "test.rules").touch()
         pairs += check_snmp(reference, rust, root, totals)
+        pairs += check_prefixes(reference, rust, root, totals)
         for app in DEFAULTS:
             for transport in TRANSPORTS.get(app, ("tcp", "udp")):
                 other = "udp" if transport == "tcp" else "tcp"

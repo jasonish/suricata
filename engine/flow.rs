@@ -841,7 +841,7 @@ impl Policy {
         let log_frames = config.iter().any(|(k,v)| k.contains(".eve-log.types.") &&
             ((k.ends_with(".frame.enabled") && matches!(v.as_str(), "yes" | "true")) ||
                 (v == "frame" && !config.contains_key(&format!("{k}.frame.enabled")))));
-        let mqtt_limit = if enabled("mqtt") {
+        let mqtt_limit = if crate::config::transports(config, "mqtt")?[1].enabled() {
             let length = match config.get("app-layer.protocols.mqtt.max-msg-length") {
                 Some(value) => match crate::conf::get_memval(value) {
                     Ok(n) => n as u32,
@@ -1247,7 +1247,12 @@ impl Table {
                         self.policy.midstream_policy.permits_pickup()) &&
                     ((dns.response(p, true) &&
                     matches!(p.proto, Protocol::Udp | Protocol::Tcp) && p.ports[0] != p.ports[1] &&
-                    (p.proto == Protocol::Udp || p.payload.is_empty() || {
+                    (p.payload.is_empty() || if p.proto == Protocol::Udp {
+                        // A valid query can originate from a configured service
+                        // port. Its direction takes precedence over the port hint.
+                        let (valid, request, _) = crate::dns::probe::probe(p.payload, p.payload.len());
+                        !(valid && request)
+                    } else {
                         let (valid, request, partial) = crate::dns::probe::probe_tcp(p.payload);
                         (valid && !request) || partial
                     })) || (p.proto == Protocol::Tcp &&

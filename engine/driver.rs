@@ -1048,12 +1048,14 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         }
     }
     flow.detection.finish_upgrade(replay.inline);
-    // Some inline request-only sessions retire every transaction
-    // before the last ACK. No EOF packet resolves the unused peer.
+    // A reset or inline inspection can retire the last transaction
+    // before the final ACK. With no EOF work, the silent peer never
+    // resolves the pending protocol counter.
     let one_sided = (replay.inline || flow.flags.iter().any(|flags| flags & 4 != 0)) &&
-        (flow.ldap.is_some() || flow.rdp.is_some() || flow.rfb.is_some() || flow.pgsql.is_some());
-    let missing_peer = (one_sided || replay.inline && (flow.krb.is_some() || flow.dns.is_some() ||
-        flow.dnp3.is_some())) && !flow.needs_reassembly();
+        (flow.ldap.is_some() || flow.rdp.is_some() || flow.rfb.is_some() || flow.pgsql.is_some() ||
+         flow.dns.is_some() || flow.mqtt.is_some() || flow.sip.is_some() || flow.telnet.is_some());
+    let missing_peer = (one_sided || replay.inline && (flow.krb.is_some() || flow.dnp3.is_some())) &&
+        !flow.needs_reassembly();
     flow.vars.packet = None;
     flow.packet_action = None;
     flow.packet_reject = None;
@@ -2996,7 +2998,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if tls && (!flow.ldap_tls || flow.tls.is_some() || !packet.payload.is_empty()) { crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?; }
                     } else if (probing || flow.pop3.is_some()) && pop3.detect(flow, prefix, *reverse) {
                         crate::pop3::packet(flow, &packet, *reverse, &pop3, &replay, rules, &mut counts, output)?;
-                    } else if imap.enabled && crate::imap::detect(flow, prefix, *reverse) {
+                    } else if imap.enabled && crate::imap::detect(flow, prefix, *reverse,
+                            replay.probes.imap.accepts_midstream(flow, pickup)) {
                         crate::imap::packet(flow, &packet, *reverse, imap, &replay, rules, &mut counts, output)?;
                     } else if smb && (flow.smb.is_some() || (flow.http.is_none() && flow.tls.is_none() &&
                             flow.transactions == 0 && crate::smb::detect(prefix, replay.probes.smb.accepts(flow)))) {
@@ -3008,8 +3011,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if let Some(limit) = mqtt_limit.filter(|_| flow.mqtt.is_some() ||
                             (flow.sip.is_none() && flow.http.is_none() && flow.http2.is_none() && flow.tls.is_none() &&
                             flow.ssh.is_none() && flow.smtp.is_none() && !prefix.is_empty() &&
-                            (replay.probes.mqtt.accepts_midstream(flow, pickup) || crate::mqtt::probe(prefix)))) {
-                        if !replay.detect_only.identify(flow, crate::app_proto::App::Mqtt, &mut counts) {
+                            replay.probes.mqtt.accepts_midstream(flow, pickup) && crate::mqtt::probe(prefix))) {
+                        if replay.detect_only.identify(flow, crate::app_proto::App::Mqtt, &mut counts) {
+                            flow.finish_probe();
+                        } else {
                             if flow.mqtt.is_none() {
                                 flow.mqtt = Some(Box::new(crate::mqtt::State::new(limit, log_frames, rules)));
                                 flow.detection.defer_counter(crate::app_proto::App::Mqtt);

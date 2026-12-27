@@ -164,9 +164,10 @@ impl Settings {
     pub fn load(config: &std::collections::BTreeMap<String, String>) -> anyhow::Result<Self> {
         let get = |key| config.get(&format!("app-layer.protocols.imap.{key}")).map(String::as_str);
         let value = |key, default| get(key).and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(default);
+        let mode = crate::config::transports(config, "imap")?[1];
         Ok(Self {
-            detection_only: get("enabled") == Some("detection-only"),
-            enabled: !matches!(get("enabled"), Some("no" | "false" | "0")),
+            detection_only: mode == crate::config::ParserMode::Detect,
+            enabled: mode.enabled(),
             depth: crate::config::size::protocol_limit(config, "imap.stream-depth", 0)? as usize,
             max_tx: value("max-tx", IMAP_MAX_TX_DEFAULT),
             max_responses: value("max-responses", IMAP_MAX_RESPONSES_DEFAULT),
@@ -174,20 +175,36 @@ impl Settings {
     }
 }
 
-pub fn detect(flow: &Flow, input: &[u8], reverse: bool) -> bool {
+pub fn detect(flow: &Flow, input: &[u8], reverse: bool, registered: bool) -> bool {
     if flow.imap.is_some() { return true }
     if flow.smtp.is_some() || flow.http.is_some() || flow.ssh.is_some() || flow.ftp.is_some() ||
         flow.tls.is_some() || flow.http2.is_some() || flow.smb.is_some() || input.is_empty() { return false }
-    if flow.ports[1] == 143 {
+    if registered {
         return matches!(probe(input, Direction::from_dir(reverse.into())), ProbeResult::Match { flip: false });
     }
     if reverse {
         return [b"* OK ".as_slice(), b"* NO ", b"* BAD ", b"* LIST ", b"* ESEARCH ", b"* STATUS ", b"* FLAGS "]
             .iter().any(|p| input.get(..p.len()).is_some_and(|v| v.eq_ignore_ascii_case(p)));
     }
-    let Some(pos) = input.iter().position(|&b| b == b' ') else { return false };
-    let (tag, rest) = input.split_at(pos);
-    tag.iter().any(u8::is_ascii_digit) && rest.get(..13).is_some_and(|r| r.eq_ignore_ascii_case(b" CAPABILITY\r\n"))
+    capability(input)
+}
+
+// The port-independent client pattern runs once 17 bytes are available.
+// Its entire match must fit in that prefix and the tag must have a digit.
+fn capability(input: &[u8]) -> bool {
+    let Some(prefix) = input.get(..17) else { return false };
+    let Some(pos) = prefix.iter().position(|&b| b == b' ') else { return false };
+    prefix[..pos].iter().any(u8::is_ascii_digit) &&
+        prefix[pos..].get(..11).is_some_and(|r| r.eq_ignore_ascii_case(b" CAPABILITY"))
+}
+
+#[test]
+fn capability_probe_window() {
+    assert!(!capability(b"A1 CAPABILITY\r\n"));
+    assert!(capability(b"A1 capability\r\n2 NOOP\r\n"));
+    assert!(capability(b"AB1234 CAPABILITY\r\n"));
+    assert!(!capability(b"AB12345 CAPABILITY\r\n"));
+    assert!(!capability(b"ABCDEF CAPABILITY\r\n"));
 }
 
 impl ImapTransaction {
@@ -554,6 +571,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
         Box::new(ImapState { max_tx: settings.max_tx, max_responses: settings.max_responses, ..Default::default() })
     });
     if settings.detection_only {
+        flow.finish_probe();
         state.state_data.detection_only = true;
         flow.imap = Some(state);
         return Ok(())

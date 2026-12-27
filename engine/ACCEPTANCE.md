@@ -4187,3 +4187,25 @@ logging for an embedded client. The 176 debug comparisons, 83 engine
 logging sequences, 54 environment checks, 178 registration checks
 and 18 pressure comparisons passed. v2481 passed 5,082 Rust tests
 and strict Clippy.
+
+### TCP probe registration and one-sided delivery · 2026-12-27
+
+Linux x86-64, C release 1699232e2e without ASAN, SV 4419875ec.
+The v2482 and v2484 builds passed the IMAP, MQTT, SMTP, Modbus, POP3,
+Telnet, SSH, SIP, DNS and local DNS groups. The expanded port suite
+matched 2,056 comparisons, 12,488 flows, 9,996 frames and 26,494 ordered
+records. Cases include independent and combined port lists, mixed aliases,
+per-transport parser modes, normal FIN, reset and open sessions. An IMAP
+tag with a digit can match CAPABILITY away from a registered port after
+17 bytes. An MQTT fixed header needs a registered port. The two-byte
+PINGREQ also covers retirement without a pending CONNECT.
+
+The 622 packet and 888 action replays matched 256,040 and 5,979 ordered
+alerts respectively. Also matched 261 transport replays, 3,584 SMTP
+shutdown flows, 34 TCP counter cases, 256 paired transaction flows,
+48 fast and debug comparisons and 24 DNS startup and output checks.
+v2485 passed 5,084 Cargo tests and strict Clippy. Across 1,829 inputs
+per mode the application replay reports in target/recordsapp2485.json
+and target/recordsappips2485.json still flag 28 passive and 26 simulated
+IPS cases. Only IKE payload ordering changed since v2442. The record
+totals remain 174,655 / 174,656 and 191,888 / 191,888 respectively.

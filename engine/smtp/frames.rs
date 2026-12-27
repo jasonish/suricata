@@ -242,7 +242,7 @@ impl State {
             let client = self.frames.client_known && self.request_probe == Some(true) &&
                 delivery.is_some_and(|v| v.0 == 1) && !self.frames.pending[1].is_empty();
             let request = self.request_probe == Some(true) && delivery.is_some_and(|v| v.0 == 0) &&
-                flow.flags[0] & 1 != 0;
+                flow.flags[0] & 5 != 0;
             if !client && !request && !(self.settings.inline && (banner || self.request_probe == Some(true))) {
                 return Ok(())
             }

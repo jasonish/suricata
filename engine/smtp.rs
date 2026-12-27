@@ -1153,7 +1153,10 @@ impl State {
 
 pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
               rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-    if replay.detect_only.identify(flow, crate::app_proto::App::Smtp, counts) { return Ok(()) }
+    if replay.detect_only.identify(flow, crate::app_proto::App::Smtp, counts) {
+        flow.finish_probe();
+        return Ok(())
+    }
     let replay_greeting = flow.smtp.is_none() && !reverse && replay.inline;
     let mut state = flow.smtp.take().unwrap_or_else(|| {
         flow.detection.defer_counter(crate::app_proto::App::Smtp);

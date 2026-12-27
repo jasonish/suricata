@@ -68,8 +68,8 @@ impl Default for Limits {
 }
 
 pub(crate) fn probe(data: &[u8]) -> bool {
-    parser::parse_fixed_header(data).is_ok_and(|(rest, h)| h.message_type == mqtt_message::MQTTTypeCode::CONNECT &&
-        (rest.starts_with(b"\0\x04MQTT") || rest.starts_with(b"\0\x06MQIsdp")))
+    parser::parse_fixed_header(data).is_ok_and(|(_, h)|
+        h.message_type != mqtt_message::MQTTTypeCode::UNASSIGNED && h.qos_level <= 2)
 }
 
 #[derive(Clone, Copy)]
@@ -564,7 +564,7 @@ impl Frames {
         let end = match number {
             None => Some(End::Timeout),
             Some(n) if self.failed => Some(End::ParserError(n)),
-            Some(n) if self.fin && flow.tcp_state == "closed" => Some(End::Ack(n)),
+            Some(n) if (self.fin || flow.flags[dir] & 4 != 0) && flow.tcp_state == "closed" => Some(End::Ack(n)),
             _ => None,
         };
         let mut preview = None;
@@ -606,6 +606,15 @@ impl Frames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_waits_for_the_fixed_header() {
+        assert!(!probe(&[0x10]));
+        assert!(probe(&[0x10, 14]));
+        assert!(probe(&[0xc0, 0]));
+        assert!(!probe(&[0, 0]));
+        assert!(!probe(&[0x36, 0]));
+    }
 
     #[test]
     fn split_and_skip_preserves_next_pdu() {

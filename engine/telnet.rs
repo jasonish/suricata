@@ -169,7 +169,11 @@ impl State {
 pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, parse: bool, replay: &Replay,
               rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     let mut state = flow.telnet.take().unwrap_or_else(|| {
-        counts.telnet_flows += 1;
+        if parse {
+            flow.detection.defer_counter(crate::app_proto::App::Telnet);
+        } else {
+            counts.telnet_flows += 1;
+        }
         Box::new(State { frames: Frames::enabled(replay.log_frames, rules), ..Default::default() })
     });
     if parse {
@@ -192,7 +196,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, parse: bool, repl
             flow.streams[dir].as_ref().is_none_or(|s| s.pending().is_empty());
         let delivery = (counts.packets, closed);
         state.inspect(flow, dir, Some(delivery), rules, counts, output)?;
-    } else { state.stopped = true; }
+    } else {
+        flow.finish_probe();
+        state.stopped = true;
+    }
     flow.telnet = Some(state);
     Ok(())
 }

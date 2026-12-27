@@ -371,9 +371,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             }
         }
     }
-    // Only passive delivery advances the opposite stream at the
-    // final ACK. An incomplete inline handshake waits for EOF.
-    if !replay.inline && flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0) {
+    // The passive final ACK advances both parsers only after both
+    // banners arrived. A single banner waits for the peer at EOF.
+    if !replay.inline && flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0) &&
+            flow.ssh.as_ref().unwrap().sides.iter().all(|s| !s.protocol.is_empty()) {
         flush(flow, Some(counts.packets), output)?;
     }
     Ok(())

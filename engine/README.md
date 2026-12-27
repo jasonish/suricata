@@ -1731,10 +1731,12 @@ The paired verifier also runs the following focused comparisons.
   mode, transport overrides and detection ports. It checks the protocol
   and transaction count of each flow and the ownership and packet
   position of protocol alerts.
-* check_probe_ports.py compares LDAP, ENIP, NFS, RDP, RFB, NTP, SNMP
-  and TFTP events
-  and worker counters with explicit lists, variables, ranges, source
-  and destination aliases, transport overrides and shutdown. A common
+* check_probe_ports.py compares LDAP, ENIP, NFS, RDP, RFB, NTP, SNMP,
+  TFTP, IMAP, MQTT, SMTP, POP3, Telnet, Modbus, SSH, SIP, DNS and LLMNR.
+  It checks events and worker counters with explicit lists, variables,
+  ranges, source and destination aliases, transport overrides and shutdown.
+  The one-sided TCP cases distinguish EOF from the last wire packet.
+  IMAP also has a port-independent 17-byte CAPABILITY probe. A common
   detection-ports node wins over the whole transport-specific node.
   TCP NFS uses 2049 unless midstream pickup is enabled. RFB matches
   its banner in either direction regardless of the configured ports.

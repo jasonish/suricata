@@ -321,6 +321,9 @@ impl Detection {
             App::Mqtt => counts.mqtt_flows += 1,
             App::Krb => counts.krb_flows[1] += 1,
             App::Dns => counts.dns_flows[crate::dns::Kind::Dns.counter(1)] += 1,
+            App::Llmnr => counts.dns_flows[crate::dns::Kind::Llmnr.counter(1)] += 1,
+            App::Sip => counts.sip_flows[1] += 1,
+            App::Telnet => counts.telnet_flows += 1,
             App::Ftp => counts.ftp_flows += 1,
             App::Smtp => counts.smtp_flows += 1,
             App::Dnp3 => counts.dnp3_flows += 1,
@@ -423,6 +426,7 @@ pub struct TcpProbes {
     pub tls: Probe,
     pub smb: Probe,
     pub mqtt: Probe,
+    pub imap: Probe,
     pub smtp: Probe,
     pub pgsql: Probe,
     pub dns: Probe,
@@ -438,7 +442,6 @@ impl TcpProbes {
             // pickup. PP_DONE is only updated by probes in the original
             // direction, or if neither tuple has a registered parser.
             for (name, default) in [
-                ("smtp", "25,465"), ("imap", "143"),
                 ("krb5", "88"), ("pop3", "110"), ("ldap", "389,3268"), ("telnet", "23"),
                 ("nfs", "2049"), ("rdp", "3389"), ("enip", "44818"),
                 ("modbus", ""), ("dnp3", ""),
@@ -453,6 +456,7 @@ impl TcpProbes {
             tls: Probe::load(config, "tls", "tcp", "443")?,
             smb: Probe::load(config, "smb", "tcp", "445")?,
             mqtt: Probe::load(config, "mqtt", "tcp", "1883")?,
+            imap: Probe::load(config, "imap", "tcp", "143")?,
             smtp: Probe::load(config, "smtp", "tcp", "25,465")?,
             pgsql: if crate::config::transports(config, "pgsql")?[1].enabled() {
                 Probe::load(config, "pgsql", "tcp", "5432")?
@@ -471,12 +475,16 @@ impl TcpProbes {
             (midstream || (response >= 10 && !self.dns.pending(flow, response, 14)))
     }
 
+    fn registered(&self) -> impl Iterator<Item = &Probe> {
+        [&self.http2, &self.ftp, &self.dns, &self.smb, &self.mqtt, &self.imap, &self.tls,
+            &self.pgsql, &self.smtp].into_iter().chain(&self.others)
+    }
+
     // A response pattern match reopens the unknown request's probing
     // parsers. With midstream detection enabled they also try the peer
     // direction before releasing the original stream to the parser.
     pub(crate) fn retry_request(&self, flow: &Flow) -> bool {
-        self.midstream && [&self.http2, &self.ftp, &self.dns, &self.smb, &self.mqtt, &self.tls, &self.pgsql].into_iter()
-            .chain(&self.others).any(|probe| probe.accepts(flow))
+        self.midstream && self.registered().any(|probe| probe.accepts(flow))
     }
 
     // With midstream pickup, response detection also tries the
@@ -492,7 +500,7 @@ impl TcpProbes {
         }
         if !flow.session.midstream || flow.syn_ack.is_some() { return true }
         let mut inverse = false;
-        for probe in [&self.http2, &self.ftp, &self.dns, &self.smb, &self.mqtt, &self.tls, &self.pgsql].into_iter().chain(&self.others) {
+        for probe in self.registered() {
             if probe.accepts(flow) { return true }
             inverse |= probe.direction(flow.dst, flow.src, [flow.ports[1], flow.ports[0]]);
         }

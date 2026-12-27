@@ -337,6 +337,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
     });
     let mut ok = true;
     if !settings.ports.parse {
+        flow.finish_probe();
         state.identified[usize::from(reverse)] = true;
     } else if !state.stopped {
         let dir = usize::from(reverse);

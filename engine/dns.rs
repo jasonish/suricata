@@ -287,8 +287,8 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
         // UDP accounts only the first probe of the flow. A reply
         // may select DNS later and still produce parsed transactions.
         if messages[0].0 == 0 && (transport == 1 || flow.packets.iter().sum::<u64>() == 1) {
-            if inline && transport == 1 && kind == Kind::Dns {
-                flow.detection.defer_counter(crate::app_proto::App::Dns);
+            if transport == 1 && matches!(kind, Kind::Dns | Kind::Llmnr) {
+                flow.detection.defer_counter(crate::app_proto::App::dns(kind));
             } else {
                 counts.dns_flows[counter] += 1;
             }
@@ -296,7 +296,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
         // Firewall verdicts can end packet processing before the
         // detection pass. A parsed message in each direction already
         // resolves the pending TCP protocol count.
-        if inline && transport == 1 && kind == Kind::Dns && !state.frames.contains(&0) {
+        if transport == 1 && !state.frames.contains(&0) {
             flow.detection.count_pending(counts);
         }
         counts.dns_tx[counter] += messages.len() as u64;
