@@ -126,7 +126,7 @@ def application_windows(reference, rust, root):
         "nfs4-ooo-read-queue", "nfs4-ooo-write-queue", "smb-length-5786",
         "smb1-ooo-read-queue", "smb1-ooo-write-queue-cnt", "smb1-ooo-write-queue-size",
         "smb1-write-queue-reject-accumulate", "tcp-rst-unacked-stream-09",
-        "tcp-rst-unacked-stream-11", "truncate-applayer-test-01",
+        "tcp-rst-unacked-stream-11", "tcp-rst-unacked-stream-12", "truncate-applayer-test-01",
         "imap-parser-events", "imap-pipelined-responses", "http2-header-rebuild-oom",
         "imap-command-metadata-limit", "ldap-filter-recursion", "pop3",
         "nfs4-partial-request-read-write", "firewall/ruletype-firewall-imap-count-limits",
@@ -137,6 +137,7 @@ def application_windows(reference, rust, root):
     shared = (
         "bug-5392", "file-match-crossed", "ssh-hassh-long-kexinit",
         "http2-compression-bug", "smtp-bug-5989", "imap-line-budget",
+        "rule-hooks/http-body-hook-01",
     )
     configs = []
     for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb"):

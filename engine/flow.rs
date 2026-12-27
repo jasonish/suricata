@@ -249,7 +249,7 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     let parsing = !flow.detection.failed() && !flow.unidentified_tunnel() &&
         !flow.rdp.as_ref().is_some_and(|s| s.stopped) &&
         !flow.mqtt.as_ref().is_some_and(|s| s.stopped());
-    let unread = side.is_some_and(|s| !s.pending().is_empty()) &&
+    let unread = side.is_some_and(|s| s.pending_len(flow.raw.as_deref(), dir) != 0) &&
         (!flow.session.received_reset(1 - dir) || flow.session.reset_pending[dir]);
     // SMTP buffers a tentative server greeting before the port or
     // client probe confirms it. Its bytes still belong to the worker
@@ -281,7 +281,7 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
 impl Flow {
     pub(crate) fn borrow_inline(&self, replay: &crate::driver::Replay, dir: usize) -> bool {
         replay.inline && !replay.firewall && self.session.disable_raw &&
-            !self.session.asynchronous && !self.skip_payload && !self.gap[dir] &&
+            !self.session.asynchronous && !self.session.stopped[dir] && !self.skip_payload &&
             self.urgent.is_none() && !self.tunnel && !replay.log_frames
     }
 
@@ -1566,8 +1566,8 @@ impl Table {
                         _ => flow.tcp_state,
                     };
                     if flags & 4 != 0 && flow.tcp_state == "closed" && before != "closed" {
-                        let pending = flow.streams.each_ref().map(|s|
-                            s.as_ref().is_some_and(|s| !s.pending().is_empty()));
+                        let pending = [0, 1].map(|d| flow.streams[d].as_ref()
+                            .is_some_and(|s| s.pending_len(flow.raw.as_deref(), d) != 0));
                         // The accepted reset advances the peer's ACK
                         // edge below. Save outstanding TLS data first,
                         // including bytes tracked without buffering.

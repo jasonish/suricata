@@ -2740,8 +2740,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     (!flow.skip_payload || flow.tls.is_some() && !flow.bypassed);
                 let different = normalized.is_some() ||
                     stream_events.contains(StreamEvents::REASSEMBLY_OVERLAP_DIFFERENT_DATA);
-                let packet = if tracking && !budget.track_segment(flow, usize::from(*reverse),
-                        &packet, limit, different, &mut counts) {
+                let insert_failed = tracking && !budget.track_segment(flow, sender,
+                    &packet, limit, different, &mut counts);
+                let packet = if insert_failed {
                     flow.progress[sender].discarded();
                     Packet { payload: &[], ..received }
                 } else { received };
@@ -2909,7 +2910,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if !crate::sip::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, tx)? {
                         parser_error = Some("sip_udp");
                     }
-                } else if valid_transport && packet.proto == Protocol::Tcp {
+                // A rejected inline segment cannot release an older
+                // queued run. In passive mode its ACK can still deliver
+                // data to the parser in the opposite direction.
+                } else if valid_transport && packet.proto == Protocol::Tcp &&
+                        !(insert_failed && replay.inline) {
                     let tunneled = flow.tunnel;
                     let upgrading = flow.protocol_change();
                     let flushed = flow.inspection_finished();

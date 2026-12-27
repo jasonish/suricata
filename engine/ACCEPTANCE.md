@@ -4467,3 +4467,19 @@ alerts including 20,603 guessed transactions (target/s2541-*.log).
 The incomplete server probe still matched at 4 KiB. The exploratory
 32 KiB sweep flagged 73 record pairs and 66 counter pairs out of
 2,938, including 19 inline verdicts (target/mid2541.jsonl).
+
+### HTTP gap promotion and inline allocation failures · 2026-12-27
+
+Linux x86_64, SV 4419875ec, C release 1699232e2e. All 5,098 unit
+tests, strict Clippy and 2,022 application window pairs passed,
+covering 988,838 ordered records (target/s2545-segment_pool.log).
+The two new checks cover a peer reset with outstanding HTTP data and
+a body hook spanning a TCP hole. The latter still has a passive gap
+difference. Also matched 16 reassembly declarations, 18 policy
+replays, 47 TCP traces and 76 stream-rule replays. v2541 passed all
+1,990 application action comparisons with 43,648 ordered records.
+
+The v2545 pressure runs each cover 1,469 inputs twice. At 16 KiB
+82 pairs differed on records and 73 on counters including 13 blocked
+counts. At 32 KiB the same measures were 72, 64 and 19. Compare
+target/med2545.jsonl and target/mid2545.jsonl. No ASAN runs.

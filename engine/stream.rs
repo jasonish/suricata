@@ -450,6 +450,50 @@ impl Stream {
         }
     }
 
+    // The raw window already owns any segments beyond this hole.
+    // Nothing can be offered to an aligned parser until the hole is
+    // filled or confirmed by an ACK. Defer copying the queued run.
+    pub(crate) fn wait_for_gap(&mut self, raw: Option<&Inspection>, dir: usize) -> bool {
+        let Some(source) = raw.map(|r| r.side(dir)) else { return false };
+        if source.queued.is_empty() || source.stopped || source.reached || self.stopped ||
+                self.reached || self.capture.is_some() || self.depth != source.depth ||
+                !self.bytes.is_empty() || !self.queued.is_empty() { return false }
+        if self.inline_view { return true }
+        if self.next != source.next || self.consumed != source.consumed + source.bytes.len() as u64 {
+            return false
+        }
+        self.inline_view = true;
+        true
+    }
+
+    pub(crate) fn delivery_stream<'a>(&'a self, raw: Option<&'a Inspection>, dir: usize) -> &'a Stream {
+        self.inline_source(raw, dir).unwrap_or(self)
+    }
+
+    // Once the peer ACK confirms a gap, the bytes before it have been
+    // consumed and acknowledged. Promote the next run in the same
+    // window and advance the parser to its start without copying it.
+    pub(crate) fn resume_delivery(&mut self, raw: Option<&mut Inspection>, dir: usize,
+                                 edge: u32, discard_prefix: bool) -> Option<usize> {
+        if !self.inline_view {
+            return if discard_prefix { self.resume_line_gap(edge) }
+                else { self.resume_gap(edge).or_else(|| self.partial_gap(edge)) }
+        }
+        let side = &mut raw?.sides[dir];
+        if self.next != side.stream.next { return None }
+        let gap = side.stream.gap_distance(edge)?;
+        let start = self.consumed + gap as u64;
+        side.stream.advance_to(start);
+        if side.stream.stopped { self.stop(); return None }
+        side.base = start as usize;
+        side.inline_end = None;
+        side.scanned = 0;
+        side.shared = 0;
+        self.next = side.stream.base_seq();
+        self.consumed = start;
+        Some(gap)
+    }
+
     // Join only a contiguous window already held for normalization.
     // Respect the parser's own depth and maximum retained record even
     // when the raw stream would allow a longer record.
@@ -477,8 +521,9 @@ impl Stream {
     pub(crate) fn feed_delivery(&mut self, raw: Option<&Inspection>, dir: usize,
                                ack: Option<u32>, consume: impl FnOnce(&[u8]) -> usize) {
         let source = self.inline_source(raw, dir);
-        self.feed_from(source, ack, consume);
-        if let Some(source) = source.filter(|_| self.inline_view) {
+        self.feed_from(source, ack.filter(|_| source.is_none()), consume);
+        if let Some(source) = source.filter(|_| self.inline_view &&
+                self.pending_len(raw, dir) != 0) {
             self.own_inline(source);
         }
     }
@@ -533,7 +578,7 @@ impl Stream {
         self.queued.is_empty() && !self.reached && !self.stopped
     }
 
-    fn pending_len(&self, raw: Option<&Inspection>, dir: usize) -> usize {
+    pub(crate) fn pending_len(&self, raw: Option<&Inspection>, dir: usize) -> usize {
         self.inline_source(raw, dir).map_or(self.bytes.len(), |source| {
             let offset = self.consumed.saturating_sub(source.consumed);
             source.bytes.len().saturating_sub(offset as usize)
@@ -1588,6 +1633,39 @@ mod tests {
         assert_eq!((side.base, side.scanned), (9, 0));
         assert_eq!(side.stream.pending(), b"def");
         assert_eq!(budget.0.get(), 6);
+    }
+
+    #[test]
+    fn inline_gap_promotes_only_the_acknowledged_run() {
+        let budget = Budget::new(0, 512);
+        let mut raw = Inspection::new(&budget, true, [16; 2]);
+        let mut app = budget.stream();
+        app.expect(100);
+        raw.sides[1].stream.expect(100);
+        raw.sides[1].stream.push(103, b"abc");
+        raw.sides[1].stream.push(110, b"def");
+        let queued = budget.0.get();
+        assert!(app.wait_for_gap(Some(&raw), 1));
+        assert_eq!(app.delivery_stream(Some(&raw), 1).inline_edge(Some(100)), None);
+        app.feed_delivery(Some(&raw), 1, None, |_| panic!("unconfirmed hole"));
+        assert_eq!(budget.0.get(), queued);
+        let edge = app.delivery_stream(Some(&raw), 1).inline_edge(Some(104)).unwrap();
+        assert_eq!(edge, 106);
+        assert_eq!(app.resume_delivery(Some(&mut raw), 1, edge, false), Some(3));
+        app.feed_delivery(Some(&raw), 1, Some(edge), |bytes| {
+            assert_eq!(bytes, b"abc");
+            bytes.len()
+        });
+        assert_eq!(app.resume_delivery(Some(&mut raw), 1, edge, false), None);
+        assert_eq!(app.consumed, 6);
+        assert_eq!(app.resume_delivery(Some(&mut raw), 1, 113, false), Some(4));
+        app.feed_delivery(Some(&raw), 1, Some(113), |bytes| {
+            assert_eq!(bytes, b"def");
+            bytes.len()
+        });
+        assert_eq!(app.consumed, 13);
+        assert!(!app.incomplete());
+        assert_eq!(budget.0.get(), 3);
     }
 
     #[test]

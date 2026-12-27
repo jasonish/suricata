@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · HTTP gap promotion and inline allocation failures
+
+- v2545 keeps out-of-order HTTP runs in the normalization window
+  until an ACK releases them. A failed inline insertion no longer
+  delivers a gap to the parser. Passive ACK handling is unchanged.
+- All 5,098 tests, strict Clippy, 197 startup and 2,022 window checks
+  passed. At 16 KiB the blocked-count difference fell from 15 inputs
+  to 13. Compare numeric allocation and progress counters next.
+
 ### 2026-12-27 · Detect SMTP commands on closing ACKs
 
 - v2541 restores the missing SMTP timeout alert. A client command can

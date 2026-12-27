@@ -1018,9 +1018,11 @@ impl State {
         let peer_reset = flow.tcp_state == "closed" && flow.flags[1 - dir] & 4 != 0;
         let end = if peer_reset && self.inline {
             let ack = flow.progress[1 - dir].last_ack().map(|n| n.wrapping_sub(1));
-            flow.streams[dir].as_ref().and_then(|s| s.inline_edge(ack))
+            flow.streams[dir].as_ref().and_then(|s|
+                s.delivery_stream(flow.raw.as_deref(), dir).inline_edge(ack))
         } else if flow.gap[dir] && !peer_reset {
-            flow.streams[dir].as_ref().and_then(|s| s.queued_end())
+            flow.streams[dir].as_ref().and_then(|s|
+                s.delivery_stream(flow.raw.as_deref(), dir).queued_end())
         } else { None };
         self.process(flow, dir, end);
     }
@@ -1068,10 +1070,8 @@ impl State {
                 // The parser can wait for a response without consuming
                 // the pending request. A confirmed hole still has to
                 // reach it before any subsequent contiguous delivery.
-                let Some(length) = ack.and_then(|n| {
-                    if wait_for_peer { stream.resume_line_gap(n) }
-                    else { stream.resume_gap(n).or_else(|| stream.partial_gap(n)) }
-                }) else { break };
+                let Some(length) = ack.and_then(|n|
+                    stream.resume_delivery(flow.raw.as_deref_mut(), dir, n, wait_for_peer)) else { break };
                 // The detector can report the same leading hole on
                 // several ACKs before HTTP starts consuming the stream.
                 if dir == 0 && self.initial_request_gap && self.delivered_request_gap == 0 {
@@ -1844,8 +1844,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
     let duplicate = !(first_tunnel && replay.inline) && stream.retransmission(packet) &&
         (!reverse || state.next_file >= state.logged || flow.flags[0] & 1 != 0);
     let reset = packet.header[13] & 4 != 0;
-    if !reset {
-        stream.accept_delivery(flow.raw.as_deref(), dir, packet, share && !state.initial_request_gap);
+    let share = share && !state.initial_request_gap && !output.streaming(false);
+    if !reset && !(share && stream.wait_for_gap(flow.raw.as_deref(), dir)) {
+        stream.accept_delivery(flow.raw.as_deref(), dir, packet, share);
     }
     if replay.firewall && replay.inline && output.tcp_trace_enabled() {
         flow.session.before_hook = Some(Box::new((dir, stream.consumed as u32, stream.diagnostics())));
@@ -1884,7 +1885,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         let end = (flow.gap[dir] && flow.urgent.is_some() && !packet.payload.is_empty()).then(||
             u32::from_be_bytes(packet.header[4..8].try_into().unwrap()).wrapping_add(packet.payload.len() as u32));
         let end = end.or_else(|| flow.streams[dir].as_ref().filter(|_| replay.inline)
-            .and_then(|s| s.inline_edge(flow.progress[1-dir].last_ack())));
+            .and_then(|s| s.delivery_stream(flow.raw.as_deref(), dir)
+                .inline_edge(flow.progress[1-dir].last_ack())));
         // A reset from the sender ends its own gapped stream. Deliver
         // queued data and gaps through that end before inspecting the
         // file, without treating the reset as an ACK for the peer.
@@ -2194,7 +2196,8 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
         }
         if !state.closed {
             for (dir, stream) in flow.streams.iter().enumerate() {
-                if stream.as_ref().is_some_and(|s| s.queued_end().is_some()) {
+                if stream.as_ref().is_some_and(|s|
+                        s.delivery_stream(flow.raw.as_deref(), dir).queued_end().is_some()) {
                     state.parser.interrupt_file(dir == 1);
                 }
             }
