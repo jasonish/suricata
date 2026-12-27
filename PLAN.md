@@ -247,6 +247,13 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Local alert syslog
+
+- Restore the legacy Unix alert destination with its deprecation
+  notice, identity, severity, facility, per-packet actions and local
+  socket behavior. The private receiver matched 70 startup and replay
+  pairs. The host syslog service is never part of the test.
+
 ### 2026-12-27 · Frame debug records and pending HTTP/2 data
 
 - All 128 application debug logs now match. Keep pending HTTP/2 frames

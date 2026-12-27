@@ -4167,3 +4167,23 @@ All 39 HTTP/2 SV cases passed with application counters matching in
 tests and strict Clippy. The preceding logger change also matched
 4,640 queue comparisons, 18 pressure cases, 156 IPv6 output pairs,
 the decoder threshold checks and 178 output startup checks.
+
+### Local alert syslog · 2026-12-27
+
+The v2481 comparison on Linux x86_64 used a disposable Unix socket,
+a private /dev and a separate network and PID namespace. Both builds
+ran offline with the same settings. engine/check_alert_syslog.py
+matched 70 pairs and 146 messages with reference 1699232e2e and
+SV 4419875ec. This includes default and explicit identities, all
+registered facilities, every level, invalid settings, both Unix
+socket types, no daemon, disabled output, mixed actions and raw
+Ethernet frames. Validate the timestamp and PID syntax and remove
+those fields before comparing. Compare notices without source file
+and line information. Report a skip on hosts without Linux and
+usable bubblewrap isolation.
+
+The alert logger uses its own socket. It does not change process
+logging for an embedded client. The 176 debug comparisons, 83 engine
+logging sequences, 54 environment checks, 178 registration checks
+and 18 pressure comparisons passed. v2481 passed 5,082 Rust tests
+and strict Clippy.

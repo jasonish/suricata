@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 mod data;
 mod debug;
+#[cfg(unix)]
+mod syslog;
 use debug::Location;
 mod recycle;
 pub(crate) use recycle::Maintenance;
@@ -324,6 +326,12 @@ impl<'a> Outputs<'a> {
                 }
                 continue
             }
+            #[cfg(unix)]
+            if kind == "syslog" {
+                let file = Destination::Syslog(syslog::Writer::open(config, get)?);
+                sinks.push(Box::new(Text::Lines(Lines::new(file, false, &origin))));
+                continue
+            }
             let name = match kind.as_str() {
                 "eve-log" => "eve.json",
                 "fast" => "fast.log",
@@ -339,7 +347,7 @@ impl<'a> Outputs<'a> {
                 let output = if kind == "alert-debug" {
                     Text::Debug(debug::Writer::new(file, compress, !origin.omit_pcap_count, origin.ips))
                 } else {
-                    Text::Fast(Fast { file, compress, ips: origin.ips, pcap: !origin.omit_pcap_count, delivery: Default::default() })
+                    Text::Lines(Lines::new(Destination::Fast(file), compress, &origin))
                 };
                 sinks.push(Box::new(output));
                 continue
@@ -671,8 +679,35 @@ impl Sink for Outputs<'_> {
     }
 }
 
-struct Fast {
-    file: Log,
+enum Destination {
+    Fast(Log),
+    #[cfg(unix)]
+    Syslog(syslog::Writer),
+}
+
+impl Write for Destination {
+    fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Fast(file) => file.write(line),
+            #[cfg(unix)]
+            Self::Syslog(writer) => {
+                writer.record(line);
+                Ok(line.len())
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Fast(file) => file.flush(),
+            #[cfg(unix)]
+            Self::Syslog(_) => Ok(()),
+        }
+    }
+}
+
+struct Lines {
+    file: Destination,
     compress: bool,
     ips: bool,
     pcap: bool,
@@ -730,8 +765,14 @@ impl Sink for Certificates {
     }
 }
 
-impl Fast {
-    fn start(time: DateTime<Utc>, rule: &Rule, blocked: bool) -> io::Result<Vec<u8>> {
+impl Lines {
+    fn new(file: Destination, compress: bool, origin: &Origin) -> Self {
+        Self { file, compress, ips: origin.ips, pcap: !origin.omit_pcap_count, delivery: Default::default() }
+    }
+
+    fn fast(&self) -> bool { matches!(&self.file, Destination::Fast(_)) }
+
+    fn start(&self, time: DateTime<Utc>, rule: &Rule, blocked: bool) -> io::Result<Vec<u8>> {
         let action = match (rule.action, blocked) {
             (Action::Drop, true) => "[Drop] ",
             (Action::Drop, false) => "[wDrop] ",
@@ -739,22 +780,26 @@ impl Fast {
         };
         fn text(s: &str) -> &str { if s.is_empty() { "(null)" } else { s } }
         let mut line = Vec::new();
-        write!(&mut line, "{}  {action}[**] [{}:{}:{}] {} [**] [Classification: {}] [Priority: {}]",
-            crate::eve::fast_time(time), rule.gid, rule.sid, rule.rev,
-            text(&rule.message), text(&rule.category), rule.priority)?;
+        if self.fast() { write!(line, "{}  ", crate::eve::fast_time(time))?; }
+        let marker = if self.fast() { "[**] " } else { "" };
+        write!(&mut line, "{action}{marker}[{}:{}:{}] {} {marker}[Classification: {}] [Priority: {}]",
+            rule.gid, rule.sid, rule.rev, text(&rule.message), text(&rule.category), rule.priority)?;
         Ok(line)
     }
 
     fn finish(&mut self, rule: &Rule, mut line: Vec<u8>) -> io::Result<()> {
-        line.truncate(2047);
+        if self.fast() {
+            line.push(b'\n');
+            line.truncate(2047);
+        }
         self.delivery.packet_record(&mut self.file, 0, 0, Some((rule.gid, rule.sid)), &mut line)
     }
 
     fn write(&mut self, time: DateTime<Utc>, rule: &Rule, blocked: bool, proto: &str,
              addresses: [IpAddr; 2], ports: [u16; 2]) -> io::Result<()> {
         let print = |ip| crate::eve::format_ip(ip, self.compress);
-        let mut line = Self::start(time, rule, blocked)?;
-        writeln!(&mut line, " {{{proto}}} {}:{} -> {}:{}",
+        let mut line = self.start(time, rule, blocked)?;
+        write!(&mut line, " {{{proto}}} {}:{} -> {}:{}",
             print(addresses[0]), ports[0], print(addresses[1]), ports[1])?;
         self.finish(rule, line)
     }
@@ -774,11 +819,16 @@ impl Fast {
         if let Some((src, dst, proto)) = event.endpoints() {
             return self.write(wire.time, rule, event.blocked, &proto, [src, dst], [0; 2])
         }
-        let mut line = Self::start(wire.time, rule, event.blocked)?;
+        let mut line = self.start(wire.time, rule, event.blocked)?;
         write!(line, " [**] [Raw pkt: ")?;
+        // The syslog decoder uses separate 512 and 65 byte C buffers
+        // with a trailing NUL in each. Fast uses one buffer throughout.
+        if !self.fast() { line.truncate(511); }
+        let start = line.len();
         for byte in wire.frame.iter().take(32) { write!(line, "{byte:02X} ")?; }
+        if !self.fast() { line.truncate(start + 64); }
         if self.pcap && wire.number != 0 { write!(line, "] [pcap file packet: {}", wire.number)?; }
-        writeln!(line, "]")?;
+        write!(line, "]")?;
         self.finish(rule, line)
     }
 
@@ -797,7 +847,7 @@ impl Fast {
 }
 
 enum Text {
-    Fast(Fast),
+    Lines(Lines),
     Debug(debug::Writer),
 }
 
@@ -805,7 +855,7 @@ impl Text {
     fn flow_alert(&mut self, flow: &Flow, rule: &Rule, reverse: bool, number: Option<u64>,
             location: Location) -> io::Result<()> {
         match self {
-            Self::Fast(writer) => writer.flow_alert(flow, rule, reverse, number),
+            Self::Lines(writer) => writer.flow_alert(flow, rule, reverse, number),
             Self::Debug(writer) => writer.application(flow, rule, reverse, number, location),
         }
     }
@@ -814,7 +864,7 @@ impl Text {
 impl Sink for Text {
     fn has_pending(&self) -> bool {
         match self {
-            Self::Fast(writer) => writer.delivery.pending(),
+            Self::Lines(writer) => writer.delivery.pending(),
             Self::Debug(writer) => writer.pending(),
         }
     }
@@ -838,14 +888,14 @@ impl Sink for Text {
         // to the drop logger, not a second copy of the signature.
         let Some(rule) = event.rule.filter(|_| !event.dropped) else { return Ok(()) };
         match self {
-            Self::Fast(writer) => writer.decoder(event, rule),
+            Self::Lines(writer) => writer.decoder(event, rule),
             Self::Debug(writer) => writer.decoder(event, rule),
         }
     }
 
     fn order_alerts(&mut self, order: &crate::driver::AlertOrder) -> io::Result<()> {
         match self {
-            Self::Fast(writer) => writer.delivery.order_alerts(order),
+            Self::Lines(writer) => writer.delivery.order_alerts(order),
             Self::Debug(writer) => writer.order(order),
         }
         Ok(())
@@ -853,7 +903,11 @@ impl Sink for Text {
 
     fn complete_packet(&mut self) -> io::Result<()> {
         match self {
-            Self::Fast(writer) => writer.delivery.complete(&mut writer.file),
+            Self::Lines(writer) => {
+                #[cfg(unix)]
+                if let Destination::Syslog(log) = &mut writer.file { log.begin_packet(); }
+                writer.delivery.complete(&mut writer.file)
+            },
             Self::Debug(writer) => writer.complete(),
         }
     }
@@ -1055,7 +1109,7 @@ impl Sink for Text {
     fn alert(&mut self, item: Alert<'_>) -> io::Result<()> {
         match self {
             Self::Debug(writer) => writer.alert(item),
-            Self::Fast(writer) => writer.packet(item.time, item.rule, item.blocked, item.packet),
+            Self::Lines(writer) => writer.packet(item.time, item.rule, item.blocked, item.packet),
         }
     }
 
@@ -1064,7 +1118,7 @@ impl Sink for Text {
     fn flush(&mut self) -> io::Result<()> {
         self.complete_packet()?;
         match self {
-            Self::Fast(writer) => writer.file.flush(),
+            Self::Lines(writer) => writer.file.flush(),
             Self::Debug(writer) => writer.file.flush(),
         }
     }

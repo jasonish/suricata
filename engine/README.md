@@ -2185,8 +2185,16 @@ text with PCRE. JSON engine records bypass this filter. A malformed filter
 returns a startup error. The logger reports Lua source locations from the
 script stack. For embedded callers, logging::ModuleFilter::scope applies
 an include/exclude set to the calling thread. Local syslog datagrams use
-the system log socket and are best effort. Platform-specific syslog
-transports and the complete C debug trace remain outside this comparison.
+the system log socket and are best effort.
+
+The deprecated outputs.syslog alert destination has its own identity,
+facility and level. Unix builds support local datagram and stream sockets.
+The Linux comparison uses a private /dev/log under bubblewrap. Other
+platforms and the complete C debug trace remain outside this comparison.
+The separate alert-debug file logger groups selected alerts by packet
+with the flow snapshot, packet variables, hex data and available stream
+segments. It can write full packet contents. Apply log permissions and
+retention appropriate to the capture.
 
 The compiler intersects the protocols required by JA3, JA3S, JA4 and
 parser-specific buffers before registering a signature. An earlier

@@ -93,7 +93,9 @@ fn missing(config: &BTreeMap<String, String>, name: &str) -> anyhow::Result<()> 
 
 pub(crate) fn validate_module(config: &BTreeMap<String, String>, name: &str) -> anyhow::Result<()> {
     let notice = match name {
-        "fast" | "eve-log" | "alert-debug" | "syslog" | "tls-store" | "file-store" |
+        #[cfg(unix)]
+        "syslog" => return Ok(()),
+        "fast" | "eve-log" | "alert-debug" | "tls-store" | "file-store" |
         "stats" | "lua" | "tcp-data" | "http-body-data" | "pcap-log" => return Ok(()),
         "file-log" => "file-log is no longer supported, use eve.files instead (see ticket #2376 for an explanation)",
         "dns-log" => "dns-log is not longer available as of Suricata 5.0",

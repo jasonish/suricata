@@ -282,10 +282,15 @@ impl<'a> Record<'a> {
 }
 
 #[cfg(unix)]
-fn syslog_packet(facility: &str, level: usize, message: &str) -> String {
-    let facility = ["kern","user","mail","daemon","auth","syslog","lpr","news","uucp","cron",
+pub(crate) fn syslog_facility(facility: &str) -> Option<usize> {
+    ["kern","user","mail","daemon","auth","syslog","lpr","news","uucp","cron",
         "authpriv","ftp","ntp","audit","alert","clock","local0","local1","local2","local3",
-        "local4","local5","local6","local7"].iter().position(|s| s.eq_ignore_ascii_case(facility)).unwrap_or(16);
+        "local4","local5","local6","local7"].iter().position(|s| s.eq_ignore_ascii_case(facility))
+}
+
+#[cfg(unix)]
+fn syslog_packet(facility: &str, level: usize, message: &str) -> String {
+    let facility = syslog_facility(facility).unwrap_or(16);
     let priority = facility * 8 + match level { 2..=5 => level + 1, 6.. => 7, _ => 0 };
     format!("<{priority}>{} suricata: {message}", chrono::Local::now().format("%b %e %H:%M:%S"))
 }
