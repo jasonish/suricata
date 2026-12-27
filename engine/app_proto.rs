@@ -591,8 +591,13 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     else if flow.imap.is_some() { Imap }
     // The port probe checks the flow's byte count, including the
     // handshake, even when the client has not sent a command yet.
+    // A closing ACK may expose HELO, EHLO or QUIT to the detector
+    // before the line parser gets its first client delivery.
     else if flow.smtp.as_ref().is_some_and(|s| s.identified(flow.bytes[0] > 4 &&
-        replay.probes.smtp.direction(flow.src, flow.dst, flow.ports))) { Smtp }
+        replay.probes.smtp.direction(flow.src, flow.dst, flow.ports)) ||
+        side == 0 && flow.streams[0].as_ref().is_some_and(|stream|
+            crate::smtp::request_pattern(stream.pending(),
+                !replay.probes.ftp.direction(flow.src, flow.dst, flow.ports)))) { Smtp }
     else if flow.krb.is_some() { Krb }
     else if flow.websocket.is_some() { Websocket }
     else if flow.telnet.is_some() { Telnet }

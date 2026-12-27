@@ -103,6 +103,10 @@ pub fn greeting(data: &[u8]) -> bool {
     !prefix.is_empty() && [b"EHLO", b"HELO"].iter().any(|word| prefix.eq_ignore_ascii_case(&word[..prefix.len()]))
 }
 
+pub(crate) fn request_pattern(data: &[u8], allow_quit: bool) -> bool {
+    data.len() >= 4 && (greeting(data) || allow_quit && data[..4].eq_ignore_ascii_case(b"QUIT"))
+}
+
 fn banner(data: &[u8]) -> bool {
     matches!(data, [b'2', b'2', b'0', b' ' | b'-', ..]) &&
         crate::util::parse_domain(&data[4..]).is_ok()
@@ -883,7 +887,7 @@ impl State {
             self.frames.first_reply = true;
         }
         if dir == 0 && self.request_probe.is_none() && data.len() >= 4 {
-            self.request_probe = Some(greeting(data) || data[..4].eq_ignore_ascii_case(b"QUIT"));
+            self.request_probe = Some(request_pattern(data, true));
         }
         while !self.stopped {
             let rest = &data[pos..];
@@ -1285,7 +1289,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                     // Without a matching client greeting, the other
                     // request probes can still match up to byte 17.
                     if inspect == 0 && state.request_probe.is_none() && data.len() < 17 &&
-                            !greeting(data) && !data.get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"QUIT")) {
+                            !request_pattern(data, true) {
                         return 0
                     }
                     exhausted_response = inspect == 1 && state.exhausted_response(data);
@@ -1763,6 +1767,14 @@ STARTTLS
             ("app-layer.protocols.smtp.inspected-tracker.content-inspect-window".into(), "128".into()),
         ]));
         assert_eq!((settings.inspect_min, settings.inspect_window), (1024, 128));
+    }
+
+    #[test]
+    fn command_probe_distinguishes_quit_on_ftp_ports() {
+        assert!(!request_pattern(b"HE", true));
+        assert!(request_pattern(b"ehlo", false));
+        assert!(request_pattern(b"QUIT", true));
+        assert!(!request_pattern(b"QUIT", false));
     }
 
     #[test]

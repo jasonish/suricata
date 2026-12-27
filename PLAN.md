@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Detect SMTP commands on closing ACKs
+
+- v2541 restores the missing SMTP timeout alert. A client command can
+  identify SMTP before the line parser consumes it. Keep the FTP
+  exception for QUIT and retain the separate server probe limit.
+- All 888 action and 622 packet-rule replays passed. The 4 KiB sweep
+  retained identical verdict totals. Investigate the 19 verdict
+  differences in the first 32 KiB sweep alongside the 16 KiB set.
+
 ### 2026-12-27 · Shared delivery of inline application records
 
 - v2537 keeps unconsumed records in the normalization window when

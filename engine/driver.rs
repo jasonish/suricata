@@ -3050,8 +3050,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         // Await the rest of the method or URI scheme.
                     } else if smtp && (flow.smtp.is_some() || (flow.http.is_none() && flow.http2.is_none() &&
                             flow.ssh.is_none() && flow.tls.is_none() &&
-                            ((!*reverse && prefix.len() >= 4 && (crate::smtp::greeting(prefix) ||
-                                !replay.probes.ftp.accepts(flow) && prefix[..4].eq_ignore_ascii_case(b"QUIT"))) ||
+                            ((!*reverse && crate::smtp::request_pattern(prefix, !replay.probes.ftp.accepts(flow))) ||
                              ((packet.ports.iter().any(|p| matches!(p, 25 | 465 | 587 | 2525)) ||
                                 replay.probes.smtp.accepts(flow)) && crate::smtp::probe(prefix))))) {
                         crate::smtp::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;

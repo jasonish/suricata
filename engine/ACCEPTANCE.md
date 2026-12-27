@@ -4456,3 +4456,14 @@ allocation, both modes on 1,829 captures retained the v2526
 differences except for variable IKE payload ordering. The independent
 protocol action check reported three Rust events instead of four
 for smtp-quit-drop-0-ids, also reproduced at v2531.
+
+### Detect SMTP commands on closing ACKs · 2026-12-27
+
+v2541 against release 1699232e2e and SV 4419875ec on Linux x86_64.
+The closing ACK on smtp-quit-drop-0-ids now selects SMTP for the
+timeout packet. The 888 action comparisons matched 5,979 alerts
+and 1,704 flows. The 622 packet replays matched 256,040 ordered
+alerts including 20,603 guessed transactions (target/s2541-*.log).
+The incomplete server probe still matched at 4 KiB. The exploratory
+32 KiB sweep flagged 73 record pairs and 66 counter pairs out of
+2,938, including 19 inline verdicts (target/mid2541.jsonl).
