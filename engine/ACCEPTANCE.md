@@ -4536,3 +4536,22 @@ Both versions matched 49 SMB SV cases, 12 chained comparisons and
 and 94 flow records). v2557 passed all 5,103 unit tests including
 4,324 engine tests and strict Clippy. See target/s2556-*.log,
 target/s2557-smb_transactions.log and target/regroup2557.log.
+
+### Sparse TCP compaction and confirmed file gaps · 2026-12-27
+
+The v2560 diagnostic sweep over 1,469 captures in each mode
+found zero blocked-count differences at 4, 16 and 32 KiB, four at
+64 KiB and two at 128 KiB. See target/{low,med,mid,k,h}2560.jsonl.
+v2561 matched smb2-async-read across 16–128 KiB including 96
+passive gaps, 1,815 refused inserts and a 3,062,436 byte truncated
+file at 32 KiB. smb2-02 now matches the file size but differs on
+six versus 13 gaps at 32 KiB. The segment pool checks passed
+197 startup and delivery comparisons plus 2,114 application pairs.
+The unit run including the new merge and first-page tests passed
+5,105 tests and strict Clippy (v2562).
+
+check_reassembly.py isolated two missing inline trace fields on
+packet 4 after v2553. Reading the descriptor count and consecutive
+bytes from the backing window restored all 47 traces, 16 settings
+and 18 policy replays. All 76 stream rule comparisons passed.
+See target/s2564-reassembly.log and target/s2564-stream_settings.log.

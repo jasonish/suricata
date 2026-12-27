@@ -483,6 +483,16 @@ impl Files {
               offset: u64, bytes: &[u8]) -> io::Result<()> {
         let Some(file) = self.transfers.get_mut(&key) else { return Ok(()) };
         let read = key.1;
+        // A gap prevents hashing or storing the complete object. Keep
+        // advancing the logical file size for in-order continuations,
+        // including the beginning of a later READ or WRITE.
+        if file.gap_end == Some(offset) && !file.chunks.incomplete() {
+            if let Some(end) = offset.checked_add(bytes.len() as u64) {
+                file.gap_end = Some(end);
+                file.observe(packet);
+            }
+            return Ok(())
+        }
         let limit = self.settings.limits[usize::from(read)];
         if let Some(event) = file.chunks.append(offset, bytes, read, limit) {
             if event == "truncated_file_data" {
@@ -632,14 +642,15 @@ impl Files {
                 self.rejected[dir] = Some(id);
                 return Ok(None)
             }
-            if offset > file.chunks.bytes().len() as u64 { return Ok(None) }
+            if file.gap_end != Some(offset) && offset > file.chunks.bytes().len() as u64 { return Ok(None) }
         } else if offset != 0 { return Ok(None) }
         let Some(mut chunk) = Chunk::new(offset, len as usize) else { return Ok(None) };
         let (offset, bytes) = chunk.take(bytes);
         self.data(r, packet, dialect, handle, offset, bytes)?;
         if let Some(file) = self.transfers.get(&(handle, read)).filter(|_| chunk.left > 0) {
             self.progress[dir] = Some(Progress { key, handle, offset, seen: bytes.len() });
-            let contiguous = chunk.offset == file.chunks.bytes().len() as u64 && !file.chunks.incomplete();
+            let contiguous = !file.chunks.incomplete() &&
+                chunk.offset == file.gap_end.unwrap_or(file.chunks.bytes().len() as u64);
             let standalone = r.version == 2 || r.command == 0x2f && r.write_parent.is_none() &&
                 r.offset == SMB1_HEADER_SIZE && r.data.get(1) == Some(&0xff);
             return Ok(Some(Tail { key, range: chunk, streamable: contiguous && standalone, version: r.version }))
@@ -659,14 +670,7 @@ impl Files {
                 *progress = None;
                 if read { self.reads.remove(&tail.key); }
             }
-            if let Some(file) = self.transfers.get_mut(&(handle, read)).filter(|f| f.gap_end == Some(offset)) {
-                // The missing prefix prevents hashing or storing the file.
-                // Only the logical size advances across subsequent runs.
-                file.gap_end = Some(tail.range.offset);
-                file.observe(packet);
-            } else {
-                self.append(packet, (handle, read), offset, bytes)?;
-            }
+            self.append(packet, (handle, read), offset, bytes)?;
         }
         Ok(bytes.len())
     }

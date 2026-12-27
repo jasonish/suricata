@@ -116,6 +116,9 @@ impl Retained {
 // Each region beyond the embedded primary has two pointers, two
 // lengths and an absolute stream offset in the reference allocation.
 const REGION_HEADER: usize = 16 + 2 * size_of::<usize>();
+// StreamingBufferBlock packs a u64 offset and u32 length around
+// the native red-black tree link (three pointers and a padded color).
+const BLOCK: usize = 12 + 4 * size_of::<usize>();
 const PAGE: usize = 2048;
 const GAP_STEP: usize = 4096;
 const DENSE_STEP: usize = 1024 * 1024;
@@ -136,9 +139,6 @@ struct Side {
     base: Option<u32>,
     offset: u64,
     capacity: usize,
-    // After the first hole the streaming buffer tracks data blocks
-    // until its last live span is retired, even if the hole is filled.
-    has_blocks: bool,
     spans: BTreeSet<(u64, u64)>,
     extra: Option<Box<Extra>>,
 }
@@ -148,9 +148,69 @@ struct Side {
 struct Extra {
     sparse: Vec<Region>,
     saved: BTreeMap<(u64, u64), crate::pcap_log::Saved>,
+    // Once a hole appears, the buffer tracks disjoint runs until the
+    // last byte is retired. Adjacent segments share a single block.
+    blocks: BTreeMap<u64, u64>,
+    live: u64,
+    deferred: usize,
+}
+
+impl Extra {
+    fn add_block(&mut self, (mut left, mut right): (u64, u64), budget: &Retained,
+                 limit: usize) -> Result<(), Failure> {
+        // The new node must fit even when consolidation returns it.
+        if !budget.reserve_fixed(BLOCK, limit) { return Err(Failure::Buffer) }
+        let before = self.blocks.len();
+        if let Some((&start, &end)) = self.blocks.range(..left).next_back() {
+            if end >= left { left = start; }
+        }
+        while let Some((&start, &end)) = self.blocks.range(left..).next() {
+            if start > right { break }
+            self.blocks.remove(&start);
+            self.live -= end - start;
+            right = right.max(end);
+        }
+        if self.blocks.len() < before {
+            budget.release_fixed((before - self.blocks.len()) * BLOCK);
+        }
+        self.live += right - left;
+        self.blocks.insert(left, right);
+        Ok(())
+    }
+
+    fn trim_blocks(&mut self, target: u64, budget: &Retained) {
+        let before = self.blocks.len();
+        while let Some((&start, &end)) = self.blocks.first_key_value() {
+            if start >= target { break }
+            self.blocks.pop_first();
+            self.live -= end.min(target) - start;
+            if end > target {
+                self.blocks.insert(target, end);
+                break
+            }
+        }
+        if self.blocks.len() < before {
+            budget.release_fixed((before - self.blocks.len()) * BLOCK);
+        }
+    }
 }
 
 impl Side {
+    fn sparse(&self) -> bool { self.extra.as_ref().is_some_and(|e| !e.blocks.is_empty()) }
+
+    fn track_blocks(&mut self, span: (u64, u64), budget: &Retained,
+                    limit: usize) -> Result<(), Failure> {
+        if !self.sparse() {
+            let end = self.spans.last().map_or(self.offset, |&(_, end)| end);
+            if span.0 <= end { return Ok(()) }
+            if end > self.offset {
+                self.extra.get_or_insert_with(Default::default)
+                    .add_block((self.offset, end), budget, limit)?;
+            }
+        }
+        self.extra.get_or_insert_with(Default::default).add_block(span, budget, limit)
+    }
+
     fn regions(&self) -> &[Region] {
         self.extra.as_ref().map_or(&[], |extra| &extra.sparse)
     }
@@ -168,14 +228,26 @@ impl Side {
     // before modifying either region so a refusal leaves both intact.
     fn reserve(&mut self, (left, right): (u64, u64), budget: &Retained, limit: usize)
             -> Result<(), Failure> {
+        // Insertion first compacts any physically deferred slide.
+        if let Some(extra) = &mut self.extra { extra.deferred = 0; }
         let end = self.offset + self.capacity as u64;
         if right <= end { return Ok(()) }
         let limits = budget.limits.get();
         let gap = u64::from(limits.gap);
         let primary = left <= end + gap;
-        let sparse = self.regions();
+        let sparse = self.extra.as_ref().map_or(&[][..], |extra| extra.sparse.as_slice());
         let first = if primary { 0 } else { sparse.partition_point(|r| r.end() + gap < left) };
         let mut past = sparse.partition_point(|r| r.start <= right + gap);
+        // The initial page is a separate allocation. It remains
+        // charged if growing to the full first segment fails.
+        if primary && past == 0 && self.capacity == 0 {
+            let initial = sparse.first().map_or(PAGE, |r| PAGE.min((r.start - self.offset) as usize));
+            let usage = budget.usage.get();
+            let windows = usage.windows.checked_add(initial).ok_or(Failure::Buffer)?;
+            if !budget.resize(Usage { windows, ..usage }, limit) { return Err(Failure::Buffer) }
+            self.capacity = initial;
+            if right <= self.offset + initial as u64 { return Ok(()) }
+        }
         let new = !primary && first == past;
         if new && sparse.len() + 1 >= usize::from(limits.count) {
             return Err(Failure::Regions)
@@ -200,7 +272,7 @@ impl Side {
         // already been sized exactly. Never extend into the next one.
         let mut target = capacity;
         if primary && past == 0 {
-            let dense = !self.has_blocks && sparse.is_empty() &&
+            let dense = !self.sparse() && sparse.is_empty() &&
                 left <= self.spans.last().map_or(self.offset, |&(_, end)| end);
             let preferred = if dense {
                 self.capacity.saturating_add(self.capacity.min(DENSE_STEP))
@@ -245,34 +317,57 @@ impl Side {
             if let Some(extra) = &mut self.extra { extra.saved.remove(&span); }
         }
         budget.return_slots(before - self.spans.len());
-        // After crossing a confirmed hole the first remaining region
-        // may replace the primary. Return its separate header too.
-        if !self.regions().is_empty() {
-            let old = self.charge();
-            if target >= self.offset + self.capacity as u64 {
-                let retired = self.regions().partition_point(|r| r.end() <= target);
-                self.regions_mut().drain(..retired);
-                self.capacity = if self.regions().first().is_some_and(|r| r.start <= target) {
-                    self.regions_mut().remove(0).capacity
-                } else { 0 };
-            }
-            if let Some(next) = self.regions().first() {
-                self.capacity = self.capacity.min((next.start - target) as usize);
-            }
-            let usage = budget.usage.get();
-            budget.resize(Usage { windows: usage.windows - old + self.charge(), ..usage }, usize::MAX);
+        let old = self.charge();
+        let mut slide = (target - self.offset) as usize;
+        if let Some(extra) = &mut self.extra {
+            slide += std::mem::take(&mut extra.deferred);
         }
-        if !self.has_blocks && self.capacity > DENSE_STEP {
+        // On crossing a hole, promote the first surviving region.
+        // Compact only the consumed part of that region, measured
+        // from its own start rather than the old primary.
+        if !self.regions().is_empty() && slide >= self.capacity {
+            let retired = self.regions().partition_point(|r| r.end() <= target);
+            self.regions_mut().drain(..retired);
+            if self.regions().first().is_some_and(|r| r.start <= target) {
+                let region = self.regions_mut().remove(0);
+                self.capacity = region.capacity;
+                slide = (target - region.start) as usize;
+            } else {
+                self.capacity = 0;
+                slide = 0;
+            }
+        }
+        if let Some(extra) = self.extra.as_mut().filter(|e| !e.blocks.is_empty()) {
+            // Small slides release block nodes immediately. Their pages
+            // remain allocated until a larger compaction is worthwhile.
+            if slide < PAGE.max(self.capacity / 2) {
+                extra.deferred = slide;
+            } else if slide < self.capacity {
+                let rest = self.capacity - slide;
+                let size = if extra.live * 64 < rest as u64 {
+                    // Relocating a few live blocks costs less than moving
+                    // the entire allocation including intervening holes.
+                    let edge = target + rest as u64;
+                    extra.blocks.range(..edge).next_back().map_or(0, |(_, end)| {
+                        end.saturating_sub(target) as usize
+                    })
+                } else { rest };
+                self.capacity = self.capacity.min(size.next_multiple_of(PAGE).max(PAGE));
+            }
+            extra.trim_blocks(target, budget);
+        } else if self.capacity > DENSE_STEP {
             let live = self.spans.last().map_or(0, |&(_, end)| end.saturating_sub(target) as usize);
             let need = live.next_multiple_of(PAGE).max(PAGE);
-            if need <= self.capacity / 4 {
-                let usage = budget.usage.get();
-                let windows = usage.windows - self.capacity + 2 * need;
-                budget.resize(Usage { windows, ..usage }, usize::MAX);
-                self.capacity = 2 * need;
-            }
+            if need <= self.capacity / 4 { self.capacity = 2 * need; }
         }
-        if self.spans.is_empty() { self.has_blocks = false; }
+        if let Some(next) = self.regions().first() {
+            self.capacity = self.capacity.min((next.start - target) as usize);
+        }
+        let charge = self.charge();
+        if charge != old {
+            let usage = budget.usage.get();
+            budget.resize(Usage { windows: usage.windows - old + charge, ..usage }, usize::MAX);
+        }
         self.base = Some(base.wrapping_add((target - self.offset) as u32));
         self.offset = target;
     }
@@ -387,12 +482,10 @@ impl Window {
         let overlap = next.is_some_and(|(left, _)| left < span.1) ||
             previous.is_some_and(|(_, right)| right > span.0);
 
-        if let Err(failure) = side.reserve(span, &self.budget, limit) {
+        if let Err(failure) = side.reserve(span, &self.budget, limit)
+                .and_then(|_| side.track_blocks(span, &self.budget, limit)) {
             self.budget.return_slots(1);
             return Insert { failure: Some(failure), overlap, duplicate }
-        }
-        if span.0 > side.spans.last().map_or(side.offset, |&(_, end)| end) {
-            side.has_blocks = true;
         }
         // Left and right edges must both be ordered. A nested span
         // would hide a longer segment from the next neighbour check.
@@ -436,6 +529,9 @@ impl Window {
     pub(crate) fn clear(&mut self, dir: usize) {
         let side = std::mem::take(&mut self.sides[dir]);
         self.budget.return_slots(side.spans.len());
+        if let Some(extra) = &side.extra {
+            self.budget.release_fixed(extra.blocks.len() * BLOCK);
+        }
         let usage = self.budget.usage.get();
         self.budget.resize(Usage { windows: usage.windows - side.charge(), ..usage }, usize::MAX);
     }
@@ -624,6 +720,51 @@ mod tests {
         drop(window);
         assert_eq!(b.0.get(), SLOT);
         assert!(matches!(b.0.slots.acquire(), Allocation::Pooled));
+    }
+
+    #[test]
+    fn failed_initial_growth_keeps_only_the_first_page() {
+        let b = Budget::new(0, PAGE);
+        let mut window = Window::new(&b.0);
+        let side = &mut window.sides[0];
+        assert_eq!(side.reserve((0, 4096), &b.0, b.2), Err(Failure::Buffer));
+        assert_eq!(side.capacity, PAGE);
+        assert_eq!(b.0.get(), PAGE);
+        drop(window);
+        assert_eq!(b.0.get(), 0);
+    }
+
+    #[test]
+    fn sparse_blocks_merge_under_budget_and_defer_small_slides() {
+        let b = Budget::new(0, usize::MAX);
+        let mut window = Window::new(&b.0);
+        let mut counts = Stats::default();
+        for (seq, len) in [(1, 2048), (4097, 6144)] {
+            b.acquire(&mut counts).unwrap();
+            assert_eq!(window.insert(0, 1, seq, len, b.2).failure, None);
+        }
+        assert_eq!(b.0.get(), 2 * SLOT + 2 * BLOCK + 6 * PAGE);
+        // Filling the hole needs a transient block before the three
+        // nodes can be consolidated into one.
+        b.acquire(&mut counts).unwrap();
+        let limit = b.0.get();
+        assert_eq!(window.insert(0, 1, 2049, 2048, limit).failure, Some(Failure::Buffer));
+        assert_eq!(b.0.get(), limit);
+        b.acquire(&mut counts).unwrap();
+        assert_eq!(window.insert(0, 1, 2049, 2048, limit + BLOCK).failure, None);
+        assert_eq!(b.0.get(), limit - BLOCK);
+        let side = &mut window.sides[0];
+        side.slide(2049, 0, &b.0);
+        assert_eq!(side.capacity, 6 * PAGE);
+        assert_eq!(side.extra.as_ref().unwrap().live, 8192);
+        side.slide(8193, 0, &b.0);
+        assert_eq!(side.capacity, 2 * PAGE);
+        assert_eq!(side.extra.as_ref().unwrap().live, 2048);
+        side.slide(10241, 0, &b.0);
+        assert!(!side.sparse());
+        assert_eq!(b.0.get(), 3 * SLOT + PAGE);
+        drop(window);
+        assert_eq!(b.0.get(), 3 * SLOT);
     }
 
     #[test]

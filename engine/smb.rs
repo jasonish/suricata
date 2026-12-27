@@ -916,6 +916,17 @@ impl State {
                 Err(err) => { result = Err(err); 0 }
             });
             result?;
+            // An ACK can confirm part of a hole in a file before it
+            // reaches the next queued segment. Deliver just that part.
+            if let Some(tail) = &mut self.file_tail[dir] {
+                if let Some(gap) = ack.and_then(|n| stream.partial_gap(n)) {
+                    self.files.interrupt_file(dir, tail, gap);
+                    if tail.left() == 0 { self.file_tail[dir] = None; }
+                    packet.flow.gap[dir] = true;
+                    packet.flow.gap_count[dir] += 1;
+                    break
+                }
+            }
             let Some((ack, gap_len)) = ack.and_then(|n| stream.gap_distance(n).map(|gap| (n, gap))) else { break };
             let start = stream.consumed;
             let before = stream.pending();

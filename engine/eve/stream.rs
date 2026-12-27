@@ -74,7 +74,10 @@ fn side(flow: &Flow, dir: usize) -> Value {
         flags.push("disable_raw");
     }
     if flow.session.received_reset(dir) { flags.push("rst_recv"); }
-    let stream = flow.streams[dir].as_deref().or_else(|| flow.raw.as_ref().map(|raw| raw.side(dir)));
+    // An inline probe can borrow all pending data. Its empty parser
+    // cursor has no segment descriptors of its own.
+    let stream = flow.streams[dir].as_deref().map(|s| s.delivery_stream(flow.raw.as_deref(), dir))
+        .or_else(|| flow.raw.as_ref().map(|raw| raw.side(dir)));
     let (consumed, storage) = match flow.session.before_hook.as_deref() {
         Some(&(index, offset, mut snapshot)) if flow.firewall.blocked && index == dir => {
             // The region stops sliding on a drop. Segment descriptors

@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Sparse TCP compaction and confirmed file gaps
+
+- v2560 tracks the reference reservation for each disjoint run,
+  including transient blocks, deferred compaction and the first
+  page left after a refusal. v2561 advances SMB reads and writes
+  across a partially acknowledged gap. v2564 reports the actual
+  inline storage for a borrowed protocol probe in TCP traces.
+- Passed 5,105 unit tests, strict Clippy and 2,114 paired TCP checks.
+  The SMB asynchronous read matches all 96 gaps at 32 KiB. Keep
+  comparing the remaining passive partial file cases.
+
 ### 2026-12-27 · Streaming SMB file records
 
 - v2557 moves accepted standalone SMB2 reads and writes and SMB1
