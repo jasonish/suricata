@@ -4209,3 +4209,29 @@ per mode the application replay reports in target/recordsapp2485.json
 and target/recordsappips2485.json still flag 28 passive and 26 simulated
 IPS cases. Only IKE payload ordering changed since v2442. The record
 totals remain 174,655 / 174,656 and 191,888 / 191,888 respectively.
+
+### External filters, suppression and IPS verdicts · 2026-12-27
+
+Linux x86-64, C release 1699232e2e without ASAN, SV 4419875ec.
+At 8a4e3f1a62 the fresh clone built all four binaries with bare Cargo.
+target/paired2463.log records 3,073 passing SV cases per build. The
+reference truncated the last two characters of the control socket path
+in the memcap check. target/tail2463.log repeats the final eight checks
+with the same executables from a shorter private checkout. The 72
+memcap, 82 dataset and 225 tenant replies, reload, flow, affinity,
+CLI and inventory checks passed, including all 431 keywords.
+
+At v2489 the new threshold configuration suite matched 88 exit codes
+including 32 expected failures, 126 replays, 84,458 alert counts
+and 9,092 blocked packets. Unconditional suppression removes the
+signature alert flag. Address-specific suppression can short-circuit
+a rate update. Silent pass actions increment the alert counter. The
+separate file grammar preserves field order, supports compact and
+continued lines and accepts log and sdrop without overriding the action.
+A missing file warns even with firewall rules. A direct reference to a
+firewall rule is invalid, including from a rate filter.
+
+All 33 threshold SV cases passed. The broader checks matched 1,184
+application threshold pairs, 19,293 records, 9,327 suppressed alerts,
+34 pass comparisons, 24 decision cases, 87 startup reports and 22
+cache and memory replays. Cargo tests passed 5,086 cases.

@@ -1395,7 +1395,7 @@ impl Rule {
                 continue;
             }
             if option == "noalert" {
-                rule.noalert = true;
+                rule.clear_alert();
                 continue;
             }
             if option == "prefilter" {
@@ -2167,7 +2167,7 @@ impl Rule {
                 "hostbits" | "xbits" => {
                     use crate::hostbits::Directive;
                     match crate::hostbits::parse(v, name.trim() == "xbits")? {
-                        Directive::NoAlert => rule.noalert = true,
+                        Directive::NoAlert => rule.clear_alert(),
                         Directive::Host(op) => rule.hosts.push(op),
                         Directive::TxSet(key) => rule.tx_set.push(key),
                         Directive::TxTest(key) => {
@@ -2176,7 +2176,7 @@ impl Rule {
                         }
                     }
                 }
-                "flowbits" if crate::variables::noalert(v) => rule.noalert = true,
+                "flowbits" if crate::variables::noalert(v) => rule.clear_alert(),
                 "flowbits" => {
                     if let Some(warning) = rule.vars.bits(v)? {
                         let message = format!("Warning: detect-flowbits: {warning}");
@@ -2933,6 +2933,13 @@ impl Rule {
         // The reference prepends each metadata value to its key's list.
         for values in rule.metadata.values_mut() { values.reverse(); }
         Ok(rule)
+    }
+
+    // Clearing ACTION_ALERT still leaves a pass in the packet alert
+    // queue. Its verdict counts, even when no logger sees an alert.
+    pub(crate) fn clear_alert(&mut self) {
+        self.explicit_alert = false;
+        self.noalert = self.action != Action::Pass || self.header.pkthdr;
     }
 
     // At flow shutdown there is no wire packet for header or payload tests.

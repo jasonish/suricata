@@ -208,6 +208,9 @@ limits retain interpreter behavior.
 - `threshold-cases.txt` compares ordered alerts and drops. Two cases
   check loading diagnostics under -T and replay with -v.
   `check_threshold.py` also compares external filters and repeated actions.
+  `check_threshold_config.py` exercises ordered file syntax, firewall rule
+  references, wildcard precedence and the effect of unconditional and
+  address-specific suppression on rate filters and IPS verdicts.
   `check_application_thresholds.py` runs pairs of matching rules against
   transactions, hooks, frames, packet and stream buffers. It checks
   signature filters, grouped and global defaults, explicit overrides,
@@ -865,8 +868,12 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   charge are shared, so another worker can reuse released bytes. Host, pair and rule windows share a
   table with FIFO replacement under pressure. By-flow windows retain the
   separate 65,536-key bound. Simulated rate filter reject records a drop
-  only. Reload replaces windows. Wildcard directives
-  spanning unsupported protocols and full precedence rules remain open.
+  only. Reload replaces windows. In threshold.config, wildcards install
+  defaults. An explicit event filter can replace a signature filter, while
+  a rate action leaves it in place. Unconditional suppression clears the
+  alert bit and retains the action. Address-specific suppression skips the
+  rate check on a match. As in the reference, log and sdrop rate actions
+  leave the rule action in effect.
 - `ftp.rs` handles selected commands and replies, with a 2 MiB accounting
   limit, up to 4,096 transactions and 16 preliminary replies. Active and
   passive data expectations use the newest match, remove expired

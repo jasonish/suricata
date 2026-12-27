@@ -214,7 +214,7 @@ fn config_07() {
     ], 0);
     for rule in &rules {
         let f = rule.threshold.as_ref().unwrap();
-        assert!(f.mode == Mode::Rate(Action::Drop, 10) && f.track == Track::Source);
+        assert!(f.mode == Mode::Rate(Some(Action::Drop), 10) && f.track == Track::Source);
         assert_eq!((f.count, f.seconds), (1, 60));
     }
 }
@@ -227,7 +227,7 @@ fn config_08() {
     ], 0);
     for rule in &rules {
         let f = rule.threshold.as_ref().unwrap();
-        assert!(f.mode == Mode::Rate(Action::Drop, 10) && f.track == Track::Source);
+        assert!(f.mode == Mode::Rate(Some(Action::Drop), 10) && f.track == Track::Source);
         assert_eq!((f.count, f.seconds), (1, 60));
     }
 }
@@ -329,7 +329,8 @@ fn config_14() {
     ], 0);
     let first = address("192.168.0.10", "192.168.0.100");
     let other = address("192.168.1.1", "192.168.0.100");
-    assert_eq!(decide(&rules[0], &first, 0), Decision::Silent);
+    assert!(rules[0].noalert);
+    assert_eq!(decide(&rules[0], &first, 0), Decision::Alert);
     assert_eq!(decide(&rules[1], &first, 0), Decision::Alert);
     assert_eq!(decide(&rules[2], &first, 0), Decision::Alert);
     assert_eq!(decide(&rules[2], &other, 0), Decision::Silent);
@@ -341,7 +342,8 @@ fn config_15() {
         r#"drop tcp any any -> any any (msg:"suppress test"; content:"lalala"; gid:1; sid:10000;)"#,
     ], 0);
     let packet = address("192.168.0.10", "192.168.0.100");
-    assert_eq!(decide(&rules[0], &packet, 0), Decision::Silent);
+    assert!(rules[0].noalert);
+    assert_eq!(decide(&rules[0], &packet, 0), Decision::Alert);
     assert!(rules[0].action == Action::Drop);
 }
 
@@ -361,7 +363,8 @@ fn config_17() {
         r#"drop tcp 192.168.0.10 any -> 192.168.0.100 any (msg:"suppress test"; gid:1; sid:10000;)"#,
     ], 0);
     let packet = address("192.168.0.10", "192.168.0.100");
-    assert_eq!(decide(&rules[0], &packet, 0), Decision::Silent);
+    assert!(rules[0].noalert);
+    assert_eq!(decide(&rules[0], &packet, 0), Decision::Alert);
     assert!(rules[0].action == Action::Drop);
 }
 

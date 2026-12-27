@@ -43,7 +43,7 @@ impl Subject {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { Limit, Every, Both, Detection, Backoff, Rate(Action, i64) }
+enum Mode { Limit, Every, Both, Detection, Backoff, Rate(Option<Action>, i64) }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Track { Source, Destination, Pair, Flow, Rule }
@@ -171,10 +171,6 @@ pub struct Filter {
 
 impl Filter {
     pub fn parse(value: &str, detection: bool) -> Result<Self> {
-        Self::parse_fields(value, detection, false)
-    }
-
-    fn parse_fields(value: &str, detection: bool, rate: bool) -> Result<Self> {
         let mut fields = BTreeMap::new();
         for (index, part) in value.split(',').enumerate() {
             let (key, arg) = part.trim().split_once(char::is_whitespace).context("invalid threshold")?;
@@ -184,12 +180,16 @@ impl Filter {
             }
             ensure!(fields.insert(key, arg.trim()).is_none(), "duplicate threshold field {key}");
         }
-        let mode = match (detection, fields.remove("type")) {
-            (true, None) => Mode::Detection,
-            (false, Some("threshold")) => Mode::Every,
-            (false, Some("limit")) => Mode::Limit,
-            (false, Some("both")) => Mode::Both,
-            (false, Some("backoff")) => Mode::Backoff,
+        Self::parse_fields(fields, detection.then_some(Mode::Detection))
+    }
+
+    fn parse_fields(mut fields: BTreeMap<&str, &str>, implied: Option<Mode>) -> Result<Self> {
+        let mode = match (implied, fields.remove("type")) {
+            (Some(mode), None) => mode,
+            (None, Some("threshold")) => Mode::Every,
+            (None, Some("limit")) => Mode::Limit,
+            (None, Some("both")) => Mode::Both,
+            (None, Some("backoff")) => Mode::Backoff,
             _ => bail!("invalid threshold type"),
         };
         let track = match fields.remove("track") {
@@ -200,7 +200,8 @@ impl Filter {
             Some("by_rule") => Track::Rule,
             _ => bail!("invalid threshold tracker"),
         };
-        if detection && !rate {
+        let detection = mode == Mode::Detection;
+        if detection {
             ensure!(!matches!(track, Track::Pair | Track::Rule), "invalid detection_filter tracker");
         }
         let count = fields.remove("count").context("missing count")?.parse::<u32>()?;
@@ -355,7 +356,7 @@ impl Filter {
                 active: None, start: time, total: 0, next: self.count, ports: None, fallback: false,
             });
             if let (Mode::Rate(action, _), Some(until)) = (self.mode, window.active) {
-                if time.timestamp() <= until { return Decision::Override(action) }
+                if time.timestamp() <= until { return action.map_or(Decision::Alert, Decision::Override) }
                 window.active = None;
                 return Decision::Alert
             }
@@ -394,7 +395,7 @@ impl Filter {
                 Mode::Every | Mode::Both if first && self.count == 0 => Decision::Skip,
                 Mode::Rate(action, timeout) if window.total > self.count => {
                     window.active = Some(time.timestamp() + timeout);
-                    Decision::Override(action)
+                    action.map_or(Decision::Alert, Decision::Override)
                 }
                 Mode::Detection if window.total <= self.count => Decision::Skip,
                 Mode::Both if window.total < self.count => Decision::Skip,
@@ -424,7 +425,7 @@ impl Filter {
 
 pub struct Suppress {
     track: Track,
-    address: crate::header::Endpoint,
+    address: Arc<crate::header::Endpoint>,
 }
 
 impl Suppress {
@@ -442,21 +443,43 @@ struct Directive<'a> {
     fields: BTreeMap<&'a str, &'a str>,
 }
 
+// The external file has an ordered grammar distinct from inline
+// threshold keywords. Spaces after a keyword are optional, and the
+// final IP argument may itself contain commas.
 fn parse_directive(line: &str) -> Result<Directive<'_>> {
-    let (kind, body) = line.split_once(char::is_whitespace).context("missing threshold fields")?;
+    let kind = ["event_filter", "threshold", "rate_filter", "suppress"].into_iter()
+        .find(|k| line.starts_with(k)).context("unknown threshold directive")?;
+    let mut body = line[kind.len()..].splitn(3, ',');
+    let mut id = |key: &str| -> Result<u32> {
+        let value = body.next().and_then(|s| s.trim().strip_prefix(key))
+            .with_context(|| format!("missing {key}"))?.trim_start();
+        ensure!(value.bytes().all(|b| b.is_ascii_digit()), "invalid {key}");
+        Ok(value.parse()?)
+    };
+    let gid = id("gen_id")?;
+    let sid = id("sig_id")?;
+    let rest = body.next();
+    let keys: &[&str] = match kind {
+        "suppress" if rest.is_none() => &[],
+        "suppress" => &["track", "ip"],
+        "rate_filter" => &["track", "count", "seconds", "new_action", "timeout"],
+        _ => &["type", "track", "count", "seconds"],
+    };
+    let mut values = rest.unwrap_or_default().splitn(keys.len(), ',');
     let mut fields = BTreeMap::new();
-    let mut depth = 0usize;
-    for part in body.split(|ch| {
-        if ch == '[' { depth += 1 }
-        if ch == ']' { depth = depth.saturating_sub(1) }
-        ch == ',' && depth == 0
-    }) {
-        let (key, arg) = part.trim().split_once(char::is_whitespace).context("invalid threshold field")?;
-        ensure!(fields.insert(key, arg.trim()).is_none(), "duplicate field {key}");
+    for &key in keys {
+        let value = values.next().and_then(|s| s.trim().strip_prefix(key))
+            .with_context(|| format!("missing {key}"))?.trim_start();
+        ensure!(!value.is_empty(), "missing {key} value");
+        match key {
+            "count" | "seconds" | "timeout" =>
+                ensure!(value.bytes().all(|b| b.is_ascii_digit()), "invalid {key}"),
+            "ip" => ensure!(value.bytes().all(|b| b.is_ascii_alphanumeric() ||
+                b.is_ascii_whitespace() || b"[],$.:/_".contains(&b)), "invalid suppression address"),
+            _ => (),
+        }
+        fields.insert(key, value);
     }
-    let gid = fields.remove("gen_id").context("missing gen_id")?.parse::<u32>()?;
-    let sid = fields.remove("sig_id").context("missing sig_id")?.parse::<u32>()?;
-    ensure!(gid != 0 || sid == 0, "specific sid requires gid");
     Ok(Directive { kind, gid, sid, fields })
 }
 
@@ -464,21 +487,20 @@ fn parse_directive(line: &str) -> Result<Directive<'_>> {
 // rule loader tolerates malformed threshold directives.
 pub fn validate_firewall(vars: &BTreeMap<String, String>, ids: &std::collections::BTreeSet<(u32, u32)>) -> Result<()> {
     let Some(path) = vars.get("threshold-file") else { return Ok(()) };
-    let contents = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
+    let contents = match std::fs::read_to_string(path) {
+        // The ordinary loader has already warned about a missing file.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other.with_context(|| format!("reading {path}"))?,
+    };
     for line in joined_lines(&contents).lines() {
-        let Ok(Directive { kind, gid, sid, .. }) = parse_directive(line.split('#').next().unwrap().trim()) else { continue };
-        if sid == 0 && matches!(kind, "suppress" | "threshold" | "event_filter") {
+        let Ok(Directive { kind, gid, sid, .. }) = parse_directive(line.trim()) else { continue };
+        if sid == 0 {
             let count = ids.iter().filter(|(group, _)| gid == 0 || gid == *group).count();
             if count > 0 {
-                println!("Warning: threshold-config: Ignoring {count} firewall rules: firewall rules can't be thresholded");
+                rules::log_load(vars, &format!("Warning: threshold-config: Ignoring {count} firewall rules: firewall rules can't be thresholded"))?;
             }
-        }
-        if sid != 0 && ids.contains(&(gid, sid)) {
-            let operation = match kind {
-                "suppress" => "suppress",
-                "threshold" | "event_filter" => "threshold",
-                _ => continue,
-            };
+        } else if ids.contains(&(gid, sid)) {
+            let operation = if kind == "suppress" { "suppress" } else { "threshold" };
             bail!("can't {operation} sid {sid}, gid {gid}: firewall rule");
         }
     }
@@ -488,7 +510,7 @@ pub fn validate_firewall(vars: &BTreeMap<String, String>, ids: &std::collections
 fn directive(line: &str, rules: &mut [Rule], vars: &BTreeMap<String, String>) -> Result<()> {
     let Directive { kind, gid, sid, mut fields } = parse_directive(line)?;
     let selected = |r: &&mut Rule| (gid == 0 || gid == r.gid) && (sid == 0 || sid == r.sid);
-    let mut targets = rules.iter_mut().filter(selected).collect::<Vec<_>>();
+    let targets = rules.iter_mut().filter(selected);
     if kind == "suppress" {
         let (track, ip) = match (fields.remove("track"), fields.remove("ip")) {
             (Some("by_src"), Some(ip)) => (Track::Source, ip),
@@ -498,19 +520,29 @@ fn directive(line: &str, rules: &mut [Rule], vars: &BTreeMap<String, String>) ->
             _ => bail!("invalid suppress"),
         };
         ensure!(fields.is_empty(), "unknown suppress field");
-        let parse = || crate::header::Endpoint::parse(ip, "any", vars);
-        parse()?;
+        ensure!(gid != 0 || sid == 0, "specific sid requires gid");
+        if track == Track::Rule {
+            // Unconditional suppression removes the signature alert bit.
+            // A rate filter must still get to change the packet verdict.
+            for rule in targets { rule.clear_alert(); }
+            return Ok(())
+        }
+        let address = Arc::new(crate::header::Endpoint::parse(ip, "any", vars)?);
         for rule in targets {
-            rule.suppress.push(Suppress { track, address: parse()? });
+            rule.suppress.push(Suppress { track, address: Arc::clone(&address) });
         }
     } else {
         let rate = match kind {
             "threshold" | "event_filter" => None,
             "rate_filter" => {
                 let action = match fields.remove("new_action") {
-                    Some("drop" | "reject") => Action::Drop,
-                    Some("alert") => Action::Alert,
-                    Some("pass") => Action::Pass,
+                    Some("drop" | "reject") => Some(Action::Drop),
+                    Some("alert") => Some(Action::Alert),
+                    Some("pass") => Some(Action::Pass),
+                    Some(name @ ("log" | "sdrop")) => {
+                        rules::log_load(vars, &format!("Info: threshold-config: {name} action for rate_filter not supported yet"))?;
+                        None
+                    }
                     _ => bail!("invalid rate action"),
                 };
                 let timeout = fields.remove("timeout").context("missing timeout")?.parse::<u32>()?;
@@ -518,35 +550,47 @@ fn directive(line: &str, rules: &mut [Rule], vars: &BTreeMap<String, String>) ->
             }
             _ => bail!("unknown threshold directive {kind}"),
         };
-        let args = fields.iter().map(|(k,v)| format!("{k} {v}")).collect::<Vec<_>>().join(",");
-        let parse = || -> Result<Filter> {
-            let mut filter = Filter::parse_fields(&args, rate.is_some(), rate.is_some())?;
-            if let Some(mode) = rate {
-                ensure!(filter.unique.is_none(), "unexpected unique_on");
-                filter.mode = mode;
-            }
-            Ok(filter)
-        };
-        parse()?;
-        for rule in &mut targets {
+        let filter = Filter::parse_fields(fields, rate)?;
+        ensure!(filter.count > 0, "rate filter count should be > 0");
+        if gid == 0 && sid != 0 {
+            // The reference reports this configuration but accepts it
+            // for filters. It rejects the same IDs on a suppression.
+            rules::log_load(vars, "Error: threshold-config: Can't use a event config that has sid > 0 and gid == 0. Please fix this in your threshold.conf file")?;
+            return Ok(())
+        }
+        // Wildcard rules share configuration, never the tracking window.
+        let new_filter = || Filter { windows: Arc::default(), additional: Vec::new(),
+            shared: None, ..filter };
+        for rule in targets {
             // Wildcards supply defaults. A specific event filter
             // replaces the most recent threshold or detection filter.
             // Rate actions always yield to an existing rule filter.
             if let Some(current) = &mut rule.threshold {
                 if sid == 0 || rate.is_some() { continue }
                 if current.additional.pop().is_some() {
-                    current.append(parse()?);
+                    current.append(new_filter());
                     continue
                 }
             }
-            rule.threshold = Some(parse()?);
+            rule.threshold = Some(new_filter());
         }
     }
     Ok(())
 }
 
 fn joined_lines(contents: &str) -> String {
-    contents.replace("\\\r\n", " ").replace("\\\n", " ")
+    let mut joined = String::with_capacity(contents.len());
+    for line in contents.lines() {
+        if let Some(prefix) = line.trim_end().strip_suffix('\\') {
+            joined.push_str(prefix);
+        } else {
+            joined.push_str(line);
+            joined.push('\n');
+        }
+    }
+    // A final continuation has no next physical line to complete it.
+    joined.truncate(joined.rfind('\n').map_or(0, |i| i + 1));
+    joined
 }
 
 pub fn load(rules: &mut [Rule], vars: &BTreeMap<String, String>, strict: bool, tenant: Option<u32>) -> Result<()> {
@@ -565,8 +609,8 @@ pub fn load(rules: &mut [Rule], vars: &BTreeMap<String, String>, strict: bool, t
     let mut count = 0;
     let joined = joined_lines(&contents);
     for (i, line) in joined.lines().enumerate() {
-        let line = line.split('#').next().unwrap().trim();
-        if line.is_empty() { continue }
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') { continue }
         if let Err(err) = directive(line, rules, vars) {
             let message = format!("Error loading threshold configuration {path}:{}: {err:#}", i + 1);
             rules::log_load(vars, &message)?;
@@ -628,9 +672,39 @@ mod tests {
     }
 
     #[test]
+    fn file_directives_use_an_ordered_grammar() {
+        let config = "event_filtergen_id1,sig_id1,type\\  \r\nlimit,trackby_src,count2,seconds0\n";
+        let mut rules = [Rule::parse("alert udp any any -> any any (sid:1;)").unwrap()];
+        let vars = BTreeMap::new();
+        directive(joined_lines(config).trim(), &mut rules, &vars).unwrap();
+        assert_eq!(rules[0].threshold.as_ref().unwrap().count, 2);
+        for bad in ["suppress sig_id 1, gen_id 1", "suppress gen_id 1, sig_id 1 # trailing",
+                    "event_filter gen_id 1, sig_id 1, type both, track by_src, count 0, seconds 1"] {
+            assert!(directive(bad, &mut rules, &vars).is_err(), "{bad}");
+        }
+        assert_eq!(rules[0].threshold.as_ref().unwrap().count, 2);
+    }
+
+    #[test]
+    fn rule_suppression_preserves_the_rate_action() {
+        let mut rules = [Rule::parse("alert udp any any -> any any (sid:1;)").unwrap()];
+        let vars = BTreeMap::new();
+        directive("suppress gen_id 1, sig_id 1", &mut rules, &vars).unwrap();
+        directive("rate_filter gen_id 1, sig_id 1, track by_rule, count 1, seconds 5, new_action drop, timeout 10",
+                  &mut rules, &vars).unwrap();
+        let mut stats = Stats::default();
+        let ip = IpAddr::from([192, 0, 2, 1]);
+        let subject = Subject::decoder(ip, ip, DateTime::UNIX_EPOCH);
+        assert!(rules[0].noalert);
+        assert_eq!(rules[0].decide_subject(subject, &mut stats), Decision::Alert);
+        assert_eq!(rules[0].decide_subject(subject, &mut stats), Decision::Override(Action::Drop));
+        assert_eq!(stats.suppressed, 2);
+    }
+
+    #[test]
     fn rate_timeout_outlives_count_window() {
         let mut filter = Filter::parse("track by_src, count 1, seconds 1", true).unwrap();
-        filter.mode = Mode::Rate(Action::Drop, 20);
+        filter.mode = Mode::Rate(Some(Action::Drop), 20);
         let mut stats = Stats::default();
         let mut check = |second| filter.update(Key::Rule,
             DateTime::UNIX_EPOCH + chrono::TimeDelta::seconds(second), None, &mut stats);

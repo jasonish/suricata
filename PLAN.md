@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · External filters, suppression and IPS verdicts
+
+Match the external threshold file grammar separately from inline
+keywords. Check rule and firewall references. Preserve rate decisions
+when removing an alert and count silent passes. The new paired check
+covers 88 startup cases and 126 replays. All 33 threshold SV cases pass.
+The full comparison at 8a4e3f1a62 passed 3,073 SV cases per build. The
+final eight checks passed when repeated with shorter Unix socket paths.
+
 ### 2026-12-27 · TCP probe registration and one-sided delivery
 
 Use configured TCP ports for IMAP and MQTT. Keep the separate IMAP
