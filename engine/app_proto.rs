@@ -589,7 +589,9 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         } else { Template }
     }
     else if flow.imap.is_some() { Imap }
-    else if flow.smtp.as_ref().is_some_and(|s| s.identified(
+    // The port probe checks the flow's byte count, including the
+    // handshake, even when the client has not sent a command yet.
+    else if flow.smtp.as_ref().is_some_and(|s| s.identified(flow.bytes[0] > 4 &&
         replay.probes.smtp.direction(flow.src, flow.dst, flow.ports))) { Smtp }
     else if flow.krb.is_some() { Krb }
     else if flow.websocket.is_some() { Websocket }

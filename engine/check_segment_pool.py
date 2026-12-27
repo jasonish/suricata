@@ -104,6 +104,19 @@ def application_windows(reference, rust, root):
         "bug-5633-gre-02", "bug-6402-01", "decode-erspan-typeIII-01",
         "decode-erspan-typeIII-03", "firewall/ruletype-firewall-203-bypass-keyword-gre-stats",
         "vxlan-decoder-03", "tcp-urgp-01-oob", "tcp-urgp-04-2byte-XY",
+        "detect-bidir-doh2-plain-http2",
+        "detect-bidir-http2-filedata-directions",
+        "detect-bidir-http2-repeated-header",
+        "firewall/ruletype-firewall-110-tls-nonhello-first-record",
+        "http2-auth-continuation",
+        "http2-continuation-priority",
+        "http2-diff-host-auth",
+        "http2-header-rebuild-oom",
+        "http2-header-repeated",
+        "http2-host-noauth",
+        "http2-multi-headers",
+        "http2-push-promise-padding",
+        "http2-table-overflow",
     )
     # A few pages let a multi-segment file transfer start. Cover
     # repeated partial delivery and recovery after acknowledged holes.

@@ -2621,7 +2621,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
                         }
                         if denied && !flow.bypassed && valid_transport && tls && packet.proto == Protocol::Tcp &&
-                                !flow.skip_payload && crate::tls::detect(flow, packet.payload, &replay.probes.tls) {
+                                !flow.skip_payload && crate::tls::detect(flow, packet.payload, *reverse, &replay.probes.tls) {
                             crate::tls::packet(flow, &packet, *reverse, &replay, Default::default(), &mut counts, output,
                                 &mut control.hosts, &mut alerts)?;
                             crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
@@ -3003,9 +3003,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if flow.detection.started_as_ftp() {
                         // An ACK of the FTP reply may have carried the
                         // beginning of the encrypted stream itself.
-                        if tls && (crate::tls::detect(flow, prefix, &replay.probes.tls) ||
+                        if tls && (crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls) ||
                                 flow.streams[1 - dir].as_ref().is_some_and(|stream|
-                                    crate::tls::detect(flow, stream.pending(), &replay.probes.tls))) {
+                                    crate::tls::detect(flow, stream.pending(), !*reverse, &replay.probes.tls))) {
                             crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output,
                                 &mut control.hosts, &mut alerts)?;
                         }
@@ -3060,7 +3060,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if let Some(ssh) = &mut flow.ssh {
                             if std::mem::take(&mut ssh.parser_error) { parser_error = Some("ssh"); }
                         }
-                    } else if tls && crate::tls::detect(flow, prefix, &replay.probes.tls) {
+                    } else if tls && crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls) {
                         crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
                     } else if http && (flow.http.is_some() || text == ProbeResult::Match(Application::Http)) {
                         crate::http::packet(flow, &packet, wire, *reverse, &replay, selected, &mut counts, output, &mut alerts, &mut control.hosts)?;

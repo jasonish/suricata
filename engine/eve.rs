@@ -3564,6 +3564,11 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if flow.transactions == 0 && flow.http.as_ref().is_some_and(|s| s.detected()) {
             event["app_proto"] = json!("http");
         }
+        // A recognized preface may be the only data delivered before
+        // an inline stream policy stops the flow.
+        if flow.http2.is_some() && flow.detection.name() == Some("http2") {
+            event["app_proto"] = json!("http2");
+        }
         if flow.transactions > 0 {
             event["app_proto"] = json!(if flow.smb.is_some() { "smb" } else if flow.tftp { "tftp" } else if flow.transfer.is_some() { "ftp-data" } else if flow.ftp.is_some() { "ftp" } else if flow.mqtt.is_some() { "mqtt" } else if flow.dhcp { "dhcp" } else if flow.sip.is_some() { "sip" } else if flow.smtp.is_some() { "smtp" } else if flow.http2.is_some() { "http2" } else if flow.ssh.is_some() { "ssh" } else if flow.tls.is_some() { "tls" } else if flow.http.is_some() || flow.connect_pending { "http" } else { flow.dns.as_ref().map_or("dns", |s| s.kind.name()) });
         }

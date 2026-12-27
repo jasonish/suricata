@@ -834,7 +834,7 @@ impl State {
         if dir == 1 && self.frames.offset[1] == 0 && self.request_probe.is_none() {
             // Without a matching request the server probe needs a
             // qualified domain after the 220 status code.
-            self.wait_client = !banner(data);
+            self.wait_client = !banner(data) || !data.contains(&b'\n');
         }
         if dir == 1 && !self.greeted && !self.replied && self.frames.offset[1] == 0 &&
                 !data.starts_with(b"220") && data.len() < self.settings.response_depth {
@@ -1754,6 +1754,17 @@ STARTTLS
             ("app-layer.protocols.smtp.inspected-tracker.content-inspect-window".into(), "128".into()),
         ]));
         assert_eq!((settings.inspect_min, settings.inspect_window), (1024, 128));
+    }
+
+    #[test]
+    fn server_probe_waits_for_a_complete_banner() {
+        let mut state = State::default();
+        assert_eq!(state.receive(1, b"220 mail.example.com"), 0);
+        assert!(!state.identified(true));
+        let line = b"220 mail.example.com ready\r\n";
+        assert_eq!(state.receive(1, line), line.len());
+        assert!(state.identified(true));
+        assert!(!state.identified(false));
     }
 
     #[test]

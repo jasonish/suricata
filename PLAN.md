@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Directional probes and partial NFS counts
+
+- v2526 recognizes server-first TLS alerts, holds incomplete SMTP
+  greetings, preserves HTTP/2 before its first transaction and counts
+  NFS file writes that begin before a stream interruption.
+- All 1,469 inline replays agreed on IPS counters and drop records with
+  a 4 KiB reassembly limit. Investigate passive NFS file closure and
+  probe retirement next. At 16 KiB 27 verdict differences remain.
+  See engine/ACCEPTANCE.md for the tests and survey boundaries.
+
 ### 2026-12-27 · TCP gaps and contiguous SMB delivery
 
 - Release acknowledged inline data after the parser has advanced,

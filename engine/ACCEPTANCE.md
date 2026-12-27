@@ -4402,3 +4402,21 @@ as baselines. All 39 SMB comparisons, 504 shutdown comparisons and
 34 TCP counter cases passed. The independent dc0ce500ca paired
 verification finished with all 3,073 cases passing per build and all
 follow-up checks through CLI and inventory passing (target/paired2490.log).
+
+### Directional probes and partial NFS counts · 2026-12-27
+
+Linux x86_64, C release 1699232e2e, Rust v2526, SV 4419875ec. The
+segment pool check adds 13 cases and now matches 197 startup checks,
+1,960 window pairs and 952,862 ordered events (target/s2526-segment_pool.log).
+The 880 focused SV cases with counter comparisons, 2,056 probe port
+comparisons, 3,584 SMTP shutdown flows, 160 SMTP and filestore
+declarations, 5,092 unit tests and strict Clippy passed.
+
+With detection disabled, zero preallocation and long TCP timeouts,
+target/low2526.jsonl flags 80 of 2,938 pairs for records and 46
+for counters at 4 KiB. All 16 inline record differences involve flow
+timestamps or reasons. All inline protocol labels, transaction counts,
+drop records and IPS counters matched. The 16 KiB subset retained 27
+blocked-count differences. With default allocation, 1,829 captures in
+both modes produced 191,888 events on each build inline and 174,655
+versus 174,656 passive. The SIP anomaly count varies on C repeats.

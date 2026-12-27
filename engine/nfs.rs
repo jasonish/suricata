@@ -488,6 +488,7 @@ pub struct State {
     // A partial WRITE tracks file offsets separately from the bytes
     // consumed on the TCP stream, which include RPC and XDR headers.
     partial_write_data: usize,
+    partial_write_id: Option<u64>,
     deliveries: [u32; 2],
     pub detected: bool,
     id: u64,
@@ -674,6 +675,12 @@ impl State {
                         file.last_xid = Some(tx.xid);
                         file.truncated = true;
                     }
+                } else if !continuing {
+                    // The first partial WRITE has already started a file
+                    // transaction. It can outlive a reassembly failure
+                    // before the rest of the record becomes available.
+                    self.id += 1;
+                    self.partial_write_id = Some(self.id);
                 }
                 self.partial[0] = Some(tx.xid);
                 if !continuing { self.deliveries[0] = 1; }
@@ -722,6 +729,7 @@ impl State {
             tx.rpc = json!({"xid":tx.xid,"auth_type":"NULL","status":"ACCEPTED"});
             let bytes = tx.data.take().unwrap_or_default();
             let split = self.partial[0].take() == Some(tx.xid);
+            if let Some(id) = self.partial_write_id.take().filter(|_| split) { tx.id = id; }
             if let Some(file) = self.pending.iter_mut().find(|p| p.version == tx.version && p.write() &&
                     !p.last && !p.done && p.handle == tx.handle) {
                 let pos = file.data.as_ref().map_or(0, Vec::len) as u64;
@@ -769,7 +777,7 @@ impl State {
         } else if tx.version == 4 && tx.proc <= 1 && tx.error.is_none() {
             // Keep the RPC association even when no operation generated a
             // transaction. A reply can supply GETFH, READ or a parse error.
-        } else {
+        } else if tx.id == 0 {
             self.id += 1;
             tx.id = self.id;
         }
@@ -1001,7 +1009,10 @@ impl State {
             record_tail(length, bytes.len() - 4) as usize
         }).unwrap_or(self.skip[dir]);
         let Some(xid) = self.partial[dir].take() else { return remaining };
-        if dir != 1 { return remaining }
+        if dir != 1 {
+            self.partial_write_id = None;
+            return remaining
+        }
         let Ok((_, reply)) = parse_rpc_reply(bytes, false) else { return remaining };
         if reply.hdr.xid != xid { return remaining }
         let Ok((_, read)) = parse_nfs3_reply_read(reply.prog_data, false) else { return remaining };
@@ -1905,7 +1916,10 @@ mod tests {
         }
         assert_eq!(state.feed(0, &write[..180], settings), 0);
         assert_eq!(state.file_progress(0), 180);
+        assert_eq!(state.id, 1);
         assert_eq!(state.feed(0, &write[..end], settings), end);
+        assert_eq!(state.id, 1);
+        assert_eq!(state.pending[0].id, 1);
         assert_eq!(state.retained, 513);
         assert!(state.pending[0].last);
         assert_eq!(state.established_version, 0);

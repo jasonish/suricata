@@ -1312,9 +1312,10 @@ pub struct Event<'a> {
     pub blocked: bool,
 }
 
-pub fn detect(flow: &Flow, prefix: &[u8], ports: &crate::app_proto::Probe) -> bool {
+pub fn detect(flow: &Flow, prefix: &[u8], reverse: bool, ports: &crate::app_proto::Probe) -> bool {
     flow.tls.is_some() || (flow.http.is_none() && (prefix.starts_with(&[22, 3]) ||
-        matches!(prefix, [21, 3, 0..=4, 0, 2, ..]) ||
+        // Only the server direction registers the alert record probe.
+        reverse && matches!(prefix, [21, 3, 0..=4, 0, 2, ..]) ||
         (matches!(prefix, [0x80..=0xff, _, 1, ..]) && ports.accepts(flow))))
 }
 
