@@ -373,6 +373,18 @@ impl Window {
         }
     }
 
+    // The recycler has no worker cache. Once a flow leaves the final
+    // inspection queue, return its outstanding descriptors to the pool.
+    pub(crate) fn recycle_segments(&mut self) {
+        let mut total = 0;
+        for side in &mut self.sides {
+            total += side.spans.len();
+            side.spans.clear();
+        }
+        let freed = self.budget.slots.recycle(total);
+        if freed > 0 { self.budget.release_fixed(freed * self.budget.slot_size.get().max(SLOT)); }
+    }
+
     pub(crate) fn clear(&mut self, dir: usize) {
         let side = std::mem::take(&mut self.sides[dir]);
         self.budget.return_slots(side.spans.len());
@@ -412,7 +424,12 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
         flow.session.segments.as_mut().unwrap().clear(dir);
         return
     }
-    if !flow.detection.side_complete(dir) { return }
+    // A client command can release a buffered SMTP greeting before
+    // another server response resolves the directional protocol field.
+    let greeting = dir == 1 && flow.smtp.is_some() && flow.detection.side_complete(0);
+    // STARTTLS restarts the protocol probes. The plaintext up to
+    // the parser cursor was already delivered before the switch.
+    if !greeting && !flow.detection.started_as_smtp() && !flow.detection.side_complete(dir) { return }
     let peer = &flow.progress[1 - dir];
     let Some(ack) = peer.last_ack() else { return };
     // The raw queue may retain history for inline retransmissions
@@ -426,6 +443,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
             // while the TCP segment descriptors are already reusable.
             let parsed = if let Some(nfs) = &flow.nfs { nfs.file_progress(dir) }
                 else if let Some(smb) = &flow.smb { smb.file_progress(dir, stream.consumed) as usize }
+                else if let Some(ssh) = &flow.ssh { ssh.sides[dir].partial_progress }
                 else { 0 };
             let progress = parsed.min(stream.pending().len());
             let mut cursor = base.wrapping_add(progress as u32);
@@ -534,6 +552,24 @@ mod tests {
         assert_eq!(b.0.get(), 2 * (PAGE + SLOT));
         drop(window);
         assert_eq!(b.0.get(), 2 * SLOT);
+    }
+
+    #[test]
+    fn recycler_returns_pending_segments_outside_worker_cache() {
+        let b = Budget::new(0, usize::MAX);
+        b.preallocate(1, 1, false).unwrap();
+        let mut counts = Stats::default();
+        let mut window = Window::new(&b.0);
+        for dir in 0..2 {
+            b.acquire(&mut counts).unwrap();
+            assert!(window.insert(dir, 1, 1, 20, b.2).failure.is_none());
+        }
+        window.recycle_segments();
+        assert!(!window.pending());
+        assert_eq!(b.0.slots.cached(), 0);
+        drop(window);
+        assert_eq!(b.0.get(), SLOT);
+        assert!(matches!(b.0.slots.acquire(), Allocation::Pooled));
     }
 
     #[test]

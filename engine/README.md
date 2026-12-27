@@ -2050,7 +2050,12 @@ At startup the global reassembly cap must cover these reservations.
 A slot costs 56 bytes on x86_64, with another 88 when packet header
 retention is required. The logical slot charge models the reference
 layout. Each worker caches 64 reusable slots and batches excess returns
-in groups of 64. The window budget counts at least the rounded primary
+in groups of 64. Descriptors still held by a flow handed to the recycler
+go back to the pool outside the worker cache. A parser can release a
+segment while retaining a copy of an incomplete message. NFS WRITE tracks
+the accepted RPC prefix separately from file offsets. SSH retains the
+key exchange body for HASSH. SMTP can release the plaintext at STARTTLS
+even while the TLS probes are pending. The window budget counts at least the rounded primary
 windows and covers larger actual queues. The 256 MiB default cap is
 shared between workers. Failure to get a segment produces
 `stream.reassembly_no_segment`. A denied buffer extension can invoke

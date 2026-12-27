@@ -61,10 +61,18 @@ def application_windows(reference, rust, root):
     # finishes. Exercise both consumers with and without detection, and
     # compare the packet logging the transaction as well as the counters.
     cases = (
-        "http2-brotli-large", "nfs-size-limit-zero", "rdp-protocol",
-        "rfb-partial-tx", "rfb-protocol-3.3", "rfb-protocol-3.8",
-        "smtp-file-data-01", "tls-too-many-sans", "tls/tls13-draft14",
-        "tls/tls13-draft18", "tls/tls13-draft19",
+        "firewall/app-layer-protocol-unknown-tls-boundary", "http2-brotli-large",
+        "imap", "mime/mime-dec-parse-full-msg-test01", "nfs-size-limit-zero",
+        "nfs3-inorder-partial-completion", "nfs3-ooo-fill-completion",
+        "nfs3-ooo-padded-ooo-write-recovery", "nfs3-split-inside-fill-completion",
+        "nfs3-straddle-fill-completion", "rdp-protocol", "rfb-partial-tx",
+        "rfb-protocol-3.3", "rfb-protocol-3.8", "smtp", "smtp-attachment-md5",
+        "smtp-bdat-last-next-mail", "smtp-bdat-multichunk-inspection",
+        "smtp-file-data-01", "smtp-startssl", "smtp-url-base64",
+        "ssh-banner-only", "ssh-bypass-flush", "ssh-frames", "ssh-hassh",
+        "ssh-hassh-reassembled", "ssh-ids-drop-after-ready-failure", "ssh-newkeys",
+        "tls-too-many-sans", "tls/tls13-draft14", "tls/tls13-draft18",
+        "tls/tls13-draft19",
     )
     configs = []
     for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb"):

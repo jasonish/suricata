@@ -646,9 +646,11 @@ impl State {
             b"451" | b"452" | b"454" | b"455" | b"500" | b"501" | b"502" | b"503" | b"504" |
             b"511" | b"521" | b"522" | b"525" | b"530" | b"534" | b"535" | b"541" | b"543" |
             b"550" | b"551" | b"552" | b"553" | b"554" | b"555")) {
-            self.started = true;
+            // Only a request allocates the first transaction. An invalid
+            // reply before then fails the parser without a transaction
+            // to receive an event or a log record.
             self.stopped = true;
-            self.anomaly("INVALID_REPLY");
+            if self.started { self.anomaly("INVALID_REPLY"); }
             return;
         }
         if line.get(3) == Some(&b'-') { return }
@@ -697,6 +699,10 @@ impl State {
             (Command::StartTls, _) => tx.anomaly("TLS_REJECTED"),
             _ => {}
         }
+    }
+
+    pub(crate) fn failed_before_request(&self) -> bool {
+        self.stopped && !self.started
     }
 
     pub(crate) fn identified(&self, probe: bool) -> bool {
@@ -1297,8 +1303,10 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         counts.smtp_errors += 1;
         // Detection and transaction allocation precede the verdict.
         // A drop can prevent both transaction inspection and parser EOF.
-        flow.detection.count_pending(counts);
-        if state.started { flow.transactions = state.id as u64 + 1; }
+        if state.started {
+            flow.detection.count_pending(counts);
+            flow.transactions = state.id as u64 + 1;
+        }
         flow.parser_failure(counts, "smtp");
     }
     if state.in_data && state.entity.filename.is_some() {
@@ -1815,6 +1823,16 @@ STARTTLS
         assert!(!state.starttls);
         state.feed(1, b"220 Ready\r\n");
         assert!(state.starttls);
+    }
+
+    #[test]
+    fn invalid_response_without_request_has_no_transaction() {
+        let mut state = State::default();
+        state.feed(1, b"220 Ready\r\n");
+        state.feed(1, b"invalid\r\n");
+        assert!(state.failed_before_request());
+        assert!(state.anomalies.is_empty());
+        assert!(!state.unfinished());
     }
 
     #[test]

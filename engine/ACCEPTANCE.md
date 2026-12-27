@@ -4260,3 +4260,23 @@ the source hash prefix and a valid date. The 109 residual flags fell to
 61. These include 37 retirement reasons and seven linked flow orders.
 The 110 Python tests cover the projection, including differing versions,
 modes and unmatched stamps.
+
+### TCP parser progress and segment reuse · 2026-12-27
+
+Linux x86_64, C release `1699232e2e`, SV `4419875ec`, Rust v2498.
+`check_segment_pool.py` passed 197 startup, allocation and delivery
+comparisons plus all 1,024 application window pairs. Compare the default
+configuration, no preallocation, and six memory caps from 4 KiB to 1 MiB
+with disabled detection and empty rules in passive and simulated inline
+mode. All 899,814 records and selected counters matched, including SMTP
+replies without a transaction, SSH flow drops, NFS XDR padding and
+ICMP errors on dropped traffic. The drop logger reads decoded ICMP
+fields and preserves the reference byte order.
+
+At v2498 the Rust suite passed 5,088 tests and strict Clippy. Compared
+with v2485, differing segment pool or cache counters fell from 69 to 37
+of 1,471 passive inputs using descriptors and from 26 to 19 of 1,460
+inline inputs. Default reassembly memory matched across the two sets.
+See `target/segapp{,ips}2498.json` and `target/s8-segment_pool.log`.
+The broad disabled-detection run still has 29 and 27 record flags.
+Keep these distinct from the focused sweep with extended timeouts.

@@ -319,6 +319,7 @@ impl Detection {
             App::Rfb => counts.rfb_flows += 1,
             App::Imap => counts.imap_flows += 1,
             App::Mqtt => counts.mqtt_flows += 1,
+            App::Ssh => counts.ssh_flows += 1,
             App::Krb => counts.krb_flows[1] += 1,
             App::Dns => counts.dns_flows[crate::dns::Kind::Dns.counter(1)] += 1,
             App::Llmnr => counts.dns_flows[crate::dns::Kind::Llmnr.counter(1)] += 1,
@@ -668,7 +669,8 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         }
     }
     if detection.current == app && (app == Tls && flow.tls.as_ref().is_some_and(|s| s.parser_failed()) ||
-            app == Rdp && flow.app_error.is_some() || app == Mqtt && flow.mqtt.as_ref().is_some_and(|s| s.stopped())) {
+            app == Rdp && flow.app_error.is_some() || app == Mqtt && flow.mqtt.as_ref().is_some_and(|s| s.stopped()) ||
+            app == Smtp && flow.smtp.as_ref().is_some_and(|s| s.failed_before_request())) {
         // A fatal first record disables detection on subsequent packets.
         return
     }

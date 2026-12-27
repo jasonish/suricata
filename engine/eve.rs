@@ -3484,8 +3484,10 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             }
             Protocol::Udp => fields["udplen"] = json!(word(&p.header[4..])),
             Protocol::Icmp => {
-                fields["icmp_id"] = json!(u16::from_ne_bytes(p.header[4..6].try_into().unwrap()));
-                fields["icmp_seq"] = json!(u16::from_ne_bytes(p.header[6..8].try_into().unwrap()));
+                // The drop logger uses the decoder's network-order
+                // fields. An ICMP error carries neither value.
+                fields["icmp_id"] = json!(p.identifier().unwrap_or_default().to_be());
+                fields["icmp_seq"] = json!(p.sequence().unwrap_or_default().to_be());
             }
             _ => {}
         }

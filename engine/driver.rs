@@ -1319,6 +1319,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             flow.unidentified_tunnel();
         flow.detection.account_failure(failed_upgrade, counts);
         let late_probe = reset_before_parse && flow.imap.is_some() ||
+            flow.smtp.as_ref().is_some_and(|s| s.failed_before_request() ||
+                flow.reassembly_error.is_some() && flow.detection.name().is_none()) ||
             !replay.inline && flow.tcp_state == "syn_recv" && flow.session.ignored_syn_data;
         if !stopped && !missing_peer && !late_probe && !reset_command && !flow.nfs.as_ref().is_some_and(|n| n.stopped) &&
                 !flow.tls.as_ref().is_some_and(|t| t.parser_failed()) &&
@@ -1347,6 +1349,9 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     output.complete_packet()?;
     let queued = if flow.recycle { output.recycle(&flow)? } else { output.flow(&flow)?; None };
     counts.retired.finish(&flow, queued);
+    if flow.recycle {
+        if let Some(window) = &mut flow.session.segments { window.recycle_segments(); }
+    }
     Ok(())
 }
 
@@ -3252,6 +3257,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 })?;
                             }
                             if flow.action == Some(Action::Drop) {
+                                // The drop ends this SSH exchange on the wire packet.
+                                // No timeout inspection can complete the missing side.
+                                crate::ssh::flush(flow, Some(counts.packets), output)?;
                                 crate::stream::stop_reassembly(flow, usize::from(*reverse));
                             }
                             if let Some(name) = name {

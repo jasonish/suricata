@@ -66,6 +66,7 @@ pub struct Side {
     skip: usize,
     partial: Option<(u64, usize)>,
     waiting_kex: bool,
+    pub(crate) partial_progress: usize,
     done: bool,
     updated: bool,
     pub new_keys: bool,
@@ -79,6 +80,7 @@ impl Side {
     fn feed(&mut self, mut data: &[u8], reverse: bool, hassh: bool,
             mut visit: impl FnMut(u64, usize, &[u8])) -> usize {
         let len = data.len();
+        self.partial_progress = 0;
         if self.done { return len }
         // Even a fragment retained for the next delivery updates the
         // transaction. A frozen direction has no further updates.
@@ -139,6 +141,9 @@ impl Side {
                             return len;
                         }
                         self.waiting_kex = hassh && head.msg_code == parser::MessageCode::Kexinit;
+                        // Keep the bytes for a later complete-record match.
+                        // Only HASSH needs the body redelivered by TCP.
+                        self.partial_progress = if self.waiting_kex { 6 } else { data.len() };
                     }
                     break;
                 }
@@ -609,7 +614,7 @@ fn process(flow: &mut Flow, delivery: (usize, Option<u32>, Option<u64>), rules: 
     // banner seen only there is not a new protocol on a wire packet.
     if valid && number.is_some() && flow.tcp_state != "closed" && !state.recognized {
         state.recognized = true;
-        counts.ssh_flows += 1;
+        flow.detection.defer_counter(crate::app_proto::App::Ssh);
     }
     let banner_error = state.pending_banner_error && (valid || failed.is_some());
     if banner_error || failed.is_some() {

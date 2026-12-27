@@ -485,6 +485,9 @@ pub struct State {
     partial: [Option<u32>; 2],
     at_depth: [bool; 2],
     partial_len: [usize; 2],
+    // A partial WRITE tracks file offsets separately from the bytes
+    // consumed on the TCP stream, which include RPC and XDR headers.
+    partial_write_data: usize,
     deliveries: [u32; 2],
     pub detected: bool,
     id: u64,
@@ -552,7 +555,7 @@ impl State {
         self.pending.push_back(tx);
     }
 
-    fn call(&mut self, mut req: RpcPacket, complete: bool, settings: Settings) -> bool {
+    fn call(&mut self, mut req: RpcPacket, record_len: usize, complete: bool, settings: Settings) -> bool {
         // Once RPC has selected the NFS parser, auxiliary programs on
         // the same connection also consume transaction IDs (e.g. NFS ACL).
         if req.hdr.msgtype != 0 || req.rpcver != 2 || (!self.detected && req.program != 100003) || !(2..=4).contains(&req.progver) {
@@ -629,9 +632,13 @@ impl State {
                     Err(nom7::Err::Incomplete(_)) => return false,
                     Err(_) => { self.malformed(); return true }
                 };
-                if write.file_data.len() >= write.file_len as usize || write.file_len > settings.write { return false }
+                if write.file_len > settings.write { return false }
+                // The partial parser has accepted this entire prefix, even
+                // when the only missing bytes are trailing XDR padding.
+                self.partial_len[0] = record_len;
+                if write.file_data.len() >= write.file_len as usize { return false }
                 let continuing = self.partial[0] == Some(tx.xid);
-                let seen = if continuing { self.partial_len[0] } else { 0 };
+                let seen = if continuing { self.partial_write_data } else { 0 };
                 let header = req.prog_data.len() - write.file_data.len();
                 let add = chunk_queue_add(record_tail(req.prog_data_size, header + seen),
                     write.file_data.len().saturating_sub(seen), record_tail(write.file_len, seen)) as usize;
@@ -671,7 +678,7 @@ impl State {
                 self.partial[0] = Some(tx.xid);
                 if !continuing { self.deliveries[0] = 1; }
                 else if add != 0 { self.deliveries[0] += 1; }
-                self.partial_len[0] = seen + add;
+                self.partial_write_data = seen + add;
                 return false
             }
             if tx.version != 4 { return false }
@@ -1138,7 +1145,7 @@ impl State {
                         transfer = true;
                         self.remember_call(&req, settings);
                     }
-                    self.call(req, complete, settings)
+                    self.call(req, record.len(), complete, settings)
                 })
             } else {
                 parse_rpc_reply(record, complete).map(|(_, reply)| {
@@ -1440,7 +1447,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
         } else {
             parse_rpc_udp_request(packet.payload).is_ok_and(|(_, req)| {
                 state.capture_call(0, packet.payload, &req, settings);
-                state.call(req, true, settings)
+                state.call(req, packet.payload.len(), true, settings)
             })
         };
         if !parsed && state.detected {
@@ -1888,7 +1895,16 @@ mod tests {
         words.resize(words.len() + 129, 0x01010101);
         let write = record(&words);
         let end = write.len() - 3;
+        for prefix in end..write.len() {
+            let mut split = State::default();
+            assert_eq!(split.feed(0, &write[..prefix], settings), 0);
+            assert_eq!(split.file_progress(0), prefix);
+            assert_eq!(split.feed(0, &write, settings), write.len());
+            assert_eq!(split.file_progress(0), 0);
+            assert_eq!(split.retained, 513);
+        }
         assert_eq!(state.feed(0, &write[..180], settings), 0);
+        assert_eq!(state.file_progress(0), 180);
         assert_eq!(state.feed(0, &write[..end], settings), end);
         assert_eq!(state.retained, 513);
         assert!(state.pending[0].last);

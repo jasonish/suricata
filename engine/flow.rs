@@ -252,6 +252,11 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
         !flow.mqtt.as_ref().is_some_and(|s| s.stopped());
     let unread = side.is_some_and(|s| !s.pending().is_empty()) &&
         (!flow.session.received_reset(1 - dir) || flow.session.reset_pending[dir]);
+    // SMTP buffers a tentative server greeting before the port or
+    // client probe confirms it. Its bytes still belong to the worker
+    // even when the line reader has consumed its private copy.
+    let pending_greeting = dir == 1 && flow.smtp.is_some() && flow.detection.name().is_none() &&
+        side.is_some_and(|s| s.consumed != 0);
     let first_delivery = flow.session.received_reset(dir) && flow.session.reset_before_parse &&
         flow.session.reset_pending[dir];
     // Track-only TLS has disabled raw inspection at the encryption
@@ -259,7 +264,7 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     // schedule another timeout packet.
     let raw_enabled = !(flow.skip_payload && flow.tls.is_some());
     let pending = raw_enabled && flow.raw.as_ref().is_some_and(|raw| raw.pending(dir)) ||
-        parsing && !flow.gap[dir] && (unread || first_delivery);
+        parsing && !flow.gap[dir] && (unread || first_delivery || pending_greeting);
     let active = !matches!(flow.tcp_state, "syn_sent" | "syn_recv" | "closed");
     // A transaction that has not been retired by both parsers needs
     // inspection even if FIN or RST already closed the TCP session.

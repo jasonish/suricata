@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · TCP parser progress and segment reuse
+
+- Separate NFS record and file offsets, retain the SSH body required by
+  HASSH, and release acknowledged SMTP segments across protocol changes.
+  Delay counting SSH until both probes or EOF and avoid creating an SMTP
+  transaction for a reply before any request. Return outstanding recycled
+  descriptors to the pool. The 32-capture memory sweep passed 1,024
+  pairs and 899,814 records at v2498. The 1,829-input application
+  replays still differ on segment allocation counts in 37 passive and
+  19 simulated inline cases.
+
 ### 2026-12-27 · Survey build identity and clean Cargo checks
 
 - Verified a fresh checkout of `dc0ce500ca` with bare Cargo commands and
