@@ -14,7 +14,26 @@ from audit_events import paired_outputs
 from audit_records import compare
 
 
-def project(event, root):
+def recorded_banner(root):
+    # Only identify a build when --build-info names the recorded checkout.
+    # A staged binary from a different revision stays visible in the audit.
+    path = root / "versions.txt"
+    if not path.is_file():
+        return None
+    lines = path.read_text().splitlines()
+    if len(lines) < 5 or not re.fullmatch("[0-9a-f]{40}", lines[2]):
+        return None
+    match = re.fullmatch(r"(This is Suricata version \S+) \(([0-9a-f]{10}) (\d{4}-\d\d-\d\d)\)", lines[4])
+    if not match or not lines[2].startswith(match[2]):
+        return None
+    try:
+        datetime.strptime(match[3], "%Y-%m-%d")
+    except ValueError:
+        return None
+    return lines[4], match[1]
+
+
+def project(event, root, banner=None):
     """Apply only documented transformations, in place on fresh decoded records."""
     # Absolute paths to copied inputs differ per survey. Preserve traversal,
     # the subdirectory and the filename exactly, including repeated slashes.
@@ -39,6 +58,10 @@ def project(event, root):
         module, message = engine.get("module"), engine["message"]
         if module == "suricata" and re.fullmatch(r"time elapsed \d+\.\d{3}s", message):
             engine["message"] = {"time_elapsed": "seconds_ms"}
+        elif module == "suricata" and banner and message.startswith(banner[0]):
+            suffix = message[len(banner[0]):]
+            if suffix in (" running in USER mode", " running in SYSTEM mode"):
+                engine["message"] = {"recorded_build": banner[1], "mode": suffix}
         elif module in ("classification-config", "reference-config"):
             start = 'could not open: "' if module == "classification-config" else 'Error opening file: "'
             directory = start + str(root.absolute() / "run") + "/"
@@ -79,6 +102,7 @@ def audit(reference, rust):
     shared = left.keys() & right.keys()
     totals = [0, 0]
     strict, residual = {}, {}
+    banners = {r: recorded_banner(r) for r in (reference, rust)}
     for case in sorted(shared):
         a, b = left[case], right[case]
         raw, n, m = compare(a, b)
@@ -88,7 +112,8 @@ def audit(reference, rust):
             continue
         strict[case] = raw
         roots = {a: reference, b: rust}
-        diff, _, _ = compare(a, b, transform=lambda path, event: project(event, roots[path]))
+        diff, _, _ = compare(a, b, transform=lambda path, event:
+                             project(event, roots[path], banners[roots[path]]))
         if diff:
             residual[case] = diff
     return {"reference": str(reference), "rust": str(rust), "sv": sv, "shared": len(shared),

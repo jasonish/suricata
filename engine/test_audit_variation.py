@@ -3,10 +3,34 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from audit_variation import audit, project
+from audit_variation import audit, project, recorded_banner
 
 
 class VariationTests(unittest.TestCase):
+    def test_build_stamp_requires_matching_revision_and_version(self):
+        with tempfile.TemporaryDirectory() as base:
+            root = Path(base)
+            banner = "This is Suricata version 9.0.0-dev (1234567890 2026-12-27)"
+            path = root / "versions.txt"
+            path.write_text("Linux\nrustc\n" + "1234567890" * 4 + "\nsv\n" + banner + "\n")
+            verified = recorded_banner(root)
+            self.assertEqual(verified, (banner, "This is Suricata version 9.0.0-dev"))
+
+            def message(value):
+                row = dict(event_type="engine", engine=dict(module="suricata", message=value))
+                project(row, root, verified)
+                return row["engine"]["message"]
+
+            self.assertNotEqual(message(banner + " running in USER mode"),
+                                message(banner + " running in SYSTEM mode"))
+            self.assertEqual(message(banner + " running in USER mode")["recorded_build"], verified[1])
+            for bad in (banner + " extra", banner.replace("9.0", "8.0"),
+                        banner.replace("1234", "abcd"), banner.replace("12-27", "02-29")):
+                full = bad + " running in USER mode"
+                self.assertEqual(message(full), full)
+            path.write_text(path.read_text().replace("1234567890" * 4, "a" * 40))
+            self.assertIsNone(recorded_banner(root))
+
     def test_clock_scope(self):
         for kind, source, varies in (
                 ("flow", None, True), ("netflow", None, True), ("engine", None, True),

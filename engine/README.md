@@ -2464,7 +2464,10 @@ and compares the timezone of valid microsecond log timestamps on flow,
 netflow, engine and stream timeout records. In engine messages it
 also identifies the exact temporary run directory in catalog open
 diagnostics and the elapsed runtime reported to millisecond precision.
-It keeps the path below that directory, error text, ordinary packet
+For a startup message it projects out the build stamp only if it matches
+that survey's version banner and the short hash agrees with its source
+revision in versions.txt. The public version and running mode still have
+to match. It keeps the path below that directory, error text, ordinary packet
 timestamps, start/end, packet numbers and all other fields. Use two C
 surveys as a control and compare specific fields and associations before
 attributing any difference to scheduling.

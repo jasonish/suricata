@@ -87,22 +87,23 @@ done
   policy, host mode, NFQ, plugins and Lua permissions. A path inventory
   is insufficient to establish every option's runtime effect.
 - The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.
-  Rust `target/survey.xfv7f9dc` (v2338) passed 3,375 and skipped 96.
+  Rust `survey.aj879jay` (`dc0ce500ca`, v2490) passed 3,375 and skipped 96.
   Neither had failures among 3,471 tests. The 11 extra skips follow
   the LIBNET feature probe. Keep the survey output for per-test reasons.
 - `audit_records.py` compares parsed events, generated ID ownership,
   parent links, event multiplicity and emitter order per flow. It ignores
   JSON key order and interleaving of unrelated flows. Across 3,375 common
-  cases, 1,263,910 reference and 1,263,914 Rust records produced 167
+  cases, 1,263,910 reference and 1,263,914 Rust records produced 172
   strict flags. `audit_variation.py` retains those flags. Its separate
   projection accounts for generated paths, unordered IKE payload names,
-  selected engine diagnostics and synthetic clocks. The 58 remaining
-  flags include 36 flow retirement reasons and seven linked flow orders.
-  See `target/varstock2338.json` for the precise field and case lists.
-- `target/statsstock2338.json` compares 2,400 final statistics trees.
+  selected engine diagnostics, verified build stamps and synthetic clocks.
+  The 61 remaining flags include 37 flow retirement reasons and seven linked
+  flow orders.
+  See `target/varstock2490checked.json` for the precise field and case lists.
+- `target/statsstock2490.json` compares 2,400 final statistics trees.
   There were 2,270 differing pairs across 36 fields, including reload
   times, scheduling and allocation counters. The application audit in
-  `target/auditstock2338.json` flagged four of 2,399 cases on one SIP
+  `target/auditstock2490.json` flagged four of 2,399 cases on one SIP
   capture whose result also varies across C replays. Preserve both raw
   and projected reports when repeating these checks.
 

@@ -4235,3 +4235,28 @@ All 33 threshold SV cases passed. The broader checks matched 1,184
 application threshold pairs, 19,293 records, 9,327 suppressed alerts,
 34 pass comparisons, 24 decision cases, 87 startup reports and 22
 cache and memory replays. Cargo tests passed 5,086 cases.
+
+### Survey build identity and clean Cargo checks · 2026-12-27
+
+The independent reference `1699232e2e` and SV `4419875ec` are unchanged.
+On Linux 7.3.9-arch1-1 x86_64 with rustc 1.100.1, the clean `dc0ce500ca`
+checkout under `~/scratch/dist2490.cVT4Ke/s/r` passed check_build.sh
+(`target/source.2MI5q614`). Bare Cargo built all four optimized executables
+and ran 5,086 tests including 4,307 in the engine. check_release.py passed
+the CLI, shared, static, C++, plugin and cleanup checks in
+`target/release.8iitdq0d`. Logs in the working tree are
+`target/clean2490.log` and `target/release2490.log`.
+
+The same build in `target/survey.aj879jay` under that checkout passed
+3,375 stock cases with 96 skips and no failures. The release reference
+in `target/survey.rtvrs3j9` passed 3,386 and skipped 85. Both passed the
+11 separate offline LIBNET checks. The versions.txt files retain build
+features. See `target/{stats,audit}stock2490.json` for statistics.
+
+`target/varstock2490checked.json` retains all 172 original strict flags
+from `target/varstock2490.json` unchanged. The diagnostic projection
+recognizes only a literal startup banner matching versions.txt, including
+the source hash prefix and a valid date. The 109 residual flags fell to
+61. These include 37 retirement reasons and seven linked flow orders.
+The 110 Python tests cover the projection, including differing versions,
+modes and unmatched stamps.
