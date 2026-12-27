@@ -247,6 +247,13 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · TLS alert after FTP upgrade
+
+- v2564 accepts the first TLS alert from either peer after a
+  negotiated switch. Preserve directional detection on unclassified
+  flows. This repairs the FTP upgrade comparison that interrupted
+  the v2526 paired run. Repeat the full paired suite from this point.
+
 ### 2026-12-27 · Inline MQTT messages and SIP bodies
 
 - v2563 keeps split messages in the normalized TCP window. Stop

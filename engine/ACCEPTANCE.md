@@ -4579,3 +4579,16 @@ and 1,216 SIP frame replays (target/framesub2563.log).
 See target/{low,k8,med,mid,k,h,k256}2563.jsonl. Record flags
 include run-dependent timestamps and flow retirement. Matching
 blocked counts does not imply matching individual packet verdicts.
+
+### TLS alert after FTP upgrade · 2026-12-27
+
+The fresh comparison at 85760fe79b passed the paired SV cases
+and ET Open checks but check_ftp_upgrade.py observed two extra
+alerts and four extra anomalies. A comparison of the same fixture
+on v2522 and v2526 identified the new directional TLS alert probe.
+With an explicit upgrade pending, an alert from either peer is
+consistent with the negotiated protocol. v2564 matched 168 FTP
+flows, 492 transactions, 268 alerts, 248 frames, 208 anomalies and
+shutdown counters. FTP probe comparisons also matched 1,280 flows,
+1,016 FTP and 336 SMTP records, 1,028 alerts, 1,502 frames and
+864 anomalies. See target/paired2526.log and target/fix2564-*.log.

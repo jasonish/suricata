@@ -1314,8 +1314,9 @@ pub struct Event<'a> {
 
 pub fn detect(flow: &Flow, prefix: &[u8], reverse: bool, ports: &crate::app_proto::Probe) -> bool {
     flow.tls.is_some() || (flow.http.is_none() && (prefix.starts_with(&[22, 3]) ||
-        // Only the server direction registers the alert record probe.
-        reverse && matches!(prefix, [21, 3, 0..=4, 0, 2, ..]) ||
+        // A standalone alert identifies the server direction. After a
+        // negotiated upgrade either peer can send the first TLS alert.
+        (reverse || flow.starttls_protocol().is_some()) && matches!(prefix, [21, 3, 0..=4, 0, 2, ..]) ||
         (matches!(prefix, [0x80..=0xff, _, 1, ..]) && ports.accepts(flow))))
 }
 
