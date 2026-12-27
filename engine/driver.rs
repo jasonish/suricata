@@ -2803,7 +2803,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // alert on the same packet. Preserve the borrowed frame.
                     let final_ack = flow.state() == "closed" && packet.header[13] & 0x17 == 0x10;
                     if ((replay.log_frames || final_ack) && flow.http.is_some()) || flow.session.asynchronous ||
-                            flow.nfs.is_some() && (*reverse || !flow.borrow_inline(&replay, 0)) ||
+                            flow.nfs.as_ref().is_some_and(|nfs| nfs.tracks_frames() ||
+                                !flow.borrow_inline(&replay, usize::from(*reverse))) ||
                             flow.smtp.is_some() && smtp_frames {
                         after_frames = Some(segment);
                     } else {
@@ -2951,9 +2952,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                          patterns::text(Protocol::Tcp, packet.payload, false, sip) == ProbeResult::Pending));
                     if (probing || flow.tunnel) && flow.websocket.is_none() && flow.http2.is_none() && flow.http.is_none() && flow.tls.is_none() && flow.ssh.is_none() &&
                             !packet.payload.is_empty() {
+                        // The first in-order packet is already a complete
+                        // probe prefix. Give the selected parser a chance
+                        // to borrow the inline bytes before buffering it.
                         if flow.session.borrowed_probe {
                             flow.accept_probe(&replay, dir, &packet);
-                        } else {
+                        } else if flow.streams[dir].is_some() || flow.tunnel || !flow.borrow_inline(&replay, dir) {
                             flow.streams[dir].get_or_insert_with(|| Box::new(budget.stream())).accept(&packet);
                         }
                     }
@@ -3057,6 +3061,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::sip::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, None)?;
                     } else if probing && text == ProbeResult::Pending {
                         // Await the rest of the method or URI scheme.
+                        if flow.streams[dir].is_none() && !packet.payload.is_empty() && !flow.progress[dir].at_depth() {
+                            flow.accept_probe(&replay, dir, &packet);
+                        }
                     } else if smtp && (flow.smtp.is_some() || (flow.http.is_none() && flow.http2.is_none() &&
                             flow.ssh.is_none() && flow.tls.is_none() &&
                             ((!*reverse && crate::smtp::request_pattern(prefix, !replay.probes.ftp.accepts(flow))) ||
@@ -3078,7 +3085,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
                     } else if http && (flow.http.is_some() || text == ProbeResult::Match(Application::Http)) {
                         crate::http::packet(flow.parser_input(), &packet, wire, *reverse, &replay, selected, &mut counts, output, &mut alerts, &mut control.hosts)?;
-                    } else if !probing && !transfer && flow.detection.name().is_none() &&
+                    } else if !transfer && flow.detection.name().is_none() &&
                             !packet.payload.is_empty() && flow.streams[dir].is_none() && !flow.progress[dir].at_depth() {
                         // An unrecognized prefix is still stream data. A peer
                         // may identify the parser that will need these bytes.

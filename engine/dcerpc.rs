@@ -657,19 +657,20 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         // data from the other direction.
         let dir = usize::from(reverse);
         if let Some(stream) = &mut flow.streams[dir] {
-            stream.feed(None, |data| state.feed(dir, data));
+            stream.feed_record(flow.raw.as_deref(), dir, None, |data| state.feed(dir, data));
         }
     } else if packet.proto == Protocol::Udp {
         state.datagram(packet.payload);
     } else {
         let dir = usize::from(reverse);
+        let share = flow.borrow_inline(replay, dir) && !state.capture_frames && !state.stream_frames;
         let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
         stream.observe("dcerpc", replay, rules);
-        stream.accept(packet);
+        stream.accept_delivery(flow.raw.as_deref(), dir, packet, share);
         let side = if replay.inline { dir } else { 1 - dir };
         let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
         if let Some(stream) = &mut flow.streams[side] {
-            stream.feed(ack, |data| state.feed(side, data));
+            stream.feed_record(flow.raw.as_deref(), side, ack, |data| state.feed(side, data));
             // In inline mode data follows the ACK which may have
             // already confirmed a hole before this segment arrived.
             let confirmed = ack.or_else(|| flow.progress[1 - side].last_ack());
@@ -706,10 +707,10 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
         // Flush queued requests before responses so timeout alerts see
         // the transaction progress at the end of their own direction.
         let first = usize::from(flow.streams[1].as_ref().is_some_and(|s|
-            parser::probe(s.pending()) == (true, true)));
+            parser::probe(s.pending_data(flow.raw.as_deref(), 1)) == (true, true)));
         for dir in [first, 1 - first] {
             if let Some(stream) = &mut flow.streams[dir] {
-                stream.feed(None, |data| state.feed(dir, data));
+                stream.feed_record(flow.raw.as_deref(), dir, None, |data| state.feed(dir, data));
             }
             if dir == first {
                 state.inspect(flow, (None, dir == 1), false, rules, counts, output)?;

@@ -151,8 +151,15 @@ def application_windows(reference, rust, root):
     # complete NBSS record fits in the reassembly budget.
     smb = ("smb2-02", "smb2-05", "smb2-async-read", "smb2-ntlmssp-order")
     records = ("mqtt-connect-rules", "mqtt-connect-rules-2", "mqtt-limit-1", "sip-body-large")
+    # A long server greeting or a partial RPC response fits in a
+    # single reassembly window but leaves little room for a copy.
+    prefixes = (
+        "nfs3-ooo-gap-inside-chunk", "nfs4-partial-response-open-read", "nfs4-sequence-read-partial",
+        "smtp-bug-5989", "smtp-bug-6053", "truncate-applayer-test-01",
+    )
     configs = []
-    for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb", "32kb"):
+    regular_caps = ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb")
+    for cap in (*regular_caps, "8kb", "32kb"):
         # Measure retention through the last ACK and the shutdown drain.
         # The background manager can otherwise retire an idle connection
         # during a PCAP clock jump, even on repeated reference runs.
@@ -168,7 +175,7 @@ flow-timeouts:
                 settings += f"    memcap: {cap}\n"
         path = root / f"app-{cap}.yaml"
         path.write_text(settings)
-        if cap != "32kb":
+        if cap in regular_caps:
             configs.append(path)
     empty = root / "empty.rules"
     empty.write_text("")
@@ -205,7 +212,8 @@ flow-timeouts:
                         (root / "app-64kb.yaml", root / "app-128kb.yaml"), (True,), (None, empty))
         split = product(records, (root / "app-64kb.yaml", root / "app-128kb.yaml"),
                         (False, True), (None, empty))
-        totals = list(workers.map(pair, chain(regular, limited, files, inline, grow, large, split)))
+        probes = product(prefixes, (root / "app-8kb.yaml",), (True,), (None, empty))
+        totals = list(workers.map(pair, chain(regular, limited, files, inline, grow, large, split, probes)))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 
 

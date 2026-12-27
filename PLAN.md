@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Inline RPC and SMTP probes
+
+- v2565 borrows inline NFS replies and DCE/RPC input from the raw
+  stream. Give an in-order text probe to the selected parser before
+  allocating a second stream. Retain unresolved prefixes.
+- Matched 2,158 application window pairs, 197 segment pool checks
+  and accepted and blocked counts on 20,566 pressure pairs. Continue
+  with FTP transfer ownership and passive SMB file gaps.
+
 ### 2026-12-27 · TLS alert after FTP upgrade
 
 - v2564 accepts the first TLS alert from either peer after a

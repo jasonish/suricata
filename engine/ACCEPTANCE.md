@@ -4592,3 +4592,30 @@ flows, 492 transactions, 268 alerts, 248 frames, 208 anomalies and
 shutdown counters. FTP probe comparisons also matched 1,280 flows,
 1,016 FTP and 336 SMTP records, 1,028 alerts, 1,502 frames and
 864 anomalies. See target/paired2526.log and target/fix2564-*.log.
+
+### Inline RPC and SMTP probes · 2026-12-27
+
+The inline NFS response probe and eviction path now use the same
+visible record as the parser. Frame consumers retain the earlier
+delivery order. DCE/RPC also borrows record prefixes during delivery
+and drain. Text detection keeps the first prefix if the probe needs
+more bytes. Six more captures exercise the 8 KiB setting with both
+detection disabled and an empty signature group.
+
+v2565 passed 5,105 unit tests, strict Clippy, 353 SV executions in six
+groups and the reassembly, FTP upgrade and SMTP shutdown checks.
+The per-group shortcut first counted configuration-only FTP and
+DCE/RPC fixtures as missing events. Rechecking with the regular
+compare.py exclusions passed. The segment pool check matched 197
+startup and delivery comparisons and 2,158 application pairs with
+1,196,162 ordered records. See target/s2565-*.log.
+
+At 4, 8, 16, 32, 64, 128 and 256 KiB, each of the 1,469 captures
+ran in passive and simulated IPS modes with detection disabled.
+All 20,566 pairs completed without a difference in ips.accepted
+or ips.blocked. Individual packet verdicts still need separate
+checks. There were 288 pairs with counter differences and 414
+with event differences. These include flow retirement, linked
+FTP transfers and passive SMB file gaps. The ordinary application
+profile flagged 29 passive and 26 inline captures. See
+target/recordsapp{,ips}2565.json and target/*2565.jsonl.

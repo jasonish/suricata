@@ -1083,6 +1083,8 @@ impl State {
         }
     }
 
+    pub(crate) fn tracks_frames(&self) -> bool { self.frames.is_some() }
+
     pub(crate) fn file_progress(&self, dir: usize) -> usize {
         self.partial_len[dir]
     }
@@ -1279,7 +1281,8 @@ impl State {
             if tx.error == Some("too_many_transactions") && tx.is_read() {
                 if let Some(xid) = self.partial[1].filter(|x| tx.xid == *x || tx.read_offsets.contains_key(x)) {
                     if let (Some(stream), Some(settings)) = (&flow.streams[1], self.settings) {
-                        let bytes = &stream.pending()[..self.partial_len[1].min(stream.pending().len())];
+                        let pending = stream.pending_data(flow.raw.as_deref(), 1);
+                        let bytes = &pending[..self.partial_len[1].min(pending.len())];
                         tx.evict_read(xid, bytes, settings, &mut self.retained);
                     }
                     self.partial[1] = None;
@@ -1482,9 +1485,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
         }
     } else {
         let dir = usize::from(reverse);
-        // A READ response can release each file prefix as it arrives.
-        // Keep its gap recovery and delivery ahead of raw inspection.
-        let share = dir == 0 && flow.borrow_inline(replay, dir) && state.frames.is_none();
+        let share = flow.borrow_inline(replay, dir) && !state.tracks_frames();
         let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
         // RPC headers are parsed incrementally, but a file operation
         // retains its contiguous record until the XDR extent is complete.
@@ -1502,7 +1503,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
             if let Some(stream) = &mut flow.streams[side] {
                 state.at_depth[side] = stream.at_depth();
                 if side == 1 && !state.response_probed && state.detected {
-                    let prefix = &stream.pending()[..stream.available(ack)];
+                    let pending = stream.pending_data(flow.raw.as_deref(), side);
+                    let prefix = ack.map_or(pending, |n| &pending[..stream.available(Some(n))]);
                     if prefix.len() >= 32 {
                         // The response probe has a smaller record-size
                         // ceiling than the parser. A recognized request
