@@ -703,14 +703,20 @@ fn write_classification(
     output.write(&path, classifications.to_string().as_bytes())
 }
 
+#[cfg(not(windows))]
 fn shell(command: &str) -> Command {
-    let (program, flag) = if cfg!(windows) {
-        ("cmd", "/C")
-    } else {
-        ("/bin/sh", "-c")
-    };
-    let mut shell = Command::new(program);
-    shell.arg(flag).arg(command);
+    let mut shell = Command::new("/bin/sh");
+    shell.arg("-c").arg(command);
+    shell
+}
+
+#[cfg(windows)]
+fn shell(command: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut shell = Command::new("cmd");
+    // With /S only the outer quotes are removed, and the command is used as is.
+    // The quotes in it must not be escaped, as done by arg().
+    shell.args(["/S", "/C"]).raw_arg(format!("\"{command}\""));
     shell
 }
 
@@ -775,4 +781,20 @@ fn reload(config: &Config) -> bool {
     }
     crate::info!("Reload command returned: {}", text);
     true
+}
+
+#[cfg(test)]
+#[cfg(windows)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_shell_quotes() {
+        let output = shell(r#""%COMSPEC%" /C echo "a b"& echo c"#)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let output = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.trim(), "\"a b\"\r\nc");
+    }
 }
