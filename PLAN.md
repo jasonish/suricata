@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Encapsulated reassembly drops
+
+- Apply the inner stream drop to the wire carrier. Keep the drop
+  metadata of nested GRE, UDP overlays and urgent-data ACKs distinct.
+- v2518 passed 1,840 application window pairs and 5,090 Rust tests.
+  Across the 4 KiB inline sweep all verdicts and drop records matched.
+  At 16 KiB, 49 inline verdict totals differed. Inspect duplicate
+  queues and incomplete messages before reassessing that limit.
+
 ### 2026-12-27 · Low-memory shutdown and shared inline history
 
 - Keep the worker queue separate from timeout delivery to a dropped

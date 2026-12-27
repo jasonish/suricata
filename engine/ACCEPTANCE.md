@@ -4360,3 +4360,24 @@ fell from 1,350 to 11. The v2516 run flagged 58 counter comparisons and
 in that run affected flow and drop records. Scheduling can change the
 flow subset between runs. See target/s2516-segment_pool.log and
 target/low2516.jsonl. All 5,090 Rust tests and strict Clippy passed.
+
+### Encapsulated reassembly drops · 2026-12-27
+
+On Linux v2518 matched 197 pool setup checks and 1,840 window pairs
+with 923,850 non-statistics events (target/s2518-segment_pool.log).
+The 12 added 4 KiB captures exercise GRE, ERSPAN, Teredo, Geneve,
+VXLAN and urgent-data logging. Children keep their individual reason
+and packet source. Intermediate GRE carries no reason of its own.
+For reassembly policy drops the IPS counter uses the root verdict.
+The build passed 5,090 unit tests, strict Clippy and 776 exception
+policy replays. A one-row fragment comparison initially differed in
+the C tracker sweep count and final memory. A 20-run repeat per binary
+on C, v2516 and v2518 matched throughout. The full fragment limit test
+passed on rerun. Keep the manager and worker comparisons enabled.
+
+With C 1699232e2e and SV 4419875ec, target/low2518.jsonl flagged 98
+of 2,938 pairs at 4 KiB. The 31 inline flags now concern only flow
+summaries. The parallel sweep in target/med2518.jsonl used
+16 KiB and flagged 125 event comparisons including 49 differences in
+inline block totals. Large NFS and SMB transfers dominate the latter.
+All these sweeps used the long TCP timeouts and zero preallocation.

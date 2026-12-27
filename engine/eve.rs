@@ -3451,7 +3451,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event["pkt_src"] = json!(if drop.tracked.is_some_and(|(f, _)| f.reassembled) {
                 "defrag"
             } else { "gre tunnel" });
-        } else if p.context.overlay.is_some_and(|layer| layer.kind == crate::overlay::Kind::Teredo) {
+        } else if p.context.overlay.is_some() {
             event.as_object_mut().unwrap().remove("pcap_cnt");
             overlay_metadata(&mut event, p.context, None, self.compress_ipv6);
         } else if p.context.ip_depth != 0 { ip_tunnel_metadata(&mut event, p.context, None, false, self.compress_ipv6); }
@@ -3491,7 +3491,12 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             }
             _ => {}
         }
-        fields["reason"] = json!(drop.reason.unwrap_or(if drop.rule.is_some() { "rules" } else { "flow drop" }));
+        // An intermediate tunnel header can inherit the drop without
+        // having a flow, a matching rule or a reason of its own.
+        if let Some(reason) = drop.reason.or_else(|| drop.rule.map(|_| "rules"))
+                .or_else(|| drop.tracked.map(|_| "flow drop")) {
+            fields["reason"] = json!(reason);
+        }
         event["drop"] = fields;
         if self.drop_verdict {
             let reject = drop.reject.or_else(|| drop.tracked.and_then(|(flow, _)| flow.packet_reject))

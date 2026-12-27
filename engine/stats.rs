@@ -524,9 +524,9 @@ impl Format {
                 "stream_midstream": counts.midstream_drops - counts.tunnel_midstream_drops,
                 "exception_policy_flow_drop": counts.exception_drops - counts.tunnel_exception_drops, "applayer_error": counts.app_error_drops,
                 "decode_error": 0, "defrag_memcap": counts.defrag.drops, "nfq_error": 0, "applayer_memcap": 0,
-                "defrag_error": 0, "capture_error": 0, "tunnel_packet_drop": counts.tunnel_stream_drops + counts.tunnel_midstream_drops + counts.tunnel_exception_drops,
+                "defrag_error": 0, "capture_error": 0, "tunnel_packet_drop": counts.tunnel_stream_drops + counts.tunnel_midstream_drops + counts.tunnel_exception_drops + counts.tunnel_reassembly_drops,
                 "stream_memcap": counts.session_drops,
-                "stream_urgent":counts.urgent_drops, "stream_reassembly":counts.reassembly_drops, "stream_error": counts.stream_drops - counts.tunnel_stream_drops, "threshold_detection_filter": counts.rate_drops}});
+                "stream_urgent":counts.urgent_drops, "stream_reassembly": counts.reassembly_drops - counts.tunnel_reassembly_drops, "stream_error": counts.stream_drops - counts.tunnel_stream_drops, "threshold_detection_filter": counts.rate_drops}});
         }
         if counts.firewall != Default::default() {
             stats["firewall"] = json!(counts.firewall);

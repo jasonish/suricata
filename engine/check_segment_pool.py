@@ -98,6 +98,12 @@ def application_windows(reference, rust, root):
         "pgsql/pgsql-5000-query-results", "pgsql/pgsql-upgrade-tls",
         "pop3-02-bug-7709", "pop3-03-bug-7709", "smb1-02", "smb2-async-read",
         "smb-length-5770", "smb2-09-trunc-file-logging",
+        # Compare the inner packet, any intermediate GRE header and
+        # the final carrier drop. Urgent data retains its wire ACK.
+        "bug-2576-01", "bug-2576-02", "bug-5437-02", "bug-5464-verdict-03",
+        "bug-5633-gre-02", "bug-6402-01", "decode-erspan-typeIII-01",
+        "decode-erspan-typeIII-03", "firewall/ruletype-firewall-203-bypass-keyword-gre-stats",
+        "vxlan-decoder-03", "tcp-urgp-01-oob", "tcp-urgp-04-2byte-XY",
     )
     configs = []
     for cap in ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb"):

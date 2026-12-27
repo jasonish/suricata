@@ -104,6 +104,7 @@ pub struct Stats {
     pub tunnel_stream_drops: u64,
     pub tunnel_midstream_drops: u64,
     pub tunnel_exception_drops: u64,
+    pub tunnel_reassembly_drops: u64,
     pub urgent_packets: u64,
     pub urgent_oob: u64,
     pub urgent_drops: u64,
@@ -1991,7 +1992,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             Packet::gre_header(link, frame).map(|ip| (ip, frame, link, false))
         } else { None };
         let carrier = packet;
-        let mut teredo_child = false;
+        let mut overlay_child = false;
         let mut child_reject = None;
         let mut packets = std::iter::once((packet, frame, link, false)).chain(nested).chain(middle).chain(outer);
         let mut processed = false;
@@ -2008,10 +2009,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             }
             processed = true;
             let Some((mut packet, frame, link, inner)) = packets.next() else { break };
-            if ips && inner && !blocked_frame &&
-                    packet.context.overlay.is_some_and(|layer| layer.kind == Kind::Teredo) {
-                teredo_child = true;
-            }
+            if ips && inner && !blocked_frame { overlay_child = true; }
+            // A child can be a rebuilt datagram, GRE payload or a packet
+            // carried over UDP. Only the root contributes an IPS verdict.
+            let child = reassembled || inner || packet.context.gre.is_some();
             // Decapsulation and reassembly create separate packets. Only
             // the captured frame inherits the device's checksum override.
             packet.ignore_checksum = ignore_checksum && !reassembled && packet.context.tunnel.is_none();
@@ -2063,6 +2064,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         let event = if packet.src.is_ipv4() { "ipv4.unknown_protocol" } else { "ipv6.unknown_next_header" };
                         counts.events.increment(event);
                         blocked_frame |= wire.inspect(Some(event), Some(&packet), rules, &mut counts, output)?;
+                    }
+                    if inner && packet.proto == Protocol::Gre && inherited_drop {
+                        // An intermediate GRE header inherits the disposition,
+                        // but only the wire carrier receives a drop reason.
+                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                            time, number: counts.packets, packet: &packet, tracked: None,
+                            rule: None, first: true, tx: None, reason: None })?;
                     }
                     blocked_frame |= if let Some(fw) = &control.firewall {
                         match fw.pre_flow(&packet, &wire, reassembled, &mut counts, output, rules)? {
@@ -2402,7 +2410,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if ips && matches!(flow.midstream, Some(Midstream::Drop | Midstream::DropPacket |
                         Midstream::Reject | Midstream::RejectBoth)) {
-                    let child = reassembled || packet.context.gre.is_some();
                     inherited_drop |= child;
                     let reason = if first_midstream {
                         counts.tunnel_midstream_drops += u64::from(child);
@@ -2459,6 +2466,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             || (packet.proto == Protocol::Tcp &&
                                 flow.app_error == Some(ParserPolicy::PassFlow)) => continue,
                     Some(Action::Drop) if flow.firewall.app_error => {
+                        inherited_drop |= child;
+                        counts.tunnel_exception_drops += u64::from(child);
                         counts.exception_drops += 1;
                         blocked_frame = true;
                         output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
@@ -2644,7 +2653,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if stream_drop {
                         // The verdict is packet-local. Header and stream-event
                         // rules can still match, but no payload is inspected.
-                        let child = reassembled || packet.context.gre.is_some();
                         inherited_drop |= child;
                         counts.tunnel_stream_drops += u64::from(child);
                         counts.stream_drops += 1;
@@ -3250,10 +3258,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             continue
                         }
                         Decision::Block(reject) => {
+                            inherited_drop |= child;
+                            counts.tunnel_reassembly_drops += u64::from(child);
                             counts.reassembly_drops += 1;
                             counts.reassembly_rejects += u64::from(reject.is_some());
                             blocked_frame = true;
-                            output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &packet,
+                            output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &captured,
                                 tracked: Some((flow, *reverse)), rule: None, first: true, tx: None,
                                 reason: Some("stream reassembly") })?;
                             if output.tcp_trace_enabled() {
@@ -3864,7 +3874,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
             }
-            if teredo_child && inner {
+            if overlay_child && inner {
                 child_reject = tracked.as_ref().and_then(|(flow, _)| flow.packet_reject);
             }
             // Early exits and packets that changed storage class still
@@ -3876,7 +3886,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         // The outer UDP packet inherits the final disposition of its child.
         // This includes a drop on an established inner flow, which can exit
         // early without inspecting the rules again.
-        if teredo_child && blocked_frame {
+        if overlay_child && blocked_frame {
             if let Some((flow, reverse)) = flows.carrier(&carrier) {
                 flow.packet_reject = child_reject;
                 output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
