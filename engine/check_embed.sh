@@ -26,6 +26,11 @@ cat >"$out/multi.yaml" <<EOF
 ---
 plugins:
   - $out/example.so
+# Match the parser registration in engine/suricata.yaml. With no
+# override, ENIP registers counters even in a capture without ENIP.
+app-layer:
+  protocols:
+    enip: {enabled: no}
 logging:
   outputs:
     - file:

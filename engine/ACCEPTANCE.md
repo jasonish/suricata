@@ -4120,3 +4120,15 @@ Compare diagnostic severity, message, component and exit status, excluding
 C file and line numbers. The 354 destination configurations for 24
 protocols, 54 logging environment checks and 24 DNS version and startup
 checks also passed. v2466 passed 5,077 Rust tests and strict Clippy.
+
+### Embedded output with plugins · 2026-12-27
+
+On Linux x86_64, v2469 and v2470 both passed engine/check_embed.sh,
+including the C, C++ and Rust examples, single and autofp event bytes,
+1,600 keyword decisions, failed startup cleanup, tenant reload and
+rollback. The file side uses the configured recyclers even with a
+plugin. Borrowed callbacks run synchronously on the owner. The
+multi-output example explicitly disables ENIP to match the stock
+engine/suricata.yaml used in the other runs. Retain the byte checks,
+including protocol counters and flow.recycler.queue_max. The same
+code passed 5,077 Rust tests and strict Clippy.

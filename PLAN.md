@@ -247,6 +247,13 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Embedded file output and recycling
+
+- Keep borrowed plugin callbacks on the owning thread and submit file
+  output to the recycler pool even when a plugin is active. Both runs
+  of engine/check_embed.sh matched host and CLI event bytes. See
+  engine/ACCEPTANCE.md for the configuration and checks.
+
 ### 2026-12-27 · UDP ports and output registration
 
 - A clean local checkout of 8a4e3f1a62 passed 3,073 SV cases per engine

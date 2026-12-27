@@ -611,11 +611,19 @@ impl Sink for Outputs<'_> {
     dispatch!(flow, flow: &Flow);
     fn finish_flows(&self) -> io::Result<()> { self.files.finish_flows() }
     fn recycler_count(&self) -> usize {
-        if self.plugins.is_empty() { self.files.recyclers.as_ref().map_or(0, |pool| pool.len()) } else { 0 }
+        self.files.recyclers.as_ref().map_or(0, |pool| pool.len())
     }
     fn recycle(&mut self, flow: &Flow) -> io::Result<Option<crate::driver::Delivery>> {
         if let Some(recyclers) = &self.files.recyclers {
-            if self.plugins.is_empty() { return self.files.recycle(flow, recyclers).map(Some) }
+            // Plugin callbacks borrow their host and must stay on the
+            // owner thread. File records and recycler accounting still
+            // take the same path as a run without plugins.
+            let delivery = self.files.recycle(flow, recyclers)?;
+            for plugin in &mut self.plugins {
+                plugin.flow(flow)?;
+                self.pending |= plugin.has_pending();
+            }
+            return Ok(Some(delivery))
         }
         self.flow(flow)?;
         Ok(None)
