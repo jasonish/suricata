@@ -5522,3 +5522,22 @@ counter logs. Offline unit and Clippy runs passed, with 4,371 engine
 tests in the 5,157 total. The 3,140 broader probes retained 11 previous
 differences and introduced none. The separate 90-capture mail probes
 cleared 28 differences each with and without transaction logs.
+
+### Directional SMTP and IMAP termination · 2026-12-28
+
+On Linux with C 1699232e2e and SV 4419875ec, replayed 90 IMAP and
+SMTP captures with the five rule groups from check_application_shutdown,
+frames off and on, IDS and simulated IPS. The v2768 development binary
+matched all 1,800 pairs without a transaction logger, 1,800 with the
+IMAP and SMTP loggers and 1,800 with the file logger. Covered final
+ACKs, BDAT, rejected envelopes and DATA at stream depth.
+
+The optimized v2769 run matched 839,124 counter values in 1,716
+permanent shutdown comparisons, the flow limits and memory suites and
+the TCP and application counters. See target/shut2769-* and
+target/txn2769-*. The two checks in target/mail2769-* matched 160
+declarations, 1,424 alerts and 12 stored files, then 3,584 flows,
+5,564 alerts, 10,800 frames, 8,368 anomalies and shutdown counts.
+target/regroup2769.log passed 1,704 SV cases without failures or skips.
+The v2769 Cargo run passed 5,157 tests and strict Clippy. Two additional
+SMTP cursor tests passed in v2771 with the subsequent HTTP changes.

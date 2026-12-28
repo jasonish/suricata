@@ -34,6 +34,8 @@ pub(crate) struct Settings {
     keep_scheme: bool,
     body_md5: bool,
     mime_list: bool,
+    request_group: bool,
+    tx_logging: bool,
 }
 
 impl Settings {
@@ -90,6 +92,7 @@ impl Settings {
         Self { raw, response_depth, max_tx, max_rcpt, max_rcpt_size, header_depth, inspect_min, inspect_window, inspect_file_data: false, frames, log_frames: frames, commands: frames, data: frames, stream: frames, inline: false, schemes, keep_scheme: matches!(get("log-url-scheme"), Some("yes" | "true")),
             file_magic: crate::config::outputs::FileOptions::from_config(config).magic.map(Into::into),
             mime_list: config.iter().any(|(k, v)| k.starts_with("outputs.") && v == "lua"),
+            request_group: false, tx_logging: false,
             body_md5: matches!(get("body-md5"), Some("yes" | "true")) }
     }
 }
@@ -738,9 +741,22 @@ impl State {
         self.final_inspection.pending(dir) || self.frames.pending_stream(dir)
     }
 
+    pub(crate) fn request_retired(&self) -> bool {
+        // With a matching request group the final DATA or BDAT can
+        // advance the request cursor before a reply arrives. A logger
+        // holds both sides until the envelope has actually been logged.
+        // A truncated stream still has a partial frame to flush when
+        // stream frame inspection or logging is enabled.
+        self.settings.request_group && (self.progress[0] == 2 || self.at_depth && !self.settings.stream) &&
+            (!self.settings.tx_logging || self.logged)
+    }
+
     pub(crate) fn unfinished(&self) -> bool {
-        // A final ACK may log the envelope independently of parser completion.
         self.started && self.progress != [2, 2]
+    }
+
+    pub(crate) fn pending_transaction(&self, dir: usize) -> bool {
+        self.unfinished() && (dir != 0 || !self.request_retired())
     }
 
     fn pending(&self) -> bool {
@@ -1209,6 +1225,9 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
             }
         }
         settings.mime_list |= rules.smtp().any(|r| r.header.smtp && r.script.is_some());
+        settings.request_group = replay.firewall || replay.detection_enabled &&
+            rules.tcp_group(flow.ports[1], false);
+        settings.tx_logging = output.transaction_logs().smtp;
         settings.body_md5 |= rules.smtp().any(Rule::body_md5);
         settings.inspect_file_data = replay.firewall || rules.smtp().any(Rule::smtp_file_data);
         // A file-data logger can identify an open attachment. Otherwise
@@ -1889,6 +1908,33 @@ STARTTLS
         assert_eq!(state.field("smtp.helo"), Some(b"local".as_slice()));
         state.feed(0, b"BDAT 0 LAST\r\nMAIL FROM:<d>\r\n");
         assert!(state.stopped);
+    }
+
+    #[test]
+    fn a_complete_request_advances_independently_of_its_reply() {
+        let mut state = State::default();
+        state.feed(0, b"MAIL FROM:<a>\r\nBDAT 0 LAST\r\n");
+        assert!(state.pending_transaction(0));
+        state.settings.request_group = true;
+        assert!(!state.pending_transaction(0));
+        assert!(state.pending_transaction(1));
+        state.settings.tx_logging = true;
+        assert!(state.pending_transaction(0));
+        state.logged = true;
+        assert!(!state.pending_transaction(0));
+        assert!(state.pending_transaction(1));
+    }
+
+    #[test]
+    fn partial_stream_frame_survives_request_depth() {
+        let mut state = State::default();
+        state.feed(0, b"MAIL FROM:<a>\r\nBDAT 10 LAST\r\nabc");
+        state.settings.request_group = true;
+        assert!(state.pending_transaction(0));
+        state.at_depth = true;
+        assert!(!state.pending_transaction(0));
+        state.settings.stream = true;
+        assert!(state.pending_transaction(0));
     }
 
     #[test]

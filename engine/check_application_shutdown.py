@@ -20,6 +20,8 @@ GROUPS = {
     "server": "alert tcp any any -> any any (flow:to_client; dsize:>1024; sid:1;)\n",
     "other": "alert tcp any any -> any 9911 (dsize:>1024; sid:1;)\n",
 }
+MAIL = ("imap-parser-events", "smtp-bdat-bad-tail-next-mail", "smtp-errors",
+        "file-data-depth-inspection")
 DIRECTIONAL = ("nfs4-01", "ja4-tls", "smtp-startssl", "smtp-tls-protodetect")
 # An ACK can finish the other direction before its inspection group
 # runs. Repeat these fixtures with a shared logger cursor as well.
@@ -52,11 +54,12 @@ def final(binary, root, case, out, args, events=None):
 
 
 def check(reference, rust):
-    cases = sorted({case for names in CASES.values() for case in names.split()} | set(TRANSACTIONS))
-    jobs = [(case, "empty", ()) for case in cases]
+    cases = sorted({case for names in CASES.values() for case in names.split()} | set(TRANSACTIONS + MAIL))
+    jobs = [(case, "empty", ()) for case in cases if case not in MAIL]
     jobs.extend(product(DIRECTIONAL + TRANSACTIONS, [name for name in GROUPS if name != "empty"], [()]))
     jobs.extend(product(TRANSACTIONS, GROUPS, [("http", "http2", "ftp", "smb", "dcerpc")]))
     jobs.extend(product(FILE_CASES, GROUPS, [("files",)]))
+    jobs.extend(product(MAIL, GROUPS, [(), ("imap", "smtp"), ("files",)]))
     config = CONFIG.replace("        - dcerpc", "        - drop\n        - flow\n        - stats")
     config = config.replace("stats:\n  enabled: no", "stats:\n  enabled: yes")
     args = ["--no-random", "--init-errors-fatal", "--set", "stream.midstream=true"]
@@ -68,7 +71,7 @@ def check(reference, rust):
         options = args.copy()
         if inline:
             options.append("--simulate-ips")
-        if case in TRANSACTIONS or case in ("modbus", "smtp-errors", "output-eve-ftp-data", "smb1-02"):
+        if case in TRANSACTIONS + MAIL or case in ("modbus", "output-eve-ftp-data", "smb1-02"):
             # Keep these long captures on the worker until shutdown.
             for state in ("new", "established", "closed"):
                 options.extend(["--set", f"flow-timeouts.tcp.{state}=315360000"])

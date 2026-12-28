@@ -399,6 +399,7 @@ pub struct TransactionLogs {
     pub dcerpc: bool,
     pub http2: bool,
     pub ftp_data: bool,
+    pub smtp: bool,
 }
 
 pub trait Sink {

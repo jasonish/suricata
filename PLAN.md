@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Directional SMTP and IMAP termination
+
+- v2769 keeps a completed IMAP transaction live until inspection of the
+  last reply. Give an inspected SMTP request its own completion cursor
+  when the reply is incomplete, retaining the transaction for an active
+  logger and the partial stream frame at depth.
+- All 5,400 mail comparisons matched. The permanent shutdown test now
+  covers 1,716 pairs on 128 captures. 1,704 selected SV cases passed.
+  Remaining differences in the 3,140 wider probes fell from eleven
+  to three, all in the HTTP flows of output-eve-ftp-data.
+
 ### 2026-12-28 · Asynchronous TCP and returning HTTP peers
 
 - v2765 distinguishes SYN/ACK pickup from ordinary midstream ACKs,

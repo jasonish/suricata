@@ -275,14 +275,14 @@ impl ImapState {
         self.state_data.incomplete_at_close || self.transactions.iter().any(|tx| tx.progress() != [true; 2])
     }
 
-    pub(crate) fn pending_terminal(&self, dir: usize) -> bool {
+    pub(crate) fn pending_terminal(&self) -> bool {
         // On a passive closing ACK both parsers can finish while only
         // the packet direction gets an inspection pass. A completed
-        // transaction stays live until the peer group has also run.
+        // transaction holds both cursors until the peer group has run.
         let group = self.state_data.inspect_transactions;
         self.state_data.final_ack && !self.state_data.inline && self.transactions.iter().any(|tx| {
             let seen = tx.tx_data.0.inspected;
-            tx.complete() && (!group[dir] || !seen[dir]) && (0..2).any(|i| group[i] && !seen[i])
+            tx.complete() && (0..2).any(|i| group[i] && !seen[i])
         })
     }
 

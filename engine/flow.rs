@@ -261,6 +261,7 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
         !flow.rdp.as_ref().is_some_and(|s| s.stopped) &&
         !flow.mqtt.as_ref().is_some_and(|s| s.stopped());
     let unread = side.is_some_and(|s| s.pending_len(flow.raw.as_deref(), dir) != 0) &&
+        !(dir == 0 && flow.progress[dir].at_depth() && flow.smtp.as_ref().is_some_and(|s| s.request_retired())) &&
         (!flow.session.received_reset(1 - dir) || flow.session.reset_pending[dir]);
     // SMTP buffers a tentative server greeting before the port or
     // client probe confirms it. Its bytes still belong to the worker
@@ -280,7 +281,7 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     // inspection even if FIN or RST already closed the TCP session.
     let transaction = flow.tcp_state == "closed" && (flow.unfinished(dir) ||
             flow.pgsql.as_ref().is_some_and(|s| s.pending_terminal(dir)) ||
-            flow.imap.as_ref().is_some_and(|s| s.pending_terminal(dir)) ||
+            flow.imap.as_ref().is_some_and(|s| s.pending_terminal()) ||
             flow.dns.as_ref().is_some_and(|s| s.final_inspection.pending(dir)) ||
             flow.smtp.as_ref().is_some_and(|s| s.pending_request(dir))) ||
         flow.tls.as_ref().is_some_and(|t| t.needs_eof(flow, dir)) ||
@@ -327,7 +328,7 @@ impl Flow {
             self.imap.as_ref().is_some_and(|s| s.unfinished()) ||
             self.ldap.as_ref().is_some_and(|s| s.unfinished()) ||
             self.pop3.as_ref().is_some_and(|s| s.unfinished()) ||
-            self.smtp.as_ref().is_some_and(|s| s.unfinished()) ||
+            self.smtp.as_ref().is_some_and(|s| s.pending_transaction(dir)) ||
             self.dcerpc.as_ref().is_some_and(|s| s.unfinished(dir))
     }
 

@@ -410,7 +410,7 @@ impl<'a> Outputs<'a> {
             nfs: tx_loggers.contains("nfs") || tx_loggers.contains("files"),
             ftp_data: tx_loggers.contains("ftp_data") || tx_loggers.contains("ftp"),
             http: tx_loggers.contains("http"), http2: tx_loggers.contains("http2"),
-            smb: tx_loggers.contains("smb"),
+            smb: tx_loggers.contains("smb"), smtp: tx_loggers.contains("smtp"),
         };
         // Generic transaction loggers (anomaly) run for protocols
         // registered by any destination, independent of output order.
