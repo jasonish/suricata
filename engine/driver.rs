@@ -1098,7 +1098,9 @@ fn trace_drop(output: &mut impl Sink, flow: &Flow, packet: &Packet, number: u64,
 }
 
 fn trace_timeout(flow: &mut Flow, dir: usize, after_first: bool, output: &mut impl Sink) -> io::Result<()> {
-    if let Some(trace) = flow.session.trace_log.as_mut() { trace[dir].detected = true; }
+    if let Some(trace) = flow.session.trace_log.as_mut() {
+        if !trace[dir].depth_seen { trace[dir].detected = true; }
+    }
     output.tcp_trace(crate::stream_events::Trace {
         flush_time: None, after_first,
         flow, packet: None, number: None, reverse: dir != 0,
@@ -1198,6 +1200,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             flow.flags[0] & 4 != 0 && !flow.detection.side_complete(1));
     let mut timeout_packets = [false; 2];
     let mut smtp_reply_trace = None;
+    let mut connect_reply_trace = None;
     let was_alerted = flow.alerted;
     let http = flow.http.is_some() || flow.http2.is_some();
     if flow.proto == Protocol::Tcp && !stopped && flow.nfs.is_some() &&
@@ -1247,11 +1250,30 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         selected.timeout_rules().any(|r| (http && r.protocol_only()) || r.packet_protocol_matches(&flow));
     if !flow.inspection_dropped(counts.ips) &&
             (protocol_packets || output.tcp_trace_enabled() || output.pcap_log().is_some()) {
+        // Worker traces precede final protocol accounting. Project the
+        // outcome of exhausted probes without exposing it to packet rules.
+        if output.tcp_trace_enabled() && !stopped && flow.transactions == 0 &&
+                (flow.unidentified_tunnel() && !flow.connect_at_depth(replay.inline) ||
+                replay.probes.exhausted_at_eof(&flow) || flow.detection.name().is_none() &&
+                    !flow.protocol_change() && matches!(flow.tcp_state, "established" | "fin_wait1") &&
+                    (0..2).any(|d| replay.probes.after_gap(&flow, d, true))) {
+            // The reset can leave the response for the second timeout.
+            let response = flow.session.received_reset(1) && flow.session.reset_pending[1];
+            let log = flow.session.trace_log.get_or_insert_with(Box::default);
+            log[0].failed_eof = !response;
+            log[1].failed_eof = true;
+        }
         let mut after_first = false;
         for (dir, timeout) in timeout_packets.iter_mut().enumerate() {
             if crate::flow::needs_timeout(&flow, dir, http && protocol_packets) {
                 *timeout = true;
                 if !output.tcp_trace_enabled() { continue }
+                // A successful tunnel response can first arrive at EOF.
+                // Its protocol-change flush precedes this timeout record.
+                if dir == 1 && flow.http.as_ref().is_some_and(|s| s.pending_connect()) {
+                    connect_reply_trace = Some(after_first);
+                    continue
+                }
                 // SMTP frame inspection closes the request group
                 // before logging reply alerts, even if only the
                 // response stream needs a timeout.
@@ -1363,7 +1385,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             flow.raw = Some(raw);
             crate::stream::segments::prune(&mut flow, 0, replay);
             flow.raw = None;
-        } else if smtp_reply_trace.is_some() || flow.streams.iter().enumerate().any(|(dir, s)|
+        } else if smtp_reply_trace.is_some() || connect_reply_trace.is_some() || flow.streams.iter().enumerate().any(|(dir, s)|
                 s.as_ref().is_some_and(|s| s.inline_source(Some(&raw), dir).is_some())) {
             // An incomplete application record still refers to the raw
             // buffer during the protocol-specific EOF delivery. A pending
@@ -1407,6 +1429,9 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     crate::websocket::finish(&mut flow, rules, counts, output)?;
     crate::http2::finish(&mut flow, selected, counts, output, &replay.ranges)?;
     if !http_finished { crate::http::finish(&mut flow, selected, counts, output, hosts, replay)?; }
+    if let Some(after_first) = connect_reply_trace {
+        trace_timeout(&mut flow, 1, after_first, output)?;
+    }
     // An inline STARTTLS exchange can instead deliver an h2c upgrade.
     // The new HTTP/2 probe ends unresolved after the HTTP logger flush.
     if replay.inline && flow.detection.failed_change.is_some() {
@@ -1520,12 +1545,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         // An accepted reset can flush an unacknowledged peer at EOF.
         // Once that peer has sent FIN, its normal ACK still bounds
         // delivery. A later reset cannot expose more of the stream.
-        let reset_peer = flow.session.reset_before_peer_fin();
-        if !stopped && (flow.tcp_state != "closed" || flow.session.midstream || reset_peer) &&
-                flow.detection.name().is_none() && flow.transactions == 0 &&
-                !flow.protocol_change() && flow.telnet.is_none() && flow.mqtt.is_none() &&
-                flow.http.is_none() && flow.transfer.is_none() && flow.dcerpc.is_none() &&
-                replay.probes.exhausted(&flow, true) {
+        if !stopped && replay.probes.exhausted_at_eof(&flow) {
             flow.detection.finish_unknown(false);
         }
         let failed_upgrade = (flow.ldap_tls && flow.tls.is_none() && !flow.firewall.blocked) ||

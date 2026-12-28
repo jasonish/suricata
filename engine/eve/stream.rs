@@ -48,6 +48,12 @@ fn changed(t: Trace) -> bool {
     t.packet.is_some() && t.flow.session.previous.is_some_and(|state| state != t.flow.tcp_state)
 }
 
+// A response-only reset can leave an unconsumed server probe. The
+// client timeout precedes that final server-side classification.
+fn response_pending(t: Trace) -> bool {
+    t.flow.detection.response_eof && t.packet.is_none() && !t.reverse && t.flush_time.is_none()
+}
+
 fn side(t: Trace, dir: usize) -> Value {
     let flow = t.flow;
     let current = &flow.progress[dir];
@@ -58,14 +64,20 @@ fn side(t: Trace, dir: usize) -> Value {
     if flow.gap[dir] { flags.push("has_gap"); }
     // The depth event still sees the final retained prefix. Post-log
     // pruning retires the direction before the following packet.
-    let crossing = usize::from(t.reverse) == dir && t.events.contains(E::REASSEMBLY_DEPTH_REACHED);
     let raw = flow.raw.as_ref().filter(|r| !flow.session.disable_raw && r.raw_group(dir));
     let encrypted = flow.tls.as_ref().is_some_and(|s| s.masked());
-    let masked = encrypted && raw.is_some_and(|r| r.masked(dir));
+    let masked = encrypted && raw.is_some_and(|r| r.masked(dir)) &&
+        !trace.is_some_and(|s| s.retired_before_mask);
     let ssh_end = flow.ssh.as_ref().is_some_and(|s| s.detect_end);
     let previous = t.after_first && usize::from(t.reverse) != dir;
     let flushing = t.flush_time.is_some();
-    let http_switch = flow.changing_from_http();
+    let connect_eof = trace.is_some_and(|s| s.connect_eof);
+    let http_switch = flow.changing_from_http() || connect_eof;
+    // Both upgrade flush packets precede their wire packet. The first
+    // delivery still has the pre-prune window in its own direction.
+    let crossing = if http_switch && current.at_depth() {
+        flushing && !previous && trace.is_some_and(|s| !s.depth_seen)
+    } else { usize::from(t.reverse) == dir && t.events.contains(E::REASSEMBLY_DEPTH_REACHED) };
     let bypass = trace.and_then(|s| s.bypass.as_ref());
     let bypassed = bypass.is_some() || ssh_end && (flow.bypassed || flow.bypass_pending);
     let active = bypass.map_or(raw.is_some(), |s| s.raw);
@@ -85,28 +97,39 @@ fn side(t: Trace, dir: usize) -> Value {
     let flush_request = dir == 0 && eof && flow.smtp.as_ref().is_some_and(|s| s.request_pending()) &&
         flow.streams[0].as_ref().is_some_and(|s| s.pending_len(flow.raw.as_deref(), 0) != 0);
     let read = timeout && t.reverse && flow.nfs.as_ref().is_some_and(|s| s.read_at_eof());
-    let triggered = if read && (raw.is_none() || dir == 0) ||
+    let triggered = if connect_eof { raw.is_none() || dir == 0 }
+    else if read && (raw.is_none() || dir == 0) ||
             flush_request && (raw.is_none() || !flow.session.reset_before_parse) {
         true
     } else if let Some(raw) = raw {
         if masked {
-            trace.is_some_and(|s| s.raw_trigger(eof))
+            trace.is_some_and(|s| s.raw_trigger(eof && !stopped))
         } else if flushing && http_switch {
             !inspected || raw.triggered(dir) && !raw.flush_ready(dir)
         } else if flushing && ssh_end {
             raw.inline() || !previous && usize::from(t.reverse) != dir
-        } else { raw.triggered(dir) && (!eof || (flow.tunnel || flow.nfs.is_some()) && !raw.pending(dir)) }
+        } else { raw.triggered(dir) && (!eof || (flow.tunnel || flow.connect_pending || flow.nfs.is_some()) && !raw.pending(dir)) }
     } else {
         flow.session.raw_requested[dir]
     };
     let triggered = if bypassed { !active || !inspected }
-        else { triggered || trace.is_some_and(|s| s.trigger) && raw.is_none() };
+        else { triggered || trace.is_some_and(|s| s.trigger && (s.depth_seen || raw.is_none())) };
     if triggered { flags.push("trigger_raw"); }
     if flow.timestamps[dir].is_some() && (dir == 0 || flow.session.simultaneous) { flags.push("timestamp"); }
     if flow.timestamps[dir] == Some(0) { flags.push("zero_timestamp"); }
     let disabled = flow.skip_payload && flow.reassembly_error.is_some();
-    let completed = if let Some(done) = crate::stream::trace::upgrade_complete(flow, dir) {
-        done || eof
+    let failed_eof = timeout && flow.session.trace_log.as_ref()
+        .is_some_and(|log| log[usize::from(t.reverse)].failed_eof);
+    let tls = flow.tls.is_some() && raw.is_some_and(|r| !r.inline());
+    let both_fin = flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0);
+    let completed = if response_pending(t) {
+        false
+    } else if tls && flow.session.received_reset(dir) && !eof && flow.session.reset_pending[dir] {
+        trace.is_some_and(|s| s.detected)
+    } else if failed_eof || connect_eof || tls && both_fin && !current.at_depth() {
+        true
+    } else if let Some(done) = crate::stream::trace::upgrade_complete(flow, dir) {
+        done || eof && !current.at_depth()
     } else if let Some(side) = trace.filter(|_| raw.is_none()) {
         side.detected
     } else if flow.firewall.blocked {
@@ -120,12 +143,12 @@ fn side(t: Trace, dir: usize) -> Value {
                 flow.session.received_reset(0) && (eof || !flow.session.reset_before_parse)
         }
     } else { flow.detection.side_complete(dir) ||
-        (flow.tls.is_some() && raw.is_none_or(|r| !r.inline()) ||
-            flow.nfs.as_ref().is_some_and(|s| s.closed_probe())) &&
-            flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0) };
-    if completed || disabled || bypassed || flow.failed_tls_gap(dir) ||
+        both_fin && (flow.tls.is_some() && raw.is_none() && !current.at_depth() ||
+            flow.nfs.as_ref().is_some_and(|s| s.closed_probe())) };
+    let probe_gap = flow.gap[dir] && flow.streams[dir].as_ref().is_some_and(|s| s.leading_gap());
+    if completed || disabled || bypassed || flow.failed_tls_gap(dir) || probe_gap ||
             flow.nfs.is_some() && flow.app_error.is_some() ||
-            eof && (flow.tls.is_some() || flow.nfs.is_some() &&
+            eof && (flow.tls.is_some() && !current.at_depth() || flow.nfs.is_some() &&
                 flow.progress.iter().any(|s| s.stored_end.is_some())) {
         flags.push("appproto_detection_completed");
     }
@@ -153,13 +176,14 @@ fn side(t: Trace, dir: usize) -> Value {
         _ => stream.map(|s| (s.consumed as u32, s.diagnostics())).unwrap_or_default(),
     };
     let base = current.isn().map_or(0, |n| n.wrapping_add(1));
-    let release = if flushing && previous && (http_switch && raw.is_none() && completed ||
-            ssh_end && raw.is_some_and(|r| !r.inline())) {
+    let release = if connect_eof && (timeout || previous) || failed_eof && previous && flow.session.trace_log.as_ref().is_some_and(|log| log[0].failed_eof) ||
+            flushing && previous && (http_switch && raw.is_none() && completed ||
+                ssh_end && raw.is_some_and(|r| !r.inline())) {
         peer.last_ack()
     } else if timeout && previous && completed {
         let edge = peer.last_ack().and_then(|ack| match raw {
-            Some(raw) => raw.timeout_edge(flow, ack),
-            None => Some(ack),
+            Some(raw) if !masked => raw.timeout_edge(flow, ack),
+            _ => Some(ack),
         });
         if let (Some(nfs), Some(side)) = (&flow.nfs, &flow.streams[dir]) {
             let pending = side.pending_len(flow.raw.as_deref(), dir);
@@ -175,13 +199,14 @@ fn side(t: Trace, dir: usize) -> Value {
             storage.count == 0 && peer.last_ack() == Some(base.wrapping_add(1)) && flow.flags[dir] & 1 != 0 {
         base.wrapping_add(1)
     } else { base };
-    let edge = if crossing && retained.is_some() {
+    let edge = if crossing && retained.is_some() && !flow.gap[dir] {
         base.wrapping_add(storage.consecutive as u32)
     } else if let Some(window) = &flow.session.segments {
         window.reported_edge(dir, current.stored_end).unwrap_or(0)
     } else { current.stored_end.unwrap_or(0) };
     let (base, edge, storage) = if retired { Default::default() }
-        else { trace.and_then(|s| s.snapshot()).unwrap_or((base, edge, storage)) };
+        else { trace.filter(|_| !connect_eof || release.is_none()).and_then(|s| s.snapshot())
+            .unwrap_or((base, edge, storage)) };
 
     let next = if dir == 0 && flow.session.ignored_syn_data && flow.tcp_state == "syn_recv" {
         current.isn()
@@ -219,7 +244,10 @@ fn session(t: Trace) -> Value {
     if s.handshake_anomaly { flags.push("detect_evasion_attempt"); }
     if s.client_sack { flags.extend(["client_sackok", "sackok"]); }
     if s.confirmed { flags.push("3whs_confirmed"); }
-    if flow.app_error.is_some() || flow.detection.failed() || flow.ssh.as_ref().is_some_and(|s| s.detect_end) ||
+    let failed_eof = t.packet.is_none() && t.flush_time.is_none() &&
+        s.trace_log.as_ref().is_some_and(|trace| trace[usize::from(t.reverse)].failed_eof);
+    if flow.app_error.is_some() || failed_eof || flow.detection.failed() && !response_pending(t) ||
+            flow.ssh.as_ref().is_some_and(|s| s.detect_end) ||
             flow.bypassed && flow.tls.is_some() ||
             (flow.skip_payload && flow.tls.is_none()) ||
             (flow.firewall.blocked && flow.firewall.hook_drop_reason.is_none()) {

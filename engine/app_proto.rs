@@ -563,6 +563,14 @@ impl TcpProbes {
         else { bytes >= 10 && !self.dns.pending(flow, bytes, 14) }
     }
 
+    pub(crate) fn exhausted_at_eof(&self, flow: &Flow) -> bool {
+        (flow.tcp_state != "closed" || flow.session.midstream || flow.session.reset_before_peer_fin()) &&
+            flow.detection.name().is_none() && flow.transactions == 0 &&
+            !flow.protocol_change() && flow.telnet.is_none() && flow.mqtt.is_none() &&
+            flow.http.is_none() && flow.transfer.is_none() && flow.dcerpc.is_none() &&
+            self.exhausted(flow, true)
+    }
+
     pub(crate) fn exhausted(&self, flow: &Flow, inline: bool) -> bool {
         let [client, server] = &flow.progress;
         // A retained span after a missing prefix contributes to the

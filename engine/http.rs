@@ -2487,6 +2487,10 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             .any(|id| state.parser.get(id).is_some_and(connected));
         if connect || (state.next..state.parser.count()).any(|id| state.parser.get(id).is_some_and(|tx|
                 replay.http2 && h2c(tx) || replay.websocket.is_some() && websocket_upgrade(tx))) {
+            if output.tcp_trace_enabled() && connect {
+                let log = flow.session.trace_log.get_or_insert_with(Box::default);
+                for side in log.iter_mut() { side.connect_eof = true; }
+            }
             crate::driver::detect_flush(flow, !replay.inline, flow.timeout_time, counts, output)?;
             if connect {
                 // Packet alerts can still name this final HTTP transaction.

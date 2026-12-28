@@ -20,6 +20,10 @@ pub(crate) struct Side {
     gap: Option<Gap>,
     pub(crate) trigger: bool,
     pub(crate) detected: bool,
+    pub(crate) depth_seen: bool,
+    pub(crate) connect_eof: bool,
+    pub(crate) failed_eof: bool,
+    pub(crate) retired_before_mask: bool,
     upgrade: Option<(u32, bool)>,
     pub(crate) encrypted: bool,
     records: Option<Box<Records>>,
@@ -138,12 +142,22 @@ pub(crate) fn upgrade_complete(flow: &Flow, dir: usize) -> Option<bool> {
     let trace = flow.session.trace_log.as_ref()?;
     let visible = |d: usize| {
         let (start, inline) = trace[d].upgrade?;
-        Some(flow.progress[d].detection_bytes(&flow.progress[1 - d], inline) > start)
+        let progress = &flow.progress[d];
+        let stored = progress.stored_end.zip(progress.isn())
+            .is_some_and(|(end, isn)| end.wrapping_sub(isn.wrapping_add(1)) > start);
+        Some((!progress.at_depth() || stored) &&
+            progress.detection_bytes(&flow.progress[1 - d], inline) > start)
     };
+    if flow.detection.failed() && trace[dir].upgrade.is_some() { return Some(true) }
+    if trace[dir].depth_seen && trace[dir].upgrade.is_some() { return Some(trace[dir].detected) }
     let seen = visible(dir)?;
-    if !seen && !visible(1 - dir)? { return Some(true) }
+    if !seen && !visible(1 - dir)? {
+        // A rejected prefix starts a fresh pair of probes, even though
+        // the previous protocol still owns the application transaction.
+        return Some(!flow.progress.iter().any(|p| p.at_depth()))
+    }
     // Exhausting either probe after CONNECT retires both directions.
-    if flow.unidentified_tunnel() { return Some(flow.detection.failed()) }
+    if flow.unidentified_tunnel() { return Some(false) }
     if flow.http.as_ref().is_some_and(|s| !s.detected()) { return Some(false) }
     Some(seen && flow.detection.side_complete(dir))
 }
@@ -178,7 +192,7 @@ struct Records {
 }
 
 impl Records {
-    fn observe(&mut self, seq: u32, data: &[u8]) {
+    fn observe(&mut self, seq: u32, data: &[u8], masked_at: Option<u32>) {
         let mut start = *self.next.get_or_insert(seq);
         let end = seq.wrapping_add(data.len() as u32);
         if self.seen.is_none_or(|edge| end.wrapping_sub(edge) as i32 > 0) {
@@ -200,14 +214,20 @@ impl Records {
             start = start.wrapping_add(len as u32);
             self.next = Some(start);
             self.last = Some(start);
-            if self.masked { self.pending.get_or_insert(start); }
+            // More than one boundary may fall in the masking
+            // segment. The first one past the ACK wakes inspection.
+            if self.masked || masked_at.is_some_and(|ack| start.wrapping_sub(ack) as i32 > 0) {
+                self.pending.get_or_insert(start);
+            }
         }
     }
 
     fn delivered(&mut self, visible: u32) -> bool {
         if !self.masked {
             self.masked = true;
-            self.pending = self.last.filter(|end| end.wrapping_sub(visible) as i32 > 0);
+            if self.pending.is_none() {
+                self.pending = self.last.filter(|end| end.wrapping_sub(visible) as i32 > 0);
+            }
             return false
         }
         self.pending.is_some_and(|end| visible.wrapping_sub(end) as i32 >= 0)
@@ -216,19 +236,29 @@ impl Records {
 
 pub(crate) fn tls_notifications(flow: &mut Flow, dir: usize, packet: &Packet) {
     let (Some(tls), Some(raw)) = (&flow.tls, &flow.raw) else { return };
+    let reset = [0, 1].map(|index| flow.session.received_reset(index));
     let trace = flow.session.trace_log.get_or_insert_with(Box::default);
     let bits = packet.header[13];
-    if bits & 4 == 0 && !packet.payload.is_empty() && !trace[dir].trigger {
+    if bits & 4 == 0 && !packet.payload.is_empty() && !trace[dir].trigger &&
+            !flow.progress[dir].at_depth() && !flow.session.stopped[dir] {
         let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
+        let masked_at = if !raw.inline() && raw.masked(dir) {
+            flow.progress[1 - dir].last_ack()
+        } else { None };
         trace[dir].records.get_or_insert_with(Box::default)
-            .observe(seq.wrapping_add(u32::from(bits & 2 != 0)), packet.payload);
+            .observe(seq.wrapping_add(u32::from(bits & 2 != 0)), packet.payload, masked_at);
     }
     for (index, side) in trace.iter_mut().enumerate() {
-        if !tls.masked() || !raw.masked(index) { continue }
+        if !reset[index] && !side.depth_seen {
+            side.detected |= flow.detection.side_complete(index);
+        }
+        if !tls.masked() || !raw.masked(index) || side.depth_seen || flow.session.stopped[index] {
+            continue
+        }
         let end = if raw.inline() { flow.progress[index].stored_end }
             else { flow.progress[1 - index].last_ack() };
         if let Some(visible) = end {
-            side.trigger |= side.records.get_or_insert_with(Box::default).delivered(visible);
+            side.trigger |= flow.gap[index] || side.records.get_or_insert_with(Box::default).delivered(visible);
         }
     }
 }
@@ -256,7 +286,21 @@ pub(crate) fn observe_tls(flow: &mut Flow, dir: usize, packet: &Packet) {
 }
 
 pub(crate) fn prune(flow: &mut Flow, dir: usize) {
+    let at_depth = flow.progress[dir].at_depth() && flow.session.trace_log.as_ref()
+        .is_some_and(|trace| !trace[dir].depth_seen);
+    let probe = if at_depth { upgrade_complete(flow, dir) } else { None };
     if let Some(trace) = flow.session.trace_log.as_mut() {
+        if !trace[dir].depth_seen && flow.progress[dir].at_depth() {
+            // Retirement freezes the probe and any undelivered raw
+            // notification. Subsequent peer ACKs cannot consume either.
+            trace[dir].depth_seen = true;
+            if let Some(done) = probe { trace[dir].detected = done; }
+            trace[dir].trigger |= flow.raw.as_ref().is_some_and(|r| r.triggered(dir) && !r.masked(dir));
+            trace[dir].retired_before_mask = flow.raw.as_ref().is_some_and(|r| !r.masked(dir));
+        }
+        if dir == 0 && flow.tcp_state != "closed" && flow.http.as_ref().is_some_and(|s| s.pending_connect()) {
+            return
+        }
         if let Some(ack) = flow.progress[1 - dir].last_ack() { trace[dir].prune(ack); }
     }
 }
@@ -285,10 +329,10 @@ mod tests {
     fn masked_records_wait_for_the_end_of_a_split_record() {
         let mut records = Records::default();
         let seq = u32::MAX - 2;
-        records.observe(seq, &[23, 3, 3]);
-        records.observe(seq.wrapping_add(3), &[0, 3, 0]);
+        records.observe(seq, &[23, 3, 3], None);
+        records.observe(seq.wrapping_add(3), &[0, 3, 0], None);
         assert!(!records.delivered(seq.wrapping_add(6)));
-        records.observe(seq.wrapping_add(5), &[0, 0, 0]);
+        records.observe(seq.wrapping_add(5), &[0, 0, 0], None);
         assert!(!records.delivered(seq.wrapping_add(7)));
         assert!(records.delivered(seq.wrapping_add(8)));
     }
@@ -297,11 +341,21 @@ mod tests {
     fn masked_records_ignore_the_record_that_disabled_inspection() {
         let mut records = Records::default();
         let record = [23, 3, 3, 0, 1, 0];
-        records.observe(10, &record);
+        records.observe(10, &record, None);
         assert!(!records.delivered(16));
-        records.observe(10, &record);
+        records.observe(10, &record, None);
         assert!(!records.delivered(16));
-        records.observe(16, &record);
+        records.observe(16, &record, None);
+        assert!(records.delivered(22));
+    }
+
+    #[test]
+    fn masking_segment_can_contain_more_than_one_record() {
+        let mut records = Records::default();
+        let record = [23, 3, 3, 0, 1, 0];
+        records.observe(10, &record.repeat(3), Some(16));
+        assert!(!records.delivered(16));
+        assert!(!records.delivered(21));
         assert!(records.delivered(22));
     }
 
