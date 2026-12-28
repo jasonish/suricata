@@ -65,6 +65,7 @@ pub(super) struct Tracker {
     content_inspected: bool,
     pub inspect_response: bool,
     pub first_reply: bool,
+    pub request_at_eof: bool,
     pub inspect_data: bool,
     pub rejected: bool,
     pub abandoned: bool,
@@ -73,6 +74,7 @@ pub(super) struct Tracker {
     stream_closed: [bool; 2],
     pub payload: [bool; 2],
     pub acknowledged: [usize; 2],
+    reply_held: bool,
     ids: [usize; 2],
     reserve_stream: bool,
     pending: [Vec<Frame>; 2],
@@ -188,6 +190,37 @@ impl Tracker {
 }
 
 impl State {
+    pub(super) fn has_request_frames(&self) -> bool {
+        self.frames.ids[0] > 0
+    }
+
+    // The first command or DATA frame creates a shared frame list.
+    // If the reply has not yet had a parser update of its own, an
+    // ACK alone cannot release its prefix. Wait for server data.
+    pub(super) fn update_reply_hold(&mut self, first: bool, reverse: bool, has_bytes: bool) {
+        if reverse && has_bytes { self.frames.reply_held = false; }
+        if first && self.frames.ids[1] == 0 {
+            self.frames.reply_held = self.settings.inline || !self.frames.client_known &&
+                (self.wait_client || !self.frames.server_probe);
+        }
+    }
+
+    pub(crate) fn oldest_frame(&self, dir: usize) -> Option<u64> {
+        if self.frames.disabled || self.frames.rejected { return None }
+        if self.settings.stream && self.frames.pending_stream(dir) { return Some(0) }
+        if dir == 1 && (self.frames.reply_held || !self.frames.pending[1].is_empty()) { return Some(0) }
+        if dir == 0 && self.settings.data {
+            return self.frames.data.iter().find(|f| !f.complete).map(|f| f.offset as u64)
+        }
+        None
+    }
+
+    pub(crate) fn raw_depth(&self, dir: usize) -> usize {
+        if dir != 0 || !self.started { return 0 }
+        if self.frames.depth_progress != 0 { self.frames.depth }
+        else { self.file_end.unwrap_or(self.settings.inspect_min) }
+    }
+
     // Raw detection follows frame detection. The current alert sees
     // the bytes kept after the preceding packet's raw and file passes.
     fn raw_left(&mut self, inspected: usize) -> usize {
@@ -202,7 +235,8 @@ impl State {
                 // The parser sets the depth before file inspection. Even
                 // without file.data, the file tracker advances after three
                 // windows. The next chunk observes that progress.
-                let depth = if self.frames.content_inspected { 0 } else { progress.saturating_add(minimum) };
+                let depth = if self.frames.content_inspected { 0 }
+                    else { progress.saturating_sub(self.request_start).saturating_add(minimum) };
                 self.frames.content_inspected |= self.settings.inspect_file_data && size > 0 && size >= minimum ||
                     minimum != 0 && window != 0 && size > minimum.max(window).saturating_mul(3);
                 depth
@@ -249,7 +283,16 @@ impl State {
         }
         for dir in 0..2 {
             if delivery.is_some_and(|v| dir != v.0) { continue }
-            if dir == 1 && number.is_none() && !self.starttls { output.complete_packet()?; }
+            if dir == 1 && number.is_none() && !self.starttls {
+                // A short command can remain with the request probe
+                // until EOF, after the server's replies were logged.
+                // Publish that transaction on the request delivery.
+                if self.frames.request_at_eof && self.started && self.progress == [0, 0] &&
+                        self.anomalies.is_empty() {
+                    self.log_transaction(flow, None, output)?;
+                }
+                output.complete_packet()?;
+            }
             if dir == 1 && !eof && self.frames.pending[dir].first().is_some_and(|f| {
                 // A fully qualified server name allows the server probe
                 // to identify SMTP before the client greeting is parsed.
@@ -410,6 +453,37 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_request_frame_waits_for_a_reply_update() {
+        let mut state = State::default();
+        state.settings.inline = true;
+        state.settings.data = true;
+        state.frames.body(45, 0);
+        assert!(state.has_request_frames());
+        state.update_reply_hold(true, false, true);
+        assert_eq!(state.oldest_frame(0), Some(45));
+        assert_eq!(state.oldest_frame(1), Some(0));
+        state.update_reply_hold(false, true, false);
+        assert_eq!(state.oldest_frame(1), Some(0));
+        state.update_reply_hold(false, true, true);
+        assert_eq!(state.oldest_frame(1), None);
+        state.frames.end_body(45, b"test", true);
+        assert_eq!(state.oldest_frame(0), None);
+    }
+
+    #[test]
+    fn raw_depth_starts_at_the_current_envelope() {
+        let mut state = State { started: true, request_start: 70, ..Default::default() };
+        state.settings.inspect_min = 8;
+        state.frames.raw_history = Some(0);
+        state.frames.offset[0] = 100;
+        state.entity.filename = Some("sample".into());
+        assert_eq!(state.raw_left(100), 100);
+        assert_eq!(state.raw_depth(0), 38);
+        assert_eq!(state.raw_depth(1), 0);
+        assert_eq!(state.raw_left(100), 62);
+    }
 
     #[test]
     fn raw_depth_follows_completed_file_inspection() {

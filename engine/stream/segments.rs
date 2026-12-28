@@ -573,8 +573,11 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // DetectRunPostGetFirstRuleGroup can disable raw inspection on
     // just one direction even if the ruleset includes stream matches.
     let raw_done = flow.session.disable_raw || flow.raw.as_ref().is_some_and(|r| !r.raw_group[dir]);
-    if (flow.detection.failed() || flow.app_error.is_some()) && raw_done && !replay.check_overlap &&
-            !replay.log_frames && !replay.budget.has_frame_rules() && replay.payload_limit == 0 {
+    // A parser error also ends frame tracking. A failed protocol
+    // probe can still have a consumer for the unparsed payload.
+    let unused_probe = flow.detection.failed() && !replay.check_overlap && !replay.log_frames &&
+        !replay.budget.has_frame_rules() && replay.payload_limit == 0;
+    if raw_done && (unused_probe || flow.app_error.is_some()) {
         super::stop_reassembly(flow, dir);
         return
     }
@@ -631,8 +634,9 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // A tail tracker consumes contiguous data immediately, but an
     // ACK on its own cannot advance it across uncaptured bytes.
     let tail = !replay.inline && (encrypted || flow.rdp.is_some() || flow.rfb.is_some());
+    let app_disabled = flow.app_error.is_some();
     if let Some(stream) = flow.streams[dir].as_ref()
-        .filter(|s| !ssh_done && !s.stopped && !s.reached && (tail || !s.tail_only && !encrypted)) {
+        .filter(|s| !app_disabled && !ssh_done && !s.stopped && !s.reached && (tail || !s.tail_only && !encrypted)) {
         if let Some(base) = stream.base_seq() {
             // The parser can retain a copy of an unfinished message
             // while the TCP segment descriptors are already reusable.
@@ -647,7 +651,8 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
             // progress even after its prefix was logged. Retransmits
             // inside that window still overlap retained descriptors.
             let frame = stream.capture.as_ref().filter(|c| c.length != 0).map(|c| c.base)
-                .or_else(|| flow.http2.as_ref().and_then(|s| s.oldest_frame(dir)));
+                .or_else(|| flow.http2.as_ref().and_then(|s| s.oldest_frame(dir)))
+                .or_else(|| flow.smtp.as_ref().and_then(|s| s.oldest_frame(dir)));
             if let Some(start) = frame {
                 let available = (stream.consumed + progress as u64).saturating_sub(start);
                 cursor = cursor.wrapping_sub(available.min(super::frame::WINDOW) as u32);
@@ -661,10 +666,15 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
         if let Some(raw) = flow.raw.as_ref().filter(|r| r.raw_group[dir] && !r.mask_done[dir]).map(|r| &r.sides[dir]) {
             if let Some(base) = raw.stream.base_seq() {
                 let progress = if replay.inline { raw.raw_progress.saturating_sub(raw.chunk) }
+                    // SMTP retains search overlap across application
+                    // flushes. Those bytes have already been inspected.
+                    else if flow.smtp.is_some() { raw.base + raw.scanned }
                     else if ssh_done { raw.base.max(raw.raw_progress) }
                     else { raw.base };
-                let keep = flow.http.as_ref().filter(|_| flow.tcp_state != "closed" && flow.app_error.is_none())
-                    .map_or(0, |http| http.raw_depth(dir));
+                let keep = if flow.tcp_state == "closed" || flow.app_error.is_some() { 0 }
+                    else if let Some(http) = &flow.http { http.raw_depth(dir) }
+                    else if let Some(smtp) = &flow.smtp { smtp.raw_depth(dir) }
+                    else { 0 };
                 let cursor = base.wrapping_sub(raw.base as u32).wrapping_add(progress.saturating_sub(keep) as u32);
                 if (cursor.wrapping_sub(edge) as i32) < 0 { edge = cursor; }
             }

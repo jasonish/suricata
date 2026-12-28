@@ -1177,10 +1177,12 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     let late_response = flow.session.asymmetric && flow.packets[0] == 0 &&
         flow.http.as_ref().is_some_and(|http| !http.detected());
     let stopped = flow.action == Some(Action::Drop) || flow.firewall.blocked || flow.bypassed;
-    // A reset while the first RPC fragment is still incomplete
-    // does not finish detection on the silent peer at EOF.
+    // A reset before the first command or RPC fragment is parsed
+    // leaves the peer unresolved. A pending raw SMTP request gets
+    // another delivery at EOF and can complete detection there.
+    let reset_smtp = flow.smtp.is_some() && !flow.raw.as_ref().is_some_and(|s| s.pending(0));
     let reset_command = flow.transactions == 0 &&
-        ((flow.ftp.is_some() || flow.smtp.is_some()) && flow.flags[1] & 4 != 0 ||
+        ((flow.ftp.is_some() || reset_smtp) && flow.flags[1] & 4 != 0 ||
          flow.dcerpc.as_ref().is_some_and(|s| s.partial_first_request()) &&
             flow.flags[0] & 4 != 0 && !flow.detection.side_complete(1));
     let mut timeout_packets = [false; 2];

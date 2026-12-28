@@ -186,6 +186,8 @@ pub(crate) struct State {
     entity: crate::mail_part::Part,
     pub raw_headers: Vec<u8>,
     files_logged: usize,
+    // Raw inspection depth is relative to the current envelope.
+    request_start: usize,
     file_end: Option<usize>,
     pub open_selection: crate::mail_part::Selection,
     store_tx: bool,
@@ -1101,7 +1103,9 @@ impl State {
                         base == 0 && self.request_probe == Some(true))).then_some(self.id),
                 }
             } else { None };
+            let previous = self.id;
             self.line(dir, line, &rest[line.len()..used]);
+            if dir == 0 && self.id != previous { self.request_start = base + pos; }
             // The parser reports a bit set per line. Transfer errors
             // precede both length warnings in the event list.
             if dir == 0 && body && self.anomalies.len() > warnings + 1 &&
@@ -1109,7 +1113,7 @@ impl State {
                 self.anomalies[warnings..].rotate_right(1);
             }
             if dir == 0 && body && self.files.len() != files {
-                self.file_end = Some(base + pos + used);
+                self.file_end = Some((base + pos + used).saturating_sub(self.request_start));
             }
             // Stream inspection also needs the first response to
             // disambiguate the banner when frame logging is disabled.
@@ -1364,6 +1368,7 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
     if reverse && packet.header[13] & 5 != 0 && flow.flags[0] & 5 == 0 {
         state.frames.server_closed_first = true;
     }
+    let had_request_frames = state.has_request_frames();
     state.frames.client_known = state.request_probe.is_some();
     let mut exhausted_response = false;
     let mut gap = false;
@@ -1493,6 +1498,7 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
             }
         }
     }
+    state.update_reply_hold(!had_request_frames && state.has_request_frames(), reverse, !packet.payload.is_empty());
     state.frames.payload[dir] |= !packet.payload.is_empty();
     state.frames.active = !packet.payload.is_empty();
     state.frames.reset = packet.header[13] & 4 != 0;
@@ -1614,6 +1620,9 @@ pub(crate) fn inspect_transactions(flow: &mut Flow, reverse: bool, rules: Select
 fn drain_side(state: &mut State, flow: &mut Flow, counts: &mut Stats, dir: usize) {
     if state.stopped || dir == 0 && state.at_depth { return }
     if let Some(stream) = &mut flow.streams[dir] {
+        if dir == 0 && !state.started && state.greeted && !state.settings.inline {
+            state.frames.request_at_eof = true;
+        }
         if dir == 1 { state.eof_replies = Some(state.anomalies.len()); }
         // An open capture or a client reset leaves a short response
         // with the probe. Inline only gets another delivery when the
