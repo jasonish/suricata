@@ -115,7 +115,7 @@ def http_profiles(*, rules=False):
         yield "http", case, None, ips, signatures, (f"stream.reassembly.depth={size}",)
 
 
-def batch(programs, root, cases, *, validate=False, sum_segments=False, frames=False, http=False, trace=False):
+def batch(programs, root, cases, *, validate=False, frames=False, http=False, trace=False):
     root.mkdir()
     config = root / "config.yaml"
     settings = CONFIG.replace("ssh, tls]", "ssh, tls, frame]") if frames else CONFIG
@@ -166,14 +166,6 @@ def batch(programs, root, cases, *, validate=False, sum_segments=False, frames=F
         assert not changes, (index, profile, changes)
         left, right = map(final, logs)
         assert left and right and records, (index, profile, "missing EVE output")
-        if sum_segments:
-            # The two allocators reclaim acknowledged segments at
-            # different times. Compare total descriptors, including
-            # reuse. Keep pool and cache separate on the smaller inputs.
-            for stats in (left, right):
-                stats["tcp.segments"] = sum(stats.pop("tcp.segment_from_" + source, 0)
-                                            for source in ("pool", "cache"))
-            assert left["tcp.segments"] > 0
         fields = {k: (left.get(k), right.get(k)) for k in left.keys() | right.keys()
                   if k.startswith(COUNTERS) and left.get(k) != right.get(k)}
         assert not fields, (index, profile, fields)
@@ -196,9 +188,9 @@ def check(programs):
     for log in (False, True):
         batch(programs, root / ("TLS-frame-rules" + ("-log" if log else "")),
               depth_profiles(rules=True), validate=True, frames=log)
-    batch(programs, root / "CONNECT", connect_profiles(), validate=True, sum_segments=True)
+    batch(programs, root / "CONNECT", connect_profiles(), validate=True)
     batch(programs, root / "CONNECT-frames", connect_profiles(), validate=True,
-          sum_segments=True, frames=True)
+          frames=True)
     batch(programs, root / "HTTP-depth", http_profiles(), http=True, validate=True, frames=True)
     batch(programs, root / "HTTP-depth-unchecked", http_profiles(), http=True, frames=True)
     batch(programs, root / "HTTP-frame-rules", http_profiles(rules=True), http=True, frames=True)

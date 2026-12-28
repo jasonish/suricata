@@ -3255,9 +3255,9 @@ validation and keeps flows alive for one day.
 The TLS depth and CONNECT batches retain original checksums
 and set the TCP, UDP, ICMP and default flow timeouts to one day. They
 retain the normal EVE comparison, including flow ownership, packet
-association, order within a flow and alert counts. The CONNECT batches with and without
-frame logging compare the sum of segment allocations from the worker cache and pool.
-The smaller TLS and SSH inputs check each source separately. TLS depth
+association, order within a flow and alert counts. The CONNECT, TLS and
+SSH batches check segment allocations from the worker cache and the pool
+separately, including the runs with frame logging. TLS depth
 coverage also runs with frame logging and with stream and record rules,
 individually and together. An inline segment at depth can trigger one
 final inspection of the buffered record. A passive ACK on that packet
