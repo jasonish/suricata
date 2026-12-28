@@ -693,6 +693,7 @@ pub struct State {
     final_inspection: crate::rules::FinalInspection,
     passive_drop: bool,
     reset_eof: bool,
+    response_eof: bool,
     closed: bool,
     stopped: bool,
     pub parser_error: bool,
@@ -1006,7 +1007,17 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, file_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), offered: [0; 2], request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
+        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, file_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), offered: [0; 2], request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
+    }
+
+    // A worker timeout still runs the transaction loggers if both
+    // streams ran out of segments beyond their last delivered byte.
+    // Neither side reaches parser EOF in that case. An unchanged,
+    // incomplete transaction has no progress to log.
+    fn missing_eof(flow: &Flow) -> bool {
+        flow.progress.iter().enumerate().all(|(dir, progress)| progress.missing_tail() &&
+            progress.stored_end.zip(flow.progress[1 - dir].last_ack())
+                .is_some_and(|(end, ack)| ack.wrapping_sub(end) as i32 >= 0))
     }
 
     // Preserve an open file's truncation across parser EOF without
@@ -1164,6 +1175,11 @@ impl State {
             }
         }
         self.file_logging = output.file_logging() || output.storing();
+        // A reset can leave the response parser closed while TCP resumes.
+        // The transaction logger needs EOF in both directions. A request
+        // lost entirely to the segment limit has not delivered its EOF.
+        let resumed = self.reset_eof && flow.session.reopened_after_reset() &&
+            !(flow.progress[0].has_discarded_data() && flow.progress[0].stored_end.is_none());
         let total = self.parser.count();
         let mut candidates = Vec::new();
         flow.transactions = total as u64;
@@ -1282,8 +1298,7 @@ impl State {
                         reverse: false, file_sids: &[], file_expired: false, stored: None,
                         whole: None, payload: None, wire: None })?;
                     self.logged = id + 1;
-                } else if !deferred && self.logged <= id && ((tunnel_end && !self.inline) ||
-                        (self.reset_eof && flow.session.reopened_after_reset())) {
+                } else if !deferred && self.logged <= id && ((tunnel_end && !self.inline) || resumed) {
                     queue.http_transactions.push((id, false));
                     self.logged = id + 1;
                 }
@@ -1724,15 +1739,17 @@ impl State {
                 (self.inline || self.response_prefix.is_empty() || tx.protocol().is_none()) &&
                 tx.response_protocol().is_none() && tx.status_text().is_none() && tx.length() == 0) ||
                 (flow.session.asynchronous && flow.packets[0] == 0 && flow.flags[1] & 1 != 0));
-            // A reset sets both EOF flags on the application parser. If
-            // TCP resumes, the transaction logger still observes those
-            // flags and emits new transactions on their delivery packet.
-            let log_at_eof = closing || (self.reset_eof && flow.session.reopened_after_reset());
+            let log_at_eof = resumed || closing && (request == HtpRequestProgress::COMPLETE ||
+                response == HtpResponseProgress::COMPLETE || !Self::missing_eof(flow));
             // A fatal parsing error sets EOF on both sides. The logger
             // must see the partial transaction even if the exception
             // policy suppresses all later packets on this connection.
             if self.logged <= id && (self.parser_error || !unanswered && (done || log_at_eof)) {
                 self.logged = id + 1;
+                // EOF also retires a transaction with no response file.
+                // A later body on the reopened connection cannot start
+                // another file logger for that transaction.
+                if resumed && self.next_file == id && tx.length() == 0 { self.next_file += 1; }
                 if self.log_disabled.remove(&id) { continue }
                 if deferred {
                     output.http(Event { flow, tx, id, number, frame: None, rule: None, part: None, file: false, reverse: false, file_sids: &[], file_expired: false, stored: None, whole: None, payload: None, wire: None })?;
@@ -1921,6 +1938,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
             if !reverse { state.parser.finish_request(); }
             else if !state.response_prefix.is_empty() {
                 state.parser.finish();
+                state.response_eof = true;
                 // A server reset terminates a pending retry once the
                 // response was delivered on an earlier packet.
                 if state.request_probe == RequestProbe::Retry && (responded || replay.inline) {
@@ -1985,7 +2003,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
             state.parser.finish_request();
             state.defer_response = true;
         } else {
-            state.parser.finish();
+            // HTP only receives the first response EOF. Another close
+            // would release buffered bytes on a resumed connection and
+            // incorrectly complete a partial file.
+            if !state.response_eof { state.parser.finish(); }
             state.closed = true;
         }
     }
@@ -2222,7 +2243,7 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             }
             if flow.flags[0] & 4 != 0 && flow.gap[1] {
                 state.parser.finish_reset();
-            } else {
+            } else if !state.response_eof && !State::missing_eof(flow) {
                 state.parser.finish();
             }
         }

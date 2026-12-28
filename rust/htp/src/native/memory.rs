@@ -140,7 +140,7 @@ impl Connection {
             return None
         };
         Some(Box::new(Transfer { charge, limits: self.limits, body: [0; 2],
-            file: [0; 2], response_file_gaps: 0, response_skipped_gaps: 0, headers_lost: [false; 2], file_lost: [false; 2] }))
+            file: [0; 2], response_file_gaps: 0, headers_lost: [false; 2], file_lost: [false; 2] }))
     }
 }
 
@@ -150,7 +150,6 @@ pub(crate) struct Transfer {
     body: [usize; 2],
     file: [usize; 2],
     pub(super) response_file_gaps: u64,
-    pub(super) response_skipped_gaps: u64,
     pub(super) headers_lost: [bool; 2],
     pub(super) file_lost: [bool; 2],
 }
@@ -160,9 +159,7 @@ impl Transfer {
     // depth. A gap does not consume the captured body budget.
     pub(crate) fn response_gap(&mut self, captured: u64, missing: u64) {
         let left = (self.limits[1] as u64).saturating_sub(captured);
-        let admitted = missing.min(left);
-        self.response_file_gaps = self.response_file_gaps.saturating_add(admitted);
-        self.response_skipped_gaps = self.response_skipped_gaps.saturating_add(missing - admitted);
+        self.response_file_gaps = self.response_file_gaps.saturating_add(missing.min(left));
     }
 
     pub(super) fn headers(&mut self, dir: usize, len: usize) {

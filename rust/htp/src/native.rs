@@ -703,11 +703,10 @@ impl<'a> View<'a> {
     pub fn file_length(self, response: bool) -> u64 {
         if let Some(file) = self.1.filter(|_| response) { return file.len() as u64 }
         let size = if response {
-            // A gap can be longer than the remaining file depth. Its
-            // excess belongs only to the HTTP message, including when
-            // the following data stops short of the body limit.
-            let skipped = self.0.memory.as_ref().map_or(0, |m| m.response_skipped_gaps);
-            self.length().saturating_sub(skipped)
+            // The file callback sees decoded bytes and gaps admitted
+            // under the remaining depth. A gap can stop decompression,
+            // leaving a wire length shorter than the decoded prefix.
+            self.0.response_entity_len.saturating_add(self.response_file_gaps())
         } else { self.request_length() };
         size.saturating_sub(self.0.file_omitted[usize::from(response)].unwrap_or(0))
     }
@@ -869,6 +868,28 @@ mod event_tests {
         assert_eq!(tx.response_gap_bytes(), 4);
         assert_eq!(tx.response_file_gaps(), 1);
         assert_eq!(tx.file_length(true), 5);
+    }
+
+    #[test]
+    fn compressed_response_gap_preserves_the_decoded_file_prefix() {
+        use std::io::Write;
+        let mut parser = Session::new("127.0.0.1:1234".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        let budget = memory::Budget::new(0);
+        assert!(budget.attach(&mut parser, [512; 2]));
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&[b'x'; 256]).unwrap();
+        let encoded = encoder.finish().unwrap();
+        parser.feed(false, b"GET / HTTP/1.0\r\n\r\n");
+        let headers = format!("HTTP/1.0 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            encoded.len() + 4);
+        parser.feed(true, headers.as_bytes());
+        parser.feed(true, &encoded);
+        parser.gap(true, 4);
+        let tx = parser.get(0).unwrap();
+        assert!(tx.has_gap(true));
+        assert_eq!(tx.length(), encoded.len() as u64);
+        assert_eq!(tx.response_file_gaps(), 0);
+        assert_eq!(tx.file_length(true), 256);
     }
 
     #[test]

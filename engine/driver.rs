@@ -1262,7 +1262,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         // without any response data cannot do so.
         let paired_probe = flow.progress.iter().all(|p| p.stored_end.is_some()) &&
             (flow.detection.failed_request() || http.pending_request_probe());
-        let reset_response = (flow.flags[1] & 4 != 0 || server_close) && !paired_probe &&
+        let reset_response = (flow.session.received_reset(0) || server_close) && !paired_probe &&
             (!flow.detection.side_complete(0) || reset_before_parse && !reset_inspection);
         let failed_change = flow.detection.failed_change.is_some() && flow.detection.failed();
         // Either side can identify HTTP first. A reassembly drop

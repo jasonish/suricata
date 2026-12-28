@@ -4828,3 +4828,17 @@ All 590 focused SV cases, 5,115 unit tests and strict Clippy passed.
 Separate checks on v2613 matched 192 HTTP range files and sidecars,
 268 file selection and 353 file metadata pairs. The earlier clean build
 of 113ff0aa58 passed the 188 paired SV groups with no failures or skips.
+
+### HTTP parser EOF and file lengths · 2026-12-27
+
+On the pinned Linux reference, v2618 replayed 793 HTTP inputs across
+seven segment budgets in both modes. Of 11,102 pairs, none failed and
+none differed in accepted or blocked totals. There were 58 pairs with
+counter differences and 113 with record differences, including clock
+and expiry fields. The 8 KiB compressed and pipelined cases in
+check_segment_pool.py matched all 232 records on eight pairs. The
+reopened TCP connection in transform-base64-7296 now matches HTTP and
+file events, with a flow timestamp still differing. Capture 260 and
+the mixed HTTP workloads 1123 and 1124 still have packet source
+differences under pressure. The workspace passed 5,116 tests and
+strict Clippy.

@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · HTTP parser EOF and file lengths
+
+- v2616–2618. Keep response EOF separate from TCP closure on reset.
+  A resumed connection cannot reopen a retired file. If both streams
+  lose their tails, leave incomplete headers pending at worker timeout.
+  Count decoded bytes plus admitted gaps for compressed files.
+- Passed 5,116 unit tests, strict Clippy and eight additional paired
+  pressure checks. Decisions agreed on all 11,102 HTTP pressure pairs.
+  Recheck flow timestamps, reset handling and the delivery source for
+  capture 260. Keep the detailed difference totals in engine/ACCEPTANCE.md.
+
 ### 2026-12-27 · HTTP file boundaries and ACK delivery
 
 - v2612–2615. Separate HTTP message and file lengths when a missing

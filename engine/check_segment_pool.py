@@ -264,9 +264,13 @@ def application_windows(reference, rust, root):
                         (root / "app-8kb.yaml",), (False,), (None, empty))
         clipped = product(("bug-4810", "decode-sll2-02", "http-mime-truncated"),
                           (root / "app-16kb.yaml",), (False,), (None, empty))
+        # Gaps in compressed data retain the decoded prefix. Losing
+        # both stream tails can also leave a pipelined request pending.
+        missing = product(("http-sticky-start", "http-protocol-nodup"),
+                          (root / "app-8kb.yaml",), (False, True), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
                        final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc,
-                       tails, clipped)
+                       tails, clipped, missing)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 
