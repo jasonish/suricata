@@ -638,9 +638,11 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         let crate::http::Event { flow, tx, id, reverse, file, .. } = item;
         let path = crate::http::filename(tx, reverse)?;
         let crate::http::Entity { size, matches, complete, gaps, clipped, truncated } = item.entity();
+        let state = if tx.file_error(reverse) { "ERROR" } else if complete { "CLOSED" }
+            else if truncated { "TRUNCATED" } else { "UNKNOWN" };
         let mut info = json!({
             "filename": text(&path), "size": size, "stored": false,
-            "tx_id": id, "gaps": gaps, "state": if complete { "CLOSED" } else if truncated { "TRUNCATED" } else { "UNKNOWN" },
+            "tx_id": id, "gaps": gaps, "state": state,
         });
         if reverse {
             if let Some((start, end)) = tx.response_header(b"content-range").and_then(crate::ranges::partial) {

@@ -1653,7 +1653,8 @@ impl State {
             // A subsequent callback truncates any still-open part.
             let upload_capped = tx.past_body_limit(false, flow.http_limits[0]) &&
                 (multipart || (file_sids[0].is_empty() && !tx.selected_file(false)));
-            let upload_done = packet.is_none() || closing || upload_depth ||
+            let upload_error = inspect_upload && !multipart && tx.file_error(false);
+            let upload_done = packet.is_none() || closing || upload_depth || upload_error ||
                 (inspect_upload && (request == HtpRequestProgress::COMPLETE || upload_capped));
             if self.next_upload <= id && inspect_upload && multipart {
                 if let Some((parts, _)) = uploads {
@@ -1708,7 +1709,8 @@ impl State {
             let capped = packet.is_some_and(|p| p.1) && tx.past_body_limit(true, flow.http_limits[1]) &&
                 file_sids[1].is_empty() && !flow.file_hashes.any();
             let download_depth = flow.streams[1].as_ref().is_some_and(|stream| stream.at_depth());
-            if self.next_file <= id && (closing || capped || download_depth ||
+            let failed = packet.is_some_and(|p| p.1) && tx.file_error(true);
+            if self.next_file <= id && (closing || capped || failed || download_depth ||
                     (!flow.passive_drop && self.bodies[1] > id && response == HtpResponseProgress::COMPLETE)) {
                 if tx.length() > 0 && filename(tx, true).is_some() {
                     // Stream and packet rules can still set variables on
@@ -1771,7 +1773,8 @@ impl State {
                     queue.http_transactions.push((id, packet.is_some_and(|(_, reverse, _)| reverse)));
                 }
             }
-
+            if failed { self.parser.release_failed_file(id, true); }
+            if upload_error { self.parser.release_failed_file(id, false); }
         }
         Ok(())
     }

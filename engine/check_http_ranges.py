@@ -355,12 +355,16 @@ def range_limits(reference, rust):
             assert a == b and (40 in a[2]) == joined, (paths, a, b)
 
 
-def streamed_range(path, total, chunk, start):
-    end = start + total - 1
-    request = (f"GET /large.txt HTTP/1.1\r\nHost: sample.local\r\n"
-               f"Range: bytes={start}-{end}\r\n\r\n").encode()
-    response = (f"HTTP/1.1 206 Partial Content\r\nContent-Type: text/plain\r\n"
-                f"Content-Range: bytes {start}-{end}/{total * 2}\r\n"
+def streamed_download(path, total, chunk, start=None):
+    request = "GET /large.txt HTTP/1.1\r\nHost: sample.local\r\n"
+    status, span = "200 OK", ""
+    if start is not None:
+        end = start + total - 1
+        request += f"Range: bytes={start}-{end}\r\n"
+        status = "206 Partial Content"
+        span = f"Content-Range: bytes {start}-{end}/{total * 2}\r\n"
+    request = (request + "\r\n").encode()
+    response = (f"HTTP/1.1 {status}\r\nContent-Type: text/plain\r\n{span}"
                 f"Content-Length: {total}\r\n\r\n").encode() + b"x" * total
     frames = [(0, 2, b""), (1, 18, b""), (0, 16, b""), (0, 24, request), (1, 16, b"")]
     for offset in range(0, len(response), chunk):
@@ -380,12 +384,41 @@ def stream_growth(reference, rust):
         root = Path(work)
         range_config(root)
         for i, (total, chunk, start, depth) in enumerate(cases):
-            streamed_range(root / "sample.pcap", total, chunk, start)
+            streamed_download(root / "sample.pcap", total, chunk, start)
             opts = f"libhtp.default-config.response-body-limit={depth}"
             a = accounting(reference, root, f"ref-{i}", opts)
             b = accounting(rust, root, f"native-{i}", opts)
             assert a == b, (cases[i], a, b)
     print(f"Matched {len(cases)} in-order and delayed HTTP range stream allocations")
+
+
+def file_outcomes(root, name):
+    events = map(json.loads, (root / name / "eve.json").read_bytes().splitlines())
+    return [(e.get("pcap_cnt"), e["timestamp"], e.get("tx_id"), e.get("direction"), e["fileinfo"])
+            for e in events if e["event_type"] == "fileinfo"]
+
+
+def file_pressure(reference, rust):
+    count = 0
+    states = set()
+    with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+        root = Path(work)
+        range_config(root)
+        for chunk in (600, 1400, 5200):
+            streamed_download(root / "sample.pcap", 12100, chunk)
+            for cap in range(1000, 20001, 500):
+                opts = f"libhtp.default-config.response-body-limit=6000 memcap={cap}"
+                label = f"{chunk}-{cap}"
+                a = accounting(reference, root, "ref-" + label, opts)
+                b = accounting(rust, root, "native-" + label, opts)
+                assert a == b, (label, a, b)
+                left = file_outcomes(root, "ref-" + label)
+                right = file_outcomes(root, "native-" + label)
+                assert left == right, (label, left, right)
+                states.add(left[0][-1]["state"] if left else None)
+                count += 1
+    assert {None, "ERROR", "TRUNCATED"} <= states, states
+    print(f"Matched {count} HTTP file records and counters under memory pressure")
 
 
 def idle_expiry(reference, rust):
@@ -434,6 +467,7 @@ def main(reference, rust):
     inspect_ranges(reference, rust, config)
     range_limits(reference, rust)
     stream_growth(reference, rust)
+    file_pressure(reference, rust)
     idle_expiry(reference, rust)
     total = 0
     for name, count, size in [("http2-range", 6, 69), ("http-range-file", 16, 146515),

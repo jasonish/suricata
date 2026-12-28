@@ -5219,3 +5219,20 @@ check covers those fields and profiles. In the 1,829-input passive and
 simulated inline surveys at v2683 the two remaining HTTP allocation
 differences from v2681 cleared. The only other changed counter fields
 were uptime and recycler queue average and maximum.
+
+### Keep an HTTP file after an append error · 2026-12-27
+
+The first write can exceed the HTTP memcap after the initial file
+buffer succeeded. Preserve the byte count including that write. Once
+the file handler has reported the error, discard its reservation without
+changing the state seen by EVE and Lua. Check inspection chunk admission
+before a growth attempt. Releasing a failed chunk leaves the buffer
+available to later writes.
+
+In check_http_ranges.py all 117 plain download comparisons matched
+at 600, 1,400 and 5,200 bytes per packet with caps from 1,000 to
+20,000 bytes. Compared application and memory counters, flow metadata,
+fileinfo, packet number, timestamp, direction and transaction ID.
+The earlier range suite, 5,144 tests and strict Clippy passed. Separate
+PUT cases can retry a failed open at the next chunk. Range memory is
+still reserved too late during a split response under pressure.

@@ -451,6 +451,15 @@ impl Session {
         }
     }
 
+    /// Release a failed file buffer once the directional file logger
+    /// has seen it. Keep the terminal state for other consumers.
+    #[cfg(feature = "native-only")]
+    pub fn release_failed_file(&mut self, id: usize, response: bool) {
+        if let Some(memory) = self.0.tx_mut(id).and_then(|tx| tx.memory.as_mut()) {
+            memory.release_failed_file(usize::from(response));
+        }
+    }
+
     /// Incomplete frames are emitted at stream close. Keep their data
     /// charged against the frame capture limit after releasing the transaction.
     #[cfg(feature = "native-only")]
@@ -716,6 +725,7 @@ impl<'a> View<'a> {
     /// Logical file size, excluding bytes discarded before a storage rule matched.
     pub fn file_length(self, response: bool) -> u64 {
         if let Some(file) = self.1.filter(|_| response) { return file.len() as u64 }
+        if let Some(end) = self.failed_at(response) { return end as u64 }
         let size = if response {
             // The file callback sees decoded bytes and gaps admitted
             // under the remaining depth. A gap can stop decompression,
@@ -725,9 +735,19 @@ impl<'a> View<'a> {
         size.saturating_sub(self.0.file_omitted[usize::from(response)].unwrap_or(0))
     }
 
+    fn failed_at(self, response: bool) -> Option<usize> {
+        let end = self.0.memory.as_ref()?.failed_at[usize::from(response)];
+        (end != 0).then_some(end)
+    }
+
+    /// A file opened successfully but a later append exceeded the budget.
+    pub fn file_error(self, response: bool) -> bool {
+        self.failed_at(response).is_some()
+    }
+
     /// An interrupted stream may have reached parser EOF with an open file.
     pub fn file_complete(self, response: bool) -> bool {
-        !self.0.file_interrupted[usize::from(response)] && if response {
+        !self.file_error(response) && !self.0.file_interrupted[usize::from(response)] && if response {
             self.0.response_progress == HtpResponseProgress::COMPLETE
         } else {
             self.0.request_progress == HtpRequestProgress::COMPLETE
@@ -748,7 +768,7 @@ impl<'a> View<'a> {
     /// Captured bytes only. Omit an object if it exceeded the retention cap.
     pub fn file_data(self, response: bool) -> Option<&'a [u8]> {
         if response && self.1.is_some() { return self.1 }
-        if !self.file_available(response) { return None }
+        if !self.file_available(response) || self.file_error(response) { return None }
         let dir = usize::from(response);
         let bytes = &self.0.body_prefix[dir];
         // A wholly missing body still represents an opened file. It has

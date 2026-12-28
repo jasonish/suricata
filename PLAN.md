@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Keep an HTTP file after an append error
+
+- v2686 distinguishes a refused file stream from a failed append. Log
+  ERROR on the packet that sees the file and release its buffer. The
+  117 plain download comparisons include packet identity, file state
+  and memory counters. PUT retries and concurrent range reservations
+  are separate checks.
+
 ### 2026-12-27 · Grow the HTTP file buffer across body callbacks
 
 - v2684 accounts for dense streaming buffer growth and exact page

@@ -75,7 +75,7 @@ impl Charge {
     // In-order streams grow by the larger of the required page count
     // and the current allocation (up to one extra MiB). Under pressure
     // the allocator retries with only the pages needed by this write.
-    fn stream(&mut self, old: usize, len: usize, overhead: usize, initial: usize) -> Option<usize> {
+    fn stream(&mut self, old: usize, len: usize, initial: usize) -> Option<usize> {
         let required = capacity(len).max(old);
         let mut target = required;
         if required > old {
@@ -83,14 +83,19 @@ impl Charge {
             let grown = size.saturating_add(size.min(1024 * 1024)).min(1 << 30);
             target = target.max(STREAM.saturating_add(grown.max(initial)));
         }
-        let extra = (target - old).saturating_add(overhead);
+        let extra = target - old;
         if extra == 0 || self.add(extra) {
             Some(target)
-        } else if target > required && self.add((required - old).saturating_add(overhead)) {
+        } else if target > required && self.add(required - old) {
             Some(required)
         } else {
             None
         }
+    }
+
+    fn release(&mut self, n: usize) {
+        self.bytes -= n;
+        self.budget.0.used.fetch_sub(n, Ordering::Relaxed);
     }
 
     fn add(&mut self, n: usize) -> bool {
@@ -136,7 +141,7 @@ pub struct Range(Charge);
 impl Range {
     /// Grow only for contiguous bytes actually appended.
     pub fn grow(&mut self, len: usize, initial: usize) -> bool {
-        self.0.stream(self.0.bytes, len, 0, initial).is_some()
+        self.0.stream(self.0.bytes, len, initial).is_some()
     }
 }
 
@@ -160,7 +165,7 @@ impl Connection {
             return None
         };
         Some(Box::new(Transfer { charge, limits: self.limits, body: [0; 2],
-            file: [0; 2], response_file_gaps: 0, headers_lost: [false; 2], file_lost: [false; 2] }))
+            file: [0; 2], failed_at: [0; 2], response_file_gaps: 0, headers_lost: [false; 2], file_lost: [false; 2] }))
     }
 }
 
@@ -169,6 +174,7 @@ pub(crate) struct Transfer {
     limits: [usize; 2],
     body: [usize; 2],
     file: [usize; 2],
+    pub(super) failed_at: [usize; 2],
     pub(super) response_file_gaps: u64,
     pub(super) headers_lost: [bool; 2],
     pub(super) file_lost: [bool; 2],
@@ -193,16 +199,47 @@ impl Transfer {
         let end = start.saturating_add(len);
         // Body inspection and file tracking each request a stream. File
         // tracking can still succeed if the extra body chunk did not fit.
-        let inspect = self.charge.stream(self.body[dir], end, CHUNK, 0);
-        if let Some(size) = inspect { self.body[dir] = size; }
-        if !self.file_lost[dir] {
-            if let Some(size) = self.charge.stream(self.file[dir], end, 0, 0) {
+        let inspect = self.append_body(dir, end);
+        if !self.file_lost[dir] && self.failed_at[dir] == 0 {
+            if self.file[dir] == 0 {
+                if !self.charge.add(STREAM + PAGE) {
+                    self.file_lost[dir] = true;
+                    return inspect
+                }
+                self.file[dir] = STREAM + PAGE;
+            }
+            if let Some(size) = self.charge.stream(self.file[dir], end, 0) {
                 self.file[dir] = size;
             } else {
-                self.file_lost[dir] = true;
+                // Opening the stream succeeded. FileAppendData counts
+                // this write before trying to grow the buffer.
+                self.failed_at[dir] = end;
             }
         }
-        inspect.is_some() || !self.file_lost[dir]
+        inspect || (!self.file_lost[dir] && self.failed_at[dir] == 0)
+    }
+
+    fn append_body(&mut self, dir: usize, end: usize) -> bool {
+        if self.body[dir] == 0 {
+            if !self.charge.add(STREAM + PAGE) { return false }
+            self.body[dir] = STREAM + PAGE;
+        }
+        // A refused chunk does not try to grow the buffer. A refused
+        // growth gives back only the chunk, retaining the old stream.
+        if !self.charge.add(CHUNK) { return false }
+        if let Some(size) = self.charge.stream(self.body[dir], end, 0) {
+            self.body[dir] = size;
+            true
+        } else {
+            self.charge.release(CHUNK);
+            false
+        }
+    }
+
+    pub(super) fn release_failed_file(&mut self, dir: usize) {
+        if self.failed_at[dir] == 0 { return }
+        let bytes = std::mem::take(&mut self.file[dir]);
+        if bytes != 0 { self.charge.release(bytes); }
     }
 
     pub(super) fn response_capacity(&self) -> usize {
@@ -230,6 +267,33 @@ mod tests {
         drop(first);
         assert_eq!(budget.stats().0, STATE);
         drop(second);
+        assert_eq!(budget.stats().0, 0);
+    }
+
+    #[test]
+    fn file_open_and_append_failures_have_different_lifetimes() {
+        let budget = Budget::new(0);
+        let mut session = Session::new("127.0.0.1:12345".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        assert!(budget.attach(&mut session, [4 * PAGE; 2]));
+        session.feed(false, b"GET /file HTTP/1.0\r\n\r\n");
+        session.feed(true, b"HTTP/1.0 200 OK\r\nContent-Length: 7000\r\n\r\n");
+        let base = budget.stats().0;
+        let stream = STREAM + PAGE;
+        let cap = base + 2 * (stream + CHUNK) + PAGE;
+        budget.set_limit(cap).unwrap();
+        session.feed(true, &vec![1; PAGE]);
+        session.feed(true, &[2]);
+        let tx = session.get(0).unwrap();
+        assert!(tx.file_available(true) && tx.file_error(true));
+        assert_eq!(tx.file_length(true), (PAGE + 1) as u64);
+        assert_eq!(tx.file_data(true), None);
+        assert_eq!(budget.stats(), (cap, cap, 1));
+        session.release_failed_file(0, true);
+        session.release_failed_file(0, true);
+        assert_eq!(budget.stats().0, cap - stream);
+        session.feed(true, &[3]);
+        assert_eq!(session.get(0).unwrap().file_length(true), (PAGE + 1) as u64);
+        drop(session);
         assert_eq!(budget.stats().0, 0);
     }
 
