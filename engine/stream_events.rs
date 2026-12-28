@@ -203,6 +203,7 @@ pub struct Session {
     // Bytes visible to detection at the switch. A protocol change
     // remains pending until new stream data reaches a parser.
     pub(crate) change_at: Option<[u32; 2]>,
+    pub(crate) connect_transactions: u64,
     pub stopped: [bool; 2],
     pub previous: Option<&'static str>,
     pub reused: bool,

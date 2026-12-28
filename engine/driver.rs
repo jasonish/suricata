@@ -1202,7 +1202,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     // A CONNECT flow can still be probing the new stream at EOF.
     // Inline detection reports this change on the first timeout
     // packet. A passive probe would notify a later wire packet.
-    let tunnel_eof = replay.inline && flow.unidentified_tunnel() && !flow.connect_pending &&
+    let tunnel_eof = replay.inline && flow.unidentified_tunnel() && !flow.connect_at_depth(true) &&
+        !flow.connect_pending &&
         flow.detection.current() == Application::Http && flow.tcp_state != "closed" &&
         flow.action.is_none() && !stopped;
     if flow.connect_at_depth(replay.inline) && !stopped {
@@ -1415,17 +1416,18 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         // Hitting stream depth ends reassembly before an unresolved
         // response probe can reach the protocol counter on EOF.
         let lost_response = !flow.detection.side_complete(1) && flow.progress[1].at_depth();
+        let lost_request = flow.tunnel && !flow.detection.side_complete(0) && flow.progress[0].at_depth();
         if http.alloc_error {
             counts.http_alloc += 1;
-        } else if !failed_change && !late_response && !reset_response && !lost_response &&
+        } else if !failed_change && !late_response && !reset_response && !lost_response && !lost_request &&
                 (detected || !(stopped || http.parser_error)) {
             counts.http_flows += http.flow_count(&flow);
         }
         counts.http_tx += flow.transactions;
-        // When both inline directions end at depth, a transaction
-        // still waiting for its first response contributes to stats
-        // but is no longer attached to the flow logger.
-        if failed_change || replay.inline && lost_response && flow.progress[0].at_depth() {
+        // When depth retires both inline streams before HTP closes,
+        // the unresolved transaction contributes to stats but is no
+        // longer attached to the flow logger.
+        if failed_change || replay.inline && lost_response && flow.progress[0].at_depth() && !http.closed() {
             flow.transactions = 0;
         }
         counts.http_errors += u64::from(http.parser_error);
@@ -1482,7 +1484,13 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     if flow.proto == Protocol::Tcp {
         // A protocol change may still be unresolved when the stream
         // closes. CONNECT has already accounted the HTTP transaction.
-        if flow.connect_pending && !flow.connect_at_depth(replay.inline) {
+        // A short tunnel prefix can be retired before either probe
+        // succeeds. The last completed CONNECT still owns the flow.
+        if flow.unidentified_tunnel() && flow.connect_at_depth(replay.inline) {
+            flow.tunnel = false;
+            flow.connect_pending = true;
+            flow.transactions = flow.session.connect_transactions;
+        } else if flow.connect_pending && !flow.connect_at_depth(replay.inline) {
             flow.tunnel = true;
             flow.transactions = 0;
         }
@@ -3258,6 +3266,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     let flushed = flow.inspection_finished();
                     let dir = usize::from(*reverse);
                     if flow.connect_pending && !packet.payload.is_empty() && !flow.progress[dir].at_depth() {
+                        flow.session.connect_transactions = flow.transactions;
                         flow.connect_pending = false;
                         flow.tunnel = true;
                         flow.transactions = 0;

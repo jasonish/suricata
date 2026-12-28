@@ -336,10 +336,11 @@ impl Flow {
             self.dcerpc.as_ref().is_some_and(|s| s.unfinished(dir))
     }
 
-    // No byte of the new stream reached either probe. The worker
+    // A truncated prefix may never identify a new protocol. The worker
     // continues flushing the original HTTP exchange until retirement.
     pub(crate) fn connect_at_depth(&self, inline: bool) -> bool {
-        self.connect_pending && self.progress[0].at_depth() && (inline || self.progress[1].at_depth())
+        self.progress[0].at_depth() && (inline || self.progress[1].at_depth()) &&
+            (self.connect_pending || self.session.change_at.is_some() && self.unidentified_tunnel())
     }
 
     // The visible offsets are the acknowledged prefixes in passive
@@ -1774,6 +1775,23 @@ mod tests {
         flow.progress[1].observe(0, true, 0);
         assert!(flow.progress[1].crosses_depth(40, 260, 256));
         assert!(flow.connect_at_depth(false));
+    }
+
+    #[test]
+    fn truncated_tunnel_prefix_keeps_the_pending_change() {
+        let mut flow = crate::legacy::tcp_flow(8080);
+        flow.tunnel = true;
+        flow.session.change_at = Some([52, 45]);
+        for side in &mut flow.progress {
+            side.observe(0, true, 0);
+            assert!(side.crosses_depth(55, 40, 64));
+        }
+        assert!(flow.connect_at_depth(false));
+        assert!(flow.connect_at_depth(true));
+        assert!(!flow.change_complete([54, 45], 1, false));
+        flow.session.change_at = None;
+        assert!(!flow.connect_at_depth(false));
+        assert!(!flow.connect_at_depth(true));
     }
 
     #[test]

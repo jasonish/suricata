@@ -942,6 +942,10 @@ impl State {
         (self.next..self.parser.count()).filter_map(|id| self.parser.get(id))
     }
 
+    pub(crate) fn closed(&self) -> bool {
+        self.closed
+    }
+
     pub(crate) fn pending_connect(&self) -> bool {
         self.transactions().any(|tx| tx.method() == Some(b"CONNECT"))
     }

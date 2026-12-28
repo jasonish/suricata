@@ -186,6 +186,7 @@ pub struct Detection {
     current: App,
     probe_only: Option<App>,
     websocket_wait: bool,
+    tunnel_http: bool,
     deferred_tls_request: bool,
     pending: [bool; 2],
     data: [bool; 2],
@@ -612,12 +613,18 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     let established = packet.proto == Protocol::Tcp && flow.packet_established();
     let starttls = flow.pending_starttls();
     let discarded = flow.connect_at_depth(inline);
-    let tunnel_eof = (flow.connect_pending && !discarded || flow.unidentified_tunnel()) &&
+    let tunnel_eof = !discarded && (flow.connect_pending || flow.unidentified_tunnel()) &&
         packet.proto == Protocol::Tcp && flow.tcp_state == "closed" && crate::frames::closes(flow, packet);
     let tunnel_limit = flow.session.change_at.is_none() && !flow.connect_pending && flow.unidentified_tunnel();
     let detection = &mut flow.detection;
     let immediate = inline || packet.proto != Protocol::Tcp;
     detection.deliver_pending(dir);
+    // A response can select HTTP before the tunneled request probe
+    // fails. Schedule its notification after delivering older probes.
+    if flow.tunnel && detection.failed_request() && detection.has_event(Event::OneDirection) {
+        detection.pending[0] = true;
+        detection.done |= inline;
+    }
     if detection.failed() { return }
     detection.data[dir] |= !data.is_empty() && !flow.progress[dir].at_depth();
     let side = if immediate { dir } else { 1 - dir };
@@ -787,7 +794,8 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         return
     }
     // An ACK cannot complete an HTTP probe on a retired prefix.
-    if app == Http && !inline && flow.progress[side].at_depth() && detection.sides[side] == Unknown { return }
+    if app == Http && (!inline || flow.tunnel) && flow.progress[side].at_depth() &&
+            detection.sides[side] == Unknown { return }
     // Reaching the client depth without delivering a command does
     // not supply a request probe for the earlier SMTP banner.
     if app == Smtp && side == 0 && flow.progress[0].at_depth() &&
@@ -834,6 +842,12 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     let side = if ssh { dir } else { side };
     if !immediate && !detection.data[side] { return }
     if immediate && (data.is_empty() || (app == Tls && flow.progress[side].at_depth())) { return }
+    if flow.tunnel && detection.current == Http && app == Http && !detection.tunnel_http {
+        // A CONNECT tunnel can carry another HTTP connection. Its probes
+        // complete independently, even when the protocol label is unchanged.
+        detection.sides = [Unknown; 2];
+        detection.tunnel_http = true;
+    }
     let upgraded = (flow.tunnel && detection.current == Http && app == Tls) ||
         matches!((detection.current, app), (Ldap | Pgsql | Imap | Pop3, Tls) | (Http, Http2 | Websocket) | (Http2, Doh2));
     if upgraded && app == Tls {
