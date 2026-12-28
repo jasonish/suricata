@@ -82,7 +82,7 @@ impl Protocol {
         Self::Message(App::Ntp), Self::Message(App::Dht), Self::Message(App::Dhcp),
         Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic), Self::Message(App::Sip),
         Self::Message(App::Krb), Self::Message(App::Enip),
-        Self::Message(App::Mqtt), Self::Message(App::Dcerpc), Self::Smtp, Self::Imap,
+        Self::Message(App::Mqtt), Self::Message(App::Dcerpc), Self::Message(App::Smb), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
 
@@ -250,7 +250,8 @@ impl Entry {
                     "enip.vendor_id" | "enip.state" | "enip.serial" |
                     "mqtt.type" | "mqtt.reason_code" | "mqtt.protocol_version" | "mqtt.qos" |
                     "mqtt.flags" | "mqtt.connect.flags" | "mqtt.connack.session_present" |
-                    "dcerpc.opnum" | "dce_opnum" | "dcerpc.iface" | "dce_iface" => {
+                    "dcerpc.opnum" | "dce_opnum" | "dcerpc.iface" | "dce_iface" |
+                    "smb.version" => {
                         crate::rules::log_load(config, &format!(
                             "Warning: detect-parse: keyword '{key}' has not been tested for firewall rules"))?;
                     }
@@ -455,6 +456,7 @@ pub enum Message<'a> {
     Enip(&'a crate::enip::Transaction),
     Mqtt(&'a crate::mqtt::Transaction),
     Dcerpc(&'a crate::dcerpc::Call),
+    Smb(crate::smb::PolicyTransaction<'a>),
 }
 
 #[derive(Clone, Copy)]
@@ -517,12 +519,21 @@ fn order_transactions(queue: &mut Vec<(usize, Decision<'_>)>, end: Option<usize>
 #[derive(Default)]
 pub(crate) struct MessageStatus {
     accepted: std::cell::Cell<bool>,
-    matched: [std::cell::Cell<bool>; 2],
+    start: [std::cell::Cell<StartInspection>; 2],
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum StartInspection {
+    #[default]
+    Pending,
+    Matched,
+    Exhausted,
 }
 
 #[derive(Default)]
 struct MessageQueue<'a> {
     decisions: Vec<(usize, Decision<'a>)>,
+    fallback: Option<Decision<'a>>,
     end: Option<usize>,
 }
 
@@ -535,6 +546,7 @@ impl MessageQueue<'_> {
             d.default && d.policy.block && !d.policy.alert).map(|i| self.decisions.remove(i));
         order_transactions(&mut self.decisions, self.end);
         if let Some(drop) = silent_drop { self.decisions.push(drop); }
+        if let Some(fallback) = self.fallback { self.decisions.push((usize::MAX, fallback)); }
         let drop = self.decisions.iter().any(|(_, decision)| decision.policy.block);
         for (_, decision) in self.decisions {
             if decision.apply_verdict(flow, packet, reverse, counts, output, drop)? { return Ok(true) }
@@ -568,7 +580,8 @@ impl Decision<'_> {
                 default: self.default, hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
                 protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
                 else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() ||
-                        flow.krb.is_some() || flow.enip.is_some() || flow.mqtt.is_some() || flow.dcerpc.is_some() {
+                        flow.krb.is_some() || flow.enip.is_some() || flow.mqtt.is_some() ||
+                        flow.dcerpc.is_some() || flow.smb.is_some() || matches!(self.message, Some(Message::Smb(_))) {
                     match flow.detection.current() {
                         App::Unknown if packet.proto == crate::decode::Protocol::Udp &&
                             !flow.firewall.skipped_udp_probe => Some(App::Failed.name()),
@@ -876,7 +889,8 @@ impl Firewall {
             (matches!(entry.hook, Hook::Packet { .. }) && (entry.policy.alert || entry.rule.tests_protocol() ||
                 entry.policy.block && entry.policy.scope == Scope::Packet)) ||
             matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal |
-                Protocol::DohStream | Protocol::Message(App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc), .. }));
+                Protocol::DohStream | Protocol::Message(App::Sip | App::Krb | App::Enip |
+                    App::Mqtt | App::Dcerpc | App::Smb), .. }));
         let has_pre_flow = entries.iter().any(|e| matches!(e.hook, Hook::PreFlow));
         let pre_stream = entries.iter().any(|e| matches!(e.hook, Hook::PreStream)).then(||
             Policy::load(config, &["packet.pre-stream", "packet.default-policy", "default-policy"],
@@ -1169,6 +1183,7 @@ impl Firewall {
             Message::Enip(tx) => Some(&tx.policy),
             Message::Mqtt(tx) => Some(&tx.policy),
             Message::Dcerpc(tx) => Some(&tx.policy),
+            Message::Smb(tx) => Some(tx.policy),
             _ => None,
         };
         let (protocol, id) = match message {
@@ -1184,6 +1199,7 @@ impl Firewall {
             Message::Enip(tx) => (Protocol::Message(App::Enip), tx.id),
             Message::Mqtt(tx) => (Protocol::Message(App::Mqtt), tx.id),
             Message::Dcerpc(tx) => (Protocol::Message(App::Dcerpc), tx.id),
+            Message::Smb(tx) => (Protocol::Message(App::Smb), tx.id),
         };
         let dir = usize::from(reverse);
         // Inspect partial application data at the start hook, then wait
@@ -1192,17 +1208,31 @@ impl Firewall {
             Message::Dnp3(tx) => tx.done,
             Message::Mqtt(tx) => tx.complete,
             Message::Dcerpc(tx) => tx.complete[dir],
+            Message::Smb(tx) => tx.complete,
             _ => true,
         };
         queue.end = Some(id as usize);
+        queue.fallback = None;
         if status.map_or_else(|| flow.firewall.hooks().accepted_tx == Some((protocol, id as usize)),
                 |state| state.accepted.get()) { return }
+        let start = status.map(|s| s.start[dir].get()).unwrap_or_default();
+        let mut exhausted = false;
         for (step, name) in protocol.names(dir).iter().enumerate() {
             if step > 0 && !complete { break }
             let mut deferred = false;
             // Field matches are stateful. A plain start hook is
             // reconsidered until the transaction reaches completion.
-            if step == 0 && status.is_some_and(|s| s.matched[dir].get()) { continue }
+            if step == 0 && start != StartInspection::Pending {
+                // A stateful match can supply the same verdict only at the
+                // original progress. When the final transaction advances
+                // without another applicable rule the packet table decides.
+                if matches!(message, Message::Smb(_)) && (complete || start == StartInspection::Exhausted) {
+                    queue.fallback = Some(Decision { applied: false, policy: &self.packet,
+                        rule: &self.packet_alert, hook: "packet:filter".into(), tx: None,
+                        message: None, imap: None, default: true });
+                }
+                continue
+            }
             let entry = self.entries.iter().enumerate().find(|(_, entry)| {
                 let Hook::App { protocol: app, dir: side, index, .. } = entry.hook else { return false };
                 if app != protocol || side != dir || !entry.rule.header.flow_matches(flow, reverse) { return false }
@@ -1219,15 +1249,29 @@ impl Firewall {
                     Message::Enip(tx) => entry.rule.matches_enip(flow, tx, reverse, None),
                     Message::Mqtt(tx) => entry.rule.matches_mqtt(flow, tx),
                     Message::Dcerpc(tx) => entry.rule.matches_dcerpc(flow, tx, reverse, None),
+                    Message::Smb(tx) => {
+                        // Name inspection is terminal. A data buffer can
+                        // still grow if there is an open transfer.
+                        exhausted |= entry.rule.smb_file() &&
+                            (tx.file.is_none() || entry.rule.smb_filename());
+                        entry.rule.matches_smb_policy(flow, reverse, tx)
+                    }
                     Message::Dnp3(tx) => entry.rule.matches_dnp3(flow, tx),
                 }
             });
+            if queue.fallback.is_some() {
+                if entry.is_none() { continue }
+                queue.fallback = None;
+            }
             if deferred && entry.is_none() { continue }
+            if exhausted && !complete && entry.is_none() {
+                if let Some(state) = status { state.start[dir].set(StartInspection::Exhausted); }
+            }
             let hook = format!("{}:{name}", protocol.name());
             let (rank, policy, rule) = entry.map_or((usize::MAX, &self.defaults[&hook], &self.app_alert),
                 |(index, e)| (index + 1, &e.policy, &e.rule));
             if step == 0 && !complete && entry.is_some() && !rule.plain_conditions() {
-                if let Some(state) = status { state.matched[dir].set(true); }
+                if let Some(state) = status { state.start[dir].set(StartInspection::Matched); }
             }
             rule.vars.apply(&mut flow.vars);
             let rank = if entry.is_none() && policy.alert { 0 } else { rank };

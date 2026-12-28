@@ -4,12 +4,12 @@ import subprocess
 import sys
 import tempfile
 
-from check_message_hooks import STATES, check_declarations, check_profiles, compare_logs, debug_config, profiles
+from check_message_hooks import STATES, check_declarations, check_profiles, compare_logs, debug_config, policy, profiles
 from check_shipped_rules import TESTS
 from check_transport_modes import prepare
 
 
-def exercise(programs, root, app, fields, samples, tests, *, packet=True, logger=None):
+def exercise(programs, root, app, fields, samples, tests, *, packet=True, logger=None, isolated=False):
     root = root / app
     root.mkdir()
     options = ("--set", f"app-layer.protocols.{app}.enabled=yes")
@@ -18,8 +18,20 @@ def exercise(programs, root, app, fields, samples, tests, *, packet=True, logger
             for i, (state, key) in enumerate(
                 ((s, k) for k in (*common, *fields) for s in STATES), 1)]
     check_declarations(programs, root, rows, options=options)
-    cases = ((p, profile) for p in samples for profile in profiles(app, packet=packet, tests=tests))
-    check_profiles(programs, root, cases, app, options=options, logger=logger)
+
+    def cases():
+        for capture in samples:
+            for profile in profiles(app, packet=packet, tests=tests):
+                yield capture, profile
+            if isolated:
+                # Keep inspecting after a field misses on an early transaction.
+                # Later packets can update a file or finish a pending response.
+                defaults = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook"]\n'
+                for phases in ((0,), (1,), (2,), (3,), (0, 1), (2, 3), ()):
+                    yield capture, (policy(app, phases=phases), defaults)
+                for fields in tests:
+                    yield capture, (policy(app, phases=fields, options=fields), defaults)
+    check_profiles(programs, root, cases(), app, options=options, logger=logger)
 
 
 def enip(programs, root):
@@ -61,6 +73,7 @@ def mqtt(programs, root):
              {0: "mqtt.publish.topic; bsize:>0"}, {0: "mqtt.protocol_version:5"},
              {0: "mqtt.connect.clientid; bsize:>0"}, {0: "app-layer-event:mqtt.invalid_qos_level"}]
     exercise(programs, root, "mqtt", fields, samples, tests, packet=False)
+
 
 def detection(programs, root, app, samples, fields):
     # Compare the same transaction buffers in ordinary detection,
@@ -107,10 +120,38 @@ def dcerpc(programs, root):
     detection(programs, root / "dcerpc", "dcerpc", samples,
               ["dcerpc.opnum:0-65535", "dce_opnum:0", "dcerpc.stub_data; bsize:>0"])
 
+
+def smb(programs, root):
+    fields = ["smb.version:1", "smb.version:2", "smb.share; bsize:>0", "smb.named_pipe; bsize:>0",
+              "smb_share; bsize:>0", "smb_named_pipe; bsize:>0",
+              "app-layer-event:smb.too_many_transactions", "file.name; bsize:>0",
+              "file.data; bsize:>0", "dcerpc.opnum:1"]
+    samples = [f"{name}/input.pcap" for name in (
+        "smb2-max-tx", "smb-version-keyword", "smb2-async", "smb2-file-overlap",
+        "smb2-named-pipe-unicode", "smb-named-pipe-ascii", "smb2-ooo-write-queue-cnt")]
+    samples.append("smb1-01/smb1.pcap")
+    tests = [{0: "smb.version:2", 2: "smb.version:2"},
+             {0: "smb.version:1", 2: "smb.version:1"},
+             {0: "smb.share; bsize:>0"}, {0: "smb.named_pipe; bsize:>0"},
+             {0: "app-layer-event:smb.too_many_transactions"},
+             {0: "file.name; bsize:>0", 2: "file.name; bsize:>0"},
+             {0: "file.data; bsize:>0", 2: "file.data; bsize:>0"}]
+    exercise(programs, root, "smb", fields, samples, tests, packet=False, isolated=True)
+    # The capture also includes unrelated RPC flows whose expiry
+    # depends on worker timing. Select only the SMB session that
+    # reuses a call ID across BIND and WRITE.
+    pipes = root / "smb" / "pipes"
+    pipes.mkdir()
+    capture = "dcerpc/dcerpc-ctxids/input.pcap"
+    cases = ((capture, profile) for profile in profiles("smb", packet=False, tests=tests))
+    check_profiles(programs, pipes, cases, "SMB pipe", options=("tcp port 445",))
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    smb(programs, root)
     dcerpc(programs, root)
     enip(programs, root)
     mqtt(programs, root)

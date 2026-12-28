@@ -64,11 +64,26 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io;
 
+pub(crate) const INSPECT_MIN: usize = 32768;
+
 #[derive(Clone, Copy)]
 pub(crate) struct FileView<'a> {
     pub data: &'a [u8],
     pub finish: bool,
     pub magic: Option<&'a str>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PolicyTransaction<'a> {
+    pub id: u64,
+    pub tx: &'a Value,
+    pub version: u8,
+    pub policy: &'a crate::firewall::MessageStatus,
+    pub complete: bool,
+    pub event: Option<events::Update>,
+    pub info: Option<&'a Value>,
+    pub file: Option<FileView<'a>>,
+    pub call: Option<&'a crate::dcerpc::Call>,
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +179,7 @@ pub struct State {
     final_inspection: crate::rules::FinalInspection,
     pending: BTreeMap<(u64, u16), (u8, Value)>,
     inspect_request: bool,
+    pending_policy: bool,
     inspected: std::collections::BTreeSet<(u64, u32, u32)>,
     dialect: Option<String>,
 }
@@ -518,7 +534,7 @@ impl State {
     }
 
     pub(crate) fn unfinished(&self, dir: usize) -> bool {
-        if self.files.unfinished() || self.final_inspection.pending(dir) || self.history.pending(dir) { return true }
+        if self.pending_policy || self.files.unfinished() || self.final_inspection.pending(dir) || self.history.pending(dir) { return true }
         // Outstanding requests (including named pipe calls) can wait
         // for a response after their request cursor advanced.
         if dir == 0 && self.inspect_request {
@@ -538,7 +554,7 @@ impl State {
             file_tail: [None, None], last_version: 0,
             files: files::Files::new(settings, budget),
             inspected: Default::default(), pipes: pipes::Pipes::new(settings), negotiated: None,
-            outstanding: Vec::new(), completed_pipe: None, inspect_request: false, guess_tx: false, completed: None, reply_pending: false, updated: [false; 2], delivered_reply: false, final_inspection: Default::default(), pending: Default::default(), dialect: None,
+            outstanding: Vec::new(), completed_pipe: None, inspect_request: false, pending_policy: false, guess_tx: false, completed: None, reply_pending: false, updated: [false; 2], delivered_reply: false, final_inspection: Default::default(), pending: Default::default(), dialect: None,
         }
     }
 
@@ -1114,12 +1130,19 @@ pub fn inspect_pending(flow: &mut Flow, reverse: bool, rules: Selection<'_>, cou
     result
 }
 
-pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay: &Replay,
-              rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-    if replay.detect_only.identify(flow, crate::app_proto::App::Smb, counts) { return Ok(()) }
+pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Replay,
+              rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let crate::driver::MessagePacket { packet: p, reverse, .. } = input;
+    if replay.detect_only.identify(flow, crate::app_proto::App::Smb, counts) { return Ok(false) }
     let mut state = flow.smb.take().unwrap_or_else(|| {
         let mut state = Box::new(State::new(replay.smb_settings, replay.smb_budget.clone(),
             replay.log_frames, replay.inline, rules));
+        if let Some((fw, _, _)) = input.firewall {
+            state.hooks.get_or_insert_with(|| hooks::Hooks::enabled(state.max_tx));
+            if fw.message_groups(flow, crate::app_proto::App::Smb).contains(&false) {
+                state.pipes.logged = Some(cache::Cache::new(state.max_tx));
+            }
+        }
         state.guess_tx = replay.guess_tx;
         state.inspect_request = !output.transaction_logs().smb && rules.tcp_group(flow.ports[1], false);
         // A NetBIOS session request acknowledged on its own can exhaust
@@ -1191,6 +1214,19 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
             state.inspect(flow, (dir, Some(ack)), rules, counts, output, number)?;
         }
     }
+    let mut blocked = false;
+    if let Some((fw, _, wire)) = input.firewall.filter(|_| state.hooks.as_ref()
+            .is_some_and(|hooks| hooks.messages(&state, reverse).next().is_some())) {
+        flow.smb = Some(state);
+        blocked = fw.filter_message(flow, p, reverse, (replay, wire), counts, output)?;
+        state = flow.smb.take().unwrap();
+        state.pending_policy = flow.firewall.skip_app;
+        if !blocked {
+            let messages = state.hooks.as_ref().unwrap().messages(&state, reverse);
+            blocked = fw.messages(flow, p, reverse, messages, counts, output)?;
+        }
+    }
+    let rules = if blocked { Selection::from(&[][..]) } else { rules };
     // A request can reach detection on the next client packet
     // before the server has assigned a tree ID or named-pipe type.
     if !reverse {
@@ -1236,7 +1272,8 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
         state.final_inspection = crate::rules::FinalInspection::complete(rules, flow.ports[1], dir);
     }
     flow.smb = Some(state);
-    Ok(())
+    if blocked { flush(flow, counts.packets, &[], output)?; }
+    Ok(blocked)
 }
 
 pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {

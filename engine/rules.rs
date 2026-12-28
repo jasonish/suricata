@@ -3216,6 +3216,28 @@ impl Rule {
         })
     }
 
+    pub(crate) fn smb_filename(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::Smb("filename"), .. })))
+    }
+
+    pub(crate) fn matches_smb_policy(&self, flow: &crate::flow::Flow, reverse: bool,
+            tx: crate::smb::PolicyTransaction<'_>) -> bool {
+        if self.header.dcerpc {
+            return tx.call.is_some_and(|call| self.matches_dcerpc(flow, call, reverse, Some(tx.version)))
+        }
+        if self.smb_event_rule() || self.smb_file() {
+            if !self.smb_event_rule() && tx.file.is_none() { return false }
+            let file = tx.file.filter(|f| f.finish || f.data.len() >= crate::smb::INSPECT_MIN ||
+                self.magic_file.is_some() || self.smb_event_rule());
+            return self.matches_smb_data(flow, reverse, tx.version, tx.tx, file,
+                if self.smb_event_rule() { tx.event } else { None })
+        }
+        let metadata = self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::Smb(_), .. })));
+        self.matches_smb(flow, reverse, tx.version, tx.tx, metadata)
+    }
+
     pub fn matches_smb(&self, flow: &crate::flow::Flow, reverse: bool, version: u8,
                        tx: &serde_json::Value, pending: bool) -> bool {
         if self.smb_event.is_some() || self.smb_frame().is_some() || self.smb_file() { return false }
@@ -3439,7 +3461,7 @@ impl Rule {
     }
 
     pub(crate) fn plain_conditions(&self) -> bool {
-        self.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_)))
+        self.smb_version.is_none() && self.smb_event.is_none() && self.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_)))
     }
 
     // A transaction-bit read can retry while the parser remains at the
@@ -4425,6 +4447,7 @@ impl Rule {
                 Condition::Nfs(crate::nfs::Field::Version(_) | crate::nfs::Field::Procedure(_)) => Some(false),
                 Condition::Content(Content { buffer: Buffer::Krb(_), .. }) |
                 Condition::Krb(crate::krb::Field::Ticket(_)) => Some(true),
+                Condition::Content(Content { buffer: Buffer::Smb("share" | "named_pipe" | "user" | "domain"), .. }) => Some(false),
                 Condition::Mqtt(crate::mqtt::Field::SessionPresent(_)) => Some(true),
                 Condition::Mqtt(crate::mqtt::Field::Version(_) | crate::mqtt::Field::Qos(_) |
                     crate::mqtt::Field::Flags(_) | crate::mqtt::Field::ConnectFlags(_)) => Some(false),
@@ -4435,6 +4458,10 @@ impl Rule {
             ensure!(side.is_none_or(|side| side == reverse),
                 "rule {} mixes keywords with conflicting directions", self.sid);
         }
+        if self.header.smb && (self.smb_event_rule() || self.smb_version.is_some() || self.smb_file()) && index != 0 {
+            if reverse { bail!("engine progress value doesn't match hook") }
+            bail!("engine progress value 0 doesn't match hook {index}")
+        }
         for condition in &self.conditions {
             let progress = match condition {
                 Condition::Dns(crate::dns_detect::Field::Event(_)) |
@@ -4442,6 +4469,7 @@ impl Rule {
                 Condition::Dhcp(crate::dhcp::Field::Malformed | crate::dhcp::Field::Truncated) |
                 Condition::AnalysisTest("app-layer-event") => 0,
                 Condition::Ike(test) => test.progress(),
+                Condition::Content(Content { buffer: Buffer::Smb(_), .. }) |
                 Condition::DceIface(_) | Condition::DceOp(_) | Condition::DceSize(_) |
                 Condition::Content(Content { buffer: Buffer::DceStub, .. }) |
                 Condition::Mqtt(_) | Condition::Content(Content { buffer: Buffer::Mqtt(_), .. }) |

@@ -1323,7 +1323,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         let uninspected = flow.session.asynchronous && !replay.detection_enabled &&
             !flow.detection.side_complete(0) && !flow.needs_reassembly();
         if flow.detection.side_complete(1) ||
-                (!reassembly_drop && !reset_before_parse && !uninspected &&
+                (!reassembly_drop && !reset_before_parse && !uninspected && !flow.firewall.blocked &&
                  !flow.smb.as_ref().is_some_and(|s| s.stopped)) {
             counts.smb_flows += 1;
         }
@@ -3263,7 +3263,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::imap::packet(flow.parser_input(), &packet, *reverse, imap, &replay, selected, &mut counts, output)?;
                     } else if smb && (flow.smb.is_some() || (flow.http.is_none() && flow.tls.is_none() &&
                             flow.transactions == 0 && crate::smb::detect(prefix, replay.probes.smb.accepts(flow)))) {
-                        crate::smb::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;
+                        blocked_message = crate::smb::packet(flow.parser_input(), input, &replay, selected, &mut counts, output)?;
                     } else if ftp_enabled && (flow.ftp.is_some() ||
                             (flow.http.is_none() && flow.smtp.is_none() && flow.tls.is_none() &&
                             crate::ftp::detect(flow, prefix, *reverse, &replay.probes.ftp))) {

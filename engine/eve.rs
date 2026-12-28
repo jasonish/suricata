@@ -3503,6 +3503,10 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 Message::Enip(tx) => event["enip"] = tx.metadata()?,
                 Message::Mqtt(tx) => event["mqtt"] = tx.value(self.mqtt_passwords, 1024)?,
                 Message::Dcerpc(tx) => event["dcerpc"] = tx.metadata(),
+                Message::Smb(tx) => {
+                    smb_metadata(&mut event, tx.tx);
+                    if let Some(info) = tx.info { event["files"] = json!([info]); }
+                }
                 Message::Ike(tx) => {
                     let item = crate::ike::Event { flow: alert.flow, number: alert.number, reverse: alert.reverse,
                         tx, rule: Some(alert.rule) };

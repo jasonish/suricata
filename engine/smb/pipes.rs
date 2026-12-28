@@ -62,6 +62,10 @@ pub(super) struct Pipes {
     // A subsequent READ uses the same handle with a different message ID.
     prefixes: super::cache::Cache<Handle, Vec<u8>>,
     pub(super) truncated: bool,
+    // Without inspection groups in both directions the reference
+    // retains even a logged transaction for call-ID lookup. Only the
+    // key is needed to recognize a later reply to that first call.
+    pub(super) logged: Option<super::cache::Cache<(u64, u32), ()>>,
     bound: Vec<dcerpc::Interface>,
     stub_size: usize,
     // A reply without a request has no request-side completion. It
@@ -74,7 +78,7 @@ pub(super) struct Pipes {
 
 impl Pipes {
     pub(super) fn new(settings: super::Settings) -> Self {
-        Self { stub_size: settings.stub_size, prefixes: super::cache::Cache::new(settings.fragment_cache),
+        Self { logged: None, stub_size: settings.stub_size, prefixes: super::cache::Cache::new(settings.fragment_cache),
             bound: Vec::new(), truncated: false, replies: BTreeMap::new(), completed: Vec::new(),
             open: BTreeMap::new(), messages: BTreeMap::new() }
     }
@@ -152,6 +156,11 @@ impl Pipes {
                     return Ok(true)
                 }
             }
+        }
+        if reply && self.logged.as_ref().is_some_and(|keys|
+            wire::parse_dcerpc_record(data).is_ok_and(|(_, header)|
+                keys.peek(&(r.session, header.call_id)).is_some())) {
+            return Ok(true)
         }
         pipe.state.capture_payload = packet.rules.rules.iter().any(Rule::dcerpc_payload);
         let short = if known_pipe && !reply && (r.version, r.command) == (2, 9) {
@@ -231,6 +240,7 @@ impl Pipes {
             packet.output.smb(super::Event { file: None, flow: packet.flow, number: packet.number,
                 reverse: packet.reverse, tx: &pending.tx, rule: None })?;
         } else if reply {
+            if let Some(keys) = &mut self.logged { keys.insert((r.session, id), ()); }
             if !packet.reverse && packet.rules.rules.iter().any(Rule::dcerpc_stub) {
                 if let Some(response) = pipe.state.queue_pipe_response(id) {
                     // Logging belongs to the ACK. Keep the same metadata
@@ -295,6 +305,16 @@ impl Pipes {
             ready.extend(pipe.drain(&self.bound));
             pipe.state.truncate_pipe_responses();
         }
+    }
+
+    pub(super) fn call(&self, id: u64) -> Option<&dcerpc::Call> {
+        self.open.values().find_map(|pipe| {
+            if let Some((_, call)) = pipe.responses.iter().find(|(pending, _)| pending.tx["id"] == id) {
+                return Some(call)
+            }
+            let (&key, _) = pipe.pending.iter().find(|(_, pending)| pending.tx["id"] == id)?;
+            pipe.state.pending(key)
+        })
     }
 
     pub(super) fn transactions(&self) -> impl Iterator<Item = &Value> {

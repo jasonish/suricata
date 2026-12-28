@@ -73,6 +73,10 @@ pub(super) struct Pending {
 }
 
 impl History {
+    pub fn current(&self, id: u64) -> Option<Update> {
+        self.entries.get(&id).map(|entry| Update { all: entry.all, current: entry.all })
+    }
+
     pub fn report(&mut self, tx: &Value, names: &[&str]) -> Update {
         let mut current = Set::default();
         for name in names {

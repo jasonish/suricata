@@ -127,7 +127,7 @@ impl Firewall {
             for name in ["jabber", "irc", "modbus", "pgsql", "template"] {
                 register(name, &format!("{side}-started"))?;
             }
-            for name in ["smb", "nfs",
+            for name in ["nfs",
                          "rfb", "telnet", "websocket",
                          "ldap", "rdp", "pop3"] {
                 register(name, &format!("{side}-started"))?;

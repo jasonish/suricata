@@ -228,7 +228,7 @@ impl Transfer {
             if self.matched.contains(&(rule.gid, rule.sid)) { continue }
             let hit = event.is_some() && rule.matches_smb_data(packet.flow, self.read, self.version,
                 &self.tx, Some(view), event);
-            if !hit && ((!finish && data.len() < 32768 && rule.magic_file.is_none()) ||
+            if !hit && ((!finish && data.len() < super::INSPECT_MIN && rule.magic_file.is_none()) ||
                     !rule.matches_smb_data(packet.flow, self.read, self.version,
                         &self.tx, Some(view), None)) { continue }
             self.matched.insert((rule.gid, rule.sid));
@@ -302,6 +302,11 @@ impl Files {
 
     pub fn unfinished(&self) -> bool {
         self.open_at_close || self.transfers.values().any(|file| !file.closed)
+    }
+
+    pub(super) fn view(&self, id: u64) -> Option<super::FileView<'_>> {
+        let file = self.transfers.values().chain(&self.completed).find(|file| file.tx["id"] == id)?;
+        Some(super::FileView { data: file.chunks.bytes(), finish: file.closed, magic: file.magic.as_deref() })
     }
 
     pub fn transactions(&self) -> impl Iterator<Item = &Value> {
