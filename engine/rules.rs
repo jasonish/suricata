@@ -4442,6 +4442,8 @@ impl Rule {
                 Condition::Dhcp(crate::dhcp::Field::Malformed | crate::dhcp::Field::Truncated) |
                 Condition::AnalysisTest("app-layer-event") => 0,
                 Condition::Ike(test) => test.progress(),
+                Condition::DceIface(_) | Condition::DceOp(_) | Condition::DceSize(_) |
+                Condition::Content(Content { buffer: Buffer::DceStub, .. }) |
                 Condition::Mqtt(_) | Condition::Content(Content { buffer: Buffer::Mqtt(_), .. }) |
                 Condition::Enip(_) | Condition::Content(Content { buffer: Buffer::EnipName(_), .. }) |
                 Condition::Krb(crate::krb::Field::Malformed | crate::krb::Field::Weak) |

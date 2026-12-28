@@ -1,9 +1,11 @@
 """Compare transaction policies, alert metadata and parser registration."""
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
-from check_message_hooks import STATES, check_declarations, check_profiles, profiles
+from check_message_hooks import STATES, check_declarations, check_profiles, compare_logs, debug_config, profiles
+from check_shipped_rules import TESTS
 from check_transport_modes import prepare
 
 
@@ -60,10 +62,56 @@ def mqtt(programs, root):
              {0: "mqtt.connect.clientid; bsize:>0"}, {0: "app-layer-event:mqtt.invalid_qos_level"}]
     exercise(programs, root, "mqtt", fields, samples, tests, packet=False)
 
+def detection(programs, root, app, samples, fields):
+    # Compare the same transaction buffers in ordinary detection,
+    # including alerts deferred until the final stream packet.
+    rules = root / "detection.rules"
+    rules.write_text("".join(f"alert {app} any any -> any any ({field}; sid:{i};)\n"
+                             for i, field in enumerate(fields, 1)))
+    config = root / "detection.yaml"
+    config.write_text(debug_config())
+    total = size = 0
+    for index, capture in enumerate(samples):
+        for inline in (False, True):
+            paths = []
+            for side, prog in enumerate(programs):
+                out = root / f"det{index}.{int(inline)}.{side}"
+                out.mkdir()
+                args = [prog, "-c", config, "-l", out, "--runmode=single", "-k", "none", "--no-random",
+                        "--init-errors-fatal", "-r", TESTS / capture, "-S", rules,
+                        "--set", f"app-layer.protocols.{app}.enabled=yes"]
+                if inline:
+                    args.append("--simulate-ips")
+                with (out / "log").open("wb") as log:
+                    subprocess.run(args, cwd=out, stdout=log, stderr=subprocess.STDOUT, timeout=60, check=True)
+                paths.append(out)
+            records, length = compare_logs(paths, capture, index)
+            total += records
+            size += length
+    print(f"Matched {len(samples) * 2} {app} detection profiles, {total} EVE records, counters and "
+          f"{size} text log bytes", flush=True)
+
+
+def dcerpc(programs, root):
+    fields = ["dcerpc.opnum:0", "dce_opnum:1", "dcerpc.iface:12345678-1234-1234-1234-123456789abc",
+              "dce_iface:12345678-1234-1234-1234-123456789abc", "dcerpc.stub_data; bsize:>0",
+              "dce_stub_data; bsize:>0"]
+    samples = [f"dcerpc/{name}/input.pcap" for name in (
+        "dcerpc-dce-iface-02", "dcerpc-udp-scapy", "dcerpc-dce-stub-data-02",
+        "dcerpc-dce-iface-many", "dce-gap-handling")]
+    tests = [{0: "dcerpc.opnum:0", 2: "dce_opnum:0"},
+             {0: "dcerpc.opnum:0-65535", 2: "dcerpc.opnum:0-65535"},
+             {0: "dcerpc.stub_data; bsize:>0", 2: "dcerpc.stub_data; bsize:>0"},
+             {0: "dce_iface:12345678-1234-1234-1234-123456789abc"}]
+    exercise(programs, root, "dcerpc", fields, samples, tests)
+    detection(programs, root / "dcerpc", "dcerpc", samples,
+              ["dcerpc.opnum:0-65535", "dce_opnum:0", "dcerpc.stub_data; bsize:>0"])
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    dcerpc(programs, root)
     enip(programs, root)
     mqtt(programs, root)
 

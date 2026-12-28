@@ -82,7 +82,7 @@ impl Protocol {
         Self::Message(App::Ntp), Self::Message(App::Dht), Self::Message(App::Dhcp),
         Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic), Self::Message(App::Sip),
         Self::Message(App::Krb), Self::Message(App::Enip),
-        Self::Message(App::Mqtt), Self::Smtp, Self::Imap,
+        Self::Message(App::Mqtt), Self::Message(App::Dcerpc), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
 
@@ -249,7 +249,8 @@ impl Entry {
                     "enip.identity_status" | "enip.product_code" | "enip.revision" |
                     "enip.vendor_id" | "enip.state" | "enip.serial" |
                     "mqtt.type" | "mqtt.reason_code" | "mqtt.protocol_version" | "mqtt.qos" |
-                    "mqtt.flags" | "mqtt.connect.flags" | "mqtt.connack.session_present" => {
+                    "mqtt.flags" | "mqtt.connect.flags" | "mqtt.connack.session_present" |
+                    "dcerpc.opnum" | "dce_opnum" | "dcerpc.iface" | "dce_iface" => {
                         crate::rules::log_load(config, &format!(
                             "Warning: detect-parse: keyword '{key}' has not been tested for firewall rules"))?;
                     }
@@ -457,6 +458,7 @@ pub enum Message<'a> {
     Krb(&'a crate::krb::Transaction),
     Enip(&'a crate::enip::Transaction),
     Mqtt(&'a crate::mqtt::Transaction),
+    Dcerpc(&'a crate::dcerpc::Call),
 }
 
 #[derive(Clone, Copy)]
@@ -515,7 +517,7 @@ fn order_transactions(queue: &mut Vec<(usize, Decision<'_>)>, end: Option<usize>
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct MessageStatus {
-    accepted: bool,
+    pub accepted: bool,
     matched: bool,
 }
 
@@ -567,7 +569,7 @@ impl Decision<'_> {
                 default: self.default, hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
                 protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
                 else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() ||
-                        flow.krb.is_some() || flow.enip.is_some() || flow.mqtt.is_some() {
+                        flow.krb.is_some() || flow.enip.is_some() || flow.mqtt.is_some() || flow.dcerpc.is_some() {
                     match flow.detection.current() {
                         App::Unknown if packet.proto == crate::decode::Protocol::Udp &&
                             !flow.firewall.skipped_udp_probe => Some(App::Failed.name()),
@@ -875,7 +877,7 @@ impl Firewall {
             (matches!(entry.hook, Hook::Packet { .. }) && (entry.policy.alert || entry.rule.tests_protocol() ||
                 entry.policy.block && entry.policy.scope == Scope::Packet)) ||
             matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal |
-                Protocol::DohStream | Protocol::Message(App::Sip | App::Krb | App::Enip | App::Mqtt), .. }));
+                Protocol::DohStream | Protocol::Message(App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc), .. }));
         let has_pre_flow = entries.iter().any(|e| matches!(e.hook, Hook::PreFlow));
         let pre_stream = entries.iter().any(|e| matches!(e.hook, Hook::PreStream)).then(||
             Policy::load(config, &["packet.pre-stream", "packet.default-policy", "default-policy"],
@@ -1169,6 +1171,7 @@ impl Firewall {
             Message::Krb(tx) => (Protocol::Message(App::Krb), tx.id),
             Message::Enip(tx) => (Protocol::Message(App::Enip), tx.id),
             Message::Mqtt(tx) => (Protocol::Message(App::Mqtt), tx.id),
+            Message::Dcerpc(tx) => (Protocol::Message(App::Dcerpc), tx.id),
         };
         let dir = usize::from(reverse);
         // Inspect partial application data at the start hook, then wait
@@ -1176,6 +1179,7 @@ impl Firewall {
         let complete = match message {
             Message::Dnp3(tx) => tx.done,
             Message::Mqtt(tx) => tx.complete,
+            Message::Dcerpc(tx) => tx.complete[dir],
             _ => true,
         };
         queue.end = Some(id as usize);
@@ -1203,6 +1207,7 @@ impl Firewall {
                     Message::Krb(tx) => entry.rule.matches_krb(flow, tx, reverse),
                     Message::Enip(tx) => entry.rule.matches_enip(flow, tx, reverse, None),
                     Message::Mqtt(tx) => entry.rule.matches_mqtt(flow, tx),
+                    Message::Dcerpc(tx) => entry.rule.matches_dcerpc(flow, tx, reverse, None),
                     Message::Dnp3(tx) => entry.rule.matches_dnp3(flow, tx),
                 }
             });

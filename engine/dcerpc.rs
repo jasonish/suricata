@@ -121,6 +121,8 @@ pub struct Call {
     pub little: [bool; 2],
     pub(crate) complete: [bool; 2],
     hooks: crate::hooks::Transaction,
+    dirty: [bool; 2],
+    policy: [crate::firewall::MessageStatus; 2],
     inspected: [bool; 2],
     stub_inspected: [bool; 2],
     logged: bool,
@@ -307,6 +309,7 @@ pub struct State {
     incomplete_at_close: [bool; 2],
     inspect_independently: [bool; 2],
     final_inspection: crate::rules::FinalInspection,
+    pending_inspection: bool,
     inline: bool,
     contexts: Vec<Interface>,
     next: u64,
@@ -342,7 +345,7 @@ impl State {
     pub(crate) fn unfinished(&self, dir: usize) -> bool {
         let pending = |side: usize| self.incomplete_at_close[side] ||
             self.calls.iter().any(|tx| !tx.complete[side] || !tx.stub_inspected[side]);
-        self.final_inspection.pending(dir) || pending(dir) || !self.inspect_independently[dir] && pending(1 - dir)
+        self.pending_inspection || self.final_inspection.pending(dir) || pending(dir) || !self.inspect_independently[dir] && pending(1 - dir)
     }
 
     pub fn pending(&self, id: u32) -> Option<&Call> {
@@ -452,6 +455,7 @@ impl State {
         if self.capture_payload { tx.remember(dir, data, &mut self.retained); }
         tx.hooks.update();
         tx.minor = hdr.rpc_vers_minor;
+        tx.dirty[dir] = true;
         tx.command[dir] = Some(cmd);
         tx.little[dir] = little;
         tx.complete[dir] = hdr.pfc_flags & 2 != 0 || !matches!(cmd, 0 | 2);
@@ -562,6 +566,7 @@ impl State {
         let i = self.index(h.seqnum, Some(activity), h.pkt_type, dir, false)?;
         let tx = &mut self.calls[i];
         if self.capture_payload { tx.remember(dir, data, &mut self.retained); }
+        tx.dirty[dir] = true;
         tx.command[dir] = Some(h.pkt_type);
         tx.complete[dir] = h.flags1 & 4 == 0 || h.flags1 & 2 != 0;
         if dir == 0 { tx.opnum = Some(h.opnum); }
@@ -767,8 +772,9 @@ pub fn probe(packet: &Packet) -> bool {
     }
 }
 
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
-              selected: crate::rules::Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Replay,
+              selected: crate::rules::Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let crate::driver::MessagePacket { packet, reverse, .. } = input;
     let rules = selected.rules;
     let mut state = flow.dcerpc.take().unwrap_or_else(|| {
         let tcp = packet.proto == Protocol::Tcp;
@@ -794,7 +800,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     state.retired = None;
     if state.stopped {
         flow.dcerpc = Some(state);
-        return Ok(());
+        return Ok(false);
     }
     if packet.proto == Protocol::Tcp && packet.header[13] & 4 != 0 {
         // A reset flushes the sender's bytes without acknowledging more
@@ -827,9 +833,35 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     }
     state.closing = packet.proto == Protocol::Tcp && flow.tcp_state == "closed" &&
         crate::frames::closes(flow, packet) && !(replay.inline && flow.session.previous == Some("closed"));
-    state.inspect(flow, (Some(counts.packets), reverse), false, rules, counts, output)?;
+    let dir = usize::from(reverse);
+    let mut blocked = false;
+    if let Some((fw, _, wire)) = input.firewall.filter(|_| state.calls.iter().any(|tx| tx.dirty[dir])) {
+        let mut calls = std::mem::take(&mut state.calls);
+        for tx in calls.iter_mut().filter(|tx| tx.dirty[dir]) {
+            tx.resolve_interfaces(&state.contexts);
+        }
+        flow.dcerpc = Some(state);
+        blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
+        if !blocked {
+            let mut queue = crate::firewall::MessageQueue::default();
+            let mut updates = Vec::new();
+            for tx in calls.iter().filter(|tx| tx.dirty[dir]) {
+                updates.push(fw.enqueue(flow, packet, reverse, crate::firewall::Message::Dcerpc(tx), tx.policy[dir], &mut queue));
+            }
+            blocked = queue.apply(flow, packet, reverse, counts, output)?;
+            for (tx, policy) in calls.iter_mut().filter(|tx| tx.dirty[dir]).zip(updates) {
+                tx.dirty[dir] = false;
+                tx.policy[dir] = policy;
+                if policy.accepted { tx.policy[1 - dir] = policy; }
+            }
+        }
+        state = flow.dcerpc.take().unwrap();
+        state.calls = calls;
+        state.pending_inspection = flow.firewall.skip_app;
+    }
+    state.inspect(flow, (Some(counts.packets), reverse), false, if blocked { &[] } else { rules }, counts, output)?;
     flow.dcerpc = Some(state);
-    Ok(())
+    Ok(blocked)
 }
 
 pub fn mismatch(flow: &mut Flow, number: u64, output: &mut impl Sink) -> io::Result<()> {
@@ -846,7 +878,7 @@ pub fn mismatch(flow: &mut Flow, number: u64, output: &mut impl Sink) -> io::Res
 }
 
 pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-    if flow.dcerpc.as_ref().is_some_and(|state| state.stopped) { return Ok(()) }
+    if flow.firewall.blocked || flow.dcerpc.as_ref().is_some_and(|state| state.stopped) { return Ok(()) }
     if let Some(mut state) = flow.dcerpc.take() {
         // Flush queued requests before responses so timeout alerts see
         // the transaction progress at the end of their own direction.

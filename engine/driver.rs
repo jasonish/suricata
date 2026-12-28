@@ -3088,7 +3088,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if dcerpc && udp &&
                         (flow.dcerpc.is_some() || crate::dcerpc::probe(&packet)) {
-                    crate::dcerpc::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
+                    blocked_message = crate::dcerpc::packet(flow, input, &replay, selected, &mut counts, output)?;
                 } else if udp && !*reverse && probe && tftp.accepts(flow) {
                     if let Some(tx) = crate::tftp::parse_tftp_request(packet.payload).filter(|_|
                             !replay.detect_only.identify(flow, crate::app_proto::App::Tftp, &mut counts)) {
@@ -3195,7 +3195,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if dcerpc && (flow.dcerpc.is_some() ||
                             (flow.transactions == 0 && flow.smb.is_none() && flow.http.is_none() &&
                              flow.tls.is_none() && crate::dcerpc::tcp_probe(prefix))) {
-                        crate::dcerpc::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;
+                        blocked_message = crate::dcerpc::packet(flow.parser_input(), input, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = pgsql.filter(|_| !flow.pgsql_tls && (flow.pgsql.is_some() ||
                             (!prefix.is_empty() && replay.probes.pgsql.accepts(flow)))) {
                         crate::pgsql::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
