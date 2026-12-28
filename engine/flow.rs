@@ -281,7 +281,7 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     // inspection even if FIN or RST already closed the TCP session.
     let transaction = flow.tcp_state == "closed" && (flow.unfinished(dir) ||
             flow.pgsql.as_ref().is_some_and(|s| s.pending_terminal(dir)) ||
-            flow.imap.as_ref().is_some_and(|s| s.pending_terminal()) ||
+            flow.imap.as_ref().is_some_and(|s| s.pending_terminal(dir)) ||
             flow.dns.as_ref().is_some_and(|s| s.final_inspection.pending(dir)) ||
             flow.smtp.as_ref().is_some_and(|s| s.pending_request(dir))) ||
         flow.tls.as_ref().is_some_and(|t| t.needs_eof(flow, dir)) ||

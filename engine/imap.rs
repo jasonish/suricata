@@ -38,6 +38,7 @@ struct Updates {
     events: Vec<u8>,
     reported: usize,
     inspected: [bool; 2],
+    inspected_before_eof: [bool; 2],
     hook_seen: [bool; 2],
     skipped: Option<usize>,
     logged: bool,
@@ -275,14 +276,16 @@ impl ImapState {
         self.state_data.incomplete_at_close || self.transactions.iter().any(|tx| tx.progress() != [true; 2])
     }
 
-    pub(crate) fn pending_terminal(&self) -> bool {
+    pub(crate) fn pending_terminal(&self, dir: usize) -> bool {
         // On a passive closing ACK both parsers can finish while only
         // the packet direction gets an inspection pass. A completed
-        // transaction holds both cursors until the peer group has run.
+        // transaction holds both cursors until the peer group has run,
+        // except for a side already inspected before EOF.
         let group = self.state_data.inspect_transactions;
         self.state_data.final_ack && !self.state_data.inline && self.transactions.iter().any(|tx| {
-            let seen = tx.tx_data.0.inspected;
-            tx.complete() && (0..2).any(|i| group[i] && !seen[i])
+            let data = &tx.tx_data.0;
+            tx.complete() && (!group[dir] || !data.inspected_before_eof[dir]) &&
+                (0..2).any(|i| group[i] && !data.inspected[i])
         })
     }
 
@@ -637,6 +640,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
         if replay.inline {
             state.complete_transactions_at_eof(Direction::from_dir(dir));
         } else {
+            for tx in &mut state.transactions {
+                tx.tx_data.0.inspected_before_eof = tx.tx_data.0.inspected;
+            }
             for (side, stream) in flow.streams.iter().enumerate() {
                 if stream.as_ref().is_some_and(|s| s.consumed != 0) {
                     state.complete_transactions_at_eof(Direction::from_dir(side));
