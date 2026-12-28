@@ -37,6 +37,17 @@ HTTP = (
     ("http", "web", ('http.method; content:"GET";', 'http.stat_code; content:"200";')),
 )
 
+# The same four fixtures carry directory listings as well as files.
+# A filename can match before EOF while length and data wait for it.
+FTP_DATA = tuple(
+    ("ftp-data", f"ftp-{operation}-{mode}", (
+        f"flow:established,{direction}; ftpdata_command:{command};",
+        'file.data; content:"root";', "file.name; bsize:>0;", "filesize:>0;"))
+    for operation, direction, command in (("download", "to_client", "retr"), ("upload", "to_server", "stor"))
+    for mode in ("active", "passive")
+)
+
+
 def smb_fields(version):
     return (f"smb.version:{version};", f"flow:to_server; smb.version:{version};",
             f"flow:to_client; smb.version:{version};", 'smb_named_pipe; content:"IPC$";')
@@ -186,8 +197,12 @@ def check(reference, native):
     assert (frames, matched) == (300, 7284), (frames, matched)
     logged, logs = check_cases(reference, native, root / "logged", captures, FRAMES, ("frames",))
     assert (logged, logs) == (30, 2489), (logged, logs)
-    count += extra + hooks + frames + logged
-    total += records + events + matched + logs
+    for _, label, _ in FTP_DATA:
+        captures[label] = Path("../../verify/master/tests/ftp") / label / "input.pcap"
+    transfers, files = check_cases(reference, native, root / "ftp", captures, FTP_DATA, ("verdict", "transaction"))
+    assert (transfers, files) == (320, 2990), (transfers, files)
+    count += extra + hooks + frames + logged + transfers
+    total += records + events + matched + logs + files
     print(f"Matched {count} application action comparisons, {total} ordered records and detection and IPS counters")
 
 

@@ -224,8 +224,9 @@ impl Transfer {
         if self.closed {
             flow.file_hashes = crate::rules::FileHashes::for_rules(rules.ftp_data().filter(|r| r.header.transfer));
         }
-        if self.size > 0 && self.file_sids.is_empty() && self.filename.is_some() &&
-                (self.closed || delivery.is_some_and(|p| p.0 == self.reverse)) {
+        let file_ready = self.size > 0 && self.filename.is_some() &&
+            (self.closed || delivery.is_some_and(|p| p.0 == self.reverse));
+        if file_ready && self.file_sids.is_empty() {
             for rule in rules.ftp_data() {
                 if !rule.filestore || !rule.matches_transfer(flow, self, self.reverse) { continue }
                 self.file_sids.push(rule.sid);
@@ -264,9 +265,12 @@ impl Transfer {
             }
         }
         for rule in rules.ftp_data() {
-            if !inspect || rule.filestore || rule.command_only() ||
-                    (!self.closed && (rule.magic_file.is_none() || self.magic.is_none())) {
-                continue
+            if rule.filestore || rule.command_only() { continue }
+            // Inspect the filename on the first delivery in the file's
+            // direction. File contents, lengths and hashes wait for EOF.
+            if !self.closed {
+                let magic_ready = inspect && rule.magic_file.is_some() && self.magic.is_some();
+                if !(magic_ready || file_ready && rule.transfer_name_only()) { continue }
             }
             let key = (rule.gid, rule.sid);
             let reverse = self.reverse;
@@ -413,6 +417,28 @@ mod tests {
         assert!(transfer.awaits_eof(&data));
         transfer.consume(b"efgh");
         assert!(!transfer.awaits_eof(&data));
+    }
+
+    #[test]
+    fn only_named_transfers_expose_file_attributes() {
+        let name = Rule::parse(r#"drop ftp-data any any -> any any (file.name; content:".txt"; sid:1;)"#).unwrap();
+        let size = Rule::parse("pass ftp-data any any -> any any (filesize:>0; sid:2;)").unwrap();
+        assert!(name.transfer_name_only());
+        assert!(!size.transfer_name_only());
+        for command in ["RETR", "LIST"] {
+            let tx = Transaction { command: Some(command),
+                request_line: format!("{command} test.txt\0").into_bytes(), ..Default::default() };
+            let mut state = Expectations::default();
+            state.insert(&tcp_flow(21), &tx, 6000, false);
+            let mut data = tcp_flow(6000);
+            assert!(state.attach(&mut data));
+            let mut transfer = data.transfer.take().unwrap();
+            transfer.consume(b"sample");
+            assert_eq!(name.matches_transfer(&data, &transfer, true), command == "RETR");
+            assert!(!size.matches_transfer(&data, &transfer, true));
+            transfer.closed = true;
+            assert_eq!(size.matches_transfer(&data, &transfer, true), command == "RETR");
+        }
     }
 
     #[test]

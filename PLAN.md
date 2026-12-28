@@ -247,6 +247,12 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Inspect FTP filenames on the first file delivery
+
+- v2698 applies FTP data actions to commands and file tests. Directory
+  listings cannot match file sizes. The new 320 action and verdict
+  checks and the 44 FTP SV cases passed.
+
 ### 2026-12-27 · Apply actions to raw application payloads
 
 - v2696 shares stream and packet verdicts, thresholds and alert ordering

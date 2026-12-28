@@ -2589,7 +2589,7 @@ impl Rule {
                 "unsupported TFTP action");
         }
         if rule.header.transfer && !rule.app_payload {
-            ensure!(action == Action::Alert &&
+            ensure!(rule.reject.is_none() &&
                 rule.conditions.iter().all(|c| matches!(c,
                     Condition::Content(Content { buffer: Buffer::Ftp("name" | "ext" | "data") | Buffer::FileMagic, .. }) |
                     Condition::FileHash(_) | Condition::FileSize(..) | Condition::Reverse(_) | Condition::Established(_))),
@@ -3878,6 +3878,15 @@ impl Rule {
             matches!(c, Condition::Established(_) | Condition::Reverse(_)))
     }
 
+    pub(crate) fn transfer_name_only(&self) -> bool {
+        use crate::http::Buffer::{Extension, Filename};
+        self.conditions.iter().any(|c| matches!(c, Condition::Content(_))) &&
+            self.conditions.iter().all(|c| matches!(c,
+                Condition::Established(_) | Condition::Reverse(_) |
+                Condition::Content(Content { buffer: Buffer::Ftp("name" | "ext") |
+                    Buffer::Http(Filename | Extension), file_instance: 0, .. })))
+    }
+
     pub fn matches_transfer(&self, flow: &crate::flow::Flow, tx: &crate::ftp::data::Transfer, reverse: bool) -> bool {
         if self.header.proto.is_some_and(|p| p != Protocol::Tcp) { return false }
         if self.filestore && self.conditions.is_empty() && self.header.plain_tcp {
@@ -3887,8 +3896,8 @@ impl Rule {
             !self.matches_variables(flow) ||
             self.ftp_command.as_ref().is_some_and(|c| c != tx.command) { return false }
         self.conditions.iter().all(|c| match c {
-            Condition::FileSize(dir, test) => tx.closed && !tx.truncated && dir.is_none_or(|d| d == reverse) &&
-                test.matches(tx.size as u64),
+            Condition::FileSize(dir, test) => tx.filename.is_some() && tx.closed && !tx.truncated &&
+                dir.is_none_or(|d| d == reverse) && test.matches(tx.size as u64),
             Condition::FileHash(test) => tx.closed && tx.filename.is_some() && !tx.truncated &&
                 tx.size == tx.bytes.len() && test.matches(&tx.bytes),
             Condition::Content(content) => match content.buffer {

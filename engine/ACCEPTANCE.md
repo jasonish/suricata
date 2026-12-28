@@ -5294,3 +5294,20 @@ IPS decisions matched. The optimized build passed 285 selected SV
 cases including protocol and stream counter comparisons. Cargo ran
 5,147 tests and Clippy passed with warnings denied. These checks use
 offline decisions and do not test active responses.
+
+### Inspect FTP filenames on the first file delivery · 2026-12-27
+
+The v2698 FTP data checks used the same 1699232e2e release and SV
+4419875ec on Linux x86_64. On active and passive uploads and downloads,
+inspect an open filename on the next packet in the file direction. The
+reference reports packet 36 in simulated IPS, 38 in IDS and 40 at
+completion. Directory listing bytes never create a file for filesize.
+
+The FTP_DATA matrix in check_application_actions.py matched 320
+comparisons and 2,990 ordered records, including verdicts and counters.
+A separate replay of threshold overrides and direct actions matched
+288 comparisons and 1,626 records. All 44 FTP SV cases passed. The
+paired counters in 34 logs, channels, worker ownership, replies,
+upgrades and probe checks passed. Cargo passed 5,148 tests and Clippy
+passed with warnings denied. The preceding v2696 stream boundary check
+matched 22,507 alerts and 844 flows in 454 comparisons.
