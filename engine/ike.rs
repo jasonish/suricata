@@ -148,6 +148,12 @@ impl Field {
         }))
     }
 
+    pub(crate) fn direction(&self) -> Option<bool> {
+        matches!(self.0, Test::Attribute(_)).then_some(true)
+    }
+
+    pub(crate) fn progress(&self) -> usize { usize::from(!matches!(self.0, Test::Event(_))) }
+
     pub fn matches(&self, tx: &Transaction) -> bool {
         let hdr = &tx.hdr.ikev1_header;
         match &self.0 {
@@ -180,29 +186,35 @@ impl Event<'_> {
     }
 }
 
-pub fn packet(flow: &mut Flow, data: &[u8], reverse: bool, parse: bool, mut rules: crate::driver::PacketRules<'_>,
-              counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, parse: bool,
+              mut rules: crate::driver::PacketRules<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let reverse = input.reverse;
     let state = flow.ike.get_or_insert_with(|| {
         counts.ike_flows += 1;
         Box::default()
     });
-    if !parse || state.stopped { return Ok(()) }
-    if !state.parse(data, reverse) {
+    if !parse || state.stopped { return Ok(false) }
+    if !state.parse(input.packet.payload, reverse) {
         state.stopped = true;
         counts.ike_errors += 1;
     }
     let mut txs = std::mem::take(&mut state.transactions);
     if !state.stopped { counts.ike_tx += state.next - flow.transactions; }
     flow.transactions = state.next;
-    if state.stopped { flow.parser_failure(counts, "ike"); }
+    let inspect = !state.stopped;
+    if !inspect { flow.parser_failure(counts, "ike"); }
+    let mut blocked = false;
     let number = Some(counts.packets);
     for (index, tx) in txs.iter().enumerate() {
-        if index == 0 {
+        if !blocked && inspect {
+            blocked = input.blocked(flow, crate::firewall::Message::Ike(tx), counts, output)?;
+        }
+        if !blocked && index == 0 {
             rules.capture(crate::app_proto::App::Ike, tx.id, ||
                 Event { flow, number, reverse, tx, rule: None }.metadata(true))?;
         }
         let bits = crate::hooks::Bits::default();
-        for rule in rules.selected.rules {
+        for rule in if blocked { &[] } else { rules.selected.rules } {
             if !rule.matches_ike(flow, tx, reverse) { continue }
             if rule.scoped_alert(flow, reverse, counts, tx.id as usize, &bits) {
                 output.ike(Event { flow, number, reverse, tx, rule: Some(rule) })?;
@@ -216,7 +228,7 @@ pub fn packet(flow: &mut Flow, data: &[u8], reverse: bool, parse: bool, mut rule
     }
     txs.clear();
     flow.ike.as_mut().unwrap().transactions = txs;
-    Ok(())
+    Ok(blocked)
 }
 
 #[cfg(test)]

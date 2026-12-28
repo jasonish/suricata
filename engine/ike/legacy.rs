@@ -20,7 +20,10 @@ fn transaction_cleanup() {
         stats.packets += 1;
         let mut queue = crate::driver::AlertQueue::new(15);
         let rules = crate::driver::PacketRules::new(Default::default(), &mut queue);
-        packet(&mut flow, &hex::decode(data).unwrap(), i % 2 != 0, true, rules, &mut stats, &mut log).unwrap();
+        let payload = hex::decode(data).unwrap();
+        let wire = Packet { payload: &payload, ..datagram };
+        let input = crate::driver::MessagePacket { packet: &wire, reverse: i % 2 != 0, firewall: None };
+        assert!(!packet(&mut flow, input, true, rules, &mut stats, &mut log).unwrap());
         let parser = flow.ike.as_ref().unwrap();
         assert!(!parser.stopped && parser.transactions.is_empty());
         assert_eq!(flow.transactions, i as u64 + 1);

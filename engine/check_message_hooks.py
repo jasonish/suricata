@@ -14,6 +14,8 @@ from check_shipped_rules import BASE, TESTS
 
 STATES = ("request_started", "request_complete", "response_started", "response_complete")
 SAMPLES = [
+    ("ike", "ikev1-rules/ikev1-isakmp-main-mode.pcap"),
+    *(("quic", f"quic-{name}/input.pcap") for name in ("v2", "cyu", "ack3", "alerts", "frag-unordered")),
     *(("dhcp", f"dhcp-{name}/input.pcap") for name in (
         "eve-extended", "pad-leasetime", "malformed-options", "option-52-overload")),
     ("tftp", "output-eve-tftp-01/input.pcap"),
@@ -28,6 +30,10 @@ SAMPLES = [
 
 def declarations(programs, root):
     fields = {
+        "ike": ["ike.exchtype:2", "ike.vendor; bsize:>0", "app-layer-event:ike.malformed_data",
+                "flow:to_server", "app-layer-state:request_started"],
+        "quic": [*(f"quic.{field}; bsize:>0" for field in ("version", "ua", "sni", "cyu.hash", "cyu.string")),
+                 "app-layer-event:quic.error_on_data", "flow:to_client", "app-layer-state:response_complete"],
         "dns": ["dns.query; bsize:>0", "dns.opcode:0", "dns.query.name; bsize:>0",
                 "dns.answer.name; bsize:>0", "dns.rrtype:1", "dns.rcode:0", "app-layer-event:dns.malformed_data"],
         "dhcp": ["dhcp.leasetime:20", "dhcp.renewal_time:10", "dhcp.rebinding_time:>5",
@@ -89,7 +95,13 @@ def profiles(app):
         yield policy(app, actions), ""
     yield policy(app, phases=(1, 3)).replace(":request_complete", ":<request_complete").replace(
         ":response_complete", ":<response_complete"), ""
-    if app == "dhcp":
+    if app == "ike":
+        yield policy(app, options={0: "ike.vendor; bsize:>0"}), ""
+        yield policy(app, options={1: "ike.exchtype:2", 3: "ike.exchtype:2"}), ""
+    elif app == "quic":
+        for field in ("version", "ua", "sni", "cyu.hash", "cyu.string"):
+            yield policy(app, options={0: f"quic.{field}; bsize:>0"}), ""
+    elif app == "dhcp":
         for event in ("malformed_options", "truncated_options"):
             yield policy(app, options={0: f"app-layer-event:dhcp.{event}"}), ""
         for field in ("leasetime", "renewal_time", "rebinding_time"):
@@ -117,6 +129,13 @@ def statistics(path):
     return result
 
 
+def normalize(path, event):
+    # The shared IKEv1 logger iterates a HashSet. IKEv2 uses an ordered vector.
+    ike = event.get("ike", {})
+    if ike.get("version_major") == 1 and "payload" in ike:
+        ike["payload"].sort()
+
+
 def replay(programs, root, config, rules, capture, index):
     paths = []
     for side, prog in enumerate(programs):
@@ -131,7 +150,7 @@ def replay(programs, root, config, rules, capture, index):
     assert json.loads((a / "firewall.json").read_text()) == json.loads((b / "firewall.json").read_text()), (
         capture, index, "firewall.json")
     left, right = (out / "eve.json" for out in paths)
-    diff, records, _ = compare(left, right)
+    diff, records, _ = compare(left, right, transform=normalize)
     assert records and not diff, (capture, index, diff)
     x, y = statistics(left), statistics(right)
     assert x == y, (capture, index, [(k, x.get(k), y.get(k)) for k in x.keys() | y.keys() if x.get(k) != y.get(k)][:8])

@@ -713,6 +713,26 @@ impl<'a> Inspection<'a> {
     }
 }
 
+/// Datagram parsers hand off each transaction while its fields are
+/// available. The packet filter runs once, before the first handoff.
+#[derive(Clone, Copy)]
+pub(crate) struct MessagePacket<'a> {
+    pub packet: &'a Packet<'a>,
+    pub reverse: bool,
+    pub firewall: Option<(&'a crate::firewall::Firewall, &'a Replay<'a>)>,
+}
+
+impl MessagePacket<'_> {
+    pub fn blocked(self, flow: &mut Flow, message: crate::firewall::Message,
+                   counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+        let Some((fw, replay)) = self.firewall else { return Ok(false) };
+        if fw.filter_message(flow, self.packet, self.reverse, replay, counts, output)? {
+            return Ok(true)
+        }
+        fw.message(flow, self.packet, self.reverse, message, counts, output)
+    }
+}
+
 /// Parsers can release a message before the packet signature pass.
 /// Build its metadata for application packet rules or transaction guessing.
 pub(crate) struct PacketRules<'a> {
@@ -2936,6 +2956,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
                 let mut parser_error = None;
+                let input = MessagePacket { packet: &packet, reverse: *reverse,
+                    firewall: firewall.map(|fw| (fw, &replay)) };
+                let mut blocked_message = false;
                 // Test the packet protocol, not the flow's. An ICMP
                 // error can be associated with a UDP or TCP flow.
                 let udp = valid_transport && packet.proto == Protocol::Udp;
@@ -2971,11 +2994,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             state.kind = kind;
                             state.detect_only = true;
                         }
-                    } else if crate::dns::packet(flow, input, *reverse, &replay, selected, &mut counts, output,
-                        &mut Inspection::packet(&mut control.hosts, &mut alerts, rules))? {
-                        blocked_frame = true;
-                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
-                        continue;
+                    } else {
+                        blocked_message = crate::dns::packet(flow, input, *reverse, &replay, selected, &mut counts, output,
+                            &mut Inspection::packet(&mut control.hosts, &mut alerts, rules))?;
                     }
                 } else if let Some(settings) = enip.filter(|s| udp &&
                         (flow.enip.is_some() || probe && s.detect(flow, packet.payload))) {
@@ -2986,7 +3007,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     crate::ldap::packet(flow, &packet, *reverse, &ldap, &replay, rules, &mut counts, output, tx)?;
                 } else if udp &&
                         (flow.ike.is_some() || (probe && ike.accepts(flow) && crate::ike::probe(packet.payload))) {
-                    crate::ike::packet(flow, packet.payload, *reverse, ike.parse,
+                    blocked_message = crate::ike::packet(flow, input, ike.parse,
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if udp &&
                         (flow.krb.is_some() || (probe && krb[0].accepts(flow) && crate::krb::probe(packet.payload, false))) {
@@ -3002,22 +3023,16 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         counts.tftp_tx += 1;
                         flow.tftp = true;
                         flow.transactions += 1;
-                        if let Some(fw) = firewall {
-                            if fw.filter_message(flow, &packet, false, &replay, &mut counts, output)? ||
-                                    fw.message(flow, &packet, false, crate::firewall::Message::Tftp(&tx), &mut counts, output)? {
-                                blocked_frame = true;
-                                output.tftp(flow, counts.packets, &tx, None)?;
-                                finish_filtered_alerts(output, &original, wire, flow, false)?;
-                                continue;
-                            }
-                        }
-                        PacketRules::new(selected, &mut alerts).capture(Application::Tftp,
-                            flow.transactions - 1, || Ok(tftp_metadata(&tx)))?;
-                        let bits = crate::hooks::Bits::default();
-                        for rule in rules {
-                            if rule.header.tftp && rule.matches(&packet, Some((flow, false)), None) &&
-                                    rule.scoped_alert(flow, false, &mut counts, (flow.transactions - 1) as usize, &bits) {
-                                output.tftp(flow, counts.packets, &tx, Some(rule))?;
+                        blocked_message = input.blocked(flow, crate::firewall::Message::Tftp(&tx), &mut counts, output)?;
+                        if !blocked_message {
+                            PacketRules::new(selected, &mut alerts).capture(Application::Tftp,
+                                flow.transactions - 1, || Ok(tftp_metadata(&tx)))?;
+                            let bits = crate::hooks::Bits::default();
+                            for rule in rules {
+                                if rule.header.tftp && rule.matches(&packet, Some((flow, false)), None) &&
+                                        rule.scoped_alert(flow, false, &mut counts, (flow.transactions - 1) as usize, &bits) {
+                                    output.tftp(flow, counts.packets, &tx, Some(rule))?;
+                                }
                             }
                         }
                         output.tftp(flow, counts.packets, &tx, None)?;
@@ -3026,23 +3041,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     crate::nfs::packet(flow, &packet, *reverse, wire, parser.settings, &replay, selected, &mut counts, output)?;
                 } else if udp &&
                         (flow.quic.is_some() || probe && quic.accepts(flow, packet.payload)) {
-                    crate::quic::packet(flow, packet.payload, *reverse, &quic,
+                    blocked_message = crate::quic::packet(flow, input, &quic,
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if let Some(candidate) = candidate {
-                    if crate::datagram::packet(flow, &packet, *reverse, PacketRules::new(selected, &mut alerts),
-                            &mut counts, output, candidate, &replay, firewall, parsed_datagram)? {
-                        blocked_frame = true;
-                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
-                        continue;
-                    }
+                    blocked_message = crate::datagram::packet(flow, input, PacketRules::new(selected, &mut alerts),
+                        &mut counts, output, candidate, parsed_datagram)?;
                 } else if udp && dhcp &&
                         flow.sip.is_none() && packet.ports.iter().any(|p| matches!(p, 67 | 68)) {
-                    if crate::dhcp::packet(flow, &packet, *reverse, &replay, PacketRules::new(selected, &mut alerts),
-                            firewall, &mut counts, output)? {
-                        blocked_frame = true;
-                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
-                        continue;
-                    }
+                    blocked_message = crate::dhcp::packet(flow, input, &replay.detect_only,
+                        PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if udp && sip &&
                         (flow.sip.is_some() || (flow.http.is_none() && flow.http2.is_none() && flow.ssh.is_none() &&
                             flow.tls.is_none() && flow.smtp.is_none() &&
@@ -3436,6 +3443,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             continue
                         }
                     }
+                }
+                if blocked_message {
+                    blocked_frame = true;
+                    finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
+                    continue;
                 }
                 if flow.connect_h2.is_some() && flow.tunnel && !flow.connect_pending &&
                         (flow.tls.is_some() || flow.ssh.is_some() || flow.http.is_some()) {

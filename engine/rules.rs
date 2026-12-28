@@ -4387,7 +4387,15 @@ impl Rule {
                     return Err(crate::Reported(error).into())
                 }
             }
-            ensure!(groups::buffer_direction(condition).is_none_or(|side| side == reverse),
+            let side = match condition {
+                Condition::Content(Content { buffer: Buffer::Ike(crate::ike::Buffer::Initiator |
+                    crate::ike::Buffer::Vendor) | Buffer::Quic(crate::quic::Field::Sni |
+                    crate::quic::Field::UserAgent | crate::quic::Field::Cyu(_)), .. }) => Some(false),
+                Condition::Content(Content { buffer: Buffer::Ike(crate::ike::Buffer::Responder), .. }) => Some(true),
+                Condition::Ike(test) => test.direction(),
+                _ => groups::buffer_direction(condition),
+            };
+            ensure!(side.is_none_or(|side| side == reverse),
                 "rule {} mixes keywords with conflicting directions", self.sid);
         }
         for condition in &self.conditions {
@@ -4396,6 +4404,9 @@ impl Rule {
                 Condition::Datagram(crate::datagram::Field::Event(_)) |
                 Condition::Dhcp(crate::dhcp::Field::Malformed | crate::dhcp::Field::Truncated) |
                 Condition::AnalysisTest("app-layer-event") => 0,
+                Condition::Ike(test) => test.progress(),
+                Condition::QuicEvent(_) |
+                Condition::Content(Content { buffer: Buffer::Ike(_) | Buffer::Quic(_), .. }) => 0,
                 Condition::Dhcp(crate::dhcp::Field::Seconds(..)) => 1,
                 Condition::Dns(_) | Condition::Datagram(_) | Condition::DnsAbsent(_) |
                 Condition::DatagramAbsent(_) | Condition::Content(Content {

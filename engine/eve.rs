@@ -3471,6 +3471,12 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 Message::Dns(id, msg) => event[msg.kind.name()] = msg.alert_log(id),
                 Message::Dhcp(tx) => event["dhcp"] = crate::dhcp::log(tx, true),
                 Message::Tftp(tx) => event["tftp"] = crate::driver::tftp_metadata(tx),
+                Message::Quic(_, tx) => event["quic"] = tx.metadata(),
+                Message::Ike(tx) => {
+                    let item = crate::ike::Event { flow: alert.flow, number: alert.number, reverse: alert.reverse,
+                        tx, rule: Some(alert.rule) };
+                    event["ike"] = item.metadata(true)?;
+                }
                 Message::Dnp3(tx) => {
                     let item = crate::dnp3::Event { flow: alert.flow, tx, wire: None,
                         rule: Some(alert.rule), payload: &[] };

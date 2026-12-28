@@ -239,8 +239,9 @@ pub struct Event<'a> {
     pub rule: Option<&'a Rule>,
 }
 
-pub fn packet(flow: &mut Flow, data: &[u8], reverse: bool, settings: &Settings,
-              mut rules: crate::driver::PacketRules<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &Settings,
+              mut rules: crate::driver::PacketRules<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let reverse = input.reverse;
     let state = flow.quic.get_or_insert_with(|| {
         counts.quic_flows += 1;
         Box::default()
@@ -248,13 +249,14 @@ pub fn packet(flow: &mut Flow, data: &[u8], reverse: bool, settings: &Settings,
     // The packet completing the second hello was admitted with a
     // payload. The encrypted-traffic mask applies to later datagrams.
     flow.skip_payload |= state.skip_payload;
-    if !settings.probe.parse || state.stopped { return Ok(()) }
-    let txs = state.parse(data, reverse);
+    if !settings.probe.parse || state.stopped { return Ok(false) }
+    let txs = state.parse(input.packet.payload, reverse);
     if state.hello == [true; 2] {
         state.skip_payload = !matches!(settings.handling, Handling::Full);
         flow.bypass_pending |= matches!(settings.handling, Handling::Bypass);
     }
-    if state.stopped {
+    let inspect = !state.stopped;
+    if !inspect {
         counts.quic_errors += 1;
         flow.parser_failure(counts, "quic");
     }
@@ -262,8 +264,13 @@ pub fn packet(flow: &mut Flow, data: &[u8], reverse: bool, settings: &Settings,
     flow.transactions += txs.len() as u64;
     counts.quic_tx += txs.len() as u64;
     let number = counts.packets;
+    let mut blocked = false;
     for (index, tx) in txs.iter().enumerate() {
         let id = start + index as u64;
+        if inspect && input.blocked(flow, crate::firewall::Message::Quic(id, tx), counts, output)? {
+            blocked = true;
+            break;
+        }
         if index == 0 {
             rules.capture(crate::app_proto::App::Quic, id, || Ok(tx.metadata()))?;
         }
@@ -282,5 +289,5 @@ pub fn packet(flow: &mut Flow, data: &[u8], reverse: bool, settings: &Settings,
         if let Some(event) = tx.anomaly { output.anomaly(flow, Some(number), reverse, "quic", event, id as usize)?; }
         output.quic(Event { flow, tx, number, id, rule: None })?;
     }
-    Ok(())
+    Ok(blocked)
 }

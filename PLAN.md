@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Inspect IKE and QUIC message policies
+
+- v2856 routes IKE and QUIC parser metadata through the message firewall.
+  Use the transaction ID supplied by the parser and preserve the distinction
+  between the first packet filter and each message on that packet.
+- Matched 236 declarations, 454 policies, 5,211 EVE records and 10,339,064
+  text log bytes. Passed 597 selected SV cases, all 5,181 unit tests and
+  Clippy. Sort only the unordered IKEv1 payload-type set in this check.
+
 ### 2026-12-28 · Run DHCP and TFTP transaction policies
 
 - v2853 shares message hook registration with application detection.

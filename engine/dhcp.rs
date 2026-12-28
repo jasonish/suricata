@@ -141,13 +141,12 @@ pub(crate) struct Event<'a> {
     pub rule: Option<&'a Rule>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn packet(flow: &mut Flow, packet: &crate::decode::Packet, reverse: bool,
-                     replay: &crate::driver::Replay, mut rules: crate::driver::PacketRules<'_>,
-                     firewall: Option<&crate::firewall::Firewall>, counts: &mut Stats,
-                     output: &mut impl Sink) -> io::Result<bool> {
+pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket,
+                     detect_only: &crate::app_proto::DetectionOnly, mut rules: crate::driver::PacketRules<'_>,
+                     counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let crate::driver::MessagePacket { packet, reverse, .. } = input;
     let Ok((_, tx)) = parser::parse_dhcp(packet.payload) else { return Ok(false) };
-    if replay.detect_only.identify(flow, crate::app_proto::App::Dhcp, counts) { return Ok(false) }
+    if detect_only.identify(flow, crate::app_proto::App::Dhcp, counts) { return Ok(false) }
     if !flow.dhcp {
         counts.dhcp_flows += 1;
         flow.dhcp = true;
@@ -156,10 +155,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &crate::decode::Packet, reverse: b
     flow.transactions += 1;
     counts.dhcp_tx += 1;
     let number = counts.packets;
-    let blocked = if let Some(fw) = firewall {
-        fw.filter_message(flow, packet, reverse, replay, counts, output)? ||
-            fw.message(flow, packet, reverse, crate::firewall::Message::Dhcp(&tx), counts, output)?
-    } else { false };
+    let blocked = input.blocked(flow, crate::firewall::Message::Dhcp(&tx), counts, output)?;
     if !blocked { rules.capture(crate::app_proto::App::Dhcp, id as u64, || Ok(log(&tx, true)))?; }
     let bits = crate::hooks::Bits::default();
     for rule in if blocked { &[] } else { rules.selected.rules } {

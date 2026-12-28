@@ -80,7 +80,8 @@ impl Protocol {
         Self::Ftp, Self::Transfer, Self::Message(App::Dns), Self::Message(App::Mdns),
         Self::Message(App::Llmnr), Self::Dnp3, Self::Message(App::Snmp),
         Self::Message(App::Ntp), Self::Message(App::Dht), Self::Message(App::Dhcp),
-        Self::Message(App::Tftp), Self::Smtp, Self::Imap,
+        Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic),
+        Self::Smtp, Self::Imap,
         Self::Http, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
 
@@ -235,7 +236,9 @@ impl Entry {
                 let key = opt.split(':').next().unwrap().trim();
                 match key {
                     "app-layer-event" | "app-layer-state" | "dns.rrtype" | "dns.rcode" |
-                    "dhcp.leasetime" | "dhcp.renewal_time" | "dhcp.rebinding_time" => {
+                    "dhcp.leasetime" | "dhcp.renewal_time" | "dhcp.rebinding_time" |
+                    "ike.exchtype" | "ike.nonce_payload_length" | "ike.key_exchange_payload_length" |
+                    "ike.chosen_sa_attribute" => {
                         crate::rules::log_load(config, &format!(
                             "Warning: detect-parse: keyword '{key}' has not been tested for firewall rules"))?;
                     }
@@ -424,6 +427,8 @@ pub enum Message<'a> {
     Datagram(&'a crate::datagram::Message),
     Dhcp(&'a crate::dhcp::parser::DHCPMessage),
     Tftp(&'a crate::tftp::Request),
+    Ike(&'a crate::ike::Transaction),
+    Quic(u64, &'a crate::quic::Transaction),
 }
 
 #[derive(Clone, Copy)]
@@ -958,6 +963,8 @@ impl Firewall {
             Message::Datagram(tx) => (Protocol::Message(App::datagram(tx.protocol)), flow.transactions - 1),
             Message::Dhcp(_) => (Protocol::Message(App::Dhcp), flow.transactions - 1),
             Message::Tftp(_) => (Protocol::Message(App::Tftp), flow.transactions - 1),
+            Message::Ike(tx) => (Protocol::Message(App::Ike), tx.id),
+            Message::Quic(id, _) => (Protocol::Message(App::Quic), id),
         };
         let dir = usize::from(reverse);
         // DNP3 can hand off a partial application fragment. Inspect the
@@ -976,6 +983,8 @@ impl Firewall {
                     Message::Datagram(tx) => entry.rule.matches_datagram(flow, tx, reverse),
                     Message::Dhcp(tx) => entry.rule.matches_dhcp(flow, tx, reverse),
                     Message::Tftp(_) => entry.rule.matches(packet, Some((flow, reverse)), None),
+                    Message::Ike(tx) => entry.rule.matches_ike(flow, tx, reverse),
+                    Message::Quic(_, tx) => entry.rule.matches_quic(flow, tx, &[]),
                     Message::Dnp3(tx) => entry.rule.matches_dnp3(flow, tx),
                 }
             });

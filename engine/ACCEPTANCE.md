@@ -5820,3 +5820,20 @@ when the filter was combined with default application policies.
   5,433,345 text log bytes. See target/txt2853-message_hooks.log.
 - The selected SV run passed 573 cases with no skips. All 5,181 tests
   and Clippy passed. This stage covers offline policy simulation.
+
+### Inspect IKE and QUIC message policies · 2026-12-28
+
+- v2855/v2856 exercised 21 captures with generated firewall policies,
+  including one IKEv1 and five QUIC examples. Compared 236 declarations
+  (149 rejected) with hook directions, diagnostics, buffer progress and
+  parser events. Compared 454 policies, 5,211 records, packet decisions,
+  policy reports and 10,339,064 bytes of debug and fast logs.
+- Eight independent C runs of the same IKEv1 replay produced seven
+  differences from the first run, all in the order of the payload types.
+  Both builds use the shared IKEv1 HashSet in rust/src/ike/fields.rs.
+  Sort ike.payload only on version_major 1 before comparison. All seven
+  C pairs then matched. Preserve order for the IKEv2 vector.
+- The selected v2856 run passed 597 SV cases without skips. All 5,181
+  unit tests passed including the adapted IKE transaction retirement
+  test. Clippy passed with warnings denied. See target/regroup2856.log,
+  target/firelog2856-message_hooks.log and target/txt2855-message_hooks.log.
