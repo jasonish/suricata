@@ -3273,7 +3273,10 @@ retains the completed HTTP transaction.
 Run check_smtp_windows.py for SMTP descriptor retention across ACKs,
 parser errors, frames and STARTTLS. It replays both modes without
 checksum validation and holds flows through shutdown so the result is
-independent of capture duration.
+independent of capture duration. A separate profile enables the EVE
+stream logger with all packets and disables transaction and frame
+logging. This compares session state, both buffer windows, TCP events,
+raw inspection requests and final delivery with each rule group.
 
 On a protocol switch, the new probe gets a limit of 4,096 bytes in
 each direction beyond the HTTP exchange. Passive detection advances

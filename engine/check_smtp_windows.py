@@ -25,8 +25,14 @@ def captures():
             yield path
 
 
-def config(frames):
-    types = "flow, stats, alert, anomaly, smtp, files" + (", frame" if frames else "")
+def config(frames, trace=False):
+    types = "flow, stats, alert"
+    if trace:
+        # Keep the trace independent of the transaction and frame loggers.
+        # Enabling either can change the number of final inspections.
+        types += ", {stream: {all: yes}}"
+    else:
+        types += ", anomaly, smtp, files" + (", frame" if frames else "")
     settings = SETTINGS.replace("threaded: yes", "threaded: no").replace("[flow, stats]", f"[{types}]")
     # smtp-errors crosses a day boundary. Keep flow ownership, EOF
     # order and segment accounting independent of the expiry worker.
@@ -45,9 +51,9 @@ def check(reference, rust):
         for frame in ("data", "stream", "command_line", "response_line"):
             groups[frame] = f'frame:smtp.{frame}; content:"a"; sid:2;'
         profiles = []
-        for enabled in (False, True):
-            cfg = root / f"frame-{enabled}.yaml"
-            cfg.write_text(config(enabled))
+        for enabled, trace in ((False, False), (True, False), (False, True)):
+            cfg = root / ("trace.yaml" if trace else f"frame-{enabled}.yaml")
+            cfg.write_text(config(enabled, trace))
             for name, body in groups.items():
                 if enabled and name not in ("off", "empty", "data", "stream"):
                     continue
