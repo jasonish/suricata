@@ -247,6 +247,20 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · SMB recovery after missing file data
+
+- v2588–2604. Keep logical file offsets across queued holes without
+  allocating the missing bytes. Resume at a NetBIOS header after loss,
+  retire older requests and pipe calls on post-gap progress, honor the
+  configured transaction ceiling and release untracked READ responses.
+- Matched the 30 added window pairs (12,982 records) and passed 115
+  SMB, reset and DCE/RPC SV cases, 5,114 unit tests and strict Clippy.
+  Only bug-5162 at 8 KiB passive still differed in counters across 742
+  pairs. Check direct DCE/RPC retirement at the transaction limit next.
+- The clean 929ce799b4 paired run completed both builds, including
+  the FTP upgrade check, with 3,073 SV passes each. See the acceptance
+  report for the rule and timer comparisons.
+
 ### 2026-12-27 · Fragmented SMB file queues
 
 - v2586 matched the two 8 KiB SMB1 transfers across both modes

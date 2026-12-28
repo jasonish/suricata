@@ -243,6 +243,17 @@ impl Pipes {
         Ok(())
     }
 
+    pub(super) fn complete_after_gap(&mut self, mut keep: impl FnMut(&mut Value) -> bool) {
+        self.replies.retain(|_, tx| keep(tx));
+        for pipe in self.open.values_mut() {
+            pipe.pending.retain(|&id, pending| {
+                if keep(&mut pending.tx) { return true }
+                pipe.state.retire_pipe_call(id);
+                false
+            });
+        }
+    }
+
     pub(super) fn truncate_responses(&mut self, ready: &mut Vec<Value>) {
         self.truncated = true;
         self.messages.clear();

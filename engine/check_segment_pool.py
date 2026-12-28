@@ -241,8 +241,18 @@ def application_windows(reference, rust, root):
         # chunk and keep its final log pending across a lost tail.
         queued = product(("smb1-ooo-gap-queue", "smb1-ooo-read-queue"),
                          (root / "app-8kb.yaml",), (False, True), (None, empty))
+        # An acknowledged hole may skip a file tail or a pipe READ.
+        # A reset can be the first delivery of the remaining response.
+        resume = product(("filestore-filecontainer-smb", "smb2-02", "smb2-05"),
+                         (root / "app-16kb.yaml", root / "app-32kb.yaml", root / "app-64kb.yaml"),
+                         (False,), (None, empty))
+        pending = product(("filestore-filecontainer-smb",),
+                          (root / "app-4kb.yaml", root / "app-8kb.yaml"), (False,), (None, empty))
+        resets = product(("flow-tx-cnt",),
+                         (root / "app-32kb.yaml", root / "app-128kb.yaml"), (False,), (None, empty))
+        pipes = product(("dcerpc-smb-test-01",), (root / "app-16kb.yaml",), (False, True), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
-                       final, proxy, icmp, h2, gaps, sparse, doh2, queued)
+                       final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

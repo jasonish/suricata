@@ -4755,3 +4755,31 @@ Three SV groups passed 189 executions and the segment check matched
 5,110 unit tests and strict Clippy passed. Before the final ACK
 change, the SMB frame suite matched 1,372 replays, 2,097,870
 records and 286,577 alerts at v2584.
+
+### SMB recovery after missing file data · 2026-12-27
+
+The clean local clone of 929ce799b4 built with bare Cargo and completed
+`engine/verify.sh --compare -j7` against 1699232e2e and SV 4419875ec.
+All 94 groups per build passed (3,073 cases each, no skips). FTP upgrade
+matched 168 flows, 492 transactions, 268 alerts, 248 frames, 208 anomalies
+and shutdown counters. The 35,606-rule ET Open comparison replayed 2,299
+packets in each mode. Passive matched 132 packet and 8 timeout alerts with
+7 timer placement differences. Inline matched 263 packet alerts and no
+timeout alerts with no placement differences.
+
+v2588–2604 separate the logical queued length from the inspectable prefix,
+handle confirmed TCP gaps in file ranges and resume the next SMB message
+after loss. An accepted reset can deliver the final bytes. In the 32 KiB
+passive filestore-filecontainer-smb replay, both sides now report 2,219
+transactions, 421 insertion failures and 43 gaps. The port previously
+reported 421 transactions, 2,482 failures and 15 gaps. A non-RPC SMB2 pipe
+read skips the remaining bytes of the NetBIOS message. Treating that data
+as a fresh message lost a transaction at ordinary memory limits.
+
+The 30 added passive and inline checks matched 12,982 records with detection
+disabled or an empty ruleset. All 115 SMB, reset and DCE/RPC SV cases passed
+at v2604. Of 742 paired window replays across 53 captures, 79 flagged record
+differences and one flagged counters (bug-5162, 8 KiB passive). All decision
+totals agreed. The separate v2598 SMB frame checks matched 2,097,870 records
+in 1,372 replays. v2597 NFS matched 735,647 and 49,066 records in its 738
+and 480 replay groups. v2604 passed 5,114 tests and strict Clippy.

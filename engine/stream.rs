@@ -320,6 +320,10 @@ impl Stream {
         self.gap_distance(ack).is_some()
     }
 
+    pub(crate) fn acknowledged_data_after_gap(&self, ack: u32) -> bool {
+        self.queued.front().is_some_and(|(start, _)| ack.wrapping_sub(*start) as i32 > 0)
+    }
+
     pub(crate) fn gap_distance(&mut self, ack: u32) -> Option<usize> {
         let next = *self.next.get_or_insert(ack);
         let distance = ack.wrapping_sub(next) as i32;
@@ -803,6 +807,16 @@ impl Stream {
         self.promote_after_gap(ack);
         let gap = self.consumed - start;
         (gap != 0).then_some(gap as usize)
+    }
+
+    // A parser waiting for a minimum prefix cannot join the bytes
+    // on either side of an acknowledged hole. Retire a short prefix
+    // once a queued run confirms the hole and the ACK enters it.
+    pub(crate) fn skip_incomplete(&mut self, ack: u32, required: usize) {
+        if self.bytes.len() < required && !self.queued.is_empty() &&
+                self.next.is_some_and(|next| ack.wrapping_sub(next) as i32 > 0) {
+            self.discard(self.bytes.len());
+        }
     }
 
     // A peer can acknowledge only part of a hole. A segment past the
@@ -1991,6 +2005,23 @@ mod tests {
         }
         assert_eq!(messages, [vec![1, 2], vec![3]]);
         assert_eq!(budget.0.get(), 0);
+    }
+
+    #[test]
+    fn incomplete_prefix_before_gap_waits_for_peer_ack() {
+        let mut stream = Budget::default().stream();
+        stream.push(u32::MAX - 2, b"abc");
+        stream.skip_incomplete(1, 8);
+        assert_eq!(stream.pending(), b"abc");
+        stream.push(3, b"def");
+        stream.skip_incomplete(0, 8);
+        assert_eq!(stream.pending(), b"abc");
+        stream.skip_incomplete(1, 8);
+        assert!(stream.pending().is_empty());
+        assert_eq!(stream.partial_gap(1), Some(1));
+        assert!(stream.acknowledged_gap(3));
+        assert!(!stream.acknowledged_data_after_gap(3));
+        assert!(stream.acknowledged_data_after_gap(4));
     }
 
     #[test]

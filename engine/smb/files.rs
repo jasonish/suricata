@@ -66,13 +66,17 @@ fn message(r: &Record) -> Message {
 // reassembly. Keep its declared range even if a peer CLOSE retires
 // the file before the last segment or a confirmed gap arrives.
 pub(super) struct Tail {
-    key: Message,
+    key: Option<Message>,
     range: Chunk,
     pub(super) streamable: bool,
     pub(super) version: u8,
 }
 
 impl Tail {
+    pub(super) fn skip_read(left: usize) -> Self {
+        Self { key: None, range: Chunk { offset: 0, left }, streamable: true, version: 2 }
+    }
+
     pub(super) fn left(&self) -> usize { self.range.left }
 }
 
@@ -126,7 +130,6 @@ struct Transfer {
     inspected: usize,
     magic: Option<String>,
     reserved: Option<u64>,
-    gap_end: Option<u64>,
     closed_read: Option<Message>,
     queue_full: bool,
 }
@@ -150,8 +153,8 @@ impl Transfer {
     }
 
     fn describe(&self, state: &str, magic: Option<&str>) -> Value {
-        let mut info = json!({"state":state, "gaps":self.gap_end.is_some(),
-            "size":self.gap_end.unwrap_or(0).max(self.chunks.bytes().len() as u64),
+        let mut info = json!({"state":state, "gaps":self.chunks.gap_end.is_some(),
+            "size":self.chunks.tracked(),
             "stored":false, "tx_id":self.tx["id"].as_u64().unwrap()-1});
         if self.tx["filename"] != "" { info["filename"] = self.tx["filename"].clone(); }
         if !self.sids.is_empty() { info["sid"] = json!(self.sids); }
@@ -162,7 +165,7 @@ impl Transfer {
     fn inspect(&mut self, packet: &mut Inspection<'_, impl Sink>, finish: bool) -> io::Result<()> {
         let data = self.chunks.bytes();
         if self.logged || (data.is_empty() && !self.chunks.incomplete()) { return Ok(()) }
-        let done = self.closed && (self.gap_end.is_none() || self.closed_read.is_some());
+        let done = self.closed && (self.chunks.gap_end.is_none() || self.closed_read.is_some());
         // SMB2 READ can report EOF before the handle is closed. Finish
         // the file on this inspection pass with the READ status. CLOSE
         // later logs the transaction with its own status.
@@ -202,7 +205,7 @@ impl Transfer {
         // Reserve on first storage, even if another handle will close
         // first. The digest and final write still wait for completion.
         let selected = packet.output.forced() || !self.sids.is_empty();
-        if selected && self.reserved.is_none() && self.gap_end.is_none() {
+        if selected && self.reserved.is_none() && self.chunks.gap_end.is_none() {
             self.reserved = packet.output.reserve_file();
         }
         if !finish { return Ok(()) }
@@ -214,7 +217,7 @@ impl Transfer {
                     file["magic"] = json!(name);
                 }
             }
-            if done && self.gap_end.is_none() {
+            if done && self.chunks.gap_end.is_none() {
                 use md5::Digest as _;
                 if options.hashes.md5 {
                     file["md5"] = json!(hex::encode(md5::Md5::digest(data)));
@@ -223,11 +226,11 @@ impl Transfer {
                     file["sha1"] = json!(hex::encode(sha1::Sha1::digest(data)));
                 }
             }
-            if done && options.hashes.sha256 && !packet.output.storing() && self.gap_end.is_none() {
+            if done && options.hashes.sha256 && !packet.output.storing() && self.chunks.gap_end.is_none() {
                 file["sha256"] = json!(hex::encode(Sha256::digest(data)));
             }
         }
-        if packet.output.storing() && (selected || done) && self.gap_end.is_none() {
+        if packet.output.storing() && (selected || done) && self.chunks.gap_end.is_none() {
             let digest: [u8; 32] = Sha256::digest(data).into();
             file["sha256"] = json!(hex::encode(digest));
             if selected {
@@ -465,7 +468,7 @@ impl Files {
                 "request_done":true, "response_done":false});
             self.transfers.insert(key, Transfer { tx, version: r.version, read, closed: false, logged: false,
                 chunks: Chunks::new(self.budget.clone()), matched: BTreeSet::new(),
-                sids: Vec::new(), event: None, event_count: 0, inspected: 0, magic: None, reserved: None, gap_end: None, closed_read: None, queue_full: false });
+                sids: Vec::new(), event: None, event_count: 0, inspected: 0, magic: None, reserved: None, closed_read: None, queue_full: false });
         }
         let file = self.transfers.get_mut(&key).unwrap();
         let dir = usize::from(read);
@@ -473,7 +476,7 @@ impl Files {
                 prev.key == message(r) && prev.offset == offset);
         // Check the complete declared range once, even when the
         // first fragment only contains part of a queued chunk.
-        if declared > bytes.len() && progress.is_none() && file.gap_end != Some(offset) {
+        if declared > bytes.len() && progress.is_none() && file.chunks.gap_end != Some(offset) {
             if let Some(event) = file.chunks.check(offset, declared, read, self.settings.limits[dir]) {
                 file.report(packet, event)?;
                 self.rejected[dir] = Some((r.session, r.message, r.command));
@@ -495,24 +498,16 @@ impl Files {
               origin: u64, offset: u64, bytes: &[u8]) -> io::Result<()> {
         let Some(file) = self.transfers.get_mut(&key) else { return Ok(()) };
         let read = key.1;
-        // A gap prevents hashing or storing the complete object. Keep
-        // advancing the logical file size for in-order continuations,
-        // including the beginning of a later READ or WRITE.
-        if file.gap_end == Some(offset) && !file.chunks.incomplete() {
-            if let Some(end) = offset.checked_add(bytes.len() as u64) {
-                file.gap_end = Some(end);
-                file.observe(packet);
-            }
-            return Ok(())
-        }
         let limit = self.settings.limits[usize::from(read)];
-        if let Some(event) = file.chunks.append_part(origin, offset, bytes, read, limit) {
+        if let Some(event) = file.chunks.append_part(origin, offset, crate::filetracker::Piece::Data(bytes), read, limit) {
             if event == "truncated_file_data" {
                 file.queue_full = true;
                 return Ok(())
             }
             if event == "file_overlap" {
-                packet.state_event = Some(event);
+                // The overlap belongs to the declared READ or WRITE,
+                // even when several deliveries fall inside the prefix.
+                if origin == offset { packet.state_event = Some(event); }
             } else {
                 file.report(packet, event)?;
             }
@@ -573,7 +568,7 @@ impl Files {
         if let Some(file) = self.completed.iter_mut().find(|f| f.closed_read == Some(message(r))) {
             let missing = gap_len.min((read.len as usize).saturating_sub(read.data.len()));
             if missing != 0 {
-                file.gap_end = Some(file.chunks.bytes().len() as u64 + missing as u64);
+                file.chunks.gap_end = Some(file.chunks.bytes().len() as u64 + missing as u64);
             }
             return Ok(())
         }
@@ -584,7 +579,7 @@ impl Files {
         chunk.gap(record_length);
         let end = chunk.offset;
         if let Some(file) = self.transfers.get_mut(&(handle, true)) {
-            file.gap_end = Some(file.gap_end.unwrap_or(0).max(end));
+            file.chunks.gap_end = Some(file.chunks.gap_end.unwrap_or(0).max(end));
         }
         Ok(())
     }
@@ -636,7 +631,13 @@ impl Files {
             }
             (2, 8, Some(0)) => {
                 let Ok((_, c)) = parse_smb2_response_read(r.data) else { return Ok(None) };
-                let Some(&(h, off)) = self.reads.get(&key) else { return Ok(None) };
+                let Some(&(h, off)) = self.reads.get(&key) else {
+                    // The request can be missing from the capture or
+                    // evicted from the read-offset cache. Skip this
+                    // response without retaining its entire payload.
+                    return Ok((remaining != 0 && c.len as usize == c.data.len() + remaining)
+                        .then(|| Tail::skip_read(remaining)))
+                };
                 (h, off, c.len, c.data)
             }
             _ => return Ok(None),
@@ -652,14 +653,13 @@ impl Files {
         let (offset, bytes) = chunk.take(bytes);
         self.data(r, packet, dialect, handle, (offset, len as usize), bytes)?;
         if self.rejected[dir] == Some(id) { return Ok(None) }
-        if let Some(file) = self.transfers.get(&(handle, read)).filter(|_| chunk.left > 0) {
+        if chunk.left > 0 && self.transfers.contains_key(&(handle, read)) {
             self.progress[dir] = Some(Progress { key, handle, offset, seen: bytes.len() });
-            let contiguous = !file.chunks.incomplete() &&
-                chunk.offset == file.gap_end.unwrap_or(file.chunks.bytes().len() as u64);
-            let queued = offset > file.chunks.bytes().len() as u64 && file.gap_end.is_none();
+            // Even after a gap in an earlier chunk, the rest of a
+            // standalone message belongs to this declared file range.
             let standalone = r.version == 2 || matches!(r.command, 0x2e | 0x2f) && r.write_parent.is_none() &&
                 r.offset == SMB1_HEADER_SIZE && r.data.get(1) == Some(&0xff);
-            return Ok(Some(Tail { key, range: chunk, streamable: (contiguous || queued) && standalone, version: r.version }))
+            return Ok(Some(Tail { key: Some(key), range: chunk, streamable: standalone, version: r.version }))
         }
         Ok(None)
     }
@@ -667,15 +667,16 @@ impl Files {
     pub(super) fn continue_file(&mut self, dir: usize, tail: &mut Tail, data: &[u8],
                                 packet: &mut Inspection<'_, impl Sink>) -> io::Result<usize> {
         let (offset, bytes) = tail.range.take(data);
+        let Some(key) = tail.key else { return Ok(bytes.len()) };
         let read = dir == 1;
         let progress = &mut self.progress[dir];
-        if let Some(p) = progress.as_mut().filter(|p| p.key == tail.key) {
+        if let Some(p) = progress.as_mut().filter(|p| p.key == key) {
             let handle = p.handle;
             let origin = p.offset;
             p.seen += bytes.len();
             if tail.left() == 0 {
                 *progress = None;
-                if read { self.reads.remove(&tail.key); }
+                if read { self.reads.remove(&key); }
             }
             self.append(packet, (handle, read), origin, offset, bytes)?;
         }
@@ -683,19 +684,24 @@ impl Files {
     }
 
     pub(super) fn interrupt_file(&mut self, dir: usize, tail: &mut Tail, gap: usize) {
+        let start = tail.range.offset;
         let missing = tail.range.gap(gap);
+        let Some(key) = tail.key else { return };
         let progress = &mut self.progress[dir];
-        if let Some(p) = progress.as_mut().filter(|p| p.key == tail.key) {
+        if let Some(p) = progress.as_mut().filter(|p| p.key == key) {
             p.seen += missing;
             if let Some(file) = self.transfers.get_mut(&(p.handle, dir == 1)) {
-                file.gap_end = Some(file.gap_end.unwrap_or(0).max(tail.range.offset));
+                if file.chunks.append_part(p.offset, start, crate::filetracker::Piece::Gap(missing),
+                        dir == 1, self.settings.limits[dir]) == Some("truncated_file_data") {
+                    file.queue_full = true;
+                }
             }
             if tail.left() == 0 {
                 *progress = None;
-                if dir == 1 { self.reads.remove(&tail.key); }
+                if dir == 1 { self.reads.remove(&key); }
             }
-        } else if let Some(file) = self.completed.iter_mut().find(|f| f.closed_read == Some(tail.key)) {
-            file.gap_end = Some(file.chunks.bytes().len() as u64 + missing as u64);
+        } else if let Some(file) = self.completed.iter_mut().find(|f| f.closed_read == Some(key)) {
+            file.chunks.gap_end = Some(file.chunks.bytes().len() as u64 + missing as u64);
         }
     }
 
@@ -948,6 +954,25 @@ mod tests {
     }
 
     #[test]
+    fn missing_read_request_skips_only_the_declared_tail() {
+        let mut files = Files::new(Settings::load(&BTreeMap::new()).unwrap(), Budget::default());
+        let mut packet = Inspection { state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(),
+            counts: &mut Stats::default(), output: &mut Alerts::default(), number: None, reverse: true };
+        let mut body = vec![0; 16];
+        body[4..8].copy_from_slice(&10u32.to_le_bytes());
+        body.extend_from_slice(b"abc");
+        let mut read = record(2, 8, 1, &body);
+        read.status = Some(0);
+        let mut tail = files.partial(&read, &mut packet, None, None, 7).unwrap().unwrap();
+        assert!(tail.streamable);
+        files.interrupt_file(1, &mut tail, 2);
+        assert_eq!(files.continue_file(1, &mut tail, b"fghijNEXT", &mut packet).unwrap(), 5);
+        assert_eq!(tail.left(), 0);
+        assert_eq!(files.active(), 0);
+        assert!(packet.state_event.is_none());
+    }
+
+    #[test]
     fn interrupted_read_keeps_only_the_declared_gap() {
         for closed in [false, true] {
             let mut files = Files::new(Settings::load(&BTreeMap::new()).unwrap(), Budget::default());
@@ -968,7 +993,7 @@ mod tests {
             assert_eq!(files.continue_file(1, &mut tail, b"hij", &mut packet).unwrap(), 3);
             let file = if closed { &files.completed[0] } else { &files.transfers[&(handle, true)] };
             assert_eq!(file.chunks.bytes(), b"abcde");
-            assert_eq!(file.gap_end, Some(if closed { 7 } else { 10 }));
+            assert_eq!(file.chunks.gap_end, Some(if closed { 7 } else { 10 }));
             assert!(files.progress[1].is_none());
             assert!(files.reads.get(&message(&read)).is_none());
         }

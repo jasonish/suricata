@@ -1,6 +1,6 @@
 //! SMB file chunks have their own offsets, independent of TCP sequence numbers.
 //! Only contiguous bytes can be inspected, hashed or written to a file.
-use crate::filetracker::{Queue, Limits as QueueLimits};
+use crate::filetracker::{Piece, Queue, Limits as QueueLimits};
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 #[derive(Clone, Copy)]
@@ -84,6 +84,7 @@ pub(super) struct Chunks {
     budget: Budget,
     data: Vec<u8>,
     queued: Queue,
+    pub(super) gap_end: Option<u64>,
     stopped: bool,
 }
 
@@ -96,31 +97,33 @@ impl Drop for Chunks {
 
 impl Chunks {
     pub fn new(budget: Budget) -> Self {
-        Self { budget, data: Vec::new(), queued: Queue::default(), stopped: false }
+        Self { budget, data: Vec::new(), queued: Queue::default(), gap_end: None, stopped: false }
     }
 
     pub fn bytes(&self) -> &[u8] { &self.data }
+    pub fn tracked(&self) -> u64 { self.gap_end.unwrap_or(self.data.len() as u64) }
     pub fn incomplete(&self) -> bool { self.stopped || self.queued.bytes != 0 }
 
     pub fn check(&self, offset: u64, len: usize, read: bool, limit: Limits) -> Option<&'static str> {
-        if self.stopped || offset <= self.data.len() as u64 { return None }
+        if self.stopped || offset <= self.tracked() { return None }
         self.queued.check(read, limit.queue, offset, len).err()
     }
 
     #[cfg(test)]
     fn append(&mut self, offset: u64, bytes: &[u8], read: bool, limit: Limits) -> Option<&'static str> {
-        self.append_part(offset, offset, bytes, read, limit)
+        self.append_part(offset, offset, Piece::Data(bytes), read, limit)
     }
 
-    pub fn append_part(&mut self, origin: u64, offset: u64, bytes: &[u8], read: bool,
+    pub fn append_part(&mut self, origin: u64, offset: u64, piece: Piece<'_>, read: bool,
                        limit: Limits) -> Option<&'static str> {
-        if self.stopped || bytes.is_empty() { return None }
-        let end = self.data.len() as u64;
+        if self.stopped || piece.len() == 0 { return None }
+        let end = self.tracked();
         let used = &self.budget.0;
         let start = self.queued.part_start(origin, offset);
-        if let Some(event) = self.check(start, bytes.len(), read, limit) { return Some(event) }
+        if let Some(event) = self.check(start, piece.len(), read, limit) { return Some(event) }
         let mut retained = used.get();
-        if let Err(event) = self.queued.append_part(&mut self.data, start, offset, bytes, &mut retained, MAX_BYTES) {
+        if let Err(event) = self.queued.append_part(&mut self.data, &mut self.gap_end,
+                (start, offset), piece, &mut retained, MAX_BYTES) {
             self.stopped = true;
             return Some(event)
         }
@@ -188,6 +191,29 @@ mod tests {
         assert_eq!(data.bytes(), b"abcdefg");
         assert!(!data.incomplete());
         assert_eq!(budget.0.get(), 7);
+    }
+
+    #[test]
+    fn queued_gap_advances_size_only_after_the_prefix_arrives() {
+        let budget = Budget::default();
+        let mut data = Chunks::new(budget.clone());
+        assert_eq!(data.append(4, b"ef", true, LIMIT), None);
+        assert_eq!(data.append_part(4, 6, Piece::Gap(2), true, LIMIT), None);
+        assert_eq!(data.append_part(4, 8, Piece::Data(b"ij"), true, LIMIT), None);
+        assert_eq!(data.append(10, b"kl", true, LIMIT), None);
+        assert_eq!(budget.0.get(), 8);
+        assert_eq!(data.tracked(), 0);
+        assert_eq!(data.gap_end, None);
+        assert_eq!(data.append(0, b"abcd", true, LIMIT), None);
+        assert_eq!(data.bytes(), b"abcdef");
+        assert_eq!(data.tracked(), 12);
+        assert_eq!(budget.0.get(), 6);
+        assert!(!data.incomplete());
+        assert_eq!(data.append(12, b"mn", true, LIMIT), None);
+        assert_eq!(data.tracked(), 14);
+        assert_eq!(data.bytes(), b"abcdef");
+        drop(data);
+        assert_eq!(budget.0.get(), 0);
     }
 
     #[test]

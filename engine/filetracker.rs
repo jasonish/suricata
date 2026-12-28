@@ -43,9 +43,31 @@ impl Limits {
     }
 }
 
+pub enum Piece<'a> {
+    Data(&'a [u8]),
+    Gap(usize),
+}
+
+impl Piece<'_> {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Data(data) => data.len(),
+            Self::Gap(len) => *len,
+        }
+    }
+}
+
+// Only the bytes before the first hole can join the inspectable
+// prefix. Keep the full length for queue limits and file size.
+#[derive(Default)]
+struct Part {
+    data: Vec<u8>,
+    len: usize,
+}
+
 #[derive(Default)]
 pub struct Queue {
-    parts: BTreeMap<u64, Vec<u8>>,
+    parts: BTreeMap<u64, Part>,
     pub bytes: usize,
 }
 
@@ -82,7 +104,7 @@ impl Queue {
     // A single out-of-order file chunk can span TCP deliveries.
     // Only join a continuation at the end of the same queued chunk.
     pub fn part_start(&self, start: u64, offset: u64) -> u64 {
-        if start < offset && self.parts.get(&start).is_some_and(|part| offset - start == part.len() as u64) {
+        if start < offset && self.parts.get(&start).is_some_and(|part| offset - start == part.len as u64) {
             start
         } else { offset }
     }
@@ -92,36 +114,54 @@ impl Queue {
     /// part can now start inside the prefix and extend beyond it.
     pub fn append(&mut self, data: &mut Vec<u8>, offset: u64, bytes: &[u8],
                   retained: &mut usize, capacity: usize) -> Result<(), &'static str> {
-        self.append_part(data, offset, offset, bytes, retained, capacity)
+        self.append_part(data, &mut None, (offset, offset), Piece::Data(bytes), retained, capacity)
     }
 
-    pub fn append_part(&mut self, data: &mut Vec<u8>, start: u64, offset: u64, bytes: &[u8],
-                       retained: &mut usize, capacity: usize) -> Result<(), &'static str> {
-        let pos = data.len() as u64;
-        let mut chunk = Chunk::new(offset, bytes.len()).ok_or("truncated_file_data")?;
+    pub fn append_part(&mut self, data: &mut Vec<u8>, gap_end: &mut Option<u64>, (start, offset): (u64, u64),
+                       piece: Piece<'_>, retained: &mut usize, capacity: usize) -> Result<(), &'static str> {
+        let mut pos = gap_end.unwrap_or(data.len() as u64);
+        let mut chunk = Chunk::new(offset, piece.len()).ok_or("truncated_file_data")?;
         let covered = if start != offset {
             debug_assert_eq!(self.part_start(start, offset), start);
             0
         } else if offset > pos {
-            self.parts.get(&offset).map_or(0, Vec::len)
-        } else { (pos - offset) as usize };
-        let tail = &bytes[chunk.gap(covered)..];
-        if tail.is_empty() { return Ok(()) }
-        if tail.len() > capacity.saturating_sub(*retained) { return Err("truncated_file_data") }
-        *retained += tail.len();
+            self.parts.get(&offset).map_or(0, |p| p.len)
+        } else { usize::try_from(pos - offset).unwrap_or(usize::MAX) };
+        let skip = chunk.gap(covered);
+        if chunk.left == 0 { return Ok(()) }
+        let tail = match piece {
+            Piece::Data(bytes) => &bytes[skip..],
+            Piece::Gap(_) => &[][..],
+        };
         if offset > pos {
-            self.parts.entry(start).or_default().extend_from_slice(tail);
-            self.bytes += tail.len();
+            if chunk.left > capacity.saturating_sub(*retained) { return Err("truncated_file_data") }
+            let part = self.parts.entry(start).or_default();
+            if part.data.len() == part.len { part.data.extend_from_slice(tail); }
+            part.len += chunk.left;
+            self.bytes += chunk.left;
+            *retained += chunk.left;
         } else {
-            data.extend_from_slice(tail);
-            while let Some((&start, _)) = self.parts.first_key_value() {
-                if start > data.len() as u64 { break }
-                let part = self.parts.pop_first().unwrap().1;
-                let skip = (data.len() - start as usize).min(part.len());
-                self.bytes -= part.len();
-                *retained -= skip;
-                data.extend_from_slice(&part[skip..]);
+            if gap_end.is_none() {
+                if tail.len() > capacity.saturating_sub(*retained) { return Err("truncated_file_data") }
+                data.extend_from_slice(tail);
+                *retained += tail.len();
             }
+            pos += chunk.left as u64;
+            // Reaching a previously queued gap can release later chunks
+            // without making their contents eligible for file inspection.
+            while let Some((&start, _)) = self.parts.first_key_value() {
+                if start > pos { break }
+                let part = self.parts.pop_first().unwrap().1;
+                self.bytes -= part.len;
+                *retained -= part.len;
+                if pos == data.len() as u64 {
+                    let skip = (data.len() - start as usize).min(part.data.len());
+                    data.extend_from_slice(&part.data[skip..]);
+                    *retained += part.data.len() - skip;
+                }
+                pos = pos.max(start + part.len as u64);
+            }
+            if pos > data.len() as u64 { *gap_end = Some(pos); }
         }
         Ok(())
     }

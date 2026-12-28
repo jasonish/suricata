@@ -133,6 +133,7 @@ pub struct State {
     expired_request: bool,
     frames: Option<Box<frames::Frames>>,
     gaps: [Option<Gap>; 2],
+    resync: [bool; 2],
     last_ack: [Option<u32>; 2],
     delivered: [u64; 2],
     // The file tracker consumes partial READ/WRITE records immediately.
@@ -519,7 +520,7 @@ impl State {
             max_tx: settings.max_tx, stopped: false, expired_request: false,
             hooks: hooks::Hooks::new(rules, settings.max_tx),
             frames: frames::Frames::new(log_frames, inline, rules), gaps: Default::default(), last_ack: [None; 2],
-            delivered: [0; 2], partial_file: [false; 2], file_end: [None; 2],
+            resync: [false; 2], delivered: [0; 2], partial_file: [false; 2], file_end: [None; 2],
             file_tail: [None, None], last_version: 0,
             files: files::Files::new(settings, budget),
             inspected: Default::default(), pipes: pipes::Pipes::new(settings), negotiated: None,
@@ -566,8 +567,9 @@ impl State {
             if status == 0 { self.files.created(record, &mut tx); }
             return Some((version, tx))
         }
-        if self.pending.len() + self.outstanding.len() >= 128 ||
-                (record.version == 2 && self.pending.contains_key(&key)) { return None }
+        // Ordinary requests use the same configured transaction limit
+        // as files and pipes, checked before dispatch in inspect_pipe.
+        if record.version == 2 && self.pending.contains_key(&key) { return None }
         if record.version == 1 && record.command == 0x25 { return None }
         if record.version == 1 && record.command == 0x32 {
             let fields = self.files.trans2(record)?;
@@ -679,8 +681,7 @@ impl State {
             // The generic request follows the file transaction. Keep its
             // own ID even if the header command was already logged.
             if let Some(command) = r.write_parent {
-                let active = self.pending.len() + self.outstanding.len();
-                if active < 128 && active + self.files.active() + self.pipes.active() < self.max_tx {
+                if !self.full() {
                     let tx = self.request_tx(r, packet.flow, smb1::smb1_command_string(command), false);
                     // The first generic transaction consumes the reply.
                     // Even a logged one-way parent stays in the lookup
@@ -740,6 +741,32 @@ impl State {
         Ok(())
     }
 
+    // When a complete delivery follows a gap the older transactions
+    // cannot keep waiting for that direction. The newest transaction
+    // can still span the next message. Files track their own ranges.
+    fn complete_after_gap(&mut self, dir: usize, packet: &mut files::Inspection<'_, impl Sink>)
+            -> io::Result<()> {
+        let newest = packet.flow.transactions;
+        let mut done = Vec::new();
+        let mut keep = |tx: &mut Value| {
+            if tx["id"].as_u64().is_none_or(|id| id >= newest) { return true }
+            tx["request_done"] = json!(true);
+            if dir == 1 { tx["response_done"] = json!(true); }
+            if tx["response_done"] != true { return true }
+            done.push(tx.take());
+            false
+        };
+        self.pending.retain(|_, (_, tx)| keep(tx));
+        self.outstanding.retain_mut(&mut keep);
+        self.pipes.complete_after_gap(keep);
+        done.sort_by_key(|tx| tx["id"].as_u64());
+        for tx in done {
+            packet.output.smb(Event { flow: packet.flow, number: packet.number, reverse: packet.reverse,
+                tx: &tx, rule: None, file: None })?;
+        }
+        Ok(())
+    }
+
     fn consume(&mut self, dir: usize, start: u64, mut data: &[u8],
                packet: &mut files::Inspection<'_, impl Sink>) -> io::Result<usize> {
         if self.stopped { return Ok(data.len()) }
@@ -776,6 +803,25 @@ impl State {
             }
             data = &data[used..];
         }
+        // After a hole, finish any known file range before looking
+        // for the next SMB message. Its four-byte NetBIOS header
+        // must be present, even when the signature itself survived.
+        if self.resync[dir] && !data.is_empty() {
+            loop {
+                let Ok((_, message)) = smb2_records::search_smb_record(data) else {
+                    // Keep the possible start of a split signature.
+                    return Ok(initial - data.len().min(3))
+                };
+                let offset = data.len() - message.len();
+                if offset >= 4 {
+                    data = &data[offset - 4..];
+                    self.resync[dir] = false;
+                    break
+                }
+                data = &message[4..];
+                if data.is_empty() { return Ok(initial) }
+            }
+        }
         // A successful partial file transfer claims exactly its
         // remaining file bytes. The next NBSS header can therefore
         // precede the end advertised by the original record.
@@ -790,6 +836,7 @@ impl State {
             }
             data = &data[end..];
         }
+        let before = data.len();
         while let Ok((rest, record)) = nbss_records::parse_nbss_record(data) {
             if let Some(frames) = self.frames.as_mut().filter(|_| record.is_valid()) {
                 frames.record(packet.flow, packet.rules, dir, start + (initial - data.len()) as u64,
@@ -845,6 +892,9 @@ impl State {
                 if self.stopped { return Ok(initial) }
             }
         }
+        if before != 0 && data.is_empty() && packet.flow.gap[dir] {
+            self.complete_after_gap(dir, packet)?;
+        }
         if data.len() >= 512 {
             if let Ok((_, record)) = nbss_records::parse_nbss_record_partial(data) {
                 if record.is_smb() {
@@ -876,15 +926,16 @@ impl State {
                                     start + (initial - data.len()) as u64, data, remaining);
                             }
                         }
-                        // The SMB2 parser hands a partial named-pipe
-                        // WRITE directly to RPC and consumes the slice.
-                        // Waiting for the whole NBSS record here would
-                        // present a different request to the parser.
-                        // Other pipes skip the remainder of this record
-                        // and resume at the next NBSS header as usual.
-                        if (r.version, r.command, dir) == (2, 9, 0) && self.files.pipe(&r) &&
-                                self.inspect_pipe(&r, packet)? {
-                            return Ok(initial)
+                        // RPC receives the available pipe data as a
+                        // single slice. For other SMB2 pipe READs the
+                        // parser simply skips to the next NBSS header.
+                        if matches!((r.version, r.command, dir), (2, 9, 0) | (2, 8, 1)) && self.files.pipe(&r) {
+                            if self.inspect_pipe(&r, packet)? { return Ok(initial) }
+                            if dir == 1 && self.frames.is_none() && rest.is_empty() && remaining != 0 {
+                                self.files.take_read(&r);
+                                self.file_tail[dir] = Some(files::Tail::skip_read(remaining));
+                                return Ok(initial)
+                            }
                         }
                     }
                 }
@@ -918,10 +969,16 @@ impl State {
             result?;
             // An ACK can confirm part of a hole in a file before it
             // reaches the next queued segment. Deliver just that part.
-            if let Some(tail) = &mut self.file_tail[dir] {
-                if let Some(gap) = ack.and_then(|n| stream.partial_gap(n)) {
-                    self.files.interrupt_file(dir, tail, gap);
-                    if tail.left() == 0 { self.file_tail[dir] = None; }
+            if let Some(edge) = ack.filter(|_| self.resync[dir] || self.file_tail[dir].is_some()) {
+                if self.resync[dir] && self.file_tail[dir].is_none() {
+                    stream.skip_incomplete(edge, 8);
+                }
+                if let Some(gap) = stream.partial_gap(edge) {
+                    if let Some(tail) = &mut self.file_tail[dir] {
+                        self.files.interrupt_file(dir, tail, gap);
+                        if tail.left() == 0 { self.file_tail[dir] = None; }
+                    }
+                    self.resync[dir] = true;
                     packet.flow.gap[dir] = true;
                     packet.flow.gap_count[dir] += 1;
                     break
@@ -950,6 +1007,7 @@ impl State {
                 Some((remaining, head))
             } else { None };
             let Some(missing) = stream.resume_line_gap(ack) else { break };
+            self.resync[dir] = true;
             packet.flow.gap[dir] = true;
             packet.flow.gap_count[dir] += 1;
             if let Some((length, head)) = prefix {
@@ -1072,12 +1130,20 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
         frames.extend_previews(dir, stream.consumed, stream.pending());
     }
     let number = Some(counts.packets);
-    if replay.inline || flow.session.asynchronous {
+    // An accepted reset delivers the sender's remaining bytes.
+    // Its ACK does not release a new response on the opposite side.
+    if replay.inline || flow.session.asynchronous || p.header[13] & 4 != 0 {
         state.inspect(flow, (dir, None), rules, counts, output, number)?;
     } else if p.header[13] & 0x14 == 0x10 {
         // Deliver the peer's acknowledged request first. It can close a
         // file before this segment confirms a hole in the READ response.
-        let gap = state.last_ack[dir].filter(|&ack| stream.acknowledged_gap(ack));
+        // A segment starting exactly at the old ACK can confirm a
+        // missing suffix for an open frame. Starting another record
+        // requires acknowledged bytes on the far side of the hole.
+        let gap = state.last_ack[dir].filter(|&ack| {
+            if state.frames.is_some() && state.partial_file[dir] { stream.acknowledged_gap(ack) }
+            else { stream.acknowledged_data_after_gap(ack) }
+        });
         let ack = u32::from_be_bytes(p.header[8..12].try_into().unwrap());
         state.last_ack[1 - dir] = Some(ack);
         state.inspect(flow, (1 - dir, Some(ack)), rules, counts, output, number)?;

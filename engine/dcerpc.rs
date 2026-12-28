@@ -258,6 +258,13 @@ impl State {
         self.calls.iter().rev().find(|tx| tx.call == id && !tx.complete[1])
     }
 
+    pub(crate) fn retire_pipe_call(&mut self, id: u32) {
+        if let Some(pos) = self.calls.iter().rposition(|tx| tx.call == id && !tx.complete[1]) {
+            let tx = self.calls.remove(pos).unwrap();
+            self.retained -= tx.retained();
+        }
+    }
+
     pub(crate) fn truncate_pipe_responses(&mut self) {
         self.calls.retain(|tx| {
             if !tx.complete[0] { return true }

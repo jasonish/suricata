@@ -40,6 +40,32 @@ fn transaction_cleanup() {
     assert_eq!((flow.transactions, counts.smb_errors), (9, 0));
 }
 
+#[test]
+fn response_gap_retires_only_older_requests() {
+    let mut flow = crate::legacy::established_tcp(445);
+    let mut state = State::new(Settings::load(&Default::default()).unwrap(), Budget::default(), false, false, Default::default());
+    let mut output = crate::legacy::Alerts::default();
+    let mut packet = files::Inspection { state_event: None, hooks: None, flow: &mut flow, rules: Default::default(),
+        output: &mut output, number: None, counts: &mut Stats::default(), reverse: false };
+    let mut offset = 0;
+    let mut bytes = hex::decode(REQUEST).unwrap();
+    // The configured transaction limit also applies to outstanding
+    // requests. Losing their responses can leave more than 128 open.
+    for id in 1..=130 {
+        bytes[28] = id;
+        assert_eq!(state.consume(0, offset, &bytes, &mut packet).unwrap(), bytes.len());
+        offset += bytes.len() as u64;
+    }
+    assert_eq!(state.pending.len(), 130);
+    state.complete_after_gap(0, &mut packet).unwrap();
+    assert_eq!(state.pending.len(), 130);
+    packet.reverse = true;
+    state.complete_after_gap(1, &mut packet).unwrap();
+    assert_eq!(state.pending.len(), 1);
+    assert_eq!(state.pending.values().next().unwrap().1["id"], 130);
+    assert_eq!(output.completed, (1..130).collect::<Vec<_>>());
+}
+
 const REQUEST: &str = concat!(
     "00000079fe534d4240000100000000000500e01e10000000000000000b00000000000000000000001072d29f36c20814",
     "000000000000000000000000000000000000000039000000020000000000000000000000000000000000000080000000",
