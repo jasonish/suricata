@@ -1,4 +1,5 @@
 use crate::rules::Action;
+use crate::workers::PacketTime;
 use crate::threshold::Decision;
 use crate::flow::{Flow, ParserPolicy, Policy, Table};
 use crate::{decode::{Packet, Protocol}, source::{Input, Source}, rules::Rule};
@@ -945,8 +946,8 @@ fn handle_parser_failure(flow: &mut Flow, packet: &Packet, reverse: bool, inner:
 #[derive(Default)]
 struct ReplayClock {
     ordered: Option<Box<crate::workers::Timeline>>,
-    current: Option<DateTime<Utc>>,
-    sampled: std::cell::Cell<Option<DateTime<Utc>>>,
+    current: Option<PacketTime>,
+    sampled: std::cell::Cell<Option<PacketTime>>,
     first_in_file: bool,
 }
 
@@ -958,7 +959,8 @@ impl ReplayClock {
         }
     }
 
-    fn observe(&mut self, time: DateTime<Utc>) {
+    fn observe(&mut self, stamp: impl Into<PacketTime>) {
+        let time = stamp.into();
         if self.current.is_none() || self.first_in_file {
             self.first_in_file = false;
             self.sampled.set(Some(time));
@@ -974,13 +976,13 @@ impl ReplayClock {
         }
     }
 
-    fn timestamp(&self) -> Option<DateTime<Utc>> {
+    fn timestamp(&self) -> Option<PacketTime> {
         let now = self.current?;
         let current = self.ordered.as_ref().map_or(now, |state| state.timestamp(now, std::time::Instant::now()));
         // The all-zero timestamp marks an unset packet clock. Reuse
         // the last sampled minimum for synthetic output only. Wire
         // events and flow endpoints keep their actual packet times.
-        if current != DateTime::UNIX_EPOCH { self.sampled.set(Some(current)); }
+        if current.time != DateTime::UNIX_EPOCH { self.sampled.set(Some(current)); }
         self.sampled.get().or(Some(current))
     }
 }
@@ -1043,7 +1045,9 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     counts.retired.start(&flow, counts.ips);
     if let Some(history) = &mut flow.payloads { history.retire(); }
     flow.app_alerts = Default::default();
-    flow.timeout_time = clock.timestamp().unwrap_or(flow.end);
+    let stamp = clock.timestamp().unwrap_or(PacketTime { time: flow.end, carry: flow.end_carry });
+    flow.timeout_time = stamp.time;
+    flow.timeout_carry = stamp.carry;
     if let Some(name) = flow.first_interface.take() { flow.interface = Some(name); }
     if flow.detection.upgrading() {
         for name in ["APPLAYER_UNEXPECTED_PROTOCOL", "APPLAYER_NO_TLS_AFTER_STARTTLS"] {
@@ -1687,8 +1691,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 reply.send(current).map_err(|_| anyhow::anyhow!("stats coordinator stopped"))?;
                 continue
             }
-            Input::Job(crate::workers::Job::Clock(time)) => {
-                clock.current = Some(time);
+            Input::Job(crate::workers::Job::Clock(stamp)) => {
+                clock.current = Some(stamp);
+                let time = stamp.time;
                 replay.ranges.tick(time);
                 sweep(time, None, &mut flows, &clock, &replay, control, &mut counts, output)?;
                 continue;
@@ -1763,7 +1768,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 filter.expire_bitmaps(time, &mut counts);
             }
         }
-        if !live && !worker { clock.observe(time); }
+        if !live && !worker { clock.observe(PacketTime { time, carry: ingress.timestamp_carry }); }
         counts.packets += 1;
         received += 1;
         let link = interface.map_or(link, |d| d.link);
@@ -2164,6 +2169,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let alerted_before = tracked.as_ref().is_some_and(|(flow, _)| flow.alerted);
             if let Some((flow, _)) = &mut tracked {
                 flow.packet_carry = ingress.timestamp_carry;
+                flow.timeout_carry = flow.packet_carry;
                 if flow.packet_carry && flow.packets.iter().sum::<u64>() == 1 { flow.capture_start_carry(); }
                 if flow.end == time { flow.end_carry = flow.packet_carry; }
             }
@@ -4187,18 +4193,29 @@ mod tests {
         clock.observe(tick(200));
         clock.observe(tick(400));
         clock.observe(epoch);
-        assert_eq!(clock.timestamp(), Some(tick(200)));
+        assert_eq!(clock.timestamp().map(|s| s.time), Some(tick(200)));
         clock.observe(tick(600));
-        assert_eq!(clock.timestamp(), Some(tick(600)));
+        assert_eq!(clock.timestamp().map(|s| s.time), Some(tick(600)));
         clock.observe(epoch);
-        assert_eq!(clock.timestamp(), Some(tick(600)));
+        assert_eq!(clock.timestamp().map(|s| s.time), Some(tick(600)));
         clock.first_in_file = true;
         clock.observe(epoch);
-        assert_eq!(clock.timestamp(), Some(epoch));
+        assert_eq!(clock.timestamp().map(|s| s.time), Some(epoch));
         clock.first_in_file = true;
         clock.observe(tick(800));
         clock.observe(epoch);
-        assert_eq!(clock.timestamp(), Some(tick(800)));
+        assert_eq!(clock.timestamp().map(|s| s.time), Some(tick(800)));
+    }
+
+    #[test]
+    fn timeout_at_epoch_reuses_the_raw_fraction_of_the_sample() {
+        let mut clock = ReplayClock::new(1);
+        let sample = PacketTime { time: DateTime::from_timestamp(3, 15_000).unwrap(), carry: true };
+        clock.observe(sample);
+        clock.observe(DateTime::UNIX_EPOCH);
+        assert_eq!(clock.timestamp(), Some(sample));
+        clock.observe(sample.time);
+        assert!(!clock.timestamp().unwrap().carry);
     }
 
     #[test]
@@ -4209,15 +4226,15 @@ mod tests {
         clock.observe(start);
         clock.observe(start + chrono::TimeDelta::seconds(5));
         clock.record(None, &table);
-        assert_eq!(clock.timestamp(), Some(start));
+        assert_eq!(clock.timestamp().map(|s| s.time), Some(start));
         let next = start + chrono::TimeDelta::microseconds(5_000_001);
         clock.observe(next);
         clock.record(None, &table);
-        assert_eq!(clock.timestamp(), Some(start + chrono::TimeDelta::seconds(5)));
+        assert_eq!(clock.timestamp().map(|s| s.time), Some(start + chrono::TimeDelta::seconds(5)));
         let mut single = ReplayClock::new(1);
         single.observe(start);
         single.observe(next);
-        assert_eq!(single.timestamp(), Some(next));
+        assert_eq!(single.timestamp(), Some(next.into()));
     }
 
     #[derive(Default)]

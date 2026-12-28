@@ -268,9 +268,13 @@ def application_windows(reference, rust, root):
         # both stream tails can also leave a pipelined request pending.
         missing = product(("http-sticky-start", "http-protocol-nodup"),
                           (root / "app-8kb.yaml",), (False, True), (None, empty))
+        # Reopened HTTP, with and without delivery of the first request.
+        # The expired flow also uses a raw PCAP fraction above 999999.
+        reopened = product(("transform-base64-7296",),
+                           (root / "app-4kb.yaml", root / "app-8kb.yaml"), (False, True), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
                        final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc,
-                       tails, clipped, missing)
+                       tails, clipped, missing, reopened)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

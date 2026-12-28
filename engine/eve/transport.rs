@@ -123,7 +123,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
     pub(super) fn encode_transport(&self, f: &Flow, tx_cnt: Option<u64>, age: i64,
                                    application: &Value) -> io::Result<FlowRecord> {
         let event = Final {
-            timestamp: timestamp(f.timeout_time), flow_id: f.public_id, event_type: "flow",
+            timestamp: f.timeout_timestamp(), flow_id: f.public_id, event_type: "flow",
             src_ip: format_ip(f.src, self.compress_ipv6), dest_ip: format_ip(f.dst, self.compress_ipv6),
             proto: f.proto.name(), ip_v: if f.src.is_ipv4() { 4 } else { 6 },
             flow: Totals {

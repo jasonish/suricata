@@ -111,6 +111,10 @@ fn http_progress(event: &mut Value, tx: suricata_htp::native::View<'_>) {
 }
 
 impl Flow {
+    fn timeout_timestamp(&self) -> String {
+        capture_time(self.timeout_time, self.timeout_carry)
+    }
+
     fn reverse_tuple(&self, event: &mut Value, compress: bool) {
         event["src_ip"] = json!(format_ip(self.dst, compress));
         event["dest_ip"] = json!(format_ip(self.src, compress));
@@ -155,7 +159,7 @@ impl Flow {
             // A timeout is a synthetic packet on the inner flow. The
             // encapsulating wire packet is no longer the event source.
             event["pkt_src"] = json!("stream (flow timeout)");
-            event["timestamp"] = json!(timestamp(self.timeout_time));
+            event["timestamp"] = json!(self.timeout_timestamp());
         } else if self.context.overlay.is_some() {
             overlay_metadata(&mut event, self.context, number.filter(|_| rule.is_some()), compress);
         } else if let (Some(_), Some((src, dst))) = (self.context.gre, self.context.tunnel) {
@@ -177,7 +181,7 @@ impl Flow {
         // Leave room for the packet and protocol fields appended by the
         // logger. Move formatted strings directly into the ordered maps.
         let mut event = Value::Object(serde_json::Map::with_capacity(18));
-        event["timestamp"] = if event_type == "flow" { timestamp(self.timeout_time) }
+        event["timestamp"] = if event_type == "flow" { self.timeout_timestamp() }
             else { capture_time(self.packet_time, self.packet_carry) }.into();
         event["flow_id"] = self.public_id.into();
         event["event_type"] = event_type.into();
@@ -1357,7 +1361,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         let mut event = flow.application("anomaly", number, None, false, self.compress_ipv6);
         if number.is_none() {
             self.timeout_cursor(flow, &mut event);
-            if !self.single { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+            if !self.single { event["timestamp"] = json!(flow.timeout_timestamp()); }
         }
         if let Some(wire) = wire {
             event["timestamp"] = json!(capture_time(wire.time, wire.ingress.timestamp_carry));
@@ -1909,7 +1913,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event["pkt_src"] = json!("stream (detect/log)");
             event["timestamp"] = json!(timestamp(time));
         } else if trace.packet.is_none() {
-            event["timestamp"] = json!(timestamp(flow.timeout_time));
+            event["timestamp"] = json!(flow.timeout_timestamp());
             if flow.reason == "shutdown" { event["pcap_cnt"] = json!(flow.last_packet); }
         }
         // A detect/log packet takes the original addresses and ports
@@ -2058,12 +2062,12 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event["pkt_src"] = json!("stream (detect/log)");
         }
         if number.is_none() && !self.single && matches!(proto, "mqtt" | "ssh") { event["timestamp"] = json!(capture_time(flow.start, flow.start_carry)); }
-        if matches!(proto, "tls" | "smb" | "smtp" | "nfs") && number.is_none() { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+        if matches!(proto, "tls" | "smb" | "smtp" | "nfs") && number.is_none() { event["timestamp"] = json!(flow.timeout_timestamp()); }
         if name.starts_with("APPLAYER_") && proto == "tls" {
             event["anomaly"] = json!({"app_proto":proto, "event": name, "type":"applayer", "layer":"proto_detect"});
             return self.write_event(&mut event);
         }
-        if proto == "unknown" && number.is_none() { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+        if proto == "unknown" && number.is_none() { event["timestamp"] = json!(flow.timeout_timestamp()); }
         if matches!(proto, "ldap" | "unknown") && name.starts_with("APPLAYER_") {
             event["anomaly"] = json!({"event": name, "type":"applayer", "layer":"proto_detect"});
             return self.write_event(&mut event);
@@ -2095,7 +2099,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if rule.is_none() && file.is_none() && !self.smb_types.accepts(tx) { return Ok(()) }
         let mut event = self.application_event(flow, "smb", number, rule, reverse);
         if number.is_none() {
-            event["timestamp"] = json!(timestamp(flow.timeout_time));
+            event["timestamp"] = json!(flow.timeout_timestamp());
             self.timeout_cursor(flow, &mut event);
         }
         self.community(&mut event, flow);
@@ -2196,7 +2200,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let mut event = self.application_event(flow, "nfs", number, rule, reverse);
         self.community(&mut event, flow);
         if number.is_none() {
-            event["timestamp"] = json!(timestamp(flow.timeout_time));
+            event["timestamp"] = json!(flow.timeout_timestamp());
             self.timeout_cursor(flow, &mut event);
         }
         if rule.is_some() {
@@ -2250,7 +2254,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if !item.rule.map_or(self.enip, |_| self.alerts) { return Ok(()) }
         let mut event = self.application_event(item.flow, "enip", item.number, item.rule, item.reverse);
         if item.number.is_none() {
-            event["timestamp"] = json!(timestamp(item.flow.timeout_time));
+            event["timestamp"] = json!(item.flow.timeout_timestamp());
             self.timeout_cursor(item.flow, &mut event);
         }
         self.community(&mut event, item.flow);
@@ -2274,7 +2278,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event["tx_id"] = json!(item.tx.id - 1);
             if rule.hook().is_some() && item.number.is_none() {
                 self.timeout_cursor(item.flow, &mut event);
-                event["timestamp"] = json!(timestamp(item.flow.timeout_time));
+                event["timestamp"] = json!(item.flow.timeout_timestamp());
             }
         }
         if item.rule.is_none() || self.metadata { event["modbus"] = item.tx.metadata()?; }
@@ -2294,7 +2298,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if !item.rule.map_or(self.dnp3, |_| self.alerts) { return Ok(()) }
         let mut event = self.application_event(item.flow, "dnp3", item.wire.map(|w| w.number), item.rule, !item.tx.is_request);
         self.community(&mut event, item.flow);
-        if item.wire.is_none() { event["timestamp"] = json!(timestamp(item.flow.timeout_time)); }
+        if item.wire.is_none() { event["timestamp"] = json!(item.flow.timeout_timestamp()); }
         if item.rule.is_some() {
             event["tx_id"] = json!(item.tx.tx_num - 1);
             if let Some(wire) = item.wire.filter(|_| self.packet) { packet_info(&mut event, wire.link, wire.frame); }
@@ -2368,7 +2372,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if !rule.map_or(self.krb, |_| self.alerts) { return Ok(()) }
         let mut event = self.application_event(flow, "krb5", number, rule, reverse);
         self.community(&mut event, flow);
-        if number.is_none() { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+        if number.is_none() { event["timestamp"] = json!(flow.timeout_timestamp()); }
         if rule.is_some() { event["tx_id"] = json!(tx.id); }
         else if reverse { flow.reverse_tuple(&mut event, self.compress_ipv6); }
         if rule.is_none() || self.metadata { event["krb5"] = tx.metadata(); }
@@ -2381,7 +2385,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let mut event = self.application_event(flow, "frame", number, rule, reverse);
         self.community(&mut event, flow);
         if reverse && rule.is_none() { flow.reverse_tuple(&mut event, self.compress_ipv6); }
-        if number.is_none() { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+        if number.is_none() { event["timestamp"] = json!(flow.timeout_timestamp()); }
         event["app_proto"] = json!(protocol);
         // IMAP may include acknowledged bytes beyond the first gap
         // in an open line. Its preview is already limited at the ACK.
@@ -2451,7 +2455,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if !rule.map_or(self.websocket, |_| self.alerts) { return Ok(()) }
         let mut event = self.application_event(flow, "websocket", number, rule, reverse);
         self.community(&mut event, flow);
-        if number.is_none() { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+        if number.is_none() { event["timestamp"] = json!(flow.timeout_timestamp()); }
         if let Some(rule) = rule {
             if number.is_none() && rule.hook().is_some() { self.timeout_cursor(flow, &mut event); }
             event["app_proto_orig"] = json!("http");
@@ -2477,7 +2481,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             self.timeout_cursor(flow, &mut event);
         }
         self.community(&mut event, flow);
-        if number.is_none() { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+        if number.is_none() { event["timestamp"] = json!(flow.timeout_timestamp()); }
         if rule.is_some() { event["tx_id"] = json!(tx.id); }
         if rule.is_none() || self.metadata { event["pop3"] = tx.metadata(); }
         self.write_event(&mut event)
@@ -2492,7 +2496,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event.as_object_mut().unwrap().remove("pcap_cnt");
         }
         self.community(&mut event, flow);
-        if number.is_none() { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+        if number.is_none() { event["timestamp"] = json!(flow.timeout_timestamp()); }
         if rule.is_some() { event["tx_id"] = json!(tx.id); }
         else if reverse { flow.reverse_tuple(&mut event, self.compress_ipv6); }
         if rule.is_none() || self.metadata { event["ike"] = item.metadata(rule.is_some() || self.ike_extended)?; }
@@ -2553,7 +2557,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         }
         if let Some(name) = rule.and_then(|r| r.sip_frame()) {
             if number.is_none() {
-                event["timestamp"] = json!(timestamp(flow.timeout_time));
+                event["timestamp"] = json!(flow.timeout_timestamp());
                 self.timeout_cursor(flow, &mut event);
             }
             event["frame"] = application_frame_json(flow, tx.view(name).unwrap(), reverse);
@@ -2593,7 +2597,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if transition && (!tunneled || number.is_none()) {
             event["pkt_src"] = json!("stream (detect/log)");
         } else if number.is_none() && event["pkt_src"] == "stream (flow timeout)" {
-            event["timestamp"] = json!(timestamp(flow.timeout_time));
+            event["timestamp"] = json!(flow.timeout_timestamp());
         }
         if let Some(f) = frame {
             event["frame"] = application_frame_json(flow, crate::frames::Frame { kind: f.name, id: f.id,
@@ -2657,7 +2661,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             // In single mode the EOF packet inherits the capture cursor.
             // Worker threads have no packet number on a timeout.
             self.timeout_cursor(flow, &mut event);
-            event["timestamp"] = json!(timestamp(flow.timeout_time));
+            event["timestamp"] = json!(flow.timeout_timestamp());
             event["pkt_src"] = json!("stream (flow timeout)");
             if self.packet { timeout::log(&mut event, flow, reverse); }
         }
@@ -2761,7 +2765,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let crate::tls::Event { flow, state, number, trigger, alert, blocked } = item;
         if (alert.is_some() && !self.alerts) || (alert.is_none() && !self.tls) { return Ok(()) }
         let mut event = self.application_event(flow, "tls", number, alert.map(|a| a.0), alert.is_some_and(|a| a.1 == 1));
-        if number.is_none() && !self.single && !flow.bypassed { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+        if number.is_none() && !self.single && !flow.bypassed { event["timestamp"] = json!(flow.timeout_timestamp()); }
         if number.is_none() && flow.bypassed { event["pkt_src"] = json!("stream (detect/log)"); }
         else if number.is_none() && alert.is_some_and(|(rule, _)| rule.plain_hook()) {
             self.timeout_cursor(flow, &mut event);
@@ -2843,7 +2847,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event["timestamp"] = json!(capture_time(flow.packet_time, flow.packet_carry));
             if alert.is_some() { event["app_proto_expected"] = json!("tls"); }
         } else if number.is_none() && alert.is_some_and(|(r, _)| r.hook().is_some()) {
-            event["timestamp"] = json!(timestamp(flow.timeout_time));
+            event["timestamp"] = json!(flow.timeout_timestamp());
             self.timeout_cursor(flow, &mut event);
         } else if number.is_none() && !self.single && !tx.failed { event["timestamp"] = json!(capture_time(flow.start, flow.start_carry)); }
         event["ftp"] = tx.metadata();
@@ -2867,7 +2871,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         self.community(&mut event, flow);
         if number.is_none() {
             if flow.protocol_switching { event["pkt_src"] = json!("stream (detect/log)"); }
-            else { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+            else { event["timestamp"] = json!(flow.timeout_timestamp()); }
         }
         if frame.reverse { flow.reverse_tuple(&mut event, self.compress_ipv6); }
         event["app_proto"] = json!("smtp");
@@ -2883,7 +2887,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 flow.detection.smtp_mismatch()) {
             flow.detection.metadata(&mut event);
         }
-        if number.is_none() && !state.upgrading() { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+        if number.is_none() && !state.upgrading() { event["timestamp"] = json!(flow.timeout_timestamp()); }
         if state.upgrading() {
             event["pkt_src"] = json!("stream (detect/log)");
             if alert.is_some() { event["app_proto_expected"] = json!("tls"); }
@@ -2932,7 +2936,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             alert.is_some_and(|(rule, _)| rule.header.doh2);
         let proto = if is_doh2 { "doh2" } else { "http2" };
         let mut event = self.application_event(flow, proto, number, alert.map(|a| a.0), alert.is_some_and(|a| a.1));
-        if number.is_none() && !self.single { event["timestamp"] = json!(timestamp(flow.timeout_time)); }
+        if number.is_none() && !self.single { event["timestamp"] = json!(flow.timeout_timestamp()); }
         self.community(&mut event, flow);
         event["http"] = tx.metadata();
         if number.is_none() && alert.is_some_and(|(rule, _)| rule.plain_hook()) {
@@ -3006,7 +3010,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let mut event = self.application_event(flow, "http", number, rule, reverse);
         if number.is_none() && (flow.detection.failed_change.is_some() ||
                 (!crate::http::h2c(tx) && !crate::http::websocket_upgrade(tx))) {
-            event["timestamp"] = json!(timestamp(flow.timeout_time));
+            event["timestamp"] = json!(flow.timeout_timestamp());
         }
         self.community(&mut event, flow);
         if let Some(rule) = rule {
@@ -3057,7 +3061,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         event["tx_id"] = json!(id);
         if number.is_none() && crate::http::connected(tx) {
             event["pkt_src"] = json!("stream (detect/log)");
-            event["timestamp"] = json!(if flow.protocol_switching { capture_time(flow.packet_time, flow.packet_carry) } else { timestamp(flow.timeout_time) });
+            event["timestamp"] = json!(if flow.protocol_switching { capture_time(flow.packet_time, flow.packet_carry) } else { flow.timeout_timestamp() });
         }
         if number.is_none() && crate::http::websocket_upgrade(tx) {
             event["pkt_src"] = json!("stream (detect/log)");
@@ -3141,7 +3145,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if rule.dns_frame {
             self.log_payload(&mut event, &[], Some((flow, reverse)));
             self.timeout_cursor(flow, &mut event);
-            event["timestamp"] = json!(timestamp(flow.timeout_time));
+            event["timestamp"] = json!(flow.timeout_timestamp());
             event["tx_id"] = json!(id + 1);
             event["frame"] = msg.metadata(Some((flow, reverse)), id);
             if let Some(log) = &msg.next_log { event[msg.kind.name()] = log.clone(); }
@@ -3150,7 +3154,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         }
         if rule.hook().is_some() {
             self.timeout_cursor(flow, &mut event);
-            event["timestamp"] = json!(timestamp(flow.timeout_time));
+            event["timestamp"] = json!(flow.timeout_timestamp());
         } else {
             event["timestamp"] = json!(capture_time(flow.start, flow.start_carry));
         }
@@ -3311,7 +3315,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let proto = alert.hook.split_once(':').unwrap().0;
         let mut event = alert.flow.application(proto, alert.number, Some(alert.rule), alert.reverse, self.compress_ipv6);
         if alert.flow.firewall.timeout {
-            event["timestamp"] = json!(timestamp(alert.flow.timeout_time));
+            event["timestamp"] = json!(alert.flow.timeout_timestamp());
             self.timeout_cursor(alert.flow, &mut event);
         } else if alert.number.is_none() { event["pkt_src"] = json!("stream (detect/log)"); }
         self.community(&mut event, alert.flow);

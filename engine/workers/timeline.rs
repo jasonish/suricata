@@ -5,16 +5,28 @@ use std::time::{Duration, Instant};
 
 const STALE: Duration = Duration::from_secs(5);
 
+// Arithmetic uses a normalized instant. Keep the PCAP fraction with
+// its sample as the minimum changes queues, including across a barrier.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct PacketTime {
+    pub time: DateTime<Utc>,
+    pub carry: bool,
+}
+
+impl From<DateTime<Utc>> for PacketTime {
+    fn from(time: DateTime<Utc>) -> Self { Self { time, carry: false } }
+}
+
 #[derive(Clone, Copy)]
 struct Stamp {
-    packet: DateTime<Utc>,
+    packet: PacketTime,
     touched: Option<Instant>,
 }
 
 pub(crate) struct Timeline {
     workers: Vec<Option<Stamp>>,
     next: usize,
-    last: Option<DateTime<Utc>>,
+    last: Option<PacketTime>,
 }
 
 impl Timeline {
@@ -22,7 +34,7 @@ impl Timeline {
         Self { workers: vec![None; workers], next: 0, last: None }
     }
 
-    pub(crate) fn initialize(&mut self, first: DateTime<Utc>) {
+    pub(crate) fn initialize(&mut self, first: PacketTime) {
         self.last = None;
         self.next = 0;
         self.workers.fill(Some(Stamp { packet: first, touched: None }));
@@ -37,21 +49,21 @@ impl Timeline {
         index
     }
 
-    pub(crate) fn record(&mut self, worker: usize, packet: DateTime<Utc>, now: Instant) {
+    pub(crate) fn record(&mut self, worker: usize, packet: PacketTime, now: Instant) {
         self.workers[worker] = Some(Stamp { packet, touched: Some(now) });
     }
 
-    pub(super) fn minimum(&mut self, ceiling: DateTime<Utc>, now: Instant) -> DateTime<Utc> {
+    pub(super) fn minimum(&mut self, ceiling: PacketTime, now: Instant) -> PacketTime {
         let current = self.timestamp(ceiling, now);
         self.last = Some(current);
         current
     }
 
-    pub(crate) fn timestamp(&self, ceiling: DateTime<Utc>, now: Instant) -> DateTime<Utc> {
+    pub(crate) fn timestamp(&self, ceiling: PacketTime, now: Instant) -> PacketTime {
         // TmThreadsGetMinimalTimestamp uses an all-zero SCTime_t as
         // its unset marker. A capture starting at the epoch must not
         // leave idle queues pinning the clock after the first packet.
-        let stamps = self.workers.iter().flatten().filter(|s| s.packet != DateTime::UNIX_EPOCH);
+        let stamps = self.workers.iter().flatten().filter(|s| s.packet.time != DateTime::UNIX_EPOCH);
         let newest = stamps.clone().map(|s| s.packet).max().unwrap_or(ceiling).max(ceiling);
         let mut active = None;
         let mut fallback = None;
@@ -59,7 +71,7 @@ impl Timeline {
             // Unused queues must not pin the replay clock on a fast machine.
             // A queue receiving packets may lag in packet time indefinitely.
             let sleeping = match stamp.touched {
-                None if (newest - stamp.packet) > chrono::TimeDelta::seconds(STALE.as_secs() as i64) => continue,
+                None if (newest.time - stamp.packet.time) > chrono::TimeDelta::seconds(STALE.as_secs() as i64) => continue,
                 None => false,
                 Some(t) => now.saturating_duration_since(t) > STALE,
             };
@@ -73,7 +85,7 @@ impl Timeline {
         // packet time in both cases. A zero stamp does not provide
         // a ceiling. Otherwise never expire past an incoming frame.
         let time = active.or(fallback).or(self.last).unwrap_or(ceiling);
-        if ceiling == DateTime::UNIX_EPOCH { time } else { time.min(ceiling) }
+        if ceiling.time == DateTime::UNIX_EPOCH { time } else { time.min(ceiling) }
     }
 }
 
@@ -94,8 +106,8 @@ mod tests {
         assert_eq!(clock.route(None), 0);
     }
 
-    fn at(seconds: i64) -> DateTime<Utc> {
-        DateTime::from_timestamp(seconds, 0).unwrap()
+    fn at(seconds: i64) -> PacketTime {
+        DateTime::from_timestamp(seconds, 0).unwrap().into()
     }
 
     #[test]
@@ -105,11 +117,25 @@ mod tests {
         clock.initialize(at(0));
         clock.record(0, at(0), now);
         assert_eq!(clock.minimum(at(0), now), at(0));
-        let tick = at(0) + chrono::TimeDelta::microseconds(1);
+        let tick = (at(0).time + chrono::TimeDelta::microseconds(1)).into();
         clock.record(1, tick, now);
         assert_eq!(clock.minimum(at(1), now), tick);
         clock.record(1, at(2), now);
         assert_eq!(clock.minimum(at(2), now), at(2));
+    }
+
+    #[test]
+    fn minimum_keeps_the_selected_queues_capture_fraction() {
+        let now = Instant::now();
+        let mut clock = Timeline::new(2);
+        let raw = PacketTime { time: at(12).time, carry: true };
+        clock.initialize(at(10));
+        clock.record(0, raw, now);
+        assert_eq!(clock.minimum(at(13), now), at(10));
+        clock.record(1, at(13), now);
+        assert_eq!(clock.minimum(at(13), now), raw);
+        clock.record(0, at(15), now);
+        assert_eq!(clock.minimum(at(15), now), at(13));
     }
 
     #[test]

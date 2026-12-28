@@ -609,7 +609,7 @@ pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut 
             flow.protocol_switching = true;
             let packet = (flow.packet_time, flow.packet_carry);
             flow.packet_time = flow.timeout_time;
-            flow.packet_carry = false;
+            flow.packet_carry = flow.timeout_carry;
             crate::frames::emit_stream(flow, 1, crate::frames::End::Timeout, rules.rules, counts, output)?;
             state.emit(flow, Some(1), None, rules, counts, output)?;
             output.complete_packet()?;

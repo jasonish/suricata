@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · PCAP fractions on timeout events
+
+- v2619–2620. Keep the original microsecond carry with the minimum
+  packet time across the single and AutoFP replay clocks. Flow records
+  and synthetic application events format the selected fraction. Eight
+  more pressure pairs cover both reset paths in transform-base64-7296.
+- Passed 5,118 tests and strict Clippy. Matched 264 records on those
+  pairs, four AutoFP replays, 632 conditional PCAP pairs and 155 flow
+  configuration reports. Check TCP reset state on lost tails next.
+
 ### 2026-12-27 · HTTP parser EOF and file lengths
 
 - v2616–2618. Keep response EOF separate from TCP closure on reset.

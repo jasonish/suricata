@@ -4842,3 +4842,17 @@ file events, with a flow timestamp still differing. Capture 260 and
 the mixed HTTP workloads 1123 and 1124 still have packet source
 differences under pressure. The workspace passed 5,116 tests and
 strict Clippy.
+
+### PCAP fractions on timeout events · 2026-12-27
+
+The single-thread and AutoFP clocks now carry both a normalized instant
+and the PCAP fraction flag. A zero timestamp reuses the full selected
+sample until the next file. Neither packet time arithmetic nor the
+record comparator changes. All eight transform-base64-7296 pressure
+pairs matched (264 records) with 4 and 8 KiB, both modes and both rule
+profiles. check_segment_pool.py now includes 2,362 application pairs.
+v2620 passed 5,118 tests and strict Clippy. The v2619 executable passed
+the four-worker PCAP checks, 632 conditional PCAP pairs (7,021 records),
+155 startup reports and 123 tcp.session declarations (1,078 alerts).
+This check does not eliminate clock differences from flow expiration
+or timing variance on repeated replays.

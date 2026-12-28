@@ -92,7 +92,7 @@ impl Frame {
 
 pub enum Job {
     Frame { time: DateTime<Utc>, number: u64, bytes: Frame, reassembled: Option<Box<crate::decode::Context>>, validate: bool, ingress: crate::decoder_events::Ingress, interface: Option<Arc<crate::source::Interface>>, verdict: crate::verdict::Pending },
-    Clock(DateTime<Utc>),
+    Clock(PacketTime),
     Link(u32),
     Fence(SyncSender<u64>),
     Sample(SyncSender<Stats>),
@@ -229,7 +229,7 @@ fn send(queue: &SyncSender<Job>, job: Job) -> Result<()> {
 mod ftp;
 pub(crate) mod scheduler;
 mod timeline;
-pub(crate) use timeline::Timeline;
+pub(crate) use timeline::{PacketTime, Timeline};
 
 // A sample request follows prior frame and clock messages. Each worker
 // replies without draining or moving its active flows. Separate reply queues
@@ -323,7 +323,7 @@ impl Coordinator<'_> {
         if tick {
             let now = Utc::now();
             self.transfers.flush(&self.queues, now.timestamp())?;
-            for q in &self.queues { send(q, Job::Clock(now))?; }
+            for q in &self.queues { send(q, Job::Clock(now.into()))?; }
             self.next_tick = std::time::Instant::now() + std::time::Duration::from_secs(1);
         }
         let due = check && self.schedule.due();
@@ -350,6 +350,7 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
     let sample_checksums = policy.sample_checksums && verify;
     let mut sample = crate::decode::ChecksumSample::new(sample_checksums);
     let mut last = None;
+    let mut last_carry = false;
     let mut times = Timeline::new(coordinator.queues.len());
     let mut first_in_file = true;
     // One buffer per queued frame plus one for the dispatcher and one
@@ -423,13 +424,15 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
         }
         let link = interface.as_ref().map_or(link, |d| d.link);
         let device = interface.as_ref().map_or(0, |d| d.tracking);
+        let stamp = PacketTime { time, carry: ingress.timestamp_carry };
+        last_carry = stamp.carry;
         if !live && (first_in_file || last.is_some_and(|prev: DateTime<Utc>| time.timestamp() > prev.timestamp())) {
             if first_in_file {
-                times.initialize(time);
+                times.initialize(stamp);
                 first_in_file = false;
             }
             coordinator.transfers.flush(queues, time.timestamp())?;
-            let current = times.minimum(time, std::time::Instant::now());
+            let current = times.minimum(stamp, std::time::Instant::now());
             for q in &coordinator.queues { send(q, Job::Clock(current))?; }
         }
         last = Some(time);
@@ -496,14 +499,14 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
                     // IP-in-IP envelopes belong to the same worker as
                     // their tunnel children.
                     if nested.is_none() && piece.is_ok_and(|p| p.ip_tunnel()) {
-                        if !live { times.record(0, time, std::time::Instant::now()); }
+                        if !live { times.record(0, stamp, std::time::Instant::now()); }
                         send(&queues[0], Job::Frame { time, number: counts.packets, bytes: Frame::copy(&buffers, 0, direct, frame, &pending)?,
                             reassembled: None, validate: verify, ingress, interface, verdict: std::mem::take(&mut pending) })?;
                         continue 'capture
                     }
                     if !live {
                         let queue = times.route(None);
-                        times.record(queue, time, std::time::Instant::now());
+                        times.record(queue, stamp, std::time::Instant::now());
                     }
                     let index = usize::from(name == "ipv6.fragment");
                     // Only completed datagrams reach a flow worker. Count
@@ -569,7 +572,7 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
             Err(_) => (None, None, None),
         };
         let owner = times.route(key);
-        if !live { times.record(owner, time, std::time::Instant::now()); }
+        if !live { times.record(owner, stamp, std::time::Instant::now()); }
         let bytes = match bytes {
             Some(packet) => Frame::Owned(packet),
             None => Frame::copy(&buffers, owner, direct, frame, &pending)?,
@@ -582,7 +585,9 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
     }
     if let Some(end) = last {
         coordinator.transfers.flush(&coordinator.queues, end.timestamp())?;
-        let current = if live { Utc::now() } else { times.minimum(end, std::time::Instant::now()) };
+        let current = if live { Utc::now().into() } else {
+            times.minimum(PacketTime { time: end, carry: last_carry }, std::time::Instant::now())
+        };
         for q in &coordinator.queues { send(q, Job::Clock(current))?; }
     }
     capture.sample(&mut counts.capture);
@@ -774,8 +779,8 @@ mod tests {
 
     #[test]
     fn minimum_excludes_idle_workers_only_after_the_stale_interval() {
-        let start = DateTime::UNIX_EPOCH + chrono::TimeDelta::seconds(1);
-        let at = |s| start + chrono::TimeDelta::seconds(s);
+        let start = PacketTime::from(DateTime::UNIX_EPOCH + chrono::TimeDelta::seconds(1));
+        let at = |s| PacketTime::from(start.time + chrono::TimeDelta::seconds(s));
         let mut times = Timeline::new(2);
         times.initialize(start);
         let now = std::time::Instant::now();
