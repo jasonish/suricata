@@ -2823,7 +2823,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let mut event = self.application_event(flow, "tls", number, alert.map(|a| a.0), alert.is_some_and(|a| a.1 == 1));
         if number.is_none() && !self.single && !flow.bypassed { event["timestamp"] = json!(flow.timeout_timestamp()); }
         if number.is_none() && flow.bypassed { event["pkt_src"] = json!("stream (detect/log)"); }
-        else if number.is_none() && alert.is_some_and(|(rule, _)| rule.plain_hook()) {
+        else if number.is_none() && alert.is_some_and(|(rule, _)| rule.hook().is_some()) {
             self.timeout_cursor(flow, &mut event);
         }
         self.community(&mut event, flow);
@@ -2988,8 +2988,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let crate::http2::Event { flow, tx, number, frame, file, alert, .. } = item;
         if (alert.is_some() && !self.alerts) || (alert.is_none() && !self.http2 && !self.files && self.doh2.is_none()) { return Ok(()) }
         let dns = tx.dns();
-        let is_doh2 = item.doh2 || dns.is_some() || flow.detection.name() == Some("doh2") ||
-            alert.is_some_and(|(rule, _)| rule.header.doh2);
+        let is_doh2 = item.doh2 || dns.is_some() || flow.detection.name() == Some("doh2");
         let proto = if is_doh2 { "doh2" } else { "http2" };
         let mut event = self.application_event(flow, proto, number, alert.map(|a| a.0), alert.is_some_and(|a| a.1));
         if number.is_none() && !self.single { event["timestamp"] = json!(flow.timeout_timestamp()); }

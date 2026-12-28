@@ -78,24 +78,29 @@ def mqtt(programs, root):
 def detection(programs, root, app, samples, fields, *, logger=None):
     # Compare the same transaction buffers in ordinary detection,
     # including alerts deferred until the final stream packet.
-    rules = root / "detection.rules"
-    rules.write_text("".join(f"alert {app} any any -> any any ({field}; sid:{i};)\n"
-                             for i, field in enumerate(fields, 1)))
+    source = "".join(f"alert {app} any any -> any any ({field}; sid:{i};)\n"
+                     for i, field in enumerate(fields, 1))
+    options = ("--set", f"app-layer.protocols.{app}.enabled=yes")
+    detection_cases(programs, root, app, ((sample, source) for sample in samples), options, logger)
+
+
+def detection_cases(programs, root, app, cases, options, logger=None):
     config = root / "detection.yaml"
     base = debug_config()
     if logger:
         base = base.replace("        - flow\n", f"        - {logger}\n        - flow\n")
     config.write_text(base)
-    total = size = 0
-    for index, capture in enumerate(samples):
+    total = size = count = 0
+    for index, (capture, source) in enumerate(cases):
+        rules = root / f"detection{index}.rules"
+        rules.write_text(source)
         for inline in (False, True):
             paths = []
             for side, prog in enumerate(programs):
                 out = root / f"det{index}.{int(inline)}.{side}"
                 out.mkdir()
                 args = [prog, "-c", config, "-l", out, "--runmode=single", "-k", "none", "--no-random",
-                        "--init-errors-fatal", "-r", TESTS / capture, "-S", rules,
-                        "--set", f"app-layer.protocols.{app}.enabled=yes"]
+                        "--init-errors-fatal", "-r", TESTS / capture, "-S", rules, *options]
                 if inline:
                     args.append("--simulate-ips")
                 with (out / "log").open("wb") as log:
@@ -104,7 +109,8 @@ def detection(programs, root, app, samples, fields, *, logger=None):
             records, length = compare_logs(paths, capture, index)
             total += records
             size += length
-    print(f"Matched {len(samples) * 2} {app} detection profiles, {total} EVE records, counters and "
+            count += 1
+    print(f"Matched {count} {app} detection profiles, {total} EVE records, counters and "
           f"{size} text log bytes", flush=True)
 
 
@@ -809,6 +815,31 @@ def http2_conditions(programs, root):
                         yield from policies(sample, app, f"{kind}:{side}_{stage}", condition)
 
     options = ("--set", "app-layer.protocols.http2.enabled=yes", "--set", "app-layer.protocols.doh2.enabled=yes")
+    def alerts():
+        for sample in ordinary + dns:
+            for app in ("http2", "doh2"):
+                tests = fields + messages if sample in dns and app == "doh2" else fields
+                yield sample, "".join(
+                    f"alert {app}:{hook} any any -> any any ({field}; sid:{sid};)\n"
+                    for sid, (hook, field) in enumerate(tests, 101)
+                )
+
+        # The two request-side lists share a file cursor. Exercise
+        # pattern hits and misses, scalar inspection, and opposite
+        # signature orders on segmented bodies and DoH2 POSTs.
+        for sample in (ordinary[1], dns[1]):
+            for left, right in (
+                ("bsize:>0", "bsize:>0"),
+                ('content:"no-such-marker"', "bsize:>0"),
+                ("bsize:>0", 'content:"HTTP2MARKERABCD1"'),
+                ('content:"HTTP2MARKERABCD1"', 'content:"no-such-marker"'),
+            ):
+                for first, second in ((101, 102), (102, 101)):
+                    rule = "alert http2:stream:request_data any any -> any any"
+                    yield sample, (f"{rule} (http.request_body; {left}; sid:{first};)\n"
+                                   f"{rule} (file.data; {right}; sid:{second};)\n")
+
+    detection_cases(programs, path, "HTTP/2 and DoH2", alerts(), options)
     check_profiles(programs, path, cases(), "HTTP/2 and DoH2 conditions", options=options)
 
 

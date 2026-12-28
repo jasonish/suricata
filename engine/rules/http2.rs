@@ -152,6 +152,17 @@ impl Rule {
             buffer: Buffer::Http(Http::HeaderName), .. })))
     }
 
+    pub(super) fn h2_request_buffer(&self) -> Option<Http> {
+        if !self.header.http || self.header.http_version == Some(1) || self.app_payload { return None }
+        self.conditions.iter().find_map(|test| match test {
+            Condition::Content(Content { buffer: Buffer::Http(field), .. }) |
+            Condition::BufferSize(field, ..) | Condition::HttpAbsent(field) |
+            Condition::Dataset(Buffer::Http(field), _) | Condition::Entropy(Buffer::Http(field), _)
+                if matches!(field, Http::RequestBody | Http::Upload) => Some(*field),
+            _ => None,
+        })
+    }
+
     pub(crate) fn h2_file_properties(&self) -> bool {
         self.conditions.iter().any(|test| matches!(test, Condition::FileSize(..) | Condition::FileHash(_)))
     }

@@ -1073,7 +1073,10 @@ impl State {
                         rule.hook() == Some(tx.sides[dir].progress);
                     if hook && ((!updated && !retry) || (tx.stream == 0 && tx.origin != dir) ||
                             (rule.header.doh2 && tx.sides[dir].dns.is_none())) { continue }
-                    if !hook && empty && (delivery.is_none_or(|v| !v.can_start) || !rule.h2_started()) &&
+                    if self.inline && rule.h2_complete() && !hook_delivery { continue }
+                    let can_start = delivery.map_or(self.inline && eof_dir.is_some() && !tx.complete(),
+                        |v| v.can_start || v.end_ack);
+                    if !hook && empty && !(can_start && rule.h2_started()) &&
                             (tx.sides[1 - dir].events.is_empty() || !rule.h2_event()) { continue }
                     if delivery.is_none() && !self.flushed[dir] && rule.h2_complete() { continue }
                     if rule.header.paired && (tx.sides[1 - dir].progress == 0 ||

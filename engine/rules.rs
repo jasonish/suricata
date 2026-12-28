@@ -4888,7 +4888,8 @@ impl Rule {
             Condition::FileSize(reverse, cmp) => {
                 let target = reverse.map_or(dir, usize::from);
                 let side = &tx.sides[target];
-                (self.header.paired || target == dir) && side.length > 0 && cmp.matches(side.length as u64)
+                (self.header.paired || target == dir) && (self.h2_global.is_none() || side.file_closed()) &&
+                    side.length > 0 && cmp.matches(side.length as u64)
             }
             Condition::Dataset(Buffer::Http(crate::http::Buffer::ResponseBody), test) if object.is_some() =>
                 object.is_some_and(|file| test.matches(file)),

@@ -39,6 +39,7 @@ pub(super) struct Index {
     fields: Fields<Field>,
     body_always: Vec<u64>,
     bodies: Fields<Field>,
+    uploads: Vec<usize>,
     magic: Vec<usize>,
     hashes: FileHashes,
     frames: bool,
@@ -110,6 +111,8 @@ impl Index {
             // response inspection. DNS can also be reached via DoH2.
             endpoints: super::endpoints::Table::build(rules, |r|
                 r.header.http && !r.header.paired && r.header.dns.is_none()),
+            uploads: rules.iter().enumerate().filter_map(|(rank, rule)|
+                rule.h2_request_buffer().map(|_| rank)).collect(),
             magic: rules.iter().enumerate().filter_map(|(i, r)|
                 (r.header.http && r.magic_file.is_some()).then_some(i)).collect(),
             hashes: FileHashes::for_rules(http()),
@@ -224,6 +227,23 @@ impl<'a> Selection<'a> {
         self.matching(mask)
     }
 
+    // HTTP/2 exposes the same request bytes through http.request_body
+    // and file.data. The two lists cache separate buffers but share
+    // the file cursor. A pattern prefilter consumes the bytes before
+    // a scalar inspection. When both prefilter, HTTP runs first.
+    fn h2_request_list(self, flow: &crate::flow::Flow) -> Option<Field> {
+        let ranks = self.http_index().map(|i| i.uploads.as_slice());
+        if ranks.is_some_and(|r| r.len() < 2) { return None }
+        self.ranked(ranks).filter_map(|(rank, rule)| {
+            let field = rule.h2_request_buffer()?;
+            if !rule.header.flow_matches(flow, false) { return None }
+            let order = if super::pattern(rule).is_some_and(|c| c.buffer == Buffer::Http(field)) {
+                usize::from(field == Field::Upload)
+            } else { 2 };
+            Some(((order, rank), field))
+        }).min_by_key(|&(key, _)| key).map(|(_, field)| field)
+    }
+
     pub(crate) fn http2<'s>(self, tx: &crate::http2::Transaction, dir: usize,
                             flow: &crate::flow::Flow, scratch: &'s mut Vec<u64>)
             -> impl Iterator<Item = (usize, &'a Rule)> + 's where 'a: 's {
@@ -232,7 +252,9 @@ impl<'a> Selection<'a> {
             // collect all hits unless the search needs a scalar retry.
             !tx.sides[dir].matches(field, dir, tx.stream, |bytes| !search(bytes))
         }, |_| true));
-        self.matching(mask)
+        let request = if dir == 0 && tx.sides[0].length > 0 { self.h2_request_list(flow) } else { None };
+        self.matching(mask).filter(move |(_, rule)|
+            request.is_none_or(|list| rule.h2_request_buffer().is_none_or(|field| field == list)))
     }
 
     pub(crate) fn http_magic(self, port: u16, reverse: bool, version: u8) -> Option<Arc<str>> {
