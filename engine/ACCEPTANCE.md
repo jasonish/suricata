@@ -5771,3 +5771,21 @@ in the scratch directory because their prerequisite checks
 `src/output-json-alert.c`. With that reference file linked, the full
 14-case metadata group and paired application counters passed. All 5,180
 tests and Clippy with warnings denied passed.
+
+### Inspect local DNS and DHT messages at firewall hooks · 2026-12-28
+
+Linux v2844 compared the optimized binary with the 1699232e2e C build.
+Both rejected the same 72 of 120 firewall declarations, with matching
+keyword warnings, direction conflicts and progress diagnostics. Nine
+existing captures covered regular and multicast DNS, LLMNR over TCP and
+UDP and BitTorrent DHT. The two builds agreed on all 160 firewall.json
+reports, 1,729 EVE records, transaction and flow associations and selected
+alert, decoder, application and IPS counters. The profiles include
+explicit and inherited hook policies and both choices of packet action.
+
+The ten selected SV groups passed all 594 cases and record checks. An
+additional attempt to invoke alert-queue as a group found no case list.
+It is a separate script in verify.sh. All 5,180 Cargo tests and Clippy
+passed. A separate text comparison identified missing firewall messages
+in fast.log and alert-debug.log and a packet filter ordering difference
+when the filter was combined with default application policies.

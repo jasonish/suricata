@@ -75,7 +75,7 @@ impl Firewall {
                     Protocol::Tls => 2,
                     Protocol::Ftp => 0,
                     Protocol::Transfer => 3,
-                    Protocol::Ssh | Protocol::Dns | Protocol::Dnp3 | Protocol::Ntp | Protocol::Snmp => 3,
+                    Protocol::Ssh | Protocol::Dns(_) | Protocol::Dnp3 | Protocol::Datagram(_) => 3,
                     Protocol::DohGlobal | Protocol::DohStream => 4,
                     Protocol::H2Global | Protocol::H2Stream => 5,
                 };
@@ -87,7 +87,7 @@ impl Firewall {
         let mut tables = json!({"packet:filter": table(&self.packet.text, packet, true),
             "packet:td":{"policy":"accept:hook","rules":[]}, "app:td":{"policy":"accept:hook","rules":[]}});
         let dnp3 = matches!(config.get("app-layer.protocols.dnp3.enabled").map(String::as_str), Some("yes" | "true" | "1"));
-        for protocol in [Protocol::Ftp, Protocol::Transfer, Protocol::Dns, Protocol::Dnp3, Protocol::Ntp, Protocol::Snmp, Protocol::Http, Protocol::Tls, Protocol::Ssh, Protocol::Smtp, Protocol::Imap, Protocol::H2Stream, Protocol::H2Global, Protocol::DohStream, Protocol::DohGlobal] {
+        for &protocol in Protocol::ALL {
             let name = protocol.name();
             let group = name.split(':').next().unwrap();
             for dir in 0..2 {
@@ -107,7 +107,7 @@ impl Firewall {
                             pos > 2 && words[2..pos] != words[pos + 1..]);
                         std::iter::repeat_n(source, 1 + usize::from(both))
                     }).collect();
-                    let label = if matches!(protocol, Protocol::Dns | Protocol::Dnp3 | Protocol::Ntp | Protocol::Snmp | Protocol::Ftp | Protocol::Transfer) { key.replace('_', "-") } else { key.clone() };
+                    let label = if matches!(protocol, Protocol::Dns(_) | Protocol::Dnp3 | Protocol::Datagram(_) | Protocol::Ftp | Protocol::Transfer) { key.replace('_', "-") } else { key.clone() };
                     tables[group][format!("app:{label}")] = table(&self.defaults[&key].text, matches, false);
                 }
             }
@@ -127,7 +127,7 @@ impl Firewall {
             }
             for name in ["smb", "dcerpc", "enip", "nfs", "tftp",
                          "ike", "krb5", "quic", "dhcp", "sip", "rfb", "mqtt", "telnet", "websocket",
-                         "ldap", "rdp", "bittorrent-dht", "pop3", "mdns", "llmnr"] {
+                         "ldap", "rdp", "pop3"] {
                 register(name, &format!("{side}-started"))?;
                 if name != "enip" || !matches!(config.get("app-layer.protocols.enip.enabled").map(String::as_str), Some("no" | "false")) {
                     register(name, &format!("{side}-complete"))?;

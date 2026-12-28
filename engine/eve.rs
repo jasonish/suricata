@@ -2552,7 +2552,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
     fn datagram(&mut self, item: crate::datagram::Event<'_>) -> io::Result<()> {
         let crate::datagram::Event { flow, number, reverse, tx, rule } = item;
         if !rule.map_or(self.datagram[tx.protocol as usize], |_| self.alerts) { return Ok(()) }
-        let name = if tx.protocol == crate::datagram::Protocol::Dht { "bittorrent_dht" } else { tx.protocol.name() };
+        let name = tx.protocol.eve_name();
         let mut event = self.application_event(flow, if rule.is_some() { tx.protocol.name() } else { name }, Some(number), rule, reverse);
         self.community(&mut event, flow);
         if rule.is_some() { event["tx_id"] = json!(flow.transactions - 1); }
@@ -2784,9 +2784,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                         event["tx_id"] = json!(id);
                         event["tx_guessed"] = json!(true);
                         if self.metadata {
-                            event[msg.kind.name()] = if msg.kind == crate::dns::Kind::Dns {
-                                crate::dns_eve::Settings::alert(msg, *id).unwrap_or_default()
-                            } else { crate::dns_eve::local(msg) };
+                            event[msg.kind.name()] = msg.alert_log(*id);
                         }
                     }
                 }
@@ -3198,9 +3196,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event["timestamp"] = json!(capture_time(flow.start, flow.start_carry));
         }
         event["tx_id"] = json!(id);
-        event[msg.kind.name()] = if msg.kind == crate::dns::Kind::Dns {
-            crate::dns_eve::Settings::alert(msg, id).unwrap()
-        } else { crate::dns_eve::local(msg) };
+        event[msg.kind.name()] = msg.alert_log(id);
         self.write_event(&mut event)
     }
 
@@ -3471,8 +3467,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             use crate::firewall::Message;
             event["firewall"] = json!({"policy": alert.policy});
             match message {
-                Message::Datagram(msg) => event[msg.protocol.name()] = msg.log.clone(),
-                Message::Dns(id, msg) => event["dns"] = crate::dns_eve::Settings::alert(msg, id).unwrap(),
+                Message::Datagram(msg) => event[msg.protocol.eve_name()] = msg.log.clone(),
+                Message::Dns(id, msg) => event[msg.kind.name()] = msg.alert_log(id),
                 Message::Dnp3(tx) => {
                     let item = crate::dnp3::Event { flow: alert.flow, tx, wire: None,
                         rule: Some(alert.rule), payload: &[] };

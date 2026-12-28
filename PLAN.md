@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Inspect local DNS and DHT messages at firewall hooks
+
+- v2844 adds mDNS, LLMNR and BitTorrent DHT to the firewall message
+  path. Use the same protocols for rule loading, default policies,
+  firewall.json and replay. Validate field progress and direction.
+- Matched 120 rule declarations, 160 rule and policy combinations and
+  1,729 EVE records. All 594 selected SV cases, 5,180 unit tests and
+  Clippy passed. Follow up on fast and debug output for firewall alerts.
+
 ### 2026-12-28 · Report packet events in declaration order
 
 - v2840 preserves the author’s keyword choices and repetitions for

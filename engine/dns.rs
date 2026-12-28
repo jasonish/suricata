@@ -150,10 +150,14 @@ impl LogConfig {
 }
 
 impl Message {
-    pub(crate) fn packet_tx(&self, id: u64) -> crate::driver::DatagramTx {
-        let log = if self.kind == Kind::Dns {
+    pub(crate) fn alert_log(&self, id: u64) -> serde_json::Value {
+        if self.kind == Kind::Dns {
             crate::dns_eve::Settings::alert(self, id).unwrap_or_default()
-        } else { crate::dns_eve::local(self) };
+        } else { crate::dns_eve::local(self) }
+    }
+
+    pub(crate) fn packet_tx(&self, id: u64) -> crate::driver::DatagramTx {
+        let log = self.alert_log(id);
         crate::driver::DatagramTx {
             app: crate::app_proto::App::dns(self.kind), id, log, alerts: self.packet_alerts,
         }
@@ -315,7 +319,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
     let mut blocked = false;
     let mut candidates = Vec::new();
     for (index, (id, message)) in ready.iter_mut().enumerate() {
-        if let Some(fw) = firewall.filter(|_| kind == Kind::Dns) {
+        if let Some(fw) = firewall {
             if fw.message(flow, &packet, reverse, crate::firewall::Message::Dns(*id, message), counts, output)? {
                 blocked = true;
                 break;

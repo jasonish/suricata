@@ -1,5 +1,7 @@
 //! Ordered packet and application hooks for offline firewall simulation.
 use crate::decode::Packet;
+use crate::datagram::Protocol as Datagram;
+use crate::dns::Kind as DnsKind;
 use crate::driver::{DropEvent, Sink, Stats};
 use crate::flow::Flow;
 use crate::rules::{Action, Rule};
@@ -23,7 +25,10 @@ pub(crate) const TLS: [[&str; 5]; 2] = [
 ];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Protocol { Ftp, Transfer, Dns, Dnp3, Snmp, Ntp, Smtp, Imap, Http, Tls, Ssh, H2Stream, H2Global, DohStream, DohGlobal }
+enum Protocol {
+    Ftp, Transfer, Dns(DnsKind), Dnp3, Datagram(Datagram), Smtp, Imap, Http, Tls, Ssh,
+    H2Stream, H2Global, DohStream, DohGlobal,
+}
 
 pub(crate) const SSH: [[&str; 3]; 2] = [
     ["request_banner", "request_kex", "request_session"],
@@ -70,34 +75,28 @@ fn state_bounds() {
 }
 
 impl Protocol {
+    // Use the same set for parsing rule headers, loading policies and
+    // describing the hooks in the firewall analysis report.
+    const ALL: &'static [Self] = &[
+        Self::Ftp, Self::Transfer, Self::Dns(DnsKind::Dns), Self::Dns(DnsKind::Mdns),
+        Self::Dns(DnsKind::Llmnr), Self::Dnp3, Self::Datagram(Datagram::Snmp),
+        Self::Datagram(Datagram::Ntp), Self::Datagram(Datagram::Dht), Self::Smtp, Self::Imap,
+        Self::Http, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
+    ];
+
     fn parse(name: &str) -> Result<Self> {
-        Ok(match name {
-            "http" | "http1" => Self::Http,
-            "ftp" => Self::Ftp,
-            "ftp-data" => Self::Transfer,
-            "dns" => Self::Dns,
-            "dnp3" => Self::Dnp3,
-            "snmp" => Self::Snmp,
-            "ntp" => Self::Ntp,
-            "smtp" => Self::Smtp,
-            "imap" => Self::Imap,
-            "tls" => Self::Tls,
-            "ssh" => Self::Ssh,
-            "http2:stream" => Self::H2Stream,
-            "http2:global" => Self::H2Global,
-            "doh2:stream" => Self::DohStream,
-            "doh2:global" => Self::DohGlobal,
-            _ => bail!("unsupported firewall application {name}"),
-        })
+        if name == "http1" { return Ok(Self::Http) }
+        Self::ALL.iter().copied().find(|protocol| protocol.name() == name)
+            .with_context(|| format!("unsupported firewall application {name}"))
     }
 
     fn names(self, dir: usize) -> &'static [&'static str] {
         match self { Self::Imap => &IMAP[dir], Self::Smtp => &SMTP[dir], Self::Http => &HTTP[dir], Self::Tls => &TLS[dir], Self::Ssh => &SSH[dir],
-            Self::H2Stream | Self::DohStream => &H2_STREAM[dir], Self::Ftp | Self::Transfer | Self::Dns | Self::Dnp3 | Self::Snmp | Self::Ntp | Self::H2Global | Self::DohGlobal => &H2_GLOBAL[dir] }
+            Self::H2Stream | Self::DohStream => &H2_STREAM[dir], Self::Ftp | Self::Transfer | Self::Dns(_) | Self::Dnp3 | Self::Datagram(_) | Self::H2Global | Self::DohGlobal => &H2_GLOBAL[dir] }
     }
 
     fn name(self) -> &'static str {
-        match self { Self::Ftp => "ftp", Self::Transfer => "ftp-data", Self::Dns => "dns", Self::Dnp3 => "dnp3", Self::Snmp => "snmp", Self::Ntp => "ntp", Self::Smtp => "smtp", Self::Imap => "imap", Self::Http => "http", Self::Tls => "tls", Self::Ssh => "ssh",
+        match self { Self::Ftp => "ftp", Self::Transfer => "ftp-data", Self::Dns(kind) => kind.name(), Self::Dnp3 => "dnp3", Self::Datagram(proto) => proto.name(), Self::Smtp => "smtp", Self::Imap => "imap", Self::Http => "http", Self::Tls => "tls", Self::Ssh => "ssh",
             Self::H2Stream => "http2:stream", Self::H2Global => "http2:global",
             Self::DohStream => "doh2:stream", Self::DohGlobal => "doh2:global" }
     }
@@ -235,6 +234,10 @@ impl Entry {
             for opt in crate::rules::rule_options(opts) {
                 let key = opt.split(':').next().unwrap().trim();
                 match key {
+                    "app-layer-event" | "app-layer-state" | "dns.rrtype" | "dns.rcode" => {
+                        crate::rules::log_load(config, &format!(
+                            "Warning: detect-parse: keyword '{key}' has not been tested for firewall rules"))?;
+                    }
                     "replace" => bail!("keyword 'replace' is not supported in firewall mode"),
                     "detection_filter" | "threshold" => bail!("keyword '{key}' is not supported with firewall rules"),
                     _ => {}
@@ -277,6 +280,12 @@ impl Entry {
                         format!("protocol \"{name}\" does not support hook \"{state}\""))?;
                 if let Some((_, opts)) = parts {
                     for value in crate::rules::rule_options(opts).filter_map(|o| o.strip_prefix("app-layer-state:")) {
+                        // These parsers provide generic hook names but
+                        // no named state lookup for app-layer-state. The
+                        // reference only reports the signature rejection.
+                        if matches!(protocol, Protocol::Dns(_) | Protocol::Datagram(_)) {
+                            return Err(crate::Reported("unknown app-layer-state".into()).into())
+                        }
                         validate_state(protocol.names(dir), value.trim())?;
                     }
                 }
@@ -295,8 +304,9 @@ impl Entry {
         } else { name.to_string() };
         let mut rule = Rule::compile_hook(&format!("alert {header} {tail}"), config, dir, analysis, catalog,
             matches!(hook, Hook::App { .. }).then_some(request))?;
-        if let Hook::App { protocol, .. } = hook {
+        if let Hook::App { protocol, dir, index, .. } = hook {
             match protocol {
+                Protocol::Dns(_) | Protocol::Datagram(_) => rule.validate_message_hook(dir != 0, index)?,
                 Protocol::DohStream | Protocol::H2Stream => rule.validate_h2_hook(config, false)?,
                 Protocol::DohGlobal | Protocol::H2Global => rule.validate_h2_hook(config, true)?,
                 _ => {}
@@ -674,7 +684,9 @@ impl Firewall {
                     }
                     Err(e) => {
                         let rule = source.as_deref().unwrap_or(&pending);
-                        errors.push(format!("Error: detect-parse: {e:#}\nError: detect: error parsing signature \"{rule}\" from file {} at line {}",
+                        let detail = if e.is::<crate::Reported>() { String::new() }
+                            else { format!("Error: detect-parse: {e:#}\n") };
+                        errors.push(format!("{detail}Error: detect: error parsing signature \"{rule}\" from file {} at line {}",
                             path.display(), index + 1));
                     }
                 }
@@ -708,8 +720,13 @@ impl Firewall {
         crate::threshold::validate_firewall(config, &entries.iter().map(|e| (e.rule.gid, e.rule.sid)).collect())?;
         let packet = packet?;
         let mut defaults = BTreeMap::new();
-        for protocol in [Protocol::Ftp, Protocol::Transfer, Protocol::Dns, Protocol::Dnp3, Protocol::Snmp, Protocol::Ntp, Protocol::Smtp, Protocol::Imap, Protocol::Http, Protocol::Tls, Protocol::Ssh, Protocol::H2Stream, Protocol::H2Global, Protocol::DohStream, Protocol::DohGlobal] {
-            let name = match protocol { Protocol::Ftp | Protocol::Transfer | Protocol::Dns | Protocol::Dnp3 | Protocol::Snmp | Protocol::Ntp | Protocol::Imap => protocol.name(), Protocol::Smtp => "smtp", Protocol::Http => "http1", Protocol::Tls => "tls", Protocol::Ssh => "ssh", Protocol::DohStream | Protocol::DohGlobal => "doh2", _ => "http2" };
+        for &protocol in Protocol::ALL {
+            let name = match protocol {
+                Protocol::Http => "http1",
+                Protocol::DohStream | Protocol::DohGlobal => "doh2",
+                Protocol::H2Stream | Protocol::H2Global => "http2",
+                _ => protocol.name(),
+            };
             for dir in 0..2 {
                 for state in protocol.names(dir) {
                     let key = format!("{}:{state}", protocol.name());
@@ -905,16 +922,9 @@ impl Firewall {
                    message: Message<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
         if flow.firewall.accepted || flow.firewall.skip_app { return Ok(false) }
         let (protocol, id) = match message {
-            Message::Dns(id, _) => (Protocol::Dns, id),
+            Message::Dns(id, msg) => (Protocol::Dns(msg.kind), id),
             Message::Dnp3(tx) => (Protocol::Dnp3, tx.tx_num - 1),
-            Message::Datagram(tx) => {
-                let protocol = match tx.protocol {
-                    crate::datagram::Protocol::Ntp => Protocol::Ntp,
-                    crate::datagram::Protocol::Snmp => Protocol::Snmp,
-                    crate::datagram::Protocol::Dht => return Ok(false),
-                };
-                (protocol, flow.transactions - 1)
-            }
+            Message::Datagram(tx) => (Protocol::Datagram(tx.protocol), flow.transactions - 1),
         };
         let dir = usize::from(reverse);
         // DNP3 can hand off a partial application fragment. Inspect the

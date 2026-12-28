@@ -4372,6 +4372,37 @@ impl Rule {
             })
     }
 
+    /// The two-stage message parsers register event tests at progress
+    /// zero and decoded fields at completion. An explicit firewall hook
+    /// must agree with both the progress and the buffer direction.
+    pub(crate) fn validate_message_hook(&self, reverse: bool, index: usize) -> Result<()> {
+        for condition in &self.conditions {
+            let direction = match condition {
+                Condition::Reverse(side) => Some(*side),
+                _ => groups::buffer_direction(condition),
+            };
+            ensure!(direction.is_none_or(|side| side == reverse),
+                "rule {} mixes keywords with conflicting directions", self.sid);
+        }
+        for condition in &self.conditions {
+            let progress = match condition {
+                Condition::Dns(crate::dns_detect::Field::Event(_)) |
+                Condition::Datagram(crate::datagram::Field::Event(_)) |
+                Condition::AnalysisTest("app-layer-event") => 0,
+                Condition::Dns(_) | Condition::Datagram(_) | Condition::DnsAbsent(_) |
+                Condition::DatagramAbsent(_) | Condition::Content(Content {
+                    buffer: Buffer::Dns(_) | Buffer::Datagram(_), ..
+                }) | Condition::Dataset(Buffer::Dns(_), _) => 1,
+                _ => continue,
+            };
+            if progress != index {
+                if reverse { bail!("engine progress value doesn't match hook") }
+                bail!("engine progress value {progress} doesn't match hook {index}")
+            }
+        }
+        Ok(())
+    }
+
     pub fn matches_datagram(&self, flow: &crate::flow::Flow, msg: &crate::datagram::Message, reverse: bool) -> bool {
         self.header.datagram == Some(msg.protocol) && self.matches_variables(flow) &&
             self.header.flow_matches(flow, reverse) && self.conditions.iter().all(|c| match c {

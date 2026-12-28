@@ -14,6 +14,10 @@ use std::io;
 pub enum Protocol { Ntp, Snmp, Dht }
 
 impl Protocol {
+    pub fn eve_name(self) -> &'static str {
+        if self == Self::Dht { "bittorrent_dht" } else { self.name() }
+    }
+
     pub fn name(self) -> &'static str {
         match self { Self::Ntp => "ntp", Self::Snmp => "snmp", Self::Dht => "bittorrent-dht" }
     }
@@ -281,19 +285,19 @@ pub fn packet(flow: &mut Flow, packet: &crate::decode::Packet, reverse: bool, mu
     } else {
         counts.datagram_tx[index] += 1;
     }
-    if let Some(fw) = firewall {
-        if fw.message(flow, packet, reverse, crate::firewall::Message::Datagram(&tx), counts, output)? {
-            output.datagram(Event { flow, number: counts.packets, reverse, tx: &tx, rule: None })?;
-            return Ok(true);
-        }
-    }
-    rules.capture(crate::app_proto::App::datagram(proto), flow.transactions - 1, || Ok(tx.log.clone()))?;
     // Parser exceptions precede transaction detection. Still report the
     // malformed message and its event when policy consumes the packet.
     let inspect = !malformed || counts.app_error_policy.is_none_or(|policy| {
         use crate::flow::ParserPolicy::*;
         policy == Ignore || !counts.ips && matches!(policy, Reject | RejectBoth)
     });
+    if let Some(fw) = firewall.filter(|_| inspect) {
+        if fw.message(flow, packet, reverse, crate::firewall::Message::Datagram(&tx), counts, output)? {
+            output.datagram(Event { flow, number: counts.packets, reverse, tx: &tx, rule: None })?;
+            return Ok(true);
+        }
+    }
+    rules.capture(crate::app_proto::App::datagram(proto), flow.transactions - 1, || Ok(tx.log.clone()))?;
     let signatures = if inspect { rules.selected.rules } else { &[] };
     let bits = crate::hooks::Bits::default();
     for rule in signatures {

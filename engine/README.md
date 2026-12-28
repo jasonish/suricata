@@ -1081,12 +1081,17 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   Recheck them when adding buffers or building against a new baseline.
   `firewall/analysis.rs` describes the reference hook inventory. A protocol
   appearing in this report does not imply support in the packet driver.
-  Secondary pass actions currently require analysis mode.
-- `firewall.rs` implements selected packet, DNS, NTP, SNMP, SSH, FTP control and data,
-  HTTP/1, HTTP/2, DoH2, IMAP, SMTP and TLS hooks. Offline replay
+  A secondary pass action can apply to a packet or a flow.
+- `firewall.rs` implements selected packet, DNS, mDNS, LLMNR, NTP,
+  SNMP, BitTorrent DHT, DNP3, SSH, FTP control and data, HTTP/1, HTTP/2,
+  DoH2, IMAP, SMTP and TLS hooks. Offline replay
   supports --firewall or firewall.enabled with firewall.rule-path and
   firewall.rule-files. --firewall-rules-exclusive overrides that list.
-  Hook policies load at startup. Pre-flow decisions precede flow lookup.
+  Hook policies load at startup. DNS-family and datagram hooks share the
+  parser registry with the policy loader. Their event tests run at the
+  initial hook and decoded fields at completion. Check both the hook and
+  its direction with `check_message_hooks.py`.
+  Pre-flow decisions precede flow lookup.
   Pre-stream drops leave TCP state untouched. HTTP/1 detection can apply
   hostbit operations up to a bypassed transaction in a pipeline. Packet
   detection order, policy inheritance and multi-transaction scheduling
