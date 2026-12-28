@@ -25,6 +25,7 @@
  */
 
 #include "suricata-common.h"
+#include "rust.h"
 #include "util-profiling.h"
 
 #include "util-byte.h"
@@ -263,7 +264,7 @@ SCProfileSummarySortByMaxTicks(const void *a, const void *b)
         return s0->max > s1->max ? -1 : 1;
 }
 
-static json_t *BuildJson(
+static SCJsonBuilder *BuildJson(
         SCProfileSummary *summary, uint32_t count, uint64_t total_ticks, const char *sort_desc)
 {
 
@@ -271,20 +272,16 @@ static json_t *BuildJson(
     uint32_t i;
     struct timeval tval;
 
-    json_t *js = json_object();
+    SCJsonBuilder *js = SCJbNewObject();
     if (js == NULL)
-        return js;
-    json_t *jsa = json_array();
-    if (jsa == NULL) {
-        json_decref(js);
-        return js;
-    }
+        return NULL;
 
     gettimeofday(&tval, NULL);
     CreateIsoTimeString(SCTIME_FROM_TIMEVAL(&tval), timebuf, sizeof(timebuf));
-    json_object_set_new(js, "timestamp", json_string(timebuf));
-    json_object_set_new(js, "sort", json_string(sort_desc));
-
+    if (!SCJbSetString(js, "timestamp", timebuf) || !SCJbSetString(js, "sort", sort_desc) ||
+            !SCJbOpenArray(js, "rules")) {
+        goto error;
+    }
     for (i = 0; i < MIN(count, profiling_rules_limit); i++) {
         /* Stop dumping when we hit our first rule with 0 checks.  Due
          * to sorting this will be the beginning of all the rules with
@@ -292,46 +289,39 @@ static json_t *BuildJson(
         if (summary[i].checks == 0)
             break;
 
-        json_t *jsm = json_object();
-        if (jsm) {
-            json_object_set_new(jsm, "signature_id", json_integer(summary[i].sid));
-            json_object_set_new(jsm, "gid", json_integer(summary[i].gid));
-            json_object_set_new(jsm, "rev", json_integer(summary[i].rev));
-
-            json_object_set_new(jsm, "checks", json_integer(summary[i].checks));
-            json_object_set_new(jsm, "matches", json_integer(summary[i].matches));
-
-            json_object_set_new(jsm, "ticks_total", json_integer(summary[i].ticks));
-            json_object_set_new(jsm, "ticks_max", json_integer(summary[i].max));
-            json_object_set_new(jsm, "ticks_avg", json_integer(summary[i].avgticks));
-            json_object_set_new(jsm, "ticks_avg_match", json_integer(summary[i].avgticks_match));
-            json_object_set_new(jsm, "ticks_avg_nomatch", json_integer(summary[i].avgticks_no_match));
-
-            double percent = (long double)summary[i].ticks /
-                (long double)total_ticks * 100;
-            json_object_set_new(jsm, "percent", json_integer(percent));
-            json_array_append_new(jsa, jsm);
+        double percent = total_ticks ? (long double)summary[i].ticks / total_ticks * 100 : 0;
+        if (!SCJbStartObject(js) || !SCJbSetUint(js, "signature_id", summary[i].sid) ||
+                !SCJbSetUint(js, "gid", summary[i].gid) ||
+                !SCJbSetUint(js, "rev", summary[i].rev) ||
+                !SCJbSetUint(js, "checks", summary[i].checks) ||
+                !SCJbSetUint(js, "matches", summary[i].matches) ||
+                !SCJbSetUint(js, "ticks_total", summary[i].ticks) ||
+                !SCJbSetUint(js, "ticks_max", summary[i].max) ||
+                !SCJbSetUint(js, "ticks_avg", (uint64_t)summary[i].avgticks) ||
+                !SCJbSetUint(js, "ticks_avg_match", (uint64_t)summary[i].avgticks_match) ||
+                !SCJbSetUint(js, "ticks_avg_nomatch", (uint64_t)summary[i].avgticks_no_match) ||
+                !SCJbSetUint(js, "percent", (uint64_t)percent) || !SCJbClose(js)) {
+            goto error;
         }
     }
-    json_object_set_new(js, "rules", jsa);
+    if (!SCJbClose(js) || !SCJbClose(js))
+        goto error;
     return js;
+
+error:
+    SCJbFree(js);
+    return NULL;
 }
 
 static void DumpJson(FILE *fp, SCProfileSummary *summary, uint32_t count, uint64_t total_ticks,
         const char *sort_desc)
 {
-    json_t *js = BuildJson(summary, count, total_ticks, sort_desc);
+    SCJsonBuilder *js = BuildJson(summary, count, total_ticks, sort_desc);
     if (unlikely(js == NULL))
         return;
-    char *js_s = json_dumps(js,
-            JSON_PRESERVE_ORDER|JSON_COMPACT|JSON_ENSURE_ASCII|
-            JSON_ESCAPE_SLASH);
-
-    if (unlikely(js_s == NULL))
-        return;
-    fprintf(fp, "%s\n", js_s);
-    free(js_s);
-    json_decref(js);
+    fwrite(SCJbPtr(js), 1, SCJbLen(js), fp);
+    fputc('\n', fp);
+    SCJbFree(js);
 }
 
 static void DumpText(FILE *fp, SCProfileSummary *summary,
@@ -401,7 +391,7 @@ static void DumpText(FILE *fp, SCProfileSummary *summary,
  *
  * \param de_ctx The active DetectEngineCtx, used to get at the loaded rules.
  */
-static void *SCProfilingRuleDump(SCProfileDetectCtx *rules_ctx, int file_output)
+static SCJsonBuilder *SCProfilingRuleDump(SCProfileDetectCtx *rules_ctx, int file_output)
 {
     uint32_t i;
     FILE *fp = NULL;
@@ -505,7 +495,7 @@ static void *SCProfilingRuleDump(SCProfileDetectCtx *rules_ctx, int file_output)
         }
         if (profiling_rule_json) {
             if (file_output != 1) {
-                json_t *js = BuildJson(summary, count, total_ticks, sort_desc);
+                SCJsonBuilder *js = BuildJson(summary, count, total_ticks, sort_desc);
                 SCFree(summary);
                 return js;
             } else {
@@ -682,7 +672,7 @@ SCProfilingRuleInitCounters(DetectEngineCtx *de_ctx)
     SCLogPerf("Registered %"PRIu32" rule profiling counters.", count);
 }
 
-json_t *SCProfileRuleTriggerDump(DetectEngineCtx *de_ctx)
+SCJsonBuilder *SCProfileRuleTriggerDump(DetectEngineCtx *de_ctx)
 {
     return SCProfilingRuleDump(de_ctx->profile_ctx, 0);
 }

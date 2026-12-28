@@ -23,6 +23,7 @@
 
 #include "suricata-common.h"
 #include "unix-manager.h"
+#include "rust.h"
 #include "threads.h"
 #include "detect-engine.h"
 #include "tm-threads.h"
@@ -827,7 +828,13 @@ static TmEcode UnixManagerRulesetProfileCommand(json_t *cmd, json_t *server_msg,
     SCEnter();
     DetectEngineCtx *de_ctx = DetectEngineGetCurrent();
 
-    json_t *js = SCProfileRuleTriggerDump(de_ctx);
+    SCJsonBuilder *profile = SCProfileRuleTriggerDump(de_ctx);
+    json_t *js = NULL;
+    if (profile) {
+        /* The socket dispatcher still builds its reply with Jansson. */
+        js = json_loadb((const char *)SCJbPtr(profile), SCJbLen(profile), 0, NULL);
+        SCJbFree(profile);
+    }
     if (js == NULL) {
         json_object_set_new(server_msg, "message", json_string("NOK"));
         SCReturnInt(TM_ECODE_FAILED);
