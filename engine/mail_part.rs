@@ -1,6 +1,7 @@
 //! A bounded MIME entity. Decode transfer encoding before inspecting its data.
 use crate::mime::mime_find_header_token;
-use base64::{alphabet, engine::{general_purpose, DecodePaddingMode}, Engine};
+use crate::base64_codec::{decode_rfc2045, Decoder};
+use std::borrow::Cow;
 use md5::{Digest, Md5};
 use sha2::Sha256;
 
@@ -14,12 +15,15 @@ pub struct Part {
     pub filename: Option<String>,
     pub magic: Option<String>,
     bytes: Vec<u8>,
-    // Only completed base64 quartets count towards the delivered size.
-    padding: usize,
+    // The file contains only delivered bytes. Partial base64 quartets
+    // remain in the MIME decoder until another line or a boundary.
+    decoder: Decoder,
+    pub disabled: bool,
     eol: [u8; 2],
-    pending_empty: usize,
+    pending_eol: usize,
     truncated: bool,
-    inspected: usize,
+    pub inspected: usize,
+    previous: usize,
     window: Vec<u8>,
 }
 
@@ -41,6 +45,7 @@ pub struct File {
     pub selection: Selection,
     pub name: String,
     pub data: Vec<u8>,
+    pub inspected: usize,
     pub magic: Option<String>,
     pub md5: [u8; 16],
     pub sha256: [u8; 32],
@@ -52,7 +57,12 @@ impl File {
         use sha2::Digest as _;
         let md5 = Md5::digest(&data).into();
         let sha256 = Sha256::digest(&data).into();
-        Self { stored: None, selection: Selection::default(), name, data, magic: None, md5, sha256, truncated }
+        Self { stored: None, selection: Selection::default(), name, data, inspected: 0, magic: None, md5, sha256, truncated }
+    }
+
+    pub fn uninspected(&self) -> Option<(usize, &[u8])> {
+        let tail = self.data.get(self.inspected..)?;
+        (!tail.is_empty()).then_some((self.inspected, tail))
     }
 }
 
@@ -67,35 +77,28 @@ impl Part {
     }
 
     pub fn size(&self, partial: &[u8]) -> usize {
-        if self.encoding.eq_ignore_ascii_case(b"base64") {
-            let complete = self.bytes.len() / 4;
-            let mut total = (complete * 3).saturating_sub(self.padding);
-            let mut count = 0;
-            let mut padding = 0;
-            for &byte in self.bytes[complete * 4..].iter().chain(partial) {
-                if byte == b'=' { padding += 1; }
-                else if !byte.is_ascii_alphanumeric() && !matches!(byte, b'+' | b'/') { continue }
-                count += 1;
-                if count == 4 {
-                    total += 3 - padding.min(3);
-                    count = 0;
-                    padding = 0;
-                }
-            }
-            total
-        } else if self.encoding.eq_ignore_ascii_case(b"quoted-printable") {
-            self.bytes.len() + self.quoted_tail(partial).len()
-        } else { self.bytes.len() + partial.len() }
+        self.bytes.len() + self.tail(partial).len()
     }
 
-    // The stream retains a partial line. A trailing '=' or '=H' can
-    // only be decoded after the next fragment arrives.
-    fn quoted_tail(&self, partial: &[u8]) -> Vec<u8> {
-        if partial.is_empty() { return Vec::new() }
-        let mut output = Vec::with_capacity(partial.len() + self.pending_empty);
-        output.extend_from_slice(&self.eol[..self.pending_empty]);
-        quoted_into(partial, &mut output, true);
-        output
+    // A preview must not consume the decoder state. The same bytes
+    // are delivered again when the full line becomes available.
+    fn tail<'a>(&self, partial: &'a [u8]) -> Cow<'a, [u8]> {
+        if self.disabled || partial.is_empty() { return Cow::Borrowed(&[]) }
+        if self.encoding.eq_ignore_ascii_case(b"base64") {
+            let mut output = Vec::new();
+            decode_line(&mut self.decoder.clone(), partial, &mut output);
+            Cow::Owned(output)
+        } else if self.encoding.eq_ignore_ascii_case(b"quoted-printable") {
+            let mut output = Vec::with_capacity(partial.len() + self.pending_eol);
+            let mut eol = self.eol;
+            let mut pending = self.pending_eol;
+            quoted_into(partial, &mut output, &[], &mut eol, &mut pending);
+            Cow::Owned(output)
+        } else if self.pending_eol != 0 {
+            Cow::Owned([self.eol.as_slice(), partial].concat())
+        } else {
+            Cow::Borrowed(partial)
+        }
     }
 
     /// Make the decoded range available without closing the attachment.
@@ -104,6 +107,7 @@ impl Part {
     pub fn inspect(&mut self, partial: &[u8], minimum: usize, overlap: usize) {
         self.window.clear();
         if self.filename.is_none() || self.truncated { return }
+        self.previous = self.inspected;
         let start = self.inspected.saturating_sub(overlap);
         let mut bytes = std::mem::take(&mut self.window);
         let next = minimum.max(self.inspected.saturating_add(1));
@@ -127,34 +131,23 @@ impl Part {
     }
 
     fn decode_window(&self, partial: &[u8], start: usize, minimum: usize, out: &mut Vec<u8>) -> Option<usize> {
-        let tail = self.encoding.eq_ignore_ascii_case(b"quoted-printable")
-            .then(|| self.quoted_tail(partial));
-        let size = tail.as_ref().map_or_else(|| self.size(partial), |v| self.bytes.len() + v.len());
+        let tail = self.tail(partial);
+        let size = self.bytes.len() + tail.len();
         if size < minimum || size <= start { return None }
-        let end = if self.encoding.eq_ignore_ascii_case(b"base64") {
-            // Padded encoding units can be followed by further data.
-            // Use the decoded offset when a unit ended short of three bytes.
-            let from = if self.padding == 0 { start / 3 * 4 } else { 0 };
-            let mut input = self.bytes.get(from..).unwrap_or_default().to_vec();
-            let skip = from.saturating_sub(self.bytes.len());
-            input.extend(partial.iter().filter(|b| b.is_ascii_alphanumeric() ||
-                matches!(b, b'+' | b'/' | b'=')).skip(skip));
-            input.truncate(input.len() / 4 * 4);
-            let decoded = decode_units(&input)?;
-            let end = from / 4 * 3 + decoded.len();
-            out.extend_from_slice(decoded.get(start - from / 4 * 3..).unwrap_or_default());
-            end
-        } else {
-            let partial = tail.as_deref().unwrap_or(partial);
-            out.extend_from_slice(self.bytes.get(start..).unwrap_or_default());
-            out.extend_from_slice(partial.get(start.saturating_sub(self.bytes.len())..).unwrap_or_default());
-            size
-        };
-        Some(end)
+        out.extend_from_slice(self.bytes.get(start..).unwrap_or_default());
+        out.extend_from_slice(tail.get(start.saturating_sub(self.bytes.len())..).unwrap_or_default());
+        Some(size)
     }
 
     pub fn window(&self) -> Option<(usize, &[u8])> {
         (!self.window.is_empty()).then(|| (self.inspected - self.window.len(), self.window.as_slice()))
+    }
+
+    // The tracker can keep overlap for the next file window. SMTP
+    // content inspection starts at the end of the previous delivery.
+    pub fn uninspected(&self) -> Option<(usize, &[u8])> {
+        let (base, window) = self.window()?;
+        Some((self.previous, &window[self.previous - base..]))
     }
 
     pub fn at_depth(&mut self, partial: &[u8]) {
@@ -163,10 +156,21 @@ impl Part {
             // quoted-printable line.
             self.append_line(partial, &[]);
         }
-        // At stream depth the decoder never sees the end of the entity.
-        if self.encoding.eq_ignore_ascii_case(b"base64") {
-            self.bytes.truncate(self.bytes.len() / 4 * 4);
+    }
+
+    // Only the multipart delimiter flushes the incomplete quartet.
+    // The SMTP dot terminator and stream depth leave it undelivered.
+    pub fn boundary(&mut self) {
+        if self.encoding.eq_ignore_ascii_case(b"base64") && (1..4).contains(&self.decoder.nb) {
+            self.append_line(&b"===="[usize::from(self.decoder.nb)..], &[]);
         }
+    }
+
+    pub fn decoded(&self) -> &[u8] { &self.bytes }
+
+    pub fn decode_text(&mut self, line: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        decode_line(&mut self.decoder, line, &mut out).then_some(out)
     }
 
     #[cfg(test)]
@@ -174,105 +178,112 @@ impl Part {
         self.append_line(line, b"\r\n");
     }
 
-    pub fn append_line(&mut self, line: &[u8], ending: &[u8]) {
-        if self.truncated { return }
-        if self.bytes.len() + line.len() + 2 > LIMIT {
-            self.truncated = true;
-            return;
-        }
-        if self.encoding.eq_ignore_ascii_case(b"base64") {
-            let from = self.bytes.len() / 4 * 4;
-            self.bytes.extend(line.iter().filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')));
-            let complete = self.bytes.len() / 4 * 4;
-            self.padding += self.bytes[from..complete].iter().filter(|&&b| b == b'=').count();
-        } else if self.encoding.eq_ignore_ascii_case(b"quoted-printable") {
-            // A hard line break is part of the decoded text. Defer an
-            // empty line until it is followed by more data in this part.
-            let n = ending.len().min(2);
-            if self.bytes.len() + self.pending_empty + line.len() + n > LIMIT {
-                self.truncated = true;
-                return;
-            }
-            self.bytes.extend_from_slice(&self.eol[..self.pending_empty]);
-            if line.is_empty() {
-                self.pending_empty = n;
-                self.eol[..n].copy_from_slice(&ending[..n]);
-            } else {
-                self.pending_empty = 0;
-                if let Some(prefix) = line.strip_suffix(b"=").filter(|_| n != 0) {
-                    quoted_into(prefix, &mut self.bytes, false);
-                } else {
-                    quoted_into(line, &mut self.bytes, false);
-                    self.bytes.extend_from_slice(&ending[..n]);
-                }
-            }
-        } else {
-            self.bytes.extend_from_slice(line);
-            // The native MIME parser retains a two-byte EOL slot and
-            // appends both bytes before the next line, even for a bare LF.
-            let n = ending.len().min(2);
-            self.eol[..n].copy_from_slice(&ending[..n]);
-            self.bytes.extend_from_slice(&self.eol);
-        }
+    // Return false on a transfer encoding error. The file remains
+    // open and its previously delivered contents are still valid.
+    pub fn append_line(&mut self, line: &[u8], ending: &[u8]) -> bool {
+        if self.disabled || self.truncated { return true }
+        // An encoded fragment can be longer than the remaining file
+        // budget. Near the limit count the actual output, including
+        // padding and any separator pending from a previous delivery.
+        let remaining = LIMIT - self.bytes.len();
+        if line.len() + 4 <= remaining { return self.decode(line, ending) }
+        let mut retained = std::mem::take(&mut self.bytes);
+        let valid = self.decode(line, ending);
+        self.truncated = self.bytes.len() > remaining;
+        retained.extend_from_slice(&self.bytes[..self.bytes.len().min(remaining)]);
+        self.bytes = retained;
+        valid
     }
 
-    pub fn finish(mut self) -> (Option<String>, Vec<u8>, bool) {
+    fn decode(&mut self, line: &[u8], ending: &[u8]) -> bool {
         if self.encoding.eq_ignore_ascii_case(b"base64") {
-            // MIME ignores non-alphabet characters and permits a final
-            // partial quartet even when the sender omitted the padding.
-            let len = self.bytes.len() - usize::from(self.bytes.len() % 4 == 1);
-            self.truncated |= len != self.bytes.len();
-            if let Some(decoded) = decode_units(&self.bytes[..len]) {
-                self.bytes = decoded;
-            } else {
-                self.truncated = true;
-                self.bytes.clear();
-            }
-        } else if !self.encoding.eq_ignore_ascii_case(b"quoted-printable") {
-            self.bytes.truncate(self.bytes.len().saturating_sub(2));
+            return decode_line(&mut self.decoder, line, &mut self.bytes)
+        } else if self.encoding.eq_ignore_ascii_case(b"quoted-printable") {
+            return quoted_into(line, &mut self.bytes, ending, &mut self.eol, &mut self.pending_eol)
         }
+        // A plain part delivers the previous two-byte EOL slot only
+        // when the next fragment arrives. It omits the last separator.
+        if self.pending_eol != 0 { self.bytes.extend_from_slice(&self.eol); }
+        self.bytes.extend_from_slice(line);
+        self.pending_eol = ending.len().min(2);
+        self.eol[..self.pending_eol].copy_from_slice(&ending[..self.pending_eol]);
+        true
+    }
+
+    pub fn finish(self) -> (Option<String>, Vec<u8>, bool) {
         (self.filename, self.bytes, self.truncated)
     }
 }
 
-fn decode_units(bytes: &[u8]) -> Option<Vec<u8>> {
-    let decoder = general_purpose::GeneralPurpose::new(&alphabet::STANDARD,
-        general_purpose::GeneralPurposeConfig::new()
-            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
-            .with_decode_allow_trailing_bits(true));
-    // A padded quartet ends one encoding unit. A subsequent
-    // quartet in the same MIME entity starts another unit, even
-    // when a line break splits the padding.
-    let len = bytes.len();
-    let mut decoded = Vec::with_capacity(len / 4 * 3);
-    let mut start = 0;
-    for (index, chunk) in bytes[..len].chunks(4).enumerate() {
-        let end = index * 4 + chunk.len();
-        if end == len || chunk.contains(&b'=') {
-            if decoder.decode_vec(&bytes[start..end], &mut decoded).is_err() {
-                return None
-            }
-            start = end;
-        }
-    }
-    Some(decoded)
+// The RFC 2045 decoder may have completed a prefix before reporting
+// invalid padding. Only successful calls deliver bytes to the file.
+fn decode_line(decoder: &mut Decoder, input: &[u8], out: &mut Vec<u8>) -> bool {
+    let start = out.len();
+    out.resize(start + (usize::from(decoder.nb) + input.len()) / 4 * 3, 0);
+    let mut written = 0;
+    let valid = decode_rfc2045(decoder, input, &mut out[start..], &mut written).is_ok();
+    out.truncate(start + if valid { written as usize } else { 0 });
+    valid
 }
 
-fn quoted_into(mut input: &[u8], output: &mut Vec<u8>, partial: bool) {
-    while let Some((&first, rest)) = input.split_first() {
-        if first == b'=' {
-            if partial && rest.len() < 2 { break }
-            if let Some([a, b]) = rest.get(..2) {
-                if let (Some(high), Some(low)) = ((*a as char).to_digit(16), (*b as char).to_digit(16)) {
-                    output.push((high * 16 + low) as u8);
-                    input = &rest[2..];
-                    continue;
-                }
-            }
-        }
-        output.push(first);
-        input = rest;
+fn quoted_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
+}
+
+fn quoted_byte(first: u8, second: u8) -> Option<u8> {
+    Some(quoted_digit(first)? * 16 + quoted_digit(second)?)
+}
+
+// The MIME parser gets a fragment at each delivery, even when a
+// quoted-printable escape straddles the boundary. Empty lines also
+// leave their separator pending until the next fragment.
+fn quoted_into(mut input: &[u8], output: &mut Vec<u8>, ending: &[u8],
+               eol: &mut [u8; 2], pending: &mut usize) -> bool {
+    let empty = input.is_empty();
+    let mut valid = true;
+    let held = std::mem::take(pending);
+    if held != 0 && eol[0] == b'=' {
+        let byte = input.get(..2).and_then(|pair| if held == 1 {
+            quoted_byte(pair[0], pair[1])
+        } else { quoted_byte(eol[1], pair[0]) });
+        if let Some(b) = byte { output.push(b); } else { valid = false; }
+        input = input.get(3 - held..).unwrap_or_default();
+    } else {
+        output.extend_from_slice(&eol[..held]);
+    }
+    while let Some((&first, rest)) = input.split_first() {
+        if first != b'=' {
+            output.push(first);
+            input = rest;
+        } else if rest.len() < 2 {
+            if ending.is_empty() {
+                *pending = input.len();
+                eol[..*pending].copy_from_slice(input);
+                return valid
+            }
+            if rest.is_empty() { return valid }
+            valid = false;
+            break
+        } else {
+            if let Some(b) = quoted_byte(rest[0], rest[1]) {
+                output.push(b);
+            } else {
+                valid = false;
+            }
+            input = &rest[2..];
+        }
+    }
+    if empty {
+        *pending = ending.len().min(2);
+        eol[..*pending].copy_from_slice(&ending[..*pending]);
+    } else {
+        output.extend_from_slice(ending);
+    }
+    valid
 }
 
 #[cfg(test)]
@@ -294,6 +305,49 @@ mod tests {
         assert_eq!(part.window().unwrap().1.len(), 510);
         part.inspect(&encoded[680..], 1, 1);
         assert_eq!(part.window(), Some((509, b"cabc".as_slice())));
+    }
+
+    #[test]
+    fn file_limit_counts_decoded_bytes_and_pending_separators() {
+        let mut part = Part { bytes: vec![0; LIMIT - 2], encoding: b"base64".to_vec(),
+            ..Default::default() };
+        part.append(b"YWI=");
+        assert!(!part.truncated);
+        assert_eq!(&part.decoded()[LIMIT - 2..], b"ab");
+        part.append(b"Yw==");
+        assert!(part.truncated);
+        assert_eq!(part.decoded().len(), LIMIT);
+
+        let mut part = Part { bytes: vec![0; LIMIT - 4], ..Default::default() };
+        part.append(b"a");
+        part.append(b"bc");
+        assert!(part.truncated);
+        assert_eq!(&part.decoded()[LIMIT - 4..], b"a\r\nb");
+    }
+
+    #[test]
+    fn partial_quartets_flush_only_at_a_multipart_boundary() {
+        for (boundary, expected) in [(true, &b"abcde"[..]), (false, &b"abc"[..])] {
+            let mut part = Part { encoding: b"base64".to_vec(), ..Default::default() };
+            part.append(b"YWJjZG");
+            assert_eq!(part.size(b"U="), 5);
+            part.append(b"U");
+            if boundary { part.boundary(); }
+            assert_eq!(part.finish().1, expected);
+        }
+    }
+
+    #[test]
+    fn invalid_transfer_data_preserves_previous_file_bytes() {
+        let mut base = Part { encoding: b"base64".to_vec(), ..Default::default() };
+        base.append(b"YWJj");
+        assert!(!base.append_line(b"YWJj=abc", b"\r\n"));
+        assert_eq!(base.finish(), (None, b"abc".to_vec(), false));
+
+        let mut quoted = Part { encoding: b"quoted-printable".to_vec(), ..Default::default() };
+        assert!(quoted.append_line(b"one=2", b""));
+        assert!(!quoted.append_line(b"0two=az=ab=3D", b"\r\n"));
+        assert_eq!(quoted.finish(), (None, b"one two=\r\n".to_vec(), false));
     }
 
     #[test]
@@ -327,6 +381,7 @@ mod tests {
         part.append(b"JjZGVmZ");
         part.inspect(b"2hp", 4, 2);
         assert_eq!(part.window(), Some((4, b"efghi".as_slice())));
+        assert_eq!(part.uninspected(), Some((6, b"ghi".as_slice())));
         part.at_depth(b"2hpag");
         assert_eq!(part.finish().1, b"abcdefghi");
     }

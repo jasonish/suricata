@@ -30,6 +30,21 @@ def messages():
                    for i in range(101)) + b"\r\nend\r\n"
 
 
+def write_message(out, index, body, split=None, start=None):
+    chunks = [(0, 24, body + b".\r\n")] if split is None else [
+        (0, 24, body[:split]), (1, 16, b""), (0, 24, body[split:] + b".\r\n")]
+    write_stream(out, index, 25, [
+        (0, 2, b""), (1, 18, b""), (0, 16, b""),
+        (1, 24, b"220 ready\r\n"), (0, 24, b"HELO example.test\r\n"),
+        (1, 24, b"250 OK\r\n"), (0, 24, b"MAIL FROM:<sender@example.test>\r\n"),
+        (1, 24, b"250 OK\r\n"), (0, 24, b"RCPT TO:<one@example.test>\r\n"),
+        (1, 24, b"250 OK\r\n"), (0, 24, b"DATA\r\n"),
+        (1, 24, b"354 continue\r\n"), *chunks,
+        (1, 24, b"250 OK\r\n"), (0, 24, b"QUIT\r\n"), (1, 24, b"221 closing\r\n"),
+        (0, 17, b""), (1, 17, b""), (0, 16, b""),
+    ], start=start)
+
+
 def fixture(path):
     with path.open("wb") as out:
         out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
@@ -69,14 +84,7 @@ def fixture(path):
                 (1, 24, b"550 no file\r\n"), (0, 16, b""),
             ] + finish)
         for i, body in enumerate(messages(), 20):
-            write_stream(out, i, 25, handshake + [
-                (1, 24, b"220 ready\r\n"), (0, 24, b"HELO example.test\r\n"),
-                (1, 24, b"250 OK\r\n"), (0, 24, b"MAIL FROM:<sender@example.test>\r\n"),
-                (1, 24, b"250 OK\r\n"), (0, 24, b"RCPT TO:<one@example.test>\r\n"),
-                (1, 24, b"250 OK\r\n"), (0, 24, b"DATA\r\n"),
-                (1, 24, b"354 continue\r\n"), (0, 24, body + b".\r\n"),
-                (1, 24, b"250 OK\r\n"), (0, 24, b"QUIT\r\n"), (1, 24, b"221 closing\r\n"),
-            ] + finish)
+            write_message(out, i, body)
 
 
 def replay(program, work, capture, config, rules, settings=()):

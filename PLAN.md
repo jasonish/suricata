@@ -247,6 +247,19 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Stream SMTP transfer decoding and raw extraction
+
+- v2815 decodes attachments incrementally across DATA fragments. Track
+  base64 padding, quoted-printable escapes and the last line separator.
+  Keep incomplete quartets out of inspection until a multipart delimiter.
+  Use the configured decoder switches, raw extraction and file threshold.
+  Join decoded URL fragments within the part. Report the MIME warnings in
+  line order and inspect each file range once.
+- Matched 216 messages under eight configurations in both inspection
+  modes, 15,452 EVE records and 2,664 files. All 160 selected SV cases
+  and 5,171 unit tests passed. Keep the 2 MiB retention bound visible.
+  Generic transport headers on application event rules still need work.
+
 ### 2026-12-28 · Retain unmatched HTTP responses through the last inspection
 
 - v2807 fixes the HTTP/1 regression from the v2783 paired run. Match

@@ -1,7 +1,7 @@
 kind	feature	implementation	reuse	native	groups	checks	review
 parser	http	http.rs,http/policy.rs,eve/http_log.rs	rust/htp/src/lib.rs,rust/src/mime/http.rs	zlib,zstd	http-event,http-exchange,http-file,http-frame,http-gap,uri	http_config,response_detection,http_ranges,file_xff,connect,record_lists	HTTP/1 policy selection, compression and ranges across connections
 parser	ftp	ftp.rs	rust/src/ftp/parser.rs,rust/src/ftp/response_native.rs	-	ftp	ftp_replies,ftp_upgrade,ftp_channels,sticky_buffers,record_lists,ftp_probes,paired_transactions	Multiline replies, TLS negotiation and active/passive channel lifetimes
-parser	smtp	smtp.rs,mail_part.rs	rust/src/mime/limits.rs	-	smtp	smtp_rules,recipients,protocol_events,sticky_buffers,record_lists,ftp_probes,smtp_shutdown,probe_ports	MIME nesting, client-only file selectors and expiry
+parser	smtp	smtp.rs,mail_part.rs	rust/src/mime/limits.rs,rust/src/utils/base64.rs	-	smtp	smtp_rules,smtp_mime,recipients,protocol_events,sticky_buffers,record_lists,ftp_probes,smtp_shutdown,probe_ports	MIME nesting, client-only file selectors and expiry
 parser	tls	tls.rs,tls/frames.rs	tls-parser,rust/src/x509/timestamp.rs,rust/src/ja4/native.rs	-	tls,tls-action	protocol,transaction_actions,frames,connect,record_lists,paired_transactions	Handshake fragmentation, certificate chains, bypass and frame delivery
 parser	ssh	ssh.rs,ssh/frames.rs	rust/src/ssh/parser.rs	-	ssh	frames,hooks,sticky_buffers,record_lists,paired_transactions,probe_ports	Version exchange, key exchange records and encrypted transition
 parser	imap	imap.rs	rust/src/imap/parser.rs,rust/src/imap/state.rs	-	imap	protocol,frames,sticky_buffers,record_lists,paired_transactions,probe_ports	Literal continuations, redaction and STARTTLS

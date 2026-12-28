@@ -919,18 +919,25 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   logging time.
 - `smtp.rs` pairs pipelined commands with replies and tracks DATA, BDAT and
   selected email headers. STARTTLS stops plaintext inspection. `mail_part.rs`
-  decodes selected nested MIME parts, base64 and quoted printable. It limits
-  encoded body and extracted bytes to 2 MiB each. Some settings and transfer
-  encodings remain unsupported. SMTP supports selected envelope buffers,
-  transaction xbits set and isset, and command, reply, stream and DATA frames.
+  streams base64 and quoted-printable attachments across DATA fragments,
+  including partial quartets, escaped bytes and deferred line endings.
+  Decoded file data and raw message extraction each have a 2 MiB budget.
+  Disabling a transfer decoder retains the attachment name with an empty
+  file. Disabling MIME omits email metadata and permits raw extraction.
+  With both modes enabled the parser diagnoses the conflict and uses MIME.
+  URL extraction joins decoded fragments until a newline or the 8 KiB
+  processing limit. Some settings and transfer encodings remain unsupported.
+  SMTP supports selected envelope buffers, transaction xbits set and
+  isset, and command, reply, stream and DATA frames.
   Each frame retains up to 64 KiB with a 2500-byte sliding inspection window.
   Version 2 file storage publishes complete attachments by SHA-256.
   Track the matched rule IDs separately from storage eligibility and
   carry selection into later files for transaction and flow scopes.
   File names, extensions and decoded data are visible while a MIME part
-  is open. Size and digest matching require completion. The SMTP file
-  logger writes metadata sidecars for published attachments. The SMTP
-  `max-tx` setting defaults to 256 live envelopes.
+  is open. File content checks honor the minimum size and start after
+  bytes already inspected. Size and digest matching require completion.
+  The SMTP file logger writes metadata sidecars for published attachments.
+  The SMTP `max-tx` setting defaults to 256 live envelopes.
   The default `max-rcpt` is 1,000 and `max-rcpt-size` is 64 KiB. A zero
   recipient limit disables the respective check. Retained addresses cost
   their wire length plus four pointer widths across live envelopes.

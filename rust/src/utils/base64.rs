@@ -174,7 +174,7 @@ fn base64_map(input: u8) -> Result<u8> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Decoder {
     tmp: [u8; 4],
     pub nb: u8,

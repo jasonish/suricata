@@ -2046,6 +2046,7 @@ impl Rule {
                         "UNABLE_TO_MATCH_REPLY_WITH_REQUEST" | "MAX_COMMAND_LINE_LEN_EXCEEDED" |
                         "MAX_REPLY_LINE_LEN_EXCEEDED" | "TLS_REJECTED" | "UNPARSABLE_CONTENT" |
                         "FAILED_PROTOCOL_CHANGE" | "MIME_LONG_BOUNDARY" | "MIME_LONG_LINE" |
+                        "MIME_PARSE_FAILED" | "MIME_INVALID_BASE64" | "MIME_INVALID_QP" | "MIME_LONG_HEADER_NAME" |
                         "MIME_LONG_ENC_LINE" | "MIME_LONG_HEADER_VALUE" | "MIME_TRUNCATED_HEADER_VALUE" |
                         "MIME_MAX_HEADERS" | "MIME_MAX_URLS" | "MIME_MAX_BOUNDARIES" | "MIME_MAX_ATTACHMENTS" |
                         "TOO_MANY_RECIPIENTS" | "MAX_RCPT_SIZE_EXCEEDED" | "TRUNCATED_LINE"), "unsupported SMTP event");
@@ -3995,7 +3996,7 @@ impl Rule {
     // neither a final size nor a digest.
     pub fn stores_mail_part(&self, name: &str, window: Option<(usize, &[u8])>,
             closed: Option<&crate::mail_part::File>, magic: Option<&str>) -> bool {
-        let data = closed.map(|f| (0, f.data.as_slice())).or(window);
+        let data = closed.and_then(crate::mail_part::File::uninspected).or(window);
         let extension = name.rsplit_once('.').map(|(_, ext)| ext.as_bytes());
         self.filestore && self.conditions.iter().all(|c| match c {
             Condition::Content(content) => match content.buffer {
@@ -4060,15 +4061,20 @@ impl Rule {
         if !(self.header.smtp || self.generic_magic()) || !self.matches_variables(flow) || !self.header.flow_matches(flow, dir == 1) { return false }
         // All predicates on a repeated field must hold on the same instance.
         let matches = |key: &str| {
-            let active = (key == "file.data").then(|| state.file_window()).flatten();
-            dir == 0 && state.values(key).map(|v| (0, v, true))
-                .chain(active.map(|(base, v)| (base, v, false)))
-                .any(|(base, v, complete)| self.conditions.iter().all(|c| match c {
-                    Condition::Content(content) if matches!(content.buffer, Buffer::Email(k) if k == key) =>
-                        (complete || !(content.negative || content.end)) &&
-                            content.matches_at(v, base, &mut ByteValues::default()),
-                    _ => true,
-                }))
+            if dir != 0 { return false }
+            let test = |base, v: &[u8], complete| self.conditions.iter().all(|c| match c {
+                Condition::Content(content) if matches!(content.buffer, Buffer::Email(k) if k == key) =>
+                    (complete || !(content.negative || content.end)) &&
+                        content.matches_at(v, base, &mut ByteValues::default()),
+                _ => true,
+            });
+            if key == "file.data" {
+                state.files.iter().skip(state.first_file).filter_map(crate::mail_part::File::uninspected)
+                    .any(|(offset, bytes)| test(offset, bytes, true)) ||
+                    state.file_window().is_some_and(|(offset, bytes)| test(offset, bytes, false))
+            } else {
+                state.values(key).any(|v| test(0, v, true))
+            }
         };
         self.conditions.iter().all(|c| match c {
             Condition::SmtpEvent(name) => state.events.contains(name.as_str()),

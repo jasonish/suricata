@@ -5649,3 +5649,26 @@ separately on a clean build.
   group uses its dedicated invalid-rule log checks for the rejected
   configuration. Root tests passed 5,166 including 4,380 engine tests.
   Clippy passed with warnings denied.
+
+### Stream SMTP transfer decoding and raw extraction · 2026-12-28
+
+- Compared the v2815 Linux prototype to the non-ASAN reference
+  1699232e2e with verify/master 4419875ec. check_smtp_mime.py replays
+  216 generated messages in passive and simulated IPS modes with
+  default and forced digests, each decoder disabled, MIME disabled,
+  raw extraction with both digest profiles and early file inspection.
+  Compare normalized EVE in per-flow order and final application and
+  worker counters. The 16 pairs matched 15,452 records including 4,904
+  alerts, 972 anomalies and 2,664 files. This covers split and incomplete
+  encoded data, errors, long headers, repeated warnings and URLs that
+  cross base64 lines. Stored file checks matched 160 declarations,
+  1,424 ordered alerts and 12 files. A unit test checks the local file
+  limit at exactly 2 MiB and across a deferred separator.
+- The shutdown check matched 3,584 flows, 5,564 alerts, 10,800 frames,
+  8,368 anomalies and counters. All 30 recipient limit replays passed.
+  The SMTP, filehash, decisions, TLS and application protocol groups
+  passed 160 cases. The CLI inventory checked 83 forms and 629 nodes.
+  Root tests passed 5,171 including 4,385 engine tests. Clippy passed
+  with warnings denied.
+- The SMTP frame matrix matched 558,100 records in 5,790 comparisons
+  including packet, depth and mixed inspection.

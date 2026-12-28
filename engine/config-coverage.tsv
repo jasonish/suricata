@@ -70,12 +70,12 @@ app-layer.protocols.smtp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,
 app-layer.protocols.smtp.inspected-tracker.content-inspect-min-size	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
 app-layer.protocols.smtp.inspected-tracker.content-inspect-window	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
 app-layer.protocols.smtp.inspected-tracker.content-limit	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
-app-layer.protocols.smtp.mime.decode-base64	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
-app-layer.protocols.smtp.mime.decode-mime	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
-app-layer.protocols.smtp.mime.decode-quoted-printable	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
-app-layer.protocols.smtp.mime.extract-urls	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.mime.decode-base64	wired	smtp.rs,mail_part.rs	check_smtp_rules.py,check_smtp_mime.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.mime.decode-mime	wired	smtp.rs	check_smtp_rules.py,check_smtp_mime.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.mime.decode-quoted-printable	wired	smtp.rs,mail_part.rs	check_smtp_rules.py,check_smtp_mime.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.mime.extract-urls	wired	smtp.rs	check_smtp_rules.py,check_smtp_mime.py,check_recipients.py	Message parsing, decoding and attachment limits
 app-layer.protocols.smtp.mime.header-value-depth	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
-app-layer.protocols.smtp.raw-extraction	wired	smtp.rs	check_smtp_rules.py,check_recipients.py	Message parsing, decoding and attachment limits
+app-layer.protocols.smtp.raw-extraction	wired	smtp.rs	check_smtp_rules.py,check_smtp_mime.py,check_recipients.py	Message parsing, decoding and attachment limits
 app-layer.protocols.snmp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,datagram.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes, transport selection and initial probes
 app-layer.protocols.ssh.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,ssh.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes, transport selection and initial probes
 app-layer.protocols.telnet.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,telnet.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes, transport selection and initial probes

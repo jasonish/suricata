@@ -15,6 +15,9 @@ use limits::*;
 #[derive(Clone, Default)]
 pub(crate) struct Settings {
     raw: bool,
+    skip_mime: bool,
+    skip_base64: bool,
+    skip_quoted: bool,
     max_tx: Option<usize>,
     max_rcpt: Option<u16>,
     max_rcpt_size: Option<u32>,
@@ -45,6 +48,10 @@ impl Settings {
     // Diagnose invalid limits once during startup, before creating
     // policies for the individual replay and live capture workers.
     pub fn diagnostics(config: &BTreeMap<String, String>) -> anyhow::Result<()> {
+        if crate::config::flag(config, "app-layer.protocols.smtp.raw-extraction", false) &&
+                crate::config::flag(config, "app-layer.protocols.smtp.mime.decode-mime", true) {
+            crate::config::diagnostic(config, "Error: app-layer-smtp: \"decode-mime\" and \"raw-extraction\" options can't be enabled at the same time, disabling raw extraction")?;
+        }
         if !config.keys().any(|k| k.starts_with("app-layer.protocols.smtp.max-")) { return Ok(()) }
         let settings = Self::load(config);
         for (key, valid) in [("max-tx", settings.max_tx.is_some()),
@@ -83,13 +90,15 @@ impl Settings {
         let max_rcpt = config.get("app-layer.protocols.smtp.max-rcpt").and_then(|v| v.trim_ascii_start().parse().ok());
         let max_rcpt_size = config.get("app-layer.protocols.smtp.max-rcpt-size")
             .and_then(|v| crate::config::size::size_u32(v).ok());
-        let raw = matches!(config.get("app-layer.protocols.smtp.raw-extraction").map(String::as_str), Some("yes" | "true" | "1")) &&
-            matches!(get("decode-mime"), Some("no" | "false" | "0"));
+        let skip_mime = !crate::config::flag(config, "app-layer.protocols.smtp.mime.decode-mime", true);
+        let skip_base64 = !crate::config::flag(config, "app-layer.protocols.smtp.mime.decode-base64", true);
+        let skip_quoted = !crate::config::flag(config, "app-layer.protocols.smtp.mime.decode-quoted-printable", true);
+        let raw = skip_mime && crate::config::flag(config, "app-layer.protocols.smtp.raw-extraction", false);
         // When midstream pickup is enabled, detection must exhaust
         // the client patterns as well before accepting a non-banner reply.
         let response_depth = if matches!(config.get("stream.midstream").map(String::as_str),
             Some("yes" | "true")) { 17 } else { 10 };
-        Self { raw, response_depth, max_tx, max_rcpt, max_rcpt_size, header_depth, inspect_min, inspect_window, inspect_file_data: false, frames, log_frames: frames, commands: frames, data: frames, stream: frames, inline: false, schemes, keep_scheme: matches!(get("log-url-scheme"), Some("yes" | "true")),
+        Self { raw, skip_mime, skip_base64, skip_quoted, response_depth, max_tx, max_rcpt, max_rcpt_size, header_depth, inspect_min, inspect_window, inspect_file_data: false, frames, log_frames: frames, commands: frames, data: frames, stream: frames, inline: false, schemes, keep_scheme: matches!(get("log-url-scheme"), Some("yes" | "true")),
             file_magic: crate::config::outputs::FileOptions::from_config(config).magic.map(Into::into),
             mime_list: config.iter().any(|(k, v)| k.starts_with("outputs.") && v == "lua"),
             request_group: false, tx_logging: false,
@@ -142,6 +151,7 @@ pub(crate) struct State {
     message_data: bool,
     in_data: bool,
     raw_message: Vec<u8>,
+    decoded_line: Vec<u8>,
     raw_truncated: bool,
     partial: Vec<u8>,
     // Body fragments already delivered to MIME are no longer in TCP.
@@ -303,7 +313,7 @@ impl State {
         hit
     }
 
-    pub fn file_window(&self) -> Option<(usize, &[u8])> { self.entity.window() }
+    pub fn file_window(&self) -> Option<(usize, &[u8])> { self.entity.uninspected() }
 
     pub fn frame_transaction(&self, id: usize, frame: &Frame) -> Option<&State> {
         std::iter::once(self).chain(&self.previous)
@@ -338,7 +348,7 @@ impl State {
         if let Some(v) = &self.sender { envelope["mail_from"] = json!(v); }
         if !self.recipients.is_empty() { envelope["rcpt_to"] = json!(self.recipients); }
         event["smtp"] = envelope;
-        if !self.message_data || self.settings.raw { return }
+        if !self.message_data || self.settings.skip_mime { return }
         let mut email = json!({"status":"PARSE_DONE"});
         if let Some(v) = self.field("from") { email["from"] = json!(String::from_utf8_lossy(v)); }
         for name in ["to", "cc"] {
@@ -355,6 +365,24 @@ impl State {
         }
         if !self.attachments.is_empty() { email["attachment"] = json!(self.attachments); }
         event["email"] = email;
+    }
+
+    // Encoded wire lines need not end on a decoded newline. Keep
+    // the unfinished suffix for the next delivery within this part.
+    fn url_input(&mut self, input: &[u8], ending: &[u8]) {
+        if self.settings.schemes.is_empty() { return }
+        let mut pending = std::mem::take(&mut self.decoded_line);
+        let start = pending.len();
+        pending.extend_from_slice(input);
+        pending.extend_from_slice(ending);
+        if pending.last() == Some(&b'\n') || pending.len() > 8192 {
+            self.urls(&pending);
+            pending.clear();
+        } else if let Some(i) = pending[start..].iter().rposition(|b| *b == b'\n') {
+            self.urls(&pending[..start + i]);
+            pending.drain(..start + i);
+        }
+        self.decoded_line = pending;
     }
 
     fn urls(&mut self, line: &[u8]) {
@@ -380,13 +408,10 @@ impl State {
     fn finish_part(&mut self) {
         self.pending_name = None;
         let magic = self.entity.magic.take();
+        let inspected = self.entity.inspected;
         let (name, data, truncated) = std::mem::take(&mut self.entity).finish();
         let selection = std::mem::take(&mut self.open_selection);
-        // Attachments participate in URL extraction after transfer decoding,
-        // even if the separate file retention budget is already exhausted.
-        if !self.settings.schemes.is_empty() {
-            for line in data.split_inclusive(|b| *b == b'\n') { self.urls(line); }
-        }
+        self.decoded_line.clear();
         if let Some(name) = name {
             // The email summary limits retained names. Individually
             // inspected files have separate payload and metadata budgets.
@@ -397,6 +422,7 @@ impl State {
                 let mut file = crate::mail_part::File::new(name, data, truncated);
                 file.magic = magic.or_else(|| self.settings.file_magic.as_ref()
                     .and_then(|db| crate::http::magic(db, &file.data, true)));
+                file.inspected = inspected;
                 file.selection = selection;
                 self.files.push(file);
             }
@@ -443,15 +469,21 @@ impl State {
         }
     }
 
+    fn text_body(&self) -> bool {
+        let content = self.entity.content_type.split(|&b| b == b';').next().unwrap_or_default();
+        matches!(content, b"" | b"text/plain" | b"text/html")
+    }
+
     fn message(&mut self, line: &[u8], ending: &[u8]) {
         if line == b"." {
             if self.settings.raw {
                 self.files.push(crate::mail_part::File::new("rawmsg".to_string(),
                     std::mem::take(&mut self.raw_message), self.raw_truncated));
             } else {
+                if !self.decoded_line.is_empty() { self.url_input(b"\n", &[]); }
                 self.finish_part();
             }
-            if self.settings.body_md5 {
+            if self.settings.body_md5 && !self.settings.skip_mime {
                 let digest = hex::encode(self.digest.finalize_reset());
                 self.headers.insert("body_md5".into(), vec![digest.into_bytes()]);
             }
@@ -460,10 +492,11 @@ impl State {
             self.enqueue(Command::Body);
             return;
         }
-        if self.settings.raw { return }
+        if self.settings.skip_mime { return }
         if let Some(i) = self.boundaries.iter().rposition(|b| line == b ||
                 line.strip_suffix(b"--") == Some(b.as_slice())) {
             self.request_inspection[0] |= self.entity.filename.is_some();
+            self.entity.boundary();
             self.finish_part();
             let closing = line.len() != self.boundaries[i].len();
             self.boundaries.truncate(i + usize::from(!closing));
@@ -482,17 +515,32 @@ impl State {
         }
         if !self.in_headers {
             if self.entity.filename.is_some() {
-                self.entity.append_line(line, ending);
-            } else if !self.settings.schemes.is_empty() {
-                let content = self.entity.content_type.split(|&b| b == b';').next().unwrap_or_default();
-                if matches!(content, b"" | b"text/plain" | b"text/html") {
-                    if self.entity.encoding.eq_ignore_ascii_case(b"base64") {
-                        self.entity.append_line(line, ending);
-                    } else {
-                        // Plain and quoted-printable URL extraction sees
-                        // the complete wire line including the terminator.
-                        self.urls(&[line, ending].concat());
+                let mut part = std::mem::take(&mut self.entity);
+                let start = part.decoded().len();
+                let valid = part.append_line(line, ending);
+                let base64 = part.encoding.eq_ignore_ascii_case(b"base64");
+                if !valid {
+                    self.anomaly(if base64 { "MIME_INVALID_BASE64" } else { "MIME_INVALID_QP" });
+                }
+                if base64 || part.encoding.eq_ignore_ascii_case(b"quoted-printable") {
+                    self.url_input(&part.decoded()[start..], &[]);
+                } else {
+                    self.url_input(line, ending);
+                }
+                self.entity = part;
+            } else if self.text_body() {
+                if self.entity.encoding.eq_ignore_ascii_case(b"base64") {
+                    if !self.entity.disabled {
+                        if let Some(bytes) = self.entity.decode_text(line) {
+                            self.url_input(&bytes, &[]);
+                        } else {
+                            self.anomaly("MIME_INVALID_BASE64");
+                        }
                     }
+                } else if !self.settings.schemes.is_empty() {
+                    // Plain and quoted-printable URL extraction sees
+                    // the complete wire line including the terminator.
+                    self.url_input(line, ending);
                 }
             }
             return;
@@ -502,6 +550,10 @@ impl State {
             // the nested message supplies its own attachment.
             self.finish_header();
             self.entity.filename = self.pending_name.take();
+            // Disabled transfer decoders still open the named file,
+            // but never deliver the encoded text to file inspection.
+            self.entity.disabled = self.settings.skip_base64 && self.entity.encoding.eq_ignore_ascii_case(b"base64") ||
+                self.settings.skip_quoted && self.entity.encoding.eq_ignore_ascii_case(b"quoted-printable");
             if self.entity.content_type.get(..8).is_some_and(|v| v.eq_ignore_ascii_case(b"message/")) {
                 self.part = true;
                 self.last = None;
@@ -550,6 +602,7 @@ impl State {
         }
         let Ok((value, key)) = tokens::mime_parse_header_line(line) else { return };
         self.finish_header();
+        if key.len() > 75 { self.anomaly("MIME_LONG_HEADER_NAME"); }
         self.header_length = 0;
         let processed = mime_smtp_header_name_to_process(key);
         // Each section keeps the first instance of a field used by the
@@ -823,8 +876,14 @@ impl State {
             }
             self.progress[0] = 1;
             self.message_data = true;
+            // Raw extraction opens the message file with FILE_NOMD5
+            // and FILE_NOMAGIC. Both SHA digests remain enabled.
+            if self.settings.raw {
+                self.file_hashes.sha1 = true;
+                self.file_hashes.sha256 = true;
+            }
             self.in_data = self.pipelining;
-            self.in_headers = true;
+            self.in_headers = !self.settings.skip_mime;
             cmd = Command::Data;
         } else if upper.starts_with("BDAT") {
             let mut parts = upper.split(' ').filter(|s| !s.is_empty());
@@ -847,19 +906,16 @@ impl State {
         self.enqueue(cmd);
     }
 
-    // DATA forwards each delivered body fragment to MIME, including
-    // partial lines. The attachment decoder below retains the unfinished
-    // line, so do not count those bytes again on the next ACK.
+    // DATA can pass a fragment to MIME without a final newline.
+    // Exclude bytes already seen while waiting for a delimiter.
     fn body_warnings(&mut self, line: &[u8], previous: usize) {
-        if self.settings.raw || self.in_headers || line.starts_with(b"--") { return }
-        let skip = previous.min(line.len());
-        let length = line[skip..].split(|b| *b == 13).map(<[u8]>::len).max().unwrap_or(0);
-        if length > 998 && !self.anomalies.contains(&"MIME_LONG_LINE") {
-            self.anomaly("MIME_LONG_LINE");
-        }
-        if length > 76 &&
-            (self.entity.encoding.eq_ignore_ascii_case(b"base64") ||
-                self.entity.encoding.eq_ignore_ascii_case(b"quoted-printable")) {
+        if self.settings.skip_mime { return }
+        let length = if self.in_headers { line.len() } else { line.len().saturating_sub(previous) };
+        if length > 998 { self.anomaly("MIME_LONG_LINE"); }
+        if self.in_headers || line.starts_with(b"--") { return }
+        if length > 76 && !self.entity.disabled &&
+            (self.entity.encoding.eq_ignore_ascii_case(b"base64") && (self.entity.filename.is_some() || self.text_body()) ||
+                self.entity.encoding.eq_ignore_ascii_case(b"quoted-printable") && self.entity.filename.is_some()) {
             self.anomaly("MIME_LONG_ENC_LINE");
         }
     }
@@ -889,10 +945,9 @@ impl State {
         }
         if dir == 1 { return self.feed(dir, data) }
 
-        // DATA is delivered in fragments. Keep the unfinished MIME
-        // line (at most 64 KiB) in one place, even when it crosses many
-        // TCP windows. Commands and possible delimiters still need
-        // reassembly before handing them to the line parser.
+        // The stream retains commands, headers and possible boundaries
+        // until a complete line arrives. A body prefix that no longer
+        // matches a delimiter can be retained by the parser instead.
         let previous = self.partial.len();
         let prefix = if self.partial_owned { previous } else { 0 };
         let mut line = std::mem::take(&mut self.partial);
@@ -988,20 +1043,34 @@ impl State {
                 pos = data.len();
                 break;
             }
-            let limit = 65536;
-            let end = rest.iter().take(limit + 1).position(|b| *b == b'\n');
-            if dir == 0 && self.in_data { self.body_warnings(&rest[..end.unwrap_or(rest.len())], previous.saturating_sub(pos)); }
-            let Some(end) = end else { self.stopped = rest.len() > limit; break };
-            let line = &rest[..end];
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if rest.is_empty() { break }
+            // DATA bodies deliver at CR, LF or the end of the current
+            // chunk. Commands, MIME headers and possible boundaries
+            // still go through the complete-line reader.
+            let fragment = dir == 0 && self.in_data && !self.in_headers &&
+                rest != b"-" && !rest.starts_with(b"--");
+            let (line, used) = if fragment {
+                let n = rest.iter().position(|b| matches!(b, b'\r' | b'\n')).unwrap_or(rest.len());
+                let ending = if rest[n..].starts_with(b"\r\n") { 2 } else { usize::from(n != rest.len()) };
+                (&rest[..n], n + ending)
+            } else {
+                let limit = 65536;
+                let Some(end) = rest.iter().take(limit + 1).position(|b| *b == b'\n') else {
+                    self.stopped = rest.len() > limit;
+                    break
+                };
+                (rest[..end].strip_suffix(b"\r").unwrap_or(&rest[..end]), end + 1)
+            };
+            let warnings = self.anomalies.len();
+            if dir == 0 && self.in_data { self.body_warnings(line, previous.saturating_sub(pos)); }
             if dir == 0 && self.in_data && (self.part || !self.in_headers) &&
-                    self.settings.body_md5 && line != b"." {
-                self.digest.update(&rest[..=end]);
+                    self.settings.body_md5 && !self.settings.skip_mime && line != b"." {
+                self.digest.update(&rest[..used]);
             }
             if self.settings.raw && dir == 0 && self.in_data && line != b"." {
-                let n = (2 * 1024 * 1024 - self.raw_message.len()).min(end + 1);
+                let n = (2 * 1024 * 1024 - self.raw_message.len()).min(used);
                 self.raw_message.extend_from_slice(&rest[..n]);
-                self.raw_truncated |= n < end + 1;
+                self.raw_truncated |= n < used;
             }
             let body = self.in_data;
             let files = self.files.len();
@@ -1015,41 +1084,36 @@ impl State {
                         base == 0 && self.request_probe == Some(true))).then_some(self.id),
                 }
             } else { None };
-            // DATA forwards a trailing CR immediately to MIME. If the
-            // next delivery starts with LF, it is an empty line of its
-            // own. This matters when the CR followed a soft QP break.
-            if dir == 0 && body && !self.in_headers && pos == 0 && previous == end &&
-                    rest[..end].ends_with(b"\r") && self.entity.filename.is_some() &&
-                    self.entity.encoding.eq_ignore_ascii_case(b"quoted-printable") &&
-                    !line.starts_with(b"--") && line != b"." {
-                self.line(dir, line, b"\r");
-                self.entity.append_line(b"", b"\n");
-            } else {
-                self.line(dir, line, &rest[line.len()..=end]);
+            self.line(dir, line, &rest[line.len()..used]);
+            // The parser reports a bit set per line. Transfer errors
+            // precede both length warnings in the event list.
+            if dir == 0 && body && self.anomalies.len() > warnings + 1 &&
+                matches!(self.anomalies.last(), Some(&"MIME_INVALID_BASE64" | &"MIME_INVALID_QP")) {
+                self.anomalies[warnings..].rotate_right(1);
             }
             if dir == 0 && body && self.files.len() != files {
-                self.file_end = Some(base + pos + end + 1);
+                self.file_end = Some(base + pos + used);
             }
             // Stream inspection also needs the first response to
             // disambiguate the banner when frame logging is disabled.
             if dir == 1 && (self.settings.frames || self.frames.inspect_stream && base + pos == 0) {
-                self.frames.line(true, base + pos, &rest[..=end], tx);
+                self.frames.line(true, base + pos, &rest[..used], tx);
             } else if dir == 0 && !body && self.settings.commands {
-                self.frames.line(false, base + pos, &rest[..=end], None);
+                self.frames.line(false, base + pos, &rest[..used], None);
                 self.frames.line(false, base + pos, line, (!self.logged ||
                     (self.frames.reply_group && self.started)).then_some(self.id));
             }
             if dir == 0 && self.settings.data {
                 if !body && line.eq_ignore_ascii_case(b"DATA") && self.progress[0] == 1 {
                     // The frame is created before the server accepts or rejects DATA.
-                    self.frames.body(base + pos + end + 1, self.id);
+                    self.frames.body(base + pos + used, self.id);
                 } else if body && !self.in_data {
-                    self.frames.end_body(base, &data[..pos + end + 1], body_reader);
+                    self.frames.end_body(base, &data[..pos + used], body_reader);
                 } else if body && line.is_empty() {
                     self.frames.after_boundary = false;
                 }
             }
-            pos += end + 1;
+            pos += used;
         }
         self.frames.update(dir, data, pos, &self.settings);
         if self.stopped && !self.starttls { data.len() } else { pos }
@@ -1077,19 +1141,22 @@ impl State {
                 self.inspect_hooks(flow, 1, None, rules, counts, output)?;
             }
         }
-        if delivery.is_some_and(|d| d.0 == 1) {
-            // An early BDAT reply can complete the response before the
-            // request. A later reset then needs no extra inspection turn.
-            self.response_inspected |= self.progress[1] == 2;
-            for tx in &mut self.previous {
-                tx.response_inspected |= tx.progress[1] == 2;
-            }
-        }
+        let response = delivery.is_some_and(|d| d.0 == 1);
         for previous in &mut self.previous {
             if !previous.logged { previous.inspect_one(flow, delivery, rules, counts, output)?; }
+            if response { previous.inspected_response(); }
         }
         self.previous.retain(|tx| tx.pending() || self.frames.pending_response(tx));
-        self.inspect_one(flow, delivery, rules, counts, output)
+        self.inspect_one(flow, delivery, rules, counts, output)?;
+        if response { self.inspected_response(); }
+        Ok(())
+    }
+
+    fn inspected_response(&mut self) {
+        // An early BDAT reply can complete the response before the
+        // request. A later reset then needs no extra inspection turn.
+        self.response_inspected |= self.progress[1] == 2;
+        self.hook_pending[1] = false;
     }
 
     // Rank the rules before selecting the newest matching
@@ -1104,8 +1171,10 @@ impl State {
         }
         // A request replayed when its reply identifies SMTP is
         // still pending for inspection on the next client packet.
-        self.hook_pending[dir] = dir == 0 && std::mem::take(&mut self.replayed_request);
-        for tx in &mut self.previous { tx.hook_pending[dir] = false; }
+        if dir == 0 {
+            self.hook_pending[dir] = std::mem::take(&mut self.replayed_request);
+            for tx in &mut self.previous { tx.hook_pending[dir] = false; }
+        }
         Ok(())
     }
 
@@ -1149,6 +1218,11 @@ impl State {
         let number = delivery.map(|v| v.1);
         for dir in 0..2 {
             if delivery.is_some_and(|v| v.0 != dir) { continue }
+            // During DATA, only a reply can update the unfinished
+            // response. An ACK that delivers another request fragment
+            // still runs the anomaly logger on this packet.
+            if dir == 1 && self.message_data && self.progress[1] < 2 &&
+                    delivery.is_some() && !self.hook_pending[1] && !self.stopped { continue }
             for rule in rules.smtp() {
                 // Firewall hooks call matches_smtp directly, including
                 // hooks with no additional transaction predicates.
@@ -1380,9 +1454,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
             state.entity.identify(db, partial);
         }
         if dir == 0 && state.settings.inspect_file_data {
-            let minimum = if replay.inline { 0 } else { state.settings.inspect_min };
-            let overlap = state.settings.inspect_window;
-            state.entity.inspect(partial, minimum, overlap);
+            state.entity.inspect(partial, state.settings.inspect_min, state.settings.inspect_window);
         }
     }
     // Passive detection scans acknowledged raw bytes on commands,
@@ -1663,11 +1735,28 @@ STARTTLS
         state.settings.keep_scheme = false;
         state.entity.filename = Some("note.txt".into());
         state.entity.encoding = b"quoted-printable".to_vec();
-        state.entity.append_line(b"See http=3A//example.test/fi=", b"\r\n");
-        state.entity.append_line(b"le now", b"\r\n");
+        state.message(b"See http=3A//example.test/fi=", b"\r\n");
+        state.message(b"le now", b"\r\n");
         state.finish_part();
         assert_eq!(state.headers["url"], [b"example.test/file"]);
         assert_eq!(state.files[0].data, b"See http://example.test/file now\r\n");
+    }
+
+    #[test]
+    fn urls_span_decoded_lines_but_not_parts() {
+        let mut state = State { settings: Settings::load(&BTreeMap::new()), ..Default::default() };
+        state.settings.schemes = vec![b"http://".to_vec()];
+        state.settings.keep_scheme = false;
+        state.entity.encoding = b"base64".to_vec();
+        state.message(b"aHR0cDovL2V4", b"\r\n");
+        assert!(!state.headers.contains_key("url"));
+        state.message(b"YW1wbGUudGVzdC9hIA==", b"\r\n");
+        state.message(b".", b"\r\n");
+        assert_eq!(state.headers["url"], [b"example.test/a"]);
+        state.url_input(b"http://split.", &[]);
+        state.finish_part();
+        state.url_input(b"test/ ", b"\r\n");
+        assert_eq!(state.headers["url"].len(), 1);
     }
 
     #[test]
@@ -1802,13 +1891,17 @@ STARTTLS
     fn mime_owns_partial_body_but_waits_for_split_delimiters() {
         let mut state = State { in_data: true, ..Default::default() };
         state.boundaries.push(b"--part".to_vec());
+        state.entity.filename = Some("note.txt".into());
         assert_eq!(state.receive(0, b"--pa"), 0);
         assert_eq!(state.receive(0, b"--pass"), 6);
         assert_eq!(state.receive(0, b"ed\r"), 3);
         assert_eq!(state.partial, b"--passed\r");
         assert_eq!(state.receive(0, b"\nnext"), 5);
-        assert_eq!(state.partial, b"next");
-        assert_eq!(state.frames.offset[0], 10);
+        // Once the possible boundary is complete, the following body
+        // fragment belongs to MIME immediately.
+        assert!(state.partial.is_empty());
+        assert_eq!(state.frames.offset[0], 14);
+        assert_eq!(state.entity.finish().1, b"--passed\r\nnext");
     }
 
     #[test]
@@ -1817,16 +1910,33 @@ STARTTLS
             let mut state = State { in_data: true, ..Default::default() };
             state.entity.filename = Some("note.txt".into());
             state.entity.encoding = b"quoted-printable".to_vec();
-            state.partial = held.to_vec();
-            state.feed(0, b"abc=\r\nxyz\r\n");
+            let rest = &b"abc=\r\nxyz\r\n"[held.len()..];
+            assert_eq!(state.receive(0, held), held.len());
+            assert_eq!(state.receive(0, rest), rest.len());
             assert_eq!(state.entity.finish().1, expected);
         }
+    }
+
+    #[test]
+    fn transfer_warnings_depend_on_the_mime_entity() {
+        let mut state = State { in_headers: true, settings: Settings::load(&BTreeMap::new()), ..Default::default() };
+        for len in [75, 76] { state.message(&[vec![b'X'; len], b": test".to_vec()].concat(), b"\r\n"); }
+        state.message(b"Content-Transfer-Encoding: quoted-printable", b"\r\n");
+        state.message(b"", b"\r\n");
+        // A text body goes through URL extraction without QP decoding.
+        state.message(b"bad=xy", b"\r\n");
+        state.body_warnings(&[b'x'; 77], 0);
+        assert_eq!(state.anomalies, ["MIME_LONG_HEADER_NAME"]);
+        state.entity.filename = Some("note.txt".into());
+        state.message(b"bad=xy", b"\r\n");
+        assert_eq!(state.anomalies, ["MIME_LONG_HEADER_NAME", "MIME_INVALID_QP"]);
     }
 
     #[test]
     fn encoded_line_warnings_repeat_in_the_same_delivery() {
         let mut state = State { in_data: true, started: true, greeted: true, ..Default::default() };
         state.entity.encoding = b"quoted-printable".to_vec();
+        state.entity.filename = Some("note.txt".into());
         let mut lines = vec![b'x'; 77];
         lines.extend_from_slice(b"\r\n");
         let data = lines.repeat(3);
