@@ -60,11 +60,19 @@ fn side(t: Trace, dir: usize) -> Value {
     // pruning retires the direction before the following packet.
     let crossing = usize::from(t.reverse) == dir && t.events.contains(E::REASSEMBLY_DEPTH_REACHED);
     let raw = flow.raw.as_ref().filter(|r| !flow.session.disable_raw && r.raw_group(dir));
+    let encrypted = flow.tls.as_ref().is_some_and(|s| s.masked());
+    let masked = encrypted && raw.is_some_and(|r| r.masked(dir));
     let ssh_end = flow.ssh.as_ref().is_some_and(|s| s.detect_end);
     let previous = t.after_first && usize::from(t.reverse) != dir;
     let flushing = t.flush_time.is_some();
+    let bypass = trace.and_then(|s| s.bypass.as_ref());
+    let bypassed = bypass.is_some() || ssh_end && (flow.bypassed || flow.bypass_pending);
+    let active = bypass.map_or(raw.is_some(), |s| s.raw);
+    let inline = bypass.map_or_else(|| raw.is_some_and(|r| r.inline()), |s| s.inline);
+    let inspected = if inline { !flushing && usize::from(t.reverse) == dir }
+        else { !flushing || previous || usize::from(t.reverse) == dir };
     let retired = current.at_depth() && !crossing ||
-        ssh_end && raw.is_none() && (!flushing || previous);
+        (ssh_end && !active || bypassed && (!active || !inline)) && (!flushing || previous);
     let stopped = flow.session.stopped[dir] || retired;
     if stopped { flags.push("noreassembly"); }
     if flow.session.probes[dir].contains(PacketFlags::KEEPALIVE) { flags.push("keepalive"); }
@@ -78,17 +86,21 @@ fn side(t: Trace, dir: usize) -> Value {
     let triggered = if flush_request && (raw.is_none() || !flow.session.reset_before_parse) {
         true
     } else if let Some(raw) = raw {
-        if flushing && ssh_end {
+        if masked {
+            trace.is_some_and(|s| s.raw_trigger(eof))
+        } else if flushing && ssh_end {
             raw.inline() || !previous && usize::from(t.reverse) != dir
         } else { raw.triggered(dir) && !eof }
     } else {
         flow.session.raw_requested[dir]
     };
-    if triggered || trace.is_some_and(|s| s.trigger) { flags.push("trigger_raw"); }
+    let triggered = if bypassed { !active || !inspected }
+        else { triggered || trace.is_some_and(|s| s.trigger) && raw.is_none() };
+    if triggered { flags.push("trigger_raw"); }
     if flow.timestamps[dir].is_some() && (dir == 0 || flow.session.simultaneous) { flags.push("timestamp"); }
     if flow.timestamps[dir] == Some(0) { flags.push("zero_timestamp"); }
     let disabled = flow.skip_payload && flow.reassembly_error.is_some();
-    let completed = if let Some(side) = trace {
+    let completed = if let Some(side) = trace.filter(|_| raw.is_none()) {
         side.detected
     } else if flow.firewall.blocked {
         flow.firewall.hook_drop_reason.is_none() || flow.detection.side_complete(dir)
@@ -100,11 +112,15 @@ fn side(t: Trace, dir: usize) -> Value {
             flow.detection.side_complete(1) || smtp.banner_replayed() || flow.app_error.is_some() ||
                 flow.session.received_reset(0) && (eof || !flow.session.reset_before_parse)
         }
-    } else { flow.detection.side_complete(dir) };
-    if completed || disabled { flags.push("appproto_detection_completed"); }
-    if disabled || trace.is_some_and(|s| s.encrypted) { flags.push("new_raw_disabled"); }
-    if flow.session.raw_disabled_at_start ||
-            (flow.session.disable_raw || flow.raw.is_none()) &&
+    } else { flow.detection.side_complete(dir) ||
+        flow.tls.is_some() && raw.is_none_or(|r| !r.inline()) && flow.tcp_state == "closed" &&
+            flow.flags.iter().all(|f| f & 1 != 0) };
+    if completed || disabled || bypassed || timeout && eof && flow.tls.is_some() {
+        flags.push("appproto_detection_completed");
+    }
+    if disabled || encrypted || bypassed { flags.push("new_raw_disabled"); }
+    if flow.session.raw_disabled_at_start || masked || bypassed && inspected ||
+            !active && (flow.session.disable_raw || flow.raw.is_none()) &&
                 (current.initialized() || flow.session.received_reset(1 - dir)) {
         flags.push("disable_raw");
     }
@@ -137,6 +153,10 @@ fn side(t: Trace, dir: usize) -> Value {
     let retained = flow.session.segments.as_ref().filter(|_| !flow.firewall.blocked)
         .and_then(|w| w.diagnostics(dir, release));
     let (base, storage) = retained.unwrap_or((base.wrapping_add(consumed), storage));
+    let base = if timeout && previous && ssh_end && raw.is_some_and(|r| !r.inline()) &&
+            storage.count == 0 && peer.last_ack() == Some(base.wrapping_add(1)) && flow.flags[dir] & 1 != 0 {
+        base.wrapping_add(1)
+    } else { base };
     let edge = if crossing && retained.is_some() {
         base.wrapping_add(storage.consecutive as u32)
     } else { current.stored_end.unwrap_or(0) };
@@ -172,12 +192,15 @@ fn session(t: Trace) -> Value {
     }
     if flow.timestamps.iter().all(Option::is_some) { flags.push("timestamp"); }
     if flow.progress[0].window().2 != 0 { flags.push("server_wscale"); }
-    if flow.tcp_state == "closed" && (flow.flags[0] | flow.flags[1]) & 4 != 0 { flags.push("closed_by_rst"); }
+    if flow.tcp_state == "closed" && (s.received_reset(0) || s.received_reset(1)) {
+        flags.push("closed_by_rst");
+    }
     if s.simultaneous { flags.push("4whs"); }
     if s.handshake_anomaly { flags.push("detect_evasion_attempt"); }
     if s.client_sack { flags.extend(["client_sackok", "sackok"]); }
     if s.confirmed { flags.push("3whs_confirmed"); }
     if flow.app_error.is_some() || flow.detection.failed() || flow.ssh.as_ref().is_some_and(|s| s.detect_end) ||
+            flow.bypassed && flow.tls.is_some() ||
             (flow.skip_payload && flow.tls.is_none()) ||
             (flow.firewall.blocked && flow.firewall.hook_drop_reason.is_none()) {
         flags.push("app_layer_disabled");

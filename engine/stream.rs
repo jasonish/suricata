@@ -1322,16 +1322,19 @@ impl Inspection {
 
     pub(crate) fn raw_group(&self, dir: usize) -> bool { self.raw_group[dir] }
     pub(crate) fn inline(&self) -> bool { self.inline }
+    pub(crate) fn masked(&self, dir: usize) -> bool { self.mask_done[dir] }
 
     // Project the request cursor after its timeout packet. EOF makes
     // all stored data available for inspection, still bounded by the
     // peer ACK, the inline chunk and any active file window.
     pub(crate) fn timeout_edge(&self, flow: &Flow, ack: u32) -> Option<u32> {
-        let smtp = flow.smtp.as_ref()?;
+        let history = if let Some(smtp) = &flow.smtp { smtp.raw_depth(0) }
+            else if let Some(http) = &flow.http { http.raw_depth(0) }
+            else { 0 };
         let stream = &flow.progress[0];
         let base = stream.isn()?.wrapping_add(1);
         let depth = if flow.tcp_state == "closed" || flow.app_error.is_some() { 0 }
-            else { smtp.raw_depth(0) };
+            else { history };
         let chunk = if self.inline { self.sides[0].chunk } else { 0 };
         let offset = stream.stored_end?.wrapping_sub(base).saturating_sub(chunk as u32)
             .saturating_sub(depth as u32);

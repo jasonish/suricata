@@ -675,14 +675,18 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // The raw queue may retain history for inline retransmissions
     // beyond the raw inspection cursor. It cannot delay the application
     // when no raw inspection was requested.
-    let Some(mut edge) = flow.progress[dir].prune_edge(ack) else { return };
+    // Once the application releases a track-only SSH session, the
+    // remaining raw direction advances by the full ACK, including FIN.
+    let Some(mut edge) = (if ssh_done { Some(ack) } else { flow.progress[dir].prune_edge(ack) })
+        else { return };
     // Encryption can start in just one direction. The peer can
     // still be waiting for a complete record before advancing.
     // A tail tracker consumes contiguous data immediately, but an
     // ACK on its own cannot advance it across uncaptured bytes.
     let tail = !replay.inline && (encrypted || flow.rdp.is_some() || flow.rfb.is_some()) ||
         encrypted && flow.tls.as_ref().is_some_and(|s| s.framing());
-    let app_disabled = flow.app_error.is_some();
+    let final_reset = flow.session.received_reset(1 - dir) && flow.tls.is_some() && flow.tcp_state == "closed";
+    let app_disabled = flow.app_error.is_some() || final_reset;
     if let Some(stream) = flow.streams[dir].as_ref()
         .filter(|s| !app_disabled && !ssh_done && !s.stopped && !s.reached && (tail || !s.tail_only && !encrypted)) {
         if let Some(base) = stream.base_seq() {
@@ -710,7 +714,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
             if (cursor.wrapping_sub(edge) as i32) < 0 { edge = cursor; }
         }
     }
-    if !encrypted && replay.raw_enabled && !flow.session.disable_raw {
+    if replay.raw_enabled && !flow.session.disable_raw && (!final_reset || replay.inline) {
         // Stream signatures can be enabled in just one direction.
         // The other side is released at the application cursor.
         if let Some(raw) = flow.raw.as_ref().filter(|r| r.raw_group[dir] && !r.mask_done[dir]).map(|r| &r.sides[dir]) {

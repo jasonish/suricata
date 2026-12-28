@@ -3507,8 +3507,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // stop inspection both flush once per direction.
                     if flow.session.change_at.is_some() && (flow.tcp_state != "closed" || flow.connect_at_depth(inline)) ||
                             (!flushed && flow.inspection_finished()) {
-                        detect_flush(flow, *reverse ^ inline, time, &mut counts, output)?;
                         let tls_bypass = !flushed && flow.bypassed && flow.tls.is_some();
+                        // TLS bypass emitted both flushes before draining
+                        // its pending packet and transaction loggers.
+                        if !tls_bypass {
+                            detect_flush(flow, *reverse ^ inline, time, &mut counts, output)?;
+                        }
                         if flow.pending_starttls().is_some() || flow.websocket.is_some() ||
                                 (flow.connect_pending || flow.tunnel && flow.detection.current() == Application::Http) ||
                                 flow.imap.as_ref().is_some_and(|s| s.compressed()) ||
@@ -4310,8 +4314,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         let dir = usize::from(*reverse);
                         if flow.http.is_some() && flow.session.disable_raw {
                             crate::stream::trace::observe_http(flow, dir, &packet);
-                        } else if replay.inline {
+                        } else if replay.inline && flow.session.disable_raw {
                             crate::stream::trace::observe_tls(flow, dir, &packet);
+                        } else if !flow.session.disable_raw && flow.tls.is_some() {
+                            crate::stream::trace::tls_notifications(flow, dir, &packet);
                         }
                     }
                     output.tcp_trace(crate::stream_events::Trace {

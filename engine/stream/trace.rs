@@ -21,6 +21,8 @@ pub(crate) struct Side {
     pub(crate) trigger: bool,
     pub(crate) detected: bool,
     pub(crate) encrypted: bool,
+    records: Option<Box<Records>>,
+    pub(crate) bypass: Option<Bypass>,
 }
 
 // Keep the physical prefix and the logical cursor distinct until the
@@ -59,7 +61,11 @@ impl Side {
         }
         self.edge = Some(end);
         self.ends.push_back(end);
-        self.capacity = self.capacity.max((size as usize).next_power_of_two().max(INITIAL_REGION));
+        let size = size as usize;
+        if size > self.capacity {
+            let page = size.next_multiple_of(INITIAL_REGION);
+            self.capacity = page.max(self.capacity + self.capacity.min(1024 * 1024));
+        }
         true
     }
 
@@ -73,7 +79,13 @@ impl Side {
         }
     }
 
+    pub(crate) fn raw_trigger(&self, eof: bool) -> bool {
+        self.trigger || eof && self.records.as_deref().is_some_and(|r| r.pending.zip(r.seen)
+            .is_some_and(|(end, seen)| seen.wrapping_sub(end) as i32 >= 0))
+    }
+
     pub(crate) fn snapshot(&self) -> Option<(u32, u32, Diagnostics)> {
+        if let Some(bypass) = &self.bypass { return bypass.window }
         if self.unavailable { return None }
         let (base, edge) = (self.base?, self.edge?);
         let mut storage = Diagnostics {
@@ -88,6 +100,25 @@ impl Side {
             storage.consecutive = if storage.tracked == 0 { 0 } else { gap.prefix as usize };
         }
         Some((base, edge, storage))
+    }
+}
+
+pub(crate) struct Bypass {
+    pub(crate) inline: bool,
+    pub(crate) raw: bool,
+    window: Option<(u32, u32, Diagnostics)>,
+}
+
+// TLS releases both streams as soon as the flow is bypassed. Its
+// synthetic packets and the triggering wire packet still see the
+// region as it stood at the transition, in inspection order.
+pub(crate) fn bypass_tls(flow: &mut Flow, inline: bool) {
+    let trace = flow.session.trace_log.get_or_insert_with(Box::default);
+    for (dir, side) in trace.iter_mut().enumerate() {
+        let raw = !flow.session.disable_raw && flow.raw.as_ref().is_some_and(|r| r.raw_group(dir));
+        let window = flow.session.segments.as_ref().and_then(|w| w.diagnostics(dir, None))
+            .map(|(base, view)| (base, flow.progress[dir].stored_end.unwrap_or(0), view));
+        side.bypass = Some(Bypass { inline, raw, window });
     }
 }
 
@@ -106,10 +137,83 @@ pub(crate) fn observe_http(flow: &mut Flow, dir: usize, packet: &Packet) {
     trace[dir].observe(isn.wrapping_add(1), start, packet.payload.len() as u32, flow.gap[dir]);
 }
 
+// After a payload mask, complete records still wake raw inspection.
+// Track only header bytes and TCP positions. In passive mode the
+// record ending at the new right edge can precede its ACK.
+#[derive(Default)]
+struct Records {
+    next: Option<u32>,
+    header: [u8; 5],
+    filled: usize,
+    last: Option<u32>,
+    seen: Option<u32>,
+    pending: Option<u32>,
+    masked: bool,
+}
+
+impl Records {
+    fn observe(&mut self, seq: u32, data: &[u8]) {
+        let mut start = *self.next.get_or_insert(seq);
+        let end = seq.wrapping_add(data.len() as u32);
+        if self.seen.is_none_or(|edge| end.wrapping_sub(edge) as i32 > 0) {
+            self.seen = Some(end);
+        }
+        while (end.wrapping_sub(start) as i32) > 0 {
+            let offset = start.wrapping_add(self.filled as u32).wrapping_sub(seq) as usize;
+            if offset >= data.len() { break }
+            let n = (5 - self.filled).min(data.len() - offset);
+            self.header[self.filled..self.filled + n].copy_from_slice(&data[offset..offset + n]);
+            self.filled += n;
+            if self.filled < 5 { break }
+            let len = if let Some((head, body)) = crate::tls::ssl2_record(&self.header) {
+                head + body
+            } else if matches!(self.header[0], 20..=24) {
+                5 + usize::from(crate::decode::word(&self.header[3..]))
+            } else { break };
+            self.filled = 0;
+            start = start.wrapping_add(len as u32);
+            self.next = Some(start);
+            self.last = Some(start);
+            if self.masked { self.pending.get_or_insert(start); }
+        }
+    }
+
+    fn delivered(&mut self, visible: u32) -> bool {
+        if !self.masked {
+            self.masked = true;
+            self.pending = self.last.filter(|end| end.wrapping_sub(visible) as i32 > 0);
+            return false
+        }
+        self.pending.is_some_and(|end| visible.wrapping_sub(end) as i32 >= 0)
+    }
+}
+
+pub(crate) fn tls_notifications(flow: &mut Flow, dir: usize, packet: &Packet) {
+    let (Some(tls), Some(raw)) = (&flow.tls, &flow.raw) else { return };
+    let trace = flow.session.trace_log.get_or_insert_with(Box::default);
+    let bits = packet.header[13];
+    if bits & 4 == 0 && !packet.payload.is_empty() && !trace[dir].trigger {
+        let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
+        trace[dir].records.get_or_insert_with(Box::default)
+            .observe(seq.wrapping_add(u32::from(bits & 2 != 0)), packet.payload);
+    }
+    for (index, side) in trace.iter_mut().enumerate() {
+        if !tls.masked() || !raw.masked(index) { continue }
+        let end = if raw.inline() { flow.progress[index].stored_end }
+            else { flow.progress[1 - index].last_ack() };
+        if let Some(visible) = end {
+            side.trigger |= side.records.get_or_insert_with(Box::default).delivered(visible);
+        }
+    }
+}
+
 pub(crate) fn observe_tls(flow: &mut Flow, dir: usize, packet: &Packet) {
     let Some(state) = &flow.tls else { return };
     let Some(isn) = flow.progress[dir].isn() else { return };
     let trace = flow.session.trace_log.get_or_insert_with(Box::default);
+    for (index, side) in trace.iter_mut().enumerate() {
+        side.detected |= flow.detection.side_complete(index);
+    }
     if state.sides.iter().any(|s| s.data) {
         for side in trace.iter_mut() { side.encrypted = true; }
     }
@@ -119,8 +223,8 @@ pub(crate) fn observe_tls(flow: &mut Flow, dir: usize, packet: &Packet) {
     side.detected = true;
     let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
     let syn = bits & 2 != 0;
-    if side.insert(isn.wrapping_add(1), seq.wrapping_add(u32::from(syn)), packet.payload.len() as u32)
-            && !syn && (state.sides[dir].record_complete || side.encrypted) {
+    let advanced = side.insert(isn.wrapping_add(1), seq.wrapping_add(u32::from(syn)), packet.payload.len() as u32);
+    if (advanced || side.unavailable) && !syn && (state.sides[dir].record_complete || side.encrypted) {
         side.trigger = true;
     }
 }
@@ -134,6 +238,39 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_records_wait_for_the_end_of_a_split_record() {
+        let mut records = Records::default();
+        let seq = u32::MAX - 2;
+        records.observe(seq, &[23, 3, 3]);
+        records.observe(seq.wrapping_add(3), &[0, 3, 0]);
+        assert!(!records.delivered(seq.wrapping_add(6)));
+        records.observe(seq.wrapping_add(5), &[0, 0, 0]);
+        assert!(!records.delivered(seq.wrapping_add(7)));
+        assert!(records.delivered(seq.wrapping_add(8)));
+    }
+
+    #[test]
+    fn masked_records_ignore_the_record_that_disabled_inspection() {
+        let mut records = Records::default();
+        let record = [23, 3, 3, 0, 1, 0];
+        records.observe(10, &record);
+        assert!(!records.delivered(16));
+        records.observe(10, &record);
+        assert!(!records.delivered(16));
+        records.observe(16, &record);
+        assert!(records.delivered(22));
+    }
+
+    #[test]
+    fn dense_trace_grows_by_the_required_pages() {
+        let mut side = Side::default();
+        assert!(side.insert(1, 1, 5000));
+        assert_eq!(side.snapshot().unwrap().2.capacity, 6144);
+        assert!(side.insert(1, 5001, 2000));
+        assert_eq!(side.snapshot().unwrap().2.capacity, 12288);
+    }
 
     #[test]
     fn slide_after_logging_across_wrap_and_ignore_duplicates() {

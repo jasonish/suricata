@@ -572,7 +572,7 @@ pub(crate) fn hello_params(version: tls_parser::TlsVersion,
 // The short SSLv2 header has a 15-bit length. The longer variant
 // carries a padding length and only 14 length bits. Framing is selected
 // again at every record, including after a compatible hello.
-fn ssl2_record(input: &[u8]) -> Option<(usize, usize)> {
+pub(crate) fn ssl2_record(input: &[u8]) -> Option<(usize, usize)> {
     if input[0] & 0x80 != 0 { Some((2, usize::from(word(input) & 0x7fff))) }
     else if input[0] & 0x40 != 0 { Some((3, usize::from(word(input) & 0x3fff))) }
     else { None }
@@ -597,6 +597,8 @@ pub(crate) fn inspect_encrypted(config: &std::collections::BTreeMap<String, Stri
 }
 
 impl State {
+    pub(crate) fn masked(&self) -> bool { self.mask_payload(self.full) }
+
     pub(crate) fn mask_payload(&self, inspect_encrypted: bool) -> bool {
         !inspect_encrypted && self.sides.iter().any(|side| side.data)
     }
@@ -1600,8 +1602,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         // Deliver the last stream and transaction updates while the flow
         // counters and timestamps still describe the bypass transition.
         flow.bypassed = true;
+        if output.tcp_trace_enabled() { crate::stream::trace::bypass_tls(flow, replay.inline); }
         flow.tls = Some(state);
         if let Some(mut raw) = flow.raw.take() { raw.finish(flow, rules, counts, output, false)?; }
+        crate::driver::detect_flush(flow, reverse ^ replay.inline, flow.end, counts, output)?;
         // The first delivery can retire the TLS metadata before packet
         // rules in the second direction are evaluated.
         crate::driver::Inspection::finish(hosts).flush_pair(flow, reverse ^ replay.inline,

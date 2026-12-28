@@ -324,6 +324,9 @@ impl Progress {
     // A TCP ACK can cover data the reassembly window never stored.
     // Only the retained prefix can release bytes from that window.
     pub(crate) fn prune_edge(&self, ack: u32) -> Option<u32> {
+        // The ACK for the FIN advances sequence space, not the
+        // storage offset. Keep the buffer at the final byte.
+        let ack = self.fin.filter(|&fin| ack == fin.wrapping_add(1)).unwrap_or(ack);
         if !self.discarded { return Some(ack) }
         let end = self.stored_end?;
         Some(if ack.wrapping_sub(end) as i32 > 0 { end } else { ack })
