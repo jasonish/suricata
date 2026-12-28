@@ -1087,7 +1087,7 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   A secondary pass action can apply to a packet or a flow.
 - `firewall.rs` implements selected packet, DNS, mDNS, LLMNR, NTP,
   SNMP, BitTorrent DHT, DHCP, TFTP, IKE, QUIC, SIP, Kerberos, ENIP, MQTT,
-  DNP3, SSH, FTP control and data, HTTP/1, HTTP/2, DoH2, IMAP, SMTP and TLS hooks. Offline replay
+  DCE/RPC, SMB, NFS, DNP3, SSH, FTP control and data, HTTP/1, HTTP/2, DoH2, IMAP, SMTP and TLS hooks. Offline replay
   supports --firewall or firewall.enabled with firewall.rule-path and
   firewall.rule-files. --firewall-rules-exclusive overrides that list.
   Hook policies load at startup. DNS-family and datagram hooks share the
@@ -1096,7 +1096,13 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   its direction with `check_message_hooks.py`. ENIP and MQTT fields use
   start hooks. The transaction keeps an acceptance through its reply.
   An MQTT reply can leave an update for the next message from the
-  original sender. Compare both with `check_transaction_hooks.py`.
+  original sender. DCE/RPC calls can wait for inspection from the
+  other direction even when no response is expected. SMB policies
+  use the same delivery window as detection, including pending file
+  operations and RPC calls on named pipes. NFSv2 READ creates the file
+  transaction on the reply. NFSv3 can start it on the request. Compare
+  declarations, directions, fields and defaults with
+  `check_transaction_hooks.py`.
   ENIP application policy rules using frames are rejected. See the
   reference limitation in `ACCEPTANCE.md`.
   The HTTP/1 selector and

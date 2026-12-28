@@ -247,6 +247,18 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Inspect DCE/RPC, SMB and NFS transaction policies
+
+- DCE/RPC now waits for peer inspection on one-way calls and revisits
+  incomplete requests on reset. SMB retains named-pipe call identities
+  while a signature group is absent. NFS follows the selected hook
+  direction and version-specific READ timing.
+- `check_transaction_hooks.py` adds 110 DCE/RPC, 310 SMB and 245 NFS
+  comparisons. All matched on the selected captures. See
+  `engine/ACCEPTANCE.md` for broader controls and timing limits.
+- The focused offline SV groups passed all 285 cases. Ordinary NFS
+  delivery, file, event and frame checks were run alongside the policies.
+
 ### 2026-12-28 · Compare link, EtherNet/IP and MQTT policies
 
 - v2887 and v2891 extend Ethernet pre-flow policy and application

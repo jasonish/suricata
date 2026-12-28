@@ -6026,3 +6026,32 @@ when the filter was combined with default application policies.
   ordered reports, 109 pattern lists and seven file sets. Both builds
   passed 5,181 tests and strict Clippy. See target/flow2891-*.log,
   target/ana2891-analysis_files.log and target/regroup2891.log.
+
+### Inspect DCE/RPC, SMB and NFS transaction policies · 2026-12-28
+
+- Replays used the release reference at `1699232e2e` and the local
+  Cargo build through `90caa4a644`. The policy checks include exact
+  fast and debug output, EVE comparison, firewall tables and counters.
+  The declaration checks compare the rejected signature IDs and error
+  and warning counts by diagnostic.
+- DCE/RPC matched 40 declarations (24 rejected), 110 policies, 871
+  EVE records and 2,073,956 text bytes. Ten detection profiles matched
+  108 records and 241,036 bytes. Checks include TCP, UDP and stub data.
+- SMB matched 56 declarations (36 rejected), 288 policies, 2,230 records
+  and 3,767,547 bytes. Another 22 policies on the TCP port 445 subset
+  of `dcerpc/dcerpc-ctxids` matched 936 records and 2,226,268 bytes.
+  That session reuses the call ID of a completed bind.
+- NFS matched 44 declarations (31 rejected), 245 policies, 8,971
+  records and 11,354,851 bytes. The 128 delivery profiles matched
+  480 records and 974,844 bytes including request EOF and response
+  stream ordering.
+- `check_frames.py` matched 1,218 NFS replays, 1,372 SMB replays plus
+  five logging pairs and 1,214 DCE/RPC replays. The 250 SMB event
+  comparisons matched 183,727 records and counters. All 285 cases in
+  the NFS, SMB, DCE/RPC, MQTT and ENIP offline SV groups passed.
+- Timing controls are separate. On the full mixed RPC capture and
+  `nfs3-procedure`, flow expiry timestamps and reasons can vary.
+  The trailing zero-epoch packets in
+  `smb1-write-queue-cnt-write-and-close` also varied across reference
+  runs. Four repetitions varied in 14 of 22 profiles. The strict
+  checks above use stable sessions without masking those fields.
