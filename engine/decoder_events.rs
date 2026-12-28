@@ -455,7 +455,7 @@ impl Wire<'_> {
     }
 
     pub fn inspect(&self, error: Option<&'static str>, packet: Option<&Packet>, rules: &[Rule],
-                   counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+                   alert_limit: usize, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
         let events = self.events(error, packet);
         if error == Some("unsupported.ethertype") && events.iter().any(|name|
                 name.starts_with("pppoe.") || (name.starts_with("ppp.") && *name != "ppp.unsup_proto")) {
@@ -471,10 +471,16 @@ impl Wire<'_> {
                 Some((src, dst, proto, name))
             });
         if events.is_empty() && partial.is_none() { return Ok(false) }
+        // A rejected IPv4 option list invalidates the IP header even
+        // when the capture still contains a complete transport header.
+        let decoded = packet.filter(|p| !p.invalid_option_length());
         let mut drop = None;
+        let mut remaining = alert_limit;
         for rule in rules {
-            let name = if let Some(name) = &rule.decode_event {
-                let Some(&name) = events.iter().find(|&&event| event == name) else { continue };
+            let name = if rule.decoder_rule() {
+                let Some(name) = rule.decoder_match(&events) else { continue };
+                let event = Event { packet, wire: *self, name, rule: Some(rule), blocked: false, dropped: false };
+                if !rule.decoder_header(decoded, event.network_tuple(), self.link == 1) { continue }
                 name
             } else if let Some((src, dst, proto, name)) = partial {
                 if rule.header.pkthdr || rule.header.proto.is_some() || !rule.once_per_direction(proto) ||
@@ -495,8 +501,15 @@ impl Wire<'_> {
             let blocked = counts.ips && action == Action::Drop;
             if blocked && drop.is_none() { drop = Some((rule, name)); }
             if !rule.noalert && decision != Decision::Silent {
-                counts.alerts += 1;
-                output.decoder(Event { blocked, ..event })?;
+                // Rules are already ordered by rank. An overflow still
+                // contributes its action to the final packet verdict.
+                if remaining == 0 {
+                    counts.overflow += 1;
+                } else {
+                    remaining -= 1;
+                    counts.alerts += 1;
+                    output.decoder(Event { blocked, ..event })?;
+                }
             }
             if action == Action::Pass { break }
         }
@@ -516,7 +529,7 @@ impl Wire<'_> {
 }
 
 impl Event<'_> {
-    pub fn endpoints(&self) -> Option<(IpAddr, IpAddr, std::borrow::Cow<'static, str>)> {
+    fn network_tuple(&self) -> Option<(IpAddr, IpAddr, u8)> {
         let (_, kind, ip) = link_layer(self.wire.link, self.wire.frame).ok()?;
         // When the network datagram does not fit the snapshot, its
         // addresses never reached the decoded packet.
@@ -536,6 +549,11 @@ impl Event<'_> {
                  else { extensions(ip, &mut Vec::new()).0 }),
             _ => return None,
         };
+        Some((src, dst, next))
+    }
+
+    pub fn endpoints(&self) -> Option<(IpAddr, IpAddr, std::borrow::Cow<'static, str>)> {
+        let (src, dst, next) = self.network_tuple()?;
         let proto = match next {
             _ if matches!(self.name, "ipv4.unknown_protocol" | "ipv6.unknown_next_header") =>
                 crate::ip_protocol::name(next),

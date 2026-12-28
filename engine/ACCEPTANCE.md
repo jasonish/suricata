@@ -5735,3 +5735,22 @@ separately on a clean build.
   pairs with two variable flow retirements. Event declarations now
   cover 3,820 cases. All 5,176 tests including 4,390 engine tests
   and all-target Clippy passed. See target/smbwide2834-*.log.
+
+### Match packet events against decoded headers · 2026-12-28
+
+v2838 on rust-rewrite/v1 compared the optimized Linux build with the
+1699232e2e C release and verify/master 4419875ec. The new
+`check_engine_events.py` reads the reference registry and compares rule
+acceptance, diagnostic counts, rejection positions and strict mode for all
+225 names. The 16 profiles cover 4,264 declarations. Eleven unchanged
+capture and rule combinations ran in passive mode, simulated IPS and with
+a packet alert limit of three. All 405 EVE records and selected application,
+decoder, stream, IPS and alert counters agreed, including overflow. The
+same comparisons passed in a development build.
+
+The 306 selected SV cases passed against the optimized binary. The focused
+runner also used the group-specific comparisons for decoder analysis JSON,
+link events, tunnel errors and rule loading. The 5,180 unit tests included
+4,394 engine tests. Clippy passed across all targets with warnings denied.
+The 29-rule engine-analysis probe still classified 21 rules as decoder
+only where C reported five. Runtime packet behavior is checked separately.

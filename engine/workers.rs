@@ -537,16 +537,16 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
                         Err(event) => {
                             counts.invalid += u64::from(!crate::decoder_events::advisory(event));
                             counts.events.increment(event);
-                            pending.blocked |= wire.inspect(Some(event), None, rules, counts, output)?;
+                            pending.blocked |= wire.inspect(Some(event), None, rules, policy.alert_limit, counts, output)?;
                             continue 'capture
                         }
                     };
                     pending.blocked |= result.blocked;
                     if let Some(event) = result.overlap {
                         counts.events.increment(event);
-                        pending.blocked |= wire.inspect(Some(event), None, rules, counts, output)?;
-                    } else if index == 1 || rules.iter().any(|r| r.header.pkthdr) {
-                        pending.blocked |= wire.inspect(None, None, rules, counts, output)?;
+                        pending.blocked |= wire.inspect(Some(event), None, rules, policy.alert_limit, counts, output)?;
+                    } else if index == 1 || rules.iter().any(|r| r.decoder_rule()) {
+                        pending.blocked |= wire.inspect(None, None, rules, policy.alert_limit, counts, output)?;
                     }
                     let Some((bytes, context, rebuilt_link)) = result.complete else {
                         continue 'capture

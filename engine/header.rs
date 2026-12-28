@@ -183,7 +183,7 @@ impl Header {
             "ip" | "ip4" | "ip6" | "ipv4" | "ipv6" | "tcp" | "tcp-stream" | "udp" |
             "dns" | "ftp" | "imap" | "ldap" | "sip" | "ssh" | "tls" | "quic" | "http" | "http1" | "http2" | "doh2");
         ensure!(paired || matches!(*dir, "->" | "<>"), "invalid direction");
-        if !matches!(*protocol, "ip" | "ip4" | "ip6" | "ipv4" | "ipv6" | "enip" | "ldap" | "dcerpc" | "nfs" | "dns" | "llmnr" | "mdns" | "sip") && !matches!(proto, Some(Protocol::Tcp | Protocol::Udp | Protocol::Sctp)) {
+        if !matches!(*protocol, "pkthdr" | "ip" | "ip4" | "ip6" | "ipv4" | "ipv6" | "enip" | "ldap" | "dcerpc" | "nfs" | "dns" | "llmnr" | "mdns" | "sip") && !matches!(proto, Some(Protocol::Tcp | Protocol::Udp | Protocol::Sctp)) {
             ensure!(sport.eq_ignore_ascii_case("any") && dport.eq_ignore_ascii_case("any"), "unsupported ports for {protocol}");
         }
         let src = Endpoint::parse(src, sport, vars)?;

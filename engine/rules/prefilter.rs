@@ -310,7 +310,7 @@ impl Rule {
         }
         if h.http && !self.protocol_only() || h.tls && !self.tls_packet() { return false }
         !(h.pgsql || h.rfb || h.nfs || h.ldap || h.enip || h.modbus || h.template.is_some() ||
-            h.imap || h.datagram.is_some() || h.transfer || h.ftp || h.pkthdr || h.mqtt ||
+            h.imap || h.datagram.is_some() || h.transfer || h.ftp || h.mqtt ||
             h.dhcp || h.sip || h.krb || h.websocket || h.telnet || h.pop3 || h.ike || h.quic ||
             h.dns.is_some() || self.smtp_frame.is_some())
     }

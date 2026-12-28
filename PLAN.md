@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Match packet events against decoded headers
+
+- v2838 resolves decode-event, stream-event and engine-event against the
+  shared registry. Keep the short stream aliases and the retired UDP
+  warning. Apply address, family and protocol tests to partial packets,
+  enforce packet-alert-max and queue complete-packet alerts by rule rank.
+- The new paired check covers all 225 names, 4,264 declarations and 33
+  replays. The 306 selected SV cases, 5,180 unit tests and Clippy passed.
+  Check engine-analysis classification of mixed event spellings next.
+
 ### 2026-12-28 · Associate SMB events with live transactions
 
 - v2834 matches all required SMB events on the same transaction.

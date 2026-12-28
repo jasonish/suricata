@@ -1474,6 +1474,7 @@ pub(crate) fn untracked(packet: &Packet, wire: crate::decoder_events::Wire, rule
                         scratch: &mut Vec<u64>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
     let mut drop = false;
     for (_, rule) in rules.untracked_candidates(packet, scratch) {
+        if !rule.stream_events.empty() { continue }
         let mut values = crate::rules::ByteValues::default();
         if !rule.matches_with_bytes(packet, None, None, &mut values, None) ||
                 rule.script.as_ref().is_some_and(|s| !s.matches_with_bytes(rule, None, crate::lua::Event::Packet(packet, wire), Some(&values))) { continue }
@@ -1631,7 +1632,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let mut pre_stream_rules = control.rules.iter().any(|r| r.pre_stream);
     budget.frame_rules(&control.rules);
     let mut smtp_frames = smtp && control.rules.iter().any(|r| r.smtp_frame.is_some());
-    let mut decode_rules = control.rules.iter().any(|r| r.header.pkthdr);
+    let mut decode_rules = control.rules.iter().any(|r| r.needs_decoder_events());
     let mut generation = std::sync::Arc::downgrade(&control.rules);
     let mut initial_alerts = 0;
     let series = matches!(capture, Source::Files(_));
@@ -1716,7 +1717,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             pre_stream_rules = control.rules.iter().any(|r| r.pre_stream);
             budget.frame_rules(&control.rules);
             smtp_frames = smtp && control.rules.iter().any(|r| r.smtp_frame.is_some());
-            decode_rules = control.rules.iter().any(|r| r.header.pkthdr);
+            decode_rules = control.rules.iter().any(|r| r.needs_decoder_events());
             generation = std::sync::Arc::downgrade(&control.rules);
         }
         let input = match capture.next() {
@@ -1912,7 +1913,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 blocked_frame |= result.as_ref().is_ok_and(|r| r.blocked);
                 if let Some(name) = result.as_ref().ok().and_then(|r| r.overlap) {
                     counts.events.increment(name);
-                    blocked_frame |= wire.inspect(Some(name), None, rules, &mut counts, output)?;
+                    blocked_frame |= wire.inspect(Some(name), None, rules, alert_limit, &mut counts, output)?;
                 }
                 let result = result.map(|r| r.complete);
                 if let Ok(piece) = piece {
@@ -1931,7 +1932,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // Extension diagnostics belong to the captured fragments,
                 // including the one that completes the datagram.
                 if result.is_ok() && (index == 1 || decode_rules) {
-                    blocked_frame |= wire.inspect(None, None, rules, &mut counts, output)?;
+                    blocked_frame |= wire.inspect(None, None, rules, alert_limit, &mut counts, output)?;
                 }
                 match result {
                     Ok(None) => continue,
@@ -1963,7 +1964,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if let Some(outer) = Packet::gre_header(link, frame) {
                         if outer.src.is_ipv4() { counts.ipv4 += 1 } else { counts.ipv6 += 1 }
                     }
-                    blocked_frame |= crate::arp::inspect(wire, context, data, early_rules(context), &mut counts, output)?;
+                    blocked_frame |= crate::arp::inspect(wire, context, data, early_rules(context), alert_limit, &mut counts, output)?;
                     continue;
                 }
                 if event.starts_with("sctp.") { counts.sctp += 1; }
@@ -1986,7 +1987,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if decode_rules || matches!(event, "unsupported.ethertype" | "unsupported.protocol" |
                         "defrag.invalid" | "icmpv6.pkt_too_small") || event.starts_with("ipv6.") ||
                         event.starts_with("tcp.") || event.starts_with("udp.") {
-                    blocked_frame |= wire.inspect(Some(event), None, error_rules(), &mut counts, output)?;
+                    blocked_frame |= wire.inspect(Some(event), None, error_rules(), alert_limit, &mut counts, output)?;
                 } else if crate::decoder_events::supported(event) {
                     output.decoder(crate::decoder_events::Event { packet: None, wire, rule: None, name: event,
                         blocked: false, dropped: false })?;
@@ -2008,7 +2009,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             if remaining <= 1 {
                 counts.link.too_many_layers += 1;
                 counts.events.increment("too_many_layers");
-                if decode_rules { blocked_frame |= wire.inspect(Some("too_many_layers"), Some(&packet), early_rules(packet.context), &mut counts, output)?; }
+                if decode_rules { blocked_frame |= wire.inspect(Some("too_many_layers"), Some(&packet), early_rules(packet.context), alert_limit, &mut counts, output)?; }
             } else {
                 remaining -= 1;
                 let kind = usize::from(packet.src.is_ipv6()) * 2 + usize::from(proto == 41);
@@ -2051,7 +2052,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 context.overlay = Some(layer);
                 context.tunnel = Some((packet.src, packet.dst));
                 let child = crate::decoder_events::Wire { ingress: Default::default(), link: child_link, frame: data, ..wire };
-                blocked_frame |= crate::arp::inspect(child, context, arp, early_rules(context), &mut counts, output)?;
+                blocked_frame |= crate::arp::inspect(child, context, arp, early_rules(context), alert_limit, &mut counts, output)?;
             }
             let child = Packet::decode_counted(child_link, data, false, max_layers, &mut counts.link);
             child.ok().map(|mut ip| {
@@ -2137,7 +2138,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             if packet.invalid_option_length() {
                 counts.ipv4 += 1;
                 counts.invalid += 1;
-                blocked_frame |= wire.inspect(None, Some(&packet), rules, &mut counts, output)?;
+                blocked_frame |= wire.inspect(None, Some(&packet), rules, alert_limit, &mut counts, output)?;
                 continue;
             }
             counts.observe_protocol(&packet);
@@ -2158,7 +2159,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if matches!(packet.proto, Protocol::Other(_)) {
                         let event = if packet.src.is_ipv4() { "ipv4.unknown_protocol" } else { "ipv6.unknown_next_header" };
                         counts.events.increment(event);
-                        blocked_frame |= wire.inspect(Some(event), Some(&packet), rules, &mut counts, output)?;
+                        blocked_frame |= wire.inspect(Some(event), Some(&packet), rules, alert_limit, &mut counts, output)?;
                     }
                     if inner && packet.proto == Protocol::Gre && inherited_drop {
                         // An intermediate GRE header inherits the disposition,
@@ -2369,20 +2370,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // only the inner packet, just as the flow counters do.
                     counts.bypass_bytes += packet.context.gre.map_or(frame.len() as u64, |gre| gre.size as u64);
                     continue
-                }
-                if decode_rules && !reassembled {
-                    let events = wire.events(None, Some(&packet));
-                    for rule in rules.iter().filter(|r| r.decode_event.as_ref().is_some_and(|v| events.contains(&v.as_str()))) {
-                        let blocked = ips && rule.action == Action::Drop;
-                        if blocked { blocked_frame = true; counts.rule_drops += 1; }
-                        if !rule.noalert {
-                            flow.alerted = true;
-                            counts.alerts += 1;
-                            output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None, pre_flow: None, packet_vars: None, time, reassembled, frame, link, packet: &packet, number: counts.packets,
-                                rule, tracked: Some((flow, *reverse)), dns: None, blocked })?;
-                        }
-                        if rule.action == Action::Pass { break }
-                    }
                 }
                 // A one-octet keepalive or payload on a repeated FIN
                 // can reach packet rules, but cannot enter reassembly
@@ -3603,6 +3590,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let app_drop = !alerts.passive_drop && tracked.as_ref().is_some_and(|(flow, _)| flow.action == Some(Action::Drop));
             let mut bypass = tracked.as_mut().is_some_and(|(flow, _)|
                 std::mem::take(&mut flow.bypass_pending));
+            // Decode a wire event once per packet. On a complete tuple,
+            // queue matching signatures with the other packet alerts so
+            // priority, pass, thresholds and the alert limit apply together.
+            let decoder_events = if decode_rules && !reassembled {
+                wire.events(None, Some(&packet))
+            } else { Vec::new() };
             let mut packet_vars = crate::variables::PacketVars::new();
             let mut drop_rule = alerts.app_drop.map(|(rank, _)| &rules[rank]);
             let mut reason = stream_drop.then_some("stream error");
@@ -3636,7 +3629,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if tracked.as_ref().is_some_and(|(flow, _)| flow.http2.as_ref().is_some_and(|state| state.passive_drop)) { break }
                 if stream_drop && (rule.inspects_packet_payload() ||
                         tracked.as_ref().is_some_and(|(flow, _)| flow.action == Some(Action::Pass))) { continue }
-                if !stream_events.contains(rule.stream_events) { continue }
+                if !stream_events.contains(rule.stream_events) ||
+                        decoder_events.is_empty() && rule.header.pkthdr { continue }
                 // tcp-stream uses a segment as its stream buffer when
                 // it was never admitted to reassembly. An explicit
                 // flow:only_stream condition still requires a stream.
@@ -3663,7 +3657,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if let Some((_, hit)) = prior {
                     if !hit { continue }
                 } else {
-                    if !(rule.matches_with_bytes(&packet, state, None, &mut values, Some((&wire, &packet_vars))) || rule.link_matches(wire, false)) { continue }
+                    let context = crate::rules::PacketContext { wire: &wire, vars: &packet_vars, events: &decoder_events };
+                    if !(rule.matches_with_bytes(&packet, state, None, &mut values, Some(context)) ||
+                            rule.link_matches(wire, false, &decoder_events)) { continue }
                     if let Some(script) = &rule.script {
                         if !script.matches_with_bytes(rule, tracked.as_mut().map(|(f, _)| &mut **f),
                                 crate::lua::Event::Packet(&packet, wire), Some(&values)) { continue }

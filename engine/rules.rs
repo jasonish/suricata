@@ -4,6 +4,8 @@ mod direction;
 mod frame_options;
 mod inference;
 mod app_events;
+mod engine_events;
+pub(crate) use engine_events::PacketContext;
 mod requires;
 pub(crate) mod flow_options;
 mod ip;
@@ -471,6 +473,7 @@ enum Condition {
     Ip(ip::Field),
     Rpc(rpc::Call),
     EngineEvent(String),
+    DecodeEvent(String),
     Variable(Variable),
     IgmpType(Comparison),
     Sctp(crate::sctp::Field),
@@ -564,7 +567,6 @@ pub struct Rule {
     pub hosts: Vec<crate::hostbits::Operation>,
     host_table: Option<crate::hostbits::Table>,
     pub stream_events: StreamEvents,
-    pub decode_event: Option<String>,
     pub ftp_command: Option<String>,
     ftp_bounce: bool,
     pub filestore: bool,
@@ -646,7 +648,7 @@ impl Condition {
         matches!(self, Self::Reverse(_) | Self::Established(_) | Self::Size(_) |
             Self::Flags(_) | Self::Ttl(_) | Self::Ip(_) | Self::IpOption(_) |
             Self::Seq(_) | Self::Ack(_) | Self::Mss(_) | Self::Window(_) | Self::WindowScale(_) |
-            Self::AnalysisTest("flow") |
+            Self::AnalysisTest("flow") | Self::EngineEvent(_) | Self::DecodeEvent(_) |
             Self::Vlan(..) | Self::VlanCount(_) | Self::FlowAge(_) | Self::FlowCount { .. } |
             Self::Content(Content { buffer: Buffer::Address(_) | Buffer::Header(_) |
                 Buffer::IpHeader(_), .. }) | Self::Dataset(Buffer::Address(_), _))
@@ -818,7 +820,7 @@ impl Rule {
                 !body.ends_with('\\')) {
             return Err(content::invalid("detect-parse", r#"no terminating ";" found"#))
         }
-        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, decode_event: None, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, disable_tx_log: false, explicit_alert: false, noalert: config_action, bypass: false, pre_stream, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
+        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, disable_tx_log: false, explicit_alert: false, noalert: config_action, bypass: false, pre_stream, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
         if flow_start.is_some() { rule.conditions.push(Condition::FlowStart); }
         if let Some((_, reverse, _)) = phase { rule.conditions.push(Condition::Reverse(reverse)); }
         if rule.header.pkthdr && action == Action::Pass { rule.noalert = true; }
@@ -1454,7 +1456,7 @@ impl Rule {
                 } else {
                     ensure!(option == "prefilter" && (!rule.conditions.is_empty() || rule.protocol_prefilter ||
                         flow_seen || rule.vars.reads_flow() || !rule.header.reputation.is_empty() ||
-                        !rule.stream_events.empty() || rule.decode_event.is_some()), "prefilter requires a preceding test");
+                        !rule.stream_events.empty() || rule.needs_decoder_events()), "prefilter requires a preceding test");
                 }
                 continue;
             }
@@ -1530,17 +1532,6 @@ impl Rule {
             }
             let (name, value) = option.split_once(':').with_context(|| format!("expected keyword:value for {option}"))?;
             let v = value.trim();
-            let event;
-            let (name, v) = if name.trim() == "engine-event" {
-                ensure!(!rule.header.pkthdr, "protocol 'pkthdr' is for decoder-events only");
-                event = v.to_ascii_lowercase();
-                if let Some(name) = event.strip_prefix("decoder.") {
-                    ensure!(crate::decoder_events::supported(name), "unsupported decoder event {name}");
-                    rule.conditions.push(Condition::EngineEvent(name.to_owned()));
-                    continue;
-                }
-                ("stream-event", event.strip_prefix("stream.").context("unknown engine event")?)
-            } else { (name, v) };
             match name.trim() {
                 "tag" => rule.tags.push(crate::tag::Tag::parse(v)?),
                 "lua" => {
@@ -1576,23 +1567,7 @@ impl Rule {
                     rule.conditions.push(Condition::IgmpType(Comparison::parse(v)?)),
                 "sctp.chunk_type" | "sctp.chunk_cnt" | "sctp.vtag" if proto == Some(Protocol::Sctp) =>
                     rule.conditions.push(Condition::Sctp(crate::sctp::Field::parse(name.trim(), v)?)),
-                "decode-event" if rule.header.pkthdr ||
-                    (proto.is_none() && !rule.app_protocol()) ||
-                    (proto == Some(Protocol::Tcp) && v.starts_with("tcp.")) ||
-                    (proto == Some(Protocol::Udp) && v.starts_with("udp.")) ||
-                    (proto == Some(Protocol::Sctp) && v.starts_with("sctp.")) ||
-                    (proto == Some(Protocol::Igmp) && v.starts_with("igmp.")) ||
-                    (rule.header.ipv6 == Some(false) && v == "ipv4.unknown_protocol") => {
-                    rule.header.pkthdr = true;
-                    ensure!(crate::decoder_events::supported(v), "unsupported decoder event {v}");
-                    ensure!(rule.decode_event.is_none(), "multiple decoder events");
-                    if v == "udp.hlen_invalid" {
-                        let message = format!("decode-event keyword no longer supports event \"decoder.{v}\"");
-                        if catalog.strict_decoder { return Err(content::invalid("detect", message)) }
-                        catalog.warnings.push(format!("Warning: detect: {message}"));
-                    }
-                    rule.decode_event = Some(v.to_owned());
-                }
+                "decode-event" | "engine-event" | "stream-event" => rule.add_event(name.trim(), v, catalog)?,
                 "isdataat" if analysis && v.parse::<u16>().is_ok() =>
                     rule.conditions.push(Condition::AnalysisTest("isdataat")),
                 "requires" => ensure!(requires::available(v, vars, &catalog.keywords)?, "unmet rule requirements"),
@@ -2280,10 +2255,6 @@ impl Rule {
                     ensure!(generic_ip, "ip_proto requires an IP rule header");
                     rule.header.ip_protocols.get_or_insert_with(Default::default).add(v)?;
                 }
-                "stream-event" if proto == Some(Protocol::Tcp) => {
-                    let flag = StreamEvents::parse(v).with_context(|| format!("unsupported stream event {v}"))?;
-                    rule.stream_events.insert(flag);
-                }
                 "stream_size" if proto == Some(Protocol::Tcp) => {
                     let (_, test) = crate::stream_size::detect_parse_stream_size(v)
                         .map_err(|_| anyhow::anyhow!("invalid stream_size"))?;
@@ -2446,6 +2417,7 @@ impl Rule {
                 }
             }
         }
+        rule.classify_events()?;
         let http_payload = rule.header.http && rule.frame.is_none() && rule.frame_filter.is_none() &&
             rule.h2_global.is_none() && !rule.header.doh2 && firewall_request.is_none();
         let ssh_payload = rule.header.ssh && rule.ssh_frame.is_none() &&
@@ -2512,15 +2484,10 @@ impl Rule {
         }
         if rule.header.ether || rule.header.arp {
             ensure!(action == Action::Alert && rule.header.wildcards() == [true; 4] &&
-                rule.conditions.iter().all(|c| rule.header.ether &&
-                    matches!(c, Condition::Content(Content { buffer: Buffer::Header(_), .. }))) &&
+                rule.conditions.iter().all(|c| c.decoder_name().is_some() || (rule.header.ether &&
+                    matches!(c, Condition::Content(Content { buffer: Buffer::Header(_), .. })))) &&
                 rule.vars.empty() && rule.hosts.is_empty() &&
-                rule.threshold.is_none() && !rule.header.pkthdr, "unsupported link-layer rule");
-        }
-        if rule.header.pkthdr {
-            ensure!(rule.decode_event.is_some() && rule.conditions.is_empty() &&
-                rule.header.wildcards() == [true; 4] && rule.vars.empty() && rule.hosts.is_empty(),
-                "expected a standalone decoder event");
+                rule.threshold.is_none(), "unsupported link-layer rule");
         }
         if rule.header.mqtt {
             if let Some(kind) = rule.mqtt_frame() {
@@ -2797,7 +2764,7 @@ impl Rule {
             (rule.header.dns.is_some() || (rule.header.http && rule.header.http_version != Some(2)) ||
              (rule.header.tls && rule.tls_frame.is_none()) || !rule.app_protocol())),
             "tag requires a packet, stream, TLS, HTTP/1 or DNS alert");
-        ensure!(rule.stream_events.empty() || (!rule.app_protocol() && rule.header.stream != Some(true)),
+        ensure!(rule.stream_events.empty() || rule.header.stream != Some(true),
             "stream-event requires packet inspection");
         ensure!(rule.header.stream != Some(true) || (rule.header.ip_protocols.is_none() &&
             !rule.conditions.iter().any(|c| matches!(c, Condition::Size(_))) &&
@@ -2898,11 +2865,14 @@ impl Rule {
             self.header.protocols.is_empty() && self.vars.empty()
     }
 
-    pub fn link_matches(&self, wire: crate::decoder_events::Wire<'_>, arp: bool) -> bool {
+    pub fn link_matches(&self, wire: crate::decoder_events::Wire<'_>, arp: bool, events: &[&str]) -> bool {
         if self.tests_protocol() { return false }
-        (self.header.arp && arp) || (self.header.ether && wire.link == 1 &&
-            wire.frame.get(..14).is_some_and(|data| self.conditions.iter().all(|c|
-                matches!(c, Condition::Content(content) if matches!(content.buffer, Buffer::Header(None)) && content.matches(data)))))
+        if self.header.arp { return arp && self.stream_events.empty() && self.conditions.is_empty() }
+        self.header.ether && wire.link == 1 && wire.frame.get(..14).is_some_and(|data|
+            self.conditions.iter().all(|c| match c {
+                Condition::Content(content) => matches!(content.buffer, Buffer::Header(None)) && content.matches(data),
+                _ => c.decoder_name().is_some_and(|name| events.contains(&name)),
+            }))
     }
 
     pub fn once_per_direction(&self, proto: Protocol) -> bool {
@@ -5066,7 +5036,7 @@ impl Rule {
 
     pub(crate) fn matches_with_bytes(&self, p: &Packet, tracked: Option<(&crate::flow::Flow, bool)>,
                    dns: Option<&crate::dns::Message>, slots: &mut ByteValues,
-                   context: Option<(&crate::decoder_events::Wire<'_>, &crate::variables::PacketVars)>) -> bool {
+                   context: Option<PacketContext<'_>>) -> bool {
         // A packet has no implicit current transaction. Do not fall
         // back to the last transaction inspected on this worker.
         if !self.tx_required.is_empty() && dns.is_none() && !self.header.tftp { return false }
@@ -5107,7 +5077,7 @@ impl Rule {
         // IP fragments have no transport header or payload inspection buffer.
         // Only network and link conditions can run before reassembly.
         if matches!(p.proto, Protocol::Fragment(_)) && (self.app_protocol() || self.script.is_some() ||
-                self.header.pkthdr || self.decode_event.is_some() || self.stream_only() ||
+                self.header.pkthdr || self.stream_only() ||
                 !self.conditions.iter().all(|c| matches!(c, Condition::Reverse(false) | Condition::Ip(_) | Condition::Size(_) |
                     Condition::Ttl(_) | Condition::Template(_) | Condition::Plugin(_) | Condition::IpOption(_) |
                     Condition::VlanCount(_) | Condition::Vlan(..) |
@@ -5152,7 +5122,7 @@ impl Rule {
         }
         if self.header.pgsql || self.header.rfb || self.header.nfs || self.header.ldap || self.header.enip || self.header.modbus ||
                 (self.header.dnp3 && !(self.dnp3_packet() && tracked.is_some_and(|(f, _)| f.detection.name() == Some("dnp3")))) ||
-                self.header.template.is_some() || self.header.imap || self.header.datagram.is_some() || (!self.app_payload && (self.header.transfer || self.header.ftp)) || self.header.pkthdr || self.header.mqtt || self.header.dhcp || self.header.sip ||
+                self.header.template.is_some() || self.header.imap || self.header.datagram.is_some() || (!self.app_payload && (self.header.transfer || self.header.ftp)) || self.header.mqtt || self.header.dhcp || self.header.sip ||
                 (self.inspect_ssh() && (self.ssh_record() || !(self.action == Action::Pass && tracked.is_some_and(|(f, _)| f.ssh.is_some())))) ||
                 (self.header.tls && !self.app_payload && !(self.tls_packet() && tracked.is_some_and(|(f, _)| self.packet_protocol_matches(f)))) ||
                 (self.header.http && !self.app_payload &&
@@ -5202,9 +5172,9 @@ impl Rule {
             Condition::IgmpType(t) => p.proto == Protocol::Igmp && t.matches(u64::from(p.header[0])),
             Condition::Ip(test) => test.matches(p),
             Condition::Rpc(test) => test.matches(p.proto, p.payload),
-            Condition::Variable(test) => test.matches(tracked.map(|(flow, _)| flow), context.map(|(_, vars)| vars)),
-            Condition::EngineEvent(name) => context.is_some_and(|(wire, _)|
-                wire.events(None, Some(p)).contains(&name.as_str())),
+            Condition::Variable(test) => test.matches(tracked.map(|(flow, _)| flow), context.map(|ctx| ctx.vars)),
+            Condition::EngineEvent(name) | Condition::DecodeEvent(name) => context.is_some_and(|ctx|
+                ctx.events.contains(&name.as_str())),
             Condition::Size(size) => (!p.payload.is_empty() ||
                 !matches!(size.mode, crate::uint::DetectUintMode::DetectUintModeNe | crate::uint::DetectUintMode::DetectUintModeGte)) && size.matches(p.payload.len() as u64),
             Condition::Ttl(cmp) => cmp.matches(p.ttl.into()),
@@ -5229,8 +5199,8 @@ impl Rule {
                     chunks.bodies(p.header).any(|data| content.matches_with_bytes(data, slots))),
                 Buffer::Header(Some(protocol)) => p.proto == protocol && !p.header.is_empty() &&
                     content.matches_with_bytes(p.header, slots),
-                Buffer::Header(None) => context.is_some_and(|(wire, _)| wire.link == 1 &&
-                    wire.frame.get(..14).is_some_and(|data| content.matches_with_bytes(data, slots))),
+                Buffer::Header(None) => context.is_some_and(|ctx| ctx.wire.link == 1 &&
+                    ctx.wire.frame.get(..14).is_some_and(|data| content.matches_with_bytes(data, slots))),
                 Buffer::IpHeader(v6) => p.src.is_ipv6() == v6 && content.matches_with_bytes(p.ip_header, slots),
                 Buffer::Payload => content.matches_with_bytes(p.payload, slots),
                 Buffer::Dns(field) => dns.is_some_and(|msg| field.matches(msg, |v| content.matches(v))),

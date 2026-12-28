@@ -17,9 +17,15 @@ macro_rules! events {
 
             pub fn parse(name: &str) -> Option<Self> {
                 match name {
-                    $($name => Some(Self::$flag),)+
                     "3whs_synack_resend_with_different_ack" => Some(Self::THREE_SYNACK_RESEND_WITH_DIFF_ACK),
                     "est_synack_resend_with_different_ack" => Some(Self::EST_SYNACK_RESEND_WITH_DIFF_ACK),
+                    _ => Self::registered(name),
+                }
+            }
+
+            pub(crate) fn registered(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$flag),)+
                     _ => None,
                 }
             }

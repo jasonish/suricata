@@ -138,6 +138,7 @@ fn packet_field(c: &Condition) -> Option<Value> {
         }
         Condition::Variable(v) => json!({"name":if v.packet { "pktvar" } else { "flowvar" }}),
         Condition::EngineEvent(_) => json!({"name":"engine-event"}),
+        Condition::DecodeEvent(_) => json!({"name":"decode-event"}),
         Condition::Rpc(_) => json!({"name":"rpc"}),
         Condition::Ip(field) => json!({"name":field.name()}),
         Condition::WindowScale(_) => json!({"name":"tcp.wscale"}),
@@ -275,7 +276,7 @@ pub(super) fn ip_only(rule: &Rule) -> bool {
     !rule.app_protocol() && !rule.header.smb && rule.script.is_none() &&
         !rule.header.ether && !rule.header.arp && !rule.header.pkthdr &&
         rule.header.sizes.is_empty() && rule.header.protocols.is_empty() &&
-        !rule.header.flow.required() && rule.stream_events.empty() && rule.decode_event.is_none() &&
+        !rule.header.flow.required() && rule.stream_events.empty() &&
         !rule.header.complex_addresses() && rule.conditions.is_empty() && rule.vars.only_bit_sets()
 }
 
@@ -291,12 +292,12 @@ pub(crate) fn summary(rules: &[Rule], tenant: Option<u32>) -> String {
         let payload = !rule.dns_frame && rule.conditions.iter().any(|c| matches!(c,
             Condition::Content(Content { buffer: Buffer::Payload, .. }) |
             Condition::Entropy(Buffer::Payload, _) | Condition::Dataset(Buffer::Payload, _)));
-        let event = rule.decode_event.is_some() || !rule.stream_events.empty() ||
-            rule.conditions.iter().any(|c| matches!(c, Condition::EngineEvent(_)));
+        let event = !rule.stream_events.empty() ||
+            rule.conditions.iter().any(|c| c.decoder_name().is_some());
         let kind = if ip_only(rule) { 0 }
             else if payload { 1 }
             else if rule.app_protocol() || rule.header.smb || rule.legacy_magic { 2 }
-            else if event && rule.conditions.iter().all(|c| matches!(c, Condition::EngineEvent(_))) { 3 }
+            else if event && rule.conditions.iter().all(|c| c.decoder_name().is_some()) { 3 }
             else if rule.header.stream == Some(true) { 5 }
             else { 4 };
         counts[kind] += signatures;
@@ -887,7 +888,6 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         row["type"] = json!("de_only");
         row["match_policy"]["scope"] = json!("packet");
         row["requirements"] = json!(["engine_event"]);
-        checks.push(json!({"name":"decode-event"}));
     }
     if !checks.is_empty() {
         row["pkt_engines"].as_array_mut().unwrap().push(json!({"name":"packet","is_mpm":false}));

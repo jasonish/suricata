@@ -61,7 +61,11 @@ def registrations():
     return list(shipped)
 
 
-def load(program, work, rules, options):
+DIAGNOSTICS = (r"(Warning|Error): (detect-app-layer-event:|app-layer-events:|"
+               r"detect-parse: 'strict')")
+
+
+def load(program, work, rules, options, diagnostic=DIAGNOSTICS):
     args = [program, "-T", "-v", "-c", BASE, "-l", work, "--runmode", "single",
             "--set", "unix-command.enabled=no", "-S", rules]
     for name in OPTIONAL:
@@ -76,8 +80,7 @@ def load(program, work, rules, options):
     rejected = {int(i) for i in re.findall(r'error parsing signature ".*?sid:(\d+);', log)}
     rejected.update(int(i) for i in re.findall(r"error parsing signature at .*?input\.rules:(\d+):", log))
     diagnostics = Counter(line.split(" [", 1)[0] for line in log.splitlines()
-                          if re.match(r"(Warning|Error): (detect-app-layer-event:|app-layer-events:|"
-                                      r"detect-parse: 'strict')", line))
+                          if re.match(diagnostic, line))
     counts = tuple(map(int, summary.groups()))
     assert counts[2] == len(rejected), (program, counts, len(rejected))
     return result.returncode, counts, rejected, diagnostics

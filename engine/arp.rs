@@ -39,14 +39,14 @@ fn opcode(data: &[u8]) -> Result<&'static str, &'static str> {
 }
 
 pub fn inspect(wire: Wire<'_>, context: Context, data: &[u8], rules: &[Rule],
-               counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+               alert_limit: usize, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
     counts.arp += 1;
     let opcode = match opcode(data) {
         Ok(opcode) => opcode,
         Err(name) => {
             counts.invalid += 1;
             counts.events.increment(name);
-            return wire.inspect(Some(name), None, rules, counts, output)
+            return wire.inspect(Some(name), None, rules, alert_limit, counts, output)
         }
     };
     let event = Event {
@@ -56,13 +56,13 @@ pub fn inspect(wire: Wire<'_>, context: Context, data: &[u8], rules: &[Rule],
         target: Ipv4Addr::from(<[u8; 4]>::try_from(&data[24..28]).unwrap()),
     };
     for rule in rules {
-        if !rule.link_matches(wire, true) || rule.script.as_ref().is_some_and(|s|
+        if !rule.link_matches(wire, true, &[]) || rule.script.as_ref().is_some_and(|s|
             !s.matches(rule, None, crate::lua::Event::Link(wire))) || rule.noalert { continue }
         counts.alerts += 1;
         output.arp(Event { rule: Some(rule), ..event })?;
     }
     output.arp(event)?;
-    if wire.ingress.truncated { wire.inspect(None, None, rules, counts, output) } else { Ok(false) }
+    if wire.ingress.truncated { wire.inspect(None, None, rules, alert_limit, counts, output) } else { Ok(false) }
 }
 
 #[cfg(test)]
