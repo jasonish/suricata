@@ -66,6 +66,7 @@ pub struct State {
     settings: Option<Settings>,
     keep_reply: bool,
     hold_reply: bool,
+    hold_banner: bool,
     guess_tx: bool,
     release_after_packet: bool,
 }
@@ -436,11 +437,18 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
     let mut state = std::mem::take(state.as_mut());
     state.guess_tx = replay.guess_tx;
     if state.settings.is_none() {
-        state.hold_reply = input.firewall.is_some_and(|(fw, _, _)| fw.hold_ftp_reply(flow));
+        if let Some((fw, _, _)) = input.firewall {
+            // A standalone greeting needs only response inspection.
+            // A reply to a command stays available for continuation
+            // lines until both detection groups can retire it.
+            let groups = fw.ftp_groups(flow);
+            state.hold_reply = groups != [true; 2];
+            state.hold_banner = !groups[1];
+        }
     }
     // A standalone response (including the greeting) skips request
     // inspection. Its packet alerts have now consumed the transaction.
-    while state.pending.front().is_some_and(|tx| tx.logged &&
+    while !state.hold_banner && state.pending.front().is_some_and(|tx| tx.logged &&
             tx.command.is_none() && tx.inspected[1]) {
         state.retained -= state.pending.pop_front().unwrap().size;
     }
@@ -535,16 +543,23 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         }
     }
     if state.starttls {
-        // Finish the old parser in the two detect/log deliveries. A
-        // negotiated TLS connection owns a new transaction namespace.
-        flow.with_protocol_flush(|flow| -> io::Result<()> {
-            for direction in 0..2 {
+        // Each synthetic packet runs the packet filter before
+        // inspecting its direction. The first one logs the exchange.
+        for direction in 0..2 {
+            if let Some((fw, _, _)) = input.firewall {
+                **flow.ftp.as_mut().unwrap() = state;
+                fw.change_filter(flow, input, direction != dir, counts, output, |flow, end, side, counts, output| {
+                    if direction != dir { return Ok(false) }
+                    fw.application(flow, end, side, counts, output)
+                })?;
+                state = std::mem::take(flow.ftp.as_mut().unwrap().as_mut());
+            }
+            flow.with_protocol_flush(|flow| -> io::Result<()> {
                 crate::frames::finish_upgrade(flow, direction, rules.rules, counts, output)?;
                 state.emit(flow, Some(direction), None, rules, counts, output)?;
-                output.complete_packet()?;
-            }
-            Ok(())
-        })?;
+                output.complete_packet()
+            })?;
+        }
         flow.ftp = None;
         flow.transactions = 0;
         flow.detection.starttls(crate::app_proto::App::Ftp, counts);

@@ -355,7 +355,7 @@ impl Flow {
         else if self.pgsql_tls { Some(App::Pgsql) }
         else if self.imap_tls { Some(App::Imap) }
         else if self.pop3_tls { Some(App::Pop3) }
-        else if self.detection.started_as_ftp() { Some(App::Ftp) }
+        else if self.detection.started_as_ftp() || self.ftp.as_ref().is_some_and(|s| s.starttls) { Some(App::Ftp) }
         else if self.detection.started_as_smtp() || self.smtp.as_ref().is_some_and(|state| state.upgrading()) { Some(App::Smtp) }
         else { None }
     }

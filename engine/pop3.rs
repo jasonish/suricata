@@ -51,12 +51,21 @@ pub struct Transaction {
     response: Option<Response>,
     pub events: Vec<&'static str>,
     complete: bool,
+    logged: bool,
     hook_progress: [u8; 2],
     pub(crate) policy: crate::firewall::MessageStatus,
     bits: crate::hooks::Bits,
 }
 
 impl Transaction {
+    fn log(&mut self, flow: &Flow, number: Option<u64>, reverse: bool, output: &mut impl Sink) -> io::Result<()> {
+        if !self.logged {
+            output.pop3(Event { flow, number, reverse, tx: self, rule: None })?;
+            self.logged = true;
+        }
+        Ok(())
+    }
+
     pub(crate) fn ready(&self, dir: usize) -> bool {
         self.complete || if dir == 1 { self.response.is_some() } else { self.request.is_some() }
     }
@@ -166,7 +175,7 @@ impl State {
         if self.retired.as_ref().is_some_and(|tx| tx.id + 1 < self.next) { self.retired = None; }
         // A fatal error closes both directions on the current packet.
         while self.queue.front().is_some_and(|tx| tx.complete || self.stopped || number.is_none()) {
-            let tx = self.queue.pop_front().unwrap();
+            let mut tx = self.queue.pop_front().unwrap();
             // Missing directional inspection can prevent transaction
             // cleanup. Preserve the parser cursor without retaining data.
             if matches!(self.inspection, PolicyInspection::Unpaired | PolicyInspection::Skipped) &&
@@ -183,7 +192,7 @@ impl State {
             for name in &tx.events {
                 output.anomaly(flow, number, reverse, "pop3", name, tx.id as usize)?;
             }
-            output.pop3(Event { flow, number, reverse, tx: &tx, rule: None })?;
+            tx.log(flow, number, reverse, output)?;
             let other = usize::from(!reverse);
             if hooks && number.is_some() && tx.hook_progress[other] < 2 &&
                     self.hook_queue[other].len() <= self.limit {
@@ -259,7 +268,7 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
         }
     }
     let dir = usize::from(reverse);
-    if let Some((fw, _, wire)) = input.firewall.filter(|_| state.delivery.active &&
+    if let Some((fw, _, wire)) = input.firewall.filter(|_| !state.tls && state.delivery.active &&
             (!state.queue.is_empty() || !state.hook_queue[dir].is_empty())) {
         flow.pop3 = Some(state);
         blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
@@ -279,6 +288,18 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
     if state.tls {
         flow.detection.count_pending(counts);
         flow.pop3_tls = true;
+        if let Some((fw, _, _)) = input.firewall {
+            for side in [1 - dir, dir] {
+                let messages = state.hook_queue[side].iter().chain(&state.queue)
+                    .filter(|tx| tx.hook_progress[side] <= u8::from(tx.ready(side)))
+                    .map(crate::firewall::Message::Pop3);
+                fw.change_packet(flow, input, side != dir, messages, counts, output)?;
+                if side != dir {
+                    for tx in &mut state.queue { tx.log(flow, None, reverse, output)?; }
+                    output.complete_packet()?;
+                }
+            }
+        }
         state.inspect(flow, None, reverse, rules, counts, output)?;
         flow.transactions = 0;
     } else {
@@ -298,6 +319,7 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
 }
 
 pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
     if let Some(mut state) = flow.pop3.take() {
         if !state.stopped {
             let limit = state.limit;

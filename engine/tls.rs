@@ -453,6 +453,7 @@ pub struct Side {
     pub(crate) partial_progress: usize,
     pub record_complete: bool,
     pub alert: bool,
+    alert_version: u16,
     phase: Phase,
     chain: Chain,
     // One message can span records. Keep only bytes already received.
@@ -729,6 +730,14 @@ impl State {
         // message spans multiple TCP segments.
         let server = self.record_version(1);
         let version = if server != 0 { server } else { self.record_version(0) };
+        if version == 0 {
+            // An alert can be the only record seen after a protocol
+            // switch. Its header supplies the log version without
+            // advancing handshake state or satisfying a hello rule.
+            if let Some(side) = self.sides.iter().rev().find(|s| s.alert) {
+                return Self::version_name(side.alert_version)
+            }
+        }
         if version == 2 && server == 0 && self.sides[0].compatible_hello {
             // The compatibility hello carries a raw offered version.
             // Only the server confirms the SSLv2 protocol.
@@ -1107,6 +1116,7 @@ impl State {
                     }
                     21 => {
                         self.sides[dir].alert = true;
+                        self.sides[dir].alert_version = word(&header[1..]);
                         self.fatal_alert |= len == 2 && header[5] == 2;
                         if len < 2 { self.sides[dir].report(Diagnostic::INVALID_ALERT_MESSAGE); }
                     }
@@ -1369,11 +1379,11 @@ pub struct Event<'a> {
     pub blocked: bool,
 }
 
-pub fn detect(flow: &Flow, prefix: &[u8], reverse: bool, ports: &crate::app_proto::Probe) -> bool {
+pub fn detect(flow: &Flow, prefix: &[u8], reverse: bool, ports: &crate::app_proto::Probe, pickup: bool) -> bool {
     flow.tls.is_some() || (flow.http.is_none() && (prefix.starts_with(&[22, 3]) ||
-        // A standalone alert identifies the server direction. After a
-        // negotiated upgrade either peer can send the first TLS alert.
-        (reverse || flow.starttls_protocol().is_some()) && matches!(prefix, [21, 3, 0..=4, 0, 2, ..]) ||
+        // The client alert probe is enabled with midstream pickup.
+        // Otherwise an alert-only upgrade waits for the server.
+        (reverse || pickup && flow.starttls_protocol().is_some()) && matches!(prefix, [21, 3, 0..=4, 0, 2, ..]) ||
         (matches!(prefix, [0x80..=0xff, _, 1, ..]) && ports.accepts(flow))))
 }
 

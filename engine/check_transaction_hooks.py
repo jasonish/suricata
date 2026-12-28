@@ -344,7 +344,7 @@ def tls(programs, root):
     check_profiles(programs, directory, cases(), "TLS", options=("--set", "app-layer.protocols.tls.enabled=yes"))
 
 
-def progress_policies(programs, root, app, samples, states):
+def progress_policies(programs, root, app, samples, states, options=()):
     # Interleave explicit rules and defaults. A server response can
     # update a command that already had one policy pass on the request.
     default = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook"]\n'
@@ -367,7 +367,7 @@ def progress_policies(programs, root, app, samples, states):
     directory = root / app
     directory.mkdir()
     parser = "ftp" if app == "ftp-data" else app
-    check_profiles(programs, directory, cases(), app, options=("--set", f"app-layer.protocols.{parser}.enabled=yes"))
+    check_profiles(programs, directory, cases(), app, options=(*options, "--set", f"app-layer.protocols.{parser}.enabled=yes"))
 
 
 def imap(programs, root):
@@ -386,6 +386,10 @@ def starttls(programs, root):
         "smtp-rset-starttls/input.pcap", "smtp-tls-protodetect/input.pcap",
         "pgsql/pgsql-upgrade-tls/input.pcap",
     )
+    starttls_policies(programs, root, samples)
+
+
+def starttls_policies(programs, root, samples, extra=()):
     default = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook"]\n'
 
     def cases():
@@ -400,11 +404,11 @@ def starttls(programs, root):
                         rules += f"accept:hook tls:{direction}_{phase} any any -> any any (alert; sid:{sid};)\n"
                     yield sample, (rules, config)
 
-    options = tuple(arg for app in ("tls", "imap", "pgsql", "smtp")
+    options = tuple(arg for app in ("tls", "imap", "pgsql", "smtp", "pop3", "ftp")
                     for arg in ("--set", f"app-layer.protocols.{app}.enabled=yes"))
     directory = root / "starttls"
     directory.mkdir()
-    check_profiles(programs, directory, cases(), "StartTLS", options=options)
+    check_profiles(programs, directory, cases(), "StartTLS", options=(*extra, *options))
 
 
 def smtp(programs, root):
@@ -455,10 +459,44 @@ def ftp(programs, root):
     progress_policies(programs, root, "ftp-data", transfers, STATES)
 
 
+def tls_streams(root):
+    from check_ftp_upgrade import session
+    from check_protocol import write_stream
+    import struct
+
+    def save(name, port, frames):
+        path = root / f"{name}.pcap"
+        with path.open("wb") as stream:
+            stream.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+            write_stream(stream, 0, port, frames)
+        return path
+
+    for ack in (True, False):
+        frames = session(ack=ack, after="tls")
+        yield "ftp", save(f"ftp-tls-{int(ack)}", 21, frames)
+        pop = [(0, 2, b""), (1, 18, b""), (0, 16, b""), (1, 24, b"+OK ready\r\n"),
+               (0, 16, b""), (0, 24, b"STLS\r\n"), (1, 16, b""), (1, 24, b"+OK ready\r\n")]
+        # Use the same optional ACK, close_notify exchange and FINs.
+        yield "pop3", save(f"pop3-tls-{int(ack)}", 110, pop + frames[11:])
+
+
+def upgrade_alerts(programs, root):
+    samples = list(tls_streams(root))
+    for pickup in ("yes", "no"):
+        directory = root / f"upgrade-alerts-{pickup}"
+        directory.mkdir()
+        extra = ("--set", f"stream.midstream={pickup}")
+        starttls_policies(programs, directory, [path for _, path in samples], extra)
+        for app in ("ftp", "pop3"):
+            captures = [path for parser, path in samples if parser == app]
+            progress_policies(programs, directory, app, captures, STATES, extra)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    upgrade_alerts(programs, root)
     ftp(programs, root)
     parser_errors(programs, root)
     smtp(programs, root)

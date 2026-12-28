@@ -683,12 +683,15 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     else if flow.sip.is_some() { Sip }
     else if flow.mqtt.is_some() { Mqtt }
     else { Unknown };
-    if detection.started_as_ftp() && detection.upgrading() && app == Unknown {
+    if (detection.started_as_ftp() && detection.upgrading() || flow.pop3_tls && starttls.is_some()) && app == Unknown {
         // The first cleartext exchange has been flushed. Only bytes
         // following the upgrade can resolve the new protocol.
         let visible = std::array::from_fn(|i|
             flow.progress[i].detection_bytes(&flow.progress[1 - i], inline));
         if flow.session.change_at != Some(visible) || flow.tcp_state == "closed" {
+            // An alert that cannot start the client probe still
+            // completes this delivery. A pure ACK has no new prefix.
+            if inline && data.starts_with(&[21, 3]) { flow.session.change_at = Some(visible); }
             // While TLS recognition is unresolved, every inspection
             // of the pending bytes reports a fresh protocol mismatch.
             detection.events |= (1 << Event::Unexpected as u8) | (1 << Event::NoTls as u8);

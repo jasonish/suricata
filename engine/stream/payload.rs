@@ -11,6 +11,7 @@ pub struct History {
     next_left: [Option<u64>; 2],
     frame_left: [u64; 2],
     pinned: [bool; 2],
+    upgrade_reply: bool,
 }
 
 impl History {
@@ -24,7 +25,7 @@ impl History {
 
     pub(super) fn new(budget: &Budget, limit: usize) -> Self {
         Self { sides: [budget.stream(), budget.stream()], ack: [None; 2], next_left: [None; 2], frame_left: [0; 2],
-            pinned: [false; 2], window: limit.clamp(4096, MAX_WINDOW) }
+            pinned: [false; 2], upgrade_reply: false, window: limit.clamp(4096, MAX_WINDOW) }
     }
 
     // A protocol forced by the peer can bypass detection in this
@@ -47,7 +48,17 @@ impl History {
         self.acknowledged(dir);
     }
 
+    pub(super) fn holds_reply(&self, dir: usize) -> bool { self.upgrade_reply && dir == 1 }
+
+    // If the first TLS record also acknowledges the upgrade, no
+    // intervening cleartext flush has released the server reply.
+    pub(super) fn first_record(&mut self, packet: &Packet) {
+        let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+        self.upgrade_reply = self.ack[1] != Some(ack);
+    }
+
     fn acknowledged(&mut self, dir: usize) {
+        if self.holds_reply(dir) { return }
         let stream = &self.sides[dir];
         // An ACK can cover a gap and data in a later reassembly region.
         // The left edge is a stream position, not a count of stored bytes.
@@ -68,6 +79,7 @@ impl History {
 
     pub(super) fn accept(&mut self, packet: &Packet, dir: usize, left: Option<u64>, shift: u32) {
         let flags = packet.header[13];
+        if self.holds_reply(dir) && !packet.payload.is_empty() { self.upgrade_reply = false; }
         if flags & 16 != 0 {
             // Reassembly removes out-of-band bytes. The logger still
             // bounds its read with the peer's unadjusted ACK.

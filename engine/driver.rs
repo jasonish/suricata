@@ -2871,7 +2871,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
                         }
                         if denied && !flow.bypassed && valid_transport && tls && packet.proto == Protocol::Tcp &&
-                                !flow.skip_payload && crate::tls::detect(flow, packet.payload, *reverse, &replay.probes.tls) {
+                                !flow.skip_payload && crate::tls::detect(flow, packet.payload, *reverse, &replay.probes.tls, pickup) {
                             crate::tls::packet(flow, &packet, *reverse, &replay, Default::default(), &mut counts, output,
                                 &mut control.hosts, &mut alerts)?;
                             crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
@@ -3286,14 +3286,16 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if flow.detection.started_as_ftp() {
                         // An ACK of the FTP reply may have carried the
                         // beginning of the encrypted stream itself.
-                        if tls && (crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls) ||
+                        if tls && (crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls, pickup) ||
                                 flow.streams[1 - dir].as_ref().is_some_and(|stream|
-                                    crate::tls::detect(flow, stream.pending(), !*reverse, &replay.probes.tls))) {
+                                    crate::tls::detect(flow, stream.pending(), !*reverse, &replay.probes.tls, pickup))) {
                             crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output,
                                 &mut control.hosts, &mut alerts)?;
                         }
                     } else if flow.pop3_tls || flow.imap_tls || flow.pgsql_tls || flow.ldap_tls {
-                        if tls && (flow.tls.is_some() || !packet.payload.is_empty() || !inline && !flow.ldap_tls) { crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?; }
+                        if tls && (flow.tls.is_some() || !packet.payload.is_empty() &&
+                                (pickup || *reverse || !packet.payload.starts_with(&[21, 3])) ||
+                                !inline && !flow.ldap_tls) { crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?; }
                     } else if (probing || flow.pop3.is_some()) && pop3.detect(flow, prefix, *reverse) {
                         blocked_message = crate::pop3::packet(flow.parser_input(), input, &pop3, &replay, rules, &mut counts, output)?;
                     } else if imap.enabled && crate::imap::detect(flow, prefix, *reverse,
@@ -3346,7 +3348,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if let Some(ssh) = &mut flow.ssh {
                             if std::mem::take(&mut ssh.parser_error) { parser_error = Some("ssh"); }
                         }
-                    } else if tls && crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls) {
+                    } else if tls && crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls, pickup) {
                         crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
                     } else if http && (flow.http.is_some() || text == ProbeResult::Match(Application::Http)) {
                         crate::http::packet(flow.parser_input(), input, wire, &replay, selected, &mut counts, output, &mut alerts, &mut control.hosts)?;
@@ -3381,15 +3383,16 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             flow.session.change_at = Some(visible);
                             // Retire the negotiation bytes after their
                             // synthetic alerts and before TLS delivery.
-                            if flow.ldap_tls || flow.pgsql_tls {
+                            if flow.ldap_tls || flow.pgsql_tls || flow.detection.started_as_ftp() {
                                 if let Some(history) = &mut flow.payloads {
                                     for (side, stream) in flow.streams.iter().enumerate() {
+                                        if side == 1 && flow.detection.started_as_ftp() { continue }
                                         if let Some(stream) = stream { history.switch(side, stream.consumed); }
                                     }
                                 }
                             }
                         } else if flow.session.change_at != Some(visible) &&
-                                (!flow.detection.started_as_ftp() || flow.tls.is_some()) &&
+                                (!(flow.detection.started_as_ftp() || flow.pop3_tls) || flow.tls.is_some()) &&
                                 // A server SETTINGS frame can arrive first in
                                 // a CONNECT tunnel. HTTP/2 recognition waits
                                 // for delivery of the client's preface.

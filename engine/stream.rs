@@ -1498,8 +1498,11 @@ pub(crate) fn record_payload(flow: &mut Flow, packet: &Packet, reverse: bool, re
     let left = flow.streams[dir].as_ref().and_then(|s| s.capture.as_ref())
         .map(|c| if c.left == 0 { 0 } else { c.base + c.left });
     let shift = flow.urgent.as_ref().map_or(0, |s| s.acknowledged[1 - dir]);
-    flow.payloads.get_or_insert_with(|| Box::new(History::new(replay.budget, replay.payload_limit)))
-        .accept(packet, dir, left, shift as u32);
+    let first_record = replay.inline && !reverse && !packet.payload.is_empty() &&
+        flow.session.change_at.is_some() && (flow.detection.started_as_ftp() || flow.pop3_tls);
+    let history = flow.payloads.get_or_insert_with(|| Box::new(History::new(replay.budget, replay.payload_limit)));
+    if first_record { history.first_record(packet); }
+    history.accept(packet, dir, left, shift as u32);
 }
 
 pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,

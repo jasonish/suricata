@@ -566,7 +566,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
         super::stop_reassembly(flow, dir);
         return
     }
-    if flow.session.segments.is_none() { return }
+    if flow.session.segments.is_none() || flow.payloads.as_ref().is_some_and(|h| h.holds_reply(dir)) { return }
     // The dropped flow can give back its descriptors on the next
     // packet. Its streaming buffer remains charged until cleanup.
     if flow.reassembly_error.is_some() && flow.action == Some(crate::rules::Action::Drop) { return }

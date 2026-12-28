@@ -1342,10 +1342,8 @@ impl Firewall {
         self.packet(flow, packet, reverse, Some(wire), counts, output)
     }
 
-    pub(crate) fn hold_ftp_reply(&self, flow: &Flow) -> bool {
-        // Without both detection groups the last completed reply is
-        // still available for continuation lines on the next packet.
-        self.groups(flow, Protocol::Ftp) != [true; 2]
+    pub(crate) fn ftp_groups(&self, flow: &Flow) -> [bool; 2] {
+        self.groups(flow, Protocol::Ftp)
     }
 
     pub(crate) fn message_groups(&self, flow: &Flow, app: App) -> [bool; 2] {
@@ -1653,13 +1651,18 @@ impl Firewall {
                 return Ok(false)
             }
             let closed = flow.state() == "closed";
+            let upgraded = flow.starttls_protocol().is_some();
             let state = flow.tls.as_mut().unwrap();
+            // Only the peer may have reached the TLS parser on an
+            // alert-only upgrade without client protocol pickup.
+            if closed && upgraded && state.sides[1 - dir].alert && state.record_version(dir) == 0 &&
+                    flow.firewall.hooks().tx[dir] != Some((Protocol::Tls, 0)) { return Ok(false) }
             if state.smtp_reply && flow.app_error.is_some() && !flow.parser_failed { return Ok(false) }
             // Only the current direction has received EOF. The peer can
             // still be in its data hook until its timeout packet arrives.
             if closed { state.sides[dir].finish(); }
             let progress = state.progress(dir, false);
-            if !flow.firewall.timeout && progress == 0 && state.sides[dir].alert && state.sides[dir].record_complete {
+            if !upgraded && !flow.firewall.timeout && progress == 0 && state.sides[dir].alert && state.sides[dir].record_complete {
                 return Ok(false)
             }
             if flow.firewall.timeout && state.sides.iter().any(|side| side.alert) &&
