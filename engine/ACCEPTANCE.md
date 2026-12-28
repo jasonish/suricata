@@ -4810,3 +4810,21 @@ replay in each mode differed from v2583 only in the IKE payload name
 ordering on one input per mode. v2610 passed 173 focused SV cases, 155
 startup comparisons, 39 SMB checks, the last 38 added pressure pairs
 (15,942 records), 5,115 tests and strict Clippy.
+
+### HTTP file boundaries and ACK delivery · 2026-12-27
+
+v2612–2615 against 1699232e2e with SV 4419875ec. At 8 KiB,
+decode-sll2-02 admits 4,096 bytes of gap and 2,896 bytes of body into
+the response file. Its size is 6,992 bytes, with the full message length
+retained for HTTP. Multipart extraction stops at the first missing byte.
+A missing tail on an already delivered body leaves a truncated file.
+A final stored chunk delivered at worker EOF can still close normally
+(lua-scfileinfo and lua-transform-11-bug-8173). In direct RPC, a FIN
+with no stored response leaves unanswered calls for the worker.
+
+The 28 added passive replays matched all 164 records. The 476-pair
+diagnostic subset still flagged counters on 21 pairs and records on 35.
+All 590 focused SV cases, 5,115 unit tests and strict Clippy passed.
+Separate checks on v2613 matched 192 HTTP range files and sidecars,
+268 file selection and 353 file metadata pairs. The earlier clean build
+of 113ff0aa58 passed the 188 paired SV groups with no failures or skips.

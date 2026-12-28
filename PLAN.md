@@ -247,6 +247,19 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · HTTP file boundaries and ACK delivery
+
+- v2612–2615. Separate HTTP message and file lengths when a missing
+  range exceeds the file callback depth. Preserve multipart prefixes.
+  On loss past the final stored byte, defer HTTP and RPC completion to
+  the worker EOF. A last unacknowledged HTTP chunk can still close the
+  file on delivery.
+- Passed 5,115 tests, strict Clippy, 590 focused SV cases and 28 added
+  pressure pairs (2,346 in check_segment_pool.py). The 113ff0aa58
+  clean run passed all 3,073 cases per build. The remaining acceptance
+  scripts are running in the separate clone. Check long-timeout HTTP
+  files, NFS and SMTP under passive pressure next.
+
 ### 2026-12-27 · DCE/RPC limits and directional inspection
 
 - v2605–2610. Honor the TCP and UDP transaction and stub limits, log

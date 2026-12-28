@@ -464,9 +464,10 @@ impl<'a> Event<'a> {
         let size = tx.file_length(reverse);
         let matches = flow.http.as_ref().map_or(&[][..], |s| s.scope_matches(id, reverse));
         let complete = tx.file_complete(reverse);
-        // A gap in a missing response line is an anomaly, but HTP
-        // has yet to open the file and deliver a body gap.
-        let gaps = tx.has_gap(reverse) && (!reverse || tx.response_protocol().is_some());
+        // Only count gaps delivered to the file callback. A missing
+        // response line or a gap past the body limit stays in HTP.
+        let gaps = tx.has_gap(reverse) && (!reverse ||
+            tx.response_protocol().is_some() && tx.response_file_gaps() != 0);
         let body_limit = flow.http_limits[usize::from(reverse)];
         let limit = (body_limit as u64).saturating_add(if reverse { tx.response_file_gaps() } else { 0 });
         // Forced output alone cannot extend the file past the configured
@@ -1006,6 +1007,19 @@ impl State {
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
         Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, file_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), offered: [0; 2], request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
+    }
+
+    // Preserve an open file's truncation across parser EOF without
+    // inventing a gap between two captured chunks.
+    fn interrupt_missing_files(&mut self, flow: &Flow) {
+        for (dir, progress) in flow.progress.iter().enumerate() {
+            // When the final stored chunk was first released at
+            // timeout, the normal body callback still closes the file.
+            if progress.missing_tail() && progress.stored_end.zip(flow.progress[1 - dir].last_ack())
+                    .is_some_and(|(end, ack)| ack.wrapping_sub(end) as i32 >= 0) {
+                self.parser.interrupt_file(dir == 1);
+            }
+        }
     }
 
     fn drain_side(&mut self, flow: &mut Flow, dir: usize) {
@@ -1900,6 +1914,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
             // Only a parser already active at reset inherits EOF if
             // the TCP session resumes and supplies another transaction.
             state.reset_eof = state.detected();
+            state.interrupt_missing_files(flow);
             // A reset on an empty response stream has no response
             // data to deliver. Closing both HTP sides here would
             // misinterpret the remaining request headers as a new tx.
@@ -1933,7 +1948,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         }
     }
     // With both FINs seen, the final ACK drains any EOF-delimited response.
-    let final_ack = !state.closed && flow.state() == "closed" && packet.header[13] & 0x17 == 0x10;
+    // A FIN beyond the last stored byte can close TCP while the
+    // application still needs a synthetic stream-end delivery.
+    let final_ack = !state.closed && flow.state() == "closed" && packet.header[13] & 0x17 == 0x10 &&
+        !flow.progress.iter().any(|side| side.missing_tail());
     if final_ack && state.request_probe == RequestProbe::Retry && (reverse || !replay.inline) {
         // An EOF-delimited response can finish on the final ACK while
         // the request is still awaiting protocol detection. A passive
@@ -2195,6 +2213,7 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             flow.detection.fail_request();
         }
         if !state.closed {
+            state.interrupt_missing_files(flow);
             for (dir, stream) in flow.streams.iter().enumerate() {
                 if stream.as_ref().is_some_and(|s|
                         s.delivery_stream(flow.raw.as_deref(), dir).queued_end().is_some()) {

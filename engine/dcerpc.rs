@@ -659,7 +659,9 @@ impl State {
                     // half. In inline mode the unanswered request waits
                     // for EOF, independently of the verdict mode.
                     (!self.inline && tx.complete[0] && number.is_some() &&
-                        flow.tcp_state == "closed" && flow.flags.iter().all(|flags| flags & 1 != 0)) ||
+                        flow.tcp_state == "closed" && flow.flags.iter().all(|flags| flags & 1 != 0) &&
+                        !flow.progress.iter().any(|side| side.missing_tail() ||
+                            side.has_discarded_data() && side.stored_end.is_none())) ||
                     (tx.complete[0] &&
                     tx.command[0].is_some_and(|cmd| get_resp_type_for_req(cmd) == DCERPC_TYPE_UNKNOWN)) {
                 if !tx.logged {

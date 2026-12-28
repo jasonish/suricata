@@ -255,8 +255,18 @@ def application_windows(reference, rust, root):
         # request stream must retire unanswered calls at max-tx.
         rpc = product(("truncate-applayer-test-01", "bug-5162"),
                       (root / "app-4kb.yaml", root / "app-8kb.yaml"), (False,), (None, empty))
+        # Loss at the end of a response can leave either an empty
+        # window or a final unacknowledged body chunk. The latter
+        # reaches the parser on the worker's timeout packet.
+        tails = product(("bug-4810", "bug-6617", "fileext-01", "issue-3703", "filestore-alert-log",
+                         "dcerpc/dcerpc-header-only-pdu", "detect-bidir", "decode-sll2-02",
+                         "http-mime-truncated", "lua/lua-transform-11-bug-8173", "lua-scfileinfo"),
+                        (root / "app-8kb.yaml",), (False,), (None, empty))
+        clipped = product(("bug-4810", "decode-sll2-02", "http-mime-truncated"),
+                          (root / "app-16kb.yaml",), (False,), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
-                       final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc)
+                       final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc,
+                       tails, clipped)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

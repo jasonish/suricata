@@ -702,7 +702,13 @@ impl<'a> View<'a> {
     /// Logical file size, excluding bytes discarded before a storage rule matched.
     pub fn file_length(self, response: bool) -> u64 {
         if let Some(file) = self.1.filter(|_| response) { return file.len() as u64 }
-        let size = if response { self.length() } else { self.request_length() };
+        let size = if response {
+            // A gap can be longer than the remaining file depth. Its
+            // excess belongs only to the HTTP message, including when
+            // the following data stops short of the body limit.
+            let skipped = self.0.memory.as_ref().map_or(0, |m| m.response_skipped_gaps);
+            self.length().saturating_sub(skipped)
+        } else { self.request_length() };
         size.saturating_sub(self.0.file_omitted[usize::from(response)].unwrap_or(0))
     }
 
@@ -862,6 +868,7 @@ mod event_tests {
         assert_eq!(tx.length(), 8);
         assert_eq!(tx.response_gap_bytes(), 4);
         assert_eq!(tx.response_file_gaps(), 1);
+        assert_eq!(tx.file_length(true), 5);
     }
 
     #[test]

@@ -697,7 +697,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 let start = item.frame.map(|v| v.first_part).unwrap_or_else(||
                     flow.http.as_ref().and_then(|s| s.current_parts(id)).map_or(0, |r| r.start));
                 let files = parts.iter().enumerate().skip(start).map(|(index, p)| {
-                    let mut value = self.part_info(flow, id, tx.has_gap(false), false, p);
+                    let mut value = self.part_info(flow, id, false, p);
                     if !p.closed { value["state"] = json!("UNKNOWN"); }
                     let sids = flow.http.as_ref().and_then(|s| s.part_rules(id, index)).unwrap_or(file_sids);
                     if self.file_store && !sids.is_empty() { value["sid"] = json!(sids); }
@@ -801,11 +801,13 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         files
     }
 
-    fn part_info(&self, flow: &Flow, id: usize, gaps: bool, file: bool, p: &crate::multipart::Part<'_>) -> Value {
+    // Multipart extraction ends at the first hole. A gap in the
+    // enclosing request never becomes part of an extracted file.
+    fn part_info(&self, flow: &Flow, id: usize, file: bool, p: &crate::multipart::Part<'_>) -> Value {
         use md5::Digest as _;
         use sha2::Digest;
         let mut info = json!({"filename":text(&p.name), "size":p.data.len(),
-            "stored":false, "tx_id":id, "gaps":gaps,
+            "stored":false, "tx_id":id, "gaps":false,
             "state":if p.closed { "CLOSED" } else { "TRUNCATED" }});
         if p.closed && (self.file_sha1 || flow.file_hashes.sha1) {
             info["sha1"] = json!(hex::encode(sha1::Sha1::digest(p.data)));
@@ -3093,7 +3095,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         }
         if file {
             if let Some(p) = part {
-                event["fileinfo"] = self.part_info(flow, id, tx.has_gap(false), true, p);
+                event["fileinfo"] = self.part_info(flow, id, true, p);
                 if self.file_store && !file_sids.is_empty() {
                     event["fileinfo"]["sid"] = json!(file_sids);
                 }
