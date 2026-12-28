@@ -293,10 +293,22 @@ def application_windows(reference, rust, root):
                             (root / "app-16kb.yaml",), (False,), (None, empty))
         nfs_retire = product(("issue-9192-nfs-read-closed-file", "nfs3-read-toolarge"),
                              (root / "app-8kb.yaml", root / "app-64kb.yaml"), (True,), (None, empty))
+        # An unconfirmed greeting is not a parser failure. Once SMTP
+        # is selected, the first ACK into a gap truncates an open part.
+        mail_probe = product(("file-data-depth-inspection", "protocol-change-failed-event",
+                              "bug-3616-smtp", "smtp-data-rejected"),
+                             (root / "app-4kb.yaml",), (False,), (None, empty))
+        mail_gaps = product(("file-data-depth-inspection", "smtp-bug-5989", "issue-4220-01-ids",
+                             "smtp-raw-extraction", "from_base64-04", "mime/mime-quoted-printable",
+                             "lua/lua-smtp-mime-list-first", "bug-3616-smtp"),
+                            (root / "app-8kb.yaml",), (False,), (None, empty))
+        mail_acks = product(("file-data-depth-inspection", "smtp-data-rejected"),
+                            (root / "app-16kb.yaml", root / "app-32kb.yaml", root / "app-128kb.yaml"),
+                            (False,), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
                        final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc,
                        tails, clipped, missing, reopened, losses, lost_request,
-                       nfs_depth, nfs_gaps, nfs_calls, nfs_retire)
+                       nfs_depth, nfs_gaps, nfs_calls, nfs_retire, mail_probe, mail_gaps, mail_acks)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

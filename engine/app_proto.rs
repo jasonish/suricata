@@ -680,6 +680,10 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         }
         return
     }
+    // Reaching the client depth without delivering a command does
+    // not supply a request probe for the earlier SMTP banner.
+    if app == Smtp && side == 0 && flow.progress[0].at_depth() &&
+            flow.smtp.as_ref().is_some_and(|s| s.request_pending()) { return }
     // A compatibility ClientHello is recognized only by a port
     // probe. If TLS was picked up from the reply, publish both sides
     // when that reply becomes visible to the detector.

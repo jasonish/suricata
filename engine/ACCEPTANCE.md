@@ -4891,3 +4891,32 @@ application window check matched 1,238 records. The NFS hook runs and
 1,218 frame replays matched, including 784,713 frame-test records.
 All 660 SV cases from the NFS, app, appproto, streamsize and firewall
 groups passed. The workspace passed 5,121 tests and Clippy.
+
+### SMTP gaps and truncated MIME attachments · 2026-12-27
+
+v2637 ran 87 SMTP captures at seven memory limits in passive and inline
+modes, with detection disabled and with an empty rule file. The only
+counter differences were 13 worker injection comparisons per configuration
+for `smtp-errors`. Flow expiry reasons varied on that capture in two and
+four comparisons respectively. The file and SMTP records now match. For
+example, `issue-4220-01-ids` at 8 KiB records one failed insertion, a gap
+and a truncated 28,668-byte file on packet 81. All 36 new regression pairs
+matched 148 records. The full stream matrix matched 201 allocation cases
+and 2,448 application windows with 1,306,168 records.
+
+The workspace passed 5,123 tests and strict Clippy. All 607 SV cases
+in smtp, app, appproto, streamsize and firewall passed. The SMTP frame
+suite matched 5,688 pairs and 553,687 records. SMTP rules, hooks, shutdown,
+file selection and metadata checks passed. The 1,829 ordinary application
+profiles in each mode showed no new field differences over v2626 outside
+timer and IKE ordering variation. The full v2633 packet check matched
+256,040 ordered alerts and 1,186 flows in 622 replays after the NFS change.
+
+The full paired v2610 run on a clean 113ff0aa58 checkout passed 3,073 SV
+cases per executable without skips and all follow-on checks. The ET Open
+comparison on 35,606 rules and 2,299 packets matched 132 packet alerts
+and eight timeout alerts in passive mode, with seven timer positions
+differing. Inline matched 263 packet alerts with no timeout alerts or
+timer differences. See `target/paired2610.log`. The reference, SV revisions,
+platform and release options are unchanged from the Linux compatibility
+report. The C reference was built without ASAN.

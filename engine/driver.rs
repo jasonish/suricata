@@ -241,6 +241,7 @@ pub struct Stats {
     pub tftp_tx: u64,
     pub ftp_memcap: u64,
     pub smtp_errors: u64,
+    pub smtp_gaps: u64,
     pub esp: u64,
     pub igmp: u64,
     pub sctp: u64,
@@ -1318,7 +1319,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     if !stopped && flow.proto == Protocol::Tcp && matches!(flow.tcp_state, "established" | "fin_wait1") &&
             flow.transactions == 0 && flow.detection.name().is_none() {
         for dir in 0..2 {
-            if flow.streams[dir].as_ref().is_some_and(|s| s.leading_gap()) {
+            if !flow.progress[dir].at_depth() && flow.streams[dir].as_ref().is_some_and(|s| s.leading_gap()) {
                 flow.gap_count[dir] = flow.gap_count[dir].max(u32::from(flow.gap[dir])) + 1;
                 flow.gap[dir] = true;
             }
@@ -1352,7 +1353,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         flow.detection.account_failure(failed_upgrade, counts);
         let late_probe = reset_before_parse && flow.imap.is_some() ||
             flow.smtp.as_ref().is_some_and(|s| s.failed_before_request() ||
-                flow.reassembly_error.is_some() && flow.detection.name().is_none()) ||
+                flow.reassembly_error.is_some() && (flow.detection.name().is_none() ||
+                    s.request_pending() && flow.progress[0].at_depth())) ||
             !replay.inline && flow.tcp_state == "syn_recv" && flow.session.ignored_syn_data;
         if !stopped && !missing_peer && !late_probe && !reset_command &&
                 !flow.nfs.as_ref().is_some_and(|n| n.stopped || n.pending_at_depth()) &&
@@ -3348,10 +3350,18 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     let early_fin = inline && packet.header[13] & 1 != 0 && flow.session.previous == Some("syn_recv");
                     // Until a parser consumes the hole, each passive
                     // ACK reaching into it delivers the same gap again.
-                    if flow.streams[sender].as_ref().is_some_and(|s| s.leading_gap() &&
-                            (early_fin || !inline && s.inline_edge(Some(ack)).is_some())) {
+                    if !flow.progress[sender].at_depth() && flow.streams[sender].as_ref().is_some_and(|s|
+                            s.leading_gap() && (early_fin || !inline && s.inline_edge(Some(ack)).is_some())) {
                         flow.gap[sender] = true;
                         flow.gap_count[sender] += 1;
+                    }
+                    // Reaching depth also delivers a final acknowledged
+                    // prefix on the sending side. Later ACKs cannot retry it.
+                    if !inline && stream_events.contains(StreamEvents::REASSEMBLY_DEPTH_REACHED) &&
+                            flow.streams[1 - sender].as_ref().is_some_and(|s| s.leading_gap() &&
+                                s.inline_edge(flow.progress[sender].last_ack()).is_some()) {
+                        flow.gap[1 - sender] = true;
+                        flow.gap_count[1 - sender] += 1;
                     }
                 }
                 if previous_gaps != (flow.gap, flow.gap_count) {

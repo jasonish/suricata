@@ -380,7 +380,7 @@ impl Stream {
         self.budget.release(count);
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         self.inline_view = false;
         self.stopped = true;
         self.segments = None;

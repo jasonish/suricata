@@ -400,6 +400,16 @@ impl State {
         }
     }
 
+    // The file logger sees an open attachment as truncated when
+    // reassembly ends before the closing MIME boundary.
+    fn truncate_part(&mut self) {
+        if self.entity.filename.is_none() { return }
+        self.entity.at_depth(&self.partial);
+        let count = self.files.len();
+        self.finish_part();
+        if let Some(file) = self.files.get_mut(count) { file.truncated = true; }
+    }
+
     fn header_bytes(&mut self, n: usize, processed: bool) {
         let before = self.header_length;
         self.header_length = before.saturating_add(n);
@@ -703,6 +713,17 @@ impl State {
             (Command::StartTls, _) => tx.anomaly("TLS_REJECTED"),
             _ => {}
         }
+    }
+
+    // An ambiguous banner can be buffered before SMTP is selected.
+    // Losing the client's first command can leave only that probe.
+    pub(crate) fn request_pending(&self) -> bool {
+        self.request_probe.is_none() && !self.started
+    }
+
+    fn parser_error(&self, flow: &Flow) -> bool {
+        self.stopped && !self.at_depth && self.progress != [2, 2] &&
+            !(self.request_pending() && flow.reassembly_error.is_some() && flow.detection.name().is_none())
     }
 
     pub(crate) fn failed_before_request(&self) -> bool {
@@ -1148,7 +1169,7 @@ impl State {
     fn log_transaction(&mut self, flow: &Flow, delivery: Option<(usize, u64)>,
                        output: &mut impl Sink) -> io::Result<()> {
         let number = delivery.map(|v| v.1);
-        if delivery.is_none_or(|v| v.0 == 0) || self.progress[1] == 2 {
+        if delivery.is_none_or(|v| v.0 == 0) || self.progress[1] == 2 || self.stopped {
             while self.files_logged < self.files.len() {
                 let store = self.store_tx || self.store_flow || self.file_pending(self.files_logged, output.forced());
                 let file = &mut self.files[self.files_logged];
@@ -1234,6 +1255,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     }
     state.frames.client_known = state.request_probe.is_some();
     let mut exhausted_response = false;
+    let mut gap = false;
     let active = !state.stopped;
     if active {
         if state.frames.inspect_stream {
@@ -1295,6 +1317,18 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                     exhausted_response = inspect == 1 && state.exhausted_response(data);
                     state.receive(inspect, data)
                 });
+                // SMTP cannot reconstruct the current command or MIME
+                // part across a confirmed hole. A retransmission may
+                // still fill it until the peer acknowledges the gap.
+                if !state.stopped && (stream.delivery_gap(flow.raw.as_deref(), inspect, ack,
+                        flow.progress[1 - inspect].last_ack()) ||
+                        ack.and_then(|edge| stream.partial_gap(edge)).is_some()) {
+                    flow.gap[inspect] = true;
+                    gap = true;
+                    state.stopped = true;
+                    for side in flow.streams.iter_mut().flatten() { side.stop(); }
+                    if let Some(raw) = &mut flow.raw { raw.trigger(inspect); }
+                }
             }
         }
     }
@@ -1312,8 +1346,8 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         // owns the prefix, the logger waits for its timeout instead.
         state.closed = true;
     }
-    if active && state.stopped && !state.at_depth && state.progress != [2, 2] {
-        counts.smtp_errors += 1;
+    if gap || active && state.parser_error(flow) {
+        if gap { counts.smtp_gaps += 1; } else { counts.smtp_errors += 1; }
         // Detection and transaction allocation precede the verdict.
         // A drop can prevent both transaction inspection and parser EOF.
         if state.started {
@@ -1408,12 +1442,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         }
         // The last inline frame alert sees the file while it's still
         // open. Truncate it before transaction and file logging.
-        if state.at_depth && state.entity.filename.is_some() {
-            state.entity.at_depth(&state.partial);
-            let count = state.files.len();
-            state.finish_part();
-            if let Some(file) = state.files.get_mut(count) { file.truncated = true; }
-        }
+        if state.at_depth || gap { state.truncate_part(); }
         flow.smtp = Some(state);
     }
     Ok(())
@@ -1477,7 +1506,7 @@ fn drain_side(state: &mut State, flow: &mut Flow, counts: &mut Stats, dir: usize
                 state.receive(dir, data)
             }
         });
-        if state.stopped && !state.at_depth && state.progress != [2, 2] {
+        if state.parser_error(flow) {
             counts.smtp_errors += 1;
             flow.parser_failure(counts, "smtp");
         }
@@ -1505,6 +1534,7 @@ pub(crate) fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, 
         }
         if !state.drained { drain_side(&mut state, flow, counts, 1); }
         state.drained = true;
+        state.truncate_part();
         // At EOF the inspection engine revisits every unfinished
         // direction that had stream input, including shutdown after FIN.
         let server = state.frames.payload[1] || state.frames.offset[1] != 0 ||
@@ -1555,6 +1585,33 @@ STARTTLS
         assert_eq!(state.open_file(), Some(("example", 5)));
         state.partial = b"--page".to_vec();
         assert_eq!(state.open_file(), Some(("example", 13)));
+    }
+
+    #[test]
+    fn interrupted_attachment_closes_once_without_a_final_line_break() {
+        let mut state = State::default();
+        state.entity.filename = Some("report.txt".into());
+        state.entity.encoding = b"quoted-printable".to_vec();
+        state.entity.append(b"first");
+        state.partial = b"last=20line".to_vec();
+        state.truncate_part();
+        state.truncate_part();
+        assert_eq!(state.files.len(), 1);
+        assert!(state.files[0].truncated);
+        assert_eq!(state.files[0].data, b"first\r\nlast line");
+    }
+
+    #[test]
+    fn truncated_attachment_keeps_complete_base64_quartets() {
+        let mut state = State::default();
+        state.entity.filename = Some("report.txt".into());
+        state.entity.encoding = b"base64".to_vec();
+        state.entity.append(b"YW");
+        state.partial = b"JjZA".to_vec();
+        state.truncate_part();
+        assert_eq!(state.files.len(), 1);
+        assert!(state.files[0].truncated);
+        assert_eq!(state.files[0].data, b"abc");
     }
 
     #[test]

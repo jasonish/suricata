@@ -158,13 +158,18 @@ impl Part {
     }
 
     pub fn at_depth(&mut self, partial: &[u8]) {
-        if !partial.is_empty() { self.append(partial); }
+        if !partial.is_empty() {
+            // Do not append a hard line break to a partially delivered
+            // quoted-printable line.
+            self.append_line(partial, &[]);
+        }
         // At stream depth the decoder never sees the end of the entity.
         if self.encoding.eq_ignore_ascii_case(b"base64") {
             self.bytes.truncate(self.bytes.len() / 4 * 4);
         }
     }
 
+    #[cfg(test)]
     pub fn append(&mut self, line: &[u8]) {
         self.append_line(line, b"\r\n");
     }

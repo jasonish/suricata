@@ -247,6 +247,19 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · SMTP gaps and truncated MIME attachments
+
+- v2637 stops SMTP delivery on the first ACK into a confirmed gap.
+  Truncated files keep the decoded prefix on the correct packet or EOF.
+  A lost initial command does not turn an unconfirmed greeting into a
+  parser error. Retire leading gaps at stream depth.
+- All application, TCP and IPS counts match in 2,436 SMTP comparisons.
+  The remaining differences are worker counts and flow expiry reasons on
+  smtp-errors. All 5,123 unit tests, Clippy, 607 SV cases, 5,688 frame
+  pairs and 2,448 application window pairs passed.
+- The clean v2610 comparison on 113ff0aa58 completed all 3,073 SV cases
+  on both builds and the full paired checks. ASAN remains deferred.
+
 ### 2026-12-27 · NFS recovery across TCP gaps and depth limits
 
 - v2633 shares the legacy RPC request probe, waits for split headers after
