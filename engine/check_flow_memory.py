@@ -44,7 +44,7 @@ def replay(binary, directory, capture, config, options, inline, rules, threshold
 def counters(stats):
     # Ignore asynchronous manager passes, worker spare refills and uptime.
     keys = {
-        "flow": ["total", "udp", "memuse", "memcap", "emerg_mode_entered"],
+        "flow": ["total", "active", "udp", "memuse", "memcap", "emerg_mode_entered"],
         "memcap": ["pressure", "pressure_max"],
         "detect": ["alert", "alerts_suppressed"],
         "ips": ["accepted", "blocked", "rejected"],
@@ -52,6 +52,7 @@ def counters(stats):
     }
     values = {k + "." + name: stats[k][name]
               for k, names in keys.items() if k in stats for name in names}
+    values["flow.end.new"] = stats["flow"]["end"]["state"]["new"]
     values["ips.flow_memcap"] = stats.get("ips", {}).get("drop_reason", {}).get("flow_memcap")
     values["policy"] = stats.get("exception_policy", {}).get("flow")
     return values
@@ -112,7 +113,7 @@ def pool_replay(binary, base, name, rows, target, slots):
         records = list(map(json.loads, events))
     stats, = [e["stats"] for e in records if e["event_type"] == "stats"]
     flow = stats["flow"]
-    selected = {k: flow[k] for k in ("total", "memcap", "memuse", "get_used", "get_used_failed",
+    selected = {k: flow[k] for k in ("total", "active", "end", "memcap", "memuse", "get_used", "get_used_failed",
                                      "get_used_eval", "get_used_eval_busy", "get_used_eval_reject",
                                      "emerg_mode_entered", "emerg_mode_over")}
     selected["forced"] = [e["src_port"] - 10000 for e in records
@@ -149,14 +150,15 @@ outputs:
 
     # The packet lookup holds one row. One row cannot recycle its
     # own head. Two rows permit recycling the opposite head.
-    for rows, forced in [(1, []), (2, [4, 3])]:
+    for rows, forced in [(1, []), (2, [4, 3]), (4, [2, 4, 3])]:
         base = root / f"admission-{rows}"
         base.mkdir()
         pool_capture(base / "pool.pcap", [(i, 0 if i <= 4 else 3) for i in range(1, 10)])
         a, b = [pool_replay(binary, base, str(i), rows, 0, 4) for i, binary in enumerate(binaries)]
+        assert a["active"] == len(forced) and a["end"]["state"]["new"] == 4, (base, a)
         assert a["forced"] == forced and a["get_used_failed"] == 5 - len(forced), (base, a)
         assert a == b, (base, a, b)
-    print("Matched six spare pool sizes and two forced flow admission cases")
+    print("Matched six spare pool sizes and three forced flow admission cases")
 
 
 def main(binaries):

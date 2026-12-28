@@ -5082,3 +5082,15 @@ flows UDP went from 295.77 to 289.76, mixed passive from 551.78 to 538.38
 and mixed inline from 558.25 to 543.89. See target/variants2668.json.
 These are local development comparisons, separate from the matched binary
 swap and its event checks.
+
+### Account for forced reuse outside normal flow ends · 2026-12-27
+
+On v2670, the Linux release at 1699232e2e and Rust both ended four new
+flows normally with a four-slot table. One, two and four rows produced
+zero, two and three forced EVE flow records respectively. In each case
+flow.active still included those reused slots at shutdown. The reference
+does not route those records through the ordinary end counters. The
+expanded check_flow_memory.py matched the same forced tuples and counters,
+six budgets, 28 exception policy cases and 100,001 ordered alerts with
+2,433 flowless packets on SV 4419875ec. check_stats.py and
+check_flow_report.py passed as well.

@@ -151,6 +151,9 @@ impl Retired {
     }
 
     pub(crate) fn finish(&mut self, flow: &Flow, queued: Option<crate::driver::Delivery>) {
+        // FlowGetUsedFlow logs the victim directly. Neither a worker
+        // nor a recycler accounts for an end when the slot is reused.
+        if flow.reason == "forced" { return }
         if flow.recycle { self.recycler.record(flow); } else { self.worker.record(flow); }
         if let Some(job) = queued {
             self.ensure_recyclers(job.thread + 1);

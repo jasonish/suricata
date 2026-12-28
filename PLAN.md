@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Account for forced reuse outside normal flow ends
+
+- v2670 keeps the forced EVE records and follows FlowGetUsedFlow for
+  flow.end and flow.active. check_flow_memory.py now compares those
+  counters across three row counts and against the full bounded
+  threshold capture. A small TCP replay still charges expanded records
+  above the reference base flow size.
+
 ### 2026-12-27 · Shutdown recycler batches
 
 - v2669 groups up to 25 flows for the same recycler. During capture
