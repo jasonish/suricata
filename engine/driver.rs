@@ -1011,9 +1011,10 @@ pub struct Replay<'a> {
 
 // None resumes inspection. Some stops this packet and carries its
 // inline verdict, independently of the next packet on the same flow.
+#[allow(clippy::too_many_arguments)]
 fn handle_parser_failure(flow: &mut Flow, packet: &Packet, reverse: bool, inner: bool,
-                         wire: crate::decoder_events::Wire, counts: &mut Stats,
-                         output: &mut impl Sink) -> io::Result<Option<bool>> {
+                         wire: crate::decoder_events::Wire, events: crate::stream_events::StreamEvents,
+                         counts: &mut Stats, output: &mut impl Sink) -> io::Result<Option<bool>> {
     use crate::stream::exception::{decide, Decision};
     let policy = counts.app_error_policy.unwrap_or(ParserPolicy::Ignore);
     if !inner && policy != ParserPolicy::Ignore {
@@ -1022,11 +1023,11 @@ fn handle_parser_failure(flow: &mut Flow, packet: &Packet, reverse: bool, inner:
     match decide(flow, policy, counts.ips) {
         Decision::Inspect => Ok(None),
         Decision::Skip => {
-            trace_drop(output, flow, packet, wire.number, reverse, flow.session.events, None)?;
+            trace_drop(output, flow, packet, wire.number, reverse, events, None)?;
             Ok(Some(false))
         }
         Decision::Block(reject) => {
-            trace_drop(output, flow, packet, wire.number, reverse, flow.session.events, Some("applayer error"))?;
+            trace_drop(output, flow, packet, wire.number, reverse, events, Some("applayer error"))?;
             counts.app_error_drops += 1;
             counts.app_error_rejects += u64::from(reject.is_some());
             output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject,
@@ -2703,7 +2704,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         continue
                     }
                 }
-                if flow.inspection_dropped(ips) && packet.proto == Protocol::Tcp {
+                if flow.inspection_dropped(ips) && packet.proto == Protocol::Tcp && checksum_ok {
                     // Stream cleanup returns descriptors on a previously
                     // dropped flow. Its buffers stay until flow recycling.
                     if let Some(window) = &mut flow.session.segments { window.return_segments(); }
@@ -2961,7 +2962,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 counts.datagram_errors[proto as usize] += 1;
                                 flow.parser_failure(&mut counts, proto.name());
                                 if let Some(blocked) = handle_parser_failure(flow, &packet, *reverse,
-                                        inner, wire, &mut counts, output)? {
+                                        inner, wire, stream_events, &mut counts, output)? {
                                     blocked_frame |= blocked;
                                     continue;
                                 }
@@ -3632,8 +3633,14 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         output.packet_anomaly(flow, counts.packets, *reverse, "dcerpc",
                             "APPLAYER_MISMATCH_PROTOCOL_BOTH_DIRECTIONS")?;
                     }
+                    // An exception can end inspection before the normal
+                    // stream logger observes a gap delivered to the parser.
+                    let mut events = stream_events;
+                    if previous_gaps != (flow.gap, flow.gap_count) {
+                        events.insert(StreamEvents::REASSEMBLY_SEQ_GAP);
+                    }
                     if let Some(blocked) = handle_parser_failure(flow, &packet, *reverse,
-                            inner, wire, &mut counts, output)? {
+                            inner, wire, events, &mut counts, output)? {
                         // The extractor may have identified the peer
                         // on the very packet which stopped inspection.
                         crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
@@ -4381,7 +4388,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     output.wire_anomaly(flow, wire, *reverse, "stream", name)?;
                 }
                 if packet.proto == Protocol::Tcp && output.tcp_trace_enabled() {
-                    if !replay.firewall {
+                    if !replay.firewall && valid_transport {
                         let dir = usize::from(*reverse);
                         if flow.http.is_some() && flow.session.disable_raw {
                             crate::stream::trace::observe_http(flow, dir, &packet);
