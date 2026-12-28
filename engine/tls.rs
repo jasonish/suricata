@@ -595,6 +595,23 @@ impl State {
         self.unacked_at_reset = unacked;
     }
 
+    fn incomplete_close(&self, flow: &Flow) -> bool {
+        !self.inline && (self.data_at_close || flow.progress.iter().any(|s| s.missing_tail()))
+    }
+
+    fn pending_at_close(&self, flow: &Flow, rules: Selection<'_>) -> [bool; 2] {
+        // A passive closing ACK can deliver data instead of EOF. An
+        // unfilled tail also keeps the transaction open. Only groups
+        // inspected on the wire can advance their cursors in that case.
+        let complete = if self.incomplete_close(flow) {
+            [false; 2]
+        } else if self.inline && self.fatal_alert && flow.flags.iter().all(|f| f & 1 != 0) {
+            // A fatal alert and a clean close finish both directions.
+            [true; 2]
+        } else { self.packet_eof };
+        rules.pending_tcp(flow.ports[1], self.inspected_eof, complete)
+    }
+
     // An orderly close after the handshake or a TLS alert completes
     // inspection on the wire. An outstanding FIN holds up only its side.
     pub(crate) fn needs_eof(&self, flow: &Flow, dir: usize) -> bool {
@@ -636,7 +653,7 @@ impl State {
                 flow.reassembly_error.is_some() && self.sides[1].phase < Phase::Data {
             return true
         }
-        self.data_at_close || flow.app_error.is_some() ||
+        self.incomplete_close(flow) || flow.app_error.is_some() ||
             !self.sides.iter().any(|s| s.phase >= Phase::Data || s.alert) ||
             (0..2).any(|i| flow.session.received_reset(i)) ||
             flow.progress[dir].unacked_at_fin(&flow.progress[1 - dir])
@@ -1381,9 +1398,6 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             }
             if flow.session.previous != Some("closed") || !replay.inline {
                 state.inspected_eof[dir] = true;
-                if !replay.firewall {
-                    state.pending_inspection = Some(rules.pending_tcp(flow.ports[1], state.inspected_eof, state.packet_eof));
-                }
             }
         } else {
             state.unacked_at_reset = false;
@@ -1464,6 +1478,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
                 if let Some(raw) = flow.raw.as_mut() { raw.trigger(side); }
             }
         }
+    }
+    if replay.detection_enabled && !replay.firewall && flow.tcp_state == "closed" &&
+            (flow.session.previous != Some("closed") || !replay.inline) {
+        state.pending_inspection = Some(state.pending_at_close(flow, rules));
     }
     if replay.bypass_tls && !replay.firewall && state.sides.iter().any(|s| s.data) {
         // Deliver the last stream and transaction updates while the flow
@@ -1772,6 +1790,21 @@ mod tests {
         assert_eq!(work(&state, &flow), [false, false]);
         state.data_at_close = true;
         assert_eq!(work(&state, &flow), [true, true]);
+        state.inspected_eof = [false, true];
+        state.packet_eof = [true; 2];
+        let empty = Selection::from(&[] as &[Rule]);
+        state.pending_inspection = Some(state.pending_at_close(&flow, empty));
+        assert_eq!(work(&state, &flow), [true, true]);
+        let rules = [Rule::parse("alert tcp any any -> any any (dsize:>0; sid:1;)").unwrap()];
+        state.pending_inspection = Some(state.pending_at_close(&flow, Selection::from(&rules[..])));
+        assert_eq!(work(&state, &flow), [true, false]);
+
+        state.inline = true;
+        state.fatal_alert = true;
+        state.packet_eof[0] = false;
+        assert_eq!(state.pending_at_close(&flow, empty), [true; 2]);
+        flow.flags = [1; 2];
+        assert_eq!(state.pending_at_close(&flow, empty), [false; 2]);
     }
 
     #[test]

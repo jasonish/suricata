@@ -87,3 +87,11 @@ class WindowAudit(unittest.TestCase):
         for proto in ("udp", "icmp", "default"):
             self.assertNotIn(f"  {proto}: {{new:", window_config("8kb"))
             self.assertIn(f"  {proto}: {{new:", window_config("8kb", retain_non_tcp=True))
+
+    def test_hold_flows_keeps_caps_and_extends_all_timeouts(self):
+        original = window_config("4kb", retain_non_tcp=True)
+        self.assertEqual(original.count("86400"), 9)
+        held = window_config("4kb", hold_flows=True)
+        self.assertEqual(held.count("1261440000"), 16)
+        self.assertNotIn("86400", held)
+        self.assertEqual(held.split("stream:")[-1], original.split("stream:")[-1])

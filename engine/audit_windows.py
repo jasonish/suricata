@@ -87,13 +87,15 @@ def run(args, survey, entries):
         "builds": {side: {"path": str(binary), "sha256": digest(binary)} for side, binary in binaries.items()},
         "profiles": [str(args.passive.resolve()), str(args.inline.resolve())],
         "limit": args.limit, "empty_rules": args.empty_rules, "caps_kb": caps,
+        "hold_flows": args.hold_flows,
         "inputs": {i: entry for i, entry in entries},
         "results": [],
     }
     with tempfile.TemporaryDirectory(prefix="windows.") as tmp:
         root = Path(tmp)
         for cap in caps:
-            (root / f"{cap}.yaml").write_text(window_config(f"{cap}kb"))
+            settings = window_config(f"{cap}kb", hold_flows=args.hold_flows)
+            (root / f"{cap}.yaml").write_text(settings)
         rules = None
         if args.empty_rules:
             rules = root / "empty.rules"
@@ -118,6 +120,8 @@ def main():
     parser.add_argument("--limit", type=int, default=20000, help="exclusive reference packet limit")
     parser.add_argument("--index", type=int, action="append", help="restrict to a saved input index, repeatable")
     parser.add_argument("--empty-rules", action="store_true", help="run with -S on an empty file")
+    parser.add_argument("--hold-flows", action="store_true",
+                        help="set 40-year flow timeouts on both builds to isolate expiry from allocation")
     parser.add_argument("--strict", action="store_true", help="also fail on record or counter differences")
     parser.add_argument("-j", type=int, default=4)
     args = parser.parse_args()

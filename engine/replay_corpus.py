@@ -66,15 +66,21 @@ app-layer:
 """
 
 
-def window_config(cap, *, retain_non_tcp=False):
-    # Do not let a PCAP clock jump retire the connection before its last ACK.
-    settings = APPLICATIONS + """
-flow-timeouts:
-  tcp: {new: 86400, established: 86400, closed: 86400}
-"""
-    if retain_non_tcp:
-        for protocol in ("udp", "icmp", "default"):
-            settings += f"  {protocol}: {{new: 86400, established: 86400}}\n"
+def window_config(cap, *, retain_non_tcp=False, hold_flows=False):
+    # A separate control run can keep flows across multi-year clock
+    # jumps. Preserve the original one-day TCP survey by default.
+    settings = APPLICATIONS + "\nflow-timeouts:\n"
+    if hold_flows:
+        # The longest saved input spans 1,167,091,958 seconds.
+        timeout = 40 * 365 * 86400
+        timers = ", ".join(f"{state}: {timeout}" for state in ("new", "established", "closed", "bypassed"))
+        for protocol in ("tcp", "udp", "icmp", "default"):
+            settings += f"  {protocol}: {{{timers}}}\n"
+    else:
+        settings += "  tcp: {new: 86400, established: 86400, closed: 86400}\n"
+        if retain_non_tcp:
+            for protocol in ("udp", "icmp", "default"):
+                settings += f"  {protocol}: {{new: 86400, established: 86400}}\n"
     if cap != "default":
         settings += "\nstream:\n  reassembly:\n    segment-prealloc: 0\n"
         if cap != "auto":

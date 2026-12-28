@@ -240,7 +240,12 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     // It does not change ownership of a session with pending TCP work.
     if flow.proto != Protocol::Tcp || flow.bypassed || flow.tcp_state == "none" { return false }
     if flow.raw.as_ref().is_some_and(|raw| raw.awaiting_edge(flow, dir)) { return true }
-    if flow.tcp_state == "syn_sent" && !flow.session.asynchronous { return false }
+    if flow.tcp_state == "syn_sent" && !flow.session.asynchronous {
+        // A Fast Open SYN may fail allocation before the first
+        // packet selects a raw inspection group.
+        return dir == 0 && flow.session.fast_open && !flow.session.raw_disabled_at_start &&
+            flow.session.stopped[dir] && flow.progress[dir].has_discarded_data()
+    }
     let side = flow.streams[dir].as_ref();
     // Retained frames belong to the worker even when the parser and
     // raw stream have both reached the final ACK.
@@ -1664,6 +1669,20 @@ mod tests {
             ttl: 64, sctp: None, ignore_checksum: false, ip_header: &[], options: &[], ports: [4000, 53], context: Context::default(), proto: Protocol::Udp,
             header: &[0; 8], payload: &[],
         }
+    }
+
+    #[test]
+    fn lost_fast_open_data_waits_for_raw_inspection() {
+        let mut flow = crate::legacy::tcp_flow(80);
+        flow.tcp_state = "syn_sent";
+        flow.session.fast_open = true;
+        flow.session.stopped[0] = true;
+        let pending = |f: &Flow| [0, 1].map(|d| needs_timeout(f, d, false));
+        assert_eq!(pending(&flow), [false; 2]);
+        flow.progress[0].discarded();
+        assert_eq!(pending(&flow), [true, false]);
+        flow.session.raw_disabled_at_start = true;
+        assert_eq!(pending(&flow), [false; 2]);
     }
 
     #[test]

@@ -2956,7 +2956,8 @@ with an empty rules file. Smaller matrices cover additional transfers,
 probes and cap boundaries. Compare event contents and relationships with
 audit_records.py and the tcp, app_layer, ips and exception_policy counter
 subtrees with audit_counters.py. To keep the last ACK and the shutdown
-drain in the same trace, this check uses day-long TCP and UDP timeouts.
+drain in the same trace, this check uses day-long TCP, UDP, ICMP and
+default flow timeouts.
 
 For a wider survey, save the directories printed by the two application
 replays. Use the same original survey and unmodified input files.
@@ -2972,7 +2973,13 @@ and uses the union of captures with tcp.segment_from_pool on either build
 and fewer than 20,000 reference decoder.pkts in the same profile. It
 verifies input digests, sets only the TCP timeouts to a day and replays
 both modes at 4, 8, 16, 32, 64, 128 and 256 KiB with zero preallocation.
-This keeps the historical survey separate from the focused UDP setting.
+The historical survey extends TCP timeouts to one day, retaining the
+other protocol defaults. Some inputs contain clock jumps of decades.
+Run an additional control with --hold-flows to set normal new, established,
+closed and bypassed timeouts to 40 years on both engines. This separates
+expiry and worker timing from allocation effects on those inputs. The
+control uses the same record and counter comparison. Save its report
+under a separate name and keep the results from the original profile.
 Use --limit to change the exclusive packet bound, --cap to select a limit
 in KiB and --index to select an input. The last two options may repeat.
 Detection is disabled unless --empty-rules is supplied. Set TMPDIR for

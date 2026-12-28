@@ -4969,7 +4969,8 @@ with detection disabled. All 20 new passive pressure cases matched
   detection disabled and another 20,566 with an empty ruleset. The
   former flagged 33 worker injection counts. The latter flagged 47
   counter sets including six TLS reassembly memory differences. The
-  183 and 181 record flags involved timestamps or flow expiry reasons.
+  183 and 181 record flags involved timestamps, flow expiry reasons or
+  one WebSocket ordering difference in each run.
 - v2659 passed 5,132 unit tests including 4,350 engine tests, Clippy
   and 116 comparison tests. Matched 155 startup reports, 45 maintenance
   settings, six flow budgets, 18 resource and ten master policies,
@@ -4995,3 +4996,34 @@ with detection disabled. All 20 new passive pressure cases matched
   extended-timeout repeats. All 224 focused pressure pairs across eight
   captures agreed on counters and decisions. There were 42 record flags
   per detection profile.
+
+### TLS cleanup, lost Fast Open data and expiry control · 2026-12-27
+
+- v2660 matched packet, application and TCP counters in the original
+  survey under seven caps from 4 through 256 KiB in both packet modes.
+  Each 20,566-pair run flagged six flow.wrk.flows_injected differences.
+  The disabled-detection run flagged 183 record changes and the empty
+  ruleset flagged 187. These involved timestamps, flow retirement
+  reasons and one WebSocket ordering flag per run. The worker differences involved enip-keywords, ethernet-eve,
+  smtp-errors and output-pcap-log-filter. Do not normalize them.
+- The dedicated TLS test with an active group found a duplicate
+  inspection on bug-4702-02. v2663 computes inspection progress after
+  the final passive delivery. All 18 TLS captures now match in both
+  modes, including 77 timeout alerts with detection and 94 without.
+  Passed the TCP counter checks including 984 NFS comparisons, 201
+  segment setup and allocation checks, 2,540 window pairs (1,314,510
+  records) and 504 shutdown pairs (246,456 counter values).
+- Passed 5,133 Cargo tests including 4,351 engine tests, Clippy with
+  warnings denied, 117 Python tests and 706 SV cases across 11 groups.
+  The ad hoc runner used generic comparisons for transport and midstream.
+  Rerunning the saved results with the two checks used by compare.py
+  matched all 53 cases.
+- v2663 adds --hold-flows to compare both engines without early expiry
+  across inputs spanning up to 1,167,091,958 seconds. It extends the
+  normal timeouts to 40 years. The default survey is unchanged.
+  Both 20,566-pair control runs matched all checked counters including
+  injections and packet decisions. Strict comparison failed on 11 and
+  seven pairs respectively. Sixteen flags involved timestamps on
+  smb1-write-queue-cnt-write-and-close. Each run also flagged the
+  order within a flow on websocket/basic_websockets.pcap at 4 KiB in
+  passive mode. All five records themselves matched.

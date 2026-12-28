@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · TLS cleanup, lost Fast Open data and expiry control
+
+- Defer TLS cleanup until the closing ACK has delivered any remaining
+  data. Check completed packet inspections by direction. Inline Fast
+  Open data lost before group selection can still need worker delivery.
+- v2663 passed 5,133 Rust tests, 117 comparison tests, strict Clippy and
+  706 SV cases. All 2,540 focused application windows matched. Keep the
+  original pressure survey and the separate --hold-flows control when
+  comparing worker handoff, expiry and packet decisions.
+
 ### 2026-12-27 · HTTP delivery, FIN boundaries and manager cleanup
 
 - v2659 accounts for gaps after protocol detection, consumes the full

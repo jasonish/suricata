@@ -332,12 +332,20 @@ def application_windows(reference, rust, root):
         truncation = product(("bug-4663",), (root / "app-8kb.yaml",), (False,), (None, empty))
         close = product(("http-sticky-location", "http-sticky-server", "flowint-add-overflow"),
                         (root / "app-256kb.yaml",), (False,), (None, empty))
+        # A final ACK can deliver passive TLS data instead of EOF.
+        # A fatal alert can complete both inline inspection cursors.
+        passive_close = product(("bug-4702-02", "bug-5758"), (root / "app-8kb.yaml",),
+                                (False,), (None, empty))
+        fatal_close = product(("tls-extra-alert",), (root / "app-8kb.yaml",), (True,), (None, empty))
+        # A second SYN can lose Fast Open data before group selection.
+        syn_loss = product(("tcp-fastopen-01", "tcp-fastopen-05", "tcp-fastopen-07"),
+                           (root / "app-4kb.yaml",), (True,), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
                        final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc,
                        tails, clipped, missing, reopened, losses, lost_request,
                        nfs_depth, nfs_gaps, nfs_calls, nfs_retire, mail_probe, mail_gaps, mail_acks,
                        negotiation, framed, transition, lost_reply, early_ack,
-                       proxies, truncation, close)
+                       proxies, truncation, close, passive_close, fatal_close, syn_loss)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 
