@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Run DHCP and TFTP transaction policies
+
+- v2853 shares message hook registration with application detection.
+  DHCP and TFTP run packet and transaction policies before ordinary
+  signatures. Keep parser logs and anomalies when a policy ends inspection.
+  Check direction, progress and packet-keyword diagnostics while loading.
+- Matched 319 policies on 15 captures and 184 declarations including
+  114 rejections. Passed 573 SV cases, 5,181 tests and all-target Clippy.
+
 ### 2026-12-28 · Log firewall decisions at the packet and transaction hooks
 
 - v2851 sends packet and transaction firewall alerts to fast, debug and

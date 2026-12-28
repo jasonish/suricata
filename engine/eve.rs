@@ -3469,6 +3469,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             match message {
                 Message::Datagram(msg) => event[msg.protocol.eve_name()] = msg.log.clone(),
                 Message::Dns(id, msg) => event[msg.kind.name()] = msg.alert_log(id),
+                Message::Dhcp(tx) => event["dhcp"] = crate::dhcp::log(tx, true),
+                Message::Tftp(tx) => event["tftp"] = crate::driver::tftp_metadata(tx),
                 Message::Dnp3(tx) => {
                     let item = crate::dnp3::Event { flow: alert.flow, tx, wire: None,
                         rule: Some(alert.rule), payload: &[] };

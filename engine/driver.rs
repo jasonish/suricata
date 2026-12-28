@@ -3001,9 +3001,18 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if !flow.tftp { counts.tftp_flows += 1; }
                         counts.tftp_tx += 1;
                         flow.tftp = true;
-                        PacketRules::new(selected, &mut alerts).capture(Application::Tftp,
-                            flow.transactions, || Ok(tftp_metadata(&tx)))?;
                         flow.transactions += 1;
+                        if let Some(fw) = firewall {
+                            if fw.filter_message(flow, &packet, false, &replay, &mut counts, output)? ||
+                                    fw.message(flow, &packet, false, crate::firewall::Message::Tftp(&tx), &mut counts, output)? {
+                                blocked_frame = true;
+                                output.tftp(flow, counts.packets, &tx, None)?;
+                                finish_filtered_alerts(output, &original, wire, flow, false)?;
+                                continue;
+                            }
+                        }
+                        PacketRules::new(selected, &mut alerts).capture(Application::Tftp,
+                            flow.transactions - 1, || Ok(tftp_metadata(&tx)))?;
                         let bits = crate::hooks::Bits::default();
                         for rule in rules {
                             if rule.header.tftp && rule.matches(&packet, Some((flow, false)), None) &&
@@ -3028,8 +3037,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 } else if udp && dhcp &&
                         flow.sip.is_none() && packet.ports.iter().any(|p| matches!(p, 67 | 68)) {
-                    crate::dhcp::packet(flow, packet.payload, *reverse, &replay.detect_only,
-                        PacketRules::new(selected, &mut alerts), &mut counts, output)?;
+                    if crate::dhcp::packet(flow, &packet, *reverse, &replay, PacketRules::new(selected, &mut alerts),
+                            firewall, &mut counts, output)? {
+                        blocked_frame = true;
+                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
+                        continue;
+                    }
                 } else if udp && sip &&
                         (flow.sip.is_some() || (flow.http.is_none() && flow.http2.is_none() && flow.ssh.is_none() &&
                             flow.tls.is_none() && flow.smtp.is_none() &&

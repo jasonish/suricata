@@ -141,11 +141,13 @@ pub(crate) struct Event<'a> {
     pub rule: Option<&'a Rule>,
 }
 
-pub(crate) fn packet(flow: &mut Flow, data: &[u8], reverse: bool,
-                     detect_only: &crate::app_proto::DetectionOnly, mut rules: crate::driver::PacketRules<'_>,
-                     counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-    let Ok((_, tx)) = parser::parse_dhcp(data) else { return Ok(()) };
-    if detect_only.identify(flow, crate::app_proto::App::Dhcp, counts) { return Ok(()) }
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn packet(flow: &mut Flow, packet: &crate::decode::Packet, reverse: bool,
+                     replay: &crate::driver::Replay, mut rules: crate::driver::PacketRules<'_>,
+                     firewall: Option<&crate::firewall::Firewall>, counts: &mut Stats,
+                     output: &mut impl Sink) -> io::Result<bool> {
+    let Ok((_, tx)) = parser::parse_dhcp(packet.payload) else { return Ok(false) };
+    if replay.detect_only.identify(flow, crate::app_proto::App::Dhcp, counts) { return Ok(false) }
     if !flow.dhcp {
         counts.dhcp_flows += 1;
         flow.dhcp = true;
@@ -154,9 +156,13 @@ pub(crate) fn packet(flow: &mut Flow, data: &[u8], reverse: bool,
     flow.transactions += 1;
     counts.dhcp_tx += 1;
     let number = counts.packets;
-    rules.capture(crate::app_proto::App::Dhcp, id as u64, || Ok(log(&tx, true)))?;
+    let blocked = if let Some(fw) = firewall {
+        fw.filter_message(flow, packet, reverse, replay, counts, output)? ||
+            fw.message(flow, packet, reverse, crate::firewall::Message::Dhcp(&tx), counts, output)?
+    } else { false };
+    if !blocked { rules.capture(crate::app_proto::App::Dhcp, id as u64, || Ok(log(&tx, true)))?; }
     let bits = crate::hooks::Bits::default();
-    for rule in rules.selected.rules {
+    for rule in if blocked { &[] } else { rules.selected.rules } {
         if !rule.matches_dhcp(flow, &tx, reverse) { continue }
         if !rule.scoped_alert(flow, reverse, counts, id, &bits) { continue }
         output.dhcp(Event { flow, number, reverse, tx: &tx, rule: Some(rule) })?;
@@ -164,7 +170,8 @@ pub(crate) fn packet(flow: &mut Flow, data: &[u8], reverse: bool,
     for (flag, name) in [(tx.malformed_options, "malformed_options"), (tx.truncated_options, "truncated_options")] {
         if flag { output.anomaly(flow, Some(number), reverse, "dhcp", name, id)?; }
     }
-    output.dhcp(Event { flow, number, reverse, tx: &tx, rule: None })
+    output.dhcp(Event { flow, number, reverse, tx: &tx, rule: None })?;
+    Ok(blocked)
 }
 
 #[cfg(test)]

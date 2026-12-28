@@ -1948,7 +1948,7 @@ impl Rule {
                 "ipv4-csum" | "icmpv4-csum" | "icmpv6-csum" | "tcpv4-csum" | "tcpv6-csum" |
                 "udpv4-csum" | "udpv6-csum" | "igmp-csum" | "id" | "fragbits" | "fragoffset" |
                 "tos" | "icmpv6.mtu" => rule.conditions.push(Condition::Ip(ip::Field::parse(name.trim(), v)?)),
-                "dsize" if rule.app_phase.is_some() => bail!("can't use packet keywords in an app hook rule."),
+                "dsize" if rule.app_phase.is_some() || firewall_request.is_some() => bail!("can't use packet keywords in an app hook rule."),
                 "flowvar" | "pktvar" => rule.conditions.push(Condition::Variable(
                     Variable::parse(name.trim() == "pktvar", v)?)),
                 "nfq_set_mark" => rule.mark.combine(crate::verdict::Mark::parse(v)?),
@@ -4375,20 +4375,28 @@ impl Rule {
     /// The two-stage message parsers register event tests at progress
     /// zero and decoded fields at completion. An explicit firewall hook
     /// must agree with both the progress and the buffer direction.
-    pub(crate) fn validate_message_hook(&self, reverse: bool, index: usize) -> Result<()> {
+    pub(crate) fn validate_message_hook(&self, config: &BTreeMap<String, String>,
+                                        reverse: bool, index: usize) -> Result<()> {
         for condition in &self.conditions {
-            let direction = match condition {
-                Condition::Reverse(side) => Some(*side),
-                _ => groups::buffer_direction(condition),
-            };
-            ensure!(direction.is_none_or(|side| side == reverse),
+            if let Condition::Reverse(side) = condition {
+                if *side != reverse {
+                    let direction = |client| if client { "to_client" } else { "to_server" };
+                    let error = format!("rule {} has flow {} but a hook {}",
+                        self.sid, direction(*side), direction(reverse));
+                    log_load(config, &format!("Error: detect-flow: {error}"))?;
+                    return Err(crate::Reported(error).into())
+                }
+            }
+            ensure!(groups::buffer_direction(condition).is_none_or(|side| side == reverse),
                 "rule {} mixes keywords with conflicting directions", self.sid);
         }
         for condition in &self.conditions {
             let progress = match condition {
                 Condition::Dns(crate::dns_detect::Field::Event(_)) |
                 Condition::Datagram(crate::datagram::Field::Event(_)) |
+                Condition::Dhcp(crate::dhcp::Field::Malformed | crate::dhcp::Field::Truncated) |
                 Condition::AnalysisTest("app-layer-event") => 0,
+                Condition::Dhcp(crate::dhcp::Field::Seconds(..)) => 1,
                 Condition::Dns(_) | Condition::Datagram(_) | Condition::DnsAbsent(_) |
                 Condition::DatagramAbsent(_) | Condition::Content(Content {
                     buffer: Buffer::Dns(_) | Buffer::Datagram(_), ..

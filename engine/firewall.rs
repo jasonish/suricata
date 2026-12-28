@@ -1,7 +1,6 @@
 //! Ordered packet and application hooks for offline firewall simulation.
 use crate::decode::Packet;
-use crate::datagram::Protocol as Datagram;
-use crate::dns::Kind as DnsKind;
+use crate::app_proto::App;
 use crate::driver::{DropEvent, Sink, Stats};
 use crate::flow::Flow;
 use crate::rules::{Action, Rule};
@@ -26,7 +25,7 @@ pub(crate) const TLS: [[&str; 5]; 2] = [
 
 #[derive(Clone, Copy, PartialEq)]
 enum Protocol {
-    Ftp, Transfer, Dns(DnsKind), Dnp3, Datagram(Datagram), Smtp, Imap, Http, Tls, Ssh,
+    Ftp, Transfer, Message(App), Dnp3, Smtp, Imap, Http, Tls, Ssh,
     H2Stream, H2Global, DohStream, DohGlobal,
 }
 
@@ -78,9 +77,10 @@ impl Protocol {
     // Use the same set for parsing rule headers, loading policies and
     // describing the hooks in the firewall analysis report.
     const ALL: &'static [Self] = &[
-        Self::Ftp, Self::Transfer, Self::Dns(DnsKind::Dns), Self::Dns(DnsKind::Mdns),
-        Self::Dns(DnsKind::Llmnr), Self::Dnp3, Self::Datagram(Datagram::Snmp),
-        Self::Datagram(Datagram::Ntp), Self::Datagram(Datagram::Dht), Self::Smtp, Self::Imap,
+        Self::Ftp, Self::Transfer, Self::Message(App::Dns), Self::Message(App::Mdns),
+        Self::Message(App::Llmnr), Self::Dnp3, Self::Message(App::Snmp),
+        Self::Message(App::Ntp), Self::Message(App::Dht), Self::Message(App::Dhcp),
+        Self::Message(App::Tftp), Self::Smtp, Self::Imap,
         Self::Http, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
 
@@ -92,11 +92,11 @@ impl Protocol {
 
     fn names(self, dir: usize) -> &'static [&'static str] {
         match self { Self::Imap => &IMAP[dir], Self::Smtp => &SMTP[dir], Self::Http => &HTTP[dir], Self::Tls => &TLS[dir], Self::Ssh => &SSH[dir],
-            Self::H2Stream | Self::DohStream => &H2_STREAM[dir], Self::Ftp | Self::Transfer | Self::Dns(_) | Self::Dnp3 | Self::Datagram(_) | Self::H2Global | Self::DohGlobal => &H2_GLOBAL[dir] }
+            Self::H2Stream | Self::DohStream => &H2_STREAM[dir], Self::Ftp | Self::Transfer | Self::Message(_) | Self::Dnp3 | Self::H2Global | Self::DohGlobal => &H2_GLOBAL[dir] }
     }
 
     fn name(self) -> &'static str {
-        match self { Self::Ftp => "ftp", Self::Transfer => "ftp-data", Self::Dns(kind) => kind.name(), Self::Dnp3 => "dnp3", Self::Datagram(proto) => proto.name(), Self::Smtp => "smtp", Self::Imap => "imap", Self::Http => "http", Self::Tls => "tls", Self::Ssh => "ssh",
+        match self { Self::Ftp => "ftp", Self::Transfer => "ftp-data", Self::Message(app) => app.name(), Self::Dnp3 => "dnp3", Self::Smtp => "smtp", Self::Imap => "imap", Self::Http => "http", Self::Tls => "tls", Self::Ssh => "ssh",
             Self::H2Stream => "http2:stream", Self::H2Global => "http2:global",
             Self::DohStream => "doh2:stream", Self::DohGlobal => "doh2:global" }
     }
@@ -234,7 +234,8 @@ impl Entry {
             for opt in crate::rules::rule_options(opts) {
                 let key = opt.split(':').next().unwrap().trim();
                 match key {
-                    "app-layer-event" | "app-layer-state" | "dns.rrtype" | "dns.rcode" => {
+                    "app-layer-event" | "app-layer-state" | "dns.rrtype" | "dns.rcode" |
+                    "dhcp.leasetime" | "dhcp.renewal_time" | "dhcp.rebinding_time" => {
                         crate::rules::log_load(config, &format!(
                             "Warning: detect-parse: keyword '{key}' has not been tested for firewall rules"))?;
                     }
@@ -283,7 +284,7 @@ impl Entry {
                         // These parsers provide generic hook names but
                         // no named state lookup for app-layer-state. The
                         // reference only reports the signature rejection.
-                        if matches!(protocol, Protocol::Dns(_) | Protocol::Datagram(_)) {
+                        if matches!(protocol, Protocol::Message(_)) {
                             return Err(crate::Reported("unknown app-layer-state".into()).into())
                         }
                         validate_state(protocol.names(dir), value.trim())?;
@@ -306,7 +307,7 @@ impl Entry {
             matches!(hook, Hook::App { .. }).then_some(request))?;
         if let Hook::App { protocol, dir, index, .. } = hook {
             match protocol {
-                Protocol::Dns(_) | Protocol::Datagram(_) => rule.validate_message_hook(dir != 0, index)?,
+                Protocol::Message(_) => rule.validate_message_hook(config, dir != 0, index)?,
                 Protocol::DohStream | Protocol::H2Stream => rule.validate_h2_hook(config, false)?,
                 Protocol::DohGlobal | Protocol::H2Global => rule.validate_h2_hook(config, true)?,
                 _ => {}
@@ -421,6 +422,8 @@ pub enum Message<'a> {
     Dns(u64, &'a crate::dns::Message),
     Dnp3(&'a crate::dnp3::Transaction),
     Datagram(&'a crate::datagram::Message),
+    Dhcp(&'a crate::dhcp::parser::DHCPMessage),
+    Tftp(&'a crate::tftp::Request),
 }
 
 #[derive(Clone, Copy)]
@@ -496,7 +499,8 @@ impl Decision<'_> {
                 protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
                 else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() {
                     match flow.detection.current() {
-                        crate::app_proto::App::Unknown | crate::app_proto::App::Failed => None,
+                        App::Unknown if packet.proto == crate::decode::Protocol::Udp => Some(App::Failed.name()),
+                        App::Unknown => None,
                         app => Some(app.name()),
                     }
                 }
@@ -949,9 +953,11 @@ impl Firewall {
                    message: Message<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
         if flow.firewall.accepted || flow.firewall.skip_app { return Ok(false) }
         let (protocol, id) = match message {
-            Message::Dns(id, msg) => (Protocol::Dns(msg.kind), id),
+            Message::Dns(id, msg) => (Protocol::Message(App::dns(msg.kind)), id),
             Message::Dnp3(tx) => (Protocol::Dnp3, tx.tx_num - 1),
-            Message::Datagram(tx) => (Protocol::Datagram(tx.protocol), flow.transactions - 1),
+            Message::Datagram(tx) => (Protocol::Message(App::datagram(tx.protocol)), flow.transactions - 1),
+            Message::Dhcp(_) => (Protocol::Message(App::Dhcp), flow.transactions - 1),
+            Message::Tftp(_) => (Protocol::Message(App::Tftp), flow.transactions - 1),
         };
         let dir = usize::from(reverse);
         // DNP3 can hand off a partial application fragment. Inspect the
@@ -968,6 +974,8 @@ impl Firewall {
                 index == step && match message {
                     Message::Dns(_, msg) => entry.rule.matches(packet, Some((flow, reverse)), Some(msg)),
                     Message::Datagram(tx) => entry.rule.matches_datagram(flow, tx, reverse),
+                    Message::Dhcp(tx) => entry.rule.matches_dhcp(flow, tx, reverse),
+                    Message::Tftp(_) => entry.rule.matches(packet, Some((flow, reverse)), None),
                     Message::Dnp3(tx) => entry.rule.matches_dnp3(flow, tx),
                 }
             });

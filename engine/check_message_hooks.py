@@ -14,6 +14,10 @@ from check_shipped_rules import BASE, TESTS
 
 STATES = ("request_started", "request_complete", "response_started", "response_complete")
 SAMPLES = [
+    *(("dhcp", f"dhcp-{name}/input.pcap") for name in (
+        "eve-extended", "pad-leasetime", "malformed-options", "option-52-overload")),
+    ("tftp", "output-eve-tftp-01/input.pcap"),
+    ("tftp", "tftp-tx-handling-wrq/input.pcap"),
     ("dns", "dns/dns-eve/input.pcap"),
     ("mdns", "ipv6-evasion/ipv6-malformed-fragments-9/frag-9.pcap"),
     ("bittorrent-dht", "bittorrent-dht/input.pcap"),
@@ -26,6 +30,9 @@ def declarations(programs, root):
     fields = {
         "dns": ["dns.query; bsize:>0", "dns.opcode:0", "dns.query.name; bsize:>0",
                 "dns.answer.name; bsize:>0", "dns.rrtype:1", "dns.rcode:0", "app-layer-event:dns.malformed_data"],
+        "dhcp": ["dhcp.leasetime:20", "dhcp.renewal_time:10", "dhcp.rebinding_time:>5",
+                 "app-layer-event:dhcp.malformed_options", "app-layer-event:dhcp.truncated_options"],
+        "tftp": ['content:"test"'],
         "mdns": ["app-layer-event:mdns.malformed_data"],
         "llmnr": ["app-layer-event:llmnr.invalid_opcode"],
         "bittorrent-dht": ["app-layer-event:bittorrent-dht.malformed_packet"],
@@ -35,7 +42,9 @@ def declarations(programs, root):
     }
     for name in ("dns", "mdns", "llmnr"):
         fields[name].extend(f"{name}.{section}.rrname; bsize:>0" for section in ("queries", "answers", "response"))
-    for name in ("dns", "bittorrent-dht"):
+    for name in ("dhcp", "tftp"):
+        fields[name].extend(["flow:to_server", "flow:to_client", "dsize:10"])
+    for name in ("dns", "bittorrent-dht", "dhcp", "tftp"):
         fields[name].extend(f"app-layer-state:{state}" for state in ("request_started", "request_complete"))
     rows = [f"{name}:{state} any any -> any any ({key}; alert; sid:{i};)"
             for i, (name, state, key) in enumerate(
@@ -50,7 +59,7 @@ def declarations(programs, root):
         log = run.stdout + run.stderr
         rejected = set(map(int, re.findall(r"error parsing signature .*?sid:(\d+);", log)))
         messages = Counter(line.split(" [", 1)[0] for line in log.splitlines()
-                           if re.match(r"(Warning|Error): detect-parse:", line))
+                           if re.match(r"(Warning|Error): detect-(parse|flow):", line))
         assert run.returncode == 1 and 0 < len(rejected) < len(rows), (prog, run.returncode, len(rejected))
         results.append((rejected, messages))
     (a, left), (b, right) = results
@@ -80,7 +89,15 @@ def profiles(app):
         yield policy(app, actions), ""
     yield policy(app, phases=(1, 3)).replace(":request_complete", ":<request_complete").replace(
         ":response_complete", ":<response_complete"), ""
-    if app == "bittorrent-dht":
+    if app == "dhcp":
+        for event in ("malformed_options", "truncated_options"):
+            yield policy(app, options={0: f"app-layer-event:dhcp.{event}"}), ""
+        for field in ("leasetime", "renewal_time", "rebinding_time"):
+            yield policy(app, options={3: f"dhcp.{field}:>0"}), ""
+    elif app == "tftp":
+        for key in ('content:"|00|"; startswith', 'content:"missing.invalid"'):
+            yield policy(app, options={0: key}), ""
+    elif app == "bittorrent-dht":
         yield policy(app, options={0: "app-layer-event:bittorrent-dht.malformed_packet"}), ""
     else:
         for test in ("bsize:>0", 'pcre:"/^./"', 'content:"never.invalid"'):

@@ -5809,3 +5809,14 @@ when the filter was combined with default application policies.
   header and fingerprint declarations. All 5,181 unit tests passed.
   All-target Clippy passed with warnings denied. Logs are under
   target/firelog2851-*, target/pkt2851-* and target/regroup2851.log.
+
+### Run DHCP and TFTP transaction policies · 2026-12-28
+
+- v2853 extended check_message_hooks.py with four DHCP captures and
+  two TFTP captures. Test lease, renewal and rebinding times, option
+  errors, request content, wrong directions and unsupported state tests.
+  The 184 load checks matched 114 rejections including detect-flow and
+  detect-parse diagnostics. Matched 319 policies, 4,011 EVE records and
+  5,433,345 text log bytes. See target/txt2853-message_hooks.log.
+- The selected SV run passed 573 cases with no skips. All 5,181 tests
+  and Clippy passed. This stage covers offline policy simulation.

@@ -75,7 +75,7 @@ impl Firewall {
                     Protocol::Tls => 2,
                     Protocol::Ftp => 0,
                     Protocol::Transfer => 3,
-                    Protocol::Ssh | Protocol::Dns(_) | Protocol::Dnp3 | Protocol::Datagram(_) => 3,
+                    Protocol::Ssh | Protocol::Message(_) | Protocol::Dnp3 => 3,
                     Protocol::DohGlobal | Protocol::DohStream => 4,
                     Protocol::H2Global | Protocol::H2Stream => 5,
                 };
@@ -107,7 +107,7 @@ impl Firewall {
                             pos > 2 && words[2..pos] != words[pos + 1..]);
                         std::iter::repeat_n(source, 1 + usize::from(both))
                     }).collect();
-                    let label = if matches!(protocol, Protocol::Dns(_) | Protocol::Dnp3 | Protocol::Datagram(_) | Protocol::Ftp | Protocol::Transfer) { key.replace('_', "-") } else { key.clone() };
+                    let label = if matches!(protocol, Protocol::Message(_) | Protocol::Dnp3 | Protocol::Ftp | Protocol::Transfer) { key.replace('_', "-") } else { key.clone() };
                     tables[group][format!("app:{label}")] = table(&self.defaults[&key].text, matches, false);
                 }
             }
@@ -125,8 +125,8 @@ impl Firewall {
             for name in ["jabber", "irc", "modbus", "pgsql", "template", "http_any"] {
                 register(name, &format!("{side}-started"))?;
             }
-            for name in ["smb", "dcerpc", "enip", "nfs", "tftp",
-                         "ike", "krb5", "quic", "dhcp", "sip", "rfb", "mqtt", "telnet", "websocket",
+            for name in ["smb", "dcerpc", "enip", "nfs",
+                         "ike", "krb5", "quic", "sip", "rfb", "mqtt", "telnet", "websocket",
                          "ldap", "rdp", "pop3"] {
                 register(name, &format!("{side}-started"))?;
                 if name != "enip" || !matches!(config.get("app-layer.protocols.enip.enabled").map(String::as_str), Some("no" | "false")) {
