@@ -163,6 +163,7 @@ pub struct State {
     retired: Option<Box<Transaction>>,
     guess_tx: bool,
     stopped: bool,
+    pending_inspection: [bool; 2],
     payload: [Vec<u8>; 2],
 }
 
@@ -183,8 +184,8 @@ impl State {
 
     pub(crate) fn identified(&self, dir: usize) -> bool { self.parser.identified[dir] }
 
-    pub(crate) fn unfinished(&self) -> bool {
-        self.parser.transactions.iter().any(|tx| !tx.done && !tx.flood_done)
+    pub(crate) fn unfinished(&self, dir: usize) -> bool {
+        self.pending_inspection[dir] || self.parser.transactions.iter().any(|tx| !tx.done && !tx.flood_done)
     }
 
     fn deliver(&mut self, flow: &mut Flow, dir: usize, ack: Option<u32>, counts: &mut Stats) {
@@ -218,14 +219,19 @@ impl State {
         for tx in &mut self.parser.transactions {
             let finished = tx.done || tx.flood_done;
             let inspect = tx.is_request != reverse || wire.is_none();
+            // Events belong to the fragment that raised them. Keep
+            // them on the transaction for later detection passes.
+            if !tx.logged {
+                for error in &tx.events[tx.logged_events..] {
+                    output.anomaly(flow, wire.map(|w| w.number), reverse, "dnp3", error.name(), tx.tx_num as usize - 1)?;
+                }
+                tx.logged_events = tx.events.len();
+            }
             if !finished && (!inspect || tx.buffer.len() <= tx.inspected) { continue }
             let dir = usize::from(!tx.is_request);
             let payload = &self.payload[dir];
-            if finished && !tx.logged {
-                for error in &tx.events {
-                    output.anomaly(flow, wire.map(|w| w.number), reverse, "dnp3", error.name(), tx.tx_num as usize - 1)?;
-                }
-                if tx.done && !tx.buffer.is_empty() { output.dnp3(Event { flow, tx, wire, rule: None, payload })?; }
+            if tx.done && !tx.logged && !tx.buffer.is_empty() {
+                output.dnp3(Event { flow, tx, wire, rule: None, payload })?;
             }
             // Without inspection rules the logger is the last consumer.
             // A later framing error needs its own transaction even if
@@ -266,6 +272,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
         if state.stopped { state.parser.identified[usize::from(reverse)] = true; }
         Box::new(state)
     });
+    let mut blocked = false;
     if settings.ports.parse && !state.stopped {
         let dir = usize::from(reverse);
         let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
@@ -279,18 +286,30 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
             state.deliver(flow, 1-dir, Some(ack), counts);
         }
         if let Some(fw) = firewall.filter(|_| !packet.payload.is_empty()) {
-            for tx in state.parser.transactions.iter().filter(|tx| tx.is_request != reverse && !tx.logged) {
-                if fw.message(flow, packet, reverse, crate::firewall::Message::Dnp3(tx), counts, output)? {
-                    flow.dnp3 = Some(state);
-                    return Ok(true)
+            flow.dnp3 = Some(state);
+            blocked = fw.filter_message(flow, packet, reverse, (replay, &wire), counts, output)?;
+            state = flow.dnp3.take().unwrap();
+            let skipped = blocked || flow.firewall.skip_app;
+            for tx in &mut state.parser.transactions {
+                if tx.is_request == reverse || tx.logged { continue }
+                tx.policy_pending = skipped || !fw.dnp3_candidate(flow, tx);
+                if tx.policy_pending {
+                    // A packet verdict skips both application passes.
+                    // Otherwise only the last default needs another pass.
+                    state.pending_inspection = [skipped; 2];
+                    state.pending_inspection[dir] = true;
                 }
             }
+            let messages = state.parser.transactions.iter()
+                .filter(|tx| tx.is_request != reverse && !tx.logged)
+                .map(crate::firewall::Message::Dnp3);
+            blocked = blocked || fw.messages(flow, packet, reverse, messages, counts, output)?;
         }
-        let td = if flow.firewall.pass_flow || flow.firewall.pass_packet { &[][..] } else { rules };
+        let td = if blocked || flow.firewall.pass_flow || flow.firewall.pass_packet { &[][..] } else { rules };
         state.inspect(flow, reverse, Some(wire), td, counts, output)?;
     }
     flow.dnp3 = Some(state);
-    Ok(false)
+    Ok(blocked)
 }
 
 pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {

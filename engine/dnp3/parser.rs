@@ -250,9 +250,12 @@ pub struct Dnp3Transaction {
     /// enough to be reported as done.
     pub flood_done: bool,
     pub logged: bool,
+    pub(super) logged_events: usize,
     pub events: Vec<Dnp3Event>,
     // A transport fragment can satisfy a rule before the application
     // body is complete. Track successful rules across fragment arrivals.
+    pub(crate) policy: crate::firewall::MessageStatus,
+    pub(super) policy_pending: bool,
     pub(super) inspected: usize,
     pub(super) matched: Vec<(u32, u32)>,
 }
@@ -272,7 +275,10 @@ impl Dnp3Transaction {
             complete: false,
             flood_done: false,
             logged: false,
+            logged_events: 0,
             events: Vec::new(),
+            policy: Default::default(),
+            policy_pending: false,
             inspected: 0,
             matched: Vec::new(),
         }
@@ -673,6 +679,12 @@ impl Dnp3State {
         if let Some(index) = self.find_tx_index(tx_num) {
             if self.curr == Some(tx_num) {
                 self.curr = None;
+            }
+            // A default verdict without a candidate leaves inspection
+            // open. Count that transaction against max-tx until EOF,
+            // but drop the body as soon as the loggers are finished.
+            if self.transactions[index].policy_pending {
+                return self.transactions.remove(index);
             }
             self.unreplied = self.unreplied.saturating_sub(1);
             // Check flood state.
@@ -1124,6 +1136,22 @@ mod tests {
         assert!(parse(&mut state, &confirm, true));
         assert!(state.get_tx(1).is_none());
         assert_eq!(state.transaction_max, 1);
+    }
+
+    #[test]
+    fn skipped_inspection_counts_without_retaining_bodies() {
+        let mut state = Dnp3State::new();
+        state.limits.tx = 2;
+        for id in 0..2 {
+            assert!(parse(&mut state, REQUEST, true));
+            state.transactions.back_mut().unwrap().policy_pending = true;
+            state.free_tx(id).unwrap();
+            assert!(state.transactions.is_empty());
+            assert!(!state.flooded);
+        }
+        assert!(parse(&mut state, REQUEST, true));
+        assert_eq!(state.get_tx(2).unwrap().events, vec![Dnp3Event::Flooded]);
+        assert_eq!(state.transactions.len(), 1);
     }
 
     #[test]

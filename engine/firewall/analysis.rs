@@ -75,7 +75,7 @@ impl Firewall {
                     Protocol::Tls => 2,
                     Protocol::Ftp => 0,
                     Protocol::Transfer => 3,
-                    Protocol::Ssh | Protocol::Message(_) | Protocol::Dnp3 => 3,
+                    Protocol::Ssh | Protocol::Message(_) => 3,
                     Protocol::DohGlobal | Protocol::DohStream => 4,
                     Protocol::H2Global | Protocol::H2Stream => 5,
                 };
@@ -92,7 +92,7 @@ impl Firewall {
             let group = name.split(':').next().unwrap();
             // Disabled parsers have only the initial table in the
             // analysis output. Use the same defaults as registration.
-            let disabled = matches!(protocol, Protocol::Dnp3 | Protocol::Message(_)) &&
+            let disabled = matches!(protocol, Protocol::Message(_)) &&
                 !crate::config::transports(config, name)?.iter().any(|mode| mode.enabled());
             for dir in 0..2 {
                 for (index, state) in protocol.names(dir).iter().enumerate() {
@@ -111,7 +111,7 @@ impl Firewall {
                             pos > 2 && words[2..pos] != words[pos + 1..]);
                         std::iter::repeat_n(source, 1 + usize::from(both))
                     }).collect();
-                    let label = if matches!(protocol, Protocol::Message(_) | Protocol::Dnp3 | Protocol::HttpAny | Protocol::Ftp | Protocol::Transfer) { format!("{name}:{}", state.replace('_', "-")) } else { key.clone() };
+                    let label = if matches!(protocol, Protocol::Message(_) | Protocol::HttpAny | Protocol::Ftp | Protocol::Transfer) { format!("{name}:{}", state.replace('_', "-")) } else { key.clone() };
                     tables[group][format!("app:{label}")] = table(&self.defaults[&key].text, matches, false);
                 }
             }

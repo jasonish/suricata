@@ -3263,11 +3263,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if let Some(selected) = template.select(flow, prefix) {
                         blocked_message = crate::template::packet(flow.parser_input(), input, &template, selected, &replay, rules, &mut counts, output)?;
                     } else if let Some(settings) = dnp3.as_ref().filter(|s| flow.dnp3.is_some() || s.detect(flow, prefix)) {
-                        if crate::dnp3::packet(flow.parser_input(), &packet, *reverse, wire, settings, &replay, firewall, rules, &mut counts, output)? {
-                            blocked_frame = true;
-                            finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
-                            continue
-                        }
+                        blocked_message = crate::dnp3::packet(flow.parser_input(), &packet, *reverse, wire,
+                            settings, &replay, firewall, rules, &mut counts, output)?;
                     } else if flow.telnet.is_some() || (probing && prefix.len() >= 2 && telnet.accepts_midstream(flow, pickup)
                             && !prefix.starts_with(b"SSH-") && !crate::http::looks_like_http(prefix)) {
                         crate::telnet::packet(flow.parser_input(), &packet, *reverse, telnet.parse, &replay, rules, &mut counts, output)?;

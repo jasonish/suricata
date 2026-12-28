@@ -25,7 +25,7 @@ pub(crate) const TLS: [[&str; 5]; 2] = [
 
 #[derive(Clone, Copy, PartialEq)]
 enum Protocol {
-    Ftp, Transfer, Message(App), Dnp3, Smtp, Imap, Http, HttpAny, Tls, Ssh,
+    Ftp, Transfer, Message(App), Smtp, Imap, Http, HttpAny, Tls, Ssh,
     H2Stream, H2Global, DohStream, DohGlobal,
 }
 
@@ -85,7 +85,7 @@ impl Protocol {
     // describing the hooks in the firewall analysis report.
     const ALL: &'static [Self] = &[
         Self::Ftp, Self::Transfer, Self::Message(App::Dns), Self::Message(App::Mdns),
-        Self::Message(App::Llmnr), Self::Dnp3, Self::Message(App::Snmp),
+        Self::Message(App::Llmnr), Self::Message(App::Dnp3), Self::Message(App::Snmp),
         Self::Message(App::Ntp), Self::Message(App::Dht), Self::Message(App::Dhcp),
         Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic), Self::Message(App::Sip),
         Self::Message(App::Krb), Self::Message(App::Enip),
@@ -107,7 +107,7 @@ impl Protocol {
     // TCP packet that triggered a packet rule.
     fn tcp_message(app: App) -> bool {
         matches!(app, App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc |
-            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Telnet |
+            App::Smb | App::Nfs | App::Modbus | App::Dnp3 | App::Pgsql | App::Rdp | App::Telnet |
             App::Pop3 | App::Rfb | App::Websocket | App::Ldap | App::Template)
     }
 
@@ -122,11 +122,11 @@ impl Protocol {
         match self { Self::Imap => &IMAP[dir], Self::Smtp => &SMTP[dir], Self::Http => &HTTP[dir], Self::Tls => &TLS[dir], Self::Ssh => &SSH[dir],
             Self::HttpAny => &H2_GLOBAL[dir][..1],
             Self::Message(App::Pgsql) => &PGSQL[dir],
-            Self::H2Stream | Self::DohStream => &H2_STREAM[dir], Self::Ftp | Self::Transfer | Self::Message(_) | Self::Dnp3 | Self::H2Global | Self::DohGlobal => &H2_GLOBAL[dir] }
+            Self::H2Stream | Self::DohStream => &H2_STREAM[dir], Self::Ftp | Self::Transfer | Self::Message(_) | Self::H2Global | Self::DohGlobal => &H2_GLOBAL[dir] }
     }
 
     fn name(self) -> &'static str {
-        match self { Self::Ftp => "ftp", Self::Transfer => "ftp-data", Self::Message(app) => app.name(), Self::Dnp3 => "dnp3", Self::Smtp => "smtp", Self::Imap => "imap", Self::Http => "http", Self::HttpAny => "http_any", Self::Tls => "tls", Self::Ssh => "ssh",
+        match self { Self::Ftp => "ftp", Self::Transfer => "ftp-data", Self::Message(app) => app.name(), Self::Smtp => "smtp", Self::Imap => "imap", Self::Http => "http", Self::HttpAny => "http_any", Self::Tls => "tls", Self::Ssh => "ssh",
             Self::H2Stream => "http2:stream", Self::H2Global => "http2:global",
             Self::DohStream => "doh2:stream", Self::DohGlobal => "doh2:global" }
     }
@@ -278,6 +278,7 @@ impl Entry {
                     "mqtt.type" | "mqtt.reason_code" | "mqtt.protocol_version" | "mqtt.qos" |
                     "mqtt.flags" | "mqtt.connect.flags" | "mqtt.connack.session_present" |
                     "dcerpc.opnum" | "dce_opnum" | "dcerpc.iface" | "dce_iface" |
+                    "dnp3_func" | "dnp3_obj" | "dnp3.ind" | "dnp3_ind" |
                     "modbus" | "modbus.function" | "modbus.subfunction" | "modbus.exception_code" |
                     "modbus.unit_id" | "modbus.transaction_id" | "modbus.protocol_id" |
                     "modbus.read.address" | "modbus.read.quantity" | "modbus.write.address" |
@@ -522,8 +523,7 @@ impl<'a> Message<'a> {
     fn inspection(self, flow: &Flow, dir: usize) -> MessageInspection<'a> {
         let (app, id, complete, status) = match self {
             Self::Dns(id, msg) => (App::dns(msg.kind), id, true, None),
-            Self::Dnp3(tx) => return MessageInspection { protocol: Protocol::Dnp3,
-                id: tx.tx_num - 1, complete: tx.done, status: None },
+            Self::Dnp3(tx) => (App::Dnp3, tx.tx_num - 1, tx.done || tx.flood_done, Some(&tx.policy)),
             Self::Datagram(tx) => (App::datagram(tx.protocol), flow.transactions - 1, true, None),
             Self::Dhcp(_) => (App::Dhcp, flow.transactions - 1, true, None),
             Self::Tftp(_) => (App::Tftp, flow.transactions - 1, true, None),
@@ -606,13 +606,13 @@ fn order_transactions(queue: &mut Vec<(usize, Decision<'_>)>, end: Option<usize>
 /// Owned by each outstanding transaction. Alerts borrow the decoded
 /// transaction until the whole packet has its verdict. Only these bits
 /// change while the queue holds those borrows.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct MessageStatus {
     accepted: std::cell::Cell<bool>,
     start: [std::cell::Cell<StartInspection>; 2],
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum StartInspection {
     #[default]
     Pending,
@@ -1360,6 +1360,13 @@ impl Firewall {
         // pass. Both directional probes may already have completed.
         if packet.proto == crate::decode::Protocol::Tcp { flow.detection.account_tcp(counts); }
         self.packet(flow, packet, reverse, Some(wire), counts, output)
+    }
+
+    pub(crate) fn dnp3_candidate(&self, flow: &Flow, tx: &crate::dnp3::Transaction) -> bool {
+        let reverse = !tx.is_request;
+        self.entries.iter().any(|entry| matches!(entry.hook, Hook::App {
+                protocol: Protocol::Message(App::Dnp3), dir, .. } if dir == usize::from(reverse)) &&
+            entry.rule.header.flow_matches(flow, reverse) && entry.rule.dnp3_candidate(tx))
     }
 
     pub(crate) fn ftp_groups(&self, flow: &Flow) -> [bool; 2] {

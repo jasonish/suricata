@@ -555,10 +555,43 @@ def ssh(programs, root):
                    options=("--set", "app-layer.protocols.ssh.enabled=yes"))
 
 
+def dnp3(programs, root):
+    fields = ["dnp3_func:read", "dnp3_obj:1,1", "dnp3.ind:device_restart", 'dnp3_data; content:"|01|"']
+    samples = (
+        "dnp3/dnp3-eve/input.pcap", "dnp3/dnp3-toclient-start/dnp3_toclient_start.pcap",
+        "dnp3/dnp3-lua-points-pairs/test.pcap", "dnp3/dnp3-lua-cursor-same-flow/test.pcap",
+    )
+    tests = ({0: fields[0], 2: "dnp3_func:response"}, {0: fields[1], 2: fields[2]},
+             {0: fields[3], 2: 'dnp3_data; content:"|81|"'})
+    exercise(programs, root, "dnp3", fields, samples, tests, packet=False,
+             logger="dnp3", isolated=True)
+    detection(programs, root / "dnp3", "dnp3", samples, fields, logger="dnp3")
+
+    # A default policy can finish a transaction without marking
+    # inspection complete. Check where the outstanding count exceeds
+    # the configured limit, including a miss in the data prefilter.
+    def cases():
+        defaults = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook"]\n'
+        miss = 'dnp3_data; content:"never.invalid"'
+        for sample in samples[:3]:
+            for options in (None, *tests, {0: miss, 2: miss}):
+                for phases in ((0, 2), (0,), (2,), range(4)):
+                    yield sample, (policy("dnp3", phases=phases, options=options), defaults)
+            yield sample, (policy("dnp3", phases=()), defaults)
+
+    directory = root / "dnp3-retirement"
+    directory.mkdir()
+    check_profiles(programs, directory, cases(), "DNP3 retirement", logger="dnp3",
+                   options=("--set", "app-layer.protocols.dnp3.enabled=yes",
+                            "--set", "app-layer.protocols.dnp3.max-tx=4"))
+
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    dnp3(programs, root)
     ssh(programs, root)
     upgrade_alerts(programs, root)
     ftp(programs, root)

@@ -4356,6 +4356,13 @@ impl Rule {
             matches!(c, Condition::Reverse(_) | Condition::Established(_) | Condition::Size(_)))
     }
 
+    pub(crate) fn dnp3_candidate(&self, tx: &crate::dnp3::Transaction) -> bool {
+        let Some(c) = prefilter::pattern(self).filter(|c| !c.negative) else { return true };
+        let data = c.transforms.apply(&tx.buffer);
+        let mut hits = spm::offsets(&data, c.fast_bytes(), c.nocase);
+        hits.next().is_some()
+    }
+
     pub fn matches_dnp3(&self, flow: &crate::flow::Flow, tx: &crate::dnp3::Transaction) -> bool {
         // A packet test can retire an expired bit even when the DNP3
         // function or object test subsequently fails.
@@ -4448,9 +4455,9 @@ impl Rule {
     pub(crate) fn bind_message_hook(&mut self, config: &BTreeMap<String, String>,
                                     reverse: bool, index: usize) -> Result<()> {
         self.validate_message_hook(config, reverse, index)?;
-        if self.header.nfs {
-            // The implicit NFS direction applies to ordinary rules only.
-            // An explicit hook fixes the direction even without a buffer.
+        if self.header.nfs || self.header.dnp3 {
+            // An explicit hook fixes both the direction and the
+            // transaction stage, even without an inspection buffer.
             self.app_phase = Some(index);
             if !self.conditions.iter().any(|c| matches!(c, Condition::Reverse(_))) {
                 self.conditions.push(Condition::Reverse(reverse));
@@ -4478,6 +4485,7 @@ impl Rule {
                 Condition::RfbType(_) | Condition::Modbus(crate::modbus::Field::Legacy(_)) => Some(false),
                 Condition::RfbResult(_) | Condition::Content(Content { buffer: Buffer::RfbName, .. }) => Some(true),
                 Condition::Nfs(crate::nfs::Field::Version(_) | crate::nfs::Field::Procedure(_)) => Some(false),
+                Condition::Dnp3(crate::dnp3::Field::Indicators(_)) => Some(true),
                 Condition::Content(Content { buffer: Buffer::Krb(_), .. }) |
                 Condition::Krb(crate::krb::Field::Ticket(_)) => Some(true),
                 Condition::Content(Content { buffer: Buffer::Smb("share" | "named_pipe" | "user" | "domain"), .. }) => Some(false),
@@ -4516,6 +4524,7 @@ impl Rule {
                 Condition::Pop3(_) | Condition::PgsqlEvent(_) |
                 Condition::Content(Content { buffer: Buffer::PgsqlQuery, .. }) |
                 Condition::Modbus(_) |
+                Condition::Dnp3(_) | Condition::Content(Content { buffer: Buffer::Dnp3, .. }) |
                 Condition::TemplateLimit | Condition::Content(Content { buffer: Buffer::Template, .. }) |
                 Condition::Nfs(_) | Condition::Content(Content { buffer: Buffer::Nfs | Buffer::NfsName, .. }) |
                 Condition::QuicEvent(_) | Condition::SipEvent(_) | Condition::FrameSize(Buffer::Sip(_), _) |
