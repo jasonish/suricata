@@ -117,6 +117,7 @@ impl Dump {
             flow.tls.as_ref().is_some_and(|s| s.mask_payload(inspect_encrypted));
         writeln!(self, "FLOW PAYLOAD: {}, APP_LAYER: {}", yes(skipped), yes(disabled))?;
         let id = protocol(match flow.detection.current() {
+            App::Unknown if flow.detection.upgrading() => flow.starttls_protocol().unwrap_or(App::Unknown),
             App::Unknown if flow.proto == Protocol::Udp && !flow.firewall.skipped_udp_probe => {
                 // Even a zero-length datagram completes the first probe.
                 // UDP DNS can already have a parsed transaction before

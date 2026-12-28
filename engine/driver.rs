@@ -3321,7 +3321,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             ((!*reverse && crate::smtp::request_pattern(prefix, !replay.probes.ftp.accepts(flow))) ||
                              ((packet.ports.iter().any(|p| matches!(p, 25 | 465 | 587 | 2525)) ||
                                 replay.probes.smtp.accepts(flow)) && crate::smtp::probe(prefix))))) {
-                        crate::smtp::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;
+                        crate::smtp::packet(flow.parser_input(), input, &replay, selected, &mut counts, output)?;
                         smtp_parsed = true;
                     } else if http2 && (flow.http2.is_some() || (flow.http.is_none() && flow.ssh.is_none() &&
                             flow.tls.is_none() && (prefix.starts_with(b"PRI * HTTP/2.0") || (*reverse &&
@@ -3566,7 +3566,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 // A policy on a synthetic packet can block the flow
                 // before the wire packet reaches its packet filter.
-                if !blocked_message && flow.firewall.blocked && (flow.websocket.is_some() || flow.pending_starttls().is_some()) {
+                if !blocked_message && flow.firewall.blocked && (flow.websocket.is_some() || flow.detection.expecting_tls() || flow.pending_starttls().is_some()) {
                     flow_drop(output, flow, &packet, *reverse, wire, &mut counts, stream_events)?;
                     blocked_message = true;
                 }
@@ -4181,6 +4181,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if flow.detection.failed() && flow.detection.has_event(Event::WrongDirection) {
                         output.anomaly(flow, Some(counts.packets), *reverse, "unknown",
                             "APPLAYER_WRONG_DIRECTION_FIRST_DATA", 0)?;
+                    }
+                    if firewall.is_some() && flow.detection.upgrading() && flow.detection.started_as_smtp() &&
+                            flow.detection.has_event(Event::OneDirection) {
+                        output.packet_anomaly(flow, counts.packets, *reverse, "smtp",
+                            "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
                     }
                     if flow.tls.is_some() && flow.detection.has_event(Event::OneDirection) {
                         output.packet_anomaly(flow, counts.packets, *reverse, "tls",

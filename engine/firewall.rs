@@ -443,7 +443,7 @@ pub(crate) struct Hooks {
     pub http_bits: BTreeMap<usize, std::collections::BTreeSet<String>>,
     accepted_tx: Option<(Protocol, usize)>,
     next: [usize; 2],
-    tx: [usize; 2],
+    tx: [Option<(Protocol, usize)>; 2],
 }
 
 impl State {
@@ -799,7 +799,7 @@ impl<'a> Application<'a> {
         } else if let Some(transfer) = &flow.transfer {
             Application::Transfer(transfer)
         } else if let Some(state) = &flow.smtp {
-            Application::Smtp(state)
+            Application::Smtp(state.transaction(tx)?)
         } else if let Some(state) = &flow.http2 {
             Application::H2(&state.transactions[&tx])
         } else if let Some(state) = &flow.http {
@@ -1540,7 +1540,7 @@ impl Firewall {
                        output: &mut impl Sink) -> io::Result<bool> {
         flow.firewall.http_td_limit = None;
         if flow.firewall.accepted || flow.firewall.skip_app { return Ok(false) }
-        if packet.payload.is_empty() && flow.state() != "closed" && !flow.firewall.timeout { return Ok(false) }
+        if packet.payload.is_empty() && flow.state() != "closed" && !flow.firewall.timeout && !flow.protocol_switching { return Ok(false) }
         let dir = usize::from(reverse);
         // The wire packet still belongs to the HTTP response even
         // though both stream directions have switched parsers.
@@ -1597,19 +1597,9 @@ impl Firewall {
             return Ok(false);
         }
         let (protocol, tx) = if let Some(state) = &flow.smtp {
-            if !state.started { return Ok(false) }
-            // Envelope commands and replies can revisit the initial hook.
-            if packet.payload.is_empty() { return Ok(false) }
-            if flow.firewall.hooks().next[dir] <= 1 && self.entries.iter().any(|entry| matches!(entry.hook,
-                Hook::App { protocol: Protocol::Smtp, dir: d, index: 0, .. } if d == dir)) {
-                if state.progress[dir] == 0 && dir == 0 && !state.accepted.is_empty() { return Ok(false) }
-                // A streaming DATA callback can retry a pending predicate
-                // without repeating a completed envelope decision.
-                let streaming = dir == 0 && state.progress[0] != 0 && state.progress[1] != 0 &&
-                    self.entries.iter().any(|entry| matches!(entry.hook,
-                        Hook::App { protocol: Protocol::Smtp, dir: 0, index: 1, prior: true }));
-                if !streaming { flow.firewall.hooks_mut().next[dir] = 0; }
-            }
+            if !state.started || (!flow.protocol_switching &&
+                    (packet.payload.is_empty() || !state.policy_update)) { return Ok(false) }
+            if state.progress[dir] == 0 && dir == 0 && !state.accepted.is_empty() { return Ok(false) }
             (Protocol::Smtp, state.id)
         } else if let Some(state) = &flow.http {
             let pending = state.pending(dir);
@@ -1633,7 +1623,10 @@ impl Firewall {
             }
             (Protocol::Ssh, 0)
         } else if flow.tls.is_some() {
-            if packet.payload.is_empty() && packet.header.get(13).is_some_and(|f| f & 1 != 0) { return Ok(false) }
+            if packet.payload.is_empty() && !flow.firewall.timeout &&
+                    (flow.session.previous == Some("closed") || packet.header.get(13).is_some_and(|f| f & 1 != 0)) {
+                return Ok(false)
+            }
             let closed = flow.state() == "closed";
             let state = flow.tls.as_mut().unwrap();
             // Only the current direction has received EOF. The peer can
@@ -1670,6 +1663,11 @@ impl Firewall {
             (Protocol::Tls, 0)
         } else { return Ok(false) };
         let mut queue = Vec::new();
+        if protocol == Protocol::Smtp && !reverse {
+            while let Some(id) = flow.smtp.as_mut().and_then(|s| s.completed_request()) {
+                self.transaction(flow, reverse, (protocol, id), &mut queue);
+            }
+        }
         self.transaction(flow, reverse, (protocol, tx), &mut queue);
         // A TD packet drop owns the alert and drop record. Advance the
         // parser hooks anyway, retaining an independent firewall flow drop.
@@ -1687,7 +1685,7 @@ impl Firewall {
             }
             return Ok(false)
         }
-        if protocol == Protocol::Tls { order_transactions(&mut queue, Some(tx)); }
+        if matches!(protocol, Protocol::Tls | Protocol::Smtp) { order_transactions(&mut queue, Some(tx)); }
         let verdict_drop = queue.iter().any(|(_, decision)| decision.policy.block);
         for (_, decision) in queue {
             if decision.apply_verdict(flow, packet, reverse, counts, output, verdict_drop)? { return Ok(true) }
@@ -1752,8 +1750,8 @@ impl Firewall {
     fn transaction<'a>(&'a self, flow: &mut Flow, reverse: bool, (protocol, tx): (Protocol, usize),
                        queue: &mut Vec<(usize, Decision<'a>)>) {
         let dir = usize::from(reverse);
-        if flow.firewall.hooks().tx[dir] != tx {
-            flow.firewall.hooks_mut().tx[dir] = tx;
+        if flow.firewall.hooks().tx[dir] != Some((protocol, tx)) {
+            flow.firewall.hooks_mut().tx[dir] = Some((protocol, tx));
             flow.firewall.hooks_mut().next[dir] = 0;
         }
         if flow.firewall.hooks().accepted_tx == Some((protocol, tx)) ||
@@ -1776,7 +1774,7 @@ impl Firewall {
                 // The current hook is still open. Only candidates below
                 // it advanced the prefilter. Default actions do not move
                 // that cursor and can run again on the next parser update.
-                if protocol == Protocol::Http { flow.firewall.hooks_mut().next[dir] = resume; }
+                if matches!(protocol, Protocol::Http | Protocol::Smtp) { flow.firewall.hooks_mut().next[dir] = resume; }
                 return
             }
             let mut pending = false;
@@ -1841,6 +1839,7 @@ impl Firewall {
             let hook = format!("{}:{}", selected.name(), states[first.unwrap_or(index).min(states.len() - 1)]);
             let (rank, policy, rule) = matched.map_or((usize::MAX, &self.defaults[&hook], &self.app_alert),
                 |(rank, e)| (rank, &e.policy, &e.rule));
+            if protocol == Protocol::Smtp && matched.is_some() && index < progress { resume = index + 1; }
             if protocol == Protocol::Tls && matched.is_some() && (index < progress || rule.has_app_test()) {
                 flow.firewall.hooks_mut().tls_resume[dir] = index + 1;
             }
@@ -1877,13 +1876,13 @@ impl Firewall {
             if let Some(tx) = flow.ftp.as_mut().and_then(|s| s.pending.iter_mut().find(|t| t.id == tx)) {
                 tx.bits.record(rule);
             }
-            if let Some(state) = &mut flow.smtp {
+            if let Some(state) = flow.smtp.as_mut().and_then(|s| s.transaction_mut(tx)) {
                 state.bits.extend(rule.tx_set.iter().cloned());
                 if rule.has_app_test() && matched.is_some() { state.accepted.insert((rule.gid, rule.sid)); }
             }
-            // TLS tables use parser order ahead of rule declaration
+            // TLS and SMTP use parser order ahead of rule declaration
             // order. Rank zero belongs to the alerting default.
-            let rank = if protocol == Protocol::Tls && matched.is_some() { index + 1 } else { rank };
+            let rank = if matches!(protocol, Protocol::Tls | Protocol::Smtp) && matched.is_some() { index + 1 } else { rank };
             queue.push((rank, Decision { applied: true, policy, rule, message: None, imap: None, hook, tx: Some(tx), default: matched.is_none() }));
             if policy.block || policy.scope != Scope::Hook { return }
         }

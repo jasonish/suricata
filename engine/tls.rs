@@ -1334,7 +1334,8 @@ impl State {
         // A gap stops TLS parsing and releases transaction logging on
         // the packet that confirmed the missing bytes, as at EOF. A
         // ticket offer can then be logged even without a ServerHello.
-        let ended = number.is_none() || flow.gap.contains(&true);
+        let ended = number.is_none() || flow.gap.contains(&true) ||
+            self.smtp_reply && flow.parser_failed && counts.ips;
         // Bytes from an SMTP greeting do not establish a TLS version.
         let eligible = self.cert.is_some() || self.resumed ||
             (!self.smtp_reply && self.sides[1].version >= 0x304) || (ended && self.session_ticket);
@@ -1516,6 +1517,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         flow.streams = [None, None];
     } else if !replay.firewall {
         state.inspect(flow, dir, Some((counts.packets, alerts)), rules, counts, output, hosts)?;
+    } else if state.smtp_reply && !state.sides[1].pending.is_empty() {
+        // Apply a protocol mismatch exception before packet policy
+        // and leave rule inspection to the normal firewall pass.
+        state.inspect(flow, dir, Some((counts.packets, alerts)), Default::default(), counts, output, hosts)?;
     }
     flow.tls = Some(state);
     Ok(())

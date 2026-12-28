@@ -380,7 +380,11 @@ def imap(programs, root):
 
 
 def starttls(programs, root):
-    samples = ("imap-starttls/input.pcap", "pgsql/pgsql-upgrade-tls/input.pcap")
+    samples = (
+        "imap-starttls/input.pcap", "smtp-startssl/input.pcap",
+        "smtp-rset-starttls/input.pcap", "smtp-tls-protodetect/input.pcap",
+        "pgsql/pgsql-upgrade-tls/input.pcap",
+    )
     default = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook"]\n'
 
     def cases():
@@ -395,17 +399,29 @@ def starttls(programs, root):
                         rules += f"accept:hook tls:{direction}_{phase} any any -> any any (alert; sid:{sid};)\n"
                     yield sample, (rules, config)
 
-    options = tuple(arg for app in ("tls", "imap", "pgsql")
+    options = tuple(arg for app in ("tls", "imap", "pgsql", "smtp")
                     for arg in ("--set", f"app-layer.protocols.{app}.enabled=yes"))
     directory = root / "starttls"
     directory.mkdir()
     check_profiles(programs, directory, cases(), "StartTLS", options=options)
 
 
+def smtp(programs, root):
+    samples = (
+        "smtp-startssl/input.pcap", "smtp-rset-starttls/input.pcap",
+        "smtp-no-helo-rset-helo-mail/input.pcap", "smtp-ehlo-reset/input.pcap",
+        "smtp-bdat-last-next-mail/input.pcap", "smtp-quit/input.pcap",
+    )
+    states = ("request_started", "request_data", "request_complete",
+              "response_started", "response_data", "response_complete")
+    progress_policies(programs, root, "smtp", samples, states)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    smtp(programs, root)
     imap(programs, root)
     starttls(programs, root)
     tls(programs, root)

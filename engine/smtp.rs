@@ -1,5 +1,4 @@
 //! Line-oriented SMTP transactions, envelope and MIME header inspection.
-use crate::decode::Packet;
 use crate::driver::{Replay, Sink, Stats};
 use crate::flow::Flow;
 use crate::rules::{Rule, Selection};
@@ -161,6 +160,8 @@ pub(crate) struct State {
     settings: Settings,
     digest: Md5,
     pub progress: [usize; 2],
+    pub policy_update: bool,
+    policy_complete: bool,
     hooks: bool,
     hook_pending: [bool; 2],
     pub id: usize,
@@ -815,7 +816,23 @@ impl State {
     fn pending(&self) -> bool {
         // A response can have completed and been logged on an ACK
         // before a server packet delivers its final hook.
-        !self.logged || (self.hooks && self.hook_pending.contains(&true))
+        !self.logged || self.policy_complete || (self.hooks && self.hook_pending.contains(&true))
+    }
+
+    // RSET completes the request on the response. Its final request
+    // hooks share the next client packet with the new envelope.
+    pub(crate) fn completed_request(&mut self) -> Option<usize> {
+        let previous = self.previous.iter_mut().find(|tx| tx.policy_complete)?;
+        previous.policy_complete = false;
+        Some(previous.id)
+    }
+
+    pub(crate) fn transaction(&self, id: usize) -> Option<&State> {
+        if id == self.id { Some(self) } else { self.previous.iter().find(|tx| tx.id == id) }
+    }
+
+    pub(crate) fn transaction_mut(&mut self, id: usize) -> Option<&mut State> {
+        if id == self.id { Some(self) } else { self.previous.iter_mut().find(|tx| tx.id == id) }
     }
 
     fn next(&mut self) {
@@ -1278,8 +1295,9 @@ impl State {
     }
 }
 
-pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
+pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Replay,
               rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let crate::driver::MessagePacket { packet, reverse, .. } = input;
     if replay.detect_only.identify(flow, crate::app_proto::App::Smtp, counts) {
         flow.finish_probe();
         return Ok(())
@@ -1429,6 +1447,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     // release the response group. Inline completion runs on the reply.
     if !replay.inline { state.final_inspection.inspect(dir); }
     if std::mem::take(&mut state.request_complete) {
+        state.policy_complete = replay.firewall && reverse;
         state.final_inspection = crate::rules::FinalInspection::complete(rules, flow.ports[1], dir);
     }
     if !replay.inline && flow.flags.iter().all(|f| f & 5 == 1) &&
@@ -1492,15 +1511,29 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         // alerts. Switching parsers resets directional detection.
         if !state.greeted { flow.detection.fail_response(); }
         state.hook_pending = [true; 2];
-        flow.with_protocol_flush(|flow| state.inspect(flow, None, rules, counts, output))?;
-        // Close the old protocol's synthetic packet before reporting
-        // directional detection on the packet which changed protocols.
-        output.complete_packet()?;
+        for peer in [true, false] {
+            if let Some((fw, _, _)) = input.firewall {
+                flow.smtp = Some(state);
+                fw.change_filter(flow, input, peer, counts, output, |flow, end, side, counts, output| {
+                    fw.application(flow, end, side, counts, output)
+                })?;
+                state = flow.smtp.take().unwrap();
+            }
+            if peer {
+                flow.with_protocol_flush(|flow| state.inspect(flow, None, rules, counts, output))?;
+                output.complete_packet()?;
+            }
+        }
         counts.smtp_tx += flow.transactions;
-        flow.transactions = 0;
-        flow.detection.starttls(crate::app_proto::App::Smtp, counts);
-        if !state.greeted {
-            flow.detection.fail_request();
+        if flow.firewall.blocked {
+            // The old parser has closed, but no new probe will run.
+            flow.detection.expect_tls();
+        } else {
+            flow.transactions = 0;
+            flow.detection.starttls(crate::app_proto::App::Smtp, counts);
+            if !state.greeted { flow.detection.fail_request(); }
+        }
+        if !state.greeted && (!replay.firewall || flow.firewall.blocked) {
             output.packet_anomaly(flow, counts.packets, reverse, "smtp", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
         }
     } else {
@@ -1533,6 +1566,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         // The last inline frame alert sees the file while it's still
         // open. Truncate it before transaction and file logging.
         if state.at_depth || gap { state.truncate_part(); }
+        state.policy_update = state.hook_pending[dir];
         flow.smtp = Some(state);
     }
     Ok(())

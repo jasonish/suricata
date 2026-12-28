@@ -3417,7 +3417,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                     event[*key] = json!(crate::firewall::SSH[i][state.sides[i].progress()]);
                 }
             }
-            if let Some(state) = &alert.flow.smtp {
+            if let Some(state) = alert.flow.smtp.as_ref().and_then(|s| s.transaction(id)) {
                 state.metadata(&mut event);
                 if !alert.reverse {
                     let files = self.mail_files(state, true);
@@ -3442,12 +3442,18 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             if let Some(proto) = alert.protocol { event["app_proto"] = json!(proto); }
             if alert.rule.tests_protocol() { alert.flow.detection.metadata(&mut event); }
         }
-        if alert.flow.detection.failed_response() { alert.flow.detection.metadata(&mut event); }
+        if alert.flow.detection.failed_response() ||
+                alert.flow.smtp.is_some() && alert.flow.detection.failed_request() {
+            alert.flow.detection.metadata(&mut event);
+        }
         if let Some(app) = alert.flow.starttls_protocol() {
             if proto == "tls" || alert.protocol == Some("tls") {
                 event["app_proto_orig"] = json!(app.name());
             } else if proto == app.name() || alert.protocol == Some(app.name()) {
                 event["app_proto_expected"] = json!("tls");
+                if alert.flow.detection.started_as_smtp() && alert.flow.detection.failed_request() {
+                    event["app_proto_tc"] = json!("failed");
+                }
             }
         }
         if alert.flow.detection.expecting_websocket() {

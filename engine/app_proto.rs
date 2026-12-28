@@ -254,6 +254,10 @@ impl Detection {
         *self = Self { original, expected: App::Tls, ..Default::default() };
     }
 
+    pub(crate) fn expect_tls(&mut self) { self.expected = App::Tls; }
+
+    pub(crate) fn expecting_tls(&self) -> bool { self.expected == App::Tls }
+
     pub fn started_as_ftp(&self) -> bool { self.original == App::Ftp }
     pub fn started_as_smtp(&self) -> bool { self.original == App::Smtp }
     pub fn started_as_http(&self) -> bool { self.original == App::Http }
