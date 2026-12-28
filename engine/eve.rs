@@ -3508,6 +3508,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 Message::Pgsql(tx) => if let Some(value) = tx.metadata(self.pgsql_passwords) {
                     event["pgsql"] = value;
                 },
+                Message::Rdp(tx) => event["rdp"] = tx.metadata()?,
                 Message::Template(tx) => event["template"] = tx.metadata(),
                 Message::Nfs(tx) => self.nfs_fields(&mut event, alert.flow, tx, alert.reverse, false, Some(alert.rule)),
                 Message::Smb(tx) => {

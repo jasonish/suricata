@@ -80,6 +80,7 @@ pub struct State {
     guess_tx: bool,
     pending: Vec<Transaction>,
     inspect: [Vec<Transaction>; 2],
+    pub(crate) pending_inspection: [bool; 2],
 }
 
 impl State {
@@ -235,13 +236,34 @@ impl State {
     }
 }
 
-pub fn inspect(flow: &mut Flow, reverse: bool, number: u64, rules: &[Rule],
-               counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-    if let Some(state) = flow.rdp.take() {
-        state.inspect(flow, reverse, Some(number), rules, counts, output)?;
+pub fn inspect(flow: &mut Flow, input: crate::driver::MessagePacket, rules: &[Rule],
+               counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let crate::driver::MessagePacket { packet, reverse, firewall } = input;
+    let dir = usize::from(reverse);
+    let Some(mut state) = flow.rdp.take() else { return Ok(false) };
+    let mut blocked = false;
+    if let Some((fw, replay, wire)) = firewall.filter(|_|
+            !state.inspect[dir].is_empty() || state.pending.iter().any(|tx| tx.dir() == dir)) {
         flow.rdp = Some(state);
+        blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
+        state = flow.rdp.take().unwrap();
+        let current = state.pending.iter().filter(|tx| tx.dir() == dir);
+        let messages = state.inspect[dir].iter().chain(current).map(crate::firewall::Message::Rdp);
+        blocked = blocked || fw.messages(flow, packet, reverse, messages, counts, output)?;
+        // A one-sided transaction leaves work at EOF when only its
+        // sender has a rule group, or a packet policy skipped both.
+        let groups = fw.message_groups(flow, crate::app_proto::App::Rdp);
+        state.pending_inspection = std::array::from_fn(|side|
+            flow.firewall.skip_app || groups[dir] && !groups[side]);
     }
-    Ok(())
+    if blocked {
+        // The ordinary packet pass (including flush) will be skipped.
+        state.deliver(flow, reverse, Some(counts.packets), &[], output)?;
+    } else {
+        state.inspect(flow, reverse, Some(counts.packets), rules, counts, output)?;
+    }
+    flow.rdp = Some(state);
+    Ok(blocked)
 }
 
 pub fn flush(flow: &mut Flow, reverse: bool, number: Option<u64>, rules: &[Rule],

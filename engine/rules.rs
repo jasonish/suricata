@@ -3475,7 +3475,11 @@ impl Rule {
     }
 
     pub(crate) fn matches_hook(&self, flow: &crate::flow::Flow, reverse: bool, progress: usize) -> bool {
-        self.app_phase.is_some_and(|p| p <= progress) && self.matches_variables(flow) &&
+        self.app_phase.is_some_and(|p| p <= progress) && self.matches_hook_conditions(flow, reverse)
+    }
+
+    pub(crate) fn matches_hook_conditions(&self, flow: &crate::flow::Flow, reverse: bool) -> bool {
+        self.matches_variables(flow) &&
             self.header.flow_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
                 Condition::Reverse(want) => *want == reverse,
                 Condition::Established(want) => *want == flow.established(),

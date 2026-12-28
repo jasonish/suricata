@@ -92,6 +92,7 @@ impl Protocol {
         Self::Message(App::Mqtt), Self::Message(App::Dcerpc), Self::Message(App::Smb),
         Self::Message(App::Nfs), Self::Message(App::Modbus),
         Self::Message(App::Pgsql),
+        Self::Message(App::Rdp),
         Self::Message(App::Template), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
@@ -100,7 +101,7 @@ impl Protocol {
     // TCP packet that triggered a packet rule.
     fn tcp_message(app: App) -> bool {
         matches!(app, App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc |
-            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Template)
+            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Template)
     }
 
     fn parse(name: &str) -> Result<Self> {
@@ -483,6 +484,7 @@ pub enum Message<'a> {
     Nfs(&'a crate::nfs::Transaction),
     Modbus(&'a crate::modbus::Transaction),
     Pgsql(&'a crate::pgsql::PgsqlTransaction),
+    Rdp(&'a crate::rdp::Transaction),
     Template(&'a crate::template::Transaction),
 }
 
@@ -515,6 +517,7 @@ impl<'a> Message<'a> {
             Self::Nfs(tx) => (App::Nfs, tx.id - 1, tx.progress(dir), Some(&tx.policy)),
             Self::Modbus(tx) => (App::Modbus, tx.id - 1, tx.response.is_some(), Some(&tx.policy)),
             Self::Pgsql(tx) => (App::Pgsql, tx.tx_id - 1, tx.complete(dir), Some(&tx.policy)),
+            Self::Rdp(tx) => (App::Rdp, tx.id - 1, true, None),
             Self::Template(tx) => (App::Template, tx.id, tx.response.is_some(), Some(&tx.policy)),
         };
         MessageInspection { protocol: Protocol::Message(app), id, complete, status }
@@ -1298,6 +1301,7 @@ impl Firewall {
                     Message::Dcerpc(tx) => entry.rule.matches_dcerpc(flow, tx, reverse, None),
                     Message::Modbus(tx) => entry.rule.matches_modbus(flow, tx, reverse),
                     Message::Pgsql(tx) => tx.matches(flow, reverse, &entry.rule),
+                    Message::Rdp(_) => entry.rule.matches_hook_conditions(flow, reverse),
                     Message::Template(tx) => tx.matches(flow, reverse, &entry.rule),
                     Message::Nfs(tx) => {
                         exhausted |= entry.rule.nfs_file_buffer() && (tx.data.is_none() || reverse != tx.is_read());

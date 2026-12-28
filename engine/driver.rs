@@ -3210,7 +3210,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if crate::rdp::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts) {
                             parser_error = Some("rdp");
                         }
-                        crate::rdp::inspect(flow, *reverse, counts.packets, rules, &mut counts, output)?;
+                        blocked_message = crate::rdp::inspect(flow, input, rules, &mut counts, output)?;
                     } else if let Some(settings) = rfb.as_ref().filter(|_| flow.rfb.is_some() ||
                             crate::rfb::probe(prefix)) {
                         crate::rfb::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)?;

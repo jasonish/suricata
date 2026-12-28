@@ -214,10 +214,18 @@ def pgsql(programs, root):
                    options=("--set", "app-layer.protocols.pgsql.enabled=yes"), logger="pgsql")
 
 
+def rdp(programs, root):
+    fields = ["flow:established", "flow:not_established"]
+    samples = ["rdp-protocol/RDP-003.pcap", "rdp-inner-incomplete/rdp-inner-incomplete.pcap"]
+    tests = [{0: "flow:to_server", 2: "flow:to_client"}, {0: fields[0], 2: fields[0]}]
+    exercise(programs, root, "rdp", fields, samples, tests, packet=False, isolated=True)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    rdp(programs, root)
     pgsql(programs, root)
     modbus(programs, root)
     template(programs, root)
