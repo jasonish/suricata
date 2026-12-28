@@ -398,6 +398,23 @@ impl Window {
         Self { budget: Rc::clone(budget), sides: Default::default(), peak_regions: [1; 2] }
     }
 
+    // Clearing the streaming buffer resets its absolute offset, but
+    // the sequence numbers still bound the length of a declared frame.
+    pub(crate) fn retained_length(&self, dir: usize) -> u64 {
+        let side = &self.sides[dir];
+        side.spans.last().map_or(0, |&(_, end)| end.saturating_sub(side.offset))
+    }
+
+    pub(crate) fn contiguous_end(&self, dir: usize) -> u64 {
+        let side = &self.sides[dir];
+        let mut edge = side.offset;
+        for &(start, end) in &side.spans {
+            if start > edge { break }
+            edge = edge.max(end);
+        }
+        edge
+    }
+
     pub(crate) fn pending(&self) -> bool { self.sides.iter().any(|s| !s.spans.is_empty()) }
 
     // Convert the ordered, retained segment descriptors to offsets in
@@ -575,8 +592,10 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     let raw_done = flow.session.disable_raw || flow.raw.as_ref().is_some_and(|r| !r.raw_group[dir]);
     // A parser error also ends frame tracking. A failed protocol
     // probe can still have a consumer for the unparsed payload.
-    let unused_probe = flow.detection.failed() && !replay.check_overlap && !replay.log_frames &&
-        !replay.budget.has_frame_rules() && replay.payload_limit == 0;
+    // A failed protocol probe never opened a frame. Enabling a
+    // frame logger alone cannot keep this direction in reassembly.
+    let ended = flow.detection.failed() && !flow.streams[dir].as_ref().is_some_and(|s| s.frame_enabled());
+    let unused_probe = ended && !replay.check_overlap && replay.payload_limit == 0;
     if raw_done && (unused_probe || flow.app_error.is_some()) {
         super::stop_reassembly(flow, dir);
         return
@@ -586,7 +605,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // Raw rules retain their own stream and inspection cursor.
     let discarded = !replay.inline && flow.progress[dir].at_depth() &&
         (flow.http.is_some() || flow.tls.is_some());
-    if discarded || flow.detection.failed() && !replay.log_frames && !replay.budget.has_frame_rules() {
+    if discarded || ended {
         if let Some(stream) = &mut flow.streams[dir] { stream.stop(); }
     }
     if flow.session.segments.is_none() || flow.payloads.as_ref().is_some_and(|h| h.holds_reply(dir)) { return }

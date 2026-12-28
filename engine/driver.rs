@@ -3588,7 +3588,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::smb::inspect_pending(flow, *reverse, selected, &mut counts, output)?;
                     }
                     if firewall.is_none() && flow.tls.as_ref().is_some_and(|s| s.framing()) &&
-                            (!checksum_ok && flow.app_error.is_none() || packet.header[13] & 4 != 0 ||
+                            (!checksum_ok || packet.header[13] & 4 != 0 ||
                              packet.payload.is_empty() && flow.session.previous == Some("closed") &&
                              flow.session.received_reset(usize::from(*reverse))) {
                         crate::tls::flush_deferred(flow, *reverse, selected, &mut counts, output)?;

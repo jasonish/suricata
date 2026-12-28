@@ -156,6 +156,8 @@ def check(programs):
         batch(programs, root / ("TLS-frame-rules" + ("-log" if log else "")),
               depth_profiles(rules=True), validate=True, frames=log)
     batch(programs, root / "CONNECT", connect_profiles(), validate=True, sum_segments=True)
+    batch(programs, root / "CONNECT-frames", connect_profiles(), validate=True,
+          sum_segments=True, frames=True)
 
 
 if __name__ == "__main__":

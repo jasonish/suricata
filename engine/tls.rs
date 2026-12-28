@@ -1271,7 +1271,14 @@ impl State {
             // both directions are removed from the disabled session.
             let later = number != Some(packet);
             if !self.inline && !later && !frames[dir].pending_update() { return Ok(()) }
-            frames[dir].disable(later);
+            let discarded = (later && !flow.gap[dir]).then(|| {
+                // Raw inspection may have kept TCP data beyond
+                // the parser's cursor. Track-only encryption ends
+                // this consumer as well.
+                if flow.skip_payload { 0 }
+                else { flow.session.segments.as_ref().map_or(0, |w| w.contiguous_end(dir)) }
+            });
+            frames[dir].disable(discarded);
         }
         frames[dir].flush(flow, dir == 1, number, rules, counts, output)?;
         if self.frame_gap.is_some() { self.frames = None; }
@@ -1579,7 +1586,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     }
     if depth_update {
         if let (Some(frames), Some(stream)) = (&mut state.frames, &flow.streams[dir]) {
-            frames[dir].retain_edge(stream.retained_end());
+            let edge = flow.session.segments.as_ref().map_or_else(|| stream.retained_end(),
+                |w| w.retained_length(dir));
+            frames[dir].retain_edge(edge);
             frames::Frames::depth_update(frames, dir, pending);
         }
     }
@@ -1617,7 +1626,17 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
 pub(crate) fn flush_deferred(flow: &mut Flow, reverse: bool, rules: Selection<'_>,
         counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     let Some(mut state) = flow.tls.take() else { return Ok(()) };
-    state.flush_frames(flow, usize::from(reverse), Some(counts.packets), rules, counts, output)?;
+    let dir = usize::from(reverse);
+    // Logging can still run on a rejected packet. It does not
+    // perform TCP pruning or retire the other direction's frames.
+    if state.frame_gap.is_some() {
+        if let Some(frames) = &mut state.frames {
+            frames[dir].disable(None);
+            frames[dir].flush(flow, reverse, Some(counts.packets), rules, counts, output)?;
+        }
+    } else {
+        state.flush_frames(flow, dir, Some(counts.packets), rules, counts, output)?;
+    }
     flow.tls = Some(state);
     Ok(())
 }
@@ -1651,7 +1670,7 @@ fn check_gap(state: &mut State, flow: &mut Flow, dir: usize, ack: Option<u32>, c
     let last_ack = flow.progress[1 - dir].last_ack();
     if stream.delivery_gap(flow.raw.as_deref(), dir, ack, last_ack) {
         if let Some(frames) = &mut state.frames {
-            frames[dir].retain_edge(stream.retained_end());
+            frames[dir].gap(stream, last_ack);
             state.frame_gap = Some(flow.last_packet);
         }
         flow.gap[dir] = true;

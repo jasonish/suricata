@@ -36,7 +36,7 @@ pub(super) struct Frames {
     abandoned: bool,
     failed: bool,
     retained_end: u64,
-    discarded: bool,
+    discarded: Option<u64>,
     logged: bool,
     missing_from: Option<u64>,
 }
@@ -95,7 +95,32 @@ impl Frames {
         self.retained_end = self.retained_end.max(right);
     }
 
-    pub(super) fn disable(&mut self, discarded: bool) {
+    // Capped EVE previews can span a hole. Record the acknowledged
+    // runs before releasing TCP reassembly, never feeding the marker
+    // or the later bytes to the TLS parser.
+    pub(super) fn gap(&mut self, stream: &crate::stream::Stream, ack: Option<u32>) {
+        self.retain_edge(stream.retained_end());
+        if self.selective || self.logged || self.inspect_stream || self.end == 0 { return }
+        let Some((seq, ack)) = stream.base_seq().zip(ack) else { return };
+        let edge = stream.consumed.saturating_add_signed(i64::from(ack.wrapping_sub(seq) as i32));
+        let mut cursor = self.origin + self.preview.len() as u64;
+        for (start, data) in stream.frame_runs() {
+            if start >= edge || self.preview.len() == PREVIEW { break }
+            let end = edge.min(start + data.len() as u64);
+            if end <= cursor { continue }
+            if start > cursor {
+                self.preview.extend_from_slice(format!("[{} bytes missing]", start - cursor).as_bytes());
+                self.preview.truncate(PREVIEW);
+                cursor = start;
+            }
+            let n = (end - cursor).min((PREVIEW - self.preview.len()) as u64) as usize;
+            let offset = (cursor - start) as usize;
+            self.preview.extend_from_slice(&data[offset..offset + n]);
+            cursor = end;
+        }
+    }
+
+    pub(super) fn disable(&mut self, discarded: Option<u64>) {
         self.failed = true;
         self.discarded = discarded;
     }
@@ -192,7 +217,7 @@ impl Frames {
                  counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         if self.abandoned { return Ok(()) }
         let dir = usize::from(reverse);
-        let retired = self.discarded || flow.progress[dir].at_depth();
+        let retired = self.discarded.is_some() || flow.progress[dir].at_depth();
         let peer_reset = !self.inline && !retired && number.is_some() &&
             flow.session.previous == Some("closed") && flow.session.received_reset(dir);
         if peer_reset {
@@ -236,7 +261,7 @@ impl Frames {
         });
         let record_end = right.max(self.retained_end);
         let mut preview = None;
-        let discarded = self.discarded || retired && complete;
+        let discarded = self.discarded.is_some() || retired && complete;
         if discarded && self.inspect_stream {
             // The last wire update already inspected the retained
             // window. Only an unlogged open frame remains at EOF.
@@ -259,7 +284,8 @@ impl Frames {
             // After pruning at depth the open frame has no stored
             // bytes or final length. EVE reports the unsigned distance
             // from the stream origin to the now empty buffer.
-            let length = if discarded { 0u64.wrapping_sub(self.origin) } else { right - self.origin };
+            let length = if discarded { self.discarded.unwrap_or(0).wrapping_sub(self.origin) }
+                else { right - self.origin };
             let mut stream = Record::new(1, "stream", self.origin, length, false);
             if !discarded {
                 stream.bytes = std::mem::take(&mut self.preview);
@@ -295,7 +321,7 @@ impl Frames {
                 let mut marked = Vec::new();
                 let frame = report.view(self.left, record_end, self.missing_from, &mut marked);
                 let mut preview = Vec::new();
-                let frame = if report.kind == "stream" && self.missing_from.is_none() {
+                let frame = if report.kind == "stream" && self.missing_from.is_none() && !self.failed {
                     frame.acknowledged(flow, usize::from(reverse), &mut preview)
                 } else { frame };
                 output.application_frame(Event { flow, protocol: "tls", number, reverse, frame, rule: None })?;

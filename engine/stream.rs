@@ -322,10 +322,16 @@ impl Stream {
     // offset and never feeds bytes across the hole to the parser.
     pub(crate) fn retained_end(&self) -> u64 {
         let end = self.consumed + self.bytes.len() as u64;
-        let Some(next) = self.next else { return end };
-        self.queued.iter().map(|(seq, bytes)| {
-            end + u64::from(seq.wrapping_sub(next)) + bytes.len() as u64
-        }).max().unwrap_or(end)
+        let Some((next, queued)) = self.next.zip(self.queued_end()) else { return end };
+        end + u64::from(queued.wrapping_sub(next))
+    }
+
+    pub(crate) fn frame_runs(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        let end = self.consumed + self.bytes.len() as u64;
+        let next = self.next.unwrap_or_default();
+        std::iter::once((self.consumed, self.pending())).chain(self.queued.iter().map(move |(seq, data)| {
+            (end + u64::from(seq.wrapping_sub(next)), data.as_slice())
+        }))
     }
 
     pub fn acknowledged_gap(&mut self, ack: u32) -> bool {
