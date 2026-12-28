@@ -2337,7 +2337,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         let carrier = packet;
         let mut overlay_child = false;
         let mut child_reject = None;
-        let mut packets = std::iter::once((packet, frame, link, false)).chain(nested).chain(middle).chain(outer);
+        let mut children = nested.into_iter().chain(middle).chain(outer);
         let mut processed = false;
         loop {
             // FlowWorkerProcessLocalFlows runs after packet logging,
@@ -2350,8 +2350,16 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     finish(flow, &clock, &replay, control.firewall.as_ref(), &mut control.hosts, all_rules, &mut counts, output)?;
                 }
             }
-            processed = true;
-            let Some((mut packet, frame, link, inner)) = packets.next() else { break };
+            // The common single-packet path needs no iterator slot
+            // for the packet we already decoded. Keep the final drain
+            // above even when the carrier has no additional layers.
+            let (mut packet, frame, link, inner) = if processed {
+                let Some(layer) = children.next() else { break };
+                layer
+            } else {
+                processed = true;
+                (carrier, frame, link, false)
+            };
             if ips && inner && !blocked_frame { overlay_child = true; }
             // A child can be a rebuilt datagram, GRE payload or a packet
             // carried over UDP. Only the root contributes an IPS verdict.
