@@ -321,7 +321,7 @@ impl Frames {
                 let mut marked = Vec::new();
                 let frame = report.view(self.left, record_end, self.missing_from, &mut marked);
                 let mut preview = Vec::new();
-                let frame = if report.kind == "stream" && self.missing_from.is_none() && !self.failed {
+                let frame = if report.kind == "stream" && self.missing_from.is_none() && !flow.gap[dir] {
                     frame.acknowledged(flow, usize::from(reverse), &mut preview)
                 } else { frame };
                 output.application_frame(Event { flow, protocol: "tls", number, reverse, frame, rule: None })?;
