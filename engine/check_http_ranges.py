@@ -278,6 +278,9 @@ def range_limits(reference, rust):
     cases = ["", "byterange.hash-size=16", "byterange.prealloc=2",
              "byterange.hash-size=1 byterange.prealloc=0", "byterange.memcap=200kb",
              "byterange.timeout=0", base + "235", base + "236"]
+    depth = "libhtp.default-config.response-body-limit="
+    cases.extend(depth + str(n) for n in (5, 19, 20, 25, 40))
+    cases.extend(depth + "5 " + base + cap for cap in ("235", "236"))
     count = 0
     for order in [(0, 1), (1, 0), (0,), (1,)]:
         with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
@@ -297,7 +300,24 @@ def range_limits(reference, rust):
                 assert a == b, (order, opts, a, b)
                 if order == (1, 0) and opts.startswith(base):
                     assert (40 in a[2]) == opts.endswith("236"), (opts, a)
+                if opts.startswith(depth):
+                    limit = int(opts.split()[0].split("=")[1])
+                    assert (40 in a[2]) == (limit >= 20 and len(order) == 2), (order, opts, a)
                 count += 1
+    # A response may cover multiple HTP callbacks after the file logger
+    # reaches its limit. Keep the declared range and the actual file
+    # length separate until the message is complete.
+    with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+        root = Path(work)
+        range_config(root)
+        (root / "sample.pcap").write_bytes((TESTS / "http-range-file/input.pcap").read_bytes())
+        for limit in (1, 4096, 6515, 10000, 10001, 0):
+            opts = depth + str(limit)
+            a = accounting(reference, root, f"ref-{limit}", opts)
+            b = accounting(rust, root, f"native-{limit}", opts)
+            assert a == b, (opts, a, b)
+            assert (146515 in a[2]) == (limit == 0 or limit >= 10000), (opts, a)
+            count += 1
     print(f"Matched {count} HTTP range budgets, partial objects and completion cases")
 
 

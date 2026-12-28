@@ -435,8 +435,10 @@ item2item3item4");
             name: Vec::new(), data, closed: true,
         });
         let ranges = crate::ranges::Shared::default();
-        let put = |range: &[u8], bytes: &[u8]|
-            ranges.inspect(crate::ranges::Version::Http1, &flow, Some(b"a"), Some(b"/"), range, bytes);
+        let put = |range: &[u8], bytes: &[u8]| {
+            let source = crate::ranges::Source::Http1 { length: bytes.len() as u64 };
+            ranges.inspect(source, &flow, Some(b"a"), Some(b"/"), range, bytes)
+        };
         assert!(put(b"bytes 0-4/10", b"item7").is_none());
         let whole = put(b"bytes 5-9/10", b"item8").unwrap();
         let mut scratch = Vec::new();

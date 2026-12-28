@@ -979,14 +979,22 @@ impl State {
     }
 
     fn assemble(&mut self, flow: &Flow, ranges: &crate::ranges::Shared) {
-        for id in self.next_file..self.parser.count() {
+        // A clipped file can already be logged while HTP is still
+        // consuming the rest of the entity. Include that transaction
+        // until we can validate its decoded length.
+        for id in self.logged.min(self.next_file)..self.parser.count() {
             let Some(tx) = self.parser.get(id) else { continue };
             if tx.progress().1 != HtpResponseProgress::COMPLETE || tx.has_gap(true) { continue }
             let Some(range) = tx.response_header(b"content-range") else { continue };
-            let Some(body) = tx.file_data(true).filter(|b| b.len() as u64 == tx.length()) else { continue };
+            let length = tx.length();
+            if !tx.file_available(true) || tx.file_length(true) != length { continue }
+            let limit = if tx.selected_file(true) { usize::MAX } else { flow.http_limits[1] };
+            let body = tx.inspection_body(true, limit);
+            if body.len() as u64 != length.min(limit as u64) { continue }
             self.ranged.entry(id).or_insert_with(|| {
                 let name = filename(tx, true)?;
-                ranges.inspect(crate::ranges::Version::Http1, flow, tx.host(), Some(&name), range, body)
+                let source = crate::ranges::Source::Http1 { length };
+                ranges.inspect(source, flow, tx.host(), Some(&name), range, body)
             });
         }
     }

@@ -5182,3 +5182,20 @@ went from 529.14 to 536.91 ms passive and 534.59 to 544.25 ms inline
 from v2675 to v2681. UDP changed by less than 1 ms at both sizes. See
 target/variants2681.json. The reduction in TCP resident memory comes
 with a cost on these mixed replays.
+
+### Respect the HTTP file depth during range assembly · 2026-12-27
+
+For two 20-byte ranges and a five-byte response limit the previous
+build emitted two five-byte pieces plus a complete 40-byte file. v2683
+and C emit only the two pieces in either order. A file logger can reach
+its depth before HTP finishes the response. Wait for the decoded length
+even then, and keep the retained prefix separate from the advertised span.
+With the minimal configuration http-range-file now leaves 4,144 HTTP bytes
+and 136,515 delayed bytes above the table baseline. At depth 10,000 both
+builds produce the complete 146,515-byte file.
+
+check_http_ranges.py matched 112 HTTP/1 and 72 HTTP/2 cases, 16 expiry
+checks, 12 storage and detection cases, 192 files and sidecars and 90,112
+HTTP/2 bytes. All 5,142 Cargo tests and strict Clippy passed. A separate
+9,999-byte depth run still charges 10,288 bytes for the prefix in Rust
+and 16,432 bytes in C. The file sizes and delayed reservations match.

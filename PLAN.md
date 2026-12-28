@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Respect the HTTP file depth during range assembly
+
+- v2683 tracks the decoded length separately from the response bytes
+  the file handler received. A delayed block reserves the entire span
+  until the prefix catches up. The 4 KiB and full-depth replays of
+  http-range-file match the reference. The next check is growth of an
+  incomplete stream across several callbacks.
+
 ### 2026-12-27 · Compact IPv4 TCP sessions without payload
 
 - v2681 preserves session, sequence and timeout state across compact

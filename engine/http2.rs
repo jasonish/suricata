@@ -858,7 +858,7 @@ impl State {
                 continue
             }
             if let Some(range) = response.field(b"content-range") {
-                response.assembled = ranges.inspect(crate::ranges::Version::Http2, flow,
+                response.assembled = ranges.inspect(crate::ranges::Source::Http2, flow,
                     request.field(b":authority"), request.range_name(), range, &response.body);
                 response.ranged = true;
             }

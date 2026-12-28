@@ -5,14 +5,24 @@ use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
 use suricata_htp::native::memory::{Budget, Range};
 
 // Bound native bookkeeping as well as payload. The reference table cap
-// charges delayed data byte for byte, independent of its fragmentation.
+// charges the full span for each block delayed by a gap.
 const MIN_RETAINED: usize = 8 * 1024 * 1024;
-const BLOCK: usize = 2 * size_of::<(usize, Vec<u8>)>();
+const BLOCK: usize = 2 * size_of::<(usize, Delayed)>();
 
 #[derive(Clone, PartialOrd, Ord, PartialEq, Eq)]
 struct Key(Option<u32>, IpAddr, u16, Vec<u8>, Vec<u8>);
 
-pub(crate) enum Version { Http1, Http2 }
+pub(crate) enum Source {
+    // The decoded entity can be longer than the prefix admitted
+    // by the response body limit. Validate the range against both.
+    Http1 { length: u64 },
+    Http2,
+}
+
+struct Delayed {
+    reserved: usize,
+    bytes: Vec<u8>,
+}
 
 // A declared object size is not a request to allocate that many bytes.
 // Keep a contiguous prefix and the received blocks after the first hole.
@@ -22,7 +32,7 @@ struct Object {
     // its file with the libhtp streaming buffer allocator.
     stream: Option<Range>,
     prefix: Vec<u8>,
-    later: BTreeMap<usize, Vec<u8>>,
+    later: BTreeMap<usize, Delayed>,
     buffered: usize,
     expires: i64,
 }
@@ -42,22 +52,30 @@ impl Object {
         true
     }
 
-    fn insert(&mut self, first: usize, bytes: &[u8], available: u64) -> bool {
+    fn insert(&mut self, first: usize, span: usize, bytes: &[u8], available: u64) -> bool {
         if first > self.prefix.len() {
-            let old = self.later.get(&first).map_or(&[][..], |v| v.as_slice());
-            let overlap = old.len().min(bytes.len());
-            if bytes[..overlap] != old[..overlap] { return false }
-            if bytes.len() > old.len() && (bytes.len() - old.len()) as u64 <= available {
-                self.buffered += bytes.len() - old.len();
-                self.later.insert(first, bytes.to_vec());
+            // Reserve the advertised span, but only append the bytes
+            // the file handler received when the preceding hole closes.
+            if let Some(old) = self.later.get_mut(&first) {
+                let overlap = old.bytes.len().min(bytes.len());
+                if bytes[..overlap] != old.bytes[..overlap] { return false }
+                let growth = span.saturating_sub(old.reserved);
+                if growth as u64 <= available {
+                    old.reserved += growth;
+                    self.buffered += growth;
+                    old.bytes.extend_from_slice(&bytes[overlap..]);
+                }
+            } else if span as u64 <= available {
+                self.buffered += span;
+                self.later.insert(first, Delayed { reserved: span, bytes: bytes.to_vec() });
             }
             return true
         }
         if !self.append(first, bytes) { return false }
         while self.later.first_key_value().is_some_and(|(&start, _)| start <= self.prefix.len()) {
             let (start, block) = self.later.pop_first().unwrap();
-            self.buffered -= block.len();
-            if !self.append(start, &block) { return false }
+            self.buffered -= block.reserved;
+            if !self.append(start, &block.bytes) { return false }
         }
         true
     }
@@ -126,12 +144,12 @@ impl Shared {
         self.table.lock().unwrap().tick(time.timestamp_micros());
     }
 
-    pub fn inspect(&self, version: Version, flow: &crate::flow::Flow, host: Option<&[u8]>,
+    pub fn inspect(&self, source: Source, flow: &crate::flow::Flow, host: Option<&[u8]>,
                    path: Option<&[u8]>, range: &[u8], body: &[u8]) -> Option<Complete> {
         let origin = (flow.context.tenant_id, flow.dst, flow.ports[1]);
         let url = (host?, path?);
         let mut table = self.table.lock().ok()?;
-        let object = table.insert(version, origin, flow.end.timestamp_micros(), url, range, body)?;
+        let object = table.insert(source, origin, flow.end.timestamp_micros(), url, range, body)?;
         let bytes = object.prefix;
         // A completed object is retained through the last consumer. It
         // continues to count against the same budget as partial ranges.
@@ -242,10 +260,15 @@ impl Ranges {
         });
     }
 
-    fn insert(&mut self, version: Version, origin: (Option<u32>, IpAddr, u16), time: i64,
+    fn insert(&mut self, source: Source, origin: (Option<u32>, IpAddr, u16), time: i64,
               (host, path): (&[u8], &[u8]), range: &[u8], body: &[u8]) -> Option<Object> {
         let (first, last, size) = parse(range)?;
-        if body.len() == size || last - first + 1 != body.len() ||
+        let span = last - first + 1;
+        let length = match source {
+            Source::Http1 { length } => length,
+            Source::Http2 => body.len() as u64,
+        };
+        if span == size || span as u64 != length || body.is_empty() || body.len() > span ||
             host.len() > 255 || path.len() > 8192 { return None }
         let host = host.strip_suffix(format!(":{}", origin.2).as_bytes()).unwrap_or(host);
         let key = Key(origin.0, origin.1, origin.2, host.to_ascii_lowercase(), path.into());
@@ -263,14 +286,14 @@ impl Ranges {
         let available = cap.saturating_sub(occupied);
         let new = !self.files.contains_key(&key);
         let cost = Self::cost(&key);
-        if body.len().saturating_add(BLOCK) > available.saturating_sub(if new { cost } else { 0 }) {
+        if span.saturating_add(BLOCK) > available.saturating_sub(if new { cost } else { 0 }) {
             return None
         }
         if new {
             if !self.limits.slot(self.files.len()) { return None }
-            let stream = match version {
-                Version::Http1 => Some(self.budget.range()?),
-                Version::Http2 => None,
+            let stream = match source {
+                Source::Http1 { .. } => Some(self.budget.range()?),
+                Source::Http2 => None,
             };
             self.files.insert(key.clone(), Object {
                 size, stream, prefix: Vec::new(), later: BTreeMap::new(), buffered: 0, expires,
@@ -282,7 +305,7 @@ impl Ranges {
         obj.expires = expires;
         self.retained -= obj.retained();
         let before = obj.buffered;
-        let ok = obj.insert(first, body, self.limits.free());
+        let ok = obj.insert(first, span, body, self.limits.free());
         self.limits.memory.memuse -= before as u64;
         if !ok || obj.prefix.len() == size {
             // Never combine conflicting versions of an object.
@@ -303,7 +326,8 @@ impl Ranges {
            range: &[u8], body: &[u8]) -> Option<Vec<u8>> {
         let micros = time * 1_000_000;
         self.tick(micros);
-        self.insert(Version::Http1, origin, micros, (host.as_bytes(), path.as_bytes()), range, body)
+        let source = Source::Http1 { length: body.len() as u64 };
+        self.insert(source, origin, micros, (host.as_bytes(), path.as_bytes()), range, body)
             .map(|v| v.prefix)
     }
 }
@@ -326,14 +350,14 @@ mod tests {
         let origin = (None, "127.0.0.1".parse().unwrap(), 80);
         let base = ranges.limits.memory.memuse;
         let url = (b"a".as_slice(), b"/".as_slice());
-        assert!(ranges.insert(Version::Http2, origin, 1, url, b"bytes 2-3/4", b"cd").is_none());
+        assert!(ranges.insert(Source::Http2, origin, 1, url, b"bytes 2-3/4", b"cd").is_none());
         assert_eq!(ranges.limits.memory.memuse, base + 2);
         assert_eq!(ranges.budget.stats(), (0, 1, 0));
-        let output = ranges.insert(Version::Http1, origin, 2, url, b"bytes 0-1/4", b"ab").unwrap();
+        let output = ranges.insert(Source::Http1 { length: 2 }, origin, 2, url, b"bytes 0-1/4", b"ab").unwrap();
         assert_eq!(output.prefix, b"abcd");
         assert_eq!(ranges.limits.memory.memuse, base);
         assert_eq!(ranges.budget.stats(), (0, 1, 0));
-        assert!(ranges.insert(Version::Http1, origin, 3, url, b"bytes 0-1/4", b"ab").is_none());
+        assert!(ranges.insert(Source::Http1 { length: 2 }, origin, 3, url, b"bytes 0-1/4", b"ab").is_none());
         assert_eq!(ranges.budget.stats(), (0, 1, 1));
     }
 
@@ -344,10 +368,10 @@ mod tests {
         let origin = (None, "127.0.0.1".parse().unwrap(), 80);
         let base = ranges.limits.memory.memuse;
         for name in [b"/a", b"/b", b"/c"] {
-            ranges.insert(Version::Http1, origin, 1_000_010, (b"a", name), b"bytes 2-3/4", b"cd");
+            ranges.insert(Source::Http1 { length: 2 }, origin, 1_000_010, (b"a", name), b"bytes 2-3/4", b"cd");
         }
-        ranges.insert(Version::Http1, origin, 2_000_000, (b"a", b"/b"), b"bytes 1-1/4", b"b");
-        ranges.insert(Version::Http1, origin, 3_000_000, (b"a", b"/c"), b"bytes 1-1/4", b"b");
+        ranges.insert(Source::Http1 { length: 1 }, origin, 2_000_000, (b"a", b"/b"), b"bytes 1-1/4", b"b");
+        ranges.insert(Source::Http1 { length: 1 }, origin, 3_000_000, (b"a", b"/c"), b"bytes 1-1/4", b"b");
         ranges.tick(5_000_009);
         assert_eq!(ranges.files.len(), 3);
         ranges.tick(6_000_000);
@@ -359,6 +383,28 @@ mod tests {
         assert_eq!(ranges.limits.memory.memuse, base);
         assert_eq!(ranges.budget.stats().0, 0);
         assert_eq!(ranges.next, None);
+    }
+
+    #[test]
+    fn clipped_range_reserves_the_span_without_inventing_file_bytes() {
+        let mut ranges = Ranges::default();
+        let origin = (None, "127.0.0.1".parse().unwrap(), 80);
+        let base = ranges.limits.memory.memuse;
+        let url = (b"a".as_slice(), b"/".as_slice());
+        let half = || Source::Http1 { length: 4 };
+        // A short transfer is different from a complete response whose
+        // file callback only accepted two bytes.
+        assert!(ranges.add(origin, 0, "a", "/", b"bytes 4-7/8", b"ef").is_none());
+        assert!(ranges.files.is_empty());
+        assert!(ranges.insert(half(), origin, 0, url, b"bytes 4-7/8", b"ef").is_none());
+        assert!(ranges.insert(half(), origin, 1, url, b"bytes 0-3/8", b"ab").is_none());
+        assert_eq!(ranges.limits.memory.memuse, base + 4);
+        assert_eq!(ranges.add(origin, 1, "a", "/", b"bytes 2-3/8", b"cd"), None);
+        assert_eq!(ranges.limits.memory.memuse, base);
+        assert_eq!(ranges.files.values().next().unwrap().prefix, b"abcdef");
+        assert_eq!(ranges.add(origin, 2, "a", "/", b"bytes 6-7/8", b"gh"), Some(b"abcdefgh".to_vec()));
+        assert_eq!(ranges.retained, 0);
+        assert_eq!(ranges.budget.stats().0, 0);
     }
 
     #[test]
