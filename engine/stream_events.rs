@@ -273,6 +273,7 @@ pub struct Session {
     pub(crate) keepalive_octet: bool,
     pub(crate) packet_flags: PacketFlags,
     pub(crate) probes: [PacketFlags; 2],
+    pub(crate) raw_requested: [bool; 2],
     pub(crate) overlap: bool,
     pub(crate) segment_loss: bool,
     pub(crate) overlap_events: u8,
@@ -368,6 +369,11 @@ fn fast_open(mut data: &[u8]) -> bool {
 }
 
 impl Session {
+    pub(crate) fn trigger_raw(&mut self, raw: Option<&mut crate::stream::Inspection>, dir: usize) {
+        self.raw_requested[dir] = true;
+        if let Some(raw) = raw { raw.trigger(dir); }
+    }
+
     // In LAST_ACK and TIME_WAIT the FIN has already been handled.
     // A repeat neither queues payload nor advertises a new ACK.
     pub(crate) fn repeated_fin(&self, flags: u8) -> bool {

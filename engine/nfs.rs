@@ -1427,14 +1427,15 @@ impl State {
             }
             let wait_for_file = (tx.read_file_pending && !self.release_reads &&
                 !reverse && number.is_some()) || tx.write_file_pending;
+            // A WRITE uses the file transaction. Intermediate RPC
+            // replies do not close it or trigger response inspection.
             if self.passive && tx.write() && tx.last && !tx.logged {
-                if let Some(raw) = &mut flow.raw { raw.trigger(0); }
+                flow.trigger_raw(0);
+                if !tx.partial_terminal { flow.trigger_raw(1); }
             }
-            if self.passive && tx.replied && !tx.logged && (!tx.is_read() || tx.last) {
-                if let Some(raw) = &mut flow.raw {
-                    if tx.is_read() && tx.last { raw.trigger(0); }
-                    raw.trigger(1);
-                }
+            if self.passive && !tx.write() && tx.replied && !tx.logged && (!tx.is_read() || tx.last) {
+                if tx.is_read() && tx.last { flow.trigger_raw(0); }
+                flow.trigger_raw(1);
             }
             // Depth truncates the file in the packet direction. The
             // RPC transaction can still be waiting for its reply.

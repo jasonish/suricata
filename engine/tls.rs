@@ -1218,7 +1218,7 @@ impl State {
                 // Every complete record can release an acknowledged raw
                 // window, including the records before a bypass transition.
                 if !self.inline && self.sides[side].record_complete {
-                    if let Some(raw) = flow.raw.as_mut() { raw.trigger(side); }
+                    flow.trigger_raw(side);
                 }
             }
         }

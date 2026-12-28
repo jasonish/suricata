@@ -513,7 +513,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         // Unknown commands and preliminary responses keep the raw
         // window open for the next complete exchange.
         if std::mem::take(&mut state.raw_ready) && !replay.inline {
-            if let Some(raw) = &mut flow.raw { raw.trigger(side); }
+            flow.trigger_raw(side);
         }
     }
     for tx in &mut state.pending {

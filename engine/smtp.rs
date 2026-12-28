@@ -726,7 +726,12 @@ impl State {
             if self.started { self.anomaly("INVALID_REPLY"); }
             return;
         }
-        if line.get(3) == Some(&b'-') { return }
+        if line.get(3) == Some(&b'-') {
+            // Each line of a solicited response requests inspection.
+            // Only the terminating line retires the queued command.
+            self.request_inspection[1] |= !self.replies.is_empty();
+            return
+        }
         let Some((id, command)) = self.replies.pop_front() else {
             // The first reply without a queued command is the
             // welcome message, even on a command-first connection.
@@ -778,10 +783,6 @@ impl State {
     // command selects SMTP, before a new reply reaches detection.
     pub(crate) fn banner_replayed(&self) -> bool {
         self.greeted && self.request_probe.is_some()
-    }
-
-    pub(crate) fn triggered(&self, dir: usize) -> bool {
-        if dir == 0 { self.started } else { self.replied }
     }
 
     // Losing the client's first command can leave only the banner probe.
@@ -1455,7 +1456,7 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
                     gap = true;
                     state.stopped = true;
                     for side in flow.streams.iter_mut().flatten() { side.stop(); }
-                    if let Some(raw) = &mut flow.raw { raw.trigger(inspect); }
+                    flow.trigger_raw(inspect);
                 }
             }
         }
@@ -1498,7 +1499,7 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
     // completed replies and file boundaries, independently of MIME parsing.
     for (side, requested) in std::mem::take(&mut state.request_inspection).into_iter().enumerate() {
         if requested {
-            if let Some(raw) = &mut flow.raw { raw.trigger(side); }
+            flow.trigger_raw(side);
         }
     }
     if replay.inline && packet.header[13] & 16 != 0 {

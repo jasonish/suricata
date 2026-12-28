@@ -46,7 +46,7 @@ pub(crate) fn message_boundary(flow: &mut Flow, dir: usize, before: u64) {
     if flow.streams[dir].as_ref().is_none_or(|s| s.consumed <= before) { return }
     if flow.rfb.is_some() || flow.dcerpc.is_some() || flow.enip.is_some() ||
             flow.ldap.is_some() || flow.sip.is_some() || flow.krb.is_some() || flow.websocket.is_some() {
-        if let Some(raw) = &mut flow.raw { raw.trigger(dir); }
+        flow.trigger_raw(dir);
     }
 }
 

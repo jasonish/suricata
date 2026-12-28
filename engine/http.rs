@@ -1359,13 +1359,13 @@ impl State {
                     if length > before {
                         self.raw_body[dir] = (id, length);
                         if self.body_config[dir].release_raw(before, length) {
-                            if let Some(raw) = &mut flow.raw { raw.trigger(dir); }
+                            flow.trigger_raw(dir);
                         }
                     }
                 }
                 if complete && self.raw_complete[dir] <= id {
                     self.raw_complete[dir] = id + 1;
-                    if let Some(raw) = &mut flow.raw { raw.trigger(dir); }
+                    flow.trigger_raw(dir);
                     // A passive ACK or a response selecting the parser
                     // can complete the peer's message after its last
                     // inspection pass. Only a matching signature group

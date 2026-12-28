@@ -301,7 +301,7 @@ fn deliver(flow: &mut Flow, dir: usize, ack: Option<u32>, counts: &mut Stats) {
             // Responses that complete an existing transaction leave
             // the raw stream pending until another message or EOF.
             if ack.is_some() && flow.transactions != old {
-                if let Some(raw) = &mut flow.raw { raw.trigger(dir); }
+                flow.trigger_raw(dir);
             }
         }
     }

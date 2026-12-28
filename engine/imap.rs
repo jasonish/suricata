@@ -368,7 +368,7 @@ impl ImapState {
             stream.feed_record(flow.raw.as_deref(), dir, ack,
                 |data| self.consume(dir, offset, data, frames, &hooks));
             if hooks.raw.get() {
-                if let Some(raw) = &mut flow.raw { raw.trigger(dir); }
+                flow.session.trigger_raw(flow.raw.as_deref_mut(), dir);
             }
             let Some(edge) = ack.filter(|a| stream.acknowledged_gap(*a)) else { break };
             let open = if dir == 0 { &self.request_frame } else { &self.response_frame };

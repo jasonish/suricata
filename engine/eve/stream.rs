@@ -69,7 +69,7 @@ fn side(t: Trace, dir: usize) -> Value {
     let triggered = if let Some(raw) = raw {
         raw.triggered(dir) && !(timeout && (t.after_request || usize::from(t.reverse) == dir))
     } else {
-        flow.smtp.as_ref().is_some_and(|smtp| smtp.triggered(dir))
+        flow.session.raw_requested[dir]
     };
     if triggered || trace.is_some_and(|s| s.trigger) { flags.push("trigger_raw"); }
     if flow.timestamps[dir].is_some() && (dir == 0 || flow.session.simultaneous) { flags.push("timestamp"); }

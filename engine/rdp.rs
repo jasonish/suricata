@@ -172,7 +172,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
                 s.delivery_gap(flow.raw.as_deref(), side, ack, flow.progress[1 - side].last_ack())) {
         flow.gap[side] = true;
         counts.rdp_gaps += 1;
-        if let Some(raw) = &mut flow.raw { raw.trigger(side); }
+        flow.session.trigger_raw(flow.raw.as_deref_mut(), side);
         state.stopped = true;
         return true
     }
@@ -195,7 +195,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
             } else { state.feed(data, side == 1, &mut flow.transactions, counts) }
         });
         if !replay.inline && flow.transactions != before {
-            if let Some(raw) = &mut flow.raw { raw.trigger(side); }
+            flow.session.trigger_raw(flow.raw.as_deref_mut(), side);
         }
     }
     counts.rdp_errors != before_errors

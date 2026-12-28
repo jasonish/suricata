@@ -258,7 +258,7 @@ impl State {
         // The reference passes SAWP direction values (0/1) to a
         // stream flag test for 0x04. Both release the response side.
         if std::mem::take(&mut self.raw_ready) && ack.is_some() {
-            if let Some(raw) = &mut flow.raw { raw.trigger(1); }
+            flow.session.trigger_raw(flow.raw.as_deref_mut(), 1);
         }
         if self.stopped {
             counts.modbus_errors += 1;

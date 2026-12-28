@@ -621,7 +621,7 @@ fn process(flow: &mut Flow, delivery: (usize, Option<u32>, Option<u64>), rules: 
                 rest.is_empty() || parser::ssh_parse_record_header(rest).is_ok_and(|(_, head)|
                     !state.hassh || head.msg_code != parser::MessageCode::Kexinit)
             }) {
-        if let Some(raw) = &mut flow.raw { raw.trigger(inspect); }
+        flow.session.trigger_raw(flow.raw.as_deref_mut(), inspect);
     }
     if side.done && hits.is_empty() && !state.framing {
         flow.streams[inspect] = None;

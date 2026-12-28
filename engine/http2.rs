@@ -1436,7 +1436,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                     |data| state.parse(inspect, data, base, counts));
                 delivered = stream.consumed > base;
                 if std::mem::take(&mut state.decoders[inspect].raw_ready) && !replay.inline {
-                    if let Some(raw) = &mut flow.raw { raw.trigger(inspect); }
+                    flow.trigger_raw(inspect);
                 }
             }
         }

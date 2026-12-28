@@ -291,6 +291,13 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
 }
 
 impl Flow {
+    // Protocols signal record boundaries even with no raw signatures
+    // in this direction. A stream logger can observe that request until
+    // a raw inspection pass consumes it.
+    pub(crate) fn trigger_raw(&mut self, dir: usize) {
+        self.session.trigger_raw(self.raw.as_deref_mut(), dir);
+    }
+
     pub(crate) fn borrow_inline(&self, replay: &crate::driver::Replay, dir: usize) -> bool {
         replay.inline && !replay.firewall && self.session.disable_raw &&
             !self.session.asynchronous && !self.session.stopped[dir] && !self.skip_payload &&
@@ -456,6 +463,7 @@ impl Flow {
         if let Some(window) = &mut self.session.segments { window.reverse(); }
         self.session.stopped.swap(0, 1);
         self.session.probes.swap(0, 1);
+        self.session.raw_requested.swap(0, 1);
         self.flags.swap(0, 1);
         self.timestamps.swap(0, 1);
         self.streams.swap(0, 1);

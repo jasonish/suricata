@@ -207,7 +207,7 @@ impl State {
             self.parser.gap(dir);
         }
         if std::mem::take(&mut self.parser.raw_ready) && ack.is_some() {
-            if let Some(raw) = &mut flow.raw { raw.trigger(dir); }
+            flow.trigger_raw(dir);
         }
         counts.dnp3_tx += self.parser.transaction_max - flow.transactions;
         flow.transactions = self.parser.transaction_max;

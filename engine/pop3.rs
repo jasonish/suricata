@@ -259,7 +259,7 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
         // trigger raw inspection until the command or response completes.
         let response = std::mem::take(&mut state.raw_ready);
         if !replay.inline && (response || state.next != flow.transactions) {
-            if let Some(raw) = &mut flow.raw { raw.trigger(usize::from(!reverse)); }
+            flow.trigger_raw(usize::from(!reverse));
         }
         state.delivery = state.updates.packet(usize::from(reverse), parsed);
         if state.stopped {
