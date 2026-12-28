@@ -230,7 +230,7 @@ impl crate::stream::frame::Capture {
             // the parser consumed a byte. Only the open stream remains.
             return (self.log && matches!(end, Some(End::LastPartial))).then(|| StreamInspection {
                 protocol, reverse: dir == 1, matches: Vec::new(), log: true,
-                bytes: Vec::new(), offset: self.base, length: 0, complete: false,
+                bytes: Vec::new(), offset: self.base, length: 0u64.wrapping_sub(self.base), complete: false,
             });
         }
         let finished = end.is_some() && !partial;

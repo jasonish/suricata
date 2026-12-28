@@ -188,6 +188,8 @@ impl State {
         };
         let closed = end.is_some();
         let Some(stream) = &mut flow.streams[dir] else { return Ok(()) };
+        let retired = !switched && stream.at_depth() && flow.progress[dir].at_depth();
+        if retired && closed && number.is_some() { return Ok(()) }
         // A parser error can leave the entire opposite direction
         // undelivered. The pending TCP bytes never opened HTTP frames.
         if self.parser_error && (stream.consumed == side.base || !self.inline && !side.updated) {
@@ -212,7 +214,16 @@ impl State {
         side.left = left.max(stream.consumed.saturating_sub(WINDOW).min(ack));
         side.done = closed;
         side.replayed = false;
-        let view = crate::frames::inspect_stream_end(flow, dir, "http", end, rules.http_frame_rules());
+        let discarded = retired && closed;
+        let view = if discarded && !stream.pending_preview() {
+            stream.take_frame();
+            None
+        } else if discarded {
+            crate::frames::inspect_stream_at(flow, dir, "http", Some(End::LastPartial),
+                Some(0), rules.http_frame_rules())
+        } else {
+            crate::frames::inspect_stream_end(flow, dir, "http", end, rules.http_frame_rules())
+        };
         let mut oldest = None;
         let mut reports = Vec::new();
         let stream_message = self.parser.stream_frame(reverse);
@@ -237,6 +248,19 @@ impl State {
                 tx.progress().1 == super::HtpResponseProgress::COMPLETE
             } else { tx.progress().0 == super::HtpRequestProgress::COMPLETE });
             let offset = side.base + message.offset as u64;
+            if discarded {
+                // The parser can complete on EOF after TCP discarded
+                // the region. EVE has only the open frame's offset.
+                if batch.log && !pending.logged {
+                    let length = if message.complete {
+                        message.length as u64 + if message.offset == 0 { side.base } else { 0 }
+                    } else { 0u64.wrapping_sub(offset) };
+                    reports.push(Report { message, data: &[], offset, tx: id,
+                        id: pending.serial + u64::from(batch.stream), start: None, log: true,
+                        complete: false, length, preview: Vec::new() });
+                }
+                continue
+            }
             // The first HTP completion callback after CONNECT measures
             // from the start of the TCP stream. Later messages measure
             // from the preceding completion in this direction.

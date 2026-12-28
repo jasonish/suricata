@@ -692,6 +692,23 @@ def sip_frames(reference, rust, root):
     paired_frames(reference, rust, root, "sip", cases, variants)
 
 
+def http_depth_frames(reference, rust, root):
+    # The depth event may inspect an inline frame one last time.
+    # EOF can still log the offset of a pruned request or response.
+    cases = ("alert-testmyids-frames", "alert-distance-within-1",
+             "http-gap-simple-frames", "http-gap-simple-frames-ips")
+    records = ('alert http any any -> any any (flow:to_server; frame:http1.request; content:"|20|"; sid:1;)\n'
+               'alert http any any -> any any (flow:to_client; frame:http1.response; content:"|20|"; sid:2;)\n')
+    stream = 'alert http any any -> any any (frame:http1.stream; content:"|20|"; sid:3;)\n'
+    variants = []
+    for size in (32, 64, 128, 256, 512, 768, 1024, 1536, 2048):
+        opts = ["--set", f"stream.reassembly.depth={size}"]
+        for kind, rules in (("message", records), ("stream", stream), ("both", records + stream)):
+            variants.append((f"depth-{size}-{kind}", rules, True, opts))
+            variants.append((f"depth-{size}-{kind}-alerts", rules, False, opts))
+    paired_frames(reference, rust, root, "http", cases, variants)
+
+
 def http_frames(reference, rust, root):
     # Hold short connections through the last packet. A late reset
     # can flush the message frame while leaving the stream incomplete.
@@ -908,6 +925,7 @@ def check(reference, rust):
         imap_frames(reference, rust, root)
         smtp_frames(reference, rust, root)
         http_frames(reference, rust, root)
+        http_depth_frames(reference, rust, root)
         sip_frames(reference, rust, root)
         dns_frames(reference, rust, root)
         websocket_frames(reference, rust, root)

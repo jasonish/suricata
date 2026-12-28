@@ -2024,12 +2024,16 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         (!reverse || state.next_file >= state.logged || flow.flags[0] & 1 != 0);
     let reset = packet.header[13] & 4 != 0;
     let share = share && !state.initial_request_gap && !output.streaming(false);
+    let crossing = !stream.at_depth() && flow.progress[dir].at_depth();
     if !reset && !(share && stream.wait_for_gap(flow.raw.as_deref(), dir)) {
         stream.accept_delivery(flow.raw.as_deref(), dir, packet, share);
     }
     if replay.firewall && replay.inline && output.tcp_trace_enabled() {
         flow.session.before_hook = Some(Box::new((dir, stream.consumed as u32, stream.diagnostics())));
     }
+    let crossing = crossing && stream.at_depth();
+    let defer = crossing && !replay.inline &&
+        state.frames.as_ref().is_some_and(|b| !b.sides[1 - dir].updated);
     let responded = state.detected();
     if state.request_probe.replay() && (replay.inline || flow.session.asynchronous ||
             reset && reverse && state.request_probe == RequestProbe::Exhausted) {
@@ -2162,6 +2166,12 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             // missing its tail still needs the request-side logger.
             state.closed = !flow.progress[0].missing_tail();
         }
+    }
+    // Depth selects the packet side for this update. The peer's
+    // acknowledged message remains pending until its next delivery.
+    if let Some(batch) = &mut state.frames {
+        if defer { batch.sides[1 - dir].updated = false; }
+        if crossing { batch.sides[dir].updated = true; }
     }
     if state.request_probe.replay() && !state.response_pending() {
         if state.request_probe == RequestProbe::Exhausted && !flow.detection.failed_request() {
