@@ -134,17 +134,24 @@ impl State {
         Ok(())
     }
 
+    fn account(&self, transactions: &mut u64, counts: &mut Stats) {
+        // A failed parser call can still leave transactions for the
+        // logger. Only successful calls contribute to the tx counter.
+        if !self.stopped { counts.pop3_tx += self.next - *transactions; }
+        *transactions = self.next;
+    }
+
     fn inspect(&mut self, flow: &mut Flow, number: Option<u64>, reverse: bool, rules: &[Rule],
                counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-        counts.pop3_tx += self.next - flow.transactions;
-        flow.transactions = self.next;
+        self.account(&mut flow.transactions, counts);
         let hooks = rules.iter().any(|r| r.header.pop3 && r.hook().is_some());
         if hooks {
             self.inspect_hooks(flow, number, reverse, rules, counts, output)?;
             if number.is_none() { self.inspect_hooks(flow, number, !reverse, rules, counts, output)?; }
         }
         if self.retired.as_ref().is_some_and(|tx| tx.id + 1 < self.next) { self.retired = None; }
-        while self.queue.front().is_some_and(|tx| tx.complete || number.is_none()) {
+        // A fatal error closes both directions on the current packet.
+        while self.queue.front().is_some_and(|tx| tx.complete || self.stopped || number.is_none()) {
             let tx = self.queue.pop_front().unwrap();
             for rule in rules.iter().filter(|r| r.header.pop3 && r.hook().is_none()) {
                 if !rule.matches_pop3(flow, &tx, reverse) { continue }
@@ -246,8 +253,7 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
         if state.stopped { return }
         let limit = state.limit;
         stream.feed_record(flow.raw.as_deref(), dir, None, |data| state.feed(dir, data, limit));
-        counts.pop3_tx += state.next - flow.transactions;
-        flow.transactions = state.next;
+        state.account(&mut flow.transactions, counts);
     }
 }
 
@@ -266,6 +272,20 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_delivery_retains_transaction_ids_without_counting_new_requests() {
+        let mut state = State::default();
+        let mut counts = Stats::default();
+        let mut transactions = 0;
+        state.feed(0, b"NOOP\r\n", 1);
+        state.account(&mut transactions, &mut counts);
+        assert_eq!((transactions, counts.pop3_tx), (1, 1));
+        state.feed(0, b"NOOP\r\nNOOP\r\n", 1);
+        assert!(state.stopped);
+        state.account(&mut transactions, &mut counts);
+        assert_eq!((transactions, counts.pop3_tx), (2, 1));
+    }
 
     #[test]
     fn pipelined_multiline_and_error() {

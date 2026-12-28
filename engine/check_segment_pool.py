@@ -305,10 +305,24 @@ def application_windows(reference, rust, root):
         mail_acks = product(("file-data-depth-inspection", "smtp-data-rejected"),
                             (root / "app-16kb.yaml", root / "app-32kb.yaml", root / "app-128kb.yaml"),
                             (False,), (None, empty))
+        # A passive ACK can close a partial record before its own
+        # payload is inserted. Track holes even after negotiation ends.
+        negotiation = product(("ldap-starttls", "tcp-empty-sack", "pop3", "pop3-auth-01"),
+                              (root / "app-4kb.yaml",), (False,), (None, empty))
+        framed = product(("bug-2646-02", "bug-2769", "lua/lua-tlslib-02", "bug-5464-verdict-04",
+                          "tls/tls-sni-renegotiation-terminality", "tls/tls-bypass-missing-event",
+                          "tls-dual-match-sni-cert", "tcp-empty-sack", "pop3-02-bug-7709",
+                          "rdp-invalid-utf16", "output-eve-rdp-01", "rfb-max-8731-longname-span",
+                          "rfb-protocol-3.3", "tcp-fastopen-11-reject-syn-data"),
+                         (root / "app-8kb.yaml",), (False,), (None, empty))
+        transition = product(("tls/tls-bypass-missing-event", "tls-dual-match-sni-cert",
+                              "imap-starttls", "streamsize-fin-noack"),
+                             (root / "app-16kb.yaml",), (False,), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
                        final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc,
                        tails, clipped, missing, reopened, losses, lost_request,
-                       nfs_depth, nfs_gaps, nfs_calls, nfs_retire, mail_probe, mail_gaps, mail_acks)
+                       nfs_depth, nfs_gaps, nfs_calls, nfs_retire, mail_probe, mail_gaps, mail_acks,
+                       negotiation, framed, transition)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

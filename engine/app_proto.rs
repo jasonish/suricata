@@ -698,7 +698,8 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         }
     }
     if detection.current == app && (app == Tls && flow.tls.as_ref().is_some_and(|s| s.parser_failed()) ||
-            app == Rdp && flow.app_error.is_some() || app == Mqtt && flow.mqtt.as_ref().is_some_and(|s| s.stopped()) ||
+            matches!(app, Rdp | Ldap | Pop3) && flow.app_error.is_some() ||
+            app == Mqtt && flow.mqtt.as_ref().is_some_and(|s| s.stopped()) ||
             app == Smtp && flow.smtp.as_ref().is_some_and(|s| s.failed_before_request())) {
         // A fatal first record disables detection on subsequent packets.
         return

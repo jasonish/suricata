@@ -167,6 +167,7 @@ pub struct Stats {
     pub pgsql_tx: u64,
     pub rdp_flows: u64,
     pub rdp_errors: u64,
+    pub rdp_gaps: u64,
     pub rdp_tx: u64,
     pub rfb_flows: u64,
     pub rfb_tx: u64,
@@ -1359,7 +1360,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         if !stopped && !missing_peer && !late_probe && !reset_command &&
                 !flow.nfs.as_ref().is_some_and(|n| n.stopped || n.pending_at_depth()) &&
                 !flow.tls.as_ref().is_some_and(|t| t.parser_failed()) &&
-                !(flow.rdp.is_some() && flow.app_error.is_some()) &&
+                !(flow.app_error.is_some() && (flow.rdp.is_some() || flow.ldap.is_some() || flow.pop3.is_some())) &&
                 !flow.mqtt.as_ref().is_some_and(|s| s.stopped()) {
             flow.detection.count_pending(counts);
         }
@@ -2772,7 +2773,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // TLS track-only disables raw inspection but continues
                 // tracking the encrypted record stream and its ACKs.
                 let tracking = valid_transport && packet.proto == Protocol::Tcp && !flow.session.stopped[sender] &&
-                    (!flow.skip_payload || flow.tls.is_some() && !flow.bypassed);
+                    (!flow.skip_payload || crate::tls::track_encrypted(flow, &packet, sender, &mut counts));
                 let different = normalized.is_some() ||
                     stream_events.contains(StreamEvents::REASSEMBLY_OVERLAP_DIFFERENT_DATA);
                 let insert_failed = tracking && !budget.track_segment(flow, sender,
@@ -3170,7 +3171,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 flow.http2.as_ref().is_some_and(|s| s.upgrade_pending && !s.passive_drop) {
                             Inspection::finish(&mut control.hosts).flush_pair(flow, *reverse ^ inline,
                                 selected, replay.guess_tx, &mut counts, output)?;
-                            if flow.websocket.is_some() || flow.connect_pending {
+                            if flow.websocket.is_some() || flow.connect_pending || flow.pending_starttls().is_some() {
                                 // The upgrade also delivered a synthetic
                                 // packet in the opposite direction.
                                 crate::stream::segments::prune(flow, usize::from(!*reverse), &replay);
@@ -3933,7 +3934,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 // A rejected TCP state transition does not mark this
                 // packet as established for post-inspection pruning.
-                if !stream_drop && packet.proto == Protocol::Tcp {
+                if !stream_drop && packet.proto == Protocol::Tcp && !flow.invalid_fin &&
+                        !flow.invalid_handshake && !flow.invalid_reset(&packet, *reverse) {
                     crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
                 }
             }

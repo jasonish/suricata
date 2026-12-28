@@ -273,7 +273,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         state.inspect(flow, reverse, Some((counts.packets, hooks)), rules, counts, output)?;
         // Only a closing ACK in passive mode delivers the peer EOF
         // here. Inline and reset closures log on the timeout packet.
-        if !replay.inline && packet.header[13] & 4 == 0 && crate::frames::closes(flow, packet) {
+        // An incomplete record still waiting for its declared length
+        // must be delivered by the synthetic timeout instead.
+        if !replay.inline && packet.header[13] & 4 == 0 && crate::frames::closes(flow, packet) &&
+                flow.streams.iter().flatten().all(|s| s.pending().is_empty()) {
             state.log_transaction(flow, reverse, number, output)?;
         }
         state.deliver(flow, dir, number, updated && replay.inline, preview, rules, counts, output)?;

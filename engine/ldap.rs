@@ -585,7 +585,8 @@ impl State {
             // gets a synthetic stream end to flush partial transactions.
             // Give both directions a chance to inspect their remaining
             // frames before declaring an unanswered request final.
-            let last = self.response_eof || number.is_none() && reverse && flow.proto == Protocol::Tcp;
+            // A fatal TCP parse error also closes both directions.
+            let last = self.invalid || self.response_eof || number.is_none() && reverse && flow.proto == Protocol::Tcp;
             if !tx.logged && (tx.complete || last) {
                 output.ldap(Event { flow, number, reverse: false, tx, frame: None, rule: None })?;
                 tx.logged = true;

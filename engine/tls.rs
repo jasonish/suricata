@@ -450,7 +450,7 @@ pub struct Side {
     pub hello: Option<Box<HandshakeParams>>,
     pub version: u16,
     partial_version: u16,
-    partial_record: bool,
+    pub(crate) partial_progress: usize,
     pub record_complete: bool,
     pub alert: bool,
     phase: Phase,
@@ -656,7 +656,7 @@ impl State {
         // A partial record can live in the shared inline window. Bytes
         // tracked after parsing stops are no longer pending parser input.
         let side = &self.sides[dir];
-        let empty = side.stopped && side.data || !side.partial_record &&
+        let empty = side.stopped && side.data || side.partial_progress == 0 &&
             flow.streams[dir].as_ref().is_none_or(|s| s.pending().is_empty());
         if !self.inline && reset || empty && (!self.inline || flow.detection.side_complete(dir)) {
             self.packet_eof[dir] = true;
@@ -1132,6 +1132,13 @@ impl State {
         }
     }
 
+    fn gap_on_ack(&self, flow: &Flow, packet: &Packet, side: usize) -> bool {
+        let reset_after_fin = !self.inline && packet.header[13] & 0x16 == 0x14 &&
+            flow.flags[side] & 1 != 0 && self.sides[side].data;
+        (reset_after_fin || packet.header[13] & 0x16 == 0x10 && flow.flags[side] & 1 == 0) &&
+            self.can_report_gap(flow, side)
+    }
+
     fn can_report_gap(&self, flow: &Flow, dir: usize) -> bool {
         (!self.sides[dir].stopped || self.sides[dir].data) &&
             !flow.gap.contains(&true) && !self.parser_failed()
@@ -1139,7 +1146,16 @@ impl State {
 
     fn feed(&mut self, dir: usize, bytes: &[u8], rules: Selection<'_>) -> usize {
         let consumed = self.records(dir, bytes);
-        self.sides[dir].partial_record = consumed < bytes.len();
+        // The record parser retains a copy of the incomplete record.
+        // Reassembly can retire the header immediately. Application
+        // data streams through without waiting for the whole body.
+        let partial = &bytes[consumed..];
+        self.sides[dir].partial_progress = match partial.first() {
+            Some(23) => partial.len(),
+            Some(b) if b & 0x80 != 0 => partial.len().min(2),
+            Some(b) if b & 0x40 != 0 => partial.len().min(3),
+            _ => partial.len().min(5),
+        };
         if let Some(frames) = &mut self.frames {
             frames[dir].records(bytes, consumed, rules);
             if self.status == ParserStatus::InvalidRecord && self.sides[dir].version == 0 {
@@ -1418,8 +1434,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     }
     // Validate the stream being delivered, after inserting the current
     // segment. An earlier ACK can already confirm the newly exposed gap.
-    if packet.header[13] & 0x16 == 0x10 && flow.flags[side] & 1 == 0 &&
-            state.can_report_gap(flow, side) {
+    if state.gap_on_ack(flow, packet, side) {
         flow.streams[side].get_or_insert_with(|| Box::new(replay.budget.stream()));
         check_gap(&mut state, flow, side, ack, counts);
     }
@@ -1492,6 +1507,21 @@ pub fn inspect_pending(flow: &mut Flow, reverse: bool, rules: Selection<'_>, cou
     Ok(())
 }
 
+// Passive reassembly updates the peer before allocating a segment
+// for the current packet. Once raw inspection has stopped, a gap
+// ending TLS delivery also removes the last consumer of this payload.
+pub(crate) fn track_encrypted(flow: &mut Flow, packet: &Packet, sender: usize, counts: &mut Stats) -> bool {
+    if flow.bypassed || flow.app_error.is_some() { return false }
+    let Some(mut state) = flow.tls.take() else { return false };
+    let side = 1 - sender;
+    if !state.inline && !packet.payload.is_empty() && state.gap_on_ack(flow, packet, side) {
+        let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+        check_gap(&mut state, flow, side, Some(ack), counts);
+    }
+    flow.tls = Some(state);
+    flow.app_error.is_none()
+}
+
 fn check_gap(state: &mut State, flow: &mut Flow, dir: usize, ack: Option<u32>, counts: &mut Stats) {
     let Some(stream) = &mut flow.streams[dir] else { return };
     let last_ack = flow.progress[1 - dir].last_ack();
@@ -1499,9 +1529,11 @@ fn check_gap(state: &mut State, flow: &mut Flow, dir: usize, ack: Option<u32>, c
         flow.gap[dir] = true;
         counts.tls_gaps += 1;
         flow.parser_failure(counts, "tls");
-        // TLS cannot recover framing after a confirmed gap.
+        // TLS cannot recover framing after a confirmed gap. The
+        // opposite direction cannot complete its probe at EOF.
+        state.status = ParserStatus::Reported;
         for side in &mut state.sides { side.stopped = true; }
-        flow.streams = [None, None];
+        for side in flow.streams.iter_mut().flatten() { side.stop(); }
     }
 }
 
@@ -1633,7 +1665,7 @@ mod tests {
     fn timeout_progress_and_inspection_are_directional() {
         let flow = crate::legacy::tcp_flow(443);
         let mut state = State::default();
-        state.sides[1].partial_record = true;
+        state.sides[1].partial_progress = 1;
         state.timeout_guess(&flow, 0);
         state.timeout_guess(&flow, 1);
         assert_eq!(state.packet_eof, [true, false]);
@@ -1848,12 +1880,26 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_record_releases_only_the_header() {
+        let mut state = State::default();
+        let bytes = [21, 3, 3, 0, 2, 1, 0];
+        for len in 1..bytes.len() {
+            assert_eq!(state.feed(0, &bytes[..len], Default::default()), 0);
+            assert_eq!(state.sides[0].partial_progress, len.min(5));
+        }
+        assert_eq!(state.feed(0, &bytes, Default::default()), bytes.len());
+        assert_eq!(state.sides[0].partial_progress, 0);
+    }
+
+    #[test]
     fn split_encrypted_records_wait_for_the_body_in_frame_mode() {
         let mut state = State { frames: Some(Box::default()), ..State::default() };
         state.sides[1].random = Some(vec![0; 32]);
         let bytes = [23, 3, 3, 0, 2, 1, 2];
         assert_eq!(state.feed(1, &bytes[..6], Default::default()), 0);
+        assert_eq!(state.sides[1].partial_progress, 6);
         assert_eq!(state.feed(1, &bytes, Default::default()), 7);
+        assert_eq!(state.sides[1].partial_progress, 0);
         assert!(state.sides[1].data);
         assert!(!state.sides[1].stopped);
         assert_eq!(state.feed(1, &bytes, Default::default()), 7);

@@ -4920,3 +4920,22 @@ differing. Inline matched 263 packet alerts with no timeout alerts or
 timer differences. See `target/paired2610.log`. The reference, SV revisions,
 platform and release options are unchanged from the Linux compatibility
 report. The C reference was built without ASAN.
+
+### TLS record progress and TCP cleanup · 2026-12-27
+
+The v2644 pressure survey used both modes and seven caps from 4 to
+256 KiB with detection disabled on 1,469 captures. Compared with v2626,
+counter flags fell from 129 to 55 and record flags from 236 to 194.
+All verdict totals agreed. After excluding flow worker injection counts,
+timestamps and flow expiry reasons, 24 passive pairs still differ on
+counters and 14 on records. There were no such inline differences.
+
+The 730 focused SV cases passed, as did 72 cases covering LDAP, POP3 and
+protocol changes during follow-up. TLS, IMAP, LDAP and RFB frame checks
+matched 3,492 pairs and 490,393 records. v2646 matched 201 startup cases,
+2,488 pressure pairs with 1,306,328 records and the TCP counter suite.
+The ordinary 1,829-capture survey in each mode added no differences
+outside timers and IKE ordering. v2647 matched all 560 LDAP and POP3
+pairs with detection disabled or empty rules, including transaction
+accounting after failed delivery. All 44 additions to the pressure
+suite matched. Cargo tests passed (5,126) and Clippy passed.

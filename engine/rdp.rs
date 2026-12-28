@@ -164,16 +164,28 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
     // The RDP transaction parser stops after negotiation. The TCP
     // stream remains visible to frame rules and logging until close.
     let dir = usize::from(reverse);
+    let side = if replay.inline { dir } else { 1 - dir };
+    let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
+    if !settings.detect_only && flow.app_error.is_none() && packet.header[13] & 0x16 == 0x10 &&
+            flow.flags[side] & 1 == 0 && flow.streams[side].as_mut().is_some_and(|s|
+                s.delivery_gap(flow.raw.as_deref(), side, ack, flow.progress[1 - side].last_ack())) {
+        flow.gap[side] = true;
+        counts.rdp_gaps += 1;
+        if let Some(raw) = &mut flow.raw { raw.trigger(side); }
+        state.stopped = true;
+        return true
+    }
     if state.stopped && !replay.log_frames && !replay.budget.has_frame_rules() {
-        if let Some(stream) = &mut flow.streams[dir] { stream.release_cursor(); }
+        if let Some(stream) = &mut flow.streams[dir] {
+            if replay.inline || flow.app_error.is_some() { stream.release_cursor(); }
+            else { stream.track_tail(packet); }
+        }
         return false
     }
     let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
     if !settings.detect_only { stream.observe("rdp", replay, rules); }
     stream.accept(packet);
-    let side = if replay.inline { dir } else { 1 - dir };
     if let Some(stream) = &mut flow.streams[side] {
-        let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
         let before = flow.transactions;
         stream.feed(ack, |data| {
             if settings.detect_only {

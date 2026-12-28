@@ -597,14 +597,20 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // beyond the raw inspection cursor. It cannot delay the application
     // when no raw inspection was requested.
     let Some(mut edge) = flow.progress[dir].prune_edge(ack) else { return };
+    // Encryption can start in just one direction. The peer can
+    // still be waiting for a complete record before advancing.
+    // A tail tracker consumes contiguous data immediately, but an
+    // ACK on its own cannot advance it across uncaptured bytes.
+    let tail = !replay.inline && (encrypted || flow.rdp.is_some() || flow.rfb.is_some());
     if let Some(stream) = flow.streams[dir].as_ref()
-        .filter(|s| !encrypted && !s.stopped && !s.reached && !s.tail_only) {
+        .filter(|s| !s.stopped && !s.reached && (tail || !s.tail_only && !encrypted)) {
         if let Some(base) = stream.base_seq() {
             // The parser can retain a copy of an unfinished message
             // while the TCP segment descriptors are already reusable.
             let parsed = if let Some(http) = &flow.http { http.partial_progress(dir, stream.consumed) }
                 else if let Some(nfs) = &flow.nfs { nfs.file_progress(dir) }
                 else if let Some(smb) = &flow.smb { smb.file_progress(dir, stream.consumed) as usize }
+                else if let Some(tls) = &flow.tls { tls.sides[dir].partial_progress }
                 else if let Some(ssh) = &flow.ssh { ssh.sides[dir].partial_progress }
                 else { 0 };
             let progress = parsed.min(stream.pending_len(flow.raw.as_deref(), dir));

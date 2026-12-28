@@ -310,7 +310,10 @@ impl Stream {
         if let Some(source) = self.inline_source(raw, dir) {
             source.inline_edge(last_ack).is_some()
         } else {
-            ack.or_else(|| self.inline_edge(last_ack)).is_some_and(|end| self.acknowledged_gap(end))
+            // Framed protocols that cannot recover after a hole
+            // stop on the first ACK into it, even a partial ACK.
+            ack.or_else(|| self.inline_edge(last_ack)).is_some_and(|end|
+                self.acknowledged_gap(end) || self.partial_gap(end).is_some())
         }
     }
 
@@ -2005,6 +2008,18 @@ mod tests {
         }
         assert_eq!(messages, [vec![1, 2], vec![3]]);
         assert_eq!(budget.0.get(), 0);
+    }
+
+    #[test]
+    fn delivery_gap_starts_at_the_first_missing_byte() {
+        let mut stream = Budget::default().stream();
+        stream.expect(40);
+        assert!(!stream.delivery_gap(None, 0, Some(41), None));
+        stream.push(46, b"later");
+        assert!(!stream.delivery_gap(None, 0, Some(40), None));
+        assert!(stream.delivery_gap(None, 0, Some(41), None));
+        assert_eq!(stream.consumed, 1);
+        assert!(stream.pending().is_empty());
     }
 
     #[test]

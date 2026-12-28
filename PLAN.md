@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · TLS record progress and TCP cleanup
+
+- Deliver passive ACKs before discarding encrypted data. Preserve the
+  parser cursor across partial TLS, RDP, RFB and mail records. Count
+  successful requests separately from incomplete POP3 transaction IDs.
+- v2644 matched verdict totals on all 20,566 pressure pairs. The 55
+  counter flags include 24 passive pairs outside flow worker injection
+  totals. Follow-up v2647 matched 560 LDAP and POP3 pairs. Investigate
+  Fast Open and IMAP compression next.
+
 ### 2026-12-27 · SMTP gaps and truncated MIME attachments
 
 - v2637 stops SMTP delivery on the first ACK into a confirmed gap.

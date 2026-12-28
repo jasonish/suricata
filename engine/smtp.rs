@@ -1320,9 +1320,8 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                 // SMTP cannot reconstruct the current command or MIME
                 // part across a confirmed hole. A retransmission may
                 // still fill it until the peer acknowledges the gap.
-                if !state.stopped && (stream.delivery_gap(flow.raw.as_deref(), inspect, ack,
-                        flow.progress[1 - inspect].last_ack()) ||
-                        ack.and_then(|edge| stream.partial_gap(edge)).is_some()) {
+                if !state.stopped && stream.delivery_gap(flow.raw.as_deref(), inspect, ack,
+                        flow.progress[1 - inspect].last_ack()) {
                     flow.gap[inspect] = true;
                     gap = true;
                     state.stopped = true;
