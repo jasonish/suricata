@@ -13,7 +13,7 @@ The union of Cargo's dependency files for the four executables and embedding
 library identifies the local inputs. Paths are resolved before checking for
 references outside `engine/`, `rust/` and `etc/`. The only metadata exemptions are the validated archive revision stamp
 and Git's HEAD, current branch and packed refs in a development build.
-This excludes the old top-level `src/`. The Rust line count includes conditional code, comments,
+The former C engine lives on main. The Rust line count includes conditional code, comments,
 blank lines, tests in the selected source files and shared parser code.
 The C count includes headers and the XDP test file declared by the build
 script. The percentage describes local source inputs. It excludes third-party

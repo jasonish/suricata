@@ -33,7 +33,8 @@ to another machine. Local v-numbers identify comparison snapshots.
 
 - Target roughly 99% Rust. Rust owns `main`, clap parsing, configuration,
   lifecycle, packet and flow state, detection, transactions, output and shutdown.
-  Build from the root Cargo package. Keep the old engine available for reference.
+  Build from the root Cargo package. Use a separate checkout of main for
+  the C reference. Do not carry a second engine in this worktree.
 - Prefer safe Rust. Keep `#![forbid(unsafe_code)]` in the application. Extract
   reusable Rust logic from `rust/src/` behind native Rust interfaces. Remove
   dependencies on C globals, opaque pointers and registration callbacks as
@@ -95,7 +96,7 @@ a deliberately mismatched counter or association in its own test fixtures.
   state and counters. Use capture timestamps for offline expiry. Implement
   memory limits, eviction, timeout and shutdown reporting.
 - [x] Add fragment handling, tunnel context and ICMP error correlation with
-  existing transport flows. Consult `src/flow-hash.c`, `src/flow-manager.c`
+  existing transport flows. Consult main's `src/flow-hash.c`, `src/flow-manager.c`
   and the matching decoders. Include SV's `icmpv4-error-embedded-addr` and
   `icmpv4-error-embedded-ihl` when the TCP path is ready.
 
@@ -2369,7 +2370,7 @@ work includes runtime configuration, live capture and mixed rule order.
 The clean tree in `target/source.BQa94ReD` built all four optimized binaries,
 both embedding libraries and passed 4,757 tests. It excludes the legacy
 C application and the old Cargo templates. Removed 37 Autotools build
-inputs. Preserve legacy source in src/ for review. The baseline commit in
+inputs. At this checkpoint src/ was retained for review. The baseline in
 a separate checkout is still required to build a C reference. The historical
 CI and documentation references to configure need review.
 

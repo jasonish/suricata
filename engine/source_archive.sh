@@ -21,10 +21,10 @@ legacy = {
 with open(sys.argv[1], "wb") as f:
     for path in paths.split(b"\0"):
         # Include edits and new files, exclude local deletions and the
-        # historical C application and generated Rust build templates.
+        # generated Rust build templates.
         if not path or not os.path.lexists(path) or path in legacy:
             continue
-        if path.startswith((b"src/", b".clusterfuzzlite/", b".oss-scanner/")):
+        if path.startswith((b".clusterfuzzlite/", b".oss-scanner/")):
             continue
         if path.startswith(b"rust/") and path.endswith(b".in"):
             continue
