@@ -3057,7 +3057,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if udp &&
                         (flow.krb.is_some() || (probe && krb[0].accepts(flow) && crate::krb::probe(packet.payload, false))) {
-                    crate::krb::packet(flow, &packet, *reverse, krb[0].parse, &replay,
+                    blocked_message = crate::krb::packet(flow, input, krb[0].parse, &replay,
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if dcerpc && udp &&
                         (flow.dcerpc.is_some() || crate::dcerpc::probe(&packet)) {
@@ -3203,7 +3203,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if flow.websocket.is_some() {
                         crate::websocket::packet(flow.parser_input(), &packet, *reverse, &replay, rules, &mut counts, output)?;
                     } else if flow.krb.is_some() || (krb[1].accepts(flow) && crate::krb::probe(prefix, true)) {
-                        crate::krb::packet(flow.parser_input(), &packet, *reverse, krb[1].parse, &replay,
+                        blocked_message = crate::krb::packet(flow.parser_input(), input, krb[1].parse, &replay,
                             PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                     } else if !flow.ldap_tls && (flow.ldap.is_some() || ldap.detect(true, flow, prefix, *reverse)) {
                         crate::ldap::packet(flow.parser_input(), &packet, *reverse, &ldap, &replay, rules, &mut counts, output, None)?;

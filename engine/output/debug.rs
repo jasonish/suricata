@@ -107,7 +107,8 @@ impl Dump {
         writeln!(self, "FLOW Total Bytes:  {}", flow.bytes.iter().sum::<u64>())?;
         writeln!(self, "FLOW ACTION:       DROP: {}", yes(drop || flow.action == Some(Action::Drop) || flow.passive_drop))?;
         let encrypted = flow.ssh.as_ref().is_some_and(|ssh| ssh.detect_end);
-        let disabled = encrypted || (flow.proto == Protocol::Tcp && flow.app_error.is_some());
+        let disabled = encrypted || flow.proto == Protocol::Tcp &&
+            (flow.app_error.is_some() || flow.detection.failed());
         let skipped = encrypted || flow.skip_payload || flow.quic.as_ref().is_some_and(|q| q.skip_payload);
         writeln!(self, "FLOW PAYLOAD: {}, APP_LAYER: {}", yes(skipped), yes(disabled))?;
         let id = protocol(match flow.detection.current() {

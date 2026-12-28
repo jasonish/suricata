@@ -81,7 +81,7 @@ impl Protocol {
         Self::Message(App::Llmnr), Self::Dnp3, Self::Message(App::Snmp),
         Self::Message(App::Ntp), Self::Message(App::Dht), Self::Message(App::Dhcp),
         Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic), Self::Message(App::Sip),
-        Self::Smtp, Self::Imap,
+        Self::Message(App::Krb), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
 
@@ -240,7 +240,8 @@ impl Entry {
                     "app-layer-event" | "app-layer-state" | "dns.rrtype" | "dns.rcode" |
                     "dhcp.leasetime" | "dhcp.renewal_time" | "dhcp.rebinding_time" |
                     "ike.exchtype" | "ike.nonce_payload_length" | "ike.key_exchange_payload_length" |
-                    "ike.chosen_sa_attribute" => {
+                    "ike.chosen_sa_attribute" | "krb5_msg_type" | "krb5_err_code" |
+                    "krb5.ticket_encryption" => {
                         crate::rules::log_load(config, &format!(
                             "Warning: detect-parse: keyword '{key}' has not been tested for firewall rules"))?;
                     }
@@ -440,6 +441,7 @@ pub enum Message<'a> {
     Ike(&'a crate::ike::Transaction),
     Quic(u64, &'a crate::quic::Transaction),
     Sip(&'a crate::sip::Message),
+    Krb(&'a crate::krb::Transaction),
 }
 
 #[derive(Clone, Copy)]
@@ -503,7 +505,7 @@ impl Decision<'_> {
             output.firewall(Event { flow, packet, reverse, number: (!flow.firewall.stream_end).then_some(counts.packets), rule: self.rule,
                 default: self.default, hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
                 protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
-                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() {
+                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() || flow.krb.is_some() {
                     match flow.detection.current() {
                         App::Unknown if packet.proto == crate::decode::Protocol::Udp &&
                             !flow.firewall.skipped_udp_probe => Some(App::Failed.name()),
@@ -811,7 +813,7 @@ impl Firewall {
             (matches!(entry.hook, Hook::Packet { .. }) && (entry.policy.alert || entry.rule.tests_protocol() ||
                 entry.policy.block && entry.policy.scope == Scope::Packet)) ||
             matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal |
-                Protocol::DohStream | Protocol::Message(App::Sip), .. }));
+                Protocol::DohStream | Protocol::Message(App::Sip | App::Krb), .. }));
         let has_pre_flow = entries.iter().any(|e| matches!(e.hook, Hook::PreFlow));
         let pre_stream = entries.iter().any(|e| matches!(e.hook, Hook::PreStream)).then(||
             Policy::load(config, &["packet.pre-stream", "packet.default-policy", "default-policy"],
@@ -1077,6 +1079,12 @@ impl Firewall {
         self.packet(flow, packet, reverse, Some(wire), counts, output)
     }
 
+    pub(crate) fn message_groups(&self, flow: &Flow, app: App) -> [bool; 2] {
+        std::array::from_fn(|dir| self.entries.iter().any(|e| matches!(e.hook,
+            Hook::App { protocol: Protocol::Message(proto), dir: side, .. } if proto == app && side == dir) &&
+            e.rule.header.flow_matches(flow, dir == 1)))
+    }
+
     pub fn message(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
                    message: Message<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
         if flow.firewall.accepted || flow.firewall.skip_app { return Ok(false) }
@@ -1089,12 +1097,14 @@ impl Firewall {
             Message::Ike(tx) => (Protocol::Message(App::Ike), tx.id),
             Message::Quic(id, _) => (Protocol::Message(App::Quic), id),
             Message::Sip(tx) => (Protocol::Message(App::Sip), tx.id),
+            Message::Krb(tx) => (Protocol::Message(App::Krb), tx.id),
         };
         let dir = usize::from(reverse);
         // DNP3 can hand off a partial application fragment. Inspect the
         // available data at the initial hook and defer completion.
         let complete = !matches!(message, Message::Dnp3(tx) if !tx.done);
         if flow.firewall.hooks().accepted_tx == Some((protocol, id as usize)) { return Ok(false) }
+        let mut initial: Option<Decision<'_>> = None;
         for (step, name) in protocol.names(dir).iter().enumerate() {
             if step > 0 && !complete { break }
             let mut deferred = false;
@@ -1110,16 +1120,35 @@ impl Firewall {
                     Message::Ike(tx) => entry.rule.matches_ike(flow, tx, reverse),
                     Message::Quic(_, tx) => entry.rule.matches_quic(flow, tx, &[]),
                     Message::Sip(tx) => entry.rule.matches_sip(flow, tx, reverse),
+                    Message::Krb(tx) => entry.rule.matches_krb(flow, tx, reverse),
                     Message::Dnp3(tx) => entry.rule.matches_dnp3(flow, tx),
                 }
             });
             if deferred && entry.is_none() { continue }
             let hook = format!("{}:{name}", protocol.name());
             let (policy, rule) = entry.map_or((&self.defaults[&hook], &self.app_alert), |e| (&e.policy, &e.rule));
-            let decision = Decision { applied: false, policy, rule, hook, tx: Some(id as usize), message: Some(message), imap: None, default: entry.is_none() };
+            let mut decision = Decision { applied: false, policy, rule, hook, tx: Some(id as usize),
+                message: Some(message), imap: None, default: entry.is_none() };
+            if let Some(start) = initial.take() {
+                // An alerting completion default ranks before an explicit
+                // start rule. It closes the hook table before that alert
+                // reaches the logger. Two defaults retain progress order.
+                if start.default || !decision.default || !policy.alert {
+                    start.apply_verdict(flow, packet, reverse, counts, output, policy.block)?;
+                }
+            }
+            if step == 0 && complete && policy.scope == Scope::Hook {
+                rule.vars.apply(&mut flow.vars);
+                decision.applied = true;
+                initial = Some(decision);
+                continue
+            }
             if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
             if policy.scope == Scope::Tx { flow.firewall.hooks_mut().accepted_tx = Some((protocol, id as usize)); }
             if policy.scope != Scope::Hook { break }
+        }
+        if let Some(start) = initial {
+            return start.apply(flow, packet, reverse, counts, output)
         }
         Ok(false)
     }

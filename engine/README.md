@@ -1086,7 +1086,7 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   appearing in this report does not imply support in the packet driver.
   A secondary pass action can apply to a packet or a flow.
 - `firewall.rs` implements selected packet, DNS, mDNS, LLMNR, NTP,
-  SNMP, BitTorrent DHT, DHCP, TFTP, IKE, QUIC, SIP, DNP3, SSH, FTP
+  SNMP, BitTorrent DHT, DHCP, TFTP, IKE, QUIC, SIP, Kerberos, DNP3, SSH, FTP
   control and data, HTTP/1, HTTP/2, DoH2, IMAP, SMTP and TLS hooks. Offline replay
   supports --firewall or firewall.enabled with firewall.rule-path and
   firewall.rule-files. --firewall-rules-exclusive overrides that list.

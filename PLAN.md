@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Inspect Kerberos messages at firewall hooks
+
+- v2883 runs the firewall packet filter before the Kerberos request
+  and response hooks and preserves the inspection cursors at shutdown.
+  Log alerting completion defaults before earlier explicit accepts.
+  Include mixed default policies in the DNS, DHCP and SIP checks.
+- 682 profiles, 340 declarations, 786 selected SV cases, 5,181 unit
+  tests and strict Clippy passed. The next parser is EtherNet/IP.
+
 ### 2026-12-28 · Repeat flow ID comparisons with a fixed seed
 
 - Keep stock replay unchanged and use engine/survey.py --no-random

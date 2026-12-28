@@ -5982,3 +5982,17 @@ when the filter was combined with default application policies.
   log tests retain the build banner. Repeat from a clean checkout for
   release evidence. See target/repeat2880*.log, target/reps2880out.json
   and target/flow2879-*.log. All eight survey unit tests passed.
+
+### Inspect Kerberos messages at firewall hooks · 2026-12-28
+
+- Linux v2883 vs 1699232e2e with SV 4419875ec. check_message_hooks.py
+  matched 340 declarations, 212 rejections and diagnostics, 682
+  firewall policies, 23,873 EVE records, counters, policy reports
+  and 42,791,541 fast and debug log bytes. The Kerberos profiles
+  cover the synthetic UDP request from check_transport_modes.py,
+  three TCP captures, split messages, event and name buffers, packet
+  filters, reply fields, selective policies and inherited defaults.
+- The selected SV groups passed 786 cases with separate policy and
+  analysis checks. check_alert_debug.py passed 76 pairs and 128
+  application logs. All 5,181 Rust tests and strict Clippy passed.
+  See target/early2883-*.log and target/regroup2883.log.

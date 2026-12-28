@@ -4420,6 +4420,8 @@ impl Rule {
                     crate::quic::Field::UserAgent | crate::quic::Field::Cyu(_)), .. }) => Some(false),
                 Condition::Content(Content { buffer: Buffer::Ike(crate::ike::Buffer::Responder), .. }) => Some(true),
                 Condition::Nfs(crate::nfs::Field::Version(_) | crate::nfs::Field::Procedure(_)) => Some(false),
+                Condition::Content(Content { buffer: Buffer::Krb(_), .. }) |
+                Condition::Krb(crate::krb::Field::Ticket(_)) => Some(true),
                 Condition::Ike(test) => test.direction(),
                 _ => groups::buffer_direction(condition),
             };
@@ -4433,9 +4435,11 @@ impl Rule {
                 Condition::Dhcp(crate::dhcp::Field::Malformed | crate::dhcp::Field::Truncated) |
                 Condition::AnalysisTest("app-layer-event") => 0,
                 Condition::Ike(test) => test.progress(),
+                Condition::Krb(crate::krb::Field::Malformed | crate::krb::Field::Weak) |
                 Condition::Nfs(_) | Condition::Content(Content { buffer: Buffer::Nfs | Buffer::NfsName, .. }) |
                 Condition::QuicEvent(_) | Condition::SipEvent(_) | Condition::FrameSize(Buffer::Sip(_), _) |
                 Condition::Content(Content { buffer: Buffer::Ike(_) | Buffer::Quic(_) | Buffer::Sip(_), .. }) => 0,
+                Condition::Krb(_) | Condition::Content(Content { buffer: Buffer::Krb(_), .. }) |
                 Condition::Dhcp(crate::dhcp::Field::Seconds(..)) => 1,
                 Condition::Dns(_) | Condition::Datagram(_) | Condition::DnsAbsent(_) |
                 Condition::DatagramAbsent(_) | Condition::Content(Content {

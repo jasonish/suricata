@@ -10,10 +10,14 @@ import tempfile
 from audit_records import compare
 from check_application_records import counters, final
 from check_shipped_rules import BASE, TESTS
+from check_transport_modes import prepare
 
 
 STATES = ("request_started", "request_complete", "response_started", "response_complete")
 SAMPLES = [
+    ("krb5", "krb5-probing/krb.pcap"),
+    ("krb5", "krb5-krb5_msg_type/input.pcap"),
+    ("krb5", "krb5-request-frag-log/krb5-frag.pcap"),
     ("sip", "sip-body-frames/public-cloudshark-sip-s0.pcap"),
     ("sip", "sip-tcp-method/sip-tcp.pcap"),
     ("sip", "sip-tcp-options-update/input.pcap"),
@@ -34,6 +38,9 @@ SAMPLES = [
 
 def declarations(programs, root):
     fields = {
+        "krb5": ["flow:to_server", "flow:to_client", "krb5_msg_type:10", "krb5_err_code:0",
+                 "krb5.cname; bsize:>0", "krb5.sname; bsize:>0", "krb5.ticket_encryption:18",
+                 "app-layer-event:krb5.malformed_data", "app-layer-event:krb5.weak_encryption"],
         "sip": [*(f"sip.{field}; bsize:>0" for field in (
             "method", "uri", "protocol", "request_line", "response_line", "stat_code", "stat_msg",
             "to", "from", "user_agent", "via", "content_length", "content_type")),
@@ -114,7 +121,13 @@ def profiles(app):
         yield policy(app, actions), ""
     yield policy(app, phases=(1, 3)).replace(":request_complete", ":<request_complete").replace(
         ":response_complete", ":<response_complete"), ""
-    if app == "sip":
+    if app == "krb5":
+        for options in ({1: "krb5_msg_type:10", 3: "krb5_msg_type:11"},
+                        {1: "krb5_err_code:0", 3: "krb5_err_code:>0"},
+                        {3: "krb5.cname; bsize:>0"}, {3: "krb5.sname; bsize:>0"},
+                        {0: "app-layer-event:krb5.malformed_data", 2: "app-layer-event:krb5.weak_encryption"}):
+            yield policy(app, options=options), ""
+    elif app == "sip":
         for request, response in (("sip.method; bsize:>0", "sip.stat_code; bsize:>0"),
                                   ('sip.method; content:"OPTIONS"', "sip.stat_msg; bsize:>0"),
                                   ("sip.uri; bsize:>0", "sdp.media.media; bsize:>0")):
@@ -138,6 +151,11 @@ def profiles(app):
     else:
         for test in ("bsize:>0", 'pcre:"/^./"', 'content:"never.invalid"'):
             yield policy(app, options={1: f"{app}.queries.rrname; {test}"}), ""
+    if app in ("krb5", "dns", "dhcp", "sip"):
+        # A completion default that alerts can retire a start match
+        # before the explicit alert is delivered to the packet logger.
+        for phases in ((0,), (2,), (0, 2), (1, 3)):
+            yield policy(app, phases=phases), '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook", "alert"]\n'
     for settings in ('default-policy: ["accept:hook", "alert"]',
                      f'{app}:\n        default-policy: ["accept:hook", "alert"]',
                      f'{app}:\n        request-started: ["accept:hook"]\n'
@@ -198,7 +216,9 @@ def check(programs):
     root = Path(tempfile.mkdtemp(prefix="message-hooks.", dir="target")).resolve()
     print(root, flush=True)
     declarations(programs, root)
-    cases = ((capture, profile) for app, capture in SAMPLES for profile in profiles(app))
+    prepare(root)
+    samples = [*SAMPLES, ("krb5", root / "kdc-request.pcap")]
+    cases = ((capture, profile) for app, capture in samples for profile in profiles(app))
     check_profiles(programs, root, cases, "firewall")
 
 

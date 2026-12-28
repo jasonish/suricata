@@ -1,6 +1,6 @@
 //! Kerberos V5 over UDP and length-prefixed TCP. Each decoded KDC message
 //! has its own transaction ID. The last request type links an error to its request.
-use crate::{decode::{Packet, Protocol}, driver::{Replay, Sink, Stats}, flow::Flow,
+use crate::{decode::Protocol, driver::{MessagePacket, Replay, Sink, Stats}, flow::Flow,
     rules::{Action, Rule}, uint::{detect_match_uint, detect_parse_uint, detect_parse_uint_enum, DetectUintData}};
 use anyhow::{bail, Context, Result};
 use der_parser::{asn1_rs::FromDer, ber::Class, der::der_read_element_header};
@@ -113,10 +113,13 @@ pub struct State {
     closing: bool,
     needed: [usize; 2],
     updated: [bool; 2],
+    pending_inspection: [bool; 2],
     stopped: bool,
 }
 
 impl State {
+    pub(crate) fn unfinished(&self, dir: usize) -> bool { self.pending_inspection[dir] }
+
     pub(crate) fn guess(&self, id: u64) -> Option<(usize, &Transaction)> {
         crate::packet_tx::message(&self.pending, &self.retired, id, |tx| tx.id)
     }
@@ -262,8 +265,10 @@ pub struct Event<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, parse: bool, replay: &Replay,
-              mut packets: crate::driver::PacketRules<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn packet(flow: &mut Flow, input: MessagePacket, parse: bool, replay: &Replay,
+              mut packets: crate::driver::PacketRules<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let MessagePacket { packet, reverse, .. } = input;
+    let mut blocked = false;
     let tcp = flow.proto == Protocol::Tcp;
     let mut state = flow.krb.take().unwrap_or_else(|| {
         if tcp && replay.inline && parse { flow.detection.defer_counter(crate::app_proto::App::Krb); }
@@ -290,11 +295,33 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, parse: bool, repl
                 packets.capture(crate::app_proto::App::Krb, tx.id, || Ok(tx.metadata()))?;
             }
         }
-        state.inspect(flow, Some((dir, counts.packets)), packets.selected.rules, counts, output,
-            tcp && replay.guess_tx)?;
+        if let Some((fw, _, _)) = input.firewall.filter(|_| !state.pending[dir].is_empty()) {
+            // Keep the parser visible to protocol detection and packet
+            // policies while the message hooks borrow the completed PDUs.
+            let messages = std::mem::take(&mut state.pending[dir]);
+            flow.krb = Some(state);
+            for tx in &messages {
+                if input.blocked(flow, crate::firewall::Message::Krb(tx), counts, output)? {
+                    blocked = true;
+                    break
+                }
+            }
+            state = flow.krb.take().unwrap();
+            state.pending[dir] = messages;
+            if tcp {
+                // Packet scope skips transaction inspection altogether.
+                // Without rule groups on both sides, the last message
+                // advances only the sender's inspection cursor.
+                let paired = fw.message_groups(flow, crate::app_proto::App::Krb) == [true; 2];
+                state.pending_inspection = std::array::from_fn(|side|
+                    flow.firewall.skip_app || side != dir && !paired);
+            }
+        }
+        let rules = if blocked { &[] } else { packets.selected.rules };
+        state.inspect(flow, Some((dir, counts.packets)), rules, counts, output, tcp && replay.guess_tx)?;
     }
     flow.krb = Some(state);
-    Ok(())
+    Ok(blocked)
 }
 
 pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
