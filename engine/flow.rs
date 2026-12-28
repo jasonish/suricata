@@ -233,6 +233,7 @@ pub struct Flow {
     // client. Seeing that direction alone does not establish a flow.
     seen: [bool; 2],
     cached: bool,
+    had_payload: bool,
 }
 
 pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool {
@@ -383,7 +384,7 @@ impl Flow {
             proto: Protocol, [src, dst]: [IpAddr; 2], ports: [u16; 2]) -> Self {
         Flow {
             public_id,
-            rate: None, cached: false,
+            rate: None, cached: false, had_payload: false,
             id, interface: None, first_interface: None, last_packet: id, pending_tags: Vec::new(), detection: Default::default(), src, dst, context, proto, ports,
             kind: 0, code: 0, alert_limit: 15, app_alerts: Default::default(), packet_guess: None,
             start: time, end: time, link: 0, packet_time: time, timeout_time: time,
@@ -521,21 +522,47 @@ impl Flow {
         !self.packet_setup && (self.established() || self.session.previous == Some("closed"))
     }
 
-    pub fn state(&self) -> &'static str {
-        if self.bypassed { return "bypassed" }
-        if self.midstream.is_some() && self.tcp_state == "none" { return "new" }
+    fn flow_state(&self) -> FlowState {
+        if self.bypassed { return FlowState::Bypassed }
+        if self.midstream.is_some() && self.tcp_state == "none" { return FlowState::New }
         let [a, b] = self.flags;
         if self.proto == Protocol::Tcp {
-            if matches!(self.tcp_state, "syn_sent" | "syn_recv") { return "new" }
+            if matches!(self.tcp_state, "syn_sent" | "syn_recv") { return FlowState::New }
             if matches!(self.tcp_state, "closed" | "last_ack" | "time_wait") {
-                return "closed";
+                return FlowState::Closed;
             }
-            if self.session.asymmetric && self.tcp_state != "none" { return "established" }
+            if self.session.asymmetric && self.tcp_state != "none" { return FlowState::Established }
             if a & 0x10 == 0 || b & 0x10 == 0 {
-                return "new";
+                return FlowState::New;
             }
         }
-        if self.seen == [true; 2] { "established" } else { "new" }
+        if self.seen == [true; 2] { FlowState::Established } else { FlowState::New }
+    }
+
+    pub fn state(&self) -> &'static str {
+        match self.flow_state() {
+            FlowState::New => "new",
+            FlowState::Established => "established",
+            FlowState::Closed => "closed",
+            FlowState::Bypassed => "bypassed",
+        }
+    }
+}
+
+// Order matches the per-protocol timeout settings. Forced reuse has
+// separate idle thresholds and always leaves the exact boundary live.
+#[derive(Clone, Copy)]
+enum FlowState { New, Established, Closed, Bypassed }
+
+impl FlowState {
+    fn evictable(self, end: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+        let seconds = match self {
+            Self::New => 1,
+            Self::Established => 5,
+            Self::Closed => 3,
+            Self::Bypassed => 29,
+        };
+        now.timestamp() - end.timestamp() > seconds
     }
 }
 
@@ -967,13 +994,11 @@ impl Policy {
     }
 
     fn deadline(&self, flow: &Flow, emergency: bool) -> DateTime<Utc> {
-        let state = match flow.state() {
-            "established" => 1,
-            "bypassed" => 3,
-            "closed" => 2,
-            _ => 0,
-        };
-        let row = match flow.proto {
+        self.expires(flow.proto, flow.flow_state(), flow.end, emergency)
+    }
+
+    fn expires(&self, proto: Protocol, state: FlowState, end: DateTime<Utc>, emergency: bool) -> DateTime<Utc> {
+        let row = match proto {
             // FlowGetProtoMapping only assigns IP protocol 1 to
             // the ICMP row. ICMPv6 follows the default timeouts.
             Protocol::IpTunnel(_) | Protocol::Fragment(_) | Protocol::Other(_) | Protocol::Gre |
@@ -982,8 +1007,8 @@ impl Policy {
             Protocol::Udp => 2,
             Protocol::Icmp => 3,
         };
-        let seconds = self.timeouts[usize::from(emergency)][row][state];
-        flow.end + TimeDelta::seconds(seconds.into())
+        let seconds = self.timeouts[usize::from(emergency)][row][state as usize];
+        end + TimeDelta::seconds(seconds.into())
     }
 }
 
@@ -1001,7 +1026,7 @@ pub struct Table {
     // temporary full-table entry. Its key is always the active key.
     pending: Option<Flow>,
     cached: usize,
-    datagrams: compact::Datagrams,
+    compact: compact::Index,
     // Flow includes the per-protocol state. Keep it out of the index
     // nodes so rebalancing and lookup touch only keys and pointers.
     flows: BTreeMap<Key, Box<Flow>>,
@@ -1035,7 +1060,7 @@ impl Table {
         let reservation = policy.flow_memory.tracker();
         let sessions = sessions::Sessions::new(&policy.stream_memory);
         Self { local: Default::default(),
-            rows: maintenance::Rows::for_policy(&policy), retiring: Default::default(), policy, reservation, sessions, storage, pressure: Default::default(), active: None, pending: None, cached: 0, datagrams: Default::default(), flows: BTreeMap::new(), deadlines: BTreeSet::new(), total: 0, protocols: Default::default() }
+            rows: maintenance::Rows::for_policy(&policy), retiring: Default::default(), policy, reservation, sessions, storage, pressure: Default::default(), active: None, pending: None, cached: 0, compact: Default::default(), flows: BTreeMap::new(), deadlines: BTreeSet::new(), total: 0, protocols: Default::default() }
     }
 
     // Administrative lookups are infrequent. Read the owning table
@@ -1044,7 +1069,7 @@ impl Table {
     pub(crate) fn lookup_id(&self, id: u64) -> Option<serde_json::Value> {
         self.pending.iter().chain(self.flows.values().map(Box::as_ref)).find(|f| f.public_id == id)
             .map(|f| flow_stats(f.packets, f.bytes, f.start, f.end))
-            .or_else(|| self.datagrams.lookup_id(id))
+            .or_else(|| self.compact.lookup_id(id))
     }
 
     pub(crate) fn worker(policy: Policy) -> Self {
@@ -1069,41 +1094,62 @@ impl Table {
         // hands the rest to the recycler. Use the existing sparse index
         // for both passes, including compact and full entries in one row.
         self.deadlines.clear();
-        self.datagrams.deadlines.clear();
+        enum Work {
+            Full(Box<Flow>),
+            Compact(usize),
+        }
         let mut worker = 0;
         let mut recycler = 0;
-        let work = self.rows.extract(|key| {
-            let flow = self.flows.get(key)?;
-            let flush = pending(flow);
-            if flow.session.slot.allocated {
-                if flush || flow.session.segments.as_ref().is_some_and(|w| w.pending()) {
-                    worker += 1;
-                } else {
-                    recycler += 1;
+        let mut compact = self.compact.drain();
+        let mut work = self.rows.extract(|key| {
+            if let Some(flow) = self.flows.get(key) {
+                let flush = pending(flow);
+                if flow.session.slot.allocated {
+                    if flush || flow.session.segments.as_ref().is_some_and(|w| w.pending()) {
+                        worker += 1;
+                    } else {
+                        recycler += 1;
+                    }
                 }
+                return flush.then(|| Work::Full(self.flows.remove(key).unwrap()))
             }
-            flush.then(|| self.flows.remove(key).unwrap())
-        });
+            if key.proto != Protocol::Tcp { return None }
+            // An established session needs worker EOF even without data.
+            if let Some(index) = compact.pending(key) {
+                worker += 1;
+                Some(Work::Compact(index))
+            } else {
+                recycler += 1;
+                None
+            }
+        }).into_iter();
         self.sessions.drain(worker, recycler);
-        // Expand a compact datagram only as it leaves the table.
-        let records = work.into_iter().map(|flow| *flow).chain(self.rows.into_keys().map(move |key| {
+        let mut keys = self.rows.into_keys();
+        let records = std::iter::from_fn(move || {
+            if let Some(job) = work.next() {
+                return Some(match job {
+                    Work::Full(flow) => *flow,
+                    Work::Compact(index) => compact.take(index),
+                })
+            }
+            let key = keys.next()?;
             let mut flow = match self.flows.remove(&key) {
                 Some(flow) => *flow,
-                None => self.datagrams.remove(&key).expect("indexed datagram"),
+                None => compact.recycle(&key),
             };
             flow.recycle = true;
-            flow
-        }));
+            Some(flow)
+        });
         Ok((records, self.sessions.counters))
     }
 
     fn len(&self) -> usize {
-        self.flows.len() + self.datagrams.len() + usize::from(self.pending.is_some())
+        self.flows.len() + self.compact.len() + usize::from(self.pending.is_some())
     }
 
     fn due(&mut self, time: DateTime<Utc>) -> bool {
         self.index_pending();
-        let compact_due = self.datagrams.due(time);
+        let compact_due = self.compact.due(time);
         // Each index entry is a lower bound. Restore the true minimum
         // before merging the two indexes, including after a clock jump.
         while let Some(&(at, key)) = self.deadlines.first() {
@@ -1120,7 +1166,7 @@ impl Table {
 
     fn first(&mut self) -> Option<(DateTime<Utc>, Key)> {
         self.index_pending();
-        self.deadlines.first().copied().into_iter().chain(self.datagrams.first()).min()
+        self.deadlines.first().copied().into_iter().chain(self.compact.first()).min()
     }
 
     fn detach_full(&mut self, key: &Key) -> Option<Box<Flow>> {
@@ -1135,7 +1181,7 @@ impl Table {
         let mut flow = if let Some(f) = self.detach_full(key) {
             *f
         } else {
-            self.datagrams.remove(key)?
+            self.compact.remove(key)?
         };
         // A lookup can expire its own flow between manager sweeps. It
         // uses the worker cache even if there is no pending reassembly.
@@ -1183,7 +1229,7 @@ impl Table {
                 self.deadlines.remove(&(flow.scheduled, *member));
                 compact::Timeout::from_full(member, flow)
             } else {
-                let Some(timeout) = self.datagrams.detach(member, time) else { return false };
+                let Some(timeout) = self.compact.detach(member, time) else { return false };
                 timeout
             };
             if self.active == Some(*member) { self.active = None; }
@@ -1211,6 +1257,7 @@ impl Table {
     pub fn defer_reuse(&mut self, p: &Packet) -> bool {
         if p.proto != Protocol::Tcp || p.header[13] & 0x17 != 2 { return false }
         let key = Key::new(p, self.policy.vlan, self.policy.recursion);
+        if self.compact.tcp != 0 { self.prepare(&key); }
         let Some(prior) = self.flows.get(&key) else { return false };
         let same_dir = (prior.src, prior.ports[0]) == (p.src, p.ports[0]);
         let seq = u32::from_be_bytes(p.header[4..8].try_into().unwrap());
@@ -1366,6 +1413,10 @@ impl Table {
         flow.timeout_time = time;
         flow.last_packet = id;
         flow.app_alerts.reset();
+        if p.proto == Protocol::Tcp && !p.payload.is_empty() {
+            flow.had_payload = true;
+        }
+        if !temporary && flow.had_payload { self.active = None; }
         flow.packets[dir] += 1;
         if let (Some(policy), Some(rate)) = (self.policy.rate, &mut flow.rate) {
             rate.update(policy, dir, time.timestamp(), size as u64);
@@ -1736,7 +1787,7 @@ mod tests {
                 table.track(&make(i), at(102 + i64::from(i / 480) * 10), 961, 60).unwrap();
             }
             table.settle();
-            assert_eq!((table.flows.len(), table.datagrams.len()), (320, 640));
+            assert_eq!((table.flows.len(), table.compact.len()), (320, 640));
         }
         // Compute the expected order without either of the two timeout
         // indexes. Both protocols have a 30-second new-flow timeout.
@@ -1762,9 +1813,9 @@ mod tests {
             assert_eq!(managed.len(), direct.len());
             assert!(managed.retiring.is_empty());
             assert_eq!(managed.deadlines, direct.deadlines);
-            assert_eq!(managed.datagrams.len(), direct.datagrams.len());
-            assert!(managed.datagrams.deadlines == direct.datagrams.deadlines);
-            assert_eq!(managed.datagrams.deadlines.len(), managed.datagrams.len());
+            assert_eq!(managed.compact.len(), direct.compact.len());
+            assert!(managed.compact.deadlines == direct.compact.deadlines);
+            assert_eq!(managed.compact.deadlines.len(), managed.compact.len());
         }
         assert_eq!(managed.len(), 0);
     }
@@ -1791,7 +1842,7 @@ mod tests {
             }
         }
         table.settle();
-        assert_eq!(table.datagrams.len(), 48);
+        assert_eq!(table.compact.len(), 48);
         for (pass, mut wanted) in expected.into_iter().enumerate() {
             wanted.sort_unstable();
             let time = at(130 + pass as i64);
@@ -1824,7 +1875,7 @@ mod tests {
             expected.push((flow.public_id as u32 % 5, std::cmp::Reverse(id)));
         }
         expected.sort_unstable();
-        assert_eq!(table.datagrams.len(), 15);
+        assert_eq!(table.compact.len(), 15);
         let actual: Vec<_> = table.into_flows().map(|f| {
             assert!(f.recycle);
             assert_eq!(f.vars.named().bits.contains("hold"), f.id % 2 == 0);
@@ -2324,7 +2375,7 @@ mod tests {
             assert_eq!(f.state(), "new");
             assert_eq!(f.deadline, at(30 + i));
             table.usage();
-            assert_eq!(table.datagrams.len(), 1);
+            assert_eq!(table.compact.len(), 1);
         }
         p.ports.reverse();
         std::mem::swap(&mut p.src, &mut p.dst);
@@ -2365,7 +2416,7 @@ mod tests {
             for i in 6..=10 {
                 table.track(&first, at(i), 3, 42).unwrap();
             }
-            assert_eq!((table.datagrams.len(), table.deadlines.len()), (1, 1));
+            assert_eq!((table.compact.len(), table.deadlines.len()), (1, 1));
             assert_eq!(table.deadlines.first().unwrap().0, at(30));
             if sweep {
                 assert!(table.expire_matching(&first, at(30)).is_none());
@@ -2450,7 +2501,7 @@ mod tests {
         f.macs = macs::Set::new(&crate::memory::Pool::new(128), 128);
         f.observe_macs(&mut ethernet, false, 128 - macs::BASE);
         table.track(&second, start, 12, 43).unwrap();
-        assert_eq!(table.datagrams.len(), 1);
+        assert_eq!(table.compact.len(), 1);
         let (stored, _) = table.carrier(&first).unwrap();
         assert!(stored.start_carry && stored.end_carry && stored.packet_carry);
         assert_eq!(stored.packet_vlan.as_deref(), Some(&[23][..]));
@@ -2470,12 +2521,12 @@ mod tests {
         assert_eq!(f.state(), "established");
         f.vars.named_mut().bits.insert("kept".into());
         table.track(&second, later, 14, 42).unwrap();
-        assert_eq!(table.datagrams.len(), 0);
+        assert_eq!(table.compact.len(), 0);
         let (f, reverse) = table.carrier(&first).unwrap();
         assert!(!reverse && f.vars.named().bits.contains("kept"));
         assert_eq!(f.packets, [1, 1]);
         assert_eq!(table.total, 2);
-        assert_eq!(table.datagrams.len(), 1);
+        assert_eq!(table.compact.len(), 1);
         let mut ids = table.into_flows().map(|f| f.id).collect::<Vec<_>>();
         ids.sort_unstable();
         assert_eq!(ids, [11, 12]);
@@ -2493,7 +2544,7 @@ mod tests {
             table.track(p, at(0), i as u64 + 1, 41 + i).unwrap().unwrap();
         }
         table.usage();
-        assert_eq!(table.datagrams.len(), 4);
+        assert_eq!(table.compact.len(), 4);
         // Promoting an interior slot moves another pair into its place.
         let (f, _) = table.track(&packets[1], at(3), 5, 55).unwrap().unwrap();
         f.vars.named_mut().bits.insert("held".into());
@@ -2503,7 +2554,7 @@ mod tests {
             assert!(!f.vars.named().bits.contains("held"));
         }
         table.usage();
-        assert_eq!((table.len(), table.datagrams.len(), table.datagrams.deadlines.len()), (4, 3, 3));
+        assert_eq!((table.len(), table.compact.len(), table.compact.deadlines.len()), (4, 3, 3));
         assert_eq!(table.expire(at(30)).unwrap().id, 1);
         assert!(table.expire(at(31)).is_none());
         let promoted = table.expire(at(33)).unwrap();
@@ -2554,7 +2605,7 @@ mod tests {
                     let (flow, _) = table.track(&p, at(5), 3, 0).unwrap().unwrap();
                     flow.vars.named_mut().bits.insert("held".into());
                     assert_eq!(table.usage().0, base);
-                    assert_eq!((table.flows.len(), table.datagrams.len()), (1, 0));
+                    assert_eq!((table.flows.len(), table.compact.len()), (1, 0));
                     let flow = table.expire(at(35)).unwrap();
                     assert!(flow.vars.named().bits.contains("held"));
                     flow
@@ -2581,7 +2632,7 @@ mod tests {
             }
             assert_eq!(table.usage(), baseline);
         }
-        assert_eq!((table.cached, table.datagrams.len(), table.deadlines.len()), (2, 0, 2));
+        assert_eq!((table.cached, table.compact.len(), table.deadlines.len()), (2, 0, 2));
         let (flow, _) = table.carrier(&packets[0]).unwrap();
         assert!(flow.stays_cached());
         flow.vars.named_mut().bits.insert("active".into());
@@ -2610,7 +2661,7 @@ mod tests {
             assert!(table.reserve(&p, time).unwrap().is_none());
             table.track(&p, time, i.into(), 42).unwrap().unwrap();
         }
-        assert_eq!((table.cached, table.datagrams.len(), table.deadlines.len()), (0, 1, 1));
+        assert_eq!((table.cached, table.compact.len(), table.deadlines.len()), (0, 1, 1));
         assert!(table.full());
         assert!(table.into_flows().all(|f| f.packets == [8, 0]));
     }
@@ -2623,7 +2674,7 @@ mod tests {
         let other = Packet { ports: [4001, 53], ..p };
         table.track(&p, start, 1, 42).unwrap();
         table.track(&other, start, 2, 42).unwrap();
-        assert_eq!(table.datagrams.len(), 1);
+        assert_eq!(table.compact.len(), 1);
         let error = Packet {
             proto: Protocol::Icmp, ports: [0; 2], src: p.dst, dst: p.src,
             header: &[3, 3, 0, 0, 0, 0, 0, 0],

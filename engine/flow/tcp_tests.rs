@@ -45,6 +45,99 @@ impl Conversation {
 }
 
 #[test]
+fn compact_handshake_preserves_sequences_and_session_ownership() {
+    let mut c = Conversation::new(&[]);
+    c.send(0, 100, 0, 2);
+    c.table.settle();
+    assert_eq!((c.table.flows.len(), c.table.compact.tcp), (0, 1));
+    c.send(1, 500, 101, 18);
+    c.table.settle();
+    assert_eq!(c.table.compact.tcp, 1);
+    let f = c.send(0, 101, 501, 16);
+    assert_eq!(f.tcp_state, "established");
+    let public = f.public_id;
+    c.table.settle();
+    assert_eq!((c.table.flows.len(), c.table.compact.tcp), (0, 1));
+    let f = c.data(0, 101, 501, 24, b"hello");
+    assert_eq!((f.id, f.public_id, f.packets), (1, public, [3, 1]));
+    assert_eq!(f.progress[0].next_seq(), Some(106));
+    assert_eq!(f.progress[1].isn(), Some(500));
+    c.table.settle();
+    assert_eq!((c.table.flows.len(), c.table.compact.tcp), (1, 0));
+    assert_eq!(c.table.total, 1);
+    assert_eq!(c.table.session_counts().reused, 0);
+}
+
+#[test]
+fn compact_tcp_obeys_state_specific_emergency_timeouts() {
+    for (state, idle, deadline) in [("new", 1, 7), ("established", 5, 8), ("closed", 3, 9)] {
+        let mut c = Conversation::new(&[("flow.hash-size", "1"), ("flow.prealloc", "0"),
+            ("flow.memcap", "360"), ("flow-timeouts.tcp.emergency-new", "7"),
+            ("flow-timeouts.tcp.emergency-established", "8"), ("flow-timeouts.tcp.emergency-closed", "9")]);
+        match state {
+            "new" => { c.send(0, 100, 0, 2); }
+            "established" => c.handshake(100, 500),
+            _ => {
+                c.send(0, 100, 0, 2);
+                c.send(1, 0, 101, 20);
+            }
+        }
+        c.table.settle();
+        assert_eq!(c.table.compact.tcp, 1);
+        let (_, key) = c.table.compact.first().unwrap();
+        let at = |s| DateTime::UNIX_EPOCH + TimeDelta::seconds(s);
+        assert!(!c.table.compact.evictable(&key, at(idle)));
+        assert!(c.table.compact.evictable(&key, at(idle + 1)));
+        assert!(c.table.reserve(&super::tests::packet(), at(0)).is_err());
+        assert_eq!(c.table.emergencies(), (1, 0));
+        assert!(c.table.expire(at(deadline - 1)).is_none());
+        let flow = c.table.expire(at(deadline)).unwrap();
+        assert_eq!((flow.state(), flow.reason, flow.recycle), (state, "timeout", state != "established"));
+        assert_eq!(c.table.compact.tcp, 0);
+    }
+}
+
+#[test]
+fn compact_established_session_precedes_newer_recycled_tuples() {
+    let mut c = Conversation::new(&[("flow.hash-size", "1")]);
+    c.handshake(100, 500);
+    c.table.settle();
+    let mut udp = super::tests::packet();
+    udp.ports[0] += 5;
+    c.table.track(&udp, DateTime::UNIX_EPOCH, 4, 52).unwrap();
+    let next = crate::legacy::tcp_frame(81, 0, 3333, 0, 2, b"");
+    let p = Packet::decode(101, &next, false).unwrap();
+    c.table.track(&p, DateTime::UNIX_EPOCH, 5, next.len()).unwrap();
+    c.table.settle();
+    assert_eq!((c.table.compact.tcp, c.table.compact.len()), (2, 3));
+    let (end, _) = c.table.shutdown(Flow::needs_reassembly).unwrap();
+    let result = end.map(|f| (f.id, f.recycle)).collect::<Vec<_>>();
+    assert_eq!(result, [(1, false), (5, true), (4, true)]);
+}
+
+#[test]
+fn compact_closed_session_can_be_reused_before_shutdown() {
+    let mut c = Conversation::new(&[]);
+    c.send(0, 1111, 0, 2);
+    assert_eq!(c.send(1, 0, 1112, 20).tcp_state, "closed");
+    c.table.settle();
+    assert_eq!(c.table.compact.tcp, 1);
+    let frame = crate::legacy::tcp_frame(80, 0, 3333, 0, 2, b"");
+    let retry = Packet::decode(101, &frame, false).unwrap();
+    assert!(c.table.defer_reuse(&retry));
+    assert_eq!(c.table.compact.tcp, 0);
+    assert_eq!(c.track(&frame).id, 3);
+    let prior = c.table.local_timeout().unwrap();
+    assert_eq!((prior.id, prior.reason, prior.packets), (1, "tcp_reuse", [1, 1]));
+    c.table.settle();
+    assert_eq!(c.table.compact.tcp, 1);
+    let (mut end, _) = c.table.shutdown(Flow::needs_reassembly).unwrap();
+    let last = end.next().unwrap();
+    assert_eq!((last.id, last.packets, last.recycle), (3, [1, 0], true));
+    assert!(end.next().is_none());
+}
+
+#[test]
 fn one_octet_keepalive_is_not_a_new_stream_byte() {
     let mut c = Conversation::new(&[]);
     c.handshake(100, 500);

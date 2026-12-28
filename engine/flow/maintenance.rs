@@ -103,7 +103,7 @@ pub(crate) const BATCH: usize = 256;
 
 type Deadline = (DateTime<Utc>, Key);
 
-/// Pop a bounded batch in global deadline order. Compact datagram keys
+/// Pop a bounded batch in global deadline order. Compact flow keys
 /// expand only for due entries, preserving the compact table's memory cap.
 fn select(full: &mut BTreeSet<Deadline>, compact: &mut compact::Deadlines, now: DateTime<Utc>) -> Vec<Deadline> {
     let mut due = Vec::new();
@@ -134,7 +134,7 @@ impl Table {
     // Row lookups, memory pressure and EOF still check expiry directly.
     pub(crate) fn manager_boundary(&mut self, received: u64) -> bool {
         let pool = self.policy.max_pending_packets;
-        let compact = self.flows.len() == self.cached && self.datagrams.len() != 0;
+        let compact = self.flows.len() == self.cached && self.compact.tcp == 0 && self.compact.len() != 0;
         let interval = if compact { 4 * BATCH } else { BATCH };
         let poll = pool.min(interval as u64);
         if self.pressure.emergency {
@@ -185,7 +185,7 @@ impl Table {
                 self.rows.check(index, |key| {
                     let due = match self.flows.get(key) {
                         Some(flow) => flow.deadline <= time,
-                        None => self.datagrams.expired(key, time),
+                        None => self.compact.expired(key, time),
                     };
                     if due { self.retiring.push_back(*key); }
                     due
@@ -214,13 +214,13 @@ impl Table {
         }
         if !self.due(time) { return Ok(None) }
         let mut full = std::mem::take(&mut self.deadlines);
-        let mut compact = std::mem::take(&mut self.datagrams.deadlines);
+        let mut compact = std::mem::take(&mut self.compact.deadlines);
         let (full, compact, mut due) = self.policy.managers.process(move || {
             let due = select(&mut full, &mut compact, time);
             (full, compact, due)
         })?;
         self.deadlines = full;
-        self.datagrams.deadlines = compact;
+        self.compact.deadlines = compact;
         // Active flows extend deadlines lazily. An updated deadline
         // beyond the batch belongs back in the index, even if already
         // due. Within this batch restore the actual delivery order.
@@ -233,7 +233,7 @@ impl Table {
                 item.0 = flow.deadline;
                 if *item > last { self.deadlines.insert(*item); }
             } else {
-                self.datagrams.reconcile(item, last);
+                self.compact.reconcile(item, last);
             }
             changed |= before != item.0;
             *item <= last

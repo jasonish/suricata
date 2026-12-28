@@ -166,7 +166,11 @@ impl Table {
     }
 
     pub fn usage(&mut self) -> (usize, usize) {
-        self.settle();
+        // Keep one full TCP tuple across consecutive handshake packets.
+        // Returning a borrowed tuple still closes its index slot now.
+        if self.pending.is_some() || self.active.as_ref().is_some_and(|k| k.proto == Protocol::Udp) {
+            self.settle();
+        }
         let cap = self.policy.current_capacity();
         let floor = cap.hash + cap.prealloc * cap.slot;
         let storage = self.storage_usage();
@@ -245,7 +249,7 @@ impl Table {
             f.scheduled = f.deadline;
             self.deadlines.insert((f.scheduled, key));
         }
-        self.datagrams.refresh(&self.policy, on);
+        self.compact.refresh(&self.policy, on);
     }
 
     // FlowManager counts consecutive work units above the configured
@@ -304,15 +308,9 @@ impl Table {
             }
             let Some(key) = self.rows.head(index) else { continue };
             let eligible = if let Some(flow) = self.flows.get(&key) {
-                let seconds = match flow.state() {
-                    "new" => 1,
-                    "established" => 5,
-                    "closed" => 3,
-                    _ => 29,
-                };
-                now.timestamp() - flow.end.timestamp() > seconds
+                flow.flow_state().evictable(flow.end, now)
             } else {
-                self.datagrams.evictable(&key, now)
+                self.compact.evictable(&key, now)
             };
             if eligible {
                 self.pressure.admission.evaluated += u64::from(tried);

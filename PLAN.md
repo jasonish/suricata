@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Compact IPv4 TCP sessions without payload
+
+- v2681 preserves session, sequence and timeout state across compact
+  storage. Use the original full path for payload, outstanding segments,
+  gaps and application work. 5,141 tests and Clippy passed. The 40,000
+  session peak fell from 94,712 to 54,472 KiB on established TCP.
+  Throughput remains below C on the stats-only loads.
+
 ### 2026-12-27 · Charge the same flow slot across transports
 
 - v2675 uses one reference slot per flow through promotion, reuse and

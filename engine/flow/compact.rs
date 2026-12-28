@@ -1,4 +1,4 @@
-//! Keep plain IPv4 datagrams in a smaller record between deliveries.
+//! Keep plain IPv4 UDP and data-free TCP in smaller records between deliveries.
 //! Promote on lookup so the packet, rule and output paths always see a
 //! normal flow. A flow with parser, variable or firewall state stays live
 //! in the full table. The compact key sorts in the same order as Key.
@@ -6,26 +6,71 @@ use super::*;
 use std::net::Ipv4Addr;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct Pair([(Ipv4Addr, u16); 2]);
+pub(super) struct Pair(Protocol, [(Ipv4Addr, u16); 2]);
 
 impl Pair {
     fn from_key(key: &Key) -> Option<Self> {
-        if key.proto != Protocol::Udp || key.context != KeyContext::default() ||
+        if !matches!(key.proto, Protocol::Udp | Protocol::Tcp) || key.context != KeyContext::default() ||
                 key.identifier.is_some() || key.spi.is_some() { return None }
         let [(IpAddr::V4(a), first), (IpAddr::V4(b), second)] = key.endpoints else { return None };
-        Some(Self([(a, first), (b, second)]))
+        Some(Self(key.proto, [(a, first), (b, second)]))
     }
 
     pub(super) fn key(self) -> Key {
         Key {
-            context: KeyContext::default(), proto: Protocol::Udp,
-            endpoints: self.0.map(|(ip, port)| (IpAddr::V4(ip), port)),
+            context: KeyContext::default(), proto: self.0,
+            endpoints: self.1.map(|(ip, port)| (IpAddr::V4(ip), port)),
             request: 0, identifier: None, spi: None,
         }
     }
 }
 
-struct Datagram {
+// Data-free TCP connections still need exact sequence and window
+// state for the first data packet, retransmits and tuple reuse.
+struct Tcp {
+    session: crate::stream_events::Session,
+    progress: [crate::stream_size::Progress; 2],
+    state: &'static str,
+    flags: [u8; 2],
+    timestamps: [Option<u32>; 2],
+    client_seq: Option<u32>,
+    syn_ack: Option<u32>,
+    invalid_fin: bool,
+    invalid_handshake: bool,
+    first: bool,
+    setup: bool,
+    flush: bool,
+}
+
+impl Tcp {
+    fn pack(f: &mut Flow) -> Box<Self> {
+        Box::new(Self {
+            flush: f.needs_reassembly(),
+            session: std::mem::take(&mut f.session), progress: std::mem::take(&mut f.progress),
+            state: f.tcp_state, flags: f.flags, timestamps: f.timestamps, client_seq: f.client_seq,
+            syn_ack: f.syn_ack, invalid_fin: f.invalid_fin, invalid_handshake: f.invalid_handshake,
+            first: f.first_stream_packet, setup: f.packet_setup,
+        })
+    }
+
+    fn restore(self, f: &mut Flow) {
+        f.session = self.session;
+        f.progress = self.progress;
+        f.tcp_state = self.state;
+        f.flags = self.flags;
+        f.timestamps = self.timestamps;
+        f.client_seq = self.client_seq;
+        f.syn_ack = self.syn_ack;
+        f.invalid_fin = self.invalid_fin;
+        f.invalid_handshake = self.invalid_handshake;
+        f.first_stream_packet = self.first;
+        f.packet_setup = self.setup;
+    }
+}
+
+struct Record {
+    state: FlowState,
+    tcp: Option<Box<Tcp>>,
     id: u64,
     public_id: u64,
     last_packet: u64,
@@ -52,11 +97,13 @@ struct Datagram {
     detection: crate::app_proto::Detection,
 }
 
-impl Datagram {
+impl Record {
     fn pack(pair: Pair, f: &mut Flow) -> Self {
         Self {
+            state: f.flow_state(),
+            tcp: (f.proto == Protocol::Tcp).then(|| Tcp::pack(f)),
             id: f.id, public_id: f.public_id, last_packet: f.last_packet,
-            reverse: (IpAddr::V4(pair.0[0].0), pair.0[0].1) != (f.src, f.ports[0]),
+            reverse: (IpAddr::V4(pair.1[0].0), pair.1[0].1) != (f.src, f.ports[0]),
             alerted: f.alerted, alert_limit: f.alert_limit, seen: f.seen, kind: f.kind, code: f.code,
             start_carry: f.start_carry, end_carry: f.end_carry, packet_carry: f.packet_carry,
             packet_vlan: f.packet_vlan.take(),
@@ -68,11 +115,12 @@ impl Datagram {
 
     #[inline]
     fn expand(self, pair: Pair) -> Flow {
-        let mut endpoints = pair.0;
+        let mut endpoints = pair.1;
         if self.reverse { endpoints.swap(0, 1); }
         let [(src, sp), (dst, dp)] = endpoints;
         let mut f = Flow::init(self.id, self.public_id, self.start, Context::default(),
-            Protocol::Udp, [src.into(), dst.into()], [sp, dp]);
+            pair.0, [src.into(), dst.into()], [sp, dp]);
+        if let Some(tcp) = self.tcp { tcp.restore(&mut f); }
         f.last_packet = self.last_packet;
         f.alerted = self.alerted;
         f.alert_limit = self.alert_limit;
@@ -98,7 +146,20 @@ impl Datagram {
 }
 
 pub(super) fn eligible(f: &Flow) -> bool {
-    f.proto == Protocol::Udp && f.context == Context::default() &&
+    if f.proto == Protocol::Tcp {
+        if f.had_payload || !f.session.slot.allocated || f.tcp_state == "none" ||
+                f.session.segments.is_some() || f.midstream.is_some() || f.awaiting_payload ||
+                f.gap != [false; 2] || f.gap_count != [0; 2] || f.urgent.is_some() ||
+                f.reassembly_error.is_some() || f.parser_failed || f.packet_guess.is_some() ||
+                f.packet_action.is_some() || f.ftp.is_some() || f.smtp.is_some() || f.smb.is_some() ||
+                f.mqtt.is_some() || f.pgsql.is_some() || f.rdp.is_some() || f.rfb.is_some() ||
+                f.modbus.is_some() || f.dnp3.is_some() || f.imap.is_some() || f.websocket.is_some() ||
+                f.telnet.is_some() || f.pop3.is_some() || f.ssh.is_some() || f.tls.is_some() ||
+                f.http.is_some() || f.http2.is_some() || f.connect_h2.is_some() || f.tunnel ||
+                f.connect_pending || f.protocol_switching || f.pgsql_tls || f.pop3_tls ||
+                f.ldap_tls || f.imap_tls { return false }
+    } else if f.proto != Protocol::Udp { return false }
+    f.context == Context::default() &&
         f.interface.is_none() && f.first_interface.is_none() &&
         f.rate.is_none() && f.action.is_none() && !f.passive_drop && f.packet_reject.is_none() &&
         f.drop_logged == [false; 2] && !f.skip_payload && !f.bypassed && !f.bypass_pending &&
@@ -117,15 +178,15 @@ pub(super) struct Timeout(Stored);
 
 enum Stored {
     Full(Box<Flow>),
-    Compact(Box<(Pair, Datagram)>),
+    Compact(Box<(Pair, Record)>),
 }
 
 impl Timeout {
     pub(super) fn from_full(key: &Key, mut flow: Box<Flow>) -> Self {
-        // The full table also holds plain IPv6 datagrams. Only the
+        // The full table also holds plain IPv6 flows. Only the
         // IPv4 key can be reconstructed from a compact pair.
         if let Some(pair) = Pair::from_key(key).filter(|_| eligible(&flow)) {
-            Self(Stored::Compact(Box::new((pair, Datagram::pack(pair, &mut flow)))))
+            Self(Stored::Compact(Box::new((pair, Record::pack(pair, &mut flow)))))
         } else {
             flow.reason = "timeout";
             Self(Stored::Full(flow))
@@ -144,8 +205,8 @@ impl Timeout {
         match self.0 {
             Stored::Full(flow) => *flow,
             Stored::Compact(entry) => {
-                let (pair, datagram) = *entry;
-                let mut flow = datagram.expand(pair);
+                let (pair, record) = *entry;
+                let mut flow = record.expand(pair);
                 flow.reason = "timeout";
                 flow
             }
@@ -156,16 +217,17 @@ impl Timeout {
 pub(super) type Deadlines = BTreeSet<(DateTime<Utc>, Pair)>;
 
 #[derive(Default)]
-pub(super) struct Datagrams {
+pub(super) struct Index {
     // A delivery can borrow one value without removing its key or
     // changing its timer. No insertion or removal may move that slot
     // until settle returns it or promote transfers it to the full table.
-    flows: indexmap::IndexMap<Pair, Option<Datagram>>,
+    flows: indexmap::IndexMap<Pair, Option<Record>>,
     borrowed: Option<usize>,
+    pub(super) tcp: usize,
     pub(super) deadlines: Deadlines,
 }
 
-impl Datagrams {
+impl Index {
     #[cfg(unix)]
     pub(super) fn lookup_id(&self, id: u64) -> Option<serde_json::Value> {
         self.flows.iter().filter_map(|(pair, f)| Some((pair, f.as_ref()?)))
@@ -175,20 +237,26 @@ impl Datagrams {
 
     pub(super) fn len(&self) -> usize { self.flows.len() - usize::from(self.borrowed.is_some()) }
 
+    pub(super) fn drain(self) -> Drain {
+        debug_assert!(self.borrowed.is_none());
+        Drain(self.flows)
+    }
+
     pub(super) fn expired(&self, key: &Key, now: DateTime<Utc>) -> bool {
-        let pair = Pair::from_key(key).expect("indexed datagram key");
+        let pair = Pair::from_key(key).expect("indexed compact key");
         self.flows[&pair].as_ref().unwrap().deadline <= now
     }
 
     pub(super) fn detach(&mut self, key: &Key, now: DateTime<Utc>) -> Option<Timeout> {
         debug_assert!(self.borrowed.is_none());
-        let pair = Pair::from_key(key).expect("indexed datagram key");
-        let (index, _, slot) = self.flows.get_full(&pair).expect("indexed datagram");
+        let pair = Pair::from_key(key).expect("indexed compact key");
+        let (index, _, slot) = self.flows.get_full(&pair).expect("indexed compact flow");
         if slot.as_ref().unwrap().deadline > now { return None }
         let (_, slot) = self.flows.swap_remove_index(index).unwrap();
-        let datagram = slot.unwrap();
-        self.deadlines.remove(&(datagram.scheduled, pair));
-        Some(Timeout(Stored::Compact(Box::new((pair, datagram)))))
+        let record = slot.unwrap();
+        self.tcp -= usize::from(record.tcp.is_some());
+        self.deadlines.remove(&(record.scheduled, pair));
+        Some(Timeout(Stored::Compact(Box::new((pair, record)))))
     }
 
     pub(super) fn due(&mut self, time: DateTime<Utc>) -> bool {
@@ -219,21 +287,19 @@ impl Datagrams {
     }
 
     pub(super) fn refresh(&mut self, policy: &Policy, emergency: bool) {
-        let timeouts = policy.timeouts[usize::from(emergency)][2];
         self.deadlines.clear();
         for (&pair, value) in &mut self.flows {
             let f = value.as_mut().unwrap();
-            let seconds = timeouts[usize::from(f.seen == [true; 2])];
-            f.deadline = f.end + TimeDelta::seconds(seconds.into());
+            f.deadline = policy.expires(pair.0, f.state, f.end, emergency);
             f.scheduled = f.deadline;
             self.deadlines.insert((f.scheduled, pair));
         }
     }
 
     pub(super) fn evictable(&self, key: &Key, now: DateTime<Utc>) -> bool {
-        let pair = Pair::from_key(key).expect("indexed datagram key");
+        let pair = Pair::from_key(key).expect("indexed compact key");
         let flow = self.flows[&pair].as_ref().unwrap();
-        now.timestamp() - flow.end.timestamp() > if flow.seen == [true; 2] { 5 } else { 1 }
+        flow.state.evictable(flow.end, now)
     }
 
     fn insert(&mut self, key: Key, flow: &mut Flow, returning: bool, emergency: bool) {
@@ -245,21 +311,21 @@ impl Datagrams {
             flow.scheduled = flow.deadline;
             self.deadlines.insert((flow.scheduled, pair));
         }
-        let stored = Some(Datagram::pack(pair, flow));
+        let stored = Some(Record::pack(pair, flow));
         if returning {
             let (key, slot) = self.flows.get_index_mut(self.borrowed.take().unwrap()).unwrap();
             debug_assert!(*key == pair && slot.is_none());
             *slot = stored;
         } else {
             debug_assert!(self.borrowed.is_none());
+            self.tcp += usize::from(pair.0 == Protocol::Tcp);
             self.flows.insert(pair, stored);
         }
     }
 
     #[inline]
-    fn take(&mut self, key: &Key) -> Option<Flow> {
-        if self.flows.is_empty() { return None }
-        let pair = Pair::from_key(key)?;
+    fn take(&mut self, pair: Pair) -> Option<Flow> {
+        if self.flows.is_empty() || (pair.0 == Protocol::Tcp && self.tcp == 0) { return None }
         let (index, _, slot) = self.flows.get_full_mut(&pair)?;
         debug_assert!(self.borrowed.is_none());
         self.borrowed = Some(index);
@@ -270,11 +336,34 @@ impl Datagrams {
         if self.flows.is_empty() { return None }
         let pair = Pair::from_key(key)?;
         debug_assert!(self.borrowed.is_none());
-        let datagram = self.flows.swap_remove(&pair)?.unwrap();
-        self.deadlines.remove(&(datagram.scheduled, pair));
-        Some(datagram.expand(pair))
+        let record = self.flows.swap_remove(&pair)?.unwrap();
+        self.tcp -= usize::from(record.tcp.is_some());
+        self.deadlines.remove(&(record.scheduled, pair));
+        Some(record.expand(pair))
+    }
+}
+
+// After shutdown starts every key has one owner and no key moves.
+// Pending work can refer to a slot by index. Leave the empty key in
+// place until both the worker and recycler walks have finished.
+pub(super) struct Drain(indexmap::IndexMap<Pair, Option<Record>>);
+
+impl Drain {
+    pub(super) fn pending(&self, key: &Key) -> Option<usize> {
+        let pair = Pair::from_key(key).expect("indexed TCP key");
+        let (index, _, record) = self.0.get_full(&pair).unwrap();
+        record.as_ref().unwrap().tcp.as_ref().unwrap().flush.then_some(index)
     }
 
+    pub(super) fn take(&mut self, index: usize) -> Flow {
+        let (pair, record) = self.0.get_index_mut(index).unwrap();
+        record.take().unwrap().expand(*pair)
+    }
+
+    pub(super) fn recycle(&mut self, key: &Key) -> Flow {
+        let pair = Pair::from_key(key).expect("indexed compact key");
+        self.take(self.0.get_index_of(&pair).unwrap())
+    }
 }
 
 impl Flow {
@@ -304,6 +393,7 @@ impl Table {
                 self.cached -= usize::from(std::mem::take(&mut flow.cached));
                 return true
             }
+            if flow.proto == Protocol::Tcp { return false }
             if flow.cached { return true }
             if flow.packets.iter().sum::<u64>() <= 2 || self.cached >= limit { return false }
             flow.cached = true;
@@ -315,24 +405,25 @@ impl Table {
                 let flow = self.pending.take().unwrap();
                 self.promote(last, flow);
             } else {
-                self.datagrams.insert(last, flow, true, self.pressure.emergency);
+                self.compact.insert(last, flow, true, self.pressure.emergency);
                 self.pending = None;
             }
         } else if let std::collections::btree_map::Entry::Occupied(mut entry) = self.flows.entry(last) {
             if !retain(entry.get_mut()) {
                 let mut flow = entry.remove();
                 self.deadlines.remove(&(flow.scheduled, last));
-                self.datagrams.insert(last, &mut flow, false, self.pressure.emergency);
+                self.compact.insert(last, &mut flow, false, self.pressure.emergency);
             }
         }
     }
 
     fn promote(&mut self, key: Key, mut flow: Flow) {
         let pair = Pair::from_key(&key).unwrap();
-        let index = self.datagrams.borrowed.take().unwrap();
-        let (old, slot) = self.datagrams.flows.swap_remove_index(index).unwrap();
+        let index = self.compact.borrowed.take().unwrap();
+        let (old, slot) = self.compact.flows.swap_remove_index(index).unwrap();
+        self.compact.tcp -= usize::from(old.0 == Protocol::Tcp);
         debug_assert!(old == pair && slot.is_none());
-        self.datagrams.deadlines.remove(&(flow.scheduled, pair));
+        self.compact.deadlines.remove(&(flow.scheduled, pair));
         flow.scheduled = flow.deadline;
         self.deadlines.insert((flow.scheduled, key));
         self.flows.insert(key, Box::new(flow));
@@ -355,7 +446,9 @@ impl Table {
     pub(super) fn prepare_packet(&mut self, key: &Key) {
         if self.active.as_ref() == Some(key) { return }
         self.settle();
-        self.pending = self.datagrams.take(key);
-        if Pair::from_key(key).is_some() { self.active = Some(*key); }
+        if let Some(pair) = Pair::from_key(key) {
+            self.pending = self.compact.take(pair);
+            self.active = Some(*key);
+        }
     }
 }

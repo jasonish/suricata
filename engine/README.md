@@ -705,9 +705,12 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   samples live charges, taking the larger percentage of flow and stream
   usage across workers. Workers acquire spares in batches of up to 100.
   Preallocation is limited to the capacity left after the hash.
-- `flow/compact.rs` keeps plain IPv4 UDP records in a separate hash
-  table. One expanded tuple can stay with its worker between packets.
-  Management, memory pressure and shutdown return it to the index.
+- `flow/compact.rs` keeps plain IPv4 UDP records and IPv4 TCP sessions
+  without payload in a separate hash table. A TCP record preserves the
+  session, window and sequence state. The first payload restores the
+  full record. One expanded tuple can stay with its worker between
+  packets. At shutdown, pending sessions are queued by stable index
+  and delivered before ordinary recycler work.
   A later deadline can wait until the scheduled check. An earlier one
   must move immediately. The manager considers actual deadlines across
   both tables and shutdown uses stable tuple order. Parser, variable,

@@ -5146,3 +5146,39 @@ without payload, 57,108 and 94,136 on the closed variant, 48,128 and
 37,032 on 40,000 UDP flows and 152,364 and 131,192 on 10,000 HTTP
 flows. Detection is disabled and only stats are written. Logical
 capacity does not guarantee equal process memory.
+
+### Compact IPv4 TCP sessions without payload · 2026-12-27
+
+v2681 keeps one expanded TCP tuple through consecutive handshake packets
+and can store the idle session in the same compact index as IPv4 UDP.
+Protocol participates in the key. The first payload prevents further
+compaction. Established TCP still receives worker EOF, ahead of
+recycling, by stable slot index. New tests cover handshake state,
+first data, reuse before shutdown, mixed worker and recycler order
+and emergency expiry in new, established and closed states.
+
+On the x86-64 Linux release and SV revisions above, v2679 passed
+check_tcp_counters.py. v2680 matched all 201 segment pool checks and
+2,542 application window pairs with 1,314,520 records. The recorded
+differences across 1,829 regular replays in both modes changed only for
+variable IKE payload list order, queue measurements and uptime between
+v2673 and v2680. v2681 shared the timeout state classification, passed
+5,141 Cargo tests, strict Clippy, flow memory, maintenance, worker,
+stats and MAC history comparisons.
+
+The five pinned repetitions of bench_flow_memory.py in target/rss2681.json
+gave the following medians, C 1699232e2e then Rust. Every session and
+flow was admitted. These are stats-only runs with detection disabled.
+
+| Workload | Peak KiB | Elapsed ms |
+| --- | ---: | ---: |
+| Established TCP 40,000 | 57,124 / 54,472 | 127.4 / 204.2 |
+| Closed TCP 40,000 | 56,884 / 53,892 | 127.0 / 343.3 |
+| UDP 40,000 | 48,112 / 38,448 | 180.8 / 371.1 |
+| HTTP 10,000 | 152,204 / 131,236 | 176.2 / 208.2 |
+
+Eight separate alternating rounds on the mixed 10,000-flow swap fixtures
+went from 529.14 to 536.91 ms passive and 534.59 to 544.25 ms inline
+from v2675 to v2681. UDP changed by less than 1 ms at both sizes. See
+target/variants2681.json. The reduction in TCP resident memory comes
+with a cost on these mixed replays.
