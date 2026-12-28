@@ -4,8 +4,10 @@ import subprocess
 import sys
 import tempfile
 
+from check_frames import nfs_cases
 from check_message_hooks import STATES, check_declarations, compare_logs, debug_config
 from check_shipped_rules import TESTS
+from paired_profiles import SIZE, STREAM, batch
 
 
 CASE = "nfs3-readdirplus"
@@ -56,6 +58,15 @@ def profiles():
                 yield [first, change(response, 3)], True, limit
 
 
+def traces():
+    # A group with packet-only rules behaves differently from both
+    # an empty ruleset and a worker running with detection disabled.
+    for case in nfs_cases():
+        for inline in (False, True):
+            for signatures in (None, "", STREAM, SIZE):
+                yield "nfs", case, None, inline, signatures, ()
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="nfs-delivery.", dir="target")).resolve()
     print(root, flush=True)
@@ -88,7 +99,10 @@ def check(programs):
             count += 1
             total += records
             size += length
-    print(f"Matched {count} NFS profiles, {total} EVE records, counters and {size} text log bytes")
+    print(f"Matched {count} NFS profiles, {total} EVE records, counters and {size} text log bytes", flush=True)
+    # nfs3-procedure spans over 19 years of capture time. Use the same
+    # timeout on both sides to hold all streams through shutdown.
+    batch(programs, root / "NFS-stream", traces(), trace=True, timeout=1_261_440_000)
 
 
 if __name__ == "__main__":
