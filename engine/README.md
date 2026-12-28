@@ -1094,7 +1094,11 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   policy section use `http1`. The generic `http` selector has a distinct
   registration with one progress value per direction. Compare startup
   diagnostics, policy analysis and file records with
-  `check_http_firewall.py`.
+  `check_http_firewall.py`. A partial HTTP/1 message revisits the most
+  recent available candidate. The prefilter advances past completed
+  candidates only. In a pipeline the last transaction controls whether
+  a hook can end packet inspection. Resolve actions in parser order,
+  then order alerts by signature and descending transaction ID.
   Pre-flow decisions precede flow lookup and the worker clock update.
   The Ethernet filter includes ARP on VLAN and VXLAN. A GRE child
   carrying a bare ARP message has no inner Ethernet header. Compare the

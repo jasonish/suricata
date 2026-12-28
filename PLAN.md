@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Resolve HTTP/1 hook order across parser updates
+
+- v2873 replays HTTP defaults from the prefilter cursor and distinguishes
+  an open state from a completed candidate. Preserve the final transaction
+  across pipelined requests and incomplete replies. Apply shutdown
+  policy to the synthetic packet before delivering HTTP alerts.
+- All 750 profiles, 126 declarations, 1,454 selected SV cases, 5,181
+  tests and strict Clippy passed. Next restore request and response
+  timeout ordering in the NFS stream path.
+
 ### 2026-12-28 · Refresh the clean stock survey and scheduling controls
 
 - v2865 clean 2e619556f3 passed 5,181 tests, native and registration

@@ -165,8 +165,12 @@ def replay(programs, root, config, rules, capture, index):
             subprocess.run(args, cwd=out, stdout=log, stderr=subprocess.STDOUT, timeout=60, check=True)
         paths.append(out)
     a, b = paths
-    assert json.loads((a / "firewall.json").read_text()) == json.loads((b / "firewall.json").read_text()), (
-        capture, index, "firewall.json")
+    # A defaults-only policy has no loaded signatures to report.
+    if rules.stat().st_size:
+        assert json.loads((a / "firewall.json").read_text()) == json.loads((b / "firewall.json").read_text()), (
+            capture, index, "firewall.json")
+    else:
+        assert not any((out / "firewall.json").exists() for out in paths), (capture, index, "firewall.json")
     left, right = (out / "eve.json" for out in paths)
     diff, records, _ = compare(left, right, transform=normalize)
     assert records and not diff, (capture, index, diff)

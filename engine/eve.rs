@@ -3381,6 +3381,13 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                     part: None, rule: Some(alert.rule), file_expired: false, stored: None, whole: None, payload: None, wire: None,
                 });
                 http_progress(&mut event, tx);
+                // The EOF hook closes a started message before HTP
+                // releases the transaction to the normal logger.
+                if flow.firewall.timeout {
+                    let (req, resp) = tx.progress();
+                    if reverse && resp as usize != 0 { event["tc_progress"] = json!("response_complete"); }
+                    if !reverse && req as usize != 0 { event["ts_progress"] = json!("request_complete"); }
+                }
             }
             if let Some(tx) = alert.flow.ftp.as_ref().and_then(|s| s.pending.iter().find(|t| t.id == id)) {
                 event["ftp"] = tx.metadata();

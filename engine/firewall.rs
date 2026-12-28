@@ -389,7 +389,6 @@ pub struct State {
 // rules that set transaction bits need per-transaction bookkeeping.
 #[derive(Default, PartialEq)]
 pub(crate) struct Hooks {
-    http_pending: [Option<(usize, usize)>; 2],
     tls_pending: [bool; 2],
     tls_inspected: [Option<usize>; 2],
     pub http_accepted: std::collections::BTreeSet<usize>,
@@ -1177,6 +1176,9 @@ impl Firewall {
                 (flow.http.is_none() && flow.tls.is_none()) {
             return Ok(())
         }
+        // The synthetic HTTP packet has no wire header. Its packet
+        // default must let inspection proceed to the application table.
+        if flow.http.is_some() && (self.packet.block || self.packet.scope == Scope::Packet) { return Ok(()) }
         let closed = flow.state() == "closed";
         if closed && !(self.packet.alert && !self.packet.block && flow.tls.is_some()) {
             return Ok(())
@@ -1269,36 +1271,8 @@ impl Firewall {
             }
             (Protocol::Smtp, state.id)
         } else if let Some(state) = &flow.http {
-            // Resolve the whole pipeline before committing an accept. A
-            // later transaction can still drop this packet or flow.
-            let mut queue = Vec::new();
-            for id in state.pending(dir) {
-                self.transaction(flow, reverse, (Protocol::Http, id), &mut queue);
-                if let Some((_, drop)) = queue.last().filter(|(_, d)| d.policy.block) {
-                    if queue.iter().any(|(_, d)| d.policy.bypass) {
-                        return drop.apply(flow, packet, reverse, counts, output);
-                    }
-                    break;
-                }
-            }
-            // Bypass suppresses detection from that transaction onwards
-            // even if an earlier flow accept wins the final verdict.
-            flow.firewall.http_td_limit = queue.iter().find(|(_, d)| d.policy.bypass).and_then(|(_, d)| d.tx);
-            for (_, decision) in queue {
-                if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
-                if flow.firewall.accepted || decision.policy.scope == Scope::Packet {
-                    // A queued bypass suppresses IPS inspection on this
-                    // packet even when a previous accept keeps the flow active.
-                    if flow.firewall.http_td_limit.is_some() && !flow.bypassed {
-                        counts.bypass_starts += 1;
-                    }
-                    if decision.default && decision.policy.scope == Scope::Flow {
-                        flow.firewall.http_td_limit = decision.tx;
-                    }
-                    return Ok(false)
-                }
-            }
-            return Ok(false)
+            let pending = state.pending(dir);
+            return self.http(flow, packet, reverse, pending, counts, output)
         } else if flow.transfer.is_some() {
             (Protocol::Transfer, 0)
         } else if let Some(state) = &flow.ssh {
@@ -1379,6 +1353,72 @@ impl Firewall {
         Ok(false)
     }
 
+    fn http(&self, flow: &mut Flow, packet: &Packet, reverse: bool, pending: std::ops::Range<usize>,
+            counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+        let dir = usize::from(reverse);
+        // Resolve the whole pipeline before committing an accept. A
+        // later transaction can still drop this packet or flow.
+        let mut queue = Vec::new();
+        // The last transaction is defined by the entire pipeline,
+        // even if this update only delivered an earlier response.
+        let end = pending.end;
+        // Later requests may already be queued when only the first
+        // response has arrived. They cannot supply a response verdict.
+        for id in pending {
+            if !flow.firewall.timeout {
+                let Some(tx) = flow.http.as_ref().and_then(|state| state.transaction(id)) else { continue };
+                let (request, response) = tx.progress();
+                let progress = if reverse { response as usize } else { request as usize };
+                if progress == 0 || packet.payload.is_empty() && progress < HTTP[dir].len() - 1 { break }
+            }
+            self.transaction(flow, reverse, (Protocol::Http, id), &mut queue);
+            // With no candidate rules a default drop terminates
+            // the packet immediately, before later transactions.
+            if queue.last().is_some_and(|(_, d)| d.policy.block) &&
+                    (flow.firewall.timeout || !self.entries.iter().any(|e| matches!(e.hook,
+                        Hook::App { protocol: Protocol::Http, dir: d, .. } if d == dir))) {
+                break
+            }
+        }
+        if let Some((_, drop)) = queue.iter().find(|(_, d)| d.policy.block) {
+            if queue.iter().any(|(_, d)| d.policy.bypass) {
+                return drop.apply(flow, packet, reverse, counts, output);
+            }
+        }
+        // Bypass suppresses detection from that transaction onwards
+        // even if an earlier flow accept wins the final verdict.
+        flow.firewall.http_td_limit = queue.iter().find(|(_, d)| d.policy.bypass).and_then(|(_, d)| d.tx);
+        // Sort only after applying rule side effects in parser order.
+        // The alerting default has the first signature ID. For equal
+        // IDs the newest transaction is visited first. The final
+        // action of the last transaction closes this packet table.
+        let last = queue.last().filter(|(_, d)| d.tx == end.checked_sub(1) && (!d.default || d.policy.alert))
+            .map(|(rank, d)| (*rank, d.tx));
+        queue.sort_by_key(|(rank, d)| (if d.default && d.policy.alert { 0 } else { *rank },
+            std::cmp::Reverse(d.tx)));
+        if let Some(last) = last {
+            if let Some(index) = queue.iter().rposition(|(rank, d)| (*rank, d.tx) == last) {
+                queue.truncate(index + 1);
+            }
+        }
+        let verdict_drop = queue.iter().any(|(_, d)| d.policy.block);
+        for (_, decision) in queue {
+            if decision.apply_verdict(flow, packet, reverse, counts, output, verdict_drop)? { return Ok(true) }
+            if flow.firewall.accepted || decision.policy.scope == Scope::Packet {
+                // A queued bypass suppresses IPS inspection on this
+                // packet even when a previous accept keeps the flow active.
+                if flow.firewall.http_td_limit.is_some() && !flow.bypassed {
+                    counts.bypass_starts += 1;
+                }
+                if decision.default && decision.policy.scope == Scope::Flow {
+                    flow.firewall.http_td_limit = decision.tx;
+                }
+                return Ok(false)
+            }
+        }
+        Ok(false)
+    }
+
     fn transaction<'a>(&'a self, flow: &mut Flow, reverse: bool, (protocol, tx): (Protocol, usize),
                        queue: &mut Vec<(usize, Decision<'a>)>) {
         let dir = usize::from(reverse);
@@ -1389,34 +1429,26 @@ impl Firewall {
         if flow.firewall.hooks().accepted_tx == Some((protocol, tx)) ||
                 (protocol == Protocol::Http && flow.firewall.hooks().http_accepted.contains(&tx)) { return }
         let states = protocol.names(dir);
-        // Default policies do not advance the HTTP rule prefilter. With
-        // no candidates the next parser update sweeps the defaults again,
-        // including hooks already available on the partial request.
-        if protocol == Protocol::Http && (1..states.len()).contains(&flow.firewall.hooks().next[dir]) &&
-                !self.entries.iter().any(|e| matches!(e.hook,
-                    Hook::App { protocol: Protocol::Http, dir: d, .. } if d == dir)) {
-            flow.firewall.hooks_mut().next[dir] = 0;
-        }
+        let mut resume = flow.firewall.hooks().next[dir];
+        let mut skip_to = None;
         loop {
             let index = if let Some(state) = &flow.http2 {
                 state.transactions[&tx].next[dir]
             } else { flow.firewall.hooks().next[dir] };
             if index >= states.len() { return }
             let Some(app) = Application::for_tx(flow, tx) else { return };
-            let progress = if protocol == Protocol::Http &&
+            let progress = app.progress(dir, flow.state() == "closed");
+            let progress = if protocol == Protocol::Http && progress != 0 &&
                     (flow.firewall.timeout || flow.flags[dir] & 4 != 0) {
                 states.len() - 1
-            } else { app.progress(dir, flow.state() == "closed") };
-            if protocol == Protocol::Http {
-                if let Some((id, last)) = flow.firewall.hooks().http_pending[dir] {
-                    if id == tx && last < progress && index == last + 1 {
-                        flow.firewall.hooks_mut().next[dir] = last;
-                        flow.firewall.hooks_mut().http_pending[dir] = None;
-                        continue
-                    }
-                }
+            } else { progress };
+            if index > progress {
+                // The current hook is still open. Only candidates below
+                // it advanced the prefilter. Default actions do not move
+                // that cursor and can run again on the next parser update.
+                if protocol == Protocol::Http { flow.firewall.hooks_mut().next[dir] = resume; }
+                return
             }
-            if index > progress { return }
             let mut pending = false;
             let mut matched = None;
             let mut future = false;
@@ -1482,12 +1514,22 @@ impl Firewall {
             if protocol == Protocol::Tls && matched.is_some() && rule.has_app_test() {
                 flow.firewall.hooks_mut().tls_inspected[dir] = Some(index);
             }
-            if protocol == Protocol::Http && matched.is_some() && index == progress &&
-                    index + 1 < states.len() && policy.scope == Scope::Hook && !rule.vars.empty() {
-                // A rule that sets a flowbit at a partially parsed hook
-                // runs again when the parser leaves it, before later hooks
-                // inspect the bit.
-                flow.firewall.hooks_mut().http_pending[dir] = Some((tx, index));
+            if protocol == Protocol::Http {
+                if matched.is_some() && index < progress {
+                    resume = index + 1;
+                    // Between two candidates the accepted hook invokes
+                    // the immediately following default. A final candidate
+                    // sweeps all the remaining available states instead.
+                    if policy.scope == Scope::Hook {
+                        skip_to = self.entries.iter().filter_map(|e| match e.hook {
+                            Hook::App { protocol: Protocol::Http, dir: d, index: level, prior: false }
+                                if d == dir && level > index && level <= progress => Some(level),
+                            _ => None,
+                        }).min().filter(|&next| next > index + 2);
+                    }
+                } else if let Some(next) = skip_to.take() {
+                    flow.firewall.hooks_mut().next[dir] = next;
+                }
             }
             if policy.scope == Scope::Tx {
                 if let Some(state) = &mut flow.http2 {

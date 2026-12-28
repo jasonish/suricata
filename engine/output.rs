@@ -869,7 +869,7 @@ impl Text {
             location: Location) -> io::Result<()> {
         match self {
             Self::Lines(writer) => writer.flow_alert(flow, rule, reverse, number),
-            Self::Debug(writer) => writer.application(flow, rule, reverse, number, location),
+            Self::Debug(writer) => writer.application(flow, rule, reverse, number, location, false),
         }
     }
 }
@@ -1140,7 +1140,7 @@ impl Sink for Text {
                     Some(id) => Location::transaction(id as u64),
                     None => Location::Packet,
                 };
-                writer.application(item.flow, item.rule, item.reverse, item.number, location)
+                writer.application(item.flow, item.rule, item.reverse, item.number, location, item.verdict_drop)
             }
             Self::Lines(writer) => {
                 let time = if item.flow.firewall.timeout { item.flow.timeout_time } else { item.flow.packet_time };

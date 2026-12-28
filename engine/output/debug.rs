@@ -319,7 +319,7 @@ impl Writer {
     }
 
     pub(super) fn application(&mut self, flow: &Flow, rule: &Rule, reverse: bool,
-            number: Option<u64>, location: Location) -> io::Result<()> {
+            number: Option<u64>, location: Location, verdict_drop: bool) -> io::Result<()> {
         let key = number.is_none().then_some((flow.id, reverse));
         if self.groups.get(&current().id()).is_some_and(|group| group.synthetic != key) {
             self.complete()?;
@@ -336,7 +336,7 @@ impl Writer {
             let bytes = crate::eve::timeout::frame(&mut storage, flow, reverse, change).unwrap_or_default();
             let packet = Packet::decode(101, bytes, false).unwrap_or_else(|_| flow.endpoint_packet(reverse));
             group.header.network(&packet, self.compress, Some((flow, reverse)),
-                rule.action == Action::Drop && rule.applies_to_flow())?;
+                verdict_drop || rule.action == Action::Drop && rule.applies_to_flow())?;
             if let Some(vars) = &flow.vars.packet { group.header.variables(vars)?; }
             group.header.packet(bytes)?;
             group.stream.segments(flow, reverse, true)?;

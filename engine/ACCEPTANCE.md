@@ -5915,3 +5915,17 @@ when the filter was combined with default application policies.
   pair agreed on detection_filter-distinct-dstport. nfs3-readdirplus
   still reversed two alert records on the final timeout packet.
   Keep target/repeat2865*.log and target/reps2865out.json for comparison.
+
+### Resolve HTTP/1 hook order across parser updates · 2026-12-28
+
+- Linux v2873 vs 1699232e2e and SV 4419875ec. Compared alerting and
+  silent defaults, sparse candidates, request and response fragments,
+  body segments, MIME parts, trailers, pipelined requests, separate
+  replies and incomplete transactions at shutdown. A real packet can
+  match a header rule while the timeout packet takes the packet default.
+- check_http_firewall.py matched 126 declarations including 106 errors,
+  750 policies, 11,154 events, counters and 8,975,819 bytes of fast and
+  alert-debug logs. The defaults-only test checks absence of the rule
+  report on both engines. All 1,454 selected SV cases passed without
+  skips. The dedicated analysis and policy comparisons also passed.
+  See target/firelog2873-http_firewall.log and target/regroup2873.log.

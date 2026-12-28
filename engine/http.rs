@@ -2293,6 +2293,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
             // The firewall must see parser progress before detection rules
             // can change the flow or enqueue transaction alerts.
             flow.transactions = state.parser.count() as u64;
+            // Packet policy sees the new parts before the inspection
+            // pass updates its range. Retire the previous packet's files.
+            if !reverse {
+                for parts in state.parts.values_mut() { parts.start = parts.end; }
+            }
         } else if !duplicate && !(flow.session.fast_open && !replay.inline && !reverse &&
                 packet.payload.is_empty() && packet.header[13] & 0x17 == 0x10 &&
                 flow.syn_ack.is_some_and(|ack| packet.header[8..12] == ack.to_be_bytes())) {
