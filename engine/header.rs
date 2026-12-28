@@ -50,6 +50,10 @@ impl Endpoint {
         Ok(endpoint)
     }
 
+    pub(crate) fn probe_ranges(&self) -> &[(u16, u16)] {
+        self.ports.as_deref().unwrap_or(&[(0, u16::MAX)])
+    }
+
     pub(crate) fn matches(&self, ip: IpAddr, port: u16) -> bool {
         self.ports.as_ref().is_none_or(|ranges| ranges::contains(ranges, port)) &&
             self.addresses.as_ref().is_none_or(|group| group.matches(ip))

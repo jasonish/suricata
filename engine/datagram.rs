@@ -21,8 +21,8 @@ impl Protocol {
 
 #[derive(Clone)]
 pub struct Registration {
-    ntp: Probe,
-    snmp: Probe,
+    pub(crate) ntp: Probe,
+    pub(crate) snmp: Probe,
     dht: ParserMode,
 }
 
@@ -37,9 +37,10 @@ impl Registration {
 
     // Keep an established protocol in both directions. Pattern matches
     // have priority over port probes on a new flow.
-    pub fn select(&self, flow: &Flow, data: &[u8]) -> Option<(Protocol, bool)> {
+    pub fn select(&self, flow: &Flow, data: &[u8], probe: bool) -> Option<(Protocol, bool)> {
         let proto = if let Some(proto) = flow.datagram { proto }
             else if self.dht.enabled() && data.starts_with(b"d1:ad2:id20:") { Protocol::Dht }
+            else if !probe { return None }
             else if self.ntp.accepts(flow) { Protocol::Ntp }
             else if self.snmp.accepts(flow) { Protocol::Snmp }
             else { return None };

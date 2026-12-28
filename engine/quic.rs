@@ -34,7 +34,7 @@ enum Handling { Full, Track, Bypass }
 
 #[derive(Clone)]
 pub struct Settings {
-    probe: crate::app_proto::Probe,
+    pub(crate) probe: crate::app_proto::Probe,
     handling: Handling,
 }
 

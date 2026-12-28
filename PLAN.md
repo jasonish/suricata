@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Reduce repeated tuple and UDP port lookups
+
+- v2733 passes compact keys to the randomized table hasher in two
+  writes and checks a per-worker bitmap before UDP port probes. All
+  5,154 unit tests, 1,192 selected SV cases and 2,056 port comparisons
+  passed. The two timing trials show small improvements. Retest the
+  installed workloads on the final release before drawing conclusions.
+
 ### 2026-12-27 · Apply packet state before pass suppresses alerts
 
 - v2730 evaluates first-packet host checks before payload updates and

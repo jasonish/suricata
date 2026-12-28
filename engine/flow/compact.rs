@@ -5,8 +5,18 @@
 use super::*;
 use std::net::Ipv4Addr;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Pair(Protocol, [(Ipv4Addr, u16); 2]);
+
+// Hash the two endpoints in two fixed-width writes. The table still
+// supplies its per-instance randomized hasher.
+impl std::hash::Hash for Pair {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let [(a, first), (b, second)] = self.1;
+        state.write_u64(u64::from(a.to_bits()) << 32 | u64::from(b.to_bits()));
+        state.write_u64(u64::from(first) << 32 | u64::from(second) << 16 | u64::from(self.0.number()));
+    }
+}
 
 impl Pair {
     fn from_key(key: &Key) -> Option<Self> {

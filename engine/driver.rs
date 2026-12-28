@@ -1506,6 +1506,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let asynchronous = policy.asynchronous;
     let ips = policy.ips;
     let pickup = policy.midstream;
+    let udp_ports = crate::app_proto::UdpPorts::new(&policy);
     let inline = policy.inline;
     let drop_invalid = inline && policy.drop_invalid;
     let raw_enabled = policy.raw_enabled;
@@ -2590,8 +2591,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let selected = if passed { crate::rules::Selection::from(&[][..]) } else { selected };
                 let rules = selected.rules;
                 let firewall = firewall.filter(|_| !passed);
+                let probe = packet.proto != Protocol::Udp || udp_ports.possible(flow.ports);
                 let candidate = if valid_transport && packet.proto == Protocol::Udp {
-                    datagram.select(flow, packet.payload)
+                    datagram.select(flow, packet.payload, probe)
                 } else { None };
                 let mut parsed_datagram = None;
                 // Track windows with the original wire sequence numbers.
@@ -2679,7 +2681,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         // state and completed transactions still reach loggers.
                         let transport = usize::from(packet.proto == Protocol::Tcp);
                         if !flow.bypassed && valid_transport && matches!(packet.proto, Protocol::Tcp | Protocol::Udp) &&
-                                dns[transport].parse && dns[transport].accepts_midstream(flow, pickup) &&
+                                dns[transport].parse && probe && dns[transport].accepts_midstream(flow, pickup) &&
                                 !(http && packet.proto == Protocol::Tcp &&
                                   (flow.http.is_some() || crate::http::looks_like_http(packet.payload))) {
                             let input = crate::dns::Input { firewall: None, kind: crate::dns::Kind::Dns,
@@ -2903,7 +2905,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let enip = enip[transport].as_ref();
                 let dcerpc = dcerpc[transport].enabled();
                 let sip = sip[transport].enabled();
-                let kind = if dns[transport].accepts_midstream(flow, pickup) {
+                let kind = if !probe { None } else if dns[transport].accepts_midstream(flow, pickup) {
                     Some((crate::dns::Kind::Dns, dns[transport].parse))
                 } else if llmnr[transport].accepts_midstream(flow, pickup) {
                     Some((crate::dns::Kind::Llmnr, llmnr[transport].parse))
@@ -2936,24 +2938,24 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         continue;
                     }
                 } else if let Some(settings) = enip.filter(|s| udp &&
-                        (flow.enip.is_some() || s.detect(flow, packet.payload))) {
+                        (flow.enip.is_some() || probe && s.detect(flow, packet.payload))) {
                     crate::enip::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
                 } else if udp &&
-                        (flow.ldap.is_some() || ldap.detect(false, flow, packet.payload, *reverse)) {
+                        (flow.ldap.is_some() || probe && ldap.detect(false, flow, packet.payload, *reverse)) {
                     let tx = (guess_tx || selected.packet_app(Application::Ldap)).then_some(&mut alerts);
                     crate::ldap::packet(flow, &packet, *reverse, &ldap, &replay, rules, &mut counts, output, tx)?;
                 } else if udp &&
-                        (flow.ike.is_some() || (ike.accepts(flow) && crate::ike::probe(packet.payload))) {
+                        (flow.ike.is_some() || (probe && ike.accepts(flow) && crate::ike::probe(packet.payload))) {
                     crate::ike::packet(flow, packet.payload, *reverse, ike.parse,
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if udp &&
-                        (flow.krb.is_some() || (krb[0].accepts(flow) && crate::krb::probe(packet.payload, false))) {
+                        (flow.krb.is_some() || (probe && krb[0].accepts(flow) && crate::krb::probe(packet.payload, false))) {
                     crate::krb::packet(flow, &packet, *reverse, krb[0].parse, &replay,
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if dcerpc && udp &&
                         (flow.dcerpc.is_some() || crate::dcerpc::probe(&packet)) {
                     crate::dcerpc::packet(flow, &packet, *reverse, &replay, rules, &mut counts, output)?;
-                } else if udp && !*reverse && tftp.accepts(flow) {
+                } else if udp && !*reverse && probe && tftp.accepts(flow) {
                     if let Some(tx) = crate::tftp::parse_tftp_request(packet.payload).filter(|_|
                             !replay.detect_only.identify(flow, crate::app_proto::App::Tftp, &mut counts)) {
                         if !flow.tftp { counts.tftp_flows += 1; }
@@ -2971,10 +2973,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                         output.tftp(flow, counts.packets, &tx, None)?;
                     }
-                } else if let Some(parser) = nfs.filter(|s| udp && s.ports.accepts(flow)) {
+                } else if let Some(parser) = nfs.filter(|s| udp && probe && s.ports.accepts(flow)) {
                     crate::nfs::packet(flow, &packet, *reverse, wire, parser.settings, &replay, selected, &mut counts, output)?;
                 } else if udp &&
-                        quic.accepts(flow, packet.payload) {
+                        (flow.quic.is_some() || probe && quic.accepts(flow, packet.payload)) {
                     crate::quic::packet(flow, packet.payload, *reverse, &quic,
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if let Some(candidate) = candidate {

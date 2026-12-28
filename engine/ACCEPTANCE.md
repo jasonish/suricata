@@ -5403,3 +5403,34 @@ batch entry named hostbits has no case list. Its standalone checks
 ran separately. All 5,153 tests passed, including 4,368 engine tests.
 Clippy passed with warnings denied. Logs are in target/st2730-*,
 target/mix2730-* and target/regroup2730.log.
+
+### Reduce repeated tuple and UDP port lookups · 2026-12-27
+
+Linux x86_64, C 1699232e2e, SV 4419875ec. The optimized v2733 build
+passed all 1,192 SV cases in 31 groups. Use the normal extended
+comparator for these groups. A local generic comparison incorrectly
+expected output on configuration errors and disabled parsers. Replacing
+the 31 groups in the v2691 paired tree and running compare.py --extended
+passed, including all 2,208 available application counter pairs. See
+target/regroup2733.log for SV results and target/combined2733.log for
+the complete comparison.
+
+The focused port checks compared 12,488 flows, 9,996 frames and 26,494
+records in 2,056 pairs. The HTTP probe suite matched 3,072 flows and
+3,408 transactions. Session, declaration, memory, maintenance and
+report checks passed (target/udp2733-*). All 5,154 tests passed,
+including 4,369 engine tests. Clippy passed with warnings denied.
+The additional v2730 action suite matched 2,310 pairs and 46,638
+ordered records. Its pass log, queue and pressure suites passed 34,
+4,640 and 18 comparisons respectively (target/app2730-*).
+
+For tuning only, pin the replay to CPU 3 and alternate optimized
+binaries after one warmup per workload. On the v2691 installed UDP
+inputs, the packed key reduced median elapsed time by 1.3–2.4% over
+v2730 in eight runs (target/variants2732.json). Deferring initial flow
+allocation added no consistent benefit and was removed. Filtering
+UDP probes on top of the packed key reduced medians by 0.3–2.4%
+in a separate ten-run trial (target/variants2733.json). These local
+timings include process startup. The two application controls varied
+by less than 1% within each trial. The timing harness compares packet,
+byte and alert counts. Keep the installed swap as the output gate.

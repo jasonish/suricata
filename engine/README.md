@@ -706,7 +706,9 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   usage across workers. Workers acquire spares in batches of up to 100.
   Preallocation is limited to the capacity left after the hash.
 - `flow/compact.rs` keeps plain IPv4 UDP records and IPv4 TCP sessions
-  without payload in a separate hash table. A TCP record preserves the
+  without payload in a separate hash table. The two IPv4 addresses,
+  ports and protocol occupy two words for the table's randomized hash.
+  A TCP record preserves the
   session, window and sequence state. The first payload restores the
   full record. One expanded tuple can stay with its worker between
   packets. At shutdown, pending sessions are queued by stable index
@@ -1761,6 +1763,10 @@ The paired verifier also runs the following focused comparisons.
   The one-sided TCP cases distinguish EOF from the last wire packet.
   IMAP also has a port-independent 17-byte CAPABILITY probe. A common
   detection-ports node wins over the whole transport-specific node.
+  Each worker builds an 8 KiB bitmap covering registered UDP probe
+  ports. A miss at both ends skips port-based probes. A hit still
+  checks direction and parser settings. Payload detection, established
+  protocols and TCP probes retain their usual paths.
   TCP NFS uses 2049 unless midstream pickup is enabled. RFB matches
   its banner in either direction regardless of the configured ports.
   When only one transport registers a detector the counters omit the

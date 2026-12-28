@@ -20,6 +20,35 @@ pub struct Probe {
     pub default_ports: bool,
 }
 
+/// Union of registered UDP probe ports. A miss on both endpoints
+/// excludes even midstream and inverse probes. Leave established
+/// sessions, payload signatures and direction checks to their parsers.
+pub(crate) struct UdpPorts(Box<[u64]>);
+
+impl UdpPorts {
+    pub fn new(policy: &crate::flow::Policy) -> Self {
+        let mut words = vec![0; 1024].into_boxed_slice();
+        let probes = [&policy.dns[0], &policy.llmnr[0], &policy.mdns,
+            &policy.datagram.ntp, &policy.datagram.snmp, &policy.ldap.ports[0],
+            &policy.ike, &policy.krb[0], &policy.tftp, &policy.quic.probe];
+        for probe in probes.into_iter().chain(policy.nfs[0].as_ref().map(|n| &n.ports))
+                .chain(policy.enip[0].as_ref().map(|e| &e.ports)) {
+            for endpoint in probe.destination.iter().chain(&probe.source) {
+                for &(lo, hi) in endpoint.probe_ranges() {
+                    for port in lo..=hi {
+                        words[usize::from(port / 64)] |= 1 << (port % 64);
+                    }
+                }
+            }
+        }
+        Self(words)
+    }
+
+    pub fn possible(&self, ports: [u16; 2]) -> bool {
+        ports.into_iter().any(|p| self.0[usize::from(p / 64)] & (1 << (p % 64)) != 0)
+    }
+}
+
 impl Probe {
     pub(crate) fn port_node(config: &std::collections::BTreeMap<String, String>,
                             app: &str, transport: &str) -> Option<String> {
@@ -915,6 +944,28 @@ mod legacy;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn udp_port_filter_includes_aliases_inverse_probes_and_zero() {
+        let mut config = std::collections::BTreeMap::new();
+        let load = |cfg: &_| UdpPorts::new(&crate::flow::Policy::from_config(cfg).unwrap());
+        let default = load(&config);
+        for port in [53, 69, 80, 88, 123, 161, 162, 389, 443, 500, 3268, 5353, 5355] {
+            assert!(default.possible([port, 45000]));
+            assert!(default.possible([45000, port]));
+        }
+        assert!(!default.possible([45000, 45001]));
+        config.insert("app-layer.protocols.dns.udp.detection-ports.toserver".into(), "[63:65,65535]".into());
+        config.insert("app-layer.protocols.dns.udp.detection-ports.toclient".into(), "45001".into());
+        let changed = load(&config);
+        assert!(!changed.possible([53, 45000]));
+        for port in [63, 64, 65, 65535, 45001] {
+            assert!(changed.possible([port, 45000]));
+        }
+        config.insert("app-layer.protocols.dns.detection-ports.dp".into(), "0".into());
+        let any = load(&config);
+        assert!((0..=u16::MAX).all(|port| any.possible([port, port])));
+    }
 
     #[test]
     fn custom_protocol_transport_and_port_precedence() {

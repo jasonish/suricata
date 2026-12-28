@@ -203,7 +203,7 @@ impl Event<'_> {
 
 #[derive(Clone)]
 pub struct Settings {
-    ports: [crate::app_proto::Probe; 2],
+    pub(crate) ports: [crate::app_proto::Probe; 2],
     limits: Limits,
 }
 
