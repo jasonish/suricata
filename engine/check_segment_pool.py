@@ -340,12 +340,15 @@ def application_windows(reference, rust, root):
         # A second SYN can lose Fast Open data before group selection.
         syn_loss = product(("tcp-fastopen-01", "tcp-fastopen-05", "tcp-fastopen-07"),
                            (root / "app-4kb.yaml",), (True,), (None, empty))
+        # Losing the first response leaves an incomplete pipelined
+        # request line. Check anomaly order relative to both HTTP logs.
+        request_eof = product(("websocket",), (root / "app-4kb.yaml",), (False,), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
                        final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc,
                        tails, clipped, missing, reopened, losses, lost_request,
                        nfs_depth, nfs_gaps, nfs_calls, nfs_retire, mail_probe, mail_gaps, mail_acks,
                        negotiation, framed, transition, lost_reply, early_ack,
-                       proxies, truncation, close, passive_close, fatal_close, syn_loss)
+                       proxies, truncation, close, passive_close, fatal_close, syn_loss, request_eof)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

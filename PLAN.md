@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · HTTP warnings on the request-side timeout
+
+- v2667 closes a pending request line on its own EOF packet when no
+  response was delivered. Emit parser anomalies before releasing the
+  earlier transactions on the response-side EOF.
+- All 22,204 HTTP and WebSocket pressure pairs passed with --hold-flows.
+  All 56 pairs above the default packet limit matched too. The remaining
+  SMB timestamp variants were reproduced on the reference. Next review
+  flow recycler batches and final statistics on the regular profiles.
+
 ### 2026-12-27 · TLS cleanup, lost Fast Open data and expiry control
 
 - Defer TLS cleanup until the closing ACK has delivered any remaining

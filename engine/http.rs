@@ -2214,12 +2214,17 @@ pub fn drain(flow: &mut Flow) {
                 state.defer_response = true;
             }
         }
-        if !state.closed && state.response_prefix.is_empty() && state.parser.count() > 0 &&
-                (flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty()) ||
-                 state.guesses.is_some() && flow.packets[1] == 0) {
-            // A request without a captured response can still end
-            // at EOF. Packet alert metadata needs its final progress.
-            state.parser.finish_request();
+        if !state.closed && state.response_prefix.is_empty() && state.parser.count() > 0 {
+            // A passive request line can end at EOF. Its anomalies
+            // belong to the request packet, before the response EOF
+            // releases any earlier transactions in the pipeline.
+            let line = !state.inline && state.parser.get(state.parser.count() - 1)
+                .is_some_and(|tx| tx.progress().0 == HtpRequestProgress::LINE);
+            if line || flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty()) ||
+                    state.guesses.is_some() && flow.packets[1] == 0 {
+                state.parser.finish_request();
+                state.defer_response |= line;
+            }
         }
         if !state.defer_response { state.drain_side(flow, 1); }
         flow.http = Some(state);

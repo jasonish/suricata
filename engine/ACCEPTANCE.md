@@ -5027,3 +5027,29 @@ with detection disabled. All 20 new passive pressure cases matched
   smb1-write-queue-cnt-write-and-close. Each run also flagged the
   order within a flow on websocket/basic_websockets.pcap at 4 KiB in
   passive mode. All five records themselves matched.
+
+### HTTP warnings on the request-side timeout · 2026-12-27
+
+The reference emits the two events from the incomplete request line
+before the two HTTP logs at 4 KiB on websocket/basic_websockets.pcap.
+Inspecting both sides together emitted transaction zero first. The
+new regression covers the two rule profiles. All 793 HTTP and WebSocket
+inputs matched on every cap in both packet and rule modes, including
+event order and counters. The two additional inputs above 20,000 packets
+matched across all 56 comparisons using --limit 200000 and --hold-flows.
+
+On smb1-write-queue-cnt-write-and-close, each of 28 settings produced
+two reference timestamp variants in twelve runs. Rust matched 151 of
+336 C replays including at least two exact matches per setting. Only
+SMB, fileinfo and flow timestamps varied. No timestamp normalization
+was used. See target/timerctrl2667-1626.json.
+
+All 5,133 Rust tests, strict Clippy, 572 SV cases and 2,830 frame pairs
+(987,158 records) passed. Use compare_streams for the three HTTP frame
+cases, which have no application statistics. The generic counter helper
+rejected their empty statistics as expected.
+
+The v2664 standard hash map and v2665 forced inlining trials on the
+synthetic installed workloads showed no consistent wall time improvement
+over v2663 in six alternating rounds on CPU 3. Neither change was kept.
+See target/variants2665.json.
