@@ -3509,6 +3509,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                     event["pgsql"] = value;
                 },
                 Message::Rdp(tx) => event["rdp"] = tx.metadata()?,
+                Message::Pop3(tx) => event["pop3"] = tx.metadata(),
                 Message::Template(tx) => event["template"] = tx.metadata(),
                 Message::Nfs(tx) => self.nfs_fields(&mut event, alert.flow, tx, alert.reverse, false, Some(alert.rule)),
                 Message::Smb(tx) => {

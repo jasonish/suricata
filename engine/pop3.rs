@@ -1,6 +1,6 @@
 //! POP3 commands and responses. Keep pending requests in wire order and
 //! withhold multiline responses until their terminating dot line arrives.
-use crate::{decode::Packet, driver::{Replay, Sink, Stats}, flow::Flow, rules::{Action, Rule}};
+use crate::{driver::{MessagePacket, Replay, Sink, Stats}, flow::Flow, rules::{Action, Rule}};
 use anyhow::Result;
 use sawp::{parser::Direction, probe::{Probe, Status as ProbeStatus}};
 use sawp_pop3::{Command, ErrorFlag, Flag, Flags, Response, Status, POP3};
@@ -52,10 +52,15 @@ pub struct Transaction {
     pub events: Vec<&'static str>,
     complete: bool,
     hook_progress: [u8; 2],
+    pub(crate) policy: crate::firewall::MessageStatus,
     bits: crate::hooks::Bits,
 }
 
 impl Transaction {
+    pub(crate) fn ready(&self, dir: usize) -> bool {
+        self.complete || if dir == 1 { self.response.is_some() } else { self.request.is_some() }
+    }
+
     fn errors(&mut self, flags: Flags<ErrorFlag>) {
         for flag in ErrorFlag::ITEMS.iter().filter(|&&f| flags.contains(f)) {
             self.events.push(match flag {
@@ -86,6 +91,15 @@ impl Transaction {
 mod pop3;
 pub use pop3::POP3State as State;
 
+#[derive(Default, PartialEq)]
+enum PolicyInspection {
+    #[default]
+    Disabled,
+    Paired,
+    Unpaired,
+    Skipped,
+}
+
 impl State {
     pub(crate) fn guess(&self, id: u64) -> Option<&Transaction> {
         self.retired.as_deref().filter(|tx| tx.id == id)
@@ -99,7 +113,7 @@ impl State {
     }
 
     pub(crate) fn unfinished(&self) -> bool {
-        self.queue.iter().any(|tx| !tx.complete)
+        self.inspection == PolicyInspection::Skipped || self.queue.iter().any(|tx| !tx.complete)
     }
 
     fn inspect_hooks(&mut self, flow: &mut Flow, number: Option<u64>, reverse: bool, rules: &[Rule],
@@ -107,8 +121,7 @@ impl State {
         let delivery = if number.is_none() { crate::hooks::Delivery::EOF } else { self.delivery };
         if !delivery.active { return Ok(()) }
         let dir = usize::from(reverse);
-        let ready = |tx: &Transaction| tx.complete ||
-            if reverse { tx.response.is_some() } else { tx.request.is_some() };
+        let ready = |tx: &Transaction| tx.ready(dir);
         // A request exposes its pending response hook immediately. Completed
         // replies remain inspectable on the next packet from the server.
         let mut matches = Vec::new();
@@ -144,7 +157,8 @@ impl State {
     fn inspect(&mut self, flow: &mut Flow, number: Option<u64>, reverse: bool, rules: &[Rule],
                counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         self.account(&mut flow.transactions, counts);
-        let hooks = rules.iter().any(|r| r.header.pop3 && r.hook().is_some());
+        let hooks = self.inspection != PolicyInspection::Disabled ||
+            rules.iter().any(|r| r.header.pop3 && r.hook().is_some());
         if hooks {
             self.inspect_hooks(flow, number, reverse, rules, counts, output)?;
             if number.is_none() { self.inspect_hooks(flow, number, !reverse, rules, counts, output)?; }
@@ -153,6 +167,12 @@ impl State {
         // A fatal error closes both directions on the current packet.
         while self.queue.front().is_some_and(|tx| tx.complete || self.stopped || number.is_none()) {
             let tx = self.queue.pop_front().unwrap();
+            // Missing directional inspection can prevent transaction
+            // cleanup. Preserve the parser cursor without retaining data.
+            if matches!(self.inspection, PolicyInspection::Unpaired | PolicyInspection::Skipped) &&
+                    tx.response.is_none() && tx.request.as_ref().is_some_and(|c| c.keyword == sawp_pop3::Keyword::RETR) {
+                self.retained_retr = true;
+            }
             for rule in rules.iter().filter(|r| r.header.pop3 && r.hook().is_none()) {
                 if !rule.matches_pop3(flow, &tx, reverse) { continue }
                 if rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) {
@@ -186,8 +206,10 @@ pub struct Event<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settings,
-              replay: &Replay, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
+              replay: &Replay, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let MessagePacket { packet, reverse, .. } = input;
+    let mut blocked = false;
     let mut state = flow.pop3.take().unwrap_or_else(|| {
         if settings.ports.parse {
             flow.detection.defer_counter(crate::app_proto::App::Pop3);
@@ -236,6 +258,24 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
             flow.parser_failure(counts, "pop3");
         }
     }
+    let dir = usize::from(reverse);
+    if let Some((fw, _, wire)) = input.firewall.filter(|_| state.delivery.active &&
+            (!state.queue.is_empty() || !state.hook_queue[dir].is_empty())) {
+        flow.pop3 = Some(state);
+        blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
+        state = flow.pop3.take().unwrap();
+        let messages = state.hook_queue[dir].iter().chain(&state.queue)
+            .filter(|tx| tx.hook_progress[dir] <= u8::from(tx.ready(dir)))
+            .map(crate::firewall::Message::Pop3);
+        blocked = blocked || fw.messages(flow, packet, reverse, messages, counts, output)?;
+        state.inspection = if flow.firewall.skip_app {
+            state.delivery.active = false;
+            PolicyInspection::Skipped
+        } else if fw.message_groups(flow, crate::app_proto::App::Pop3).contains(&false) {
+            PolicyInspection::Unpaired
+        } else { PolicyInspection::Paired };
+    }
+    let rules = if blocked { &[][..] } else { rules };
     if state.tls {
         flow.detection.count_pending(counts);
         flow.pop3_tls = true;
@@ -245,7 +285,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         state.inspect(flow, Some(counts.packets), reverse, rules, counts, output)?;
         flow.pop3 = Some(state);
     }
-    Ok(())
+    Ok(blocked)
 }
 
 pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {

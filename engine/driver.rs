@@ -2885,6 +2885,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         inherited_drop |= child;
                         counts.tunnel_stream_drops += u64::from(child);
                         counts.stream_drops += 1;
+                        if firewall.is_some() { counts.firewall.stream_error(); }
                         blocked_frame = true;
                     }
                 }
@@ -3272,7 +3273,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if flow.pop3_tls || flow.imap_tls || flow.pgsql_tls || flow.ldap_tls {
                         if tls && (!flow.ldap_tls || flow.tls.is_some() || !packet.payload.is_empty()) { crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?; }
                     } else if (probing || flow.pop3.is_some()) && pop3.detect(flow, prefix, *reverse) {
-                        crate::pop3::packet(flow.parser_input(), &packet, *reverse, &pop3, &replay, rules, &mut counts, output)?;
+                        blocked_message = crate::pop3::packet(flow.parser_input(), input, &pop3, &replay, rules, &mut counts, output)?;
                     } else if imap.enabled && crate::imap::detect(flow, prefix, *reverse,
                             replay.probes.imap.accepts_midstream(flow, pickup)) {
                         crate::imap::packet(flow.parser_input(), &packet, *reverse, imap, &replay, selected, &mut counts, output)?;

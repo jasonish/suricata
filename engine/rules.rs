@@ -4507,7 +4507,8 @@ impl Rule {
                 Condition::Mqtt(_) | Condition::Content(Content { buffer: Buffer::Mqtt(_), .. }) |
                 Condition::Enip(_) | Condition::Content(Content { buffer: Buffer::EnipName(_), .. }) |
                 Condition::Krb(crate::krb::Field::Malformed | crate::krb::Field::Weak) |
-                Condition::PgsqlEvent(_) | Condition::Content(Content { buffer: Buffer::PgsqlQuery, .. }) |
+                Condition::Pop3(_) | Condition::PgsqlEvent(_) |
+                Condition::Content(Content { buffer: Buffer::PgsqlQuery, .. }) |
                 Condition::Modbus(_) |
                 Condition::TemplateLimit | Condition::Content(Content { buffer: Buffer::Template, .. }) |
                 Condition::Nfs(_) | Condition::Content(Content { buffer: Buffer::Nfs | Buffer::NfsName, .. }) |

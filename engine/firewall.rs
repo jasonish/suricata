@@ -95,6 +95,7 @@ impl Protocol {
         Self::Message(App::Rdp),
         // The Telnet parser registers transaction hooks but only produces frames.
         Self::Message(App::Telnet),
+        Self::Message(App::Pop3),
         Self::Message(App::Template), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
@@ -103,7 +104,7 @@ impl Protocol {
     // TCP packet that triggered a packet rule.
     fn tcp_message(app: App) -> bool {
         matches!(app, App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc |
-            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Telnet | App::Template)
+            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Telnet | App::Pop3 | App::Template)
     }
 
     fn parse(name: &str) -> Result<Self> {
@@ -487,6 +488,7 @@ pub enum Message<'a> {
     Modbus(&'a crate::modbus::Transaction),
     Pgsql(&'a crate::pgsql::PgsqlTransaction),
     Rdp(&'a crate::rdp::Transaction),
+    Pop3(&'a crate::pop3::Transaction),
     Template(&'a crate::template::Transaction),
 }
 
@@ -520,6 +522,7 @@ impl<'a> Message<'a> {
             Self::Modbus(tx) => (App::Modbus, tx.id - 1, tx.response.is_some(), Some(&tx.policy)),
             Self::Pgsql(tx) => (App::Pgsql, tx.tx_id - 1, tx.complete(dir), Some(&tx.policy)),
             Self::Rdp(tx) => (App::Rdp, tx.id - 1, true, None),
+            Self::Pop3(tx) => (App::Pop3, tx.id, tx.ready(dir), Some(&tx.policy)),
             Self::Template(tx) => (App::Template, tx.id, tx.response.is_some(), Some(&tx.policy)),
         };
         MessageInspection { protocol: Protocol::Message(app), id, complete, status }
@@ -724,6 +727,12 @@ impl Counters {
         if blocked.is_some() { return false }
         *blocked = Some(reason);
         true
+    }
+
+    // A later filter can still alert, but the stream error already
+    // owns the IPS verdict. Do not also charge it as a firewall drop.
+    pub fn stream_error(&mut self) {
+        self.mark_blocked("stream_error");
     }
 
     pub fn pre_flow_drop(&self, number: u64) -> bool {
@@ -1319,6 +1328,7 @@ impl Firewall {
                     Message::Modbus(tx) => entry.rule.matches_modbus(flow, tx, reverse),
                     Message::Pgsql(tx) => tx.matches(flow, reverse, &entry.rule),
                     Message::Rdp(_) => entry.rule.matches_hook_conditions(flow, reverse),
+                    Message::Pop3(tx) => entry.rule.matches_pop3(flow, tx, reverse),
                     Message::Template(tx) => tx.matches(flow, reverse, &entry.rule),
                     Message::Nfs(tx) => {
                         exhausted |= entry.rule.nfs_file_buffer() && (tx.data.is_none() || reverse != tx.is_read());
@@ -1799,6 +1809,19 @@ fn reject_is_a_block_with_an_independent_counter() {
     assert_eq!(stats.firewall.rejected, 1);
     assert_eq!(stats.firewall.blocked, 1);
     assert_eq!(stats.firewall.blocked(), 2);
+}
+
+#[test]
+fn stream_drop_precedes_packet_filter_accounting() {
+    let mut counters = Counters::default();
+    counters.start(1);
+    counters.stream_error();
+    counters.block("rules");
+    assert_eq!((counters.accepted, counters.blocked), (1, 0));
+    assert_eq!(counters.drop_reason["rules"], 0);
+    counters.start(2);
+    counters.block("rules");
+    assert_eq!((counters.accepted, counters.blocked), (1, 1));
 }
 
 #[test]

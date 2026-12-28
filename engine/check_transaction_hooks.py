@@ -230,10 +230,20 @@ def telnet(programs, root):
     exercise(programs, root, "telnet", fields, samples, tests, packet=False, isolated=True)
 
 
+def pop3(programs, root):
+    fields = [f"app-layer-event:pop3.{event}" for event in (
+        "unknown_command", "incorrect_argument_count", "request_too_long",
+        "response_too_long", "too_many_transactions")]
+    samples = ["pop3/input.pcap", "pop3-02-bug-7709/input.pcap", "pop3-03-bug-7709/input.pcap"]
+    tests = [{0: "flow:to_server", 2: "flow:to_client"}, {0: fields[2], 2: fields[3]}]
+    exercise(programs, root, "pop3", fields, samples, tests, packet=False, isolated=True)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    pop3(programs, root)
     telnet(programs, root)
     rdp(programs, root)
     pgsql(programs, root)

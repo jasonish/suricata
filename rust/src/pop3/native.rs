@@ -30,6 +30,8 @@ pub struct POP3State {
     pub(super) queue: VecDeque<Transaction>,
     pub(super) retired: Option<Box<Transaction>>,
     pub(super) guess_tx: bool,
+    pub(super) inspection: super::PolicyInspection,
+    pub(super) retained_retr: bool,
     pub(super) updates: crate::hooks::Updates,
     pub(super) delivery: crate::hooks::Delivery,
     pub(super) hook_queue: [VecDeque<Transaction>; 2],
@@ -110,7 +112,10 @@ impl POP3State {
     }
 
     fn response(&mut self, data: &[u8], limit: usize) -> Option<usize> {
-        let index = self.queue.iter().position(|tx| !tx.complete);
+        // An unretired RETR has no response object even when the
+        // multiline body finished. The response cursor still points to
+        // that command. Keep only its kind after it has been logged.
+        let index = if self.retained_retr { None } else { self.queue.iter().position(|tx| !tx.complete) };
         if self.skip_body != 0 {
             let n = self.skip_body.min(data.len());
             self.skip_body -= n;
@@ -119,6 +124,7 @@ impl POP3State {
         // A challenge can immediately follow counted RETR data. It ends
         // the current response even if the preceding search was partial.
         if data.starts_with(b"+ \r\n") {
+            self.retained_retr = false;
             if let Some(i) = index {
                 self.auth_data_next = self.queue[i].request.as_ref().is_some_and(|c| c.keyword == Keyword::AUTH);
                 self.queue[i].response = Some(Response { status: Status::OK, header: Vec::new(), data: Vec::new() });
@@ -137,7 +143,7 @@ impl POP3State {
             (data, &data[..0])
         };
         let command = index.and_then(|i| self.queue[i].request.as_ref());
-        let keyword = command.map(|c| &c.keyword);
+        let keyword = if self.retained_retr { Some(&Keyword::RETR) } else { command.map(|c| &c.keyword) };
         let mut end = data.len() - body.len();
         if !header.starts_with(b"-ERR") {
             let multiline = match keyword {
@@ -169,6 +175,7 @@ impl POP3State {
             return None
         };
         let InnerMessage::Response(response) = msg.inner else { return None };
+        if std::mem::take(&mut self.retained_retr) { return Some(end) }
         let index = match index { Some(i) => i, None => self.add(limit)? };
         let tx = &mut self.queue[index];
         if response.status == Status::OK {

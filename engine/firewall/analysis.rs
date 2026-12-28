@@ -130,7 +130,7 @@ impl Firewall {
                 register(name, &format!("{side}-started"))?;
             }
             for name in ["rfb", "websocket",
-                         "ldap", "pop3"] {
+                         "ldap"] {
                 register(name, &format!("{side}-started"))?;
                 register(name, &format!("{side}-complete"))?;
             }
