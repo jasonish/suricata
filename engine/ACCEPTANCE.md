@@ -4586,8 +4586,9 @@ The fresh comparison at 85760fe79b passed the paired SV cases
 and ET Open checks but check_ftp_upgrade.py observed two extra
 alerts and four extra anomalies. A comparison of the same fixture
 on v2522 and v2526 identified the new directional TLS alert probe.
-With an explicit upgrade pending, an alert from either peer is
-consistent with the negotiated protocol. v2564 matched 168 FTP
+This fixture used midstream pickup. The later v2971 checks below
+distinguish alerts sent by the client with pickup disabled.
+v2564 matched 168 FTP
 flows, 492 transactions, 268 alerts, 248 frames, 208 anomalies and
 shutdown counters. FTP probe comparisons also matched 1,280 flows,
 1,016 FTP and 336 SMTP records, 1,028 alerts, 1,502 frames and
@@ -6086,3 +6087,62 @@ when the filter was combined with default application policies.
   Clippy. The 911 selected SV tests passed with dedicated RDP, policy
   and rule analysis comparators. Keep testing upgrades from protocols
   other than LDAP and packet preparation at shutdown.
+
+### Compare protocol changes, inspection and timeout policies · 2026-12-28
+
+- Use the Linux release reference `1699232e2e`, SV `4419875ec` and the
+  toolchain listed in `COMPATIBILITY.md`. A new local clone at
+  `e5dfbbb431` passed bare Cargo build and `engine/verify.sh --compare
+  -j 7`. The 188 group runs passed 3,073 cases per engine with zero
+  skips. The additional checks matched 5,979 ordered alerts and 1,704
+  flows in 888 protocol action replays, 401 frame and hook declarations
+  and all 431 keyword definitions. See `target/paired2946.log`.
+- Later comparisons below used single-worker replay with simulated
+  IPS and the same rules and configurations on both builds.
+  `check_transaction_hooks.py` compares per-flow EVE records, counters,
+  firewall tables, fast and debug log bytes. The 1,495 policies listed
+  here include reruns of earlier PostgreSQL and upgrade cases.
+
+  | Checkpoint | Policy family | Runs | EVE records | Text bytes |
+  | --- | --- | ---: | ---: | ---: |
+  | `76123e7fe4` | IMAP | 108 | 7,191 | 14,441,369 |
+  | `76123e7fe4` | PostgreSQL | 168 | 2,344 | 2,504,019 |
+  | `0eb558c9d0` | SMTP | 132 | 1,830 | 2,473,395 |
+  | `0eb558c9d0` | StartTLS | 60 | 1,960 | 3,324,745 |
+  | `83efc36132` | TLS and DCE/RPC errors | 66 | 925 | 2,561,259 |
+  | `66b966f1d0` | FTP | 126 | 4,865 | 4,007,077 |
+  | `66b966f1d0` | FTP data | 90 | 4,202 | 2,578,180 |
+  | `20578cc722` | FTP and POP3 upgrade alerts | 240 | 2,472 | 1,511,412 |
+  | `749081f016` | SSH | 330 | 11,902 | 21,185,037 |
+  | `ccaf53147e` | DNP3 | 175 | 4,441 | 2,964,804 |
+  | Total | | 1,495 | 42,132 | 57,551,297 |
+
+- The IMAP and PostgreSQL checks include logging between the two
+  synthetic delivery passes. SMTP finishes the envelope before the
+  parser switches. PostgreSQL still uses the redaction projection
+  above. Additional diagnostics on the SMTP errors fixture varied
+  in retirement reason and timestamp across control runs. Preserve
+  those fields in the comparison.
+- v2964 matched 776 exception replays, 153 startup rejections and
+  1,032,768 counter values from 2,112 shutdown checks. A parser
+  exception and a firewall action share the wire verdict. See
+  `target/firelog2964-*.log`.
+- The v2971 checks vary midstream pickup, sender and ACK placement on
+  FTP and POP3. A client TLS alert can establish the upgraded protocol
+  with pickup enabled. With pickup disabled, the peer can still
+  resolve TLS. Otherwise the unresolved change reports anomalies.
+  The generated stream fixtures remain in `check_transaction_hooks.py`.
+- SSH compares both synthetic deliveries at bilateral NEWKEYS, the
+  subsequent wire policy and fresh packet defaults on expiry. The
+  timeout logger uses the sender position after a pure ACK advances
+  beyond captured data. The shared checks matched 256,040 packet
+  alerts over 622 replays, shutdown counters on 34 captures and
+  76 fast and debug log pairs. See `target/shlog2979-*.log`.
+- DNP3 compared 32 firewall declarations with 21 rejections, 170
+  detection and segmentation replays and eight additional passive
+  and inline detection profiles. An uninspected default can count
+  against `max-tx` after the logged body has been released. The
+  event cursor records the fragment that raised the event.
+  v2984 passed 5,186 unit tests and strict Clippy. The 978 selected
+  SV cases passed, including the dedicated RDP comparison without
+  final statistics. See `target/regroup2984.log`.

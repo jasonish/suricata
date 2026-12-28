@@ -1121,10 +1121,19 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   candidates only. In a pipeline the last transaction controls whether
   a hook can end packet inspection. Resolve actions in parser order,
   then order alerts by signature and descending transaction ID.
-  HTTP upgrades to WebSocket and LDAP upgrades to TLS can flush both
-  directions before the wire packet reaches the filter. A flow verdict
+  DNP3 transactions can receive a default verdict without completing
+  inspection. Count them against `max-tx` after releasing the logged
+  bodies. Report parser events on the fragment where they occurred.
+  HTTP upgrades to WebSocket and transitions from LDAP, IMAP, SMTP,
+  PostgreSQL, FTP and POP3 to TLS can flush both directions before
+  the wire packet reaches the filter. A flow verdict
   survives the transition. A packet verdict on a synthetic delivery
-  applies to that delivery alone. A TLS direction retains its current
+  applies to that delivery alone. A parser exception and a packet
+  policy can both produce logs for a single wire decision. FTP and
+  POP3 can carry the first TLS record with the last cleartext ACK.
+  A client alert can identify TLS here with `stream.midstream` enabled.
+  Otherwise the server must establish TLS before the client alert
+  becomes conclusive. A TLS direction retains its current
   hook until a matching prefilter advances. Unmatched defaults can
   run again on the next record. Inspect packet defaults independently
   for each direction at EOF. The debug and EVE outputs reproduce the
@@ -1141,8 +1150,12 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
 - `ssh.rs` reuses the SSH wire parser for banners and handshake metadata.
   It supports selected SSH buffers, HASSH, error fields and pending logging
   at drop. SSH firewall simulation visits banner, key exchange and
-  session hooks. The transition to encrypted traffic also delivers stream
-  events with no capture number. Bypass and protocol detection are partial.
+  session hooks. A stored software match can cover key exchange
+  while earlier defaults repeat on new records. The transition to
+  encrypted traffic delivers two synthetic packets with no capture
+  number. Timeout packets use the final sender positions and resume
+  from the last completed prefilter. Bypass and protocol detection
+  are partial.
 - `survey.py` inventories offline Verify results in a temporary copy of the
   fixtures. Unreviewed hooks, external harnesses and unavailable build
   features have distinct dispositions in the TSV.

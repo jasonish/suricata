@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at f8d7e53bf6. The clean 2e619556f3 build passed 5,181 unit tests and 3,375 schema-validated SV cases with 96 skips. Of 170 strict record differences, 62 remain after projection. Four of 2,399 application counter trees differed on repeated SIP replays. The same fields vary between C runs. See engine/ACCEPTANCE.md for the repeat survey, deployment checks and remaining differences. |
+| Last result | Both builds passed 3,073 paired SV cases at e5dfbbb431. The clean 2e619556f3 build passed 5,181 unit tests and 3,375 schema-validated SV cases with 96 skips. Of 170 strict record differences, 62 remain after projection. Four of 2,399 application counter trees differed on repeated SIP replays. The same fields vary between C runs. See engine/ACCEPTANCE.md for the repeat survey, deployment checks and remaining differences. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -243,9 +243,22 @@ PCAP logger no-alert case. Its stderr is under
 Do not count a release comparison as a passing sanitizer check.
 Check the runner output for skipped tests or disabled schema validation.
 Inspect paired output under `target/compare.*/{reference,rust}/`. The last
-complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
+complete comparison used `~/scratch/p2946.4USxW6/s/r/target/compare.3WOvBvVM/`.
+See `target/paired2946.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-28 · Compare protocol changes, inspection and timeout policies
+
+- The clean paired run at `e5dfbbb431` passed 3,073 cases on each
+  engine and all focused checks then registered. See
+  `target/paired2946.log` and the acceptance report for later work.
+- `76123e7fe4` through `ccaf53147e` cover further protocol changes,
+  exception policies, FTP transfers, both NEWKEYS passes and DNP3
+  retirement. The last build passed 5,186 tests, strict Clippy and
+  978 focused SV cases. The feature inventory links the policy checks
+  to each covered parser. Keep HTTP/2 stream policies, deployment
+  comparisons and portable builds in the next round.
 
 ### 2026-12-28 · Compare transaction hooks and upgraded TLS flows
 

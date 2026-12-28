@@ -76,7 +76,7 @@ done
 
 ## Results and comparison rules
 
-- `target/paired2840.log` (`f8d7e53bf6`) passed 3,073 paired SV cases on
+- `target/paired2946.log` (`e5dfbbb431`) passed 3,073 paired SV cases on
   each engine, including the 11 separate offline LIBNET checks. CLI
   checks inventoried 83 option forms and compared 789 option, prefix,
   repetition and early-report cases. They also checked broken pipes,
