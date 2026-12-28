@@ -310,6 +310,7 @@ pub struct State {
     inspect_independently: [bool; 2],
     final_inspection: crate::rules::FinalInspection,
     pending_inspection: bool,
+    firewall: bool,
     inline: bool,
     contexts: Vec<Interface>,
     next: u64,
@@ -642,7 +643,7 @@ impl State {
         flow.transactions = self.next;
         let parsed = self.parsed.take();
         let hooks = flow.proto == Protocol::Tcp &&
-            rules.iter().any(|rule| rule.header.dcerpc && rule.hook().is_some());
+            (self.firewall || rules.iter().any(|rule| rule.header.dcerpc && rule.hook().is_some()));
         if hooks {
             for dir in 0..2 {
                 let reverse = dir == 1;
@@ -790,7 +791,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         let inspect_independently = [false, true].map(|rev| tcp &&
             (!replay.inline || !output.transaction_logs().dcerpc) &&
             selected.tcp_group(flow.ports[1], rev));
-        Box::new(State { inspect_independently, settings: replay.dcerpc_settings, stopped: mode == crate::config::ParserMode::Detect,
+        Box::new(State { inspect_independently, firewall: input.firewall.is_some(), settings: replay.dcerpc_settings, stopped: mode == crate::config::ParserMode::Detect,
             log_frames: replay.log_frames, inline: replay.inline, guess_tx: replay.guess_tx,
             stream_frames, frame_id: [u64::from(stream_frames); 2],
             enabled: ["hdr", "pdu", "data"].map(|k| replay.log_frames || rules.iter().any(|r| r.dcerpc_frame() == Some(k))),
@@ -835,13 +836,23 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         crate::frames::closes(flow, packet) && !(replay.inline && flow.session.previous == Some("closed"));
     let dir = usize::from(reverse);
     let mut blocked = false;
-    if input.firewall.is_some() && state.calls.iter().any(|tx| tx.dirty[dir]) {
+    let tcp = packet.proto == Protocol::Tcp;
+    let mut updates = state.updates;
+    let delivery = updates.packet(dir, state.parsed);
+    let reset = tcp && packet.header[13] & 4 != 0;
+    let ready = |tx: &Call| {
+        if !tcp { return tx.dirty[dir] }
+        let mut seen = tx.hooks;
+        seen.visit(dir, tx.complete[dir], Some(delivery)) ||
+            reset && !tx.complete[dir] && tx.command[dir].is_some()
+    };
+    if input.firewall.is_some() && state.calls.iter().any(ready) {
         let mut calls = std::mem::take(&mut state.calls);
-        for tx in calls.iter_mut().filter(|tx| tx.dirty[dir]) {
+        for tx in calls.iter_mut().filter(|tx| ready(tx)) {
             tx.resolve_interfaces(&state.contexts);
         }
         flow.dcerpc = Some(state);
-        let messages = calls.iter_mut().filter(|tx| tx.dirty[dir]).map(|tx| {
+        let messages = calls.iter_mut().filter(|tx| ready(tx)).map(|tx| {
             tx.dirty[dir] = false;
             crate::firewall::Message::Dcerpc(tx)
         });
