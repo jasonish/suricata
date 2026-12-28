@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at 597140e624. The clean bbd42e3967 build passed 5,186 unit tests and 3,375 schema-validated SV cases with 96 skips. Of 169 strict record differences, 59 remain after projection. Four of 2,399 application counter trees differed on repeated SIP replays. The same fields vary between C runs. See engine/ACCEPTANCE.md for the repeat survey, deployment checks and remaining differences. |
+| Last result | Both builds passed 3,073 paired SV cases at c027c5219c. The clean 4ee247d201 build passed 5,206 unit tests and 3,375 schema-validated SV cases with 96 skips. Of 176 strict record differences, 59 remain after projection. All 59 cases also vary across C runs. Four of 2,399 application counter trees differed on repeated SIP replays. See engine/ACCEPTANCE.md for the repeat survey, deployment checks and remaining differences. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,21 @@ complete comparison used `~/scratch/p3037.mLKzab/s/r/target/compare.VhcBI3aQ/`.
 See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-28 · Rust checkout without the duplicate C application
+
+- 28b2313940 stages the four source probes for SV from the main revision
+  in engine/legacy/registrations.tsv. The six affected tests and 119
+  Python tests passed. 4ee247d201 removes all 1,202 tracked src/ files,
+  identical to main. Use main or the separate reference worktree.
+- The clean v3134 distribution passed bare Cargo, 5,206 unit tests,
+  dependency audits, installation and embedding checks. SV passed 3,375
+  with 96 skips and no failures. Repeat evidence is in engine/ACCEPTANCE.md.
+- 44fa16715a, 95331b2590 and 5195e62619 cover late ACKs and encrypted
+  stream diagnostics. ed581c6154 fixes passive DCE/RPC shutdown at a gap.
+  c027c5219c separates the retained TCP prefix from raw work at depth.
+  Both builds passed 3,073 SV cases each from a clean paired checkout.
+  Track the extended pressure tests separately from the SV totals.
 
 ### 2026-12-28 · SMTP stream logging across 58 inputs
 

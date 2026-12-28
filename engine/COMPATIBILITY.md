@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `bbd42e3967` (v2985) excluded `src/`,
+The clean distribution at `4ee247d201` (v3134) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,186 tests ran, including
-4,400 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,206 tests ran, including
+4,420 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 184,406 Rust lines, 241 C and header lines and
+The source audit counted 186,447 Rust lines, 241 C and header lines and
 57 C test lines, or 99.84% Rust. This count excludes dependencies.
-See `target/clean2985.log` and `target/release2985.log` for the source
+See `target/clean3134.log` and `target/release3134.log` for the source
 distribution, installation and C, C++ and static client checks.
 
 ## Reproduction
@@ -89,25 +89,26 @@ done
   policy, host mode, NFQ, plugins and Lua permissions. A path inventory
   is insufficient to establish every option's runtime effect.
 - The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.
-  Rust `survey.xlodcadf` (`bbd42e3967`, v2985) passed 3,375 and skipped 96.
+  Rust `survey.lpm66_h0` (`4ee247d201`, v3134) passed 3,375 and skipped 96.
   Neither had failures among 3,471 tests. The 11 extra skips follow
   the LIBNET feature probe. Keep the survey output for per-test reasons.
 - `audit_records.py` compares parsed events, generated ID ownership,
   parent links, event multiplicity and emitter order per flow. It ignores
   JSON key order and interleaving of unrelated flows. Across 3,375 common
-  cases, 1,263,910 reference and 1,263,914 Rust records produced 169
+  cases, 1,263,910 reference and 1,263,914 Rust records produced 176
   strict flags. `audit_variation.py` retains those flags. Its separate
   projection accounts for generated paths, unordered IKE payload names,
   selected engine diagnostics, verified build stamps and synthetic clocks.
-  The 59 remaining flags include 36 flow retirement reasons and five
-  HTTP timestamps. See `target/varstock2985.json` for field and case
-  lists. Repeated C runs varied on 58 of those cases. The other case,
-  `http-sha256-drop-02`, varied in the earlier C control. Case overlap
-  does not establish that individual differences have the same cause.
-- `target/statsstock2985.json` compares 2,400 final statistics trees.
-  There were 2,255 differing pairs across 34 fields, including reload
+  The 59 remaining flags include 37 flow retirement reasons and five
+  HTTP timestamps. See `target/varstock3134.json` for field and case
+  lists. Two additional C runs varied on 56 of the 59 cases. Five more
+  replays of the other three showed variation in each. All three matched
+  in single mode. See `target/reps3134out.json` and `target/three3134.json`.
+  Case overlap alone cannot establish the cause of each differing field.
+- `target/statsstock3134.json` compares 2,400 final statistics trees.
+  There were 2,250 differing pairs across 35 fields, including reload
   times, scheduling and allocation counters. The application audit in
-  `target/auditstock2985.json` flagged four of 2,399 cases on one SIP
+  `target/auditstock3134.json` flagged four of 2,399 cases on one SIP
   capture whose result also varies across C replays. Preserve both raw
   and projected reports when repeating these checks.
 

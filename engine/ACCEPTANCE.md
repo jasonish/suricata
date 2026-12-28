@@ -6373,3 +6373,41 @@ records. TCP pickup matched 127,840 counters, 82,482 alerts and 112
 HTTP records. Streaming matched 4,674 files and 65,412,900 bytes.
 See target/smtp3123-{smtp_windows,smtp_shutdown,segment_pool,
 tcp_pickup,stream_logging}.log.
+
+### Rust checkout without the duplicate C application · 2026-12-28
+
+- The rewrite no longer contains the 624 C files, 576 headers or two
+  support files under src/. 28b2313940 uses the immutable Git objects
+  from main at 1699232e2e for the four SV probes. The default build,
+  tests, archive and release require no C reference. The inventory
+  and paired SV helpers require the reference history. The six direct
+  cases passed in survey.wtj04ubx. The clean 4ee247d201 build in
+  source.cBR3v2fH ran 4,420 engine tests and 786 others. It built all
+  four executables and both embedding libraries. The audit counted
+  186,447 Rust lines, 241 C/header and 57 C test lines in 465 inputs.
+  The release.f6_eplud tree passed CLI and C, C++ and static integration checks.
+  See target/clean3134.log and target/release3134.log.
+- Against survey.rtvrs3j9, survey.lpm66_h0 matched 3,375 passes. Of
+  3,471 cases, Rust skipped 96 and C skipped 85. The additional 11
+  LIBNET cases ran in the paired suite. Of 1,263,910 C and 1,263,914
+  Rust records, 176 cases differed strictly and 59 after projection.
+  All 59 passed two more C runs, another Rust run and a single-worker
+  run on each. The three C comparisons flagged 52, 54 and 54 cases,
+  with a union of 56. Five more C runs of http-sha256-drop-02,
+  transform-header-lowercase and datasets-pcrexform varied on all three.
+  All three matched in single mode. Retain the differences for review.
+  The single-worker comparison still flagged 43 of 59 cases. The four
+  application counter differences on the SIP capture persist. See
+  target/{audit,stats,var}stock3134.json, target/reps3134out.json and
+  target/three3134.json.
+- The earlier compare run at 6caaf9ee05 completed the SV cases before
+  failing the passive DCE/RPC gap comparison. ed581c6154 passed 110
+  DCE/RPC policies and ten detection profiles in the complete transaction
+  suite. The v3139 pair in compare.TDB3JuPs on c027c5219c passed 3,073
+  SV cases per executable with zero skips. Its separate focused runs
+  matched 4,280 encryption profiles, 632 conditional PCAP comparisons,
+  2,112 shutdown pairs, 2,320 SMTP windows and 260 application pairs.
+  The 8 KiB reassembly cap on http-mime-truncated lost the last HTTP
+  record, tracked separately in the next depth follow-up. See target/
+  tx3133-transaction_hooks.log, paired3139.log, enc3139-*.log and
+  deps3139-*.log.
