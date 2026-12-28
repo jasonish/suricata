@@ -1678,6 +1678,7 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
             side.share_prefix(app, ack);
         }
     }
+    let reached = side.stream.at_depth();
     let queued = side.stream.queued.len();
     let replay_segment = replay.inline && side.stream.retransmission(packet);
     if flags & 4 == 0 {
@@ -1769,7 +1770,10 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
         // when only the sending half of a connection is captured.
         let http_ready = asynchronous && flow.packets[dir] > 1 &&
             flow.http.as_ref().is_some_and(|http| http.detected());
-        if replay.inline || http_ready || fast_open || closing || raw.triggered[dir] ||
+        // On the packet crossing the limit, inspect the acknowledged
+        // prefix before retirement. No later ACK can retry that window.
+        let depth = !reached && side.stream.at_depth();
+        if replay.inline || http_ready || fast_open || closing || depth || raw.triggered[dir] ||
                 ready + skipped >= replay.chunk[dir] || frame_gap {
             raw.wire_ready = true;
         }
