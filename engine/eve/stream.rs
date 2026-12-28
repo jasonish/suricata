@@ -84,7 +84,9 @@ fn side(t: Trace, dir: usize) -> Value {
     let eof = timeout && (t.after_first || usize::from(t.reverse) == dir);
     let flush_request = dir == 0 && eof && flow.smtp.as_ref().is_some_and(|s| s.request_pending()) &&
         flow.streams[0].as_ref().is_some_and(|s| s.pending_len(flow.raw.as_deref(), 0) != 0);
-    let triggered = if flush_request && (raw.is_none() || !flow.session.reset_before_parse) {
+    let read = timeout && t.reverse && flow.nfs.as_ref().is_some_and(|s| s.read_at_eof());
+    let triggered = if read && (raw.is_none() || dir == 0) ||
+            flush_request && (raw.is_none() || !flow.session.reset_before_parse) {
         true
     } else if let Some(raw) = raw {
         if masked {
@@ -93,7 +95,7 @@ fn side(t: Trace, dir: usize) -> Value {
             !inspected || raw.triggered(dir) && !raw.flush_ready(dir)
         } else if flushing && ssh_end {
             raw.inline() || !previous && usize::from(t.reverse) != dir
-        } else { raw.triggered(dir) && (!eof || flow.tunnel && !raw.pending(dir)) }
+        } else { raw.triggered(dir) && (!eof || (flow.tunnel || flow.nfs.is_some()) && !raw.pending(dir)) }
     } else {
         flow.session.raw_requested[dir]
     };
@@ -118,10 +120,13 @@ fn side(t: Trace, dir: usize) -> Value {
                 flow.session.received_reset(0) && (eof || !flow.session.reset_before_parse)
         }
     } else { flow.detection.side_complete(dir) ||
-        flow.tls.is_some() && raw.is_none_or(|r| !r.inline()) && flow.tcp_state == "closed" &&
-            flow.flags.iter().all(|f| f & 1 != 0) };
+        (flow.tls.is_some() && raw.is_none_or(|r| !r.inline()) ||
+            flow.nfs.as_ref().is_some_and(|s| s.closed_probe())) &&
+            flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0) };
     if completed || disabled || bypassed || flow.failed_tls_gap(dir) ||
-            timeout && eof && flow.tls.is_some() {
+            flow.nfs.is_some() && flow.app_error.is_some() ||
+            eof && (flow.tls.is_some() || flow.nfs.is_some() &&
+                flow.progress.iter().any(|s| s.stored_end.is_some())) {
         flags.push("appproto_detection_completed");
     }
     if disabled || encrypted || bypassed { flags.push("new_raw_disabled"); }
@@ -152,10 +157,16 @@ fn side(t: Trace, dir: usize) -> Value {
             ssh_end && raw.is_some_and(|r| !r.inline())) {
         peer.last_ack()
     } else if timeout && previous && completed {
-        peer.last_ack().and_then(|ack| match raw {
+        let edge = peer.last_ack().and_then(|ack| match raw {
             Some(raw) => raw.timeout_edge(flow, ack),
             None => Some(ack),
-        })
+        });
+        if let (Some(nfs), Some(side)) = (&flow.nfs, &flow.streams[dir]) {
+            let pending = side.pending_len(flow.raw.as_deref(), dir);
+            let parsed = nfs.file_progress(dir).min(pending);
+            let base = side.base_seq().map(|n| n.wrapping_add(parsed as u32));
+            edge.map(|ack| base.filter(|n| pending > parsed && ack.wrapping_sub(*n) as i32 > 0).unwrap_or(ack))
+        } else { edge }
     } else { None };
     let retained = flow.session.segments.as_ref().filter(|_| !flow.firewall.blocked)
         .and_then(|w| w.diagnostics(dir, release));

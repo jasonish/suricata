@@ -517,9 +517,9 @@ pub struct State {
     // A partial WRITE tracks file offsets separately from the bytes
     // consumed on the TCP stream, which include RPC and XDR headers.
     partial_write_data: usize,
-    // One inspection request per completed WRITE direction. A file
+    // One inspection request per completed file direction. A file
     // transaction may stay open long after an individual RPC ends.
-    write_raw: [bool; 2],
+    file_raw: [bool; 2],
     deliveries: [u32; 2],
     pub detected: bool,
     id: u64,
@@ -720,8 +720,12 @@ impl State {
                     }
                     if !continuing && file.xid != req.hdr.xid { file.chunks += 1; }
                     if !continuing || add != 0 { file.hooks.update(); }
+                    // A terminal header on an existing file releases
+                    // the reply side even for an in-order extension.
+                    if write.stable == 2 && file.xid != req.hdr.xid {
+                        self.file_raw[1] |= !continuing;
+                    }
                     if ahead && write.stable == 2 && file.xid != req.hdr.xid {
-                        self.write_raw[1] |= !file.write_response;
                         file.write_response = true;
                         file.partial_terminal = true;
                         file.last_xid = Some(req.hdr.xid);
@@ -797,8 +801,8 @@ impl State {
                             // continuation arrives. A complete file
                             // extension signals the reply immediately.
                             if tx.version == 3 {
-                                if split { self.write_raw[0] = true; }
-                                else { self.write_raw[1] = true; }
+                                if split { self.file_raw[0] = true; }
+                                else { self.file_raw[1] = true; }
                             }
                             file.write_response |= !split;
                             file.last_xid = Some(tx.xid);
@@ -820,7 +824,7 @@ impl State {
                     tx.truncated = true;
                 }
             }
-            self.write_raw[0] |= tx.version == 3 && tx.last;
+            self.file_raw[0] |= tx.version == 3 && tx.last;
             tx.truncated |= tx.last && !tx.queued.is_empty();
         }
         if tx.is_read() && (tx.version != 3 || self.pending.iter().any(|p| p.is_read() &&
@@ -929,6 +933,9 @@ impl State {
                             }
                         }
                         self.partial[1] = Some(reply.hdr.xid);
+                        // The terminal reply ends the request before
+                        // the remaining data completes the response.
+                        self.file_raw[0] |= r.eof && !tx.read_closing;
                         tx.read_closing = r.eof;
                         return false
                     }
@@ -1128,6 +1135,14 @@ impl State {
 
     pub(crate) fn tracks_frames(&self) -> bool { self.frames.is_some() }
 
+    // A terminal READ first delivered on the response timeout
+    // notifies both streams after the request timeout has run.
+    pub(crate) fn read_at_eof(&self) -> bool {
+        self.drained && self.pending.iter().any(|tx| tx.is_read() && tx.replied && tx.last && !tx.logged)
+    }
+
+    pub(crate) fn closed_probe(&self) -> bool { self.passive && self.detected }
+
     // A peer that reached depth without delivering a probe cannot
     // contribute the normal EOF counter at shutdown.
     pub(crate) fn response_pending(&self) -> bool {
@@ -1284,7 +1299,7 @@ impl State {
         };
         let number = wire.map(|w| w.number);
         let tcp = flow.proto == Protocol::Tcp;
-        for (dir, pending) in std::mem::take(&mut self.write_raw).into_iter().enumerate() {
+        for (dir, pending) in std::mem::take(&mut self.file_raw).into_iter().enumerate() {
             if tcp && pending { flow.trigger_raw(dir); }
         }
         if std::mem::take(&mut self.parser_error) {
@@ -1444,7 +1459,7 @@ impl State {
                 !reverse && number.is_some()) || tx.write_file_pending;
             // An intermediate RPC reply cannot close a WRITE file.
             if tcp && !tx.write() && tx.replied && !tx.logged && (!tx.is_read() || tx.last) {
-                if tx.is_read() && tx.last { flow.trigger_raw(0); }
+                if tx.is_read() && tx.last && !tx.read_closing { flow.trigger_raw(0); }
                 flow.trigger_raw(1);
             }
             // Depth truncates the file in the packet direction. The
@@ -1578,7 +1593,8 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: Wire<'
     // Inline parsing and file inspection visit the same direction.
     // Only passive file inspection waits for a subsequent packet. Keep
     // pipelined READ associations after an immediate file release.
-    state.release_reads = packet.proto == Protocol::Tcp && (replay.inline || !replay.inspect_files);
+    state.release_reads = packet.proto == Protocol::Tcp && (replay.inline || !replay.inspect_files ||
+        !rules.tcp_group(flow.ports[1], false) && !output.file_logging() && !output.storing());
     let detected = state.detected;
     if packet.proto == Protocol::Udp {
         state.payload[usize::from(reverse)] = packet.payload.to_vec();
@@ -2081,7 +2097,7 @@ mod tests {
         let mut state = State::default();
         let start = record(&[1, 0, 2, 100003, 3, 7, 0, 0, 0, 0, 4, 42, 0, 0, 4, 0, 4, 99]);
         assert_eq!(state.feed(0, &start, settings), start.len());
-        assert_eq!(state.write_raw, [false; 2]);
+        assert_eq!(state.file_raw, [false; 2]);
 
         // The next WRITE extends the open file beyond a gap. Its FILE_SYNC
         // header ends the response before the request data is complete.
@@ -2089,11 +2105,11 @@ mod tests {
         words.extend([42; 128]);
         let write = record(&words);
         assert_eq!(state.feed(0, &write[..100], settings), 0);
-        assert_eq!(std::mem::take(&mut state.write_raw), [false, true]);
+        assert_eq!(std::mem::take(&mut state.file_raw), [false, true]);
         assert_eq!(state.feed(0, &write[..180], settings), 0);
-        assert_eq!(state.write_raw, [false; 2]);
+        assert_eq!(state.file_raw, [false; 2]);
         assert_eq!(state.feed(0, &write, settings), write.len());
-        assert_eq!(state.write_raw, [true, false]);
+        assert_eq!(state.file_raw, [true, false]);
     }
 
     #[test]

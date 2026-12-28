@@ -1201,7 +1201,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     let was_alerted = flow.alerted;
     let http = flow.http.is_some() || flow.http2.is_some();
     if flow.proto == Protocol::Tcp && !stopped && flow.nfs.is_some() &&
-            (selected.packet_app(Application::Nfs) || flow.raw.as_ref().is_some_and(|raw| raw.pending(0) || raw.pending(1))) {
+            (output.tcp_trace_enabled() || selected.packet_app(Application::Nfs) ||
+                flow.raw.as_ref().is_some_and(|raw| raw.pending(0) || raw.pending(1))) {
         crate::nfs::drain(&mut flow, counts);
         if flow.nfs.as_ref().is_some_and(|state| state.detected) {
             flow.detection.identify_at_eof(Application::Nfs);

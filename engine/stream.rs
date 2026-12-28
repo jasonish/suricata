@@ -1287,7 +1287,8 @@ impl Inspection {
     pub(crate) fn awaiting_edge(&self, flow: &Flow, dir: usize) -> bool {
         self.raw_group[dir] && flow.progress[dir].isn().is_some_and(|n| n != u32::MAX) &&
             (flow.progress[dir].stored_end.is_none() || flow.tcp_state == "syn_sent" ||
-                self.pending_at_depth[dir])
+                self.pending_at_depth[dir] ||
+                self.inline && flow.gap[dir] && !self.sides[dir].stream.queued.is_empty())
     }
 
     // A later ACK cannot inspect bytes released on reaching depth.
