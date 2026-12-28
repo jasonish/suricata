@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Match HTTP payloads on both protocol versions
+
+- v2721 selects generic and version-specific HTTP payloads after
+  identification. Wire alerts share the metadata budget. HTTP/2
+  inspection respects the sender of connection frames and keeps a
+  completed file visible on its closing packet. All 1,162 selected SV
+  cases, 5,152 unit tests and Clippy passed. The expanded action suite
+  compared 2,948 replays. See engine/ACCEPTANCE.md.
+
 ### 2026-12-27 · Route raw protocol content through packet and stream inspection
 
 - v2714 applies packet and flow actions, rate overrides and transaction

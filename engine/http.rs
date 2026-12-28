@@ -964,6 +964,14 @@ impl State {
             .is_some_and(|n| *n <= u16::from(limit))
     }
 
+    pub(crate) fn packet_drop_tx(&self) -> Option<crate::driver::DropTransaction> {
+        let guesses = self.guesses.as_ref()?;
+        let id = guesses.packet?;
+        Some(crate::driver::DropTransaction::Packet {
+            id: id as u64, ordinal: *guesses.alerts.get(&id)?,
+        })
+    }
+
     pub fn guess_packet(&self, limit: u8) -> Option<(usize, View<'_>)> {
         let id = self.guesses.as_ref()?.packet?;
         if !self.can_guess(id, limit) { return None }

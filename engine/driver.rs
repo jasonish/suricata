@@ -1190,7 +1190,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
                 crate::modbus::drain(&mut flow, dir, counts);
                 crate::enip::drain(&mut flow, dir, counts);
                 crate::dnp3::drain(&mut flow, dir, counts);
-                flow.prepare_packet_guess(dir, true);
+                flow.prepare_packet_guess(dir, true, true);
             }
             let reverse = dir == 1;
             let packet = flow.endpoint_packet(reverse);
@@ -3420,7 +3420,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if replay.guess_tx && packet.proto == Protocol::Tcp ||
                         packet.proto == Protocol::Udp && (flow.nfs.is_some() && selected.packet_app(Application::Nfs) ||
                             flow.enip.is_some() && selected.packet_app(Application::Enip)) {
-                    flow.prepare_packet_guess(usize::from(*reverse), false);
+                    flow.prepare_packet_guess(usize::from(*reverse), false, !inline || !packet.payload.is_empty());
                 }
                 if packet.proto == Protocol::Tcp && (replay.log_frames || budget.has_frame_rules()) &&
                         flow.tls.is_none() && flow.mqtt.is_none() && flow.http.is_none() && flow.sip.is_none() &&
@@ -3659,6 +3659,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if action == Action::Pass {
                     packet_pass = Some(index);
+                    if rule.protocol_guess() && (!rule.explicit_alert || rule.noalert) {
+                        alerts.silent(index);
+                    }
                     if !rule.noalert && decision != Decision::Silent {
                         if rule.explicit_alert {
                             alerts.push(index, false, None, &mut counts);
@@ -3674,7 +3677,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if let Some((flow, _)) = &mut tracked { flow.alerted = true; }
                     alerts.push(index, blocked, None, &mut counts);
                 }
-                if rule.noalert && rule.packet_protocol().is_some() {
+                if rule.noalert && rule.protocol_guess() {
                     alerts.silent(index);
                 }
                 if blocked && drop_rule.is_none() {
@@ -3738,7 +3741,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if matches!(source, AlertSource::Packet | AlertSource::Raw | AlertSource::Silent) {
                     let guess = replay.guess_tx || packet.proto == Protocol::Udp &&
                         matches!(protocol, Some(Application::Nfs | Application::Enip));
-                    if guess && (source == AlertSource::Packet || protocol.is_some()) {
+                    if guess && (source == AlertSource::Packet || rule.protocol_guess()) {
                         if let Some((flow, _)) = &mut tracked { flow.record_packet_guess(); }
                     }
                     if packet.proto == Protocol::Udp && alerts.datagram.is_none() {
@@ -3752,7 +3755,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         tx.alerts = tx.alerts.saturating_add(1);
                         &*tx
                     });
-                    if protocol.is_some() && drop_tx.is_none() && drop_rule.is_some_and(|r| r.rank == index) {
+                    if source == AlertSource::Packet || rule.protocol_guess() {
+                        if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.http.as_mut()) {
+                            state.record_guess(None);
+                        }
+                    }
+                    if rule.protocol_guess() && drop_tx.is_none() && drop_rule.is_some_and(|r| r.rank == index) {
                         drop_tx = datagram.map(|tx| DropTransaction::Packet { id: tx.id, ordinal: tx.alerts })
                             .or_else(|| tracked.as_ref().and_then(|(flow, _)| flow.packet_drop_tx()));
                     }
@@ -3770,7 +3778,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if source == AlertSource::Raw {
                     if let Some((flow, reverse)) = &mut tracked {
-                        if let Some(http) = &mut flow.http {
+                        if let Some(http) = flow.http.as_mut().filter(|_| !rule.protocol_guess()) {
                             http.record_guess(Some(*reverse));
                         }
                         let mut trigger = wire.trigger(packet.payload);
@@ -3780,9 +3788,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     continue
                 }
                 if source == AlertSource::Packet {
-                    if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.http.as_mut()) {
-                        state.record_guess(None);
-                    }
                     if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.tls.as_mut())
                             .filter(|s| s.record_version(0) != 0 || s.record_version(1) != 0) {
                         state.packet_alerts = state.packet_alerts.saturating_add(1);

@@ -1,4 +1,5 @@
 """Compare TCP stream decisions and companion packet rules in both inspection modes."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
 import tempfile
@@ -19,7 +20,9 @@ PAYLOADS = (
     ("ftp", "ftp-quit", "QUIT"), ("smtp", "smtp-no-helo-quit", "QUIT"),
     ("smb", "smb-named-pipe-ascii", "SMB"), ("tls", "tls-random-6989", "|03|"),
     ("ssh", "ssh-banner-only", "SSH"), ("ssh", "ssh-hassh", "SSH"),
-    ("ssh", "ssh-hassh-reassembled", "SSH"), ("http", "web", "GET"),
+    ("ssh", "ssh-hassh-reassembled", "SSH"),
+    *((proto, "web", text) for proto in ("http", "http1") for text in ("GET", "200")),
+    *((proto, "http2-keywords", "|00|") for proto in ("http", "http2")),
     *(("ftp-data", f"ftp-{operation}-{mode}", "root") for operation in ("upload", "download")
       for mode in ("active", "passive")),
 )
@@ -56,8 +59,7 @@ def cases():
                                      ("ordinary", "tcp", "")):
             yield label, "tcp", signatures(kind, header, content, option)
     for header, label, content in PAYLOADS:
-        if header != "http":
-            yield label, header, signatures("raw", header, content, "", True)
+        yield label, header, signatures("raw", header, content, "", True)
         yield label, header, signatures("dsize", header, content, "dsize:>0; ", True)
 
 
@@ -65,15 +67,24 @@ def check(reference, native):
     root = Path(tempfile.mkdtemp(prefix="stream-actions.", dir="target")).resolve()
     print(root, flush=True)
     captures = application_captures(root)
-    count = records = suppressed = 0
-    for index, (label, proto, tests) in enumerate(cases()):
+
+    def run(entry):
+        index, (label, proto, tests) = entry
+        limits = (None, 1, 4) if proto in ("http", "http1", "http2") else (None,)
+        result = []
         for mode, rules, directives in tests:
-            folder = root / f"{index}-{label}-{mode}"
-            for emitted, silent in compare_rules(reference, native, folder, captures[label], proto, rules, directives):
-                count += 1
-                records += emitted
-                suppressed += silent
-    assert (count, records, suppressed) == (1618, 19268, 139), (count, records, suppressed)
+            for limit in limits:
+                folder = root / f"{index}-{label}-{mode}-{limit}"
+                result.extend(compare_rules(reference, native, folder, captures[label], proto,
+                                            rules, directives, limit=limit))
+        return result
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        pairs = [pair for group in workers.map(run, enumerate(cases())) for pair in group]
+    records, suppressed = map(sum, zip(*pairs))
+    count = len(pairs)
+    totals = count, records, suppressed
+    assert totals == (2948, 41559, 690), totals
     print(f"Matched {count} stream action comparisons, {records} records and {suppressed} suppressed alerts")
 
 

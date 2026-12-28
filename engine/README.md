@@ -2896,8 +2896,13 @@ same size predicate without a raw stream group. The second checks both
 implicit and explicit stream rules with a matching companion rule or
 an independent packet rule, including pass, drop, suppression, rate
 overrides and packet scope. It includes raw FTP, FTP data, SMTP, SMB,
-SSH and TLS payloads plus packet size tests on those protocols and HTTP. An FTP
-expectation alone does not authorize a match. In passive mode a later
+SSH, TLS, HTTP/1 and HTTP/2 payloads as well as packet size tests.
+HTTP uses both generic and version-specific headers. Repeat with
+transaction guessing enabled and limits of one and four. A bare ACK
+in inline mode can see an HTTP/2 connection frame without advancing
+the inspection cursor past that frame. A guessed alert can include a
+file on the packet that logged it. An FTP expectation alone does not
+authorize a match. In passive mode a later
 ACK can be the first packet to establish the application protocol.
 Both scripts run passive and simulated IPS replays.
 

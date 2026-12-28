@@ -1029,7 +1029,7 @@ impl RawView<'_> {
                 // Even a suppressed drop affects the packet. A pass
                 // can be silent and still stop later signatures.
                 let report = rule.application_action(None, flow, counts, decision);
-                if rule.noalert && rule.packet_protocol().is_some() {
+                if (rule.noalert || !report) && rule.protocol_guess() {
                     if let Some(queue) = alerts.as_deref_mut() { queue.silent(index); }
                     else if flow.packet_guess.is_some() { flow.record_packet_guess(); }
                 }
@@ -1044,11 +1044,11 @@ impl RawView<'_> {
                     continue
                 }
                 counts.alerts += 1;
-                if rule.packet_protocol().is_some() && flow.packet_guess.is_some() {
+                if rule.protocol_guess() && flow.packet_guess.is_some() {
                     flow.record_packet_guess();
                 }
                 if let Some(http) = &mut flow.http {
-                    http.record_guess(Some(dir == 1));
+                    http.record_guess((!rule.protocol_guess()).then_some(dir == 1));
                 }
                 output.raw(flow, rule, dir == 1, trigger)?;
             }
@@ -1403,7 +1403,7 @@ impl Inspection {
                     // timeout alert even without a protocol-only rule.
                     crate::websocket::drain(flow, dir, counts);
                     flow.packet_guess.get_or_insert_with(Default::default);
-                    flow.prepare_packet_guess(dir, true);
+                    flow.prepare_packet_guess(dir, true, true);
                 }
                 self.inspect(flow, dir, None, rules, counts, output, None)?;
             }

@@ -367,7 +367,8 @@ pub(crate) struct Transaction {
     pub bits: BTreeSet<String>,
     pub logged: bool,
     log_disabled: bool,
-    pub files_logged: [bool; 2],
+    // Packet numbers start at one. Zero records file logging at EOF.
+    file_logged_at: [Option<u64>; 2],
     inspected: [bool; 2],
     hook_seen: [bool; 2],
     new_bits: [bool; 2],
@@ -383,7 +384,13 @@ impl Transaction {
 
     fn pending_file(&self, dir: usize) -> bool {
         let side = &self.sides[dir];
-        side.length > 0 && !side.trailer_end && !self.files_logged[dir]
+        side.length > 0 && !side.trailer_end && self.file_logged_at[dir].is_none()
+    }
+
+    // Packet alerts are rendered after the application logger. They
+    // can still see the file on the packet which closed it.
+    pub(crate) fn alert_file(&self, dir: usize, number: Option<u64>) -> bool {
+        self.sides[dir].length > 0 && self.file_logged_at[dir].is_none_or(|n| Some(n) == number)
     }
 
     pub fn complete(&self) -> bool {
@@ -1119,7 +1126,7 @@ impl State {
                     }
                     output.http2(Event { flow, tx, number, frame: None, file: Some(dir),
                         stored, whole: whole.as_ref(), alert: None })?;
-                    tx.files_logged[dir] = true;
+                    tx.file_logged_at[dir] = Some(number.unwrap_or(0));
                 }
             }
             if eof_dir.is_some() { continue }
@@ -1564,6 +1571,20 @@ impl Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packet_alerts_see_a_file_until_the_logging_packet_ends() {
+        let mut tx = Transaction::default();
+        tx.sides[1].length = 123;
+        assert!(tx.alert_file(1, Some(7)));
+        assert!(tx.pending_file(1));
+        tx.file_logged_at[1] = Some(7);
+        assert!(!tx.pending_file(1));
+        assert!(tx.alert_file(1, Some(7)));
+        assert!(!tx.alert_file(0, Some(7)));
+        assert!(!tx.alert_file(1, Some(8)));
+        assert!(!tx.alert_file(1, None));
+    }
 
     #[test]
     fn line_and_missing_fields_wait_for_data_progress() {

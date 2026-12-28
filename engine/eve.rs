@@ -960,9 +960,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         }
     }
 
-    fn http2_alert_files(&self, event: &mut Value, flow: &Flow, tx: &crate::http2::Transaction, reverse: bool) {
+    fn http2_alert_files(&self, event: &mut Value, flow: &Flow, tx: &crate::http2::Transaction,
+                         reverse: bool, number: Option<u64>) {
         let side = &tx.sides[usize::from(reverse)];
-        if side.length > 0 && !tx.files_logged[usize::from(reverse)] {
+        if tx.alert_file(usize::from(reverse), number) {
             let mut file = self.h2_file(flow, side, tx.id, usize::from(reverse), false);
             if self.file_store && !side.file_sids.is_empty() {
                 file["sid"] = json!(side.file_sids);
@@ -1060,7 +1061,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 http2_progress(event, tx);
                 if self.metadata {
                     event["http"] = tx.metadata();
-                    self.http2_alert_files(event, flow, tx, reverse);
+                    self.http2_alert_files(event, flow, tx, reverse, number);
                 }
             }
             Transaction::Ssh(state) => {
@@ -2708,7 +2709,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         else if flow.dcerpc.is_some() { event["app_proto"] = json!("dcerpc"); }
         else if let Some(state) = flow.http.as_ref().filter(|s| s.detected()) {
             event["app_proto"] = json!("http");
-            if self.guess_tx && !rule.protocol_only() {
+            if self.guess_tx && !rule.protocol_only() && !rule.protocol_guess() {
                 if let Some((id, tx)) = state.guess(reverse).filter(|(id, _)| state.can_guess(*id, self.guess_limit)) {
                     event["tx_id"] = json!(id);
                     event["tx_guessed"] = json!(true);
@@ -2744,11 +2745,11 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 self.guessed_tls(&mut event, flow, state, reverse);
             }
         }
-        if number.is_some() && rule.packet_protocol().is_some() && self.guess_tx {
+        if number.is_some() && rule.protocol_guess() && self.guess_tx {
             self.guessed_transaction(&mut event, flow, reverse, rule, number)?;
             self.message_transaction(&mut event, flow.proto, trigger.and_then(|t| t.transaction));
         }
-        if number.is_none() && (rule.packet_protocol().is_some() ||
+        if number.is_none() && (rule.protocol_guess() ||
                 rule.protocol_only() && (!flow.protocol_switching || flow.websocket.is_some() ||
                     flow.http.is_some() || flow.connect_guess().is_some())) {
             self.guessed_transaction(&mut event, flow, reverse, rule, None)?;
@@ -2983,7 +2984,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             if number.is_none() && rule.h2_complete() {
                 self.timeout_cursor(flow, &mut event);
             }
-            self.http2_alert_files(&mut event, flow, tx, reverse);
+            self.http2_alert_files(&mut event, flow, tx, reverse, number);
             event["tx_id"] = json!(tx.id);
             return self.write_event(&mut event);
         }
@@ -3386,7 +3387,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                     event["dns"] = crate::dns_eve::Settings::alert(dns, 0).unwrap();
                 }
                 let side = &tx.sides[usize::from(alert.reverse)];
-                if side.length > 0 && !tx.files_logged[usize::from(alert.reverse)] {
+                if tx.alert_file(usize::from(alert.reverse), alert.number) {
                     event["files"] = json!([self.h2_file(alert.flow, side, id, usize::from(alert.reverse), false)]);
                 }
             }

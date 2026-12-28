@@ -2567,8 +2567,8 @@ impl Rule {
                 }
             }
         }
-        let http_packet = rule.header.http && (rule.replaces ||
-            rule.conditions.iter().any(|c| matches!(c, Condition::Size(_))));
+        let http_payload = rule.header.http && rule.frame.is_none() && rule.frame_filter.is_none() &&
+            rule.h2_global.is_none() && !rule.header.doh2 && firewall_request.is_none();
         let ssh_payload = rule.header.ssh && rule.ssh_frame.is_none() &&
             rule.frame_filter.is_none() && firewall_request.is_none();
         let raw = !rule.ftp_bounce && rule.ftp_command.is_none() && rule.smb_event.is_none() &&
@@ -2579,7 +2579,7 @@ impl Rule {
             rule.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_) |
                 Condition::Size(_) | Condition::Content(Content { buffer: Buffer::Payload, .. })));
         rule.app_payload = raw && (ssh_payload || rule.header.ftp || rule.header.transfer ||
-            rule.header.smtp || rule.header.smb || rule.header.tls || http_packet) && !rule.header.dcerpc;
+            rule.header.smtp || rule.header.smb || rule.header.tls || http_payload) && !rule.header.dcerpc;
         // Firewall application hooks carry the phase separately from
         // the rule body, even for hooks with no additional predicates.
         if firewall_request.is_none() && !rule.app_payload {
@@ -3419,6 +3419,10 @@ impl Rule {
 
     pub(crate) fn packet_protocol(&self) -> Option<crate::app_proto::App> { self.packet_app }
 
+    pub(crate) fn protocol_guess(&self) -> bool {
+        self.packet_app.is_some() || self.app_payload && self.header.http
+    }
+
     pub(crate) fn packet_protocol_matches(&self, flow: &crate::flow::Flow) -> bool {
         use crate::app_proto::App;
         let current = flow.pending_starttls().unwrap_or_else(|| flow.detection.current());
@@ -3636,8 +3640,7 @@ impl Rule {
 
     fn payload_protocol_matches(&self, flow: &crate::flow::Flow) -> bool {
         if self.packet_app.is_some() { return self.packet_protocol_matches(flow) }
-        (!self.header.http || (self.header.http_version != Some(2) && flow.http.as_ref().is_some_and(|h| h.detected())) ||
-            (self.header.http_version != Some(1) && flow.http2.is_some())) &&
+        (!self.header.http || self.http_protocol(flow)) &&
             (!self.header.ftp || flow.ftp.is_some()) &&
             (!self.header.ssh || flow.ssh.is_some()) &&
             (!self.header.transfer || flow.transfer.is_some()) &&
@@ -3758,7 +3761,7 @@ impl Rule {
 
     pub fn stream_matches(&self, flow: &crate::flow::Flow, reverse: bool,
                           bytes: &[u8], base: usize, new: std::ops::Range<usize>, values: &mut ByteValues) -> bool {
-        if self.header.http && !flow.http.as_ref().is_some_and(|s| s.detected()) { return false }
+        if self.header.http && !self.app_payload && !flow.http.as_ref().is_some_and(|s| s.detected()) { return false }
         if (self.app_payload && !self.payload_protocol_matches(flow)) || !self.matches_variables(flow) {
             return false
         }
@@ -5230,7 +5233,7 @@ impl Rule {
         // An FTP expectation can attach before a passive ACK exposes
         // the first file bytes. It does not yet identify the packet.
         if self.app_payload && !tracked.is_some_and(|(f, _)| self.payload_protocol_matches(f) &&
-                (self.header.http || f.detection.name().is_some())) { return false }
+                f.detection.name().is_some()) { return false }
         let smtp_packet = self.smtp_packet();
         if smtp_packet {
             if !tracked.is_some_and(|(f, _)| f.detection.name() == Some("smtp")) { return false }

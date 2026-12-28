@@ -206,7 +206,7 @@ impl Flow {
         matches!(app, App::Dcerpc | App::Smb | App::Ftp | App::Pgsql | App::Smtp | App::Rfb)
     }
 
-    pub(crate) fn prepare_packet_guess(&mut self, dir: usize, eof: bool) {
+    pub(crate) fn prepare_packet_guess(&mut self, dir: usize, eof: bool, can_start: bool) {
         if let Some(cursor) = self.packet_guess.as_mut().filter(|c| c.connect.is_some()) {
             if self.session.change_at.is_none() || self.detection.current() != App::Http {
                 cursor.connect = None;
@@ -239,7 +239,7 @@ impl Flow {
                 let cursor = self.packet_guess.get_or_insert_with(Default::default);
                 if cursor.app != app { **cursor = Cursor { app, ..Default::default() }; }
                 cursor.http2 = None;
-                if state.upgrade_pending { return }
+                if state.packet_version() != Some(2) { return }
                 let start = cursor.inspected[dir] as usize;
                 let count = self.transactions as usize;
                 // A connection-level frame is a one-way transaction.
@@ -249,8 +249,12 @@ impl Flow {
                             tx.stream == 0 && tx.origin != dir) {
                     cursor.http2 = Some(start);
                 }
-                cursor.inspected[dir] = state.transactions.range(start..).find_map(|(_, tx)|
-                    (!tx.complete()).then_some(tx.id as u64)).unwrap_or(self.transactions);
+                // An inline ACK can skip a connection frame owned by
+                // the peer. It cannot start inspecting its own frames.
+                cursor.inspected[dir] = state.transactions.range(start..).find_map(|(_, tx)| {
+                    let ready = can_start || tx.stream == 0 && tx.origin != dir;
+                    (!ready || !tx.complete()).then_some(tx.id as u64)
+                }).unwrap_or(self.transactions);
             }
             return
         }
@@ -321,6 +325,9 @@ impl Flow {
     }
 
     pub(crate) fn packet_drop_tx(&self) -> Option<crate::driver::DropTransaction> {
+        if let Some(http) = self.http.as_ref().filter(|s| s.detected()) {
+            return http.packet_drop_tx()
+        }
         let tx = self.guessed(u8::MAX)?;
         Some(crate::driver::DropTransaction::Packet {
             id: tx.id(), ordinal: self.packet_guess.as_ref()?.used,

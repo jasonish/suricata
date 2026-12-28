@@ -5344,3 +5344,22 @@ stream boundary replays, 588 stream logging comparisons and 1,184
 threshold comparisons (`target/reg2710-*.log`). v2715 extracted the
 retirement helper for a unit test. All 5,151 tests passed including
 4,366 in the engine. Clippy passed with warnings denied.
+
+### Match HTTP payloads on both protocol versions · 2026-12-27
+
+On Linux x86_64 against 1699232e2e and SV 4419875ec, the generic HTTP
+header and both version-specific headers matched in passive and inline
+operation. With transaction guessing disabled and with limits of one and
+four, check_stream_actions.py matched 41,559 records and 690 suppressed
+alerts in 2,948 comparisons (`target/policy2720-stream_actions.log`).
+check_protocol_packets.py matched 256,040 alerts including 20,603 guesses
+in 622 replays. All 1,872 comparisons in check_protocol_payloads.py also
+passed (`target/http2720-*.log`).
+
+The full event checks on stream-async-6063-cli-03 and bug-2491-01 caught
+an early TCP label on an HTTP alert. v2721 uses the protocol known to
+the parser and the packet's transaction cursor. All 1,162 selected SV cases
+and their group comparisons passed with no skips (`target/regroup2721.log`).
+All 5,152 unit tests passed, including the check that an HTTP/2 file is
+available on its closing packet and absent on the next one. Clippy passed
+with warnings denied.
