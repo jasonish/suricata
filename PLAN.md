@@ -247,6 +247,13 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Grow the HTTP file buffer across body callbacks
+
+- v2684 accounts for dense streaming buffer growth and exact page
+  retries. The retained prefix at a 9,999-byte response limit now matches
+  C at 16,432 bytes. Check partially admitted files when later callbacks
+  exhaust the budget.
+
 ### 2026-12-27 · Respect the HTTP file depth during range assembly
 
 - v2683 tracks the decoded length separately from the response bytes

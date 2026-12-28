@@ -72,6 +72,27 @@ struct Charge {
 }
 
 impl Charge {
+    // In-order streams grow by the larger of the required page count
+    // and the current allocation (up to one extra MiB). Under pressure
+    // the allocator retries with only the pages needed by this write.
+    fn stream(&mut self, old: usize, len: usize, overhead: usize, initial: usize) -> Option<usize> {
+        let required = capacity(len).max(old);
+        let mut target = required;
+        if required > old {
+            let size = old.saturating_sub(STREAM);
+            let grown = size.saturating_add(size.min(1024 * 1024)).min(1 << 30);
+            target = target.max(STREAM.saturating_add(grown.max(initial)));
+        }
+        let extra = (target - old).saturating_add(overhead);
+        if extra == 0 || self.add(extra) {
+            Some(target)
+        } else if target > required && self.add((required - old).saturating_add(overhead)) {
+            Some(required)
+        } else {
+            None
+        }
+    }
+
     fn add(&mut self, n: usize) -> bool {
         let shared = &self.budget.0;
         let limit = shared.limit.load(Ordering::Relaxed);
@@ -114,9 +135,8 @@ pub struct Range(Charge);
 
 impl Range {
     /// Grow only for contiguous bytes actually appended.
-    pub fn grow(&mut self, len: usize) -> bool {
-        let extra = capacity(len).saturating_sub(self.0.bytes);
-        extra == 0 || self.0.add(extra)
+    pub fn grow(&mut self, len: usize, initial: usize) -> bool {
+        self.0.stream(self.0.bytes, len, 0, initial).is_some()
     }
 }
 
@@ -170,20 +190,23 @@ impl Transfer {
         let limit = if selected { usize::MAX } else { self.limits[dir] };
         let len = len.min(limit.saturating_sub(start));
         if len == 0 { return true }
-        let size = capacity(start.saturating_add(len));
+        let end = start.saturating_add(len);
         // Body inspection and file tracking each request a stream. File
         // tracking can still succeed if the extra body chunk did not fit.
-        let inspect = self.charge.add(size.saturating_sub(self.body[dir]).saturating_add(CHUNK));
-        if inspect { self.body[dir] = size; }
+        let inspect = self.charge.stream(self.body[dir], end, CHUNK, 0);
+        if let Some(size) = inspect { self.body[dir] = size; }
         if !self.file_lost[dir] {
-            let growth = size.saturating_sub(self.file[dir]);
-            if growth > 0 && !self.charge.add(growth) {
-                self.file_lost[dir] = true;
-            } else {
+            if let Some(size) = self.charge.stream(self.file[dir], end, 0, 0) {
                 self.file[dir] = size;
+            } else {
+                self.file_lost[dir] = true;
             }
         }
-        inspect || !self.file_lost[dir]
+        inspect.is_some() || !self.file_lost[dir]
+    }
+
+    pub(super) fn response_capacity(&self) -> usize {
+        self.file[1].saturating_sub(STREAM)
     }
 }
 
@@ -211,14 +234,29 @@ mod tests {
     }
 
     #[test]
+    fn dense_stream_growth_and_exact_page_fallback() {
+        for (cap, pages, refusals) in [(0, 4, 0), (STREAM + 3 * PAGE, 3, 1)] {
+            let budget = Budget::new(cap);
+            let mut file = budget.range().unwrap();
+            assert!(file.grow(2 * PAGE, 0));
+            assert!(file.grow(2 * PAGE + 1, 0));
+            assert_eq!(budget.stats(), (STREAM + pages * PAGE, cap, refusals));
+            assert!(file.grow(PAGE, 0));
+            assert_eq!(budget.stats().0, STREAM + pages * PAGE);
+            drop(file);
+            assert_eq!(budget.stats().0, 0);
+        }
+    }
+
+    #[test]
     fn shared_stream_budget_lives_until_drop() {
         let budget = Budget::new(STREAM + 2 * PAGE);
         let mut file = budget.range().unwrap();
         assert!(budget.clone().range().is_none());
-        assert!(file.grow(PAGE));
-        assert!(file.grow(PAGE + 1));
-        assert!(!file.grow(2 * PAGE + 1));
-        assert_eq!(budget.stats(), (STREAM + 2 * PAGE, STREAM + 2 * PAGE, 2));
+        assert!(file.grow(PAGE, 0));
+        assert!(file.grow(PAGE + 1, 0));
+        assert!(!file.grow(2 * PAGE + 1, 0));
+        assert_eq!(budget.stats(), (STREAM + 2 * PAGE, STREAM + 2 * PAGE, 3));
         drop(file);
         assert_eq!(budget.stats().0, 0);
     }

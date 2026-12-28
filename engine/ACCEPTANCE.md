@@ -5199,3 +5199,23 @@ checks, 12 storage and detection cases, 192 files and sidecars and 90,112
 HTTP/2 bytes. All 5,142 Cargo tests and strict Clippy passed. A separate
 9,999-byte depth run still charges 10,288 bytes for the prefix in Rust
 and 16,432 bytes in C. The file sizes and delayed reservations match.
+
+### Grow the HTTP file buffer across body callbacks · 2026-12-27
+
+For 12,100 bytes delivered in 600-byte pieces the first incomplete
+range retains 16,432 bytes. One callback retains 12,336. A delayed block
+is drained as a single write. v2684 matches 28 combinations of packet
+size, range offset and depth including entities above 64 KiB and all 113
+HTTP/1 and 72 HTTP/2 accounting cases. Strict Clippy and 5,143 tests
+passed. In separate low HTTP budget checks the reference can retain an
+ERROR file when the allocation for a later segment fails. Rust still
+accounts for the range at completion and may miss that file.
+
+The compact TCP storage check at v2681 finished all 20,566 held-flow
+pairs without errors, counter differences or decision differences.
+Twelve strict comparisons flagged only the timestamps in
+smb1-write-queue-cnt-write-and-close. The v2667 repeated reference
+check covers those fields and profiles. In the 1,829-input passive and
+simulated inline surveys at v2683 the two remaining HTTP allocation
+differences from v2681 cleared. The only other changed counter fields
+were uptime and recycler queue average and maximum.

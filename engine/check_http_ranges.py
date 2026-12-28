@@ -311,7 +311,7 @@ def range_limits(reference, rust):
         root = Path(work)
         range_config(root)
         (root / "sample.pcap").write_bytes((TESTS / "http-range-file/input.pcap").read_bytes())
-        for limit in (1, 4096, 6515, 10000, 10001, 0):
+        for limit in (1, 4096, 6515, 9999, 10000, 10001, 0):
             opts = depth + str(limit)
             a = accounting(reference, root, f"ref-{limit}", opts)
             b = accounting(rust, root, f"native-{limit}", opts)
@@ -353,6 +353,39 @@ def range_limits(reference, rust):
             a = accounting(reference, root, "ref", "")
             b = accounting(rust, root, "native", "")
             assert a == b and (40 in a[2]) == joined, (paths, a, b)
+
+
+def streamed_range(path, total, chunk, start):
+    end = start + total - 1
+    request = (f"GET /large.txt HTTP/1.1\r\nHost: sample.local\r\n"
+               f"Range: bytes={start}-{end}\r\n\r\n").encode()
+    response = (f"HTTP/1.1 206 Partial Content\r\nContent-Type: text/plain\r\n"
+                f"Content-Range: bytes {start}-{end}/{total * 2}\r\n"
+                f"Content-Length: {total}\r\n\r\n").encode() + b"x" * total
+    frames = [(0, 2, b""), (1, 18, b""), (0, 16, b""), (0, 24, request), (1, 16, b"")]
+    for offset in range(0, len(response), chunk):
+        frames.extend([(1, 24, response[offset:offset + chunk]), (0, 16, b"")])
+    frames.extend([(1, 17, b""), (0, 17, b""), (1, 16, b"")])
+    with path.open("wb") as out:
+        out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+        write_stream(out, 0, 80, frames)
+
+
+def stream_growth(reference, rust):
+    cases = [(12100, chunk, 0, depth) for chunk in (600, 1400, 4600, 14000)
+             for depth in (6000, 7100, 9999, 12100, 0)]
+    cases.extend((71000, 1400, start, depth) for start in (0, 71000)
+                 for depth in (4096, 64000, 71000, 0))
+    with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+        root = Path(work)
+        range_config(root)
+        for i, (total, chunk, start, depth) in enumerate(cases):
+            streamed_range(root / "sample.pcap", total, chunk, start)
+            opts = f"libhtp.default-config.response-body-limit={depth}"
+            a = accounting(reference, root, f"ref-{i}", opts)
+            b = accounting(rust, root, f"native-{i}", opts)
+            assert a == b, (cases[i], a, b)
+    print(f"Matched {len(cases)} in-order and delayed HTTP range stream allocations")
 
 
 def idle_expiry(reference, rust):
@@ -400,6 +433,7 @@ def main(reference, rust):
     config = TESTS / "http2-range/suricata.yaml"
     inspect_ranges(reference, rust, config)
     range_limits(reference, rust)
+    stream_growth(reference, rust)
     idle_expiry(reference, rust)
     total = 0
     for name, count, size in [("http2-range", 6, 69), ("http-range-file", 16, 146515),

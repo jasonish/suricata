@@ -734,6 +734,12 @@ impl<'a> View<'a> {
         }
     }
 
+    /// Capacity reached by the response file across body callbacks.
+    /// An in-order range starting at zero sees the same sequence of writes.
+    pub fn response_file_capacity(self) -> usize {
+        self.0.memory.as_ref().map_or(0, |m| m.response_capacity())
+    }
+
     /// Was the file stream admitted under the shared HTTP budget?
     pub fn file_available(self, response: bool) -> bool {
         !self.0.memory.as_ref().is_some_and(|m| m.file_lost[usize::from(response)])

@@ -993,7 +993,8 @@ impl State {
             if body.len() as u64 != length.min(limit as u64) { continue }
             self.ranged.entry(id).or_insert_with(|| {
                 let name = filename(tx, true)?;
-                let source = crate::ranges::Source::Http1 { length };
+                let capacity = tx.response_file_capacity();
+                let source = crate::ranges::Source::Http1 { length, capacity };
                 ranges.inspect(source, flow, tx.host(), Some(&name), range, body)
             });
         }

@@ -436,7 +436,7 @@ item2item3item4");
         });
         let ranges = crate::ranges::Shared::default();
         let put = |range: &[u8], bytes: &[u8]| {
-            let source = crate::ranges::Source::Http1 { length: bytes.len() as u64 };
+            let source = crate::ranges::Source::Http1 { length: bytes.len() as u64, capacity: 0 };
             ranges.inspect(source, &flow, Some(b"a"), Some(b"/"), range, bytes)
         };
         assert!(put(b"bytes 0-4/10", b"item7").is_none());

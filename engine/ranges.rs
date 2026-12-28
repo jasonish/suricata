@@ -15,7 +15,7 @@ struct Key(Option<u32>, IpAddr, u16, Vec<u8>, Vec<u8>);
 pub(crate) enum Source {
     // The decoded entity can be longer than the prefix admitted
     // by the response body limit. Validate the range against both.
-    Http1 { length: u64 },
+    Http1 { length: u64, capacity: usize },
     Http2,
 }
 
@@ -42,17 +42,17 @@ impl Object {
         self.prefix.len() + self.buffered + self.later.len() * BLOCK
     }
 
-    fn append(&mut self, first: usize, bytes: &[u8]) -> bool {
+    fn append(&mut self, first: usize, bytes: &[u8], capacity: usize) -> bool {
         let overlap = (self.prefix.len() - first).min(bytes.len());
         if self.prefix[first..first + overlap] != bytes[..overlap] { return false }
         if let Some(stream) = &mut self.stream {
-            if !stream.grow(first + bytes.len()) { return false }
+            if !stream.grow(first + bytes.len(), capacity) { return false }
         }
         self.prefix.extend_from_slice(&bytes[overlap..]);
         true
     }
 
-    fn insert(&mut self, first: usize, span: usize, bytes: &[u8], available: u64) -> bool {
+    fn insert(&mut self, first: usize, span: usize, bytes: &[u8], capacity: usize, available: u64) -> bool {
         if first > self.prefix.len() {
             // Reserve the advertised span, but only append the bytes
             // the file handler received when the preceding hole closes.
@@ -71,11 +71,14 @@ impl Object {
             }
             return true
         }
-        if !self.append(first, bytes) { return false }
+        // Only an in-order first range inherits the response file's
+        // growth. A queued block is appended in a single write.
+        let initial = if self.prefix.is_empty() { capacity } else { 0 };
+        if !self.append(first, bytes, initial) { return false }
         while self.later.first_key_value().is_some_and(|(&start, _)| start <= self.prefix.len()) {
             let (start, block) = self.later.pop_first().unwrap();
             self.buffered -= block.reserved;
-            if !self.append(start, &block.bytes) { return false }
+            if !self.append(start, &block.bytes, 0) { return false }
         }
         true
     }
@@ -264,9 +267,9 @@ impl Ranges {
               (host, path): (&[u8], &[u8]), range: &[u8], body: &[u8]) -> Option<Object> {
         let (first, last, size) = parse(range)?;
         let span = last - first + 1;
-        let length = match source {
-            Source::Http1 { length } => length,
-            Source::Http2 => body.len() as u64,
+        let (length, capacity) = match source {
+            Source::Http1 { length, capacity } => (length, capacity),
+            Source::Http2 => (body.len() as u64, 0),
         };
         if span == size || span as u64 != length || body.is_empty() || body.len() > span ||
             host.len() > 255 || path.len() > 8192 { return None }
@@ -305,7 +308,7 @@ impl Ranges {
         obj.expires = expires;
         self.retained -= obj.retained();
         let before = obj.buffered;
-        let ok = obj.insert(first, span, body, self.limits.free());
+        let ok = obj.insert(first, span, body, capacity, self.limits.free());
         self.limits.memory.memuse -= before as u64;
         if !ok || obj.prefix.len() == size {
             // Never combine conflicting versions of an object.
@@ -326,7 +329,7 @@ impl Ranges {
            range: &[u8], body: &[u8]) -> Option<Vec<u8>> {
         let micros = time * 1_000_000;
         self.tick(micros);
-        let source = Source::Http1 { length: body.len() as u64 };
+        let source = Source::Http1 { length: body.len() as u64, capacity: 0 };
         self.insert(source, origin, micros, (host.as_bytes(), path.as_bytes()), range, body)
             .map(|v| v.prefix)
     }
@@ -335,6 +338,10 @@ impl Ranges {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn http1(length: u64) -> Source {
+        Source::Http1 { length, capacity: 0 }
+    }
 
     #[test]
     fn file_range_offsets() {
@@ -353,11 +360,11 @@ mod tests {
         assert!(ranges.insert(Source::Http2, origin, 1, url, b"bytes 2-3/4", b"cd").is_none());
         assert_eq!(ranges.limits.memory.memuse, base + 2);
         assert_eq!(ranges.budget.stats(), (0, 1, 0));
-        let output = ranges.insert(Source::Http1 { length: 2 }, origin, 2, url, b"bytes 0-1/4", b"ab").unwrap();
+        let output = ranges.insert(http1(2), origin, 2, url, b"bytes 0-1/4", b"ab").unwrap();
         assert_eq!(output.prefix, b"abcd");
         assert_eq!(ranges.limits.memory.memuse, base);
         assert_eq!(ranges.budget.stats(), (0, 1, 0));
-        assert!(ranges.insert(Source::Http1 { length: 2 }, origin, 3, url, b"bytes 0-1/4", b"ab").is_none());
+        assert!(ranges.insert(http1(2), origin, 3, url, b"bytes 0-1/4", b"ab").is_none());
         assert_eq!(ranges.budget.stats(), (0, 1, 1));
     }
 
@@ -368,10 +375,10 @@ mod tests {
         let origin = (None, "127.0.0.1".parse().unwrap(), 80);
         let base = ranges.limits.memory.memuse;
         for name in [b"/a", b"/b", b"/c"] {
-            ranges.insert(Source::Http1 { length: 2 }, origin, 1_000_010, (b"a", name), b"bytes 2-3/4", b"cd");
+            ranges.insert(http1(2), origin, 1_000_010, (b"a", name), b"bytes 2-3/4", b"cd");
         }
-        ranges.insert(Source::Http1 { length: 1 }, origin, 2_000_000, (b"a", b"/b"), b"bytes 1-1/4", b"b");
-        ranges.insert(Source::Http1 { length: 1 }, origin, 3_000_000, (b"a", b"/c"), b"bytes 1-1/4", b"b");
+        ranges.insert(http1(1), origin, 2_000_000, (b"a", b"/b"), b"bytes 1-1/4", b"b");
+        ranges.insert(http1(1), origin, 3_000_000, (b"a", b"/c"), b"bytes 1-1/4", b"b");
         ranges.tick(5_000_009);
         assert_eq!(ranges.files.len(), 3);
         ranges.tick(6_000_000);
@@ -391,7 +398,7 @@ mod tests {
         let origin = (None, "127.0.0.1".parse().unwrap(), 80);
         let base = ranges.limits.memory.memuse;
         let url = (b"a".as_slice(), b"/".as_slice());
-        let half = || Source::Http1 { length: 4 };
+        let half = || http1(4);
         // A short transfer is different from a complete response whose
         // file callback only accepted two bytes.
         assert!(ranges.add(origin, 0, "a", "/", b"bytes 4-7/8", b"ef").is_none());
