@@ -692,14 +692,19 @@ def sip_frames(reference, rust, root):
     paired_frames(reference, rust, root, "sip", cases, variants)
 
 
+def http_frame_rules():
+    records = ('alert http any any -> any any (flow:to_server; frame:http1.request; content:"|20|"; sid:1;)\n'
+               'alert http any any -> any any (flow:to_client; frame:http1.response; content:"|20|"; sid:2;)\n')
+    stream = 'alert http any any -> any any (frame:http1.stream; content:"|20|"; sid:3;)\n'
+    return records, stream
+
+
 def http_depth_frames(reference, rust, root):
     # The depth event may inspect an inline frame one last time.
     # EOF can still log the offset of a pruned request or response.
     cases = ("alert-testmyids-frames", "alert-distance-within-1",
              "http-gap-simple-frames", "http-gap-simple-frames-ips")
-    records = ('alert http any any -> any any (flow:to_server; frame:http1.request; content:"|20|"; sid:1;)\n'
-               'alert http any any -> any any (flow:to_client; frame:http1.response; content:"|20|"; sid:2;)\n')
-    stream = 'alert http any any -> any any (frame:http1.stream; content:"|20|"; sid:3;)\n'
+    records, stream = http_frame_rules()
     variants = []
     for size in (32, 64, 128, 256, 512, 768, 1024, 1536, 2048):
         opts = ["--set", f"stream.reassembly.depth={size}"]
@@ -724,11 +729,9 @@ def http_frames(reference, rust, root):
     for name in ("frame", "gap", "exchange", "event"):
         path = Path(__file__).with_name(f"http-{name}-cases.txt")
         cases.extend(s.lstrip("/") for s in path.read_text().split())
-    request = 'alert http any any -> any any (flow:to_server; frame:http1.request; content:"|20|"; sid:1;)\n'
-    response = 'alert http any any -> any any (flow:to_client; frame:http1.response; content:"|20|"; sid:2;)\n'
-    stream = 'alert http any any -> any any (frame:http1.stream; content:"|20|"; sid:3;)\n'
-    variants = list(frame_variants(request + response, stream))
-    both = request + response + stream
+    records, stream = http_frame_rules()
+    variants = list(frame_variants(records, stream))
+    both = records + stream
     for label, pattern, position in (("offset", "|20|", "offset:3; depth:32"),
                                      ("start", "H", "startswith"), ("end", "|0a|", "endswith")):
         rules = both.replace('"|20|";', f'"{pattern}"; {position};')

@@ -8,7 +8,7 @@ import tempfile
 
 from audit_counters import final
 from audit_records import compare
-from check_frames import capture_path
+from check_frames import capture_path, http_frame_rules
 from replay_corpus import SETTINGS
 
 
@@ -81,11 +81,28 @@ def connect_profiles():
         yield "tls", "bug-2482-01", None, ips, signatures, options
 
 
-def batch(programs, root, cases, *, validate=False, sum_segments=False, frames=False):
+def http_profiles(*, rules=False):
+    # Probe the same prefixes before and after an HTTP CONNECT. Some
+    # handshakes need checksum validation disabled to reach the parser.
+    cases = ("alert-testmyids-frames", "http-gap-simple-frames", "http-gap-simple-frames-ips",
+             "alert-distance-within-1", "bug-7390", "http-connect/http-connect-simple",
+             "http-connect/http-connect-fragmented", "http-connect/http-connect-tls",
+             "http-connect/http-connect-fail", "http1-connect-second-9201",
+             "iponly-midstream-01", "uricontent/detect-uricontent-06")
+    records, stream = http_frame_rules()
+    groups = (None, records, stream, records + stream) if rules else (DETECTION,)
+    depths = (32, 64, 128, 256, 512, 768, 1024, 1536, 2048, 4096, 8192)
+    for signatures, case, ips, size in product(groups, cases, (False, True), depths):
+        yield "http", case, None, ips, signatures, (f"stream.reassembly.depth={size}",)
+
+
+def batch(programs, root, cases, *, validate=False, sum_segments=False, frames=False, http=False):
     root.mkdir()
     config = root / "config.yaml"
     settings = CONFIG.replace("ssh, tls]", "ssh, tls, frame]") if frames else CONFIG
-    if validate:
+    if http:
+        settings = settings.replace("ssh, tls", "http, tls")
+    if validate or http:
         # Keep all flows through shutdown so the clocks, retirement
         # reasons and flow identities can be compared without projection.
         settings += "\nflow-timeouts:\n"
@@ -158,6 +175,9 @@ def check(programs):
     batch(programs, root / "CONNECT", connect_profiles(), validate=True, sum_segments=True)
     batch(programs, root / "CONNECT-frames", connect_profiles(), validate=True,
           sum_segments=True, frames=True)
+    batch(programs, root / "HTTP-depth", http_profiles(), http=True, validate=True, frames=True)
+    batch(programs, root / "HTTP-depth-unchecked", http_profiles(), http=True, frames=True)
+    batch(programs, root / "HTTP-frame-rules", http_profiles(rules=True), http=True, frames=True)
 
 
 if __name__ == "__main__":
