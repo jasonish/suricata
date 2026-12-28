@@ -4,7 +4,7 @@
 //! These units describe Suricata's configured HTTP budget. They do not
 //! include libhtp's own parser allocations or allocator bookkeeping.
 use super::Session;
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
 
 const STATE: usize = if cfg!(target_pointer_width = "64") { 104 } else { 76 };
 const TX: usize = if cfg!(target_pointer_width = "64") { 232 } else { 164 };
@@ -62,7 +62,7 @@ impl Budget {
 
     /// A range container owns one file stream, even for a missing prefix.
     pub fn range(&self) -> Option<Range> {
-        Some(Range(self.reserve(STREAM + PAGE)?))
+        Some(Range(Arc::new(Mutex::new(self.reserve(STREAM + PAGE)?))))
     }
 }
 
@@ -136,12 +136,49 @@ fn capacity(len: usize) -> usize {
 }
 
 /// Reservation released with the last consumer of a reassembled file.
-pub struct Range(Charge);
+#[derive(Clone)]
+pub struct Range(Arc<Mutex<Charge>>);
 
 impl Range {
     /// Grow only for contiguous bytes actually appended.
-    pub fn grow(&mut self, len: usize, initial: usize) -> bool {
-        self.0.stream(self.0.bytes, len, initial).is_some()
+    pub fn grow(&self, len: usize, initial: usize) -> bool {
+        let mut charge = self.0.lock().unwrap();
+        let old = charge.bytes;
+        charge.stream(old, len, initial).is_some()
+    }
+
+    /// An active response owns a reference until it closes its range.
+    pub fn active(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+}
+
+/// Reservation shared by the HTTP file table and the live body parser.
+/// Delayed blocks grow the contiguous buffer only when the gap closes.
+pub struct RangeWriter {
+    stream: Option<Range>,
+    offset: Option<usize>,
+    pub(super) accepted: usize,
+    failed: bool,
+}
+
+impl RangeWriter {
+    /// An offset is present only when the block touches the prefix.
+    pub fn new(stream: Option<Range>, offset: Option<usize>) -> Self {
+        Self { stream, offset, accepted: 0, failed: false }
+    }
+
+    fn append(&mut self, len: usize, initial: usize) -> bool {
+        if self.failed { return false }
+        let end = self.accepted.saturating_add(len);
+        if let (Some(stream), Some(start)) = (&self.stream, self.offset) {
+            if !stream.grow(start.saturating_add(end), initial) {
+                self.failed = true;
+                return false
+            }
+        }
+        self.accepted = end;
+        true
     }
 }
 
@@ -166,7 +203,8 @@ impl Connection {
         };
         Some(Box::new(Transfer {
             charge, limits: self.limits, body: [0; 2], inspected: [0; 2],
-            files: Default::default(), response_file_gaps: 0, headers_lost: [false; 2],
+            files: Default::default(), range: None, range_refused: false,
+            response_file_gaps: 0, headers_lost: [false; 2],
         }))
     }
 }
@@ -178,17 +216,17 @@ pub(super) struct File {
     pub(super) size: usize,
     pub(super) lost: bool,
     pub(super) error: bool,
-    pub(super) retry: bool,
+    pub(super) open_failed: bool,
 }
 
 impl File {
-    fn append(&mut self, charge: &mut Charge, len: usize, upload: bool) -> bool {
+    fn append(&mut self, charge: &mut Charge, len: usize) -> bool {
         if self.lost || self.error || (self.allocated == 0 && self.size > 0) { return false }
         let opening = self.allocated == 0;
         if opening {
             if !charge.add(STREAM + PAGE) {
                 self.lost = true;
-                self.retry = upload;
+                self.open_failed = true;
                 return false
             }
             self.allocated = STREAM + PAGE;
@@ -200,7 +238,7 @@ impl File {
             true
         } else {
             self.error = true;
-            self.retry = opening && upload;
+            self.open_failed = opening;
             false
         }
     }
@@ -216,6 +254,8 @@ pub(crate) struct Transfer {
     body: [usize; 2],
     pub(super) inspected: [usize; 2],
     pub(super) files: [File; 2],
+    pub(super) range: Option<Box<RangeWriter>>,
+    pub(super) range_refused: bool,
     pub(super) response_file_gaps: u64,
     pub(super) headers_lost: [bool; 2],
 }
@@ -242,13 +282,22 @@ impl Transfer {
         let end = start.saturating_add(len);
         let inspect = self.append_body(dir, end);
         if inspect { self.inspected[dir] = end; }
+        // Subsequent callbacks write the range before the individual
+        // response file. They compete for the same HTTP budget.
+        let ranged = dir == 1 && self.range.as_mut().is_some_and(|w| w.append(len, 0));
         let file = &mut self.files[dir];
         // The upload handler retries the open on a later chunk. The
         // response handler only attempts to open its file once.
-        if file.retry && (file.lost || file.reported()) {
+        if dir == 0 && file.open_failed && (file.lost || file.reported()) {
             *file = File { start: offset, ..File::default() };
         }
-        file.append(&mut self.charge, len, dir == 0) || inspect
+        file.append(&mut self.charge, len) || inspect || ranged
+    }
+
+    pub(super) fn start_range(&mut self, mut writer: RangeWriter) {
+        // At open the individual file has already taken the first chunk.
+        writer.append(self.files[1].size, self.response_capacity());
+        self.range = Some(Box::new(writer));
     }
 
     fn append_body(&mut self, dir: usize, end: usize) -> bool {
@@ -338,7 +387,7 @@ mod tests {
         budget.set_limit(base + 2 * STREAM + 3 * PAGE + CHUNK).unwrap();
         session.feed(false, &vec![1; 2 * PAGE]);
         let tx = session.get(0).unwrap();
-        assert!(tx.retry_upload() && tx.file_error(false));
+        assert!(tx.file_open_failed(false) && tx.file_error(false));
         assert_eq!(tx.file_length(false), 4096);
         session.release_file(0, false);
         assert!(session.get(0).unwrap().upload_reported());
@@ -346,7 +395,7 @@ mod tests {
         session.feed(false, b"tail");
         let tx = session.get(0).unwrap();
         assert_eq!(tx.request_length(), 4100);
-        assert!(tx.file_complete(false) && !tx.retry_upload());
+        assert!(tx.file_complete(false) && !tx.file_open_failed(false));
         assert_eq!(tx.file_length(false), 4);
         assert_eq!(tx.file_data(false), Some(b"tail".as_slice()));
         drop(session);
@@ -357,7 +406,7 @@ mod tests {
     fn dense_stream_growth_and_exact_page_fallback() {
         for (cap, pages, refusals) in [(0, 4, 0), (STREAM + 3 * PAGE, 3, 1)] {
             let budget = Budget::new(cap);
-            let mut file = budget.range().unwrap();
+            let file = budget.range().unwrap();
             assert!(file.grow(2 * PAGE, 0));
             assert!(file.grow(2 * PAGE + 1, 0));
             assert_eq!(budget.stats(), (STREAM + pages * PAGE, cap, refusals));
@@ -371,7 +420,7 @@ mod tests {
     #[test]
     fn shared_stream_budget_lives_until_drop() {
         let budget = Budget::new(STREAM + 2 * PAGE);
-        let mut file = budget.range().unwrap();
+        let file = budget.range().unwrap();
         assert!(budget.clone().range().is_none());
         assert!(file.grow(PAGE, 0));
         assert!(file.grow(PAGE + 1, 0));

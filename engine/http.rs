@@ -363,6 +363,12 @@ pub(crate) fn upload_method(tx: View<'_>) -> bool {
 
 pub fn filename(tx: View<'_>, reverse: bool) -> Option<std::borrow::Cow<'_, [u8]>> {
     if !tx.file_available(reverse) { return None }
+    // HTPFileOpenWithRange registers the file only after the initial
+    // append succeeds. Ordinary transfers register a failed write too.
+    if reverse && tx.file_open_failed(true) &&
+            tx.response_header(b"content-range").and_then(crate::ranges::partial).is_some() {
+        return None
+    }
     let mut name = original_filename(tx, reverse)?;
     if name.len() > FILENAME_LIMIT { name.to_mut().truncate(FILENAME_LIMIT); }
     Some(name)
@@ -872,7 +878,7 @@ impl State {
         while self.next_file < self.logged {
             let id = self.next_file;
             let Some(tx) = self.parser.get(id) else { break };
-            if tx.progress().1 != HtpResponseProgress::COMPLETE { break }
+            if tx.progress().1 != HtpResponseProgress::COMPLETE || tx.range_refused() { break }
             if tx.length() != 0 && filename(tx, true).is_some() {
                 let sids = self.download_sids.remove(&id).unwrap_or_default();
                 queue.files.push((id, true, sids));
@@ -985,20 +991,37 @@ impl State {
         // consuming the rest of the entity. Include that transaction
         // until we can validate its decoded length.
         for id in self.logged.min(self.next_file)..self.parser.count() {
+            if self.ranged.contains_key(&id) { continue }
             let Some(tx) = self.parser.get(id) else { continue };
-            if tx.progress().1 != HtpResponseProgress::COMPLETE || tx.has_gap(true) { continue }
+            if tx.has_gap(true) || tx.length() == 0 || !tx.file_available(true) { continue }
             let Some(range) = tx.response_header(b"content-range") else { continue };
-            let length = tx.length();
-            if !tx.file_available(true) || tx.file_length(true) != length { continue }
-            let limit = if tx.selected_file(true) { usize::MAX } else { flow.http_limits[1] };
-            let body = tx.inspection_body(true, limit);
-            if body.len() as u64 != length.min(limit as u64) { continue }
+            let accepted = tx.range_bytes();
+            if tx.progress().1 != HtpResponseProgress::COMPLETE {
+                if accepted.is_none() && !tx.file_error(true) {
+                    let (Some(host), Some(name)) = (tx.host(), filename(tx, true)) else { continue };
+                    if crate::ranges::partial(range).is_none() { continue }
+                    let writer = ranges.begin(flow, host, &name, range);
+                    if writer.is_none() { self.ranged.insert(id, None); }
+                    self.parser.start_range(id, writer);
+                }
+                continue
+            }
             self.ranged.entry(id).or_insert_with(|| {
+                let length = tx.length();
                 let name = filename(tx, true)?;
+                if tx.selected_file(true) && tx.file_length(true) != length { return None }
+                let limit = if tx.selected_file(true) { usize::MAX } else { flow.http_limits[1] };
+                let retained = if let Some(n) = accepted { n } else {
+                    if tx.file_error(true) || tx.file_length(true) != length { return None }
+                    length.min(limit as u64) as usize
+                };
+                let body = tx.inspection_body(true, retained);
+                if body.len() != retained { return None }
                 let capacity = tx.response_file_capacity();
                 let source = crate::ranges::Source::Http1 { length, capacity };
                 ranges.inspect(source, flow, tx.host(), Some(&name), range, body)
             });
+            if accepted.is_some() { self.parser.end_range(id); }
         }
     }
 
@@ -1694,7 +1717,7 @@ impl State {
                             file_sids: &file_sids[0], file_expired: false, stored: None, whole: None, payload: None, wire: None }.emit_file(output, counts)?;
                     }
                 }
-                if !upload_error || !tx.retry_upload() || request == HtpRequestProgress::COMPLETE || closing {
+                if !upload_error || !tx.file_open_failed(false) || request == HtpRequestProgress::COMPLETE || closing {
                     self.next_upload = id + 1;
                 }
             } else if !file_sids[0].is_empty() {
@@ -1716,8 +1739,14 @@ impl State {
                 file_sids[1].is_empty() && !flow.file_hashes.any();
             let download_depth = flow.streams[1].as_ref().is_some_and(|stream| stream.at_depth());
             let failed = packet.is_some_and(|p| p.1) && tx.file_error(true);
-            if self.next_file <= id && (closing || capped || failed || download_depth ||
-                    (!flow.passive_drop && self.bodies[1] > id && response == HtpResponseProgress::COMPLETE)) {
+            // A refused range leaves the individual file open without
+            // an HTP close callback. The stream logger truncates it at EOF.
+            let ready = if tx.range_refused() {
+                flow.tcp_state == "closed" && reverse
+            } else {
+                capped || (!flow.passive_drop && self.bodies[1] > id && response == HtpResponseProgress::COMPLETE)
+            };
+            if self.next_file <= id && (closing || failed || download_depth || ready) {
                 if tx.length() > 0 && filename(tx, true).is_some() {
                     // Stream and packet rules can still set variables on
                     // this packet, including captures from noalert rules.

@@ -451,6 +451,26 @@ impl Session {
         }
     }
 
+    /// Attach the response file to a byte range spanning parser calls.
+    #[cfg(feature = "native-only")]
+    pub fn start_range(&mut self, id: usize, writer: Option<memory::RangeWriter>) {
+        if let Some(memory) = self.0.tx_mut(id).and_then(|tx| tx.memory.as_mut()) {
+            if let Some(writer) = writer {
+                memory.start_range(writer);
+            } else {
+                memory.range_refused = true;
+            }
+        }
+    }
+
+    /// Release the parser reference once the range has been submitted.
+    #[cfg(feature = "native-only")]
+    pub fn end_range(&mut self, id: usize) {
+        if let Some(memory) = self.0.tx_mut(id).and_then(|tx| tx.memory.as_mut()) {
+            memory.range = None;
+        }
+    }
+
     /// Release a file buffer once the directional file logger
     /// has seen it. Keep the terminal state for other consumers.
     #[cfg(feature = "native-only")]
@@ -752,9 +772,9 @@ impl<'a> View<'a> {
         file.start != 0 || file.size > m.inspected[dir]
     }
 
-    /// The next request chunk can start a new file for this transaction.
-    pub fn retry_upload(self) -> bool {
-        self.file(false).is_some_and(|file| file.retry)
+    /// A refused file buffer or an error on the initial write.
+    pub fn file_open_failed(self, response: bool) -> bool {
+        self.file(response).is_some_and(|file| file.open_failed)
     }
 
     /// The failed upload has already reached the file logger.
@@ -769,11 +789,23 @@ impl<'a> View<'a> {
 
     /// An interrupted stream may have reached parser EOF with an open file.
     pub fn file_complete(self, response: bool) -> bool {
-        !self.file_error(response) && !self.0.file_interrupted[usize::from(response)] && if response {
+        if self.file_error(response) || self.0.file_interrupted[usize::from(response)] ||
+                (response && self.range_refused()) { return false }
+        if response {
             self.0.response_progress == HtpResponseProgress::COMPLETE
         } else {
             self.0.request_progress == HtpRequestProgress::COMPLETE
         }
+    }
+
+    /// The individual file opened but its range container did not.
+    pub fn range_refused(self) -> bool {
+        self.0.memory.as_ref().is_some_and(|m| m.range_refused)
+    }
+
+    /// Contiguous bytes admitted to this range during body callbacks.
+    pub fn range_bytes(self) -> Option<usize> {
+        Some(self.0.memory.as_ref()?.range.as_ref()?.accepted)
     }
 
     /// Capacity reached by the response file across body callbacks.

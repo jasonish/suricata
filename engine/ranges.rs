@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, net::IpAddr};
 use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
 
-use suricata_htp::native::memory::{Budget, Range};
+use suricata_htp::native::memory::{Budget, Range, RangeWriter};
 
 // Bound native bookkeeping as well as payload. The reference table cap
 // charges the full span for each block delayed by a gap.
@@ -45,7 +45,7 @@ impl Object {
     fn append(&mut self, first: usize, bytes: &[u8], capacity: usize) -> bool {
         let overlap = (self.prefix.len() - first).min(bytes.len());
         if self.prefix[first..first + overlap] != bytes[..overlap] { return false }
-        if let Some(stream) = &mut self.stream {
+        if let Some(stream) = &self.stream {
             if !stream.grow(first + bytes.len(), capacity) { return false }
         }
         self.prefix.extend_from_slice(&bytes[overlap..]);
@@ -145,6 +145,19 @@ impl Shared {
 
     pub(crate) fn tick(&self, time: chrono::DateTime<chrono::Utc>) {
         self.table.lock().unwrap().tick(time.timestamp_micros());
+    }
+
+    // Keep the shared stream alive while HTP is processing this
+    // response. Commit the bytes only after verifying the full entity.
+    pub fn begin(&self, flow: &crate::flow::Flow, host: &[u8], path: &[u8], range: &[u8]) -> Option<RangeWriter> {
+        let (first, last, size) = parse(range)?;
+        let origin = (flow.context.tenant_id, flow.dst, flow.ports[1]);
+        let mut table = self.table.lock().ok()?;
+        let key = table.prepare(true, origin, flow.end.timestamp_micros(),
+            (host, path), last - first + 1, size)?;
+        let object = table.files.get(&key)?;
+        let offset = (first <= object.prefix.len()).then_some(first);
+        Some(RangeWriter::new(object.stream.clone(), offset))
     }
 
     pub fn inspect(&self, source: Source, flow: &crate::flow::Flow, host: Option<&[u8]>,
@@ -253,7 +266,7 @@ impl Ranges {
 
         self.next = None;
         self.files.retain(|key, obj| {
-            if time < obj.expires {
+            if time < obj.expires || obj.stream.as_ref().is_some_and(Range::active) {
                 self.next = Some(self.next.unwrap_or(obj.expires).min(obj.expires));
                 return true
             }
@@ -263,16 +276,9 @@ impl Ranges {
         });
     }
 
-    fn insert(&mut self, source: Source, origin: (Option<u32>, IpAddr, u16), time: i64,
-              (host, path): (&[u8], &[u8]), range: &[u8], body: &[u8]) -> Option<Object> {
-        let (first, last, size) = parse(range)?;
-        let span = last - first + 1;
-        let (length, capacity) = match source {
-            Source::Http1 { length, capacity } => (length, capacity),
-            Source::Http2 => (body.len() as u64, 0),
-        };
-        if span == size || span as u64 != length || body.is_empty() || body.len() > span ||
-            host.len() > 255 || path.len() > 8192 { return None }
+    fn prepare(&mut self, http1: bool, origin: (Option<u32>, IpAddr, u16), time: i64,
+               (host, path): (&[u8], &[u8]), span: usize, size: usize) -> Option<Key> {
+        if span == size || host.len() > 255 || path.len() > 8192 { return None }
         let host = host.strip_suffix(format!(":{}", origin.2).as_bytes()).unwrap_or(host);
         let key = Key(origin.0, origin.1, origin.2, host.to_ascii_lowercase(), path.into());
         let expires = time.saturating_add(self.limits.timeout * 1_000_000);
@@ -294,25 +300,36 @@ impl Ranges {
         }
         if new {
             if !self.limits.slot(self.files.len()) { return None }
-            let stream = match source {
-                Source::Http1 { .. } => Some(self.budget.range()?),
-                Source::Http2 => None,
-            };
+            let stream = if http1 { Some(self.budget.range()?) } else { None };
             self.files.insert(key.clone(), Object {
                 size, stream, prefix: Vec::new(), later: BTreeMap::new(), buffered: 0, expires,
             });
             self.retained += cost;
         }
         self.next = Some(self.next.unwrap_or(expires).min(expires));
+        self.files.get_mut(&key).unwrap().expires = expires;
+        Some(key)
+    }
+
+    fn insert(&mut self, source: Source, origin: (Option<u32>, IpAddr, u16), time: i64,
+              (host, path): (&[u8], &[u8]), range: &[u8], body: &[u8]) -> Option<Object> {
+        let (first, last, size) = parse(range)?;
+        let span = last - first + 1;
+        let (length, capacity) = match source {
+            Source::Http1 { length, capacity } => (length, capacity),
+            Source::Http2 => (body.len() as u64, 0),
+        };
+        if span as u64 != length || body.is_empty() || body.len() > span { return None }
+        let http1 = matches!(source, Source::Http1 { .. });
+        let key = self.prepare(http1, origin, time, (host, path), span, size)?;
         let obj = self.files.get_mut(&key).unwrap();
-        obj.expires = expires;
         self.retained -= obj.retained();
         let before = obj.buffered;
         let ok = obj.insert(first, span, body, capacity, self.limits.free());
         self.limits.memory.memuse -= before as u64;
         if !ok || obj.prefix.len() == size {
             // Never combine conflicting versions of an object.
-            self.retained -= cost;
+            self.retained -= Self::cost(&key);
             return self.files.remove(&key).filter(|_| ok)
         }
         self.retained += obj.retained();
@@ -366,6 +383,23 @@ mod tests {
         assert_eq!(ranges.budget.stats(), (0, 1, 0));
         assert!(ranges.insert(http1(2), origin, 3, url, b"bytes 0-1/4", b"ab").is_none());
         assert_eq!(ranges.budget.stats(), (0, 1, 1));
+    }
+
+    #[test]
+    fn live_body_pins_the_range_stream_until_the_next_idle_check() {
+        let mut ranges = Ranges::default();
+        ranges.limits.timeout = 1;
+        let origin = (None, "127.0.0.1".parse().unwrap(), 80);
+        let key = ranges.prepare(true, origin, 0, (b"a", b"/"), 2, 4).unwrap();
+        let writer = RangeWriter::new(ranges.files[&key].stream.clone(), Some(0));
+        ranges.tick(1_000_000);
+        assert!(ranges.files.contains_key(&key));
+        assert!(ranges.budget.stats().0 > 0);
+        drop(writer);
+        ranges.tick(2_000_000);
+        assert!(ranges.files.is_empty());
+        assert_eq!(ranges.budget.stats().0, 0);
+        assert_eq!(ranges.retained, 0);
     }
 
     #[test]

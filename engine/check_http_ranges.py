@@ -1,5 +1,6 @@
 """Compare HTTP/1, h2c and mixed range extraction, even without EVE."""
 from datetime import datetime
+from functools import partial
 from io import BytesIO
 import hashlib
 import json
@@ -411,7 +412,7 @@ def file_outcomes(root, name):
             for e in events if e["event_type"] == "fileinfo"]
 
 
-def file_pressure(reference, rust, direction, fixture):
+def file_pressure(reference, rust, direction, fixture, *, end=20000):
     count = 0
     states = set()
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
@@ -419,7 +420,7 @@ def file_pressure(reference, rust, direction, fixture):
         range_config(root)
         for chunk in (600, 1400, 5200):
             fixture(root / "sample.pcap", 12100, chunk)
-            caps = list(range(1000, 20001, 500))
+            caps = list(range(1000, end + 1, 500))
             if direction == "request":
                 caps.extend((14920, 14940, 14960, 15050))
             for cap in caps:
@@ -488,6 +489,9 @@ def main(reference, rust):
     stream_growth(reference, rust)
     file_pressure(reference, rust, "response", streamed_download)
     file_pressure(reference, rust, "request", streamed_upload)
+    for start in (0, 12100):
+        fixture = partial(streamed_download, start=start)
+        file_pressure(reference, rust, "response", fixture, end=28000)
     idle_expiry(reference, rust)
     total = 0
     for name, count, size in [("http2-range", 6, 69), ("http-range-file", 16, 146515),

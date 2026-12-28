@@ -1491,8 +1491,9 @@ EOF, file and alert metadata, digests, storage selection and sidecars.
 The HTTP/1 range key uses the Content-Disposition filename or the
 parsed, decoded path. HTTP/2 uses the final path component without
 the query. Keys also isolate origins and tenants. Only streams opened
-by HTTP/1 reserve parser memory. Both versions charge sparse payload
-to the byte-range budget. The capture clock checks incomplete entries
+by HTTP/1 reserve parser memory. Both versions charge the declared
+span of a delayed block to the byte-range budget. Admission and file
+completion depend on the available data. The capture clock checks incomplete entries
 once per second, even without another range request. A deadline uses
 the full microsecond timestamp. Completed data stays charged until
 the last consumer releases it.
@@ -2613,16 +2614,26 @@ The default app-layer.protocols.http.memcap is unlimited. The Rust HTP
 adapter charges logical reservations in Suricata's units for connection
 state, transaction data, raw headers, body chunks and file buffers. A
 refused connection and a refused transaction have distinct application
-error counters. A file that cannot acquire a stream is unavailable for
-inspection and storage. The limit excludes libhtp's parser allocations,
-the Rust allocator's overhead and frame capture. Body pruning and file
-storage can retain different amounts at intermediate delivery points.
+error counters. The limit excludes libhtp's parser allocations, Rust
+allocator overhead and frame capture. Body pruning and file storage
+can retain different amounts at intermediate delivery points.
+
+Only an admitted inspection chunk consumes body depth. A file can still
+accept the write when inspection runs out of memory. A refused file
+stream is unavailable for inspection and storage. An append error after
+opening preserves the attempted length for the ERROR file record. PUT
+and POST can start a new file after a failed open. Ranged downloads
+register the file once its first append succeeds. If the separate range
+stream cannot open, the file stays open until stream cleanup.
 
 The byterange subtree under the same HTTP configuration accepts
 hash-size, prealloc, memcap and timeout. The defaults are 256 rows,
-1,000 entries, 100 MiB and 60 seconds. Sparse blocks consume table space
-as received. Prefix bytes grow in file stream pages. Range expiry runs
-on further deliveries using capture timestamps. Background cleanup in
+1,000 entries, 100 MiB and 60 seconds. Delayed ranges reserve their
+declared span but advance the prefix only by retained bytes. HTTP/1
+accounts for an active range during delivery, before validating the
+decoded length at completion. In-order writes grow in pages and retry
+with the minimum page count under pressure. Range expiry runs on
+further deliveries using capture timestamps. Background cleanup in
 the reference may occur at different times. EVE http.memcap counts
 refusals. http.byterange.memcap reports the configured table size in
 bytes. Both memuse counters describe current charged bytes.

@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Account for live HTTP range writes
+
+- v2691 reserves a range while a response is in flight. The body and
+  file handlers contend for the same budget as in C. The 330 new
+  pressure cases compare packet identity and file contents in EVE.
+  All 820 selected integration cases passed after correcting the
+  temporary Lua test layout.
+
 ### 2026-12-27 · Retry HTTP uploads at the next body chunk
 
 - v2688 separates the inspected length from the current file and

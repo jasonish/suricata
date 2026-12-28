@@ -5252,3 +5252,29 @@ v2688 passed 129 PUT and 117 GET settings, earlier range checks,
 5,145 unit tests and strict Clippy. The v2687 passive and simulated
 inline 1,829-input surveys changed only queue statistics, uptime and
 the order of IKE payload names compared with v2684.
+
+### Account for live HTTP range writes · 2026-12-27
+
+A split HTTP response now keeps the table entry alive and grows
+the HTTP/1 reservation as data arrives. Delayed writes grow the prefix
+only when an earlier range closes the gap. The range handler registers
+the individual file after its first append succeeds. If the aggregate
+stream is refused, the remaining file is truncated at stream cleanup.
+A refused growth cannot supply invented bytes to the aggregate.
+
+check_http_ranges.py compared 330 range downloads with 55 HTTP
+memcaps at three packet sizes, both in order and after a gap.
+All file fields, packet times and counters matched. The 246 plain
+file cases and earlier HTTP/1, HTTP/2, mixed, idle and storage checks
+passed. v2691 passed 5,146 tests and strict Clippy. The selected SV
+groups in target/regroup2691.log passed 702 non-Lua cases. The scratch
+layout omitted src/app-layer-ssl.c for a Lua feature probe and used
+an older list of saved results. With that source and the v2610 runner
+path for both sides, all 118 Lua cases and 50 paired counter logs
+matched, including the absolute path in the Lua transform diagnostic.
+
+The regular Modbus capture reported one cached TCP session in Rust
+and zero in the initial C baseline. In 40 more C replays per mode,
+10 in each matched the Rust tuple of session and segment cache hits,
+manager retirements, retirements needing work and worker retirements.
+The C manager can also retire the flow after all five sessions start.
