@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · HTTP/2 frame storage and stream limits
+
+- v2794 keeps decoding DATA, files and final header blocks when
+  max-frames stops retaining fields. Preserve event order, connection
+  progress labels, DNS protocol changes and truncated files on max-streams.
+  Added engine/check_http2_limits.py to the paired checks. All 448 limit
+  cases, 406 frame replays, 639 selected SV cases, 2,112 shutdown pairs,
+  5,165 unit tests and strict Clippy passed. A separate HTTP/1 replay
+  reported an extra INVALID_GAP on http-sticky-location in inline mode.
+  Reproduced on v2783, absent in v2691. Track independently.
+
 ### 2026-12-28 · Exact TCP group membership for transaction cleanup
 
 - Compile the server port sets used by directional inspection and raw

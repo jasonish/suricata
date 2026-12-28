@@ -36,6 +36,8 @@ app-layer.protocols.http.libhtp.default-config.swf-decompression.enabled	wired	h
 app-layer.protocols.http.libhtp.default-config.swf-decompression.type	wired	http/swf.rs	check_http_config.py	SWF compression and expansion bounds
 app-layer.protocols.http.libhtp.server-config	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
 app-layer.protocols.http2.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.http2.max-frames	wired	http2.rs,eve.rs	check_http2_limits.py	Frame retention per direction, repeated events, body decoding and transaction progress
+app-layer.protocols.http2.max-streams	wired	http2.rs,eve.rs	check_http2_limits.py	Outstanding streams, event records and file termination
 app-layer.protocols.ike.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
 app-layer.protocols.imap.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,imap.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes, transport selection and initial probes
 app-layer.protocols.krb5.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes

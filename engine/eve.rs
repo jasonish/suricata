@@ -86,7 +86,11 @@ fn http2_progress(event: &mut Value, tx: &crate::http2::Transaction) {
     for (dir, key) in ["ts_progress", "tc_progress"].into_iter().enumerate() {
         let states: &[&str] = if tx.stream == 0 { &crate::firewall::H2_GLOBAL[dir] }
             else { &crate::firewall::H2_STREAM[dir] };
-        event[key] = json!(states[tx.sides[dir].progress]);
+        // On the stream limit all open transactions advance to the stream
+        // terminal state. Global transactions have no label for that state.
+        if let Some(state) = states.get(tx.sides[dir].progress) {
+            event[key] = json!(state);
+        }
     }
 }
 
@@ -621,7 +625,9 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
     }
 
     fn h2_file(&self, flow: &Flow, side: &crate::http2::Side, id: usize, dir: usize, file: bool) -> Value {
-        let state = if side.progress >= 3 { "CLOSED" } else if file { "TRUNCATED" } else { "UNKNOWN" };
+        let state = if side.file_closed() { "CLOSED" }
+            else if file || side.file_truncated { "TRUNCATED" }
+            else { "UNKNOWN" };
         let mut info = json!({"size":side.length, "stored":false, "gaps":false, "tx_id":id, "state":state});
         if let Some(digest) = side.md5.filter(|_| self.file_md5 || flow.file_hashes.md5) {
             info["md5"] = json!(hex::encode(digest));
@@ -2966,7 +2972,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let crate::http2::Event { flow, tx, number, frame, file, alert, .. } = item;
         if (alert.is_some() && !self.alerts) || (alert.is_none() && !self.http2 && !self.files && self.doh2.is_none()) { return Ok(()) }
         let dns = tx.dns();
-        let is_doh2 = dns.is_some() || flow.detection.name() == Some("doh2") ||
+        let is_doh2 = item.doh2 || dns.is_some() || flow.detection.name() == Some("doh2") ||
             alert.is_some_and(|(rule, _)| rule.header.doh2);
         let proto = if is_doh2 { "doh2" } else { "http2" };
         let mut event = self.application_event(flow, proto, number, alert.map(|a| a.0), alert.is_some_and(|a| a.1));
@@ -3030,7 +3036,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             return self.range(flow, &mut event, item.whole)
         }
         if (if proto == "doh2" { self.doh2.is_some() } else { self.http2 }) && tx.sides.iter().any(|s| s.has_headers() || !s.settings.is_empty() ||
-                s.error.is_some() || s.priority.is_some() || s.length > 0) {
+                s.error.is_some() || s.priority.is_some()) {
             event["event_type"] = json!("http");
             self.write_event(&mut event)?;
         }

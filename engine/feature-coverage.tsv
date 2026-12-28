@@ -26,10 +26,10 @@ parser	pgsql	pgsql.rs	rust/src/pgsql/parser.rs,rust/src/pgsql/progress.rs	-	pgsq
 parser	telnet	telnet.rs	rust/src/telnet/parser.rs	-	telnet	protocol,hooks,probe_ports	Negotiation and command boundaries
 parser	websocket	websocket.rs	rust/src/websocket/parser.rs	zlib	websocket	protocol,frames,sticky_buffers,record_lists	HTTP upgrade, message fragments and compression limits
 parser	ldap	ldap.rs	ldap-parser,rust/src/ldap/fields.rs	-	ldap	ldap,hooks,frames,sticky_buffers,record_lists,paired_transactions,probe_ports	Message IDs, TCP frames, UDP detection and TLS transition
-parser	doh2	http2.rs,dns.rs,dns_eve.rs	rust/src/http2/parser.rs,rust/src/dns/parser.rs	zlib,zstd	h2,h2-firewall	frames,transport_modes	DNS transaction identity inside HTTP/2 streams
+parser	doh2	http2.rs,dns.rs,dns_eve.rs	rust/src/http2/parser.rs,rust/src/dns/parser.rs	zlib,zstd	h2,h2-firewall	frames,http2_limits,transport_modes	DNS transaction identity inside HTTP/2 streams
 parser	template	template.rs	rust/src/applayertemplate/parser.rs	-	link-events	inventory,hooks	Opt-in registration and coexistence with protocol plugins
 parser	rdp	rdp.rs	rust/src/rdp/parser.rs,rust/src/rdp/fields.rs	-	rdp	protocol,hooks,probe_ports	Connection negotiation and handoff to TLS
-parser	http2	http2.rs	rust/src/http2/parser.rs,rust/src/http2/decoder.rs	zlib,zstd	h2,h2-firewall	frames,http_config,http_fields	HPACK, stream lifetime, file delivery and decoder limits
+parser	http2	http2.rs	rust/src/http2/parser.rs,rust/src/http2/decoder.rs	zlib,zstd	h2,h2-firewall	frames,http_config,http_fields,http2_limits	HPACK, stream lifetime, file delivery and decoder limits
 parser	bittorrent-dht	bittorrent_dht.rs,datagram.rs	bendy,rust/src/bittorrent_dht/parser.rs	-	dht	protocol,hooks	Query, reply and invalid datagram logging
 parser	pop3	pop3.rs	sawp-pop3,rust/src/pop3/native.rs	-	pop3	protocol,frames,probe_ports	Multiline responses, MIME delivery and STARTTLS
 parser	mdns	dns.rs,dns_detect.rs,dns_eve.rs	rust/src/dns/parser.rs	-	localdns	transport_modes,app_protocol	Multicast and unsolicited responses

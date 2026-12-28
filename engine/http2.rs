@@ -110,7 +110,7 @@ const EVENTS: &[&str] = &[
     "too_many_streams", "authority_host_mismatch", "userinfo_in_uri", "reassembly_limit_reached",
     "dns_request_too_long", "dns_response_too_long", "data_stream_zero", "compression_bomb",
     "header_table_overflow", "continuation_without_headers", "too_long_repeated_headers",
-    "different_hosts", "different_authorities", "too_many_headers",
+    "different_hosts", "different_authorities", "too_many_headers", "too_many_frames",
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -215,12 +215,37 @@ struct FrameFields {
     window: Option<u32>,
 }
 
+// Preserve parser order across delivery boundaries. A frame limit can
+// produce several occurrences after a single transaction update. Detection
+// still needs access to the earlier events after they have been logged.
+#[derive(Default)]
+struct Events {
+    names: Vec<&'static str>,
+    reported: usize,
+}
+
+impl Events {
+    fn insert(&mut self, name: &'static str) {
+        if name == "too_many_frames" || !self.contains(name) {
+            self.names.push(name);
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool { self.names.contains(&name) }
+    fn is_empty(&self) -> bool { self.names.is_empty() }
+}
+
 #[derive(Default)]
 pub(crate) struct Side {
     pub headers: Vec<Block>,
+    // Only needed if later header blocks arrive after the frame limit.
+    discarded_names: Option<Box<[Vec<u8>; 2]>>,
+    header_count: usize,
+    dns_body: bool,
     pub progress: usize,
     pub length: usize,
     trailer_end: bool,
+    pub(crate) file_truncated: bool,
     pub(crate) single_data: bool,
     wire_length: usize,
     pub body: Vec<u8>,
@@ -241,8 +266,7 @@ pub(crate) struct Side {
     pub error: Option<u32>,
     multiple: Option<&'static str>,
     frames: Vec<FrameFields>,
-    events: indexmap::IndexSet<&'static str>,
-    reported: BTreeSet<&'static str>,
+    events: Events,
     alerted: BTreeSet<(u32, u32)>,
 }
 
@@ -263,7 +287,7 @@ impl Side {
         !self.headers.is_empty() || self.frames.iter().any(|f| matches!(f.kind, 1 | 5 | 9))
     }
 
-    fn validate_headers(&mut self, dir: usize) {
+    fn validate_headers(&mut self, dir: usize, retain: bool) {
         let mut seen = BTreeMap::new();
         for block in &self.headers {
             if let Block::Error(status) = block {
@@ -286,9 +310,26 @@ impl Side {
             if key == b":authority" && value.contains(&b'@') { self.events.insert("userinfo_in_uri"); }
             if key == b"content-range" && !valid_range(value) { self.events.insert("invalid_range"); }
         }
-        if self.field(b":authority").zip(self.field(b"host")).is_some_and(|(a,b)| !a.eq_ignore_ascii_case(b)) {
+        let mut names = self.discarded_names.take();
+        let authority = seen.get(b":authority".as_slice()).copied();
+        let host = seen.get(b"host".as_slice()).copied();
+        let previous = |i: usize| names.as_ref().map(|v| v[i].as_slice()).filter(|s| !s.is_empty());
+        if authority.or_else(|| previous(0)).zip(host.or_else(|| previous(1)))
+                .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b)) {
             self.events.insert("authority_host_mismatch");
         }
+        if !retain && (host.is_some() || authority.is_some()) {
+            let saved = names.get_or_insert_with(Default::default);
+            for (i, value) in [authority, host].into_iter().enumerate() {
+                if let Some(v) = value {
+                    if !saved[i].is_empty() && !saved[i].eq_ignore_ascii_case(v) {
+                        self.events.insert(if i == 0 { "different_authorities" } else { "different_hosts" });
+                    }
+                    saved[i] = v.to_vec();
+                }
+            }
+        }
+        self.discarded_names = names;
     }
 
     fn data(&mut self, input: &[u8], end: bool, limits: Limits, budget: Option<&crate::stream::Budget>) -> Option<()> {
@@ -352,6 +393,8 @@ impl Side {
         Some(&path[start..])
     }
 
+    pub(crate) fn file_closed(&self) -> bool { self.progress >= 3 && !self.file_truncated }
+
     pub fn field(&self, name: &[u8]) -> Option<&[u8]> {
         self.headers.iter().find(|b| b.name().eq_ignore_ascii_case(name)).map(Block::value)
     }
@@ -390,7 +433,9 @@ impl Transaction {
     // Packet alerts are rendered after the application logger. They
     // can still see the file on the packet which closed it.
     pub(crate) fn alert_file(&self, dir: usize, number: Option<u64>) -> bool {
-        self.sides[dir].length > 0 && self.file_logged_at[dir].is_none_or(|n| Some(n) == number)
+        // An aborted file remains attached for deferred peer alerts.
+        let side = &self.sides[dir];
+        side.length > 0 && (side.file_truncated || self.file_logged_at[dir].is_none_or(|n| Some(n) == number))
     }
 
     pub fn complete(&self) -> bool {
@@ -422,6 +467,7 @@ struct Delivery {
     can_start: bool,
     frames_ready: bool,
     frame_end: bool,
+    end_ack: bool,
 }
 
 #[derive(Default)]
@@ -446,6 +492,7 @@ pub(crate) struct State {
     inline: bool,
     file_logging: bool,
     tx_logging: bool,
+    log_cursor: usize,
     trailer_files: [bool; 2],
     protocol_log_pending: bool,
     pending: Option<Delivery>,
@@ -460,6 +507,8 @@ pub(crate) struct State {
 pub(crate) struct Event<'a> {
     pub flow: &'a Flow,
     pub tx: &'a Transaction,
+    // The protocol can change part way through the current delivery.
+    pub doh2: bool,
     pub number: Option<u64>,
     pub frame: Option<crate::frames::Frame<'a>>,
     pub file: Option<usize>,
@@ -600,12 +649,15 @@ impl State {
             if let Some((id, eos, bytes)) = decoder.fragment.as_mut() {
                 if *id != stream || bytes.len() + data.len() > self.limits.reassembly { return None }
                 bytes.extend_from_slice(data);
-                if header.flags & 4 == 0 { return Some(self.streams.get(&stream).copied()) }
-                end = *eos;
-                let (rest, parsed) = wire::http2_parse_frame_continuation(bytes, &mut decoder.table, self.limits.headers).ok()?;
-                if !rest.is_empty() { issues.insert("extra_header_data"); }
-                blocks = parsed.blocks;
-                decoder.fragment = None;
+                // Each CONTINUATION occupies one frame slot. Only the last
+                // one delivers the accumulated header block.
+                if header.flags & 4 != 0 {
+                    end = *eos;
+                    let (rest, parsed) = wire::http2_parse_frame_continuation(bytes, &mut decoder.table, self.limits.headers).ok()?;
+                    if !rest.is_empty() { issues.insert("extra_header_data"); }
+                    blocks = parsed.blocks;
+                    decoder.fragment = None;
+                } else { end = false; }
             } else { issues.insert("continuation_without_headers"); }
         } else if header.ftype == 5 {
             let (_, promise) = wire::http2_parse_frame_push_promise(data, header.flags, &mut decoder.table, self.limits.headers).ok()?;
@@ -621,7 +673,11 @@ impl State {
                     for tx in self.transactions.values_mut() {
                         tx.inspected = [false; 2];
                         tx.sides[dir].events.insert("too_many_streams");
-                        for side in &mut tx.sides { side.progress = 4; }
+                        for side in &mut tx.sides {
+                            // Forced transaction completion is not END_STREAM.
+                            side.file_truncated = side.length > 0 && side.progress < 3;
+                            side.progress = 4;
+                        }
                     }
                     self.parser_error = true;
                     for decoder in &mut self.decoders { decoder.stopped = true; }
@@ -641,15 +697,24 @@ impl State {
         // ACK-driven delivery can change a side after it was inspected.
         tx.inspected[dir] = false;
         tx.hook_seen = [false; 2];
+        // The one-byte decoder event count is shared across directions.
+        let remaining = usize::from(u8::MAX).saturating_sub(tx.sides[1 - dir].events.names.len());
         let current = &mut tx.sides[dir];
-        current.events.extend(issues);
+        for issue in issues { current.events.insert(issue); }
         if current.progress >= 3 && header.ftype == 1 { current.events.insert("stream_id_reuse"); }
         if decoder.table.overflow == 2 {
             current.events.insert("header_table_overflow");
             decoder.table.overflow = 3;
         }
-        if current.frames.len() >= self.limits.frames { return Some(Some(id)) }
-        current.frames.push(FrameFields { kind: header.ftype, priority, ..Default::default() });
+        // max-frames limits the retained frame fields for each direction.
+        // DATA, header compression and END_STREAM still advance the parser.
+        let retain = current.frames.len() < self.limits.frames;
+        if retain {
+            current.frames.push(FrameFields { kind: header.ftype, priority, ..Default::default() });
+        } else if header.ftype == 0 {
+            // File and DNS events occur after the frame storage decision.
+            current.events.insert("too_many_frames");
+        }
         match header.ftype {
             0 => {
                 let padding = if header.flags & 8 == 0 { 0 } else { usize::from(*data.first()?) + 1 };
@@ -657,18 +722,20 @@ impl State {
                 let start = usize::from(padding > 0);
                 current.data(&data[start..start + len], end, self.limits, self.file_budget.as_ref())?;
                 if current.events.contains("compression_bomb") { decoder.stopped = true; }
-                if !self.disable_doh2 && current.length > 65535 && current.field(b"content-type") == Some(b"application/dns-message") {
+                if !self.disable_doh2 && current.length > 65535 && current.dns_body {
                     current.events.insert(if dir == 0 { "dns_request_too_long" } else { "dns_response_too_long" });
                 }
                 current.progress = current.progress.max(2);
             }
             1 | 5 | 9 => {
-                if let Some(weight) = priority {
+                if let Some(weight) = priority.filter(|_| retain) {
                     if current.priority.is_some() { current.multiple.get_or_insert("priority"); }
                     current.priority.get_or_insert(weight);
                 }
-                let available = self.limits.headers.saturating_sub(current.headers.len());
+                let before = current.headers.len();
+                let available = self.limits.headers.saturating_sub(current.header_count);
                 let truncated = blocks.len() > available;
+                current.header_count += blocks.len().min(available);
                 // The shared parser represents indexed fields by reference.
                 // Bound expansion before rebuilding contiguous inspection data.
                 let mut repeated = repeated::HTTP2RepeatedHeaders::default();
@@ -687,21 +754,32 @@ impl State {
                     current.headers.push(block);
                 }
                 if truncated { current.events.insert("too_many_headers"); }
-                current.validate_headers(dir);
+                current.validate_headers(dir, retain);
+                current.dns_body |= current.field(b"content-type") == Some(b"application/dns-message");
                 if !self.disable_doh2 && dir == 0 && current.field(b"accept") == Some(b"application/dns-message") {
                     if let Some((_, query)) = current.field(b":path").and_then(|path| wire::doh_extract_request(path).ok()) {
                         current.dns = crate::dns::parse(&query, false).map(Box::new);
                     }
                 }
+                if !retain {
+                    // Handle content coding while the frame is still available,
+                    // without exposing its headers to detection or EVE.
+                    if let Some(encoding) = current.field(b"content-encoding") {
+                        let mut decoder = decompression::HTTP2DecoderHalf::new();
+                        decoder.http2_encoding_fromvec(encoding, self.limits.brotli);
+                        current.decoder = Some(Box::new(decoder));
+                    }
+                    current.headers.truncate(before);
+                }
                 current.progress = current.progress.max(1);
             }
-            2 => {
+            2 if retain => {
                 let weight = wire::http2_parse_frame_priority(data).ok()?.1.weight;
                 current.frames.last_mut()?.priority = Some(weight);
                 if current.priority.is_some() { current.multiple.get_or_insert("priority"); }
                 current.priority.get_or_insert(weight);
             }
-            3 | 7 => {
+            3 | 7 if retain => {
                 if current.error.is_some() { current.multiple.get_or_insert("error_code"); }
                 let code = if header.ftype == 3 { wire::http2_parse_frame_rststream(data).ok()?.1.errorcode }
                     else { wire::http2_parse_frame_goaway(data).ok()?.1.errorcode };
@@ -710,18 +788,21 @@ impl State {
             }
             4 => {
                 if data.len() > 6 * 256 { return None }
-                current.settings = wire::http2_parse_frame_settings(data).ok()?.1;
-                for setting in &current.settings {
+                let settings = wire::http2_parse_frame_settings(data).ok()?.1;
+                for setting in &settings {
                     if setting.id == wire::HTTP2SettingsId::HeaderTableSize {
                         let table = &mut self.decoders[1 - dir].table;
                         table.max_size = setting.value as usize;
                         table.overflow = u8::from(setting.value > table.limit);
                     }
                 }
+                if retain { current.settings = settings; }
             }
-            8 => current.frames.last_mut()?.window = Some(wire::http2_parse_frame_windowupdate(data).ok()?.1.sizeinc),
+            8 if retain => current.frames.last_mut()?.window = Some(wire::http2_parse_frame_windowupdate(data).ok()?.1.sizeinc),
             _ => {}
         }
+        if !retain && header.ftype != 0 { current.events.insert("too_many_frames"); }
+        current.events.names.truncate(remaining);
         if end && matches!(header.ftype, 0 | 1 | 5 | 9) {
             // File tracking observes END_STREAM on DATA (including a
             // zero-length DATA frame). Trailers close the transaction
@@ -734,7 +815,7 @@ impl State {
             current.progress = 3;
             // A POST or response can span several DATA frames. Inspect the
             // complete decompressed message only, bounded by the DNS wire limit.
-            if !self.disable_doh2 && current.field(b"content-type") == Some(b"application/dns-message") &&
+            if !self.disable_doh2 && current.dns_body &&
                     (1..=65535).contains(&current.length) && current.body.len() == current.length {
                 current.dns = crate::dns::parse(&current.body, dir == 1).map(Box::new);
             }
@@ -894,9 +975,14 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     fn inspect(&mut self, flow: &mut Flow, delivery: Option<Delivery>, eof_dir: Option<usize>,
                rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-        if self.parser_error && flow.app_error.is_none() {
+        let failed = self.parser_error && flow.app_error.is_none();
+        if failed {
             flow.parser_failure(counts, if self.doh2 { "doh2" } else { "http2" });
         }
+        // The packet driver applies the exception verdict after parsing.
+        // Its transaction loggers still run, but inspection of a packet
+        // with a non-ignoring exception policy has already ended.
+        let rules = if failed && counts.app_error_policy.is_some() { Selection::default() } else { rules };
         flow.transactions = self.count as u64;
         let number = delivery.map(|v| v.packet);
         #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -923,6 +1009,11 @@ impl State {
                 // The HTTP/1 handoff can consume the preface before the
                 // first call to the HTTP/2 frame parser.
                 if dir == 0 && tx.upgraded && !self.prefaced && delivery.is_some() { continue }
+                // After a parser stop, inline payload cannot update another
+                // transaction. The peer's next inspection is at stream EOF.
+                if self.inline && self.parser_error && !failed && delivery.is_some() {
+                    continue
+                }
                 let empty = side.frames.is_empty() && side.events.is_empty();
                 let hook_delivery = delivery.is_some_and(|d| d.can_start || d.frame_end ||
                     flow.state() == "closed") || eof_dir.is_some();
@@ -936,6 +1027,8 @@ impl State {
                 }
                 for (rank, rule) in rules.http2(tx, dir, flow, &mut candidates) {
                     if rule.frame.is_some() { continue }
+                    if rule.h2_event() && (tx.stream == 0 && tx.origin != dir ||
+                            delivery.is_some_and(|d| !d.can_start && !d.end_ack)) { continue }
                     let hook = rule.header.http_version == Some(2) && rule.plain_hook();
                     // A writer on the opposite side can make a previously
                     // visited hook eligible without another update to
@@ -957,7 +1050,8 @@ impl State {
                     // state predicates on the next ACK or at EOF.
                     let matched = rule.matches_h2(flow, tx, dir, self.doh2);
                     if !matched || !rule.application_hosts(flow, dir == 1) {
-                        if (tx.sides[dir].progress >= 3 && (matched || !rule.matches_variables(flow))) ||
+                        if (tx.complete() && rule.h2_event()) ||
+                                (tx.sides[dir].progress >= 3 && (matched || !rule.matches_variables(flow))) ||
                                 (hook && !rule.header.doh2 && rule.missed_bit_hook(tx.sides[dir].progress)) {
                             tx.sides[dir].alerted.insert((rule.gid, rule.sid));
                         }
@@ -1071,7 +1165,7 @@ impl State {
                 continue
             }
             let tx = &self.transactions[&id];
-            output.http2(Event { flow, tx, number, frame, file: None, stored: None, whole: None,
+            output.http2(Event { flow, tx, number, doh2: self.doh2, frame, file: None, stored: None, whole: None,
                 alert: Some((rule, dir != 0)) })?;
         }
         if let Some(dir) = frame_dir {
@@ -1120,6 +1214,7 @@ impl State {
             for stream in flow.streams.iter_mut().flatten() { stream.take_frame(); }
         }
         if eof_dir == Some(1) { return Ok(()) }
+        let mut gap = false;
         for tx in self.transactions.values_mut() {
             // Transaction logging observes completion immediately. File
             // logging runs when that direction is inspected, or at EOF.
@@ -1129,7 +1224,7 @@ impl State {
                 // The stream can reach its reassembly depth before an
                 // END_STREAM frame. Publish the truncated file on this
                 // packet without advancing the HTTP/2 transaction.
-                if self.stream_gap || delivery.is_none_or(|v| v.dir == dir && (side.progress >= 3 ||
+                if self.parser_error || delivery.is_none_or(|v| v.dir == dir && (side.progress >= 3 ||
                         flow.streams[dir].as_ref().is_some_and(|stream| stream.at_depth()))) {
                     let save = output.storing() && (output.forced() || !side.file_sids.is_empty() ||
                         !self.flow_sids[dir].is_empty());
@@ -1146,22 +1241,25 @@ impl State {
                     if store && side.single_data {
                         stored = crate::ranges::Stored::write(output, counts, &side.body);
                     }
-                    output.http2(Event { flow, tx, number, frame: None, file: Some(dir),
+                    output.http2(Event { flow, tx, number, doh2: self.doh2, frame: None, file: Some(dir),
                         stored, whole: whole.as_ref(), alert: None })?;
                     tx.file_logged_at[dir] = Some(number.unwrap_or(0));
                 }
             }
-            if eof_dir.is_some() { continue }
+            // A later control frame can update the parser while the peer
+            // still needs inspection. The logger has already moved on.
+            if eof_dir.is_some() || tx.id < self.log_cursor { continue }
             // Transaction anomalies follow the files. A settings error
             // from the upgrade belongs to the first HTTP/2 delivery,
             // which can also identify DNS over HTTP/2.
-            for (dir, side) in tx.sides.iter_mut().enumerate() {
-                for name in &side.events {
-                    if *name == "invalid_http1_settings" && !self.prefaced && number.is_some() { continue }
-                    if side.reported.insert(name) {
-                        let proto = if self.doh2 { "doh2" } else { "http2" };
-                        output.anomaly(flow, number, delivery.map_or(dir != 0, |v| v.dir != 0), proto, name, tx.id)?;
-                    }
+            for dir in [tx.origin, 1 - tx.origin] {
+                let events = &mut tx.sides[dir].events;
+                while let Some(&name) = events.names.get(events.reported) {
+                    if !self.prefaced && number.is_some() &&
+                            (name == "invalid_http1_settings" || !self.server_probe && !self.inline) { break }
+                    let proto = if self.doh2 { "doh2" } else { "http2" };
+                    output.anomaly(flow, number, delivery.map_or(dir != 0, |v| v.dir != 0), proto, name, tx.id)?;
+                    events.reported += 1;
                 }
             }
             // Passive inspection can identify a peer's SETTINGS before
@@ -1171,12 +1269,22 @@ impl State {
             let ready = self.stream_gap || self.final_ack && (self.doh2 || self.seen == [true; 2]) ||
                 tx.complete() || self.doh2 && tx.sides.iter().all(|s| s.progress >= 2);
             let connection = tx.stream == 0 && (self.server_probe || counts.ips && self.seen[1]);
-            if !tx.logged && ((self.prefaced && ready) || connection || delivery.is_none()) {
+            // A file can be waiting for the next inspection packet even
+            // when the HTTP record has been written. In that case, and
+            // while a previous stream is incomplete, subsequent updates
+            // are still visible to the anomaly logger.
+            if tx.logged { continue }
+            if (self.prefaced && ready) || connection || delivery.is_none() {
                 if !tx.log_disabled {
-                    output.http2(Event { flow, tx, number, frame: None, file: None, stored: None, whole: None, alert: None })?;
+                    output.http2(Event { flow, tx, number, doh2: self.doh2, frame: None,
+                        file: None, stored: None, whole: None, alert: None })?;
                 }
                 tx.logged = true;
-            }
+                if !gap && !tx.log_disabled && self.tx_logging && !self.doh2 &&
+                        !(self.file_logging && (tx.pending_file(0) || tx.pending_file(1))) {
+                    self.log_cursor = tx.id + 1;
+                }
+            } else { gap = true; }
         }
         Ok(())
     }
@@ -1229,7 +1337,8 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         // ACK that delivered the final response. A later WINDOW_UPDATE
         // on that ID starts a fresh transaction.
         if !tx.logged || !tx.complete() || tx.sides.iter().enumerate().any(|(i, s)|
-                (state.inspect_direction[i] && !s.frames.is_empty() && !tx.inspected[i]) ||
+                (state.inspect_direction[i] && (!s.frames.is_empty() || !s.events.is_empty() ||
+                    (state.parser_error && tx.stream != 0)) && !tx.inspected[i]) ||
                 ((state.file_logging || state.inspect_direction[i]) && tx.pending_file(i))) ||
             (tx.stream != 0 && tx.next.iter().any(|i| *i < 5) && replay.firewall) { return true }
         state.streams.remove(&tx.stream);
@@ -1317,7 +1426,8 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
             stream.slide_frame(flow.progress[1 - dir].last_ack());
         }
     }
-    state.pending = Some(Delivery { packet: counts.packets, dir, can_start, frames_ready, frame_end });
+    let end_ack = flow.state() == "closed" && packet.header[13] & 0x11 == 0x10;
+    state.pending = Some(Delivery { packet: counts.packets, dir, can_start, frames_ready, frame_end, end_ack });
     flow.http2 = Some(state);
     if !replay.firewall { after_firewall(flow, rules, counts, output)?; }
     Ok(())
@@ -1802,6 +1912,70 @@ mod tests {
         let header = wire::HTTP2FrameHeader { stream_id: stream, ftype: kind, flags,
             reserved: 0, length: bytes.len() as u32 };
         state.frame(header, bytes, 0).unwrap();
+    }
+
+    #[test]
+    fn frame_limit_preserves_data_and_repeated_events() {
+        let mut state = State::default();
+        state.limits.frames = 1;
+        frame(&mut state, 1, 1, 4, b"\x83\x84");
+        frame(&mut state, 1, 0, 0, b"first ");
+        frame(&mut state, 1, 0, 1, b"last");
+        let side = &state.transactions[&0].sides[0];
+        assert_eq!(side.frames.len(), 1);
+        assert_eq!(side.frames[0].kind, 1);
+        assert_eq!(side.body, b"first last");
+        assert!(side.file_closed());
+        assert_eq!(side.events.names, ["too_many_frames", "too_many_frames"]);
+        assert!(Test::parse("app-layer-event", "http2.too_many_frames").unwrap().inspect(side, false));
+    }
+
+    #[test]
+    fn each_continuation_uses_one_slot_even_without_end_headers() {
+        let mut state = State::default();
+        state.limits.frames = 2;
+        frame(&mut state, 1, 1, 1, b"\x82");
+        frame(&mut state, 1, 9, 0, b"\x84");
+        frame(&mut state, 1, 9, 4, b"\x86");
+        let side = &state.transactions[&0].sides[0];
+        assert_eq!(side.frames.len(), 2);
+        assert_eq!(side.frames[1].kind, 9);
+        assert_eq!(side.progress, 3);
+        assert!(side.headers.is_empty());
+        assert_eq!(side.header_count, 3);
+        assert_eq!(side.events.names, ["too_many_frames"]);
+    }
+
+    #[test]
+    fn excess_frames_share_one_transaction_event_limit() {
+        let mut state = State::default();
+        state.limits.frames = 0;
+        frame(&mut state, 1, 1, 4, b"\x83\x84");
+        for _ in 0..300 {
+            let field = wire::HTTP2FrameHeader { stream_id: 1, ftype: 8, flags: 0,
+                reserved: 0, length: 4 };
+            state.frame(field, b"\0\0\0\x01", 1).unwrap();
+        }
+        let tx = &state.transactions[&0];
+        assert!(tx.sides.iter().all(|s| s.frames.is_empty()));
+        assert_eq!(tx.sides[0].events.names.len(), 1);
+        assert_eq!(tx.sides[1].events.names.len(), 254);
+    }
+
+    #[test]
+    fn stream_limit_aborts_open_files_before_peer_inspection() {
+        let mut state = State::default();
+        state.limits.streams = 1;
+        frame(&mut state, 1, 1, 4, b"\x83\x84");
+        frame(&mut state, 1, 0, 0, b"first");
+        frame(&mut state, 3, 1, 5, b"\x82\x84");
+        let tx = state.transactions.get_mut(&0).unwrap();
+        assert!(tx.complete());
+        assert!(tx.sides[0].file_truncated);
+        assert!(!tx.sides[0].file_closed());
+        tx.file_logged_at[0] = Some(17);
+        assert!(!tx.pending_file(0));
+        assert!(tx.alert_file(0, None));
     }
 
     #[test]

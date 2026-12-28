@@ -107,7 +107,7 @@ impl FileOptions {
         let hashes = flow.file_hashes;
         let side = &tx.sides[dir];
         let mut info = Info { tx: tx.id, protocol: "http2", name: Some(Vec::new()),
-            stored: stored.map(|s| s.id), size: side.length as u64, closed: side.progress >= 3,
+            stored: stored.map(|s| s.id), size: side.length as u64, closed: side.file_closed(),
             magic: flow.file_magic[dir].as_deref().or(self.magic.as_deref())
                 .and_then(|db| crate::http::magic(db, &side.body, true)),
             ..Info::default() };

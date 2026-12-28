@@ -907,7 +907,12 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   cover the full decoded body. Flow accounting distinguishes parser
   errors and successful deliveries. With frame rules enabled, stream
   and section matches compete with transaction alerts for the same
-  packet slots. Broader upgrade, range and file handling need comparison.
+  packet slots. The per-direction max-frames setting bounds retained
+  fields. It still allows header decoding, decompression and file delivery.
+  On max-streams the parser terminates open transactions, truncates
+  unfinished files and applies app-layer.error-policy. The paired
+  check_http2_limits.py covers these limits with and without DoH2 logging.
+  Broader upgrade, range and file handling need comparison.
 - `magic/` loads libmagic on demand when file identification is enabled.
   The native handle and database are per thread. Set magic-file to choose
   a database. HTTP, SMTP, FTP and NFS use the bounded data available at

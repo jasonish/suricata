@@ -5602,3 +5602,27 @@ set passed compare.py --extended, including event-rules output and
 5,161 Rust tests including 4,375 in the engine and strict Clippy passed.
 These results establish functional comparisons. Measure throughput
 separately on a clean build.
+
+### HTTP/2 frame storage and stream limits · 2026-12-28
+
+- v2794 on the same Linux host, reference and SV revisions as v2783
+  retains at most max-frames per direction per transaction. Later frame
+  headers still affect decompression, HPACK state, anomalies and DNS.
+  DATA delivery, file hashing and END_STREAM continue. Global transactions
+  forced into stream completion have no matching global progress labels.
+  Do not index the two global states with the terminal stream index.
+- engine/check_http2_limits.py compares full EVE records at frame limits
+  0, 1, 2 and 6 on the 39 h2 fixtures in passive and simulated inline mode.
+  Repeat 13 cases with the DoH2 logger enabled. Cross frame limits 0 and 1
+  with stream limits 1, 2, 3 and 5 and auto or ignore error handling.
+  Map flow IDs by first appearance. Preserve wire order and compare
+  shutdown records within each flow. Only independent shutdown order
+  varies. Matched 448 runs, 290,259 records, 25,649 alerts, 432 DNS events
+  and 2,116 files. The existing frame test matched 406 runs, 407,311
+  records and 58,716 alerts. All 2,112 shutdown comparisons and 639
+  selected SV cases passed. Root tests passed 5,165 including 4,379
+  engine tests, with Clippy warnings denied.
+- The wider application record check stopped on an additional HTTP/1
+  INVALID_GAP on packet 8,335 of http-sticky-location in simulated IPS.
+  Repeated on v2783 and v2794 with 3,606 records against 3,605 for C
+  and v2691. No event or field has been excluded from that check.
