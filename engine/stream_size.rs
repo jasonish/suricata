@@ -125,7 +125,12 @@ pub fn window_event(pair: &mut [Progress; 2], dir: usize, packet: &crate::decode
         }
     }
     let scale = if syn { 0 } else { pair[dir].scale.unwrap_or(0) };
-    let size = u32::from(crate::decode::word(&header[14..])) << scale;
+    // In FIN_WAIT1 an ACK of earlier server data advances the
+    // cumulative edge without replacing the advertised window.
+    let before_fin = dir == 0 && header[13] & 3 == 0 && pair[1].fin.is_some() &&
+        pair[1].wire_next().is_some_and(|seq| (ack.wrapping_sub(seq) as i32) < 0);
+    let advertised = u32::from(crate::decode::word(&header[14..])) << scale;
+    let size = old.filter(|_| before_fin).map_or(advertised, |window| window.size);
     let latest = old.map_or(ack, |w| advance_ack(w.ack, ack, base));
     let side = &mut pair[dir];
     if !syn {

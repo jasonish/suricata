@@ -1632,9 +1632,12 @@ impl Table {
                         if flags & 1 != 0 {
                             flow.progress[dir].observe_fin(seq, p.payload.len() as u32);
                         }
-                        if flow.tcp_state == "fin_wait1" && reverse && flags & 0x11 == 0x11 {
+                        // The server can acknowledge a final client
+                        // sequence after sending its own FIN. Preserve
+                        // the parser cursor if that data was not seen.
+                        if flow.tcp_state == "fin_wait1" && reverse && flags & 0x12 == 0x10 {
                             let ack = u32::from_be_bytes(p.header[8..12].try_into().unwrap());
-                            if flow.progress[0].wire_next() == Some(ack.wrapping_sub(1)) {
+                            if flow.progress[1].accepts_ack(ack) {
                                 flow.progress[0].observe_edge(ack);
                             }
                         }

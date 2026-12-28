@@ -182,10 +182,26 @@ bitflags::bitflags! {
         const ZERO_PROBE = 16;
         const ZERO_PROBE_ACK = 32;
         const REPEAT_FIN = 64;
+        const DSACK = 128;
     }
 }
 
 impl PacketFlags {
+    // RFC 2883 reports a duplicate range below the ACK or a first
+    // range covered by the second SACK block. Sequence numbers wrap.
+    fn dsack(data: &[u8], ack: u32) -> bool {
+        let mut first = None;
+        for (index, block) in data.as_chunks::<8>().0.iter().enumerate() {
+            let left = u32::from_be_bytes(block[..4].try_into().unwrap());
+            let right = u32::from_be_bytes(block[4..].try_into().unwrap());
+            if (left.wrapping_sub(ack) as i32) < 0 { return true }
+            let (start, end) = *first.get_or_insert((left, right));
+            if index == 1 && start.wrapping_sub(left) as i32 >= 0 &&
+                    right.wrapping_sub(end) as i32 >= 0 { return true }
+        }
+        false
+    }
+
     // Classify against the window in force before this packet.
     fn observe(probes: &mut [Self; 2], flow: &Flow, dir: usize, p: &Packet, seq: u32, ack: u32) -> Self {
         let us = &flow.progress[dir];
@@ -512,6 +528,10 @@ impl Session {
         }
         if !matches!(state, "syn_sent" | "syn_recv") {
             self.packet_flags = PacketFlags::observe(&mut self.probes, flow, dir, packet, seq, ack);
+            if has_ack && packet.header.len() > 20 &&
+                    PacketFlags::dsack(crate::decode::sack_blocks(&packet.header[20..]), ack) {
+                self.packet_flags.insert(PacketFlags::DSACK);
+            }
         }
         let us = &flow.progress[dir];
         let peer = &flow.progress[1 - dir];
@@ -812,6 +832,18 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn duplicate_sack_ranges_follow_tcp_order() {
+        let blocks = |values: &[u32]| values.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<_>>();
+        assert!(!PacketFlags::dsack(&[], 12));
+        assert!(!PacketFlags::dsack(&blocks(&[12, 18, 21, 24]), 12));
+        assert!(PacketFlags::dsack(&blocks(&[11, 12]), 12));
+        assert!(PacketFlags::dsack(&blocks(&[14, 18, 13, 23]), 12));
+        assert!(!PacketFlags::dsack(&blocks(&[14, 23, 13, 18]), 12));
+        assert!(PacketFlags::dsack(&blocks(&[u32::MAX - 8, u32::MAX]), 3));
+        assert!(!PacketFlags::dsack(&blocks(&[1, 8]), u32::MAX - 2));
+    }
+
     #[test]
     fn urgent_04() {
         use crate::stream::inline_tests::Harness;

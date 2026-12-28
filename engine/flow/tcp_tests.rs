@@ -810,6 +810,21 @@ fn repeated_fin_and_ack_leave_a_completed_window_closed() {
     assert_eq!(duplicate.progress[1].window(), window);
 }
 
+#[test]
+fn fin_ack_progress_keeps_the_outstanding_window() {
+    let mut conn = Conversation::new(&[]);
+    conn.handshake(100, 500);
+    conn.data(1, 501, 101, 24, b"reply");
+    let fin = conn.send(1, 506, 101, 17);
+    assert_eq!(fin.tcp_state, "fin_wait1");
+    let previous = fin.progress[0].window().0;
+    let earlier = conn.track(&reply_packet(0, 101, 506, 16, 4096, None));
+    assert_eq!(earlier.progress[0].last_ack(), Some(506));
+    assert_eq!(earlier.progress[0].window().0, previous);
+    let later = conn.track(&reply_packet(0, 101, 507, 16, 4096, None));
+    assert_eq!(later.progress[0].window().0, 4096);
+}
+
 fn replies(max: u8, seqs: &[u32], accepted: u32, inline: bool, ts: Option<u32>) -> Flow {
     let mut conn = Conversation::new(&[("stream.max-synack-queued", &max.to_string()),
         ("stream.inline", if inline { "yes" } else { "no" })]);

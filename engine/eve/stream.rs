@@ -197,6 +197,7 @@ fn packet(t: Trace) -> Value {
     if !t.events.empty() { flags.push("event_set"); }
     if changed(t) { flags.push("state_update"); }
     if wire.contains(PacketFlags::DUP_ACK) { flags.push("dup_ack"); }
+    if wire.contains(PacketFlags::DSACK) { flags.push("dsack"); }
     if t.packet.is_some() && t.flow.session.ack_unseen { flags.push("ack_unseen_data"); }
     if t.packet.is_some() && t.flow.session.reused { flags.push("tcp_session_reuse"); }
     if wire.contains(PacketFlags::ZERO_PROBE) { flags.push("zero_window_probe"); }
