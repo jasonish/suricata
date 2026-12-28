@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Repeat flow ID comparisons with a fixed seed
+
+- Keep stock replay unchanged and use engine/survey.py --no-random
+  only for a separate diagnostic. check_flow_memory.py now compares
+  every numeric flow ID in 100,001 ordered alerts as a second run.
+- Six runs of the 62-case list passed. With single-mode overrides,
+  both builds agreed on delivery, metadata and application counters.
+  The record audit still flags retirement timing, links and logs.
+
 ### 2026-12-28 · Preserve NFS direction and guessed transaction IDs
 
 - v2879 inspects pending non-file NFS requests before the raw response

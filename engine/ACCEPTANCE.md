@@ -5956,3 +5956,29 @@ when the filter was combined with default application policies.
   See target/repeat2879.txt, target/reps2879out.json, target/batch2879-*
   and target/debug2879-alert_debug.log. Tests total 5,181 and strict
   Clippy passed.
+
+### Repeat flow ID comparisons with a fixed seed · 2026-12-28
+
+- Linux v2879, reference 1699232e2e, SV 4419875ec. After the mixed
+  budgets and policy checks, check_flow_memory.py runs the entire
+  threshold-cache-bounded capture with --no-random. All 100,001
+  alerts matched byte values for the numeric flow IDs, including
+  reuse and absence, as well as the other parsed fields. The random
+  replay still compares ID relationships by tuple. The maintenance
+  check passed 45 settings and idle and shutdown traffic.
+- For v2880 use engine/survey.py --no-random --focus with the list
+  target/repeat2880.txt. Each run stores the changed paths in
+  no-random.txt. Run a separate pair with --single as well. All
+  six runs passed 62 cases, 61 received --no-random and 43 received
+  --runmode single in the second series. No original fixture changed.
+  The two single-mode C controls and Rust agreed on event summaries,
+  including delivery and alert metadata, and application counters.
+  No pair flagged nfs3-readdirplus or the threshold ID grouping.
+- The single-mode record projection flagged 42 C/Rust cases and 24
+  C/C cases. With default modes it flagged 50 C/Rust and 29 C/C
+  cases. Preserve the raw differences. The native test binary was
+  built from the e4ed68e2be sources before the commit and reported
+  7ff120c90d. The harness used the earlier staged tree, so four engine
+  log tests retain the build banner. Repeat from a clean checkout for
+  release evidence. See target/repeat2880*.log, target/reps2880out.json
+  and target/flow2879-*.log. All eight survey unit tests passed.

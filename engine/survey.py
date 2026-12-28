@@ -133,6 +133,14 @@ def single_replay(config):
     return {**config, "args": ["--runmode single", *args]}
 
 
+def fixed_replay(config):
+    """Request reproducible flow IDs without overriding the test's runmode."""
+    args = config.get("args", [])
+    if "command" in config or any(re.search(r"(^|\s)--no-random(\s|$)", arg) for arg in args):
+        return None
+    return {**config, "args": ["--no-random", *args]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path.cwd(),
@@ -146,6 +154,8 @@ def main():
     parser.add_argument("--focus", type=Path, help="one exact survey test path per line, including leading slash")
     parser.add_argument("--single", action="store_true",
                         help="diagnostic only: request single mode for fixtures without a custom command or runmode")
+    parser.add_argument("--no-random", action="store_true",
+                        help="diagnostic only: fix the seed for ordinary replays in the disposable test copy")
     parser.add_argument("--strict", action="store_true",
                         help="fail when any case failed, was unresolved or had to be deferred")
     parser.add_argument("-j", "--jobs", default=4, type=int)
@@ -175,7 +185,12 @@ def main():
         if not selection:
             parser.error("empty focus list")
         (out / "focus.txt").write_text("".join(case + "\n" for case in sorted(selection)))
-    changed = []
+    diagnostics = {}
+    if args.single:
+        diagnostics["single"] = single_replay
+    if args.no_random:
+        diagnostics["no-random"] = fixed_replay
+    changed = {name: [] for name in diagnostics}
     for path in sorted(tests.rglob("test.yaml")):
         case = "/" + path.parent.relative_to(tests).as_posix()
         if selection is not None:
@@ -195,18 +210,21 @@ def main():
         if hooks and not offline_hook(case, config, path.parent, args.private_tmp):
             rows[case] = ("deferred", "custom hook " + ",".join(sorted(hooks)))
             continue
-        if args.single:
-            replay = single_replay(config)
-            if replay is not None:
-                if path.is_symlink() or not path.resolve().is_relative_to(tests):
-                    raise ValueError(f"refusing to rewrite a linked fixture: {case}")
-                path.write_text(yaml.safe_dump(replay, sort_keys=False))
-                changed.append(case)
+        replay = config
+        for name, apply in diagnostics.items():
+            updated = apply(replay)
+            if updated is not None:
+                replay = updated
+                changed[name].append(case)
+        if replay is not config:
+            if path.is_symlink() or not path.resolve().is_relative_to(tests):
+                raise ValueError(f"refusing to rewrite a linked fixture: {case}")
+            path.write_text(yaml.safe_dump(replay, sort_keys=False))
         runnable.append(case)
     if selection:
         parser.error(f"unknown survey cases: {sorted(selection)}")
-    if args.single:
-        (out / "single.txt").write_text("".join(case + "\n" for case in changed))
+    for name, cases in changed.items():
+        (out / f"{name}.txt").write_text("".join(case + "\n" for case in cases))
     batches = batches_for(runnable)
     with (out / "batches.tsv").open("w") as report:
         print("test\tbatch", file=report)

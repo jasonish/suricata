@@ -27,10 +27,12 @@ def prefix(destination):
             dst.write(record + src.read(size))
 
 
-def replay(binary, directory, capture, config, options, inline, rules, threshold):
+def replay(binary, directory, capture, config, options, inline, rules, threshold, exact_ids=False):
     directory.mkdir()
     args = [binary, "-c", config, "-S", rules, "-l", directory, "-k", "none",
             "--runmode=single", "-r", capture]
+    if exact_ids:
+        args.append("--no-random")
     if threshold:
         args.extend(["--set", f"threshold-file={threshold}"])
     if inline:
@@ -60,7 +62,7 @@ def counters(stats):
     return values
 
 
-def events(path):
+def events(path, exact_ids=False):
     # Preserve grouping for repeated alerts on the same tuple. The reference
     # uses a random hash in the numeric flow id, which can collide between
     # distinct tuples. Never normalize an absent id into a present one.
@@ -72,7 +74,7 @@ def events(path):
             if event["event_type"] == "stats":
                 last = counters(event["stats"])
                 continue
-            if "flow_id" in event:
+            if not exact_ids and "flow_id" in event:
                 key = (event["flow_id"], event["src_ip"], event["src_port"],
                        event["dest_ip"], event["dest_port"])
                 event["flow_id"] = ids.setdefault(key, len(ids))
@@ -82,10 +84,10 @@ def events(path):
 
 
 def check(directory, binaries, label, capture, config, options, inline=False,
-          rules=CASE / "test.rules", threshold=None):
-    paths = [replay(binary, directory / (label + str(i)), capture, config, options, inline, rules, threshold)
+          rules=CASE / "test.rules", threshold=None, exact_ids=False):
+    paths = [replay(binary, directory / (label + str(i)), capture, config, options, inline, rules, threshold, exact_ids)
              for i, binary in enumerate(binaries)]
-    for index, (c, rust) in enumerate(zip_longest(*map(events, paths))):
+    for index, (c, rust) in enumerate(zip_longest(*(events(p, exact_ids) for p in paths))):
         if c != rust:
             raise AssertionError((label, index, c, rust))
     assert c["detect.alert"] > 0
@@ -257,6 +259,11 @@ def main(binaries):
                 stats = check(root, binaries, f"master-{inline}-{value}-", capture, config,
                               SMALL + options, inline)
                 assert stats["flow.memcap"] > 0
+        # Repeat with a fixed seed to compare the actual labels, including
+        # any reuse across unrelated tuples, without renumbering them.
+        exact = check(root, binaries, "fixed-", CAPTURE, CASE / "suricata.yaml", [], exact_ids=True)
+        assert exact["detect.alert"] == 100001, exact
+        print(f"Matched exact flow IDs across {exact['detect.alert']} ordered threshold alerts")
         stats = check(root, binaries, "full-", CAPTURE, CASE / "suricata.yaml", [])
         print(f"Matched {len(sizes)} flow budgets, {2 * len(policies)} resource and 10 master policies and "
               f"{stats['detect.alert']} ordered alerts with {stats['flow.memcap']} flowless packets")

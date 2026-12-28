@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from survey import check_coverage, ok_status, runner_totals, single_replay, stage
+from survey import check_coverage, fixed_replay, ok_status, runner_totals, single_replay, stage
 
 
 class SummaryTests(unittest.TestCase):
@@ -13,6 +13,16 @@ class SummaryTests(unittest.TestCase):
         self.assertIsNone(single_replay({"command": "custom command"}))
         self.assertIsNone(single_replay({"args": ["--runmode=autofp"]}))
         self.assertIsNone(single_replay({"args": ["--runmode", "workers"]}))
+
+    def test_fixed_ids_preserve_modes_and_original_arguments(self):
+        original = {"args": ["--runmode single", "-k none"], "checks": []}
+        fixed = fixed_replay(original)
+        self.assertEqual(fixed["args"], ["--no-random", "--runmode single", "-k none"])
+        self.assertEqual(original["args"], ["--runmode single", "-k none"])
+        self.assertEqual(fixed_replay(single_replay({"args": ["-k none"], "checks": []})), fixed)
+        self.assertIsNone(fixed_replay(fixed))
+        self.assertIsNone(fixed_replay({"command": "custom command"}))
+        self.assertIsNone(fixed_replay({"args": ["-k none --no-random"]}))
 
     def test_all_checks_skipped(self):
         self.assertEqual(ok_status("OK (checks: 1, skipped: 1)"), "skipped")
