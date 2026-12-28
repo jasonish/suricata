@@ -686,10 +686,63 @@ def http2_early(programs, root):
     check_profiles(programs, path, cases(), "HTTP/2 early and mixed DoH2", options=options)
 
 
+def http2_declarations(programs, root):
+    states = [f"stream:{side}_{stage}" for side in ("request", "response")
+              for stage in ("started", "headers", "data", "closed", "complete")]
+    states.extend(f"global:{name}" for name in STATES)
+    common = ("flow:to_server", "flow:to_client", "dsize:>0", "app-layer-state:request_started")
+    http2 = (
+        "http.method; bsize:>0", 'http.uri; content:"/"', "http.stat_code; bsize:3",
+        'http.request_body; content:"q"', 'file.data; content:"abc"', "http2.frametype:headers",
+        "http2.errorcode:0", 'http2.header_name; content:"name"', 'http.host; content:"host"',
+        "http.protocol; bsize:>0", 'http.method; content:"GET"', 'http.protocol; content:"HTTP"',
+        'http.host; content:"svc"', 'http.user_agent; content:"test"',
+        'http.request_header; content:"test"', 'http.response_header; content:"ok"',
+        'http.response_body; content:"hello"', "http2.priority:1", "http2.window:0",
+        'http.uri.raw; content:"/"', 'http.header; content:"test"',
+        'http.header_names; content:"test"', 'file.name; content:"abc"', "filesize:>2", "urilen:1",
+        'http.stat_msg; content:"OK"', 'http.request_line; content:"GET"',
+        'http.response_line; content:"HTTP"', 'http.cookie; content:"a"',
+        'http.accept; content:"json"', 'http.content_type; content:"json"',
+        'http.connection; content:"a"', 'http.host.raw; content:"test"',
+        'http.header.raw; content:"test"', 'http.start; content:"HTTP"',
+        'http.location; content:"test"', 'http.server; content:"test"',
+        'http.referer; content:"test"', 'http.accept_lang; content:"x"',
+        'http.accept_enc; content:"x"', "http.request_body; bsize:>2", "file.data; bsize:>0",
+        "http2.size_update:1", "app-layer-event:http2.too_many_streams",
+        "app-layer-state:response_closed", "flow:established", "http2.header_name; bsize:>0",
+        "http2.settings:SETTINGS_HEADER_TABLE_SIZE>1000", 'http.content_len; content:"0"',
+        "http.header.raw; bsize:>0",
+    )
+    doh2 = (
+        'dns.query; content:"example"', "dns.opcode:0", "dns.rrtype:1", "dns.rcode:0",
+        'dns.response.rrname; content:"example"', "http.method; bsize:>0", 'http.uri; content:"/"',
+        "http2.frametype:headers", 'http2.header_name; content:"name"', "http.protocol; bsize:>0",
+        'file.data; content:"abc"', 'dns.query.name; content:"example"',
+        'dns.answer.name; content:"example"', 'dns.queries.rrname; content:"example"',
+        'dns.answers.rrname; content:"example"', 'dns.authorities.rrname; content:"example"',
+        'dns.additionals.rrname; content:"example"', "app-layer-event:dns.malformed_data",
+    )
+    for app, fields in (("http2", http2), ("doh2", doh2)):
+        options = ["--set", "app-layer.protocols.http2.enabled=yes"]
+        if app == "doh2":
+            options.extend(("--set", "app-layer.protocols.doh2.enabled=yes"))
+        for firewall in (True, False):
+            action = "accept:hook" if firewall else "alert"
+            alert = "alert; " if firewall else ""
+            rows = [
+                f"{action} {app}:{stage} any any -> any any ({field}; {alert}sid:{i};)"
+                for i, (field, stage) in enumerate(
+                    ((field, stage) for field in (*common, *fields) for stage in states), 1)
+            ]
+            check_declarations(programs, root, rows, firewall=firewall, options=options)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    http2_declarations(programs, root)
     http2_early(programs, root)
     http2(programs, root)
     dnp3(programs, root)

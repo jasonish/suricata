@@ -266,6 +266,8 @@ impl Entry {
             for opt in crate::rules::rule_options(opts) {
                 let key = opt.split(':').next().unwrap().trim();
                 match key {
+                    "http2.frametype" | "http2.errorcode" | "http2.priority" | "http2.window" |
+                    "http2.settings" | "http2.size_update" | "filesize" |
                     "app-layer-event" | "app-layer-state" | "dns.rrtype" | "dns.rcode" |
                     "dhcp.leasetime" | "dhcp.renewal_time" | "dhcp.rebinding_time" |
                     "ike.exchtype" | "ike.nonce_payload_length" | "ike.key_exchange_payload_length" |
@@ -342,7 +344,8 @@ impl Entry {
                         // These parsers provide generic hook names but
                         // no named state lookup for app-layer-state. The
                         // reference only reports the signature rejection.
-                        if matches!(protocol, Protocol::Message(_)) {
+                        if matches!(protocol, Protocol::Message(_) | Protocol::H2Stream | Protocol::H2Global |
+                                Protocol::DohStream | Protocol::DohGlobal) {
                             return Err(crate::Reported("unknown app-layer-state".into()).into())
                         }
                         validate_state(protocol.names(dir), value.trim())?;
@@ -357,7 +360,12 @@ impl Entry {
         let request = matches!(hook, Hook::App { protocol: Protocol::Http | Protocol::HttpAny | Protocol::H2Stream | Protocol::DohStream, dir: 0, .. });
         // A Lua predicate on an explicit TLS phase must run with the
         // transaction rather than as an unrestricted packet script.
-        let header = if matches!(hook, Hook::App { protocol: Protocol::Tls, .. }) &&
+        let header = if matches!(hook, Hook::App { protocol: Protocol::H2Global | Protocol::H2Stream |
+                Protocol::DohGlobal | Protocol::DohStream, .. }) {
+            // Bind the inspection direction and progress at compile
+            // time. The firewall retains the early-accept modifier.
+            selector.replace(":<", ":")
+        } else if matches!(hook, Hook::App { protocol: Protocol::Tls, .. }) &&
                 parts.is_some_and(|(_, opts)| crate::rules::rule_options(opts).any(|o| o.starts_with("lua:"))) {
             selector.strip_prefix("tls:<").map(|s| format!("tls:{s}")).unwrap_or_else(|| selector.to_string())
         } else { name.to_string() };
@@ -367,11 +375,8 @@ impl Entry {
             ensure!(rule.enip_frame().is_none(), "unsupported ENIP frame in application policy");
             ensure!(policy.scope != Scope::Packet || crate::config::transports(config, name)?[0].enabled(),
                 "rule {} uses action scope \"packet\" for an non-UDP app hook", rule.sid);
-            match protocol {
-                Protocol::Message(_) => rule.bind_message_hook(config, dir != 0, index)?,
-                Protocol::DohStream | Protocol::H2Stream => rule.validate_h2_hook(config, false)?,
-                Protocol::DohGlobal | Protocol::H2Global => rule.validate_h2_hook(config, true)?,
-                _ => {}
+            if matches!(protocol, Protocol::Message(_)) {
+                rule.bind_message_hook(config, dir != 0, index)?;
             }
         }
         if analysis { rule.noalert = !policy.alert; }

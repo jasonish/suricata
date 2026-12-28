@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod legacy;
 mod direction;
+mod http2;
 mod frame_options;
 mod inference;
 mod app_events;
@@ -1329,6 +1330,10 @@ impl Rule {
             }
             if let Some(mut field) = crate::http::Buffer::parse(selector) {
                 if field == crate::http::Buffer::Start {
+                    if rule.h2_global.is_some() {
+                        let proto = if rule.header.doh2 { "doh2" } else { "http2" };
+                        return Err(content::invalid("detect-parse", format!("can't set rule app proto to failed: already set to {proto}")))
+                    }
                     ensure!(rule.header.http_version != Some(2), "http.start requires HTTP/1");
                     rule.header.http_version = Some(1);
                 }
@@ -1949,6 +1954,8 @@ impl Rule {
                 "ipv4-csum" | "icmpv4-csum" | "icmpv6-csum" | "tcpv4-csum" | "tcpv6-csum" |
                 "udpv4-csum" | "udpv6-csum" | "igmp-csum" | "id" | "fragbits" | "fragoffset" |
                 "tos" | "icmpv6.mtu" => rule.conditions.push(Condition::Ip(ip::Field::parse(name.trim(), v)?)),
+                "dsize" if rule.h2_global.is_some() =>
+                    return Err(content::invalid("detect-parse", "can't use packet keywords in an app hook rule.")),
                 "dsize" if rule.app_phase.is_some() || firewall_request.is_some() => bail!("can't use packet keywords in an app hook rule."),
                 "flowvar" | "pktvar" => rule.conditions.push(Condition::Variable(
                     Variable::parse(name.trim() == "pktvar", v)?)),
@@ -2342,7 +2349,12 @@ impl Rule {
             if transforms.decode.is_some_and(|s| s.legacy) { pending = false; }
         }
         if let Some(hook) = conflicting_hook {
-            return Err(content::invalid("detect-flow", rule.hook_direction_error(hook)))
+            let error = rule.hook_direction_error(hook);
+            if firewall_request.is_some() {
+                log_load(vars, &format!("Error: detect-flow: {error}"))?;
+                return Err(crate::Reported(error).into())
+            }
+            return Err(content::invalid("detect-flow", error))
         }
         content::validate_host(&rule.conditions, rule.sid)?;
         for condition in &rule.conditions {
@@ -2419,7 +2431,10 @@ impl Rule {
                 "unsupported dataset condition");
             rule.conditions.extend(datasets.into_iter().map(|(buffer, test)| Condition::Dataset(buffer, test)));
         }
-        if !rule.header.paired && (rule.header.tls || rule.header.dns.is_some() || rule.header.doh2 ||
+        if let (Some(global), Some(index)) = (rule.h2_global, rule.app_phase) {
+            rule.validate_h2_hook(vars, global, flow_direction == Some(true), index)
+                .map_err(|e| content::invalid("detect-parse", e.to_string()))?;
+        } else if !rule.header.paired && (rule.header.tls || rule.header.dns.is_some() || rule.header.doh2 ||
                 rule.header.imap || rule.header.ldap || rule.header.sip || rule.header.ssh) {
             let mut required = flow_direction;
             for condition in &rule.conditions {
@@ -2759,7 +2774,6 @@ impl Rule {
         }
         rule.http_packet = rule.classify_http_packet();
         if rule.header.http {
-            if let Some(global) = rule.h2_global { rule.validate_h2_hook(vars, global)?; }
             ensure!(rule.protocol_only() || rule.conditions.iter().all(|c| matches!(c,
                 Condition::Content(Content { buffer: Buffer::Http(_) | Buffer::Address(_) | Buffer::Payload | Buffer::Header(_) | Buffer::FileMagic, .. }) |
                 Condition::Variable(_) | Condition::Entropy(Buffer::Http(_), _) |
@@ -4773,24 +4787,6 @@ impl Rule {
         })
     }
 
-    pub fn validate_h2_hook(&self, vars: &BTreeMap<String, String>, global: bool) -> Result<()> {
-        let name = if self.header.doh2 { "doh2" } else { "http2" };
-        let enabled = vars.get(&format!("app-layer.protocols.{name}.enabled")).map(String::as_str);
-        ensure!(!matches!(enabled, Some("no" | "false" | "detection-only")),
-            "protocol \"{name}\" does not support hook when its parser is disabled");
-        if global {
-            for condition in &self.conditions {
-                if matches!(condition, Condition::Content(Content { buffer: Buffer::Http(_) | Buffer::Dns(_), .. }) |
-                        Condition::Dataset(Buffer::Http(_) | Buffer::Dns(_), _) | Condition::HeaderPattern { .. } |
-                        Condition::FileSize(..) | Condition::FileHash(_) |
-                        Condition::HttpAbsent(_) | Condition::Dns(_) | Condition::DnsAbsent(_)) {
-                    bail!("incompatible rule conditions, stream buffer used with global hook");
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub fn h2_event(&self) -> bool {
         self.conditions.iter().any(|c| matches!(c, Condition::Http2(crate::http2::Test::Event(_))))
     }
@@ -6088,6 +6084,20 @@ mod tests {
         assert!(Rule::parse(&valid.replace("stream:request_headers", "global:request_started")).is_err());
         let disabled = BTreeMap::from([("app-layer.protocols.doh2.enabled".into(), "no".into())]);
         assert!(Rule::compile(&valid.replace("http2", "doh2"), &disabled).is_err());
+    }
+
+    #[test]
+    fn http2_hook_buffers_bind_to_their_progress_and_direction() {
+        let accepts = |stage: &str, test: &str| Rule::parse(&format!(
+            "alert {stage} any any -> any any ({test}; sid:1;)")).is_ok();
+        assert!(accepts("http2:stream:response_headers", "http.stat_code; bsize:3"));
+        assert!(!accepts("http2:stream:request_headers", "http.stat_code; bsize:3"));
+        assert!(!accepts("http2:stream:response_complete", "http.stat_code; bsize:3"));
+        assert!(accepts("http2:global:request_complete", "http2.frametype:settings"));
+        assert!(!accepts("http2:global:request_started", "http2.frametype:settings"));
+        assert!(accepts("doh2:stream:request_closed", "dns.opcode:0"));
+        assert!(!accepts("doh2:stream:request_complete", "dns.opcode:0"));
+        assert!(!accepts("doh2:global:request_complete", "dns.opcode:0"));
     }
 
     #[test]
