@@ -66,8 +66,15 @@ fn side(t: Trace, dir: usize) -> Value {
     if current.at_depth() { flags.push("depth_reached"); }
     let timeout = t.packet.is_none() && t.flush_time.is_none();
     let raw = flow.raw.as_ref().filter(|r| !flow.session.disable_raw && r.raw_group(dir));
-    let triggered = if let Some(raw) = raw {
-        raw.triggered(dir) && !(timeout && (t.after_request || usize::from(t.reverse) == dir))
+    // The probe can hold a short SMTP command until EOF. At this
+    // point detection will deliver it, before logging the timeout.
+    let eof = timeout && (t.after_request || usize::from(t.reverse) == dir);
+    let flush_request = dir == 0 && eof && flow.smtp.as_ref().is_some_and(|s| s.request_pending()) &&
+        flow.streams[0].as_ref().is_some_and(|s| s.pending_len(flow.raw.as_deref(), 0) != 0);
+    let triggered = if flush_request && (raw.is_none() || !flow.session.reset_before_parse) {
+        true
+    } else if let Some(raw) = raw {
+        raw.triggered(dir) && !eof
     } else {
         flow.session.raw_requested[dir]
     };
@@ -82,9 +89,10 @@ fn side(t: Trace, dir: usize) -> Value {
     } else if let Some(smtp) = &flow.smtp {
         if dir == 0 {
             flow.detection.side_complete(0) && (!smtp.request_pending() || flow.detection.failed_request() ||
-                flow.tcp_state == "closed")
+                flow.tcp_state == "closed" && (!flow.session.reset_before_parse || eof))
         } else {
-            flow.detection.side_complete(1) || smtp.banner_replayed()
+            flow.detection.side_complete(1) || smtp.banner_replayed() || flow.app_error.is_some() ||
+                flow.session.received_reset(0) && (eof || !flow.session.reset_before_parse)
         }
     } else { flow.detection.side_complete(dir) };
     if completed || disabled { flags.push("appproto_detection_completed"); }

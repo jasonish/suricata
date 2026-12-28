@@ -1653,6 +1653,9 @@ fn drain_side(state: &mut State, flow: &mut Flow, counts: &mut Stats, dir: usize
                 state.receive(dir, data)
             }
         });
+        // Retain the EOF notification for the next direction's
+        // stream log, even when there is no raw rule group.
+        flow.session.raw_requested[dir] |= state.request_inspection[dir];
         if state.parser_error(flow) {
             counts.smtp_errors += 1;
             flow.parser_failure(counts, "smtp");

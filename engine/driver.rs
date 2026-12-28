@@ -1254,7 +1254,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
                 // SMTP frame inspection closes the request group
                 // before logging reply alerts, even if only the
                 // response stream needs a timeout.
-                if dir == 1 && flow.smtp.as_ref().is_some_and(|s| s.separate_frame_timeouts()) {
+                if dir == 1 && flow.smtp.as_ref().is_some_and(|s| s.separate_frame_timeouts() ||
+                        flow.streams[1].as_ref().is_some_and(|stream| stream.pending_len(flow.raw.as_deref(), 1) > 0)) {
                     smtp_reply_trace = Some(after_request);
                     continue
                 }
@@ -1361,10 +1362,11 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             flow.raw = Some(raw);
             crate::stream::segments::prune(&mut flow, 0, replay);
             flow.raw = None;
-        } else if flow.streams.iter().enumerate().any(|(dir, s)|
+        } else if smtp_reply_trace.is_some() || flow.streams.iter().enumerate().any(|(dir, s)|
                 s.as_ref().is_some_and(|s| s.inline_source(Some(&raw), dir).is_some())) {
             // An incomplete application record still refers to the raw
-            // buffer during the protocol-specific EOF delivery.
+            // buffer during the protocol-specific EOF delivery. A pending
+            // SMTP reply trace also needs its inspection cursor.
             flow.raw = Some(raw);
         }
     }
