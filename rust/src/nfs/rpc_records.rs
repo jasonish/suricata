@@ -310,6 +310,19 @@ pub fn parse_rpc(start_i: &[u8], complete: bool) -> IResult<&[u8], RpcPacket<'_>
     Ok((i, packet))
 }
 
+/// Probe an NFS request at a possible RPC record boundary. A partial
+/// header must be retried when more stream data becomes available.
+pub fn probe_rpc_request(bytes: &[u8]) -> i32 {
+    use crate::nfs::types::{rpc_auth_type_known, NFSPROC3_COMMIT};
+    match parse_rpc(bytes, false) {
+        Ok((_, rpc)) if rpc.hdr.frag_len >= 40 && rpc.hdr.msgtype == 0 && rpc.rpcver == 2 &&
+                matches!(rpc.progver, 3 | 4) && rpc.program == 100003 && rpc.procedure <= NFSPROC3_COMMIT =>
+            i32::from(rpc_auth_type_known(rpc.creds_flavor)),
+        Err(nom7::Err::Incomplete(_)) => 0,
+        _ => -1,
+    }
+}
+
 /// NFS response detection. Return zero while the RPC header is
 /// incomplete, one for a match and minus one for a rejected response.
 pub fn probe_rpc_reply(bytes: &[u8]) -> i32 {

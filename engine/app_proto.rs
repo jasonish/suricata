@@ -346,6 +346,15 @@ impl Detection {
         }
     }
 
+    // A reply to a request lost before detection can identify the
+    // server protocol without establishing a usable parser.
+    pub(crate) fn orphan_reply(&mut self, app: App) {
+        if self.current == App::Unknown {
+            self.current = App::Failed;
+            self.sides[1] = app;
+        }
+    }
+
     pub(crate) fn empty_transfer(&mut self) {
         self.current = App::Failed;
         self.sides = [App::FtpData; 2];
@@ -574,7 +583,12 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     else if flow.pgsql.as_ref().is_some_and(|s| s.identified(side)) { Pgsql }
     else if flow.rdp.as_ref().is_some_and(|s| s.detected) { Rdp }
     else if flow.rfb.is_some() { Rfb }
-    else if flow.nfs.as_ref().is_some_and(|state| state.detected) { Nfs }
+    else if let Some(nfs) = flow.nfs.as_ref().filter(|state| state.detected) {
+        // A wire packet reaching stream depth does not itself supply
+        // the missing bytes of an NFS response probe.
+        if side == 1 && packet.proto == Protocol::Tcp && nfs.response_pending() { return }
+        Nfs
+    }
     else if flow.ldap.is_some() { Ldap }
     else if flow.enip.is_some() { Enip }
     else if flow.modbus.as_ref().is_some_and(|state| state.identified[side]) { Modbus }

@@ -279,9 +279,24 @@ def application_windows(reference, rust, root):
                          (root / "app-4kb.yaml",), (False,), (None, empty))
         lost_request = product(("detect-bidir-toclient-filedata-refetch", "http-sha256-drop-02"),
                                (root / "app-8kb.yaml",), (False,), (None, empty))
+        # An unanswered NFS probe can reach depth without delivering
+        # a payload. Check this independently of READ file completion.
+        nfs_depth = product(("bug-9342", "nfs3-ooo-gap-inside-chunk", "nfs3-ooo-gap-queue-cnt",
+                             "nfs3-ooo-gap-queue-interleave", "nfs3-ooo-read-queue",
+                             "nfs4-ooo-read-queue", "nfs3-toolarge-tx-accumulation"),
+                            (root / "app-4kb.yaml",), (False,), (None, empty))
+        nfs_gaps = product(("nfs3-ooo-gap-inside-chunk", "nfs3-ooo-gap-queue-cnt",
+                            "nfs3-ooo-gap-queue-interleave", "nfs3-ooo-read-queue",
+                            "nfs3-ooo-write-queue", "nfs3-ooo-write-queue-continuation-followup"),
+                           (root / "app-8kb.yaml",), (False,), (None, empty))
+        nfs_calls = product(("issue-9192-nfs-read-requestmap-eviction",),
+                            (root / "app-16kb.yaml",), (False,), (None, empty))
+        nfs_retire = product(("issue-9192-nfs-read-closed-file", "nfs3-read-toolarge"),
+                             (root / "app-8kb.yaml", root / "app-64kb.yaml"), (True,), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
                        final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc,
-                       tails, clipped, missing, reopened, losses, lost_request)
+                       tails, clipped, missing, reopened, losses, lost_request,
+                       nfs_depth, nfs_gaps, nfs_calls, nfs_retire)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · NFS recovery across TCP gaps and depth limits
+
+- v2633 shares the legacy RPC request probe, waits for split headers after
+  lost data and keeps sparse READ transactions across a depth flush.
+  Inline cleanup now checks for a matching request group.
+- Both detection modes matched counters and decisions for all 2,912 NFS
+  pressure pairs. The only record differences were flow expiry reasons
+  on the mixed transport capture. All 660 selected SV cases, 1,218 frame
+  pairs, 36 new stream comparisons, 5,121 unit tests and Clippy passed.
+
 ### 2026-12-27 · TCP validation on failed buffer insertion
 
 - v2621–2626. Separate segment allocation loss from the exception

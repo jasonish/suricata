@@ -3274,27 +3274,7 @@ pub fn nfs_probe(i: &[u8], direction: Direction) -> i32 {
     if direction == Direction::ToClient {
         probe_rpc_reply(i)
     } else {
-        match parse_rpc(i, false) {
-            Ok((_, ref rpc)) => {
-                if rpc.hdr.frag_len >= 40
-                    && rpc.hdr.msgtype == 0
-                    && rpc.rpcver == 2
-                    && (rpc.progver == 3 || rpc.progver == 4)
-                    && rpc.program == 100003
-                    && rpc.procedure <= NFSPROC3_COMMIT
-                {
-                    return rpc_auth_type_known(rpc.creds_flavor) as i32;
-                } else {
-                    return -1;
-                }
-            }
-            Err(Err::Incomplete(_)) => {
-                return 0;
-            }
-            Err(_) => {
-                return -1;
-            }
-        }
+        probe_rpc_request(i)
     }
 }
 

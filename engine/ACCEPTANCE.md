@@ -4872,3 +4872,22 @@ still had record differences. The timestamp difference on
 transform-base64-7296 was resolved in both. The only other change from
 the v2609 comparison was the ordering of IKE payload names on an inline
 replay. The broader pressure survey is running separately.
+
+### NFS recovery across TCP gaps and depth limits · 2026-12-27
+
+v2633 used the same Linux reference, configuration and SV revisions as
+v2626. The NFS parser now resumes at the next identified RPC record after
+a hole, retains partial probes across deliveries and discards them at a
+second gap. A truncated READ file can be logged at depth while its RPC
+remains in use. An orphan reply can set the server protocol without a
+matching request. READ file retirement follows the active request group.
+
+For 104 NFS TCP captures, the seven stream memory limits in passive and
+inline modes produced 1,456 comparisons with detection disabled and 1,456
+with an empty rule file. All decisions and counters matched. Six disabled
+and two empty-rule comparisons differed only on flow expiry reason for
+`nfs3-procedure`, which also has UDP traffic. All 36 additions to the
+application window check matched 1,238 records. The NFS hook runs and
+1,218 frame replays matched, including 784,713 frame-test records.
+All 660 SV cases from the NFS, app, appproto, streamsize and firewall
+groups passed. The workspace passed 5,121 tests and Clippy.

@@ -482,6 +482,7 @@ pub struct State {
     // XIDs independently of the first and last XID exposed in EVE.
     requests: VecDeque<Request>,
     skip: [usize; 2],
+    resync: [bool; 2],
     partial: [Option<u32>; 2],
     at_depth: [bool; 2],
     partial_len: [usize; 2],
@@ -1016,6 +1017,7 @@ impl State {
     // bytes actually received and account for the remaining RPC extent
     // before trying to decode the next record marker.
     fn interrupt_record(&mut self, dir: usize, bytes: &[u8], settings: Settings) -> usize {
+        if self.resync[dir] { return self.skip[dir] }
         let remaining = bytes.get(..4).map(|marker| {
             let length = u32::from_be_bytes(marker.try_into().unwrap()) & 0x7fff_ffff;
             record_tail(length, bytes.len() - 4) as usize
@@ -1085,6 +1087,14 @@ impl State {
 
     pub(crate) fn tracks_frames(&self) -> bool { self.frames.is_some() }
 
+    // A peer that reached depth without delivering a probe cannot
+    // contribute the normal EOF counter at shutdown.
+    pub(crate) fn response_pending(&self) -> bool {
+        !self.response_probed && self.payload[1].is_empty()
+    }
+
+    pub(crate) fn pending_at_depth(&self) -> bool { self.at_depth[1] && self.response_pending() }
+
     pub(crate) fn file_progress(&self, dir: usize) -> usize {
         self.partial_len[dir]
     }
@@ -1122,6 +1132,18 @@ impl State {
             let skip = self.skip[dir].min(bytes.len() - pos);
             pos += skip;
             self.skip[dir] -= skip;
+            // A gap may also have swallowed an entire RPC header. Once
+            // the known record tail has been consumed, resume only at a
+            // valid NFS boundary. Keep a split candidate for the next ACK.
+            while self.resync[dir] && pos < bytes.len() {
+                let probe = if dir == 0 { probe_rpc_request(&bytes[pos..]) }
+                    else { probe_rpc_reply(&bytes[pos..]) };
+                match probe {
+                    1 => self.resync[dir] = false,
+                    0 => return pos,
+                    _ => pos += 1,
+                }
+            }
             let data = &bytes[pos..];
             if data.is_empty() { break }
             // The RPC PDU describes the slice on entry, including
@@ -1278,12 +1300,13 @@ impl State {
         let mut responses = Vec::new();
         for tx in &mut self.pending {
             if tx.id == 0 { continue }
-            if tx.error == Some("too_many_transactions") && tx.is_read() {
+            if (self.at_depth[1] || tx.error == Some("too_many_transactions")) && tx.is_read() {
                 if let Some(xid) = self.partial[1].filter(|x| tx.xid == *x || tx.read_offsets.contains_key(x)) {
                     if let (Some(stream), Some(settings)) = (&flow.streams[1], self.settings) {
                         let pending = stream.pending_data(flow.raw.as_deref(), 1);
                         let bytes = &pending[..self.partial_len[1].min(pending.len())];
                         tx.evict_read(xid, bytes, settings, &mut self.retained);
+                        tx.truncated |= self.at_depth[1];
                     }
                     self.partial[1] = None;
                     self.deliveries[1] = 0;
@@ -1312,8 +1335,14 @@ impl State {
             // Only passive ACKs flush the opposing direction. Inline
             // keeps pending RPCs for the synthetic flow end packet.
             let flush_reply = self.closing && self.passive;
-            if (flush_reply || self.at_depth[1]) && !self.payload[1].is_empty() &&
-                    (tx.last || tx.queued.is_empty()) { tx.done = true; }
+            // A depth flush logs an open file, but further READs
+            // of the same handle still belong to its RPC transaction.
+            let depth_done = self.at_depth[1] && !(tx.is_read() && tx.truncated && tx.has_file());
+            let metadata_done = self.at_depth[1] && !tx.write() && !tx.is_read();
+            if metadata_done || (flush_reply || depth_done) && !self.payload[1].is_empty() &&
+                    (tx.last || tx.queued.is_empty()) {
+                tx.done = true;
+            }
             let finish = number.is_none() || tx.done;
             // File IDs follow opening order even when another transfer
             // completes first. Split reads finalize on the next server packet.
@@ -1413,6 +1442,7 @@ impl State {
         // appears in the iterator on the next packet.
         let mut earlier_pending = false;
         let mut retired_last = self.retired_gap;
+        let mut request_group = None;
         self.pending.retain_mut(|tx| {
             earlier_pending |= !tx.done && tx.id != 0 && tx.id < self.id;
             if tx.id == self.id { retired_last = false; }
@@ -1422,9 +1452,12 @@ impl State {
             // In inline detection, the opposite packet still has to
             // inspect the closed file. Replies in the same burst can
             // refer to a different outstanding READ of that file.
-            if tcp && !self.passive && !self.detection_disabled && number.is_some() &&
-                    tx.read_file_pending && (reverse || !self.active) &&
-                    (tx.id == self.id || !tx.read_consumed || !tx.read_offsets.is_empty()) { return true }
+            if tx.read_file_pending && tcp && !self.passive && !self.detection_disabled &&
+                    number.is_some() && (reverse || !self.active) &&
+                    (tx.id == self.id || !tx.read_consumed || !tx.read_offsets.is_empty()) &&
+                    *request_group.get_or_insert_with(|| rules.tcp_group(flow.ports[1], false)) {
+                return true
+            }
             self.retained -= tx.queued.bytes + tx.data.as_ref().map_or(0, Vec::len);
             if tx.id == self.id && tx.id != 0 { retired_last = true; }
             if self.release_reads && tx.read_file_pending && tx.last && tx.retain_reads() { return true }
@@ -1502,7 +1535,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
             let mut failed_response = false;
             if let Some(stream) = &mut flow.streams[side] {
                 state.at_depth[side] = stream.at_depth();
-                if side == 1 && !state.response_probed && state.detected {
+                if side == 1 && !state.response_probed && (state.detected || state.at_depth[0]) {
                     let pending = stream.pending_data(flow.raw.as_deref(), side);
                     let prefix = ack.map_or(pending, |n| &pending[..stream.available(Some(n))]);
                     if prefix.len() >= 32 {
@@ -1510,7 +1543,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
                         // ceiling than the parser. A recognized request
                         // still selects NFS on a failed response probe.
                         state.response_probed = true;
-                        failed_response = probe_rpc_reply(prefix) < 0;
+                        let result = probe_rpc_reply(prefix);
+                        if !state.detected && result > 0 {
+                            flow.detection.orphan_reply(crate::app_proto::App::Nfs);
+                        }
+                        failed_response = state.detected && result < 0;
                     }
                 }
                 let offset = stream.consumed;
@@ -1523,6 +1560,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
                         flow.gap[side] = true;
                         flow.gap_count[side] += 1;
                         state.skip[side] = remaining.saturating_sub(gap);
+                        state.resync[side] = true;
                         state.partial_len[side] = 0;
                         state.deliveries[side] = 0;
                         let offset = stream.consumed;
@@ -1974,6 +2012,39 @@ mod tests {
         assert_eq!(probe_rpc_reply(&reply[..12]), 1);
         assert_eq!(probe_rpc_reply(&reply), 1);
         assert_eq!(probe_rpc_reply(&record(&[42, 0, 0, 0, 0, 0, 0])), -1);
+    }
+
+    #[test]
+    fn split_rpc_header_after_a_gap_is_retried_in_each_direction() {
+        let settings = Settings::load(&BTreeMap::new()).unwrap().unwrap();
+        let request = record(&[13, 0, 2, 100003, 3, 4, 0, 0, 0, 0, 4, 42, 1]);
+        let reply = record(&[13, 1, 0, 0, 0, 0, 13]);
+        let mut state = State { resync: [true; 2], skip: [2, 2], ..Default::default() };
+        for (dir, rpc) in [request, reply].into_iter().enumerate() {
+            // The known record tail ends two bytes into this delivery.
+            // A second partial record precedes the next intact header.
+            let data = [[0xff; 9].as_slice(), &rpc].concat();
+            let used = state.feed(dir, &data[..17], settings);
+            assert!((2..=9).contains(&used));
+            assert!(state.resync[dir]);
+            assert_eq!(state.feed(dir, &data[used..], settings), data.len() - used);
+            assert!(!state.resync[dir]);
+            assert!(!state.stopped);
+        }
+        assert_eq!(state.id, 1);
+        assert!(state.pending[0].done);
+        assert_eq!(state.pending[0].status, 13);
+    }
+
+    #[test]
+    fn a_gap_during_resynchronization_discards_the_unconfirmed_marker() {
+        let settings = Settings::load(&BTreeMap::new()).unwrap().unwrap();
+        let mut state = State { resync: [true; 2], ..Default::default() };
+        let bytes = [0x80, 0, 1, 0, 0, 0, 0, 3];
+        assert_eq!(state.feed(1, &bytes, settings), 0);
+        assert_eq!(state.interrupt_record(1, &bytes, settings), 0);
+        state.skip[1] = 45;
+        assert_eq!(state.interrupt_record(1, &[], settings), 45);
     }
 
     #[test]

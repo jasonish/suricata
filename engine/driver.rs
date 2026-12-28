@@ -1354,7 +1354,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             flow.smtp.as_ref().is_some_and(|s| s.failed_before_request() ||
                 flow.reassembly_error.is_some() && flow.detection.name().is_none()) ||
             !replay.inline && flow.tcp_state == "syn_recv" && flow.session.ignored_syn_data;
-        if !stopped && !missing_peer && !late_probe && !reset_command && !flow.nfs.as_ref().is_some_and(|n| n.stopped) &&
+        if !stopped && !missing_peer && !late_probe && !reset_command &&
+                !flow.nfs.as_ref().is_some_and(|n| n.stopped || n.pending_at_depth()) &&
                 !flow.tls.as_ref().is_some_and(|t| t.parser_failed()) &&
                 !(flow.rdp.is_some() && flow.app_error.is_some()) &&
                 !flow.mqtt.as_ref().is_some_and(|s| s.stopped()) {
