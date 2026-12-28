@@ -1197,6 +1197,25 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             selected.packet_app(Application::Imap) {
         crate::imap::drain(&mut flow, 0, rules, counts);
     }
+    // A CONNECT flow can still be probing the new stream at EOF.
+    // Inline detection reports this change on the first timeout
+    // packet. A passive probe would notify a later wire packet.
+    let tunnel_eof = replay.inline && flow.unidentified_tunnel() && !flow.connect_pending &&
+        flow.detection.current() == Application::Http && flow.tcp_state != "closed" &&
+        flow.action.is_none() && !stopped;
+    if tunnel_eof {
+        flow.detection.fail_tunnel(true);
+        flow.session.change_at = None;
+        let packet = flow.endpoint_packet(false);
+        for rule in rules.iter().filter(|r| r.detection_only()) {
+            if rule.matches(&packet, Some((&flow, false)), None) &&
+                    hosts.evaluate(&rule.hosts, &packet, flow.timeout_time.timestamp_micros()) &&
+                    rule.application_alert(&mut flow, false, counts) {
+                output.raw(&flow, rule, false, None)?;
+            }
+            if flow.action.is_some() || flow.passive_drop { break }
+        }
+    }
     let protocol_packets = flow.proto == Protocol::Tcp && flow.action.is_none() &&
         flow.pending_starttls().is_none() &&
         !flow.http2.as_ref().is_some_and(|s| s.passive_drop) &&
@@ -1426,10 +1445,14 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     // first time in inline mode where the ACK carried no payload.
     if !stopped && flow.proto == Protocol::Tcp && matches!(flow.tcp_state, "established" | "fin_wait1") &&
             flow.transactions == 0 && flow.detection.name().is_none() {
-        for dir in 0..2 {
-            if !flow.progress[dir].at_depth() && flow.streams[dir].as_ref().is_some_and(|s| s.leading_gap()) {
-                flow.gap_count[dir] = flow.gap_count[dir].max(u32::from(flow.gap[dir])) + 1;
-                flow.gap[dir] = true;
+        if !flow.protocol_change() && (0..2).any(|dir| replay.probes.after_gap(&flow, dir, true)) {
+            flow.detection.finish_unknown(false);
+        } else {
+            for dir in 0..2 {
+                if !flow.progress[dir].at_depth() && flow.streams[dir].as_ref().is_some_and(|s| s.leading_gap()) {
+                    flow.gap_count[dir] = flow.gap_count[dir].max(u32::from(flow.gap[dir])) + 1;
+                    flow.gap[dir] = true;
+                }
             }
         }
     }
@@ -1449,7 +1472,11 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         }
         // The timeout flush releases unacknowledged data. Either the
         // request or the response may only now exhaust the probes.
-        if !stopped && (flow.tcp_state != "closed" || flow.session.midstream) &&
+        // An accepted reset can flush an unacknowledged peer at EOF.
+        // Once that peer has sent FIN, its normal ACK still bounds
+        // delivery. A later reset cannot expose more of the stream.
+        let reset_peer = flow.session.reset_before_peer_fin();
+        if !stopped && (flow.tcp_state != "closed" || flow.session.midstream || reset_peer) &&
                 flow.detection.name().is_none() && flow.transactions == 0 &&
                 !flow.protocol_change() && flow.telnet.is_none() && flow.mqtt.is_none() &&
                 flow.http.is_none() && flow.transfer.is_none() && flow.dcerpc.is_none() &&
@@ -2239,7 +2266,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             tunnels.apply(&mut packet.context, interface.map(|d| d.name.as_ref()), all_rules.routes.as_deref());
             let selected = all_rules.select(packet.context.tenant_id);
             let rules = selected.rules;
-            let mut valid_transport = !verify || !packet.invalid_tcp_checksum();
+            let checksum_ok = !verify || !packet.invalid_tcp_checksum();
+            let mut valid_transport = checksum_ok;
             if !valid_transport {
                 counts.tcp_invalid += 1;
                 if let Some(d) = interface { counts.devices.entry(d.name.clone()).or_default().invalid += 1; }
@@ -3421,6 +3449,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                     }
                                 }
                             }
+                        } else if flow.unidentified_tunnel() && flow.session.change_at.is_some_and(|at| {
+                            let side = if inline { dir } else { 1 - dir };
+                            visible[side].saturating_sub(at[side]) >= 4096
+                        }) {
+                            // Repeated CONNECT probes have a separate limit in
+                            // each direction, starting after the HTTP exchange.
+                            flow.session.change_at = None;
                         } else if flow.session.change_at != Some(visible) &&
                                 (!(flow.detection.started_as_ftp() || flow.pop3_tls) || flow.tls.is_some()) &&
                                 // A server SETTINGS frame can arrive first in
@@ -3653,7 +3688,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // Until a parser consumes the hole, each passive
                     // ACK reaching into it delivers the same gap again.
                     if !flow.progress[sender].at_depth() && flow.streams[sender].as_ref().is_some_and(|s|
-                            s.leading_gap() && (inline_flush || !inline && s.inline_edge(Some(ack)).is_some())) {
+                            s.leading_gap() && (inline_flush || s.inline_edge(if inline {
+                                flow.progress[1 - sender].last_ack()
+                            } else { Some(ack) }).is_some())) {
                         flow.gap[sender] = true;
                         flow.gap_count[sender] += 1;
                     }
@@ -3678,11 +3715,19 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if !inline && packet.proto == Protocol::Tcp && packet.header[13] & 16 != 0 {
                         let sender = usize::from(!*reverse);
                         let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
-                        flow.progress[sender].confirm_gap(ack);
+                        // A repeated gap can still have an ACK beyond
+                        // every segment that survived checksum validation.
+                        flow.progress[sender].acknowledge_seen(ack);
                     }
                 }
                 if firewall.is_none() || flow.firewall.filter != crate::firewall::Filter::Inspected {
-                    crate::app_proto::update(flow, &app_packet, *reverse, &replay, depth);
+                    if !valid_transport && packet.proto == Protocol::Tcp {
+                        // Invalid segments can carry a pending protocol
+                        // notification but do not advance either probe.
+                        flow.detection.deliver_pending(usize::from(*reverse));
+                    } else {
+                        crate::app_proto::update(flow, &app_packet, *reverse, &replay, depth);
+                    }
                 }
                 // The bytes exposed on this delivery can identify the
                 // application for a raw signature on the same packet.
@@ -4306,7 +4351,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 // A rejected TCP state transition does not mark this
                 // packet as established for post-inspection pruning.
-                if !stream_drop && packet.proto == Protocol::Tcp && !flow.invalid_fin &&
+                if checksum_ok && !stream_drop && packet.proto == Protocol::Tcp && !flow.invalid_fin &&
                         !stream_events.contains(StreamEvents::FIN_INVALID_ACK) &&
                         !stream_events.contains(StreamEvents::FIN_OUT_OF_WINDOW) &&
                         !flow.invalid_handshake && !flow.invalid_reset(&packet, *reverse) {

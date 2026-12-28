@@ -53,19 +53,43 @@ def profiles():
         yield "tls", case, mode, ips, STREAM, options
 
 
-def check(programs):
-    root = Path(tempfile.mkdtemp(prefix="encryption-modes.", dir="target")).resolve()
-    print(root, flush=True)
+def connect_profiles():
+    # The same input carries CONNECT, direct connections, missing
+    # prefixes and late resets. Validate checksums on the original wire
+    # packets, including those that can only trigger packet rules.
+    detection = """alert tcp any any -> any any (app-layer-protocol:failed; sid:91;)
+alert tcp any any -> any any (app-layer-protocol:http; sid:92;)
+alert tcp any any -> any any (app-layer-protocol:unknown; sid:93;)
+alert tcp any any -> any any (dsize:>0; sid:94;)
+alert tcp any any -> any any (stream-event:reassembly_seq_gap; sid:95;)
+"""
+    settings = [(), ("app-layer.protocols.tls.enabled=no",)]
+    settings.extend((f"stream.reassembly.depth={n}",) for n in (2048, 4096, 8192))
+    for ips, signatures, options in product((False, True), (None, detection, STREAM), settings):
+        yield "tls", "bug-2482-01", None, ips, signatures, options
+
+
+def batch(programs, root, cases, *, connect=False):
+    root.mkdir()
     config = root / "config.yaml"
-    config.write_text(CONFIG)
+    settings = CONFIG
+    if connect:
+        # Keep all flows through shutdown so the clocks, retirement
+        # reasons and flow identities can be compared without projection.
+        settings += "\nflow-timeouts:\n"
+        for proto in ("tcp", "udp", "icmp", "default"):
+            settings += f"  {proto}: {{new: 86400, established: 86400, closed: 86400}}\n"
+    config.write_text(settings)
 
     def pair(item):
         index, profile = item
         protocol, case, mode, ips, signatures, options = profile
         directory = root / str(index)
         directory.mkdir()
-        args = ["-c", config, "--no-random", "-k", "none", "--runmode=single", "--init-errors-fatal",
+        args = ["-c", config, "--no-random", "--runmode=single", "--init-errors-fatal",
                 "-r", capture_path(case)]
+        if not connect:
+            args.extend(("-k", "none"))
         if mode:
             args.extend(("--set", f"app-layer.protocols.{protocol}.encryption-handling={mode}"))
         if ips:
@@ -90,14 +114,29 @@ def check(programs):
         assert not changes, (index, profile, changes)
         left, right = map(final, logs)
         assert left and right and records, (index, profile, "missing EVE output")
+        if connect:
+            # The two allocators reclaim acknowledged segments at
+            # different times. Compare total descriptors, including
+            # reuse. Keep pool and cache separate on the smaller inputs.
+            for stats in (left, right):
+                stats["tcp.segments"] = sum(stats.pop("tcp.segment_from_" + source, 0)
+                                            for source in ("pool", "cache"))
+            assert left["tcp.segments"] > 0
         fields = {k: (left.get(k), right.get(k)) for k in left.keys() | right.keys()
                   if k.startswith(COUNTERS) and left.get(k) != right.get(k)}
         assert not fields, (index, profile, fields)
         return records
 
     with ThreadPoolExecutor(max_workers=4) as workers:
-        results = list(workers.map(pair, enumerate(profiles())))
-    print(f"Matched {len(results)} encryption profiles, {sum(results)} EVE records and counters")
+        results = list(workers.map(pair, enumerate(cases)))
+    print(f"Matched {len(results)} {root.name} profiles, {sum(results)} EVE records and counters", flush=True)
+
+
+def check(programs):
+    root = Path(tempfile.mkdtemp(prefix="encryption-modes.", dir="target")).resolve()
+    print(root, flush=True)
+    batch(programs, root / "encryption", profiles())
+    batch(programs, root / "CONNECT", connect_profiles(), connect=True)
 
 
 if __name__ == "__main__":

@@ -1523,6 +1523,17 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         flow.streams[side].get_or_insert_with(|| Box::new(replay.budget.stream()));
         check_gap(&mut state, flow, side, ack, counts);
     }
+    if flow.progress[dir].at_depth() {
+        // Reaching depth flushes the acknowledged portion on this
+        // side. A later ACK cannot start a new probe on discarded data.
+        if !replay.inline && state.gap_on_ack(flow, packet, dir) {
+            check_gap(&mut state, flow, dir, flow.progress[1 - dir].last_ack(), counts);
+        }
+        if !flow.detection.side_complete(dir) && (!replay.inline ||
+                flow.streams[dir].as_ref().is_some_and(|s| s.consumed == 0 && s.pending().is_empty())) {
+            flow.detection.stop_counter(crate::app_proto::App::Tls);
+        }
+    }
     // After encryption starts we track the stream edge without
     // retaining ciphertext. Bytes outstanding at the second FIN
     // will be delivered by the closing ACK, just like a plain record.
@@ -1605,6 +1616,11 @@ fn check_gap(state: &mut State, flow: &mut Flow, dir: usize, ack: Option<u32>, c
     if stream.delivery_gap(flow.raw.as_deref(), dir, ack, last_ack) {
         flow.gap[dir] = true;
         counts.tls_gaps += 1;
+        // A leading gap retires the peer probe. A previously
+        // identified stream can now account for the TLS flow.
+        if flow.detection.side_complete(1 - dir) && !flow.detection.side_complete(dir) {
+            flow.detection.count_pending(counts);
+        }
         flow.parser_failure(counts, "tls");
         // TLS cannot recover framing after a confirmed gap. The
         // opposite direction cannot complete its probe at EOF.

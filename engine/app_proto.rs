@@ -327,6 +327,10 @@ impl Detection {
         })
     }
 
+    pub(crate) fn deliver_pending(&mut self, dir: usize) {
+        self.done = std::mem::take(&mut self.pending[dir]);
+    }
+
     pub fn failed(&self) -> bool { self.current == App::Failed }
 
     pub fn account_failure(&mut self, failed_upgrade: bool, counts: &mut crate::driver::Stats) {
@@ -345,6 +349,10 @@ impl Detection {
 
     pub(crate) fn defer_counter(&mut self, app: App) {
         self.pending_counter = app;
+    }
+
+    pub(crate) fn stop_counter(&mut self, app: App) {
+        if self.pending_counter == app { self.pending_counter = App::Unknown; }
     }
 
     pub(crate) fn count_pending(&mut self, counts: &mut crate::driver::Stats) {
@@ -396,6 +404,11 @@ impl Detection {
         self.current = App::Failed;
         self.sides = [App::FtpData; 2];
         self.raise(Event::WrongDirection);
+    }
+
+    pub(crate) fn fail_tunnel(&mut self, inline: bool) {
+        self.original = App::Http;
+        self.finish_unknown(inline);
     }
 
     pub(crate) fn finish_unknown(&mut self, inline: bool) {
@@ -516,6 +529,18 @@ impl TcpProbes {
         })
     }
 
+    // A gap at the start of an unknown stream ends that direction's
+    // probes. The next delivery on the opposite side can then finish
+    // detection with the bytes it held, including at EOF.
+    pub(crate) fn after_gap(&self, flow: &Flow, side: usize, flush: bool) -> bool {
+        if !flow.gap[1 - side] || !flow.streams[1 - side].as_ref().is_some_and(|s| s.leading_gap()) {
+            return false
+        }
+        let bytes = flow.progress[side].detection_bytes(&flow.progress[1 - side], flush);
+        if side == 0 { self.request_exhausted(flow, bytes) }
+        else { bytes >= 10 && !self.dns.pending(flow, bytes, 14) }
+    }
+
     pub(crate) fn exhausted(&self, flow: &Flow, inline: bool) -> bool {
         let [client, server] = &flow.progress;
         // A retained span after a missing prefix contributes to the
@@ -571,16 +596,17 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     let starttls = flow.pending_starttls();
     let tunnel_eof = (flow.connect_pending || flow.unidentified_tunnel()) &&
         packet.proto == Protocol::Tcp && flow.tcp_state == "closed" && crate::frames::closes(flow, packet);
+    let tunnel_limit = flow.session.change_at.is_none() && !flow.connect_pending && flow.unidentified_tunnel();
     let detection = &mut flow.detection;
     let immediate = inline || packet.proto != Protocol::Tcp;
-    detection.done = std::mem::take(&mut detection.pending[dir]);
+    detection.deliver_pending(dir);
     if detection.failed() { return }
     detection.data[dir] |= !data.is_empty();
     let side = if immediate { dir } else { 1 - dir };
-    if tunnel_eof && detection.current == Http {
-        // The closing ACK or reset ends the new probe before a protocol
-        // could take over. HTTP packet rules no longer apply at EOF.
-        detection.finish_unknown(inline);
+    if (tunnel_eof || tunnel_limit) && detection.current == Http {
+        // The new probe ended before a protocol could take over.
+        // Retain the original HTTP label for both alerts and flows.
+        detection.fail_tunnel(inline);
         return
     }
     if flow.connect_pending && detection.current == Http {
@@ -721,7 +747,8 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             // has no request callback, and TCP DNS includes its length.
             // Without a SYN/ACK, a midstream session must identify its
             // request protocol before it can trust a response probe.
-            let exhausted = replay.probes.exhausted(flow, inline);
+            let exhausted = replay.probes.exhausted(flow, inline) ||
+                replay.probes.after_gap(flow, side, inline);
             if !exhausted && (0..2).any(|i|
                     flow.progress[i].detection_limit_exceeded(&flow.progress[1 - i], depth)) {
                 flow.detection.raise(Event::Skipped);

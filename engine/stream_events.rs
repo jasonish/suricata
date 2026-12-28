@@ -308,6 +308,10 @@ impl Session {
         self.reset_reported && self.reset.is_none()
     }
 
+    pub(crate) fn reset_before_peer_fin(&self) -> bool {
+        matches!(self.reset, Some((0, "close_wait") | (1, "fin_wait1" | "fin_wait2") | (_, "established")))
+    }
+
     pub(crate) fn received_reset(&self, dir: usize) -> bool {
         self.reset.is_some_and(|(sender, _)| sender != dir)
     }

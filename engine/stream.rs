@@ -1210,6 +1210,7 @@ pub(crate) fn ack_base(flow: &Flow, dir: usize, inline: bool) -> Option<u32> {
 
 pub(crate) fn max_regions(flow: &Flow, dir: usize) -> u16 {
     let mut peak = flow.streams[dir].as_ref().map_or(1, |s| s.max_regions);
+    if let Some(window) = &flow.session.segments { peak = peak.max(window.peak_regions[dir]); }
     if let Some(raw) = &flow.raw { peak = peak.max(raw.sides[dir].stream.max_regions); }
     if let Some(history) = &flow.payloads { peak = peak.max(history.sides[dir].max_regions); }
     peak

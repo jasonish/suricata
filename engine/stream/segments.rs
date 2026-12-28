@@ -390,11 +390,12 @@ struct Insert {
 pub(crate) struct Window {
     budget: Rc<Retained>,
     sides: [Side; 2],
+    pub(super) peak_regions: [u16; 2],
 }
 
 impl Window {
     fn new(budget: &Rc<Retained>) -> Self {
-        Self { budget: Rc::clone(budget), sides: Default::default() }
+        Self { budget: Rc::clone(budget), sides: Default::default(), peak_regions: [1; 2] }
     }
 
     pub(crate) fn pending(&self) -> bool { self.sides.iter().any(|s| !s.spans.is_empty()) }
@@ -509,6 +510,10 @@ impl Window {
             if freed > 0 { self.budget.return_slots(freed); }
             side.spans.insert(span);
         }
+        // A protocol probe can retire before raw inspection. Track
+        // the lifetime peak independently of either consumer.
+        let regions = u16::try_from(side.regions().len() + 1).unwrap_or(u16::MAX);
+        self.peak_regions[dir] = self.peak_regions[dir].max(regions);
         Insert { failure: None, overlap, duplicate }
     }
 
@@ -572,6 +577,11 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
             !replay.log_frames && !replay.budget.has_frame_rules() && replay.payload_limit == 0 {
         super::stop_reassembly(flow, dir);
         return
+    }
+    if flow.detection.failed() && !replay.log_frames && !replay.budget.has_frame_rules() {
+        // A failed probe no longer pins the original prefix. Active
+        // raw rules retain their own stream and inspection cursor.
+        if let Some(stream) = &mut flow.streams[dir] { stream.stop(); }
     }
     if flow.session.segments.is_none() || flow.payloads.as_ref().is_some_and(|h| h.holds_reply(dir)) { return }
     // The dropped flow can give back its descriptors on the next
