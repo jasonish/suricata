@@ -1505,6 +1505,20 @@ pub(crate) fn payload_mask(flow: &mut Flow, reverse: bool, packet: &Packet, insp
     raw.mask_done[dir] = stop && ready;
 }
 
+// An additional ACK after FIN or reset can run detection on the
+// existing window. No bytes from this packet enter reassembly.
+pub(crate) fn late_ack(flow: &mut Flow, packet: &Packet, dir: usize) -> bool {
+    if flow.session.previous != Some("closed") || flow.tcp_state != "closed" ||
+            flow.session.disable_raw || packet.header[13] & 0x17 != 0x10 || !packet.payload.is_empty() {
+        return false
+    }
+    if let Some(raw) = &mut flow.raw {
+        raw.wire_ready = raw.raw_group[dir] && raw.pending(dir);
+        return raw.wire_ready
+    }
+    false
+}
+
 // The application can request two synthetic deliveries while parsing
 // the peer's ACK (e.g. STARTTLS). Their alerts and progress precede
 // detection on the wire packet that caused the transition.
@@ -1574,14 +1588,6 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
     // inspection, including ordinary TCP content. A new session leaves
     // CLOSED before reaching this point.
     if flow.session.previous == Some("closed") && flow.tcp_state == "closed" {
-        // An additional ACK can still run detection on the existing
-        // window if the final ACK exposed peer data after the last FIN.
-        let dir = usize::from(reverse);
-        if flags & 0x17 == 0x10 && packet.payload.is_empty() && !flow.session.disable_raw {
-            if let Some(raw) = &mut flow.raw {
-                raw.wire_ready = raw.raw_group[dir] && raw.pending(dir);
-            }
-        }
         return Ok(false)
     }
     if flow.raw.is_none() {

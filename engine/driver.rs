@@ -3771,7 +3771,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 // The bytes exposed on this delivery can identify the
                 // application for a raw signature on the same packet.
-                if valid_transport && !flow.skip_payload && packet.proto == Protocol::Tcp {
+                if !flow.skip_payload && packet.proto == Protocol::Tcp && checksum_ok && !stream_drop &&
+                        (crate::stream::late_ack(flow, &packet, usize::from(*reverse)) || valid_transport) {
                     let trigger = wire.trigger(app_packet.payload);
                     crate::stream::deliver(flow, *reverse, trigger, selected, &mut counts, output, &mut alerts)?;
                 }
