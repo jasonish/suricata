@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, io};
 struct Pipe {
     state: dcerpc::State,
     pending: BTreeMap<u32, Pending>,
+    responses: Vec<(Pending, dcerpc::Call)>,
 }
 
 impl Pipe {
@@ -30,20 +31,28 @@ struct Pending {
     message: u64,
     tx: Value,
     inspected: [bool; 2],
+    stub_inspected: [bool; 2],
 }
 
 impl Pending {
-    fn inspect(&mut self, call: &dcerpc::Call, flow: &mut Flow, reverse: bool,
+    fn inspect(&mut self, call: &dcerpc::Call, flow: &mut Flow, delivery: (Option<u64>, bool),
                rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let (number, reverse) = delivery;
         let dir = usize::from(reverse);
-        if self.inspected[dir] { return Ok(()) }
-        self.inspected[dir] = true;
+        // An ACK can make the operation number available while the
+        // response stub is still missing. Inspect each buffer once.
+        let ready = call.complete[dir] && !self.stub_inspected[dir];
+        if self.inspected[dir] && !ready { return Ok(()) }
         for rule in rules {
+            let inspect = if rule.dcerpc_stub() { ready } else { !self.inspected[dir] };
+            if !inspect { continue }
             if rule.matches_dcerpc(flow, call, reverse, Some(self.version)) &&
                     rule.transaction_alert(flow, reverse, counts, (self.tx["id"].as_u64().unwrap() - 1) as usize) {
-                output.smb(Event { flow, number: Some(counts.packets), reverse, tx: &self.tx, rule: Some(rule), file: None })?;
+                output.smb(Event { flow, number, reverse, tx: &self.tx, rule: Some(rule), file: None })?;
             }
         }
+        self.inspected[dir] = true;
+        self.stub_inspected[dir] |= ready;
         Ok(())
     }
 }
@@ -192,7 +201,7 @@ impl Pipes {
         } else {
             if pipe.pending.len() >= 128 { return Ok(false) }
             packet.flow.transactions += 1;
-            Pending { version: r.version, message: r.message, inspected: [false; 2], tx: json!({"id":packet.flow.transactions,
+            Pending { version: r.version, message: r.message, inspected: [false; 2], stub_inspected: [false; 2], tx: json!({"id":packet.flow.transactions,
                 "dialect":dialect.unwrap_or("unknown"),"command":r.name(),
                 "session_id":r.session,"tree_id":r.tree,"request_done":!more,"response_done":false}) }
         };
@@ -203,7 +212,8 @@ impl Pipes {
         }
         if let Some(call) = call {
             pending.tx["dcerpc"] = call.smb_metadata(&mut self.bound);
-            pending.inspect(call, packet.flow, packet.reverse, packet.rules.rules, packet.counts, packet.output)?;
+            pending.inspect(call, packet.flow, (packet.number, packet.reverse),
+                packet.rules.rules, packet.counts, packet.output)?;
         } else if reply {
             pending.tx["dcerpc"]["response"] = json!(dcerpc::dcerpc_type_string(kind));
         } else {
@@ -221,11 +231,31 @@ impl Pipes {
             packet.output.smb(super::Event { file: None, flow: packet.flow, number: packet.number,
                 reverse: packet.reverse, tx: &pending.tx, rule: None })?;
         } else if reply {
+            if !packet.reverse && packet.rules.rules.iter().any(Rule::dcerpc_stub) {
+                if let Some(response) = pipe.state.queue_pipe_response(id) {
+                    // Logging belongs to the ACK. Keep the same metadata
+                    // for alerts on the following server packet.
+                    self.completed.push((pending.tx.clone(), false));
+                    pipe.responses.push((pending, response));
+                    return Ok(true)
+                }
+            }
             self.completed.push((pending.tx, packet.reverse));
         } else if let Some(old) = pipe.pending.insert(id, pending) {
             outstanding.push(old.tx);
         }
         Ok(true)
+    }
+
+    pub(super) fn inspect_responses(&mut self, flow: &mut Flow, number: Option<u64>, rules: &[Rule],
+                                    counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        for pipe in self.open.values_mut() {
+            for (mut pending, call) in pipe.responses.drain(..) {
+                pending.inspect(&call, flow, (number, true), rules, counts, output)?;
+                pipe.state.release_pipe_response(call);
+            }
+        }
+        Ok(())
     }
 
     // Passive reassembly makes a WRITE visible on a server ACK. The client
@@ -234,9 +264,12 @@ impl Pipes {
                                   counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         for pipe in self.open.values_mut() {
             for (id, pending) in &mut pipe.pending {
-                if pending.inspected[usize::from(reverse)] { continue }
+                // Pending entries have no complete response yet.
+                if pending.inspected[usize::from(reverse)] && (reverse || pending.stub_inspected[0]) {
+                    continue
+                }
                 if let Some(call) = pipe.state.pending(*id) {
-                    pending.inspect(call, flow, reverse, rules, counts, output)?;
+                    pending.inspect(call, flow, (Some(counts.packets), reverse), rules, counts, output)?;
                 }
             }
         }
@@ -270,7 +303,7 @@ impl Pipes {
     }
 
     pub(super) fn active(&self) -> usize {
-        self.replies.len() + self.open.values().map(|pipe| pipe.pending.len()).sum::<usize>()
+        self.replies.len() + self.open.values().map(|pipe| pipe.pending.len() + pipe.responses.len()).sum::<usize>()
     }
 
     pub(super) fn finish(&mut self, outstanding: &mut Vec<Value>) {

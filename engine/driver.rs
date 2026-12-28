@@ -873,6 +873,7 @@ pub struct Replay<'a> {
     pub payload_limit: usize,
     pub(crate) detect_only: crate::app_proto::DetectionOnly,
     pub dcerpc: [crate::config::ParserMode; 2],
+    pub dcerpc_settings: crate::dcerpc::Settings,
     pub sip: [crate::config::ParserMode; 2],
     pub smb_settings: crate::smb::Settings,
     pub log_frames: bool,
@@ -1074,8 +1075,12 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     let late_response = flow.session.asymmetric && flow.packets[0] == 0 &&
         flow.http.as_ref().is_some_and(|http| !http.detected());
     let stopped = flow.action == Some(Action::Drop) || flow.firewall.blocked || flow.bypassed;
-    let reset_command = (flow.ftp.is_some() || flow.smtp.is_some()) &&
-        flow.transactions == 0 && flow.flags[1] & 4 != 0;
+    // A reset while the first RPC fragment is still incomplete
+    // does not finish detection on the silent peer at EOF.
+    let reset_command = flow.transactions == 0 &&
+        ((flow.ftp.is_some() || flow.smtp.is_some()) && flow.flags[1] & 4 != 0 ||
+         flow.dcerpc.as_ref().is_some_and(|s| s.partial_first_request()) &&
+            flow.flags[0] & 4 != 0 && !flow.detection.side_complete(1));
     let mut timeout_packets = [false; 2];
     let was_alerted = flow.alerted;
     let http = flow.http.is_some() || flow.http2.is_some();
@@ -1260,10 +1265,14 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         let reset_response = (flow.flags[1] & 4 != 0 || server_close) && !paired_probe &&
             (!flow.detection.side_complete(0) || reset_before_parse && !reset_inspection);
         let failed_change = flow.detection.failed_change.is_some() && flow.detection.failed();
+        // Either side can identify HTTP first. A reassembly drop
+        // prevents an unresolved peer probe from reaching EOF.
+        let detected = flow.detection.side_complete(1) &&
+            (!reassembly_drop || flow.detection.side_complete(0));
         if http.alloc_error {
             counts.http_alloc += 1;
         } else if !failed_change && !late_response && !reset_response &&
-                (flow.detection.side_complete(1) || !(stopped || http.parser_error)) {
+                (detected || !(stopped || http.parser_error)) {
             counts.http_flows += http.flow_count(&flow);
         }
         counts.http_tx += flow.transactions;
@@ -1487,6 +1496,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let rfb = policy.rfb.clone();
     let detect_only = policy.detect_only.clone();
     let dcerpc = policy.dcerpc;
+    let dcerpc_settings = policy.dcerpc_settings;
     let memcap_policy = policy.memcap_action();
     let midstream_stats = policy.midstream_policy != crate::midstream::Policy::Ignore;
     let session_policy = policy.session_action();
@@ -1559,7 +1569,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let live = capture.live_source();
     let waits = capture.waits_for_input();
     let tags = usage.map_or_else(crate::tag::Table::default, |shared| crate::tag::Table::new(shared.tags.clone()));
-    let replay = Replay { probes, detect_only, dcerpc, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, ftp_failures, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_ref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, bypass_ssh, bypass_tls, inspect_encrypted, chunk, budget: &budget };
+    let replay = Replay { probes, detect_only, dcerpc, dcerpc_settings, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, ftp_failures, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_ref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, bypass_ssh, bypass_tls, inspect_encrypted, chunk, budget: &budget };
     let worker = usage.is_some();
     // A worker receives explicit clock barriers from the dispatcher.
     // One packet's timestamp can jump ahead of the other queues. Only

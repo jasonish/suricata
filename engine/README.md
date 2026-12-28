@@ -1329,8 +1329,14 @@ need broader checks. See check_tenants.py and check_tenant_socket.py.
 
 DCE/RPC shares the wire parser between the legacy crate and Rust engine.
 The new path covers UDP, TCP bind contexts and acknowledgments, stub
-fragments and selected SMB2 pipe operations. Raw PDU inspection retains
-up to 1 MiB per direction on demand. The 4 MiB flow limit includes stubs
+fragments and selected SMB pipe operations. The TCP registration loads
+`app-layer.protocols.dcerpc.max-tx` (default 1,024) and `max-stub-size`
+(default 1 MiB) for both direct transports. Before adding a new call, a
+queue already over the transaction limit completes the oldest unfinished
+call for inspection and logging. The stub cap applies per direction across
+fragments. SMB configures its own cap under `smb.dcerpc.max-stub-size`.
+Raw PDU inspection retains up to 1 MiB per direction on demand.
+The 4 MiB flow limit includes stubs
 and queued frame data. A truncated prefix cannot match a terminal anchor.
 Parser retries reserve PDU identifiers. Header-only PDUs have no child
 frames. At stream depth a prefix can still trigger a stream alert.
@@ -2428,7 +2434,9 @@ and write handles close in opposite halves of the exchange. The parser
 shares named-pipe service recognition with the original Rust SMB module
 and associates continuation reads with the pipe handle. RPC payloads
 exclude each fragment's fixed headers and respect smb.dcerpc.max-stub-size
-within the per-pipe memory budget.
+within the per-pipe memory budget. A passive ACK can complete and log
+a call before the server next sends a packet. Retain the completed call
+and its memory charge for that direction's stub inspection.
 
 Run check_smb_transactions.py for comparative replays. Normalize generated
 flow IDs to the connection tuple, directional application classifications,

@@ -17,7 +17,7 @@ logging:
         type: json
         filename: engine.log
 """
-MODULES = {"app-layer-htp", "app-layer-ssl", "app-layer-dnp3", "smb",
+MODULES = {"app-layer-htp", "app-layer-ssl", "app-layer-dnp3", "smb", "dcerpc",
            "stream-tcp", "stream-tcp-reassemble", "defrag-hash", "defrag-config", "flow", "exception-policy"}
 
 
@@ -127,6 +127,17 @@ def check(reference, rust):
             ("guid-cache-size", "2"), ("read-size", "50kb"), ("write-size", "128kb"),
             ("read-queue-size", "2mb"), ("write-queue-cnt", "5"))])
         pair([prefix + "smb.enabled=no", prefix + "smb.max-tx=invalid"])
+        for key in ("dcerpc.max-tx=invalid", "dcerpc.max-stub-size=0", "smb.dcerpc.max-stub-size=0"):
+            pair([prefix + key])
+            pair([prefix + key.split(".")[0] + ".enabled=no", prefix + key])
+        invalid = ("stream-depth=bad", "max-read-size=5gb", "max-write-size=bad",
+                   "max-write-queue-size=bad", "max-write-queue-cnt=5gb",
+                   "max-read-queue-size=5gb", "max-read-queue-cnt=bad", "max-tx=0",
+                   "max-guid-cache-size=0", "max-read-offset-cache-size=0", "max-tree-cache-size=0",
+                   "max-dcerpc-frag-cache-size=bad", "dcerpc.max-stub-size=0", "max-session-cache-size=0")
+        pair([prefix + "smb." + setting for setting in reversed(invalid)])
+        pair([prefix + "dcerpc.max-tx=0", prefix + "dcerpc.max-stub-size=2 KiB",
+              prefix + "smb.max-tx=1", prefix + "smb.dcerpc.max-stub-size=128"])
         limits = ["max-tx=123", "headers-limit=501", "compression-bomb-limit=3mb",
                   "compression-bomb-count=2", "decompression-time-limit=1234",
                   "lzma-enabled=2", "lzma-memlimit=3mb", "randomize-inspection-range=0",

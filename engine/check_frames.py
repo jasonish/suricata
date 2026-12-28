@@ -589,6 +589,16 @@ def dcerpc_frames(reference, rust, root):
         variants.append((label, rules, True, []))
         variants.append((label + "-alerts", rules, False, []))
     paired_frames(reference, rust, root, "dcerpc", focused, variants, per_flow=True)
+    # The direct TCP and UDP parsers share the registration limits.
+    # Compare which call is retired, its delivery packet and the
+    # amount of stub data exposed to detection and EVE.
+    bounded = ["dcerpc/dcerpc-frames", "dcerpc/dcerpc-dce-stub-data-05",
+               "dcerpc/dcerpc-udp-scapy", "dcerpc/dcerpc-ctxids"]
+    stub = 'alert dcerpc any any -> any any (dce_stub_data; content:"|00 02|"; sid:5;)\n'
+    variants = [(f"{key}-{n}", parts + stub, True, ["--set", f"app-layer.protocols.dcerpc.{key}={n}"])
+                for key, values in (("max-tx", (0, 1, 3, 128)), ("max-stub-size", (1, 7, 128, "2 KiB")))
+                for n in values]
+    paired_frames(reference, rust, root, "dcerpc", bounded, variants, per_flow=True)
 
 
 def telnet_frames(reference, rust, root):

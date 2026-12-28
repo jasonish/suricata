@@ -4783,3 +4783,30 @@ differences and one flagged counters (bug-5162, 8 KiB passive). All decision
 totals agreed. The separate v2598 SMB frame checks matched 2,097,870 records
 in 1,372 replays. v2597 NFS matched 735,647 and 49,066 records in its 738
 and 480 replay groups. v2604 passed 5,114 tests and strict Clippy.
+
+### DCE/RPC limits and directional inspection · 2026-12-27
+
+With detection disabled and 8 KiB of passive reassembly memory, bug-5162
+now matches the 1,442 direct RPC calls in the reference. v2604 stopped
+at 1,028 with a parser error. TCP and UDP retire an older call when the
+queue already exceeds max-tx at insertion. Zero is valid for direct RPC.
+SMB requires a positive transaction limit. The comparison also exercises
+invalid sizes, disabled protocols and the ordering of registration logs.
+
+The dcerpc-ctxids capture carries direct and named-pipe calls. A rule on
+stub data exposed seven missing response alerts on the SMB connection.
+The request ACK can already expose operation metadata. Stub inspection
+waits for the corresponding direction, retaining the payload charge
+until delivery. v2608 passed 1,214 passive and inline frame comparisons
+with 491,375 records including 85,918 frame alerts. The 64 added pairs
+accounted for 52,438 of those records.
+
+v2604 completed 20,566 memory-limit pairs without a decision difference,
+167 pairs with counter differences and 323 with record differences. v2609
+matched all counters on the 1,078-pair SMB and RPC subset, with 89 record
+flags. Inline HTTP flow counts also matched at 64, 128 and 256 KiB on
+http-sticky-location and http-sticky-server. The 1,829-input application
+replay in each mode differed from v2583 only in the IKE payload name
+ordering on one input per mode. v2610 passed 173 focused SV cases, 155
+startup comparisons, 39 SMB checks, the last 38 added pressure pairs
+(15,942 records), 5,115 tests and strict Clippy.

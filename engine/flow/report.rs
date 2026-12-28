@@ -107,6 +107,7 @@ impl Policy {
         } else {
             log.push("Config: app-layer-ssl: Protocol detection and parser disabled for tls protocol".into());
         }
+        log.extend_from_slice(&self.rpc_diagnostics);
         if self.smb_enabled { self.smb_settings.report(&mut log); }
         if let Some(dnp3) = &self.dnp3 {
             log.push(if dnp3.ports.parse {

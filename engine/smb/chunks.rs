@@ -23,44 +23,58 @@ pub struct Settings {
 }
 
 impl Settings {
+    #[cfg(test)]
     pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<Self> {
+        Self::register(config, &mut Vec::new())
+    }
+
+    pub(crate) fn register(config: &BTreeMap<String, String>, log: &mut Vec<String>) -> anyhow::Result<Self> {
         let empty = BTreeMap::new();
         let config = if crate::config::transports(config, "smb")?[1].enabled() { config } else { &empty };
-        let read = |key: &str, default| -> anyhow::Result<usize> {
-            Ok(crate::config::size::protocol_limit(config, &format!("smb.{key}"), default)? as usize)
+        let depth = config.get("app-layer.protocols.smb.stream-depth").map_or(0, |value| {
+            crate::conf::get_memval(value).unwrap_or_else(|_| {
+                log.push("Error: smb: Invalid depth value".into());
+                0
+            }) as u32 as usize
+        });
+        // Size limits accept units and zero, while transaction and
+        // cache counts require a positive decimal integer. Keep errors
+        // in registration order and retain the default for that key.
+        let mut read = |name: &str, default| {
+            let Some(value) = config.get(&format!("app-layer.protocols.smb.{name}")) else { return default };
+            match crate::conf::get_memval(value) {
+                Ok(size) if u32::try_from(size).is_ok() => return size as usize,
+                Ok(_) => log.push(format!("Error: smb: value out of range for smb.{name}")),
+                Err(_) => log.push(format!("Error: smb: Invalid {name} value")),
+            }
+            default
         };
-        let limits = |dir: &str| -> anyhow::Result<Limits> {
-            Ok(Limits {
-                size: read(&format!("max-{dir}-size"), 16 << 20)?,
-                queue: QueueLimits {
-                    bytes: read(&format!("max-{dir}-queue-size"), 64 << 20)?,
-                    chunks: read(&format!("max-{dir}-queue-cnt"), 64)?,
-                },
-            })
+        let read_size = read("max-read-size", 16 << 20);
+        let write_size = read("max-write-size", 16 << 20);
+        let mut limits = |dir: &str, size| Limits {
+            size,
+            queue: QueueLimits {
+                bytes: read(&format!("max-{dir}-queue-size"), 64 << 20),
+                chunks: read(&format!("max-{dir}-queue-cnt"), 64),
+            },
         };
-        let count = |name: &str, default| -> anyhow::Result<usize> {
-            let Some(value) = config.get(&format!("app-layer.protocols.smb.{name}")) else { return Ok(default) };
-            if let Ok(n) = value.parse::<std::num::NonZeroUsize>() { return Ok(n.get()) }
+        let limits = [limits("write", write_size), limits("read", read_size)];
+        let count = |name: &str, default, log: &mut Vec<String>| {
+            let Some(value) = config.get(&format!("app-layer.protocols.smb.{name}")) else { return default };
+            if let Ok(n) = value.parse::<std::num::NonZeroUsize>() { return n.get() }
             let message = if name == "max-tx" { "Invalid value for smb.max-tx".to_owned() }
                 else { format!("Invalid {name} value") };
-            crate::config::diagnostic(config, &format!("Error: smb: {message}"))?;
-            Ok(default)
+            log.push(format!("Error: smb: {message}"));
+            default
         };
-        let max_tx = count("max-tx", 1024)?;
-        let guid_cache = count("max-guid-cache-size", 1024)?;
-        let read_cache = count("max-read-offset-cache-size", 128)?;
-        let tree_cache = count("max-tree-cache-size", 512)?;
-        let fragment_cache = count("max-dcerpc-frag-cache-size", 128)?;
-        let session_cache = count("max-session-cache-size", 512)?;
-        let depth = crate::config::size::parser_depth(config, "smb")?.unwrap_or(0);
-        let mut stub_size = 1 << 20;
-        if let Some(value) = config.get("app-layer.protocols.smb.dcerpc.max-stub-size") {
-            match crate::conf::get_memval(value) {
-                Ok(size) if size > 0 => stub_size = size as u32 as usize,
-                _ => crate::rules::log_load(config, "Error: Invalid max-stub-size value")?,
-            }
-        }
-        Ok(Self { limits: [limits("write")?, limits("read")?], max_tx, depth, stub_size,
+        let max_tx = count("max-tx", 1024, log);
+        let guid_cache = count("max-guid-cache-size", 1024, log);
+        let read_cache = count("max-read-offset-cache-size", 128, log);
+        let tree_cache = count("max-tree-cache-size", 512, log);
+        let fragment_cache = count("max-dcerpc-frag-cache-size", 128, log);
+        let stub_size = crate::dcerpc::stub_size(config, "smb.dcerpc", log);
+        let session_cache = count("max-session-cache-size", 512, log);
+        Ok(Self { limits, max_tx, depth, stub_size,
             guid_cache, read_cache, tree_cache, fragment_cache, session_cache })
     }
 

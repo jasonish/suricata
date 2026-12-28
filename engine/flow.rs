@@ -645,6 +645,7 @@ pub struct Policy {
     pub(crate) segment_prealloc: usize,
     pub ftp: crate::ftp::Settings,
     pub smb_enabled: bool,
+    rpc_diagnostics: Vec<String>,
     pub smb_settings: crate::smb::Settings,
     pub ftp_enabled: bool,
     pub tftp: crate::app_proto::Probe,
@@ -657,6 +658,7 @@ pub struct Policy {
     pub rdp: Option<crate::rdp::Settings>,
     pub rfb: Option<crate::rfb::Settings>,
     pub dcerpc: [crate::config::ParserMode; 2],
+    pub dcerpc_settings: crate::dcerpc::Settings,
     pub parser_policy: Option<ParserPolicy>,
     pub session_policy: Option<ParserPolicy>,
     pub reassembly_policy: Option<ParserPolicy>,
@@ -945,12 +947,16 @@ impl Policy {
                 crate::config::boolean(v) == Some(true) && config.get(&format!("{prefix}.eve-log.enabled"))
                     .and_then(|s| crate::config::boolean(s)) != Some(false)));
         let defrag = crate::fragment::Settings::load(config)?;
+        let dcerpc = crate::config::transports(config, "dcerpc")?;
+        let mut rpc_diagnostics = Vec::new();
+        let dcerpc_settings = crate::dcerpc::Settings::load(config, dcerpc[1].enabled(), &mut rpc_diagnostics);
+        let smb_settings = crate::smb::Settings::register(config, &mut rpc_diagnostics)?;
         Ok(Self {
             reassembly_memory: crate::memory::Pool::new(stream_cap),
             flow_memory: crate::memory::Pool::new(bytes), partition: None,
             defrag_memory: crate::memory::Pool::new(defrag.limit()),
             ftp_failures: Default::default(),
-            hash_seed, managers: Default::default(), spares: capacity.spares(), ethernet, session_policy, reassembly_policy, stream_limits: crate::stream::Limits::load(config)?, stream_memory, session_prealloc, segment_prealloc, detect_only, max_pending_packets, packet_size, max_syn, max_synack, check_overlap, raw_enabled, detection_enabled: !flag(config, "engine.disable-detection", false), drop_invalid, host_policies: crate::stream::Policies::load(config)?, liberal_timestamps, parser_policy, memcap_policy, ike, pop3, telnet, websocket, krb, quic: crate::quic::Settings::load(config)?, urgent: crate::urgent::Policy::load(config)?, tunnels: Default::default(), pgsql: crate::pgsql::Settings::load(config)?, rdp: crate::rdp::Settings::load(config)?, rfb: crate::rfb::Settings::load(config)?, dcerpc: crate::config::transports(config, "dcerpc")?, nfs: [crate::nfs::Registration::load(config, false, midstream)?, crate::nfs::Registration::load(config, true, midstream)?], ldap: crate::ldap::Settings::load(config)?, enip: [crate::enip::Settings::load_for(config, false)?, crate::enip::Settings::load_for(config, true)?], modbus: crate::modbus::Settings::load(config)?, dnp3: crate::dnp3::Settings::load(config)?, template: crate::template::Settings::load(config)?, imap: crate::imap::Settings::load(config)?, datagram, llmnr, mdns, teredo: crate::decode::Teredo::load(config)?, overlay: crate::overlay::Settings::load(config)?, alert_limit, depth, stream_cap, midstream_policy: Default::default(), sample_checksums: false, ignore_checksums: false, ips, inspect_encrypted, bypass_tls, http_profiles, max_layers, defrag, single, replay_queues: 0, scheduler, guess_tx, chunk, thresholds, bypass_depth, bypass_ssh, ftp: crate::ftp::Settings::load(config)?, smb_enabled: enabled("smb"), smb_settings: crate::smb::Settings::load(config)?, ftp_enabled: enabled("ftp"), tftp, mime: crate::smtp::Settings::load(config), smtp: enabled("smtp"), log_frames, mqtt_limit, dhcp: enabled("dhcp"), sip: crate::config::transports(config, "sip")?, ssh: enabled("ssh"), hassh, midstream, asynchronous, tls: enabled("tls"),
+            hash_seed, managers: Default::default(), spares: capacity.spares(), ethernet, session_policy, reassembly_policy, stream_limits: crate::stream::Limits::load(config)?, stream_memory, session_prealloc, segment_prealloc, detect_only, max_pending_packets, packet_size, max_syn, max_synack, check_overlap, raw_enabled, detection_enabled: !flag(config, "engine.disable-detection", false), drop_invalid, host_policies: crate::stream::Policies::load(config)?, liberal_timestamps, parser_policy, memcap_policy, ike, pop3, telnet, websocket, krb, quic: crate::quic::Settings::load(config)?, urgent: crate::urgent::Policy::load(config)?, tunnels: Default::default(), pgsql: crate::pgsql::Settings::load(config)?, rdp: crate::rdp::Settings::load(config)?, rfb: crate::rfb::Settings::load(config)?, dcerpc, dcerpc_settings, nfs: [crate::nfs::Registration::load(config, false, midstream)?, crate::nfs::Registration::load(config, true, midstream)?], ldap: crate::ldap::Settings::load(config)?, enip: [crate::enip::Settings::load_for(config, false)?, crate::enip::Settings::load_for(config, true)?], modbus: crate::modbus::Settings::load(config)?, dnp3: crate::dnp3::Settings::load(config)?, template: crate::template::Settings::load(config)?, imap: crate::imap::Settings::load(config)?, datagram, llmnr, mdns, teredo: crate::decode::Teredo::load(config)?, overlay: crate::overlay::Settings::load(config)?, alert_limit, depth, stream_cap, midstream_policy: Default::default(), sample_checksums: false, ignore_checksums: false, ips, inspect_encrypted, bypass_tls, http_profiles, max_layers, defrag, single, replay_queues: 0, scheduler, guess_tx, chunk, thresholds, bypass_depth, bypass_ssh, ftp: crate::ftp::Settings::load(config)?, smb_enabled: enabled("smb"), smb_settings, rpc_diagnostics, ftp_enabled: enabled("ftp"), tftp, mime: crate::smtp::Settings::load(config), smtp: enabled("smtp"), log_frames, mqtt_limit, dhcp: enabled("dhcp"), sip: crate::config::transports(config, "sip")?, ssh: enabled("ssh"), hassh, midstream, asynchronous, tls: enabled("tls"),
             disable_ja3: matches!(config.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("no" | "false" | "0")), http: enabled("http"), http2: enabled("http2"), probes, doh2: enabled("doh2"), h2_limits: crate::http2::Limits::load(config), rate, capacity, vlan, recursion, timeouts, inline, dns })
     }
 

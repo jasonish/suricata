@@ -5,7 +5,7 @@ use crate::flow::Flow;
 use crate::rules::Rule;
 use nom8::number::Endianness;
 use serde_json::{json, Value};
-use std::{collections::VecDeque, io};
+use std::{collections::{BTreeMap, VecDeque}, io};
 
 #[allow(dead_code)]
 mod wire {
@@ -32,6 +32,50 @@ const MAX_CALLS: usize = 1024;
 const MAX_CONTEXTS: usize = 64;
 const MAX_STUB: usize = 1024 * 1024;
 const MAX_BUFFER: usize = 4 * MAX_STUB;
+
+#[derive(Clone, Copy)]
+pub struct Settings {
+    max_tx: usize,
+    stub_size: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { max_tx: MAX_CALLS, stub_size: MAX_STUB }
+    }
+}
+
+impl Settings {
+    pub fn load(config: &BTreeMap<String, String>, tcp: bool, log: &mut Vec<String>) -> Self {
+        // The TCP registration reads the limits shared by both transports.
+        let mut settings = Self::default();
+        if tcp {
+            if let Some(value) = config.get("app-layer.protocols.dcerpc.max-tx") {
+                if let Ok(n) = value.parse::<usize>() {
+                    settings.max_tx = n;
+                } else {
+                    // Preserve the diagnostic from SCRegisterDcerpcParser.
+                    log.push("Error: dcerpc: Invalid value for smb.max-tx".into());
+                }
+            }
+            settings.stub_size = stub_size(config, "dcerpc", log);
+        }
+        settings
+    }
+}
+
+pub(crate) fn stub_size(config: &BTreeMap<String, String>, protocol: &str, log: &mut Vec<String>) -> usize {
+    if let Some(value) = config.get(&format!("app-layer.protocols.{protocol}.max-stub-size")) {
+        match crate::conf::get_memval(value) {
+            Ok(size) if size > 0 => return size as u32 as usize,
+            _ => {
+                let module = protocol.split('.').next().unwrap();
+                log.push(format!("Error: {module}: Invalid max-stub-size value"));
+            }
+        }
+    }
+    MAX_STUB
+}
 
 #[derive(Clone)]
 pub struct Interface {
@@ -175,10 +219,6 @@ impl Call {
         *budget += bytes.len();
     }
 
-    fn append(&mut self, dir: usize, bytes: &[u8], budget: &mut usize) {
-        self.append_limited(dir, bytes, budget, MAX_STUB);
-    }
-
     fn append_limited(&mut self, dir: usize, bytes: &[u8], budget: &mut usize, limit: usize) {
         self.fragments[dir] = self.fragments[dir].saturating_add(1);
         let stub = &mut self.stub[dir];
@@ -220,6 +260,7 @@ impl Frame {
 
 #[derive(Default)]
 pub struct State {
+    settings: Settings,
     frames: [Vec<Frame>; 2],
     updates: crate::hooks::Updates,
     parsed: Option<usize>,
@@ -250,12 +291,28 @@ impl State {
         self.calls.front()
     }
 
+    pub(crate) fn partial_first_request(&self) -> bool {
+        self.offset == [0, 0] && self.needed[0] > 0
+    }
+
     pub(crate) fn unfinished(&self) -> bool {
         self.incomplete_at_close || self.calls.iter().any(|tx| tx.complete != [true, true])
     }
 
     pub fn pending(&self, id: u32) -> Option<&Call> {
         self.calls.iter().rev().find(|tx| tx.call == id && !tx.complete[1])
+    }
+
+    // A passive ACK can finish a response before inspection runs
+    // in its direction. Move the call to the pipe's delivery queue
+    // and keep its bytes charged until that inspection completes.
+    pub(crate) fn queue_pipe_response(&mut self, id: u32) -> Option<Call> {
+        let pos = self.calls.iter().rposition(|tx| tx.call == id && tx.complete[1])?;
+        self.calls.remove(pos)
+    }
+
+    pub(crate) fn release_pipe_response(&mut self, tx: Call) {
+        self.retained -= tx.retained();
     }
 
     pub(crate) fn retire_pipe_call(&mut self, id: u32) {
@@ -277,7 +334,7 @@ impl State {
     // request body. Keep the call ID for a possible reply, with the
     // default context and no fragments exposed to stub inspection.
     pub fn incomplete_pipe_request(&mut self, id: u32) -> Option<&Call> {
-        let index = self.index(id, None, DCERPC_TYPE_REQUEST, 0)?;
+        let index = self.index(id, None, DCERPC_TYPE_REQUEST, 0, true)?;
         let tx = &mut self.calls[index];
         tx.command[0] = Some(DCERPC_TYPE_REQUEST);
         tx.complete[0] = true;
@@ -303,13 +360,25 @@ impl State {
         self.calls.iter().rev().find(|tx| tx.call == hdr.call_id)
     }
 
-    fn index(&mut self, call: u32, activity: Option<uuid::Uuid>, cmd: u8, dir: usize) -> Option<usize> {
+    fn index(&mut self, call: u32, activity: Option<uuid::Uuid>, cmd: u8, dir: usize, pipe: bool) -> Option<usize> {
         if let Some(i) = self.calls.iter().rposition(|tx| {
             tx.call == call && tx.activity == activity && !tx.complete[dir] &&
                 (tx.command[dir] == Some(cmd) || (dir == 1 &&
                  tx.command[0].is_some_and(|req| is_resp_type_for_req(req, cmd))))
         }) { return Some(i) }
-        if self.calls.len() >= MAX_CALLS { return None }
+        if pipe {
+            // Pipe transactions belong to the SMB session. Its parser
+            // retires the corresponding call with the SMB transaction.
+            if self.calls.len() >= MAX_CALLS { return None }
+        } else if self.calls.len() > self.settings.max_tx {
+            // Check before insertion, with the same strict comparison
+            // as the TCP and UDP parsers. Let inspection and logging
+            // drain the oldest unfinished pair on this delivery.
+            if let Some(old) = self.calls.iter_mut().find(|tx| tx.complete != [true; 2]) {
+                old.complete = [true; 2];
+                old.hooks.update();
+            }
+        }
         self.calls.push_back(Call { call, activity, id: self.next, ..Call::default() });
         self.next += 1;
         Some(self.calls.len() - 1)
@@ -332,7 +401,7 @@ impl State {
             return Some(());
         }
         if cmd == DCERPC_TYPE_REQUEST && body.len() < 8 { return None }
-        let i = self.index(hdr.call_id, None, cmd, dir)?;
+        let i = self.index(hdr.call_id, None, cmd, dir, smb_limit.is_some())?;
         let tx = &mut self.calls[i];
         if self.capture_payload { tx.remember(dir, data, &mut self.retained); }
         tx.hooks.update();
@@ -387,7 +456,7 @@ impl State {
                 if bytes.is_empty() && smb_limit.is_none() {
                     tx.complete[dir] = false;
                 } else {
-                    tx.append_limited(dir, bytes, &mut self.retained, smb_limit.unwrap_or(MAX_STUB));
+                    tx.append_limited(dir, bytes, &mut self.retained, smb_limit.unwrap_or(self.settings.stub_size));
                 }
             }
             DCERPC_TYPE_RESPONSE => {
@@ -396,7 +465,7 @@ impl State {
                 if let Some(limit) = smb_limit {
                     tx.append_limited(dir, body.get(8..)?, &mut self.retained, limit);
                 } else {
-                    tx.append(dir, body, &mut self.retained);
+                    tx.append_limited(dir, body, &mut self.retained, self.settings.stub_size);
                 }
             }
             _ => {}
@@ -444,13 +513,13 @@ impl State {
         let fragment = body.get(..usize::from(h.fraglen))?;
         let dir = usize::from(h.pkt_type == DCERPC_TYPE_RESPONSE);
         let activity = uuid::Uuid::from_slice(&h.activityuuid).ok()?;
-        let i = self.index(h.seqnum, Some(activity), h.pkt_type, dir)?;
+        let i = self.index(h.seqnum, Some(activity), h.pkt_type, dir, false)?;
         let tx = &mut self.calls[i];
         if self.capture_payload { tx.remember(dir, data, &mut self.retained); }
         tx.command[dir] = Some(h.pkt_type);
         tx.complete[dir] = h.flags1 & 4 == 0 || h.flags1 & 2 != 0;
         if dir == 0 { tx.opnum = Some(h.opnum); }
-        tx.append(dir, fragment, &mut self.retained);
+        tx.append_limited(dir, fragment, &mut self.retained, self.settings.stub_size);
         Some(())
     }
 
@@ -648,7 +717,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             counts.dcerpc_flows[usize::from(tcp)] += 1;
         }
         let stream_frames = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("dcerpc"));
-        Box::new(State { stopped: mode == crate::config::ParserMode::Detect,
+        Box::new(State { settings: replay.dcerpc_settings, stopped: mode == crate::config::ParserMode::Detect,
             log_frames: replay.log_frames, inline: replay.inline,
             stream_frames, frame_id: [u64::from(stream_frames); 2],
             enabled: ["hdr", "pdu", "data"].map(|k| replay.log_frames || rules.iter().any(|r| r.dcerpc_frame() == Some(k))),
@@ -927,7 +996,7 @@ mod tests {
     fn fragment_count_saturates() {
         let mut tx = Call::default();
         tx.fragments[0] = u16::MAX;
-        tx.append(0, b"end", &mut 0);
+        tx.append_limited(0, b"end", &mut 0, MAX_STUB);
         assert_eq!(tx.fragments[0], u16::MAX);
         assert_eq!(tx.stub[0], b"end");
     }
@@ -949,6 +1018,33 @@ mod tests {
     }
 
     #[test]
+    fn configured_limits_apply_to_new_calls_and_fragment_continuations() {
+        let config = BTreeMap::from([
+            ("app-layer.protocols.dcerpc.max-tx".into(), "0".into()),
+            ("app-layer.protocols.dcerpc.max-stub-size".into(), "4".into()),
+            ("app-layer.protocols.smb.dcerpc.max-stub-size".into(), "2 KiB".into()),
+        ]);
+        let mut log = Vec::new();
+        assert_eq!(Settings::load(&config, false, &mut log).max_tx, MAX_CALLS);
+        assert_eq!(stub_size(&config, "smb.dcerpc", &mut log), 2048);
+        let mut state = State { settings: Settings::load(&config, true, &mut log), ..State::default() };
+        assert!(log.is_empty());
+        let first = request(31, 1, b"abc");
+        assert_eq!(state.feed(0, &first[..16]), 0);
+        assert!(state.partial_first_request());
+        state.feed(0, &first);
+        assert!(!state.partial_first_request());
+        state.feed(0, &request(31, 2, b"def"));
+        assert_eq!(state.calls.len(), 1);
+        assert_eq!(state.calls[0].stub[0], b"abcd");
+        assert_eq!(state.calls[0].complete, [true, false]);
+        state.feed(0, &request(32, 3, b"12345"));
+        assert_eq!(state.calls[0].complete, [true, true]);
+        assert_eq!(state.calls[1].stub[0], b"1234");
+        assert_eq!(state.errors, 0);
+    }
+
+    #[test]
     fn named_pipe_fragments_strip_each_header_before_capping_the_stub() {
         for limit in [1, 5, 6, 7] {
             let mut state = State::default();
@@ -964,7 +1060,11 @@ mod tests {
             assert_eq!(state.calls[0].stub[0], b"abcdef"[..limit.min(6)]);
             assert_eq!(state.calls[0].stub[1], b"uvwxyz"[..limit.min(6)]);
             assert_eq!(state.calls[0].fragments, [2, 2]);
+            let response = state.queue_pipe_response(31).unwrap();
+            assert!(state.calls.is_empty());
             assert_eq!(state.retained, limit.min(6) * 2);
+            state.release_pipe_response(response);
+            assert_eq!(state.retained, 0);
         }
     }
 
@@ -972,14 +1072,20 @@ mod tests {
     fn stub_and_flow_limits() {
         let mut tx = Call::default();
         let mut retained = MAX_BUFFER - 2;
-        tx.append(0, b"abcd", &mut retained);
-        tx.append(1, b"efgh", &mut retained);
+        tx.append_limited(0, b"abcd", &mut retained, MAX_STUB);
+        tx.append_limited(1, b"efgh", &mut retained, MAX_STUB);
         assert_eq!(tx.stub[0], b"ab");
         assert!(tx.stub[1].is_empty());
         assert_eq!(retained, MAX_BUFFER);
         let mut state = State::default();
         for i in 0..=MAX_CALLS { state.feed(0, &request(i as u32, 3, b"abc")); }
-        assert_eq!(state.calls.len(), MAX_CALLS);
-        assert_eq!(state.retained, 3 * MAX_CALLS);
+        assert_eq!(state.calls.len(), MAX_CALLS + 1);
+        assert_eq!(state.retained, 3 * (MAX_CALLS + 1));
+        assert!(!state.calls[0].complete[1]);
+        state.feed(0, &request(MAX_CALLS as u32 + 1, 3, b"xyz"));
+        assert!(state.calls[0].complete[1]);
+        assert!(!state.calls[1].complete[1]);
+        assert_eq!(state.calls.back().unwrap().stub[0], b"xyz");
+        assert_eq!(state.errors, 0);
     }
 }

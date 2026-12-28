@@ -247,6 +247,21 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · DCE/RPC limits and directional inspection
+
+- v2605–2610. Honor the TCP and UDP transaction and stub limits, log
+  registration diagnostics in order and retain a named-pipe reply until
+  inspection in the server direction. Preserve the separate SMB limit.
+  A reset mid-fragment and an inline HTTP drop no longer count a protocol
+  with an unresolved peer.
+- v2604 matched decisions in all 20,566 window pairs with 167 counter and
+  323 record flags. v2609 matched all 1,078 SMB and RPC counter pairs and
+  fixed the six inline HTTP counter differences. Passive TCP windows and
+  record timing still need work.
+- 5,115 tests, strict Clippy, 155 startup comparisons, 173 SV cases and
+  38 added pressure pairs passed. The 64 new limit replays matched all
+  52,438 records, including seven response alerts missed by v2607.
+
 ### 2026-12-27 · SMB recovery after missing file data
 
 - v2588–2604. Keep logical file offsets across queued holes without

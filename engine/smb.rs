@@ -1099,6 +1099,7 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
         state
     });
     state.completed = None;
+    if reverse { state.pipes.inspect_responses(flow, Some(counts.packets), rules.rules, counts, output)?; }
     let dir = usize::from(reverse);
     if state.frames.is_some() {
         if let Some(peer) = flow.streams[1 - dir].as_mut() { peer.observe("smb", replay, rules.rules); }
@@ -1192,6 +1193,7 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
                 number: None, reverse: dir == 1, hooks: None })?;
         }
     }
+    state.pipes.inspect_responses(flow, None, rules.rules, counts, output)?;
     let mut packet = files::Inspection { state_event: None, flow, rules, counts, output, number: None, reverse: false, hooks: None };
     if let Some(frames) = &mut state.frames {
         frames.flush(0, &mut packet, true, state.stopped)?;
