@@ -1438,6 +1438,24 @@ pub(crate) fn payload_mask(flow: &mut Flow, reverse: bool, packet: &Packet, insp
     let stop = compressed || flow.tls.as_ref().is_some_and(|s| s.mask_payload(inspect_encrypted));
     if !stop && !flow.skip_payload { return }
     let data = !packet.payload.is_empty() && packet.header[13] & 4 == 0;
+    // With the application parser disabled, an inspected TCP window
+    // can still progress up to the ACK without a content search.
+    if flow.skip_payload && flow.ssh.as_ref().is_some_and(|s| s.detect_end) {
+        let side = &mut raw.sides[dir];
+        if let (Some(seq), Some(ack)) = (side.stream.base_seq(), flow.progress[1 - dir].last_ack()) {
+            let acknowledged = side.base + (ack.wrapping_sub(seq) as i32).max(0) as usize;
+            let ready = if raw.inline { data } else {
+                raw.triggered[dir] || matches!(flow.tcp_state, "closed" | "closing" | "close_wait" | "last_ack") ||
+                    acknowledged.saturating_sub(side.raw_progress.max(side.base)) >= side.chunk
+            };
+            if ready {
+                side.raw_progress = side.raw_progress.max(acknowledged);
+                raw.triggered[dir] = false;
+            }
+            raw.size_visible = ready;
+        }
+        return
+    }
     let ready = if raw.inline { data } else {
         (data || raw.pending(dir) || raw.delivered) &&
             (stop || raw.triggered[dir] || matches!(flow.tcp_state, "closed" | "closing" | "close_wait" | "last_ack"))

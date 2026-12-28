@@ -60,7 +60,7 @@ impl Budget {
         // Packet rules can see payload even when the TCP state handler
         // did not queue it. A reset can reopen an earlier state, but a
         // session that stays closed cannot accept more stream data.
-        if p.payload.is_empty() || flags & 4 != 0 || flow.ssh.as_ref().is_some_and(|s| s.detect_end) ||
+        if p.payload.is_empty() || flags & 4 != 0 ||
                 flow.tcp_state == "none" ||
                 flow.session.previous == Some("closed") && flow.tcp_state == "closed" ||
                 flow.tcp_state == "syn_sent" && flags & 2 == 0 ||
@@ -552,6 +552,13 @@ impl Drop for Window {
     }
 }
 
+// Track-only SSH stops the parser but leaves the active raw
+// directions attached to the TCP reassembly window.
+pub(crate) fn track_ssh(flow: &Flow, dir: usize) -> bool {
+    !flow.bypassed && !flow.session.disable_raw && flow.raw.as_ref().is_some_and(|r| r.raw_group[dir]) &&
+        flow.ssh.as_ref().is_some_and(|s| s.detect_end)
+}
+
 // Prune after inspection and alert output. Retain a partial segment
 // through its final byte and hold every segment during protocol pickup.
 pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
@@ -570,8 +577,9 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // The dropped flow can give back its descriptors on the next
     // packet. Its streaming buffer remains charged until cleanup.
     if flow.reassembly_error.is_some() && flow.action == Some(crate::rules::Action::Drop) { return }
+    let ssh_done = flow.ssh.as_ref().is_some_and(|s| s.detect_end);
     let encrypted = flow.skip_payload && flow.tls.is_some();
-    if (flow.skip_payload && !encrypted) || flow.ssh.as_ref().is_some_and(|s| s.detect_end) {
+    if flow.skip_payload && !encrypted && !ssh_done || ssh_done && !track_ssh(flow, dir) {
         flow.session.segments = None;
         return
     }
@@ -611,7 +619,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // ACK on its own cannot advance it across uncaptured bytes.
     let tail = !replay.inline && (encrypted || flow.rdp.is_some() || flow.rfb.is_some());
     if let Some(stream) = flow.streams[dir].as_ref()
-        .filter(|s| !s.stopped && !s.reached && (tail || !s.tail_only && !encrypted)) {
+        .filter(|s| !ssh_done && !s.stopped && !s.reached && (tail || !s.tail_only && !encrypted)) {
         if let Some(base) = stream.base_seq() {
             // The parser can retain a copy of an unfinished message
             // while the TCP segment descriptors are already reusable.
@@ -639,7 +647,9 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
         // The other side is released at the application cursor.
         if let Some(raw) = flow.raw.as_ref().filter(|r| r.raw_group[dir]).map(|r| &r.sides[dir]) {
             if let Some(base) = raw.stream.base_seq() {
-                let progress = if replay.inline { raw.raw_progress.saturating_sub(raw.chunk) } else { raw.base };
+                let progress = if replay.inline { raw.raw_progress.saturating_sub(raw.chunk) }
+                    else if ssh_done { raw.base.max(raw.raw_progress) }
+                    else { raw.base };
                 let keep = flow.http.as_ref().filter(|_| flow.tcp_state != "closed" && flow.app_error.is_none())
                     .map_or(0, |http| http.raw_depth(dir));
                 let cursor = base.wrapping_sub(raw.base as u32).wrapping_add(progress.saturating_sub(keep) as u32);

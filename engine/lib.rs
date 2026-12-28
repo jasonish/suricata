@@ -94,6 +94,8 @@ mod ldap;
 mod rdp;
 mod stream_size;
 mod stream_events;
+#[path = "../rust/src/encryption.rs"]
+pub mod encryption;
 #[path = "../rust/src/ssh/parser.rs"]
 pub mod ssh_parser;
 mod ssh;

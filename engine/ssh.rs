@@ -1,6 +1,7 @@
 //! Passive identification and handshake metadata. Stop parsing at NEWKEYS.
 use crate::decode::Packet;
 use crate::driver::{Replay, Sink, Stats};
+use crate::encryption::EncryptionHandling::{ENCRYPTION_HANDLING_BYPASS, ENCRYPTION_HANDLING_FULL};
 use crate::flow::Flow;
 use crate::rules::{Rule, Selection};
 use crate::ssh_parser as parser;
@@ -220,6 +221,8 @@ pub struct State {
     empty_stream: Option<usize>,
     pub parser_error: bool,
     recognized: bool,
+    full: bool,
+    eof: [bool; 2],
     pub detect_end: bool,
     pub hook_eof: bool,
     hooks: crate::hooks::Session,
@@ -251,6 +254,16 @@ impl State {
     }
 }
 
+// In full mode NEWKEYS does not end the transaction. An inline
+// closing packet can set EOF on just one side. The other direction
+// may be delivered later by the worker during shutdown.
+pub(crate) fn eof(flow: &mut Flow, dir: usize, number: Option<u64>, output: &mut impl Sink) -> io::Result<()> {
+    let Some(state) = flow.ssh.as_mut().filter(|s| s.full && s.encrypted()) else { return Ok(()) };
+    state.eof[dir] = true;
+    if state.eof[1 - dir] { flush(flow, number, output)?; }
+    Ok(())
+}
+
 pub fn flush(flow: &mut Flow, number: Option<u64>, output: &mut impl Sink) -> io::Result<()> {
     if let Some(state) = flow.ssh.as_mut() {
         if !state.logged && state.sides.iter().any(|s| !s.protocol.is_empty()) {
@@ -276,6 +289,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     state.firewall_frames.clear();
     state.policy_update = false;
     state.inline = replay.inline;
+    state.full = replay.ssh_handling == ENCRYPTION_HANDLING_FULL;
     state.log_frames = replay.log_frames;
     state.framing = state.log_frames || rules.ssh().any(|(_, r)|
         r.ssh_frame.is_some() || r.stream_frame() == Some("ssh"));
@@ -299,7 +313,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         let deferred = firewall.is_some() && !flow.firewall.accepted;
         // The synthetic log packets already see bypass counters. The
         // triggering packet is not part of the bypassed traffic.
-        if replay.bypass_ssh { flow.bypassed = true; }
+        if replay.ssh_handling == ENCRYPTION_HANDLING_BYPASS { flow.bypassed = true; }
         // In passive mode the ACK ends inspection of the peer's
         // records. Inline, the current delivery still owns its prefix.
         if !replay.inline {
@@ -355,6 +369,12 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             }
         }
         flow.app_alerts = wire;
+        if replay.ssh_handling == ENCRYPTION_HANDLING_BYPASS {
+            // The transition belongs to the wire packet. Its packet
+            // rules still run before later packets bypass the engine.
+            flow.bypassed = false;
+            flow.bypass_pending = true;
+        }
     } else {
         deliver(flow, dir, Some(counts.packets), rules, counts, output, inspection)?;
     }
@@ -363,7 +383,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     }
     // The transition to encrypted traffic delivers a stream-end packet
     // in each direction before packet detection on the wire packet.
-    if !encrypted && !replay.firewall && flow.ssh.as_ref().unwrap().encrypted() {
+    if !encrypted && !replay.firewall && flow.ssh.as_ref().unwrap().detect_end {
         for side in [1 - dir, dir] {
             if let Some(rule) = rules.ssh().map(|(_, r)| r).find(|rule| rule.ssh_protocol_pass() &&
                     rule.matches_ssh(flow, side) && inspection.host_match(rule, flow, side == 1)) {
@@ -379,6 +399,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
                 }
             }
         }
+    }
+    if replay.inline && flow.tcp_state == "closed" {
+        eof(flow, dir, Some(counts.packets), output)?;
     }
     // The passive final ACK advances both parsers only after both
     // banners arrived. A single banner waits for the peer at EOF.
@@ -668,11 +691,12 @@ fn process(flow: &mut Flow, delivery: (usize, Option<u32>, Option<u64>), rules: 
     if long_kex { output.anomaly(flow, number, (inspect != 0) ^ ack.is_some(), "ssh", "long_kex_record", 0)?; }
     if !valid && failed.is_none() { return Ok(()) }
     flow.transactions = 1;
-    if flow.ssh.as_ref().unwrap().encrypted() {
+    if flow.ssh.as_ref().is_some_and(|s| !s.full && s.encrypted()) {
         // The second NEWKEYS may first be delivered at EOF.
         flow.ssh.as_mut().unwrap().detect_end = true;
-        if !flow.ssh.as_ref().unwrap().framing && (number.is_none() || firewall.is_none() &&
-                !rules.packet_app(crate::app_proto::App::Ssh)) {
+        // During packet processing the first synthetic delivery logs
+        // the transaction after its directional packet rules have run.
+        if number.is_none() && !flow.ssh.as_ref().unwrap().framing {
             flush(flow, None, output)?;
         }
     }
@@ -683,8 +707,7 @@ fn process(flow: &mut Flow, delivery: (usize, Option<u32>, Option<u64>), rules: 
         output.anomaly(flow, number, (inspect != 0) ^ ack.is_some(), "ssh", "long_banner", 0)?;
     }
     let state = flow.ssh.as_ref().unwrap();
-    if state.failed() || state.sides.iter().all(|s| s.done) &&
-            !(state.detect_end && (state.framing || firewall.is_some())) {
+    if state.failed() || !state.encrypted() && state.sides.iter().all(|s| s.done) {
         flush(flow, number, output)?;
     }
     Ok(())

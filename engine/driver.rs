@@ -996,7 +996,7 @@ pub struct Replay<'a> {
     pub detection_enabled: bool,
     pub inspect_files: bool,
     pub chunk: [usize; 2],
-    pub bypass_ssh: bool,
+    pub ssh_handling: crate::encryption::EncryptionHandling,
     pub bypass_tls: bool,
     pub inspect_encrypted: bool,
     pub hassh: bool,
@@ -1290,6 +1290,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
                 }
                 output.raw(&flow, rule, reverse, None)?;
             }
+            if flow.ssh.is_some() { crate::ssh::eof(&mut flow, dir, None, output)?; }
             if flow.action.is_some() || flow.passive_drop { break }
         }
     }
@@ -1661,7 +1662,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let quic = policy.quic.clone();
     let dhcp = policy.dhcp;
     let sip = policy.sip;
-    let (ssh, hassh, bypass_ssh) = (policy.ssh, policy.hassh, policy.bypass_ssh);
+    let (ssh, hassh, ssh_handling) = (policy.ssh, policy.hassh, policy.ssh_handling);
     let chunk = policy.chunk;
     let disable_ja3 = policy.disable_ja3;
     let firewall_magic = [false, true].map(|reverse|
@@ -1712,7 +1713,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let live = capture.live_source();
     let waits = capture.waits_for_input();
     let tags = usage.map_or_else(crate::tag::Table::default, |shared| crate::tag::Table::new(shared.tags.clone()));
-    let replay = Replay { probes, detect_only, dcerpc, dcerpc_settings, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, ftp_failures, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_ref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, bypass_ssh, bypass_tls, inspect_encrypted, chunk, budget: &budget };
+    let replay = Replay { probes, detect_only, dcerpc, dcerpc_settings, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, ftp_failures, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_ref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, ssh_handling, bypass_tls, inspect_encrypted, chunk, budget: &budget };
     let worker = usage.is_some();
     // A worker receives explicit clock barriers from the dispatcher.
     // One packet's timestamp can jump ahead of the other queues. Only
@@ -3005,16 +3006,30 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // TLS track-only disables raw inspection but continues
                 // tracking the encrypted record stream and its ACKs.
                 let tracking = valid_transport && packet.proto == Protocol::Tcp && !flow.session.stopped[sender] &&
-                    (!flow.skip_payload || crate::tls::track_encrypted(flow, &packet, sender, &mut counts));
+                    (!flow.skip_payload || crate::stream::segments::track_ssh(flow, sender) ||
+                        crate::tls::track_encrypted(flow, &packet, sender, &mut counts));
                 let compressed = tracking && !replay.inline && !*reverse && flow.imap.is_some() &&
                     crate::imap::acknowledge_compress(flow, &packet, &replay, rules);
-                let tracking = tracking && !compressed;
+                // In passive mode the peer ACK is processed before the
+                // new segment. A sender already in the SSH session can
+                // acknowledge the peer's transition and stop reassembly
+                // before this packet needs a descriptor.
+                let ssh_ack = tracking && !replay.inline && !packet.payload.is_empty() &&
+                    replay.ssh_handling == crate::encryption::EncryptionHandling::ENCRYPTION_HANDLING_BYPASS &&
+                    packet.header[13] & 0x14 == 0x10 &&
+                    flow.ssh.as_ref().is_some_and(|s| !s.detect_end && s.sides[sender].new_keys);
+                if ssh_ack {
+                    crate::ssh::packet(flow.parser_input(), &packet, *reverse, &replay, selected, firewall, &mut counts, output,
+                        &mut Inspection::packet(&mut control.hosts, &mut alerts, rules))?;
+                }
+                let ssh_bypass = ssh_ack && flow.ssh.as_ref().is_some_and(|s| s.detect_end);
+                let tracking = tracking && !compressed && !ssh_bypass;
                 let different = normalized.is_some() ||
                     stream_events.contains(StreamEvents::REASSEMBLY_OVERLAP_DIFFERENT_DATA);
                 let insert_failed = tracking && !budget.track_segment(flow, sender,
                     &packet, limit, different, &mut counts);
                 if insert_failed { flow.progress[sender].discarded(); }
-                let packet = if insert_failed || compressed {
+                let packet = if insert_failed || compressed || ssh_bypass {
                     Packet { payload: &[], ..received }
                 } else { received };
                 if headers && tracking && !alerted_before && !inner && !packet.payload.is_empty() {
@@ -3351,8 +3366,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 replay.probes.http2.accepts(flow) && prefix.len() >= 9 && prefix[3] == 4 && prefix[5..9] == [0; 4] && prefix[0] == 0)))) {
                         crate::http2::packet(flow.parser_input(), &packet, *reverse, &replay, selected, groups, &mut counts, output)?;
                     } else if ssh && (flow.ssh.is_some() || (flow.http.is_none() && flow.tls.is_none() && (prefix.starts_with(b"SSH-") || (packet.ports.contains(&22) && !packet.payload.is_empty() && !crate::http::looks_like_http(prefix))))) {
-                        crate::ssh::packet(flow.parser_input(), &packet, *reverse, &replay, selected, firewall, &mut counts, output,
-                            &mut Inspection::packet(&mut control.hosts, &mut alerts, rules))?;
+                        if !ssh_ack {
+                            crate::ssh::packet(flow.parser_input(), &packet, *reverse, &replay, selected, firewall, &mut counts, output,
+                                &mut Inspection::packet(&mut control.hosts, &mut alerts, rules))?;
+                        }
                         if let Some(ssh) = &mut flow.ssh {
                             if std::mem::take(&mut ssh.parser_error) { parser_error = Some("ssh"); }
                         }
