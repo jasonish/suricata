@@ -832,6 +832,9 @@ impl AlertQueue {
             output.packet_anomaly(flow, counts.packets, reverse, "http",
                 "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
         }
+        if self.files.is_empty() && self.http_anomalies.is_empty() && self.http_transactions.is_empty() {
+            return Ok(())
+        }
         // Each transaction runs the file, anomaly and protocol loggers
         // in that order. A pipeline can release several transactions
         // and files from an earlier ACK in a single packet.
@@ -4258,8 +4261,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         output.anomaly(flow, Some(counts.packets), *reverse, "http", "FAILED_PROTOCOL_CHANGE", id)?;
                     }
                 }
-                crate::rdp::flush(flow, *reverse, Some(counts.packets), rules, output)?;
-                alerts.emit_app_logs(flow, rules, output, &mut counts)?;
+                // DNS and datagram events have already been delivered. The
+                // remaining deferred loggers all belong to TCP streams.
+                if flow.proto == Protocol::Tcp {
+                    crate::rdp::flush(flow, *reverse, Some(counts.packets), rules, output)?;
+                    alerts.emit_app_logs(flow, rules, output, &mut counts)?;
+                }
                 let verdict = if ips && (app_drop || drop_rule.is_some()) {
                     Some(Action::Drop)
                 } else {

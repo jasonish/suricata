@@ -123,14 +123,17 @@ impl Record {
         }
     }
 
-    #[inline]
-    fn expand(self, pair: Pair) -> Flow {
+    #[inline(always)]
+    fn init(&self, pair: Pair) -> Flow {
         let mut endpoints = pair.1;
         if self.reverse { endpoints.swap(0, 1); }
         let [(src, sp), (dst, dp)] = endpoints;
-        let mut f = Flow::init(self.id, self.public_id, self.start, Context::default(),
-            pair.0, [src.into(), dst.into()], [sp, dp]);
-        if let Some(tcp) = self.tcp { tcp.restore(&mut f); }
+        Flow::init(self.id, self.public_id, self.start, Context::default(),
+            pair.0, [src.into(), dst.into()], [sp, dp])
+    }
+
+    fn restore(self, f: &mut Flow) {
+        if let Some(tcp) = self.tcp { tcp.restore(f); }
         f.last_packet = self.last_packet;
         f.alerted = self.alerted;
         f.alert_limit = self.alert_limit;
@@ -151,6 +154,11 @@ impl Record {
         f.deadline = self.deadline;
         f.scheduled = self.scheduled;
         f.detection = self.detection;
+    }
+
+    fn expand(self, pair: Pair) -> Flow {
+        let mut f = self.init(pair);
+        self.restore(&mut f);
         f
     }
 }
@@ -334,12 +342,12 @@ impl Index {
     }
 
     #[inline]
-    fn take(&mut self, pair: Pair) -> Option<Flow> {
+    fn borrow_slot(&mut self, pair: Pair) -> Option<&mut Option<Record>> {
         if self.flows.is_empty() || (pair.0 == Protocol::Tcp && self.tcp == 0) { return None }
         let (index, _, slot) = self.flows.get_full_mut(&pair)?;
         debug_assert!(self.borrowed.is_none());
         self.borrowed = Some(index);
-        Some(slot.take().unwrap().expand(pair))
+        Some(slot)
     }
 
     pub(super) fn remove(&mut self, key: &Key) -> Option<Flow> {
@@ -457,7 +465,14 @@ impl Table {
         if self.active.as_ref() == Some(key) { return }
         self.settle();
         if let Some(pair) = Pair::from_key(key) {
-            self.pending = self.compact.take(pair);
+            debug_assert!(self.pending.is_none());
+            if let Some(slot) = self.compact.borrow_slot(pair) {
+                let record = slot.take().unwrap();
+                // Materialize directly in the worker slot. Returning a whole
+                // Flow here would copy the expanded TCP and parser state.
+                let flow = self.pending.get_or_insert_with(|| record.init(pair));
+                record.restore(flow);
+            }
             self.active = Some(*key);
         }
     }

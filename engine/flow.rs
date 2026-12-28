@@ -389,7 +389,7 @@ impl Flow {
         (0..2).any(|dir| needs_timeout(self, dir, false))
     }
 
-    #[inline]
+    #[inline(always)]
     fn init(id: u64, public_id: u64, time: DateTime<Utc>, context: Context,
             proto: Protocol, [src, dst]: [IpAddr; 2], ports: [u16; 2]) -> Self {
         Flow {
