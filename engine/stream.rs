@@ -987,7 +987,7 @@ impl RawView<'_> {
         // when the same signature occurs on both sides of a gap.
         let prior = matched.len();
         for (index, rule) in rules.stream_candidates(search, flow.ports[1], dir == 1, counts.ips, &mut scratch) {
-            if flow.transaction_passed(index) { break }
+            let hidden = flow.transaction_passed(index);
             if matched[..prior].contains(&index) { continue }
             let Some(width) = rule.inspection_width(!counts.ips) else { continue };
             overlap = overlap.max(width - 1);
@@ -1020,6 +1020,14 @@ impl RawView<'_> {
                 // ACK may carry no packet payload of its own.
                 rule.capture_packet(Some(&mut flow.vars), bytes, &mut packet);
                 matched.push(index);
+                if hidden {
+                    rule.vars.apply(&mut flow.vars);
+                    if rule.protocol_guess() {
+                        if let Some(queue) = alerts.as_deref_mut() { queue.silent(index); }
+                        else if flow.packet_guess.is_some() { flow.record_packet_guess(); }
+                    }
+                    continue
+                }
                 // Application headers select the payload to inspect.
                 // These are raw stream matches, including when an ACK
                 // first exposes bytes from an earlier packet.

@@ -138,14 +138,14 @@ def signatures(proto, predicate, companion):
         yield label, f"{action} {proto} any any -> any any ({predicate} {options} sid:1;)\n{extra}\n"
 
 
-def replay(binary, out, pcap, rules, inline):
+def replay(binary, out, pcap, rules, inline, *, loaded=2):
     rows = run_capture(binary, out, pcap, rules, inline)
     stats = [e["stats"] for e in rows if e["event_type"] == "stats"][-1]
     events = [e for e in rows if e["event_type"] != "stats"]
     assert all(e["event_type"] in ("alert", "drop", "flow", "frame") for e in events), out
     detect = stats["detect"]
     engine, = detect["engines"]
-    assert (engine["rules_loaded"], engine["rules_failed"], engine["rules_skipped"]) == (2, 0, 0), out
+    assert (engine["rules_loaded"], engine["rules_failed"], engine["rules_skipped"]) == (loaded, 0, 0), out
     del engine["last_reload"]
     return ordered(events), detect, stats.get("ips"), len(events)
 

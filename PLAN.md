@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Apply packet state before pass suppresses alerts
+
+- v2730 evaluates first-packet host checks before payload updates and
+  preserves flowbit writes even when a pass hides an alert. Generic
+  UDP payload matches can consume transaction metadata slots. The new
+  2,160 comparisons, 1,306 selected SV cases and 5,153 unit tests passed.
+  See engine/check_payload_state.py and engine/ACCEPTANCE.md.
+
 ### 2026-12-27 · Keep packet alert metadata through the inspection pass
 
 - v2725 compares ordinary FTP, FTP data, SSH, SMTP, SMB and TLS matches

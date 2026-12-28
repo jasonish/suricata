@@ -2908,6 +2908,13 @@ authorize a match. In passive mode a later
 ACK can be the first packet to establish the application protocol.
 Both scripts run passive and simulated IPS replays.
 
+Run `engine/check_payload_state.py` to check state shared by several
+packet or stream signatures. An IP-only host bit check runs before
+a payload signature changes that bit. A pass can hide a matching
+signature's alert while a later signature still sees its flowbit.
+A generic UDP payload match can name the packet's transaction when
+guessing is enabled. An IP-only rule does not take a metadata slot.
+
 Run `engine/check_protocol_payloads.py` with the same two arguments.
 It checks 26 application fixtures with stream and packet content,
 rate overrides, packet and flow actions, and a companion rule. The

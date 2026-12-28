@@ -35,7 +35,7 @@ FILTERS = {
 }
 
 
-def compare_rules(reference, native, folder, capture, proto, text, directives, *, limit=None):
+def compare_rules(reference, native, folder, capture, proto, text, directives, *, limit=None, loaded=2):
     name = folder.name
     folder.mkdir()
     settings = CONFIG.replace("VERDICT", "yes")
@@ -52,7 +52,7 @@ def compare_rules(reference, native, folder, capture, proto, text, directives, *
     rules = folder / f"{proto.partition(':')[0]}.rules"
     rules.write_text(text)
     for inline in (False, True):
-        a, b = (replay(binary, folder / f"{int(inline)}-{side}", capture, rules, inline)
+        a, b = (replay(binary, folder / f"{int(inline)}-{side}", capture, rules, inline, loaded=loaded)
                 for side, binary in (("reference", reference), ("rust", native)))
         log = (folder / f"{int(inline)}-rust" / "log").read_text()
         assert "Error loading threshold configuration" not in log, name

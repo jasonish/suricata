@@ -5381,3 +5381,25 @@ test verifies that a deferred reply stays charged exactly until packet
 completion. All 5,153 unit tests passed including 4,368 in the engine.
 Clippy passed with warnings denied. A separate three-rule comparison
 found missing flowbit updates when a pass hides a matching signature.
+
+### Apply packet state before pass suppresses alerts · 2026-12-27
+
+On Linux x86_64 with the same C release at 1699232e2e and SV at
+4419875ec, check_payload_state.py matched 31,802 records in 2,160
+comparisons on the optimized v2730 build. The three-rule cases combine
+a packet pass or alert, a payload state update and a reader. The UDP
+cases also combine generic packet and protocol headers with transaction
+guessing. The first IP-only host check sees state before the payload
+write. A packet pass can hide a second alert but leave its flowbit set.
+PostgreSQL retains its last transaction until both inspection cursors
+advance. FTP data uses the direction of the file transfer.
+
+The existing checks matched 4,620 stream action comparisons, 1,872
+protocol payload comparisons, 888 protocol action replays and 256,040
+ordered alerts (20,603 guessed) in 622 packet replays. The host checks
+matched 129 declarations, 680 alerts and 25 limit configurations. The
+29 selected SV groups passed 1,306 cases with no skips. An extra local
+batch entry named hostbits has no case list. Its standalone checks
+ran separately. All 5,153 tests passed, including 4,368 engine tests.
+Clippy passed with warnings denied. Logs are in target/st2730-*,
+target/mix2730-* and target/regroup2730.log.

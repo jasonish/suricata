@@ -205,7 +205,7 @@ impl Flow {
     }
 
     fn directional_guess(app: App) -> bool {
-        matches!(app, App::Dcerpc | App::Smb | App::Ftp | App::Pgsql | App::Smtp | App::Rfb)
+        matches!(app, App::Dcerpc | App::Smb | App::Ftp | App::FtpData | App::Pgsql | App::Smtp | App::Rfb)
     }
 
     pub(crate) fn prepare_packet_guess(&mut self, dir: usize, eof: bool, can_start: bool) {
@@ -292,6 +292,8 @@ impl Flow {
             Some(Transaction::Smtp(state)) => state.progress[dir] == 2,
             Some(Transaction::Ftp(tx)) => tx.finished || dir == 0,
             Some(Transaction::Pgsql(tx)) => tx.complete(dir),
+            _ if app == App::FtpData => self.transfer.as_ref().is_none_or(|tx|
+                tx.closed || tx.reverse != (dir == 1)),
             Some(Transaction::Smb(tx)) => tx[if dir == 0 { "request_done" } else { "response_done" }] == true,
             Some(Transaction::Dcerpc(tx)) => tx.complete[dir],
             Some(Transaction::DcerpcRetired(tx)) => tx.complete[dir],
@@ -302,6 +304,11 @@ impl Flow {
         cursor.eligible = cursor.inspected[dir] + 1 == count;
         cursor.inspected[dir] = count - u64::from(!complete);
         if reply_only && dir == 1 && complete { cursor.inspected[0] = count; }
+    }
+
+    pub(crate) fn inspected_transaction(&self, app: App, count: u64) -> bool {
+        self.packet_guess.as_ref().is_some_and(|cursor| cursor.app == app &&
+            cursor.inspected.iter().all(|&next| next >= count))
     }
 
     pub(crate) fn record_packet_guess(&mut self) {

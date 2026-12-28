@@ -398,12 +398,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
     });
     let dir = usize::from(reverse);
     state.guess_tx = replay.guess_tx;
-    // A reply-side ACK can complete and log the final request. Keep
-    // that single transaction until the request side has had its own
-    // packet (possibly the timeout) to associate a raw alert with it.
-    if let Some(tx) = &mut state.retired {
-        if tx.inspected || tx.tx_id != state.tx_id { state.retired = None; }
-        else if dir == 0 { tx.inspected = true; }
+    // Either side can log the final transaction. It stays available for
+    // packet alerts until both directional inspection IDs have advanced.
+    if state.retired.as_ref().is_some_and(|tx| tx.tx_id != state.tx_id ||
+            flow.inspected_transaction(crate::app_proto::App::Pgsql, tx.tx_id)) {
+        state.retired = None;
     }
     if !state.stopped && (!settings.detect_only || !state.detected) {
         let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));

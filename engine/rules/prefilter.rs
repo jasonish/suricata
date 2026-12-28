@@ -216,6 +216,7 @@ struct Scopes {
     packet_apps: std::collections::BTreeSet<crate::app_proto::App>,
     stream: [Vec<u64>; 2],
     timeout: Vec<usize>,
+    ip_hosts: Vec<usize>,
     dns: dns::Index,
     http: http::Index,
     http_frames: Vec<usize>,
@@ -235,7 +236,7 @@ impl Scopes {
     fn build(rules: &[Rule]) -> Self {
         let mask = || vec![0u64; rules.len().div_ceil(64)];
         let mut scopes = Self { packet: mask(), headers_only: mask(), after_stream: [mask(), mask()],
-            packet_apps: Default::default(), stream: [mask(), mask()], timeout: Vec::new(),
+            packet_apps: Default::default(), stream: [mask(), mask()], timeout: Vec::new(), ip_hosts: Vec::new(),
             dns: dns::Index::build(rules),
             http: http::Index::build(rules), http_frames: Vec::new(),
             smtp: Vec::new(), ftp: Vec::new(), ftp_data: Vec::new(), sip: Vec::new(),
@@ -258,6 +259,7 @@ impl Scopes {
                 if rule.inspection_width(inline == 0).is_some() { stream[word] |= flag; }
             }
             if rule.protocol_timeout() { scopes.timeout.push(rank); }
+            if rule.early_hosts() { scopes.ip_hosts.push(rank); }
             if rule.frame.is_some() || matches!(rule.stream_frame(), Some("http2" | "doh2")) {
                 scopes.h2_frames.push(rank);
             }
@@ -528,6 +530,11 @@ impl<'a> Selection<'a> {
             next += 1;
             Some((rank, rule))
         })
+    }
+
+    pub(crate) fn early_hosts(self) -> impl Iterator<Item = (usize, &'a Rule)> {
+        self.ranked(self.lookup.map(|i| i.scopes.ip_hosts.as_slice()))
+            .filter(move |(_, r)| self.lookup.is_some() || r.early_hosts())
     }
 
     pub(crate) fn http_frame_rules(self) -> impl Iterator<Item = (usize, &'a Rule)> {

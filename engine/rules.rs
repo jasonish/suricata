@@ -3005,8 +3005,12 @@ impl Rule {
     }
 
     pub fn protocol_hostbits(&self) -> bool {
-        !self.hosts.is_empty() && (self.header.ssh || self.header.dns.is_some()) &&
+        !self.app_payload && !self.hosts.is_empty() && (self.header.ssh || self.header.dns.is_some()) &&
             self.app_phase.is_none() && !self.has_app_test() && self.script.is_none()
+    }
+
+    fn early_hosts(&self) -> bool {
+        !self.hosts.is_empty() && self.once_per_direction(Protocol::Tcp)
     }
 
     pub fn ip_only_hostbits(&self) -> bool {
@@ -3378,7 +3382,7 @@ impl Rule {
                 self.ssh_frame.is_some() || self.nfs_frame.is_some() || self.smtp_frame.is_some() ||
                 self.dns_frame || self.frame.is_some() || self.filestore || self.magic_file.is_some() || self.disable_tx_log ||
                 self.bypass || !self.tx_required.is_empty() || !self.tx_set.is_empty() ||
-                !self.hosts.is_empty() || (!raw && !self.conditions.iter().all(Condition::packet_test)) {
+                (!raw && (!self.hosts.is_empty() || !self.conditions.iter().all(Condition::packet_test))) {
             return
         }
         let h = &mut self.header;
@@ -3460,7 +3464,7 @@ impl Rule {
 
     pub(crate) fn protocol_flush(&self) -> bool {
         let tcp = self.header.proto == Some(Protocol::Tcp) && !self.app_protocol() &&
-            !self.conditions.is_empty() && self.stream_events.empty() && !self.pre_stream &&
+            (!self.conditions.is_empty() || self.vars.reads_flow()) && self.stream_events.empty() && !self.pre_stream &&
             self.header.reputation.is_empty() && self.action == Action::Alert;
         (tcp || self.packet_app.is_some() || self.protocol_only() && self.header.http_version != Some(2)) &&
             (self.action == Action::Alert || !self.packet_flow_action(true)) &&

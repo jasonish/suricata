@@ -700,7 +700,7 @@ impl<'a> Inspection<'a> {
 }
 
 /// Parsers can release a message before the packet signature pass.
-/// Only build its metadata when this tenant has matching packet rules.
+/// Build its metadata for application packet rules or transaction guessing.
 pub(crate) struct PacketRules<'a> {
     pub selected: crate::rules::Selection<'a>,
     queue: &'a mut AlertQueue,
@@ -713,7 +713,7 @@ impl<'a> PacketRules<'a> {
 
     pub(crate) fn capture(&mut self, app: Application, id: u64,
                           log: impl FnOnce() -> io::Result<serde_json::Value>) -> io::Result<()> {
-        if self.selected.packet_app(app) {
+        if self.selected.packet_app(app) || self.queue.guess_tx && !self.selected.rules.is_empty() {
             self.queue.datagram = Some(DatagramTx::new(app, id, log()?));
         }
         Ok(())
@@ -741,6 +741,7 @@ pub(crate) fn tftp_metadata(tx: &crate::tftp::Request) -> serde_json::Value {
 
 pub struct AlertQueue {
     pub(crate) datagram: Option<DatagramTx>,
+    guess_tx: bool,
     limit: usize,
     items: Vec<QueuedAlert>,
     silent: Vec<QueuedAlert>,
@@ -759,7 +760,7 @@ pub struct AlertQueue {
 
 impl AlertQueue {
     pub fn new(limit: usize) -> Self {
-        Self { datagram: None, limit, items: Vec::new(), silent: Vec::new(), overflow: 0, one_direction_http: None, http_anomalies: Vec::new(), http_transactions: Vec::new(), log_tls: false, files: Vec::new(), app_drop: None, app_pass: None, passive_drop: false, dns_logs: Vec::new(), host_updates: Vec::new() }
+        Self { datagram: None, guess_tx: false, limit, items: Vec::new(), silent: Vec::new(), overflow: 0, one_direction_http: None, http_anomalies: Vec::new(), http_transactions: Vec::new(), log_tls: false, files: Vec::new(), app_drop: None, app_pass: None, passive_drop: false, dns_logs: Vec::new(), host_updates: Vec::new() }
     }
 
     fn emit_app_logs(&mut self, flow: &mut Flow, rules: &[Rule], output: &mut impl Sink, counts: &mut Stats) -> io::Result<()> {
@@ -1638,6 +1639,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let mut last = None;
     let mut received = 0;
     let mut alerts = AlertQueue::new(alert_limit);
+    alerts.guess_tx = guess_tx;
     control.ready()?;
     if live && !worker { eprintln!("Capture started"); }
     let mut schedule = crate::stats::Schedule::new(output);
@@ -2250,7 +2252,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             alerts.silent.clear();
             alerts.host_updates.clear();
             use crate::rules::StreamEvents;
-            let mut script_results = Vec::new();
+            let mut early_results = Vec::new();
             budget.take_failure();
             let mut reassembly_anomaly = None;
             let mut stream_events = StreamEvents::default();
@@ -2733,6 +2735,16 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         blocked_frame = true;
                     }
                 }
+                // IP-only rules inspect each direction once, before
+                // payload matches on the same packet change host bits.
+                if flow.packets[usize::from(*reverse)] == 1 &&
+                        matches!(packet.proto, Protocol::Tcp | Protocol::Udp) {
+                    for (rank, rule) in selected.early_hosts() {
+                        let hit = rule.matches(&packet, Some((flow, *reverse)), None) &&
+                            control.hosts.evaluate(&rule.hosts, &packet, time.timestamp_micros());
+                        early_results.push((rank, hit));
+                    }
+                }
                 // Packet-phase HTTP scripts see flow state before this packet's
                 // transaction callbacks. Keep their results for alert ordering.
                 if packet_scripts && (flow.http.as_ref().is_some_and(|h| h.detected()) || flow.http2.is_some()) {
@@ -2740,7 +2752,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         let Some(script) = rule.script.as_ref().filter(|_| rule.protocol_only()) else { continue };
                         let hit = rule.matches(&packet, Some((flow, *reverse)), None) &&
                             script.matches(rule, Some(flow), crate::lua::Event::Packet(&packet, wire));
-                        script_results.push((rank, hit));
+                        early_results.push((rank, hit));
                     }
                 }
                 // Sequence translation is local to reassembly. Firewall
@@ -2928,7 +2940,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     crate::enip::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
                 } else if udp &&
                         (flow.ldap.is_some() || ldap.detect(false, flow, packet.payload, *reverse)) {
-                    let tx = selected.packet_app(Application::Ldap).then_some(&mut alerts);
+                    let tx = (guess_tx || selected.packet_app(Application::Ldap)).then_some(&mut alerts);
                     crate::ldap::packet(flow, &packet, *reverse, &ldap, &replay, rules, &mut counts, output, tx)?;
                 } else if udp &&
                         (flow.ike.is_some() || (ike.accepts(flow) && crate::ike::probe(packet.payload))) {
@@ -2979,7 +2991,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         (flow.sip.is_some() || (flow.http.is_none() && flow.http2.is_none() && flow.ssh.is_none() &&
                             flow.tls.is_none() && flow.smtp.is_none() &&
                             patterns::sip_datagram(packet.payload, *reverse))) {
-                    let tx = selected.packet_app(Application::Sip).then_some(&mut alerts);
+                    let tx = (guess_tx || selected.packet_app(Application::Sip)).then_some(&mut alerts);
                     if !crate::sip::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, tx)? {
                         parser_error = Some("sip_udp");
                     }
@@ -3573,11 +3585,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             // A pass can be discovered after another parser has
             // finished its alert records. Apply it to those records too.
             let mut packet_pass = alerts.app_pass.filter(|_| firewall.is_none());
-            let account_pass = replay.guess_tx && packet.proto == Protocol::Tcp && firewall.is_none();
+            let account_pass = firewall.is_none() && tracked.is_some();
             for (index, rule) in selected.packet_candidates(&packet, reverse, inspection, &mut payload_candidates) {
-                // The reference attributes packet matches to a transaction
-                // before applying pass to the ranked alert queue. A later
-                // match can spend a slot even if the pass hides its alert.
+                // Evaluate later matches before applying pass to the
+                // alert queue. Their flow variables remain visible and
+                // they can still spend a transaction metadata slot.
                 let hidden = packet_pass.is_some_and(|rank| index > rank);
                 if alerts.app_pass.is_some_and(|rank| index >= rank) {
                     if !account_pass { break }
@@ -3609,7 +3621,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     continue
                 }
                 let mut values = crate::rules::ByteValues::default();
-                if let Some((_, hit)) = script_results.iter().find(|(rank, _)| *rank == index) {
+                let prior = early_results.iter().find(|(rank, _)| *rank == index);
+                if let Some((_, hit)) = prior {
                     if !hit { continue }
                 } else {
                     if !(rule.matches_with_bytes(&packet, state, None, &mut values, Some((&wire, &packet_vars))) || rule.link_matches(wire, false)) { continue }
@@ -3618,13 +3631,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 crate::lua::Event::Packet(&packet, wire), Some(&values)) { continue }
                     }
                 }
-                if !control.hosts.evaluate(&rule.hosts, &packet, time.timestamp_micros()) { continue }
+                if (prior.is_none() || rule.script.is_some()) &&
+                        !control.hosts.evaluate(&rule.hosts, &packet, time.timestamp_micros()) { continue }
+                rule.capture_packet(tracked.as_mut().map(|(f, _)| &mut f.vars), packet.payload, &mut packet_vars);
                 if hidden {
-                    alerts.silent(index);
+                    if let Some((flow, _)) = &mut tracked { rule.vars.apply(&mut flow.vars); }
+                    if replay.guess_tx || packet.proto == Protocol::Udp && rule.protocol_guess() { alerts.silent(index); }
                     continue
                 }
                 if !values.edits.is_empty() { edits.extend(values.edits); }
-                rule.capture_packet(tracked.as_mut().map(|(f, _)| &mut f.vars), packet.payload, &mut packet_vars);
                 let state = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
                 let stream = state.is_some_and(|(flow, _)| packet.proto == Protocol::Tcp && flow.packet_established());
                 let decision = if state.is_some() { rule.decide(state, &mut counts) }
@@ -3754,19 +3769,22 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let protocol = rule.packet_protocol();
                 let mut datagram = None;
                 if matches!(source, AlertSource::Packet | AlertSource::Raw | AlertSource::Silent) {
-                    let guess = replay.guess_tx || packet.proto == Protocol::Udp &&
+                    // An IP-only alert was decided before the parser
+                    // identified this packet's application transaction.
+                    let eligible = replay.guess_tx && !rule.once_per_direction(packet.proto);
+                    let guess = eligible || packet.proto == Protocol::Udp &&
                         matches!(protocol, Some(Application::Nfs | Application::Enip));
                     if guess && (source != AlertSource::Raw || rule.protocol_guess()) {
                         if let Some((flow, _)) = &mut tracked { flow.record_packet_guess(); }
                     }
                     if packet.proto == Protocol::Udp && alerts.datagram.is_none() {
                         if let [(id, msg, _)] = alerts.dns_logs.as_slice() {
-                            if protocol == Some(Application::dns(msg.kind)) {
+                            if eligible || protocol == Some(Application::dns(msg.kind)) {
                                 alerts.datagram = Some(msg.packet_tx(*id));
                             }
                         }
                     }
-                    datagram = alerts.datagram.as_mut().filter(|tx| protocol == Some(tx.app)).map(|tx| {
+                    datagram = alerts.datagram.as_mut().filter(|tx| eligible || protocol == Some(tx.app)).map(|tx| {
                         tx.alerts = tx.alerts.saturating_add(1);
                         &*tx
                     });
