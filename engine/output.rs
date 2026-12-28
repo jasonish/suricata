@@ -517,7 +517,7 @@ impl Sink for Outputs<'_> {
     dispatch!(packet_vars, flow: &Flow, reverse: bool, number: Option<u64>, vars: &crate::variables::PacketVars);
     dispatch!(raw, flow: &Flow, rule: &Rule, reverse: bool, number: Option<crate::stream::Trigger<'_>>);
     dispatch!(icmp_anomaly, flow: Option<&Flow>, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire, name: &str);
-    dispatch!(firewall_decode_drop, item: crate::decoder_events::Wire<'_>);
+    dispatch!(firewall_decode_drop, item: crate::firewall::LinkDrop<'_>);
     dispatch!(decoder, item: crate::decoder_events::Event<'_>);
     dispatch!(tagged, flow: &Flow, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire);
     dispatch!(wire_anomaly, flow: &Flow, wire: crate::decoder_events::Wire, reverse: bool, kind: &str, name: &str);
@@ -828,6 +828,10 @@ impl Lines {
         if let Some((src, dst, proto)) = event.endpoints() {
             return self.write(wire.time, rule, drop, &proto, [src, dst], [0; 2])
         }
+        self.raw(wire, rule, drop)
+    }
+
+    fn raw(&mut self, wire: crate::decoder_events::Wire, rule: &Rule, drop: Option<bool>) -> io::Result<()> {
         let mut line = self.start(wire.time, rule, drop)?;
         write!(line, " [**] [Raw pkt: ")?;
         // The syslog decoder uses separate 512 and 65 byte C buffers
@@ -890,6 +894,15 @@ impl Sink for Text {
     fn shutdown_cursor(&mut self, number: Option<u64>) -> io::Result<()> {
         if let Self::Debug(writer) = self { writer.cursor = number; }
         Ok(())
+    }
+
+    fn arp(&mut self, item: crate::arp::Event<'_>) -> io::Result<()> {
+        let (Self::Lines(writer), Some(rule)) = (self, item.rule) else { return Ok(()) };
+        let mut wire = item.wire;
+        if item.context.tunnel.is_some() || item.context.gre.is_some() { wire.number = 0; }
+        let drop = item.firewall_drop.map_or_else(|| (rule.action == Action::Drop).then_some(writer.ips),
+            |blocked| blocked.then_some(true));
+        writer.raw(wire, rule, drop)
     }
 
     fn decoder(&mut self, event: crate::decoder_events::Event<'_>) -> io::Result<()> {

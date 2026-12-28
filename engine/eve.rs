@@ -166,12 +166,8 @@ impl Flow {
             event["timestamp"] = json!(self.timeout_timestamp());
         } else if self.context.overlay.is_some() {
             overlay_metadata(&mut event, self.context, number.filter(|_| rule.is_some()), compress);
-        } else if let (Some(_), Some((src, dst))) = (self.context.gre, self.context.tunnel) {
-            event["pkt_src"] = json!("gre tunnel");
-            if let Some(number) = number.filter(|_| rule.is_some()) {
-                event["tunnel"] = json!({"src_ip":format_ip(src, compress), "dest_ip":format_ip(dst, compress),
-                    "src_port":0, "dest_port":0, "proto":"GRE", "depth":1, "pcap_cnt":number, "pkt_src":"wire/pcap"});
-            }
+        } else if self.context.gre.is_some() {
+            gre_metadata(&mut event, self.context, number.filter(|_| rule.is_some()), compress);
         } else if self.context.ip_depth != 0 && number.is_some() {
             ip_tunnel_metadata(&mut event, self.context, number.filter(|_| rule.is_some()), reverse, compress);
         } else if let Some(number) = number {
@@ -399,6 +395,14 @@ fn ip_tunnel_metadata(event: &mut Value, context: crate::decode::Context, number
 fn flow_macs(flow: &Flow, dir: usize) -> Value {
     let addresses = |i| flow.mac_addresses(i).map(|a| mac(a)).collect::<Vec<_>>();
     json!({"src_macs":addresses(dir), "dest_macs":addresses(1 - dir)})
+}
+
+fn gre_metadata(event: &mut Value, context: crate::decode::Context, number: Option<u64>, compress: bool) {
+    event["pkt_src"] = json!("gre tunnel");
+    if let (Some(number), Some((src, dst))) = (number, context.tunnel) {
+        event["tunnel"] = json!({"src_ip":format_ip(src, compress), "dest_ip":format_ip(dst, compress),
+            "src_port":0, "dest_port":0, "proto":"GRE", "depth":1, "pcap_cnt":number, "pkt_src":"wire/pcap"});
+    }
 }
 
 fn overlay_metadata(event: &mut Value, context: crate::decode::Context, number: Option<u64>, compress: bool) {
@@ -1981,10 +1985,19 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         self.write_event(&mut event)
     }
 
-    fn firewall_decode_drop(&mut self, wire: crate::decoder_events::Wire<'_>) -> io::Result<()> {
+    fn firewall_decode_drop(&mut self, item: crate::firewall::LinkDrop<'_>) -> io::Result<()> {
         if !self.drops { return Ok(()) }
+        let crate::firewall::LinkDrop { wire, context, reason, rule } = item;
         let mut event = json!({"event_type":"drop", "timestamp":capture_time(wire.time, wire.ingress.timestamp_carry),
-            "pcap_cnt":wire.number, "pkt_src":"wire/pcap", "drop":{"reason":"firewall default packet policy"}});
+            "pkt_src":"wire/pcap", "drop":{"reason":reason}});
+        if context.gre.is_some() { event["pkt_src"] = json!("gre tunnel"); }
+        else if context.overlay.is_some() { overlay_metadata(&mut event, context, None, self.compress_ipv6); }
+        else { event["pcap_cnt"] = json!(wire.number); }
+        if context.gre.is_none() && !context.vlan().is_empty() { event["vlan"] = json!(context.vlan()); }
+        if let Some(rule) = rule.filter(|_| self.drop_alerts) {
+            event["alert"] = signature(rule, true, &event);
+            event["alert"]["engine"] = json!("fw");
+        }
         if self.drop_verdict { event["verdict"] = json!({"action":"drop"}); }
         self.write_event(&mut event)
     }
@@ -2384,14 +2397,17 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if item.context.overlay.is_some() {
             overlay_metadata(&mut event, item.context, item.rule.map(|_| wire.number), self.compress_ipv6);
         } else if item.context.gre.is_some() {
-            event["pkt_src"] = json!("gre tunnel");
+            gre_metadata(&mut event, item.context, item.rule.map(|_| wire.number), self.compress_ipv6);
         } else {
             event["pcap_cnt"] = json!(wire.number);
         }
         if item.context.gre.is_none() && !item.context.vlan().is_empty() { event["vlan"] = json!(item.context.vlan()); }
         if let Some(rule) = item.rule {
             event["event_type"] = json!("alert");
-            event["alert"] = signature(rule, false, &event);
+            event["alert"] = signature(rule, item.firewall_drop.unwrap_or(false), &event);
+            if self.firewall {
+                event["alert"]["engine"] = json!(if item.firewall_drop.is_some() { "fw" } else { "td" });
+            }
             if self.packet { packet_info(&mut event, wire.link, wire.frame); }
         } else {
             event["event_type"] = json!("arp");
@@ -3271,10 +3287,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if p.context.overlay.is_some() {
             overlay_metadata(&mut event, p.context, Some(number), self.compress_ipv6);
             if self.packet { event["packet_info"] = json!({"linktype":12,"linktype_name":"RAW"}); }
-        } else if let (Some(gre), Some((src, dst))) = (p.context.gre, p.context.tunnel) {
-            event["pkt_src"] = json!(if reassembled { "defrag" } else { "gre tunnel" });
-            event["tunnel"] = json!({"src_ip":format_ip(src, self.compress_ipv6), "dest_ip":format_ip(dst, self.compress_ipv6),
-                "src_port":0, "dest_port":0, "proto":"GRE", "depth":1, "pcap_cnt":number, "pkt_src":"wire/pcap"});
+        } else if let Some(gre) = p.context.gre {
+            gre_metadata(&mut event, p.context, Some(number), self.compress_ipv6);
+            if reassembled { event["pkt_src"] = json!("defrag"); }
             if self.packet && gre.link != 1 {
                 event["packet_info"] = json!({"linktype":12, "linktype_name":"RAW"});
             }
@@ -3580,7 +3595,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 event["tx_id"] = json!(0);
                 event["tx_guessed"] = json!(true);
             }
-            if drop.reason.is_some_and(|reason| reason.starts_with("firewall")) &&
+            if drop.reason.is_some_and(|reason| reason.starts_with("firewall") ||
+                    reason == "tunnel packet drop" && self.firewall) &&
                     !drop.tracked.is_some_and(|(flow, _)| flow.firewall.td_drop_reason.is_some()) {
                 event["alert"]["engine"] = json!("fw");
             }
@@ -3622,7 +3638,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event["app_proto_orig"] = json!("http");
             event["app_proto"] = json!("failed");
         }
-        if flow.proto == Protocol::Udp && flow.transactions == 0 {
+        if flow.proto == Protocol::Udp && flow.transactions == 0 && !flow.firewall.skipped_udp_probe {
             event["app_proto"] = json!("failed");
         }
         if flow.transactions == 0 && flow.http.as_ref().is_some_and(|s| s.detected()) {

@@ -5851,3 +5851,28 @@ when the filter was combined with default application policies.
   target/focus2859-message_hooks.log and target/regroup2859.log.
   A wider sip-method capture also exposed missing ARP default packet
   verdicts. Handle link-layer policies and tunnel counters separately.
+
+### Inspect ARP and preserve pre-flow carrier verdicts · 2026-12-28
+
+- v2865 against C 1699232e2e and SV 4419875ec, same Linux release
+  configuration. The new paired test compares policy analysis, alerts,
+  ARP and drop records, flow associations, both verdict counters and
+  byte-exact fast and alert-debug logs. It includes bare, VLAN, GRE,
+  VXLAN and mixed ARP/ICMP traffic plus IPv6, UDP and TCP controls.
+  138 profiles matched 1,417 events and 401,374 log bytes. See
+  target/firelog2865-link_firewall.log.
+- Message tests matched 304 declarations including 191 errors, 538
+  policies, 21,324 events and 35,270,001 log bytes. The independent
+  logger tests matched 60 debug/fast pairs and 70 alert syslog pairs.
+  target/regroup2865.log has 1,028 passes and no skips. For decoder,
+  link, link-events, tunnels, analysis and policies use the dedicated
+  comparisons in compare.py. They passed. The packet group passed all
+  137 SV assertions with 97 application counter pairs. Of 134 paired
+  EVE outputs 11 differed in an extra strict full-record check (128,613
+  records), including flow clocks and the distinct-port alert association.
+  Continue the stock scheduling and record survey for these.
+- Separate clean f8d7e53bf6 comparison, target/paired2840.log, completed
+  with 188 SV invocations, 3,073 cases each side, no failures or skips
+  and all focused checks through the 56-row feature inventory (36
+  parsers, 94 lists and 134 focused checks), 401 hook declarations,
+  431 keyword definitions and 61 runmode lines.

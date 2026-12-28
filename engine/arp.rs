@@ -12,6 +12,7 @@ pub struct Event<'a> {
     pub wire: Wire<'a>,
     pub context: Context,
     pub rule: Option<&'a Rule>,
+    pub firewall_drop: Option<bool>,
     pub opcode: &'static str,
     pub source: Ipv4Addr,
     pub target: Ipv4Addr,
@@ -38,7 +39,8 @@ fn opcode(data: &[u8]) -> Result<&'static str, &'static str> {
     }
 }
 
-pub fn inspect(wire: Wire<'_>, context: Context, data: &[u8], rules: &[Rule],
+#[allow(clippy::too_many_arguments)]
+pub fn inspect(wire: Wire<'_>, context: Context, data: &[u8], rules: &[Rule], firewall: Option<&crate::firewall::Firewall>,
                alert_limit: usize, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
     counts.arp += 1;
     let opcode = match opcode(data) {
@@ -50,11 +52,18 @@ pub fn inspect(wire: Wire<'_>, context: Context, data: &[u8], rules: &[Rule],
         }
     };
     let event = Event {
-        wire, context, opcode, rule: None,
+        wire, context, opcode, rule: None, firewall_drop: None,
         source_mac: &data[8..14], target_mac: &data[18..24],
         source: Ipv4Addr::from(<[u8; 4]>::try_from(&data[14..18]).unwrap()),
         target: Ipv4Addr::from(<[u8; 4]>::try_from(&data[24..28]).unwrap()),
     };
+    if let Some(fw) = firewall {
+        let (blocked, pass) = fw.arp(event, counts, output)?;
+        if blocked || pass {
+            output.arp(event)?;
+            return Ok(blocked)
+        }
+    }
     for rule in rules {
         if !rule.link_matches(wire, true, &[]) || rule.script.as_ref().is_some_and(|s|
             !s.matches(rule, None, crate::lua::Event::Link(wire))) || rule.noalert { continue }

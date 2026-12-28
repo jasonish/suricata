@@ -319,7 +319,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
     let mut blocked = false;
     if let Some(fw) = firewall.filter(|_| !ready.is_empty()) {
         flow.dns = Some(state);
-        blocked = fw.filter_message(flow, &packet, reverse, replay, counts, output)?;
+        blocked = fw.filter_message(flow, &packet, reverse, (replay, &wire), counts, output)?;
         state = flow.dns.take().unwrap();
     }
     let mut candidates = Vec::new();

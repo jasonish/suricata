@@ -509,7 +509,7 @@ impl Format {
                 counts.flow_memcap
             } else { 0 };
             let memory_drop = if matches!(memory_policy, ParserPolicy::DropPacket | ParserPolicy::DropFlow) { counts.flow_memcap } else { memory_reject };
-            let blocked = memory_drop + counts.defrag.drops + counts.reassembly_drops + counts.flow_drops + counts.rule_drops + counts.rate_drops + counts.urgent_drops + counts.stream_drops + counts.midstream_drops + counts.exception_drops + counts.app_error_drops + counts.session_drops;
+            let blocked = memory_drop + counts.tunnel_filter_drops + counts.defrag.drops + counts.reassembly_drops + counts.flow_drops + counts.rule_drops + counts.rate_drops + counts.urgent_drops + counts.stream_drops + counts.midstream_drops + counts.exception_drops + counts.app_error_drops + counts.session_drops;
             // IPS accepts local bypass traffic. Only packets bypassed
             // at the firewall level are excluded from IPS accounting.
             let bypassed = if counts.firewall != Default::default() {
@@ -524,7 +524,7 @@ impl Format {
                 "stream_midstream": counts.midstream_drops - counts.tunnel_midstream_drops,
                 "exception_policy_flow_drop": counts.exception_drops - counts.tunnel_exception_drops, "applayer_error": counts.app_error_drops,
                 "decode_error": 0, "defrag_memcap": counts.defrag.drops, "nfq_error": 0, "applayer_memcap": 0,
-                "defrag_error": 0, "capture_error": 0, "tunnel_packet_drop": counts.tunnel_stream_drops + counts.tunnel_midstream_drops + counts.tunnel_exception_drops + counts.tunnel_reassembly_drops,
+                "defrag_error": 0, "capture_error": 0, "tunnel_packet_drop": counts.tunnel_filter_drops + counts.tunnel_stream_drops + counts.tunnel_midstream_drops + counts.tunnel_exception_drops + counts.tunnel_reassembly_drops,
                 "stream_memcap": counts.session_drops,
                 "stream_urgent":counts.urgent_drops, "stream_reassembly": counts.reassembly_drops - counts.tunnel_reassembly_drops, "stream_error": counts.stream_drops - counts.tunnel_stream_drops, "threshold_detection_filter": counts.rate_drops}});
         }

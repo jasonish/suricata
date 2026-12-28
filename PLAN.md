@@ -247,6 +247,19 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Inspect ARP and preserve pre-flow carrier verdicts
+
+- v2865 applies link policies to untracked ARP and retains the inner
+  source, alerts and wire verdict for GRE and VXLAN. A pre-flow drop
+  precedes the worker clock update. Accepting rules can also enter the
+  packet group. The counters include both evaluations.
+- Added check_link_firewall.py to the paired run. All 138 profiles,
+  538 message policies, 1,028 selected SV cases, 5,181 tests and Clippy
+  passed. The fresh paired f8d7e53bf6 run also finished with both
+  executables passing 3,073 SV cases and all focused checks.
+- Follow HTTP/1 explicit and default policy ordering across partial
+  messages. Keep the wider packet survey separate from link equality.
+
 ### 2026-12-28 · Apply SIP firewall policies on UDP and TCP
 
 - v2859 hands complete SIP messages to the firewall before ordinary

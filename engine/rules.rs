@@ -2865,6 +2865,14 @@ impl Rule {
             self.header.protocols.is_empty() && self.vars.empty()
     }
 
+    /// The pre-flow group is shared by all transports. A bare protocol
+    /// selector with no endpoint or header tests has no protocol group
+    /// to narrow it, even when the packet carries no IP header.
+    pub fn wildcard_pre_flow(&self) -> bool {
+        self.ip_header_only() && self.header.ipv6.is_none() && self.header.ip_protocols.is_none() &&
+            self.header.wildcards() == [true; 4] && self.header.reputation.is_empty()
+    }
+
     pub fn link_matches(&self, wire: crate::decoder_events::Wire<'_>, arp: bool, events: &[&str]) -> bool {
         if self.tests_protocol() { return false }
         if self.header.arp { return arp && self.stream_events.empty() && self.conditions.is_empty() }

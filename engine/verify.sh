@@ -92,6 +92,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_pcap_history.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_frames.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_hooks.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_link_firewall.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_message_hooks.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_transaction_bits.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_packets.py "$reference/src/suricata" target/debug/suricata

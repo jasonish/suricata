@@ -111,7 +111,7 @@ impl Dump {
         let skipped = encrypted || flow.skip_payload || flow.quic.as_ref().is_some_and(|q| q.skip_payload);
         writeln!(self, "FLOW PAYLOAD: {}, APP_LAYER: {}", yes(skipped), yes(disabled))?;
         let id = protocol(match flow.detection.current() {
-            App::Unknown if flow.proto == Protocol::Udp => {
+            App::Unknown if flow.proto == Protocol::Udp && !flow.firewall.skipped_udp_probe => {
                 // Even a zero-length datagram completes the first probe.
                 // UDP DNS can already have a parsed transaction before
                 // the directional detector publishes its result.
@@ -286,7 +286,7 @@ impl Writer {
             group.header.header(item.time, self.pcap.then_some(item.number), "wire/pcap")?;
             group.header.network(item.packet, self.compress, item.tracked, false)?;
             group.header.packet(item.frame)?;
-            group.payload(item.packet.payload)?;
+            if item.packet.proto != crate::decode::Protocol::Gre { group.payload(item.packet.payload)?; }
         }
         let location = match item.dns {
             Some((id, _)) if item.rule.dns_frame => Location::transaction(id + 1),

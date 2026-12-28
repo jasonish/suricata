@@ -103,6 +103,7 @@ pub struct Stats {
     // A drop on a decapsulated TCP packet has its own stream event,
     // but the captured frame inherits a tunnel verdict.
     pub tunnel_stream_drops: u64,
+    pub tunnel_filter_drops: u64,
     pub tunnel_midstream_drops: u64,
     pub tunnel_exception_drops: u64,
     pub tunnel_reassembly_drops: u64,
@@ -431,7 +432,7 @@ pub trait Sink {
     fn tracked(&mut self, _: &Flow, _: bool, _: crate::decoder_events::Wire) -> io::Result<()> { Ok(()) }
     fn pcap_log(&mut self) -> Option<&mut crate::pcap_log::Logger> { None }
     fn icmp_anomaly(&mut self, _: Option<&Flow>, _: &Packet, _: crate::decoder_events::Wire, _: &str) -> io::Result<()> { Ok(()) }
-    fn firewall_decode_drop(&mut self, _: crate::decoder_events::Wire<'_>) -> io::Result<()> { Ok(()) }
+    fn firewall_decode_drop(&mut self, _: crate::firewall::LinkDrop<'_>) -> io::Result<()> { Ok(()) }
     fn decoder(&mut self, _: crate::decoder_events::Event<'_>) -> io::Result<()> { Ok(()) }
     fn tagged(&mut self, _: &Flow, _: &Packet, _: crate::decoder_events::Wire) -> io::Result<()> { Ok(()) }
     fn wire_anomaly(&mut self, flow: &Flow, wire: crate::decoder_events::Wire, reverse: bool, kind: &str, name: &str) -> io::Result<()> {
@@ -719,14 +720,14 @@ impl<'a> Inspection<'a> {
 pub(crate) struct MessagePacket<'a> {
     pub packet: &'a Packet<'a>,
     pub reverse: bool,
-    pub firewall: Option<(&'a crate::firewall::Firewall, &'a Replay<'a>)>,
+    pub firewall: Option<(&'a crate::firewall::Firewall, &'a Replay<'a>, &'a crate::decoder_events::Wire<'a>)>,
 }
 
 impl MessagePacket<'_> {
     pub fn blocked(self, flow: &mut Flow, message: crate::firewall::Message,
                    counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
-        let Some((fw, replay)) = self.firewall else { return Ok(false) };
-        if fw.filter_message(flow, self.packet, self.reverse, replay, counts, output)? {
+        let Some((fw, replay, wire)) = self.firewall else { return Ok(false) };
+        if fw.filter_message(flow, self.packet, self.reverse, (replay, wire), counts, output)? {
             return Ok(true)
         }
         fw.message(flow, self.packet, self.reverse, message, counts, output)
@@ -1866,6 +1867,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 filter.expire_bitmaps(time, &mut counts);
             }
         }
+        let before_pre_flow = clock.current;
         if !live && !worker { clock.observe(PacketTime { time, carry: ingress.timestamp_carry }); }
         counts.packets += 1;
         received += 1;
@@ -1991,11 +1993,21 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 packet
             }
             Err(event) => {
-                if let Ok((context, 0x0806, data, _)) = crate::decode::fragment_layer(link, frame) {
-                    if let Some(outer) = Packet::gre_header(link, frame) {
+                if let Ok((context, 0x0806, data, inner)) = crate::decode::fragment_layer(link, frame) {
+                    let parent = Packet::gre_header(link, frame);
+                    if let Some(outer) = parent {
                         if outer.src.is_ipv4() { counts.ipv4 += 1 } else { counts.ipv6 += 1 }
                     }
-                    blocked_frame |= crate::arp::inspect(wire, context, data, early_rules(context), alert_limit, &mut counts, output)?;
+                    let child = context.gre.map_or(wire, |gre| crate::decoder_events::Wire {
+                        frame: inner, link: gre.link, ingress: Default::default(), ..wire
+                    });
+                    let blocked = crate::arp::inspect(child, context, data, early_rules(context),
+                        control.firewall.as_ref(), alert_limit, &mut counts, output)?;
+                    blocked_frame |= blocked;
+                    inherited_drop |= blocked && parent.is_some();
+                    if counts.firewall.pre_flow_drop(counts.packets) {
+                        clock.current = before_pre_flow;
+                    }
                     continue;
                 }
                 if event.starts_with("sctp.") { counts.sctp += 1; }
@@ -2029,7 +2041,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     counts.firewall.start(counts.packets);
                     if fw.default_packet_drop() {
                         counts.firewall.block("default_packet_policy");
-                        output.firewall_decode_drop(wire)?;
+                        output.firewall_decode_drop(crate::firewall::LinkDrop { wire, context: Default::default(),
+                            reason: "firewall default packet policy", rule: None })?;
                         blocked_frame = true;
                     }
                 }
@@ -2059,6 +2072,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             }
         }
         let mut middle = None;
+        let mut arp_drop = false;
         use crate::overlay::{Kind, Payload};
         let payload = overlay.inner(&packet);
         if let Some(Payload::Unknown(kind)) = payload {
@@ -2083,7 +2097,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 context.overlay = Some(layer);
                 context.tunnel = Some((packet.src, packet.dst));
                 let child = crate::decoder_events::Wire { ingress: Default::default(), link: child_link, frame: data, ..wire };
-                blocked_frame |= crate::arp::inspect(child, context, arp, early_rules(context), alert_limit, &mut counts, output)?;
+                arp_drop = crate::arp::inspect(child, context, arp, early_rules(context),
+                    control.firewall.as_ref(), alert_limit, &mut counts, output)?;
+                blocked_frame |= arp_drop;
             }
             let child = Packet::decode_counted(child_link, data, false, max_layers, &mut counts.link);
             child.ok().map(|mut ip| {
@@ -2220,6 +2236,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             if let Some(fw) = &control.firewall {
                 if let Some(blocked) = fw.pre_flow(&packet, &wire, reassembled, &mut counts, output, rules)? {
                     blocked_frame |= blocked;
+                    // The worker publishes packet time only after the
+                    // pre-flow hook. A drop preserves its previous clock.
+                    if blocked { clock.current = before_pre_flow; }
                     continue
                 }
             }
@@ -2606,6 +2625,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                     Some(Action::Drop) => {
                         if !ips { continue }
+                        if let Some(fw) = firewall.filter(|fw| fw.has_pre_flow) {
+                            fw.pre_flow_alert(flow, &packet, *reverse, &wire, &mut counts, output)?;
+                        }
                         if flow.firewall.blocked { counts.firewall.block("flow_drop"); }
                         else { counts.flow_drops += 1; }
                         let first = !std::mem::replace(&mut flow.drop_logged[usize::from(*reverse)], true);
@@ -2616,6 +2638,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         })?;
                         trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
                             flow.firewall.blocked.then_some("firewall flow drop"))?;
+                        if firewall.is_some_and(|fw| fw.has_pre_flow) {
+                            finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
+                        }
                         continue;
                     }
                     _ => {}
@@ -2698,6 +2723,20 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
                 if let Some(fw) = firewall {
+                    if arp_drop && !inner {
+                        // The child already decided the frame. The carrier
+                        // still reaches the packet rules without a UDP probe.
+                        if flow.packets.iter().sum::<u64>() == 1 { flow.firewall.skipped_udp_probe = true; }
+                        flow.firewall.filter = crate::firewall::Filter::Carrier;
+                        if !fw.packet(flow, &packet, *reverse, Some(&wire), &mut counts, output)? {
+                            output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                                time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
+                                rule: None, first: true, tx: None, reason: Some("tunnel packet drop") })?;
+                        }
+                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
+                        continue;
+                    }
+                    flow.firewall.skipped_udp_probe = false;
                     // A parser error on an established UDP protocol is
                     // handled before the packet filter evaluates its rules.
                     if valid_transport && packet.proto == Protocol::Udp {
@@ -2731,7 +2770,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         packet.proto == Protocol::Tcp && (dns[1].accepts_midstream(flow, pickup) ||
                             llmnr[1].accepts_midstream(flow, pickup));
                     flow.firewall.filter = if late { Filter::Pending } else { Filter::Early };
-                    let denied = !late && fw.packet(flow, &packet, *reverse, &mut counts, output)?;
+                    let denied = !late && fw.packet(flow, &packet, *reverse, Some(&wire), &mut counts, output)?;
                     if denied || (!late && flow.bypassed) {
                         blocked_frame |= denied;
                         pending.bypass |= flow.bypassed;
@@ -2957,7 +2996,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 let mut parser_error = None;
                 let input = MessagePacket { packet: &packet, reverse: *reverse,
-                    firewall: firewall.map(|fw| (fw, &replay)) };
+                    firewall: firewall.map(|fw| (fw, &replay, &wire)) };
                 let mut blocked_message = false;
                 // Test the packet protocol, not the flow's. An ICMP
                 // error can be associated with a UDP or TCP flow.
@@ -3555,7 +3594,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if let Some(fw) = firewall {
                     if fw.ssh_end(flow, &captured, *reverse, &mut counts, output)? ||
                         (flow.firewall.filter == crate::firewall::Filter::Pending &&
-                            fw.packet(flow, &captured, *reverse, &mut counts, output)?) ||
+                            fw.packet(flow, &captured, *reverse, Some(&wire), &mut counts, output)?) ||
                         fw.application(flow, &captured, *reverse, &mut counts, output)? {
                         blocked_frame = true;
                         if flow.http2.is_some() {
@@ -4151,6 +4190,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let parent = Packet::gre_header(wire.link, wire.frame).or_else(||
                 crate::fragment::Piece::parse(wire.link, wire.frame).ok().map(|p| p.packet(ignore_checksum)));
             if let Some(packet) = parent {
+                if let Some(fw) = control.firewall.as_ref().filter(|fw| fw.has_pre_flow && packet.proto == Protocol::Gre) {
+                    if fw.pre_flow(&packet, &wire, false, &mut counts, output, early_rules(packet.context))?.is_some() {
+                        output.complete_packet()?;
+                        continue
+                    }
+                }
                 output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                     time, number: counts.packets, packet: &packet, tracked: None,
                     rule: None, first: true, tx: None, reason: Some("tunnel packet drop") })?;

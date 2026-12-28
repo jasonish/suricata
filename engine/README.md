@@ -1091,7 +1091,11 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   parser registry with the policy loader. Their event tests run at the
   initial hook and decoded fields at completion. Check both the hook and
   its direction with `check_message_hooks.py`.
-  Pre-flow decisions precede flow lookup.
+  Pre-flow decisions precede flow lookup and the worker clock update.
+  The Ethernet filter includes ARP on VLAN and VXLAN. A GRE child
+  carrying a bare ARP message has no inner Ethernet header. Compare the
+  child and carrier alerts, drop reasons, IPS and firewall counts with
+  `check_link_firewall.py`.
   Pre-stream drops leave TCP state untouched. HTTP/1 detection can apply
   hostbit operations up to a bypassed transaction in a pipeline. Packet
   detection order, policy inheritance and multi-transaction scheduling

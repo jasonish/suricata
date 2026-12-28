@@ -344,7 +344,7 @@ pub struct Counters {
     discarded_alerts: u64,
     drop_reason: BTreeMap<&'static str, u64>,
     #[serde(skip)]
-    frame: Option<(u64, bool)>,
+    frame: Option<(u64, Option<&'static str>)>,
 }
 
 #[derive(Default, PartialEq)]
@@ -353,6 +353,7 @@ pub(crate) enum Filter {
     Early,
     Pending,
     Inspected,
+    Carrier,
 }
 
 #[derive(Default, PartialEq)]
@@ -368,6 +369,7 @@ pub struct State {
     pub http_td_limit: Option<usize>,
     pub(crate) skip_app: bool,
     pub(crate) filter: Filter,
+    pub(crate) skipped_udp_probe: bool,
     stream_end: bool,
     pub timeout: bool,
     ssh_flushed: bool,
@@ -450,6 +452,15 @@ pub struct Event<'a> {
     pub tx: Option<usize>,
 }
 
+/// A frame without a decoded IP tuple can still hit a firewall policy.
+#[derive(Clone, Copy)]
+pub struct LinkDrop<'a> {
+    pub wire: crate::decoder_events::Wire<'a>,
+    pub context: crate::decode::Context,
+    pub reason: &'static str,
+    pub rule: Option<&'a Rule>,
+}
+
 pub struct Decision<'a> {
     policy: &'a Policy,
     rule: &'a Rule,
@@ -469,6 +480,39 @@ impl Decision<'_> {
     pub fn apply(&self, flow: &mut Flow, packet: &Packet, reverse: bool, counts: &mut Stats,
              output: &mut impl Sink) -> io::Result<bool> {
         self.apply_verdict(flow, packet, reverse, counts, output, self.policy.block)
+    }
+
+    fn log(&self, flow: &mut Flow, packet: &Packet, reverse: bool, counts: &mut Stats,
+           output: &mut impl Sink, verdict_drop: bool) -> io::Result<()> {
+        let blocked = self.policy.block;
+        if self.policy.alert {
+            // A pre-stream packet drop leaves the alert on the packet
+            // for the regular firewall detection pass. Both passes
+            // account the queue, but the output stage runs once.
+            counts.alerts += if self.hook == "packet:pre_stream" && blocked &&
+                self.policy.scope == Scope::Packet { 2 } else { 1 };
+            flow.alerted = true;
+            output.firewall(Event { flow, packet, reverse, number: (!flow.firewall.stream_end).then_some(counts.packets), rule: self.rule,
+                default: self.default, hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
+                protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
+                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() {
+                    match flow.detection.current() {
+                        App::Unknown if packet.proto == crate::decode::Protocol::Udp &&
+                            !flow.firewall.skipped_udp_probe => Some(App::Failed.name()),
+                        App::Unknown => None,
+                        app => Some(app.name()),
+                    }
+                }
+                else if flow.ssh.is_some() || packet.payload.starts_with(b"SSH-") { Some("ssh") }
+                else if flow.tls.is_some() { Some("tls") }
+                else if flow.http.is_some() { Some("http") }
+                else if !blocked && packet.proto == crate::decode::Protocol::Tcp {
+                    if packet.payload.starts_with(&[22, 3]) { Some("tls") }
+                    else if crate::http::looks_like_http(packet.payload) { Some("http") }
+                    else { None }
+                } else { None } })?;
+        }
+        Ok(())
     }
 
     fn apply_verdict(&self, flow: &mut Flow, packet: &Packet, reverse: bool, counts: &mut Stats,
@@ -493,32 +537,7 @@ impl Decision<'_> {
             if packet.context.gre.is_none() { counts.bypass_starts += 1; }
         }
         if !self.applied { self.rule.vars.apply(&mut flow.vars); }
-        if self.policy.alert {
-            // A pre-stream packet drop leaves the alert on the packet
-            // for the regular firewall detection pass. Both passes
-            // account the queue, but the output stage runs once.
-            counts.alerts += if self.hook == "packet:pre_stream" && blocked &&
-                self.policy.scope == Scope::Packet { 2 } else { 1 };
-            flow.alerted = true;
-            output.firewall(Event { flow, packet, reverse, number: (!flow.firewall.stream_end).then_some(counts.packets), rule: self.rule,
-                default: self.default, hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
-                protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
-                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() {
-                    match flow.detection.current() {
-                        App::Unknown if packet.proto == crate::decode::Protocol::Udp => Some(App::Failed.name()),
-                        App::Unknown => None,
-                        app => Some(app.name()),
-                    }
-                }
-                else if flow.ssh.is_some() || packet.payload.starts_with(b"SSH-") { Some("ssh") }
-                else if flow.tls.is_some() { Some("tls") }
-                else if flow.http.is_some() { Some("http") }
-                else if !blocked && packet.proto == crate::decode::Protocol::Tcp {
-                    if packet.payload.starts_with(&[22, 3]) { Some("tls") }
-                    else if crate::http::looks_like_http(packet.payload) { Some("http") }
-                    else { None }
-                } else { None } })?;
-        }
+        self.log(flow, packet, reverse, counts, output, verdict_drop)?;
         if blocked && !flow.firewall.timeout {
             if self.policy.scope == Scope::Flow {
                 crate::ssh::flush(flow, Some(counts.packets), output)?;
@@ -530,6 +549,7 @@ impl Decision<'_> {
                 (true, None) => ("firewall default packet policy", "default_packet_policy"),
                 (true, Some(_)) => ("firewall default app policy", "default_app_policy"),
             }};
+            let reason = if flow.firewall.filter == Filter::Carrier { "tunnel packet drop" } else { reason };
             flow.firewall.hook_drop_reason = Some(reason);
             counts.firewall.decide(counter, self.policy.reject.is_some());
             let first = self.policy.scope == Scope::Flow && !std::mem::replace(&mut flow.drop_logged[usize::from(reverse)], true);
@@ -546,10 +566,19 @@ impl Counters {
 
     pub fn block(&mut self, reason: &'static str) { self.decide(reason, false); }
 
+    fn mark_blocked(&mut self, reason: &'static str) -> bool {
+        let Some((_, blocked)) = &mut self.frame else { return false };
+        if blocked.is_some() { return false }
+        *blocked = Some(reason);
+        true
+    }
+
+    pub fn pre_flow_drop(&self, number: u64) -> bool {
+        self.frame == Some((number, Some("pre_flow_hook")))
+    }
+
     pub fn decide(&mut self, reason: &'static str, reject: bool) {
-        let Some((_, blocked)) = &mut self.frame else { return };
-        if *blocked { return }
-        *blocked = true;
+        if !self.mark_blocked(reason) { return }
         self.accepted -= 1;
         if reject { self.rejected += 1; } else { self.blocked += 1; }
         *self.drop_reason.entry(reason).or_default() += 1;
@@ -559,7 +588,7 @@ impl Counters {
         // Tunnels can evaluate both the child and its carrier. Capture
         // statistics have one final verdict per wire packet.
         if self.frame.is_some_and(|(previous, _)| previous == number) { return }
-        self.frame = Some((number, false));
+        self.frame = Some((number, None));
         if self.drop_reason.is_empty() {
             for name in ["rules", "flow_drop", "pre_stream_hook", "pre_flow_hook", "default_packet_policy", "default_app_policy"] {
                 self.drop_reason.insert(name, 0);
@@ -768,7 +797,7 @@ impl Firewall {
         }
         let default_rule = |name, sid| Rule::compile(&format!(
             "alert ip any any -> any any (msg:\"SURICATA FW default {name} policy\"; sid:{sid}; rev:1;)"), config);
-        let after_detection = packet.alert || entries.iter().any(|entry|
+        let after_detection = packet.alert || packet.block && packet.scope == Scope::Packet || entries.iter().any(|entry|
             (matches!(entry.hook, Hook::Packet { .. }) && (entry.policy.alert || entry.rule.tests_protocol() ||
                 entry.policy.block && entry.policy.scope == Scope::Packet)) ||
             matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal |
@@ -818,11 +847,24 @@ impl Firewall {
         crate::rules::save_datasets(self.entries.iter().map(|e| &e.rule), no_random)
     }
 
+    fn pre_flow_entry(&self, packet: &Packet, wire: &crate::decoder_events::Wire) -> Option<&Entry> {
+        if !self.has_pre_flow { return None }
+        self.entries.iter().find(|e| matches!(e.hook, Hook::PreFlow) && (e.rule.wildcard_pre_flow() ||
+            e.rule.matches(packet, None, None) || e.rule.link_matches(*wire, false, &[])))
+    }
+
     pub fn pre_flow(&self, packet: &Packet, wire: &crate::decoder_events::Wire, reassembled: bool,
                     counts: &mut Stats, output: &mut impl Sink, rules: &[Rule]) -> io::Result<Option<bool>> {
-        let Some(entry) = self.entries.iter().find(|entry| matches!(entry.hook, Hook::PreFlow) &&
-            entry.rule.matches(packet, None, None)) else { return Ok(None) };
-        if entry.policy.alert {
+        if !self.has_pre_flow { return Ok(None) }
+        let carrier = matches!(counts.firewall.frame, Some((n, Some(_))) if n == counts.packets);
+        let entry = self.pre_flow_entry(packet, wire);
+        // A dropped child sets the parent action before pre-flow. The
+        // carrier runs the hook but never acquires a flow.
+        let blocked = entry.is_some_and(|e| e.policy.block);
+        if !carrier && !blocked && !entry.is_some_and(|e| e.rule.config_action) && packet.proto.wants_flow() {
+            return Ok(None)
+        }
+        if let Some(entry) = entry.filter(|e| e.policy.alert) {
             counts.alerts += 1;
             output.alert(crate::driver::Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                 time: wire.time, frame: wire.frame, link: wire.link, number: wire.number,
@@ -830,18 +872,55 @@ impl Firewall {
                 pre_flow: Some(("packet:pre_flow", &entry.policy.text)), packet_vars: None,
             })?;
         }
-        if entry.rule.config_action {
+        if entry.is_some_and(|e| e.rule.config_action) && !carrier {
             // Disabling tracking still leaves the packet filter and
             // stateless threat detection active for this packet.
             return self.untracked(packet, wire, reassembled, counts, output, rules).map(Some)
         }
-        if !entry.policy.block { return Ok(None) }
+        if !blocked && !carrier { return Ok(None) }
         counts.firewall.start(counts.packets);
-        counts.firewall.decide("pre_flow_hook", entry.policy.reject.is_some());
+        counts.firewall.decide("pre_flow_hook", entry.is_some_and(|e| e.policy.reject.is_some()));
         output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time: wire.time, number: wire.number, packet,
-            tracked: None, rule: Some(&entry.rule), first: true,
-            tx: None, reason: Some("firewall pre flow hook") })?;
+            tracked: None, rule: entry.filter(|e| e.policy.block).map(|e| &e.rule), first: true,
+            tx: None, reason: Some(if carrier { "tunnel packet drop" } else { "firewall pre flow hook" }) })?;
         Ok(Some(true))
+    }
+
+    pub fn arp(&self, item: crate::arp::Event, counts: &mut Stats,
+               output: &mut impl Sink) -> io::Result<(bool, bool)> {
+        counts.firewall.start(counts.packets);
+        // GRE supplies an ARP body without an inner Ethernet header.
+        let matching = |entry: &Entry| item.context.gre.is_none() && entry.rule.link_matches(item.wire, true, &[]);
+        let pre = self.entries.iter().find(|e| matches!(e.hook, Hook::PreFlow) &&
+            (matching(e) || e.rule.wildcard_pre_flow()));
+        // Non-IP rules also participate in the regular Ethernet group.
+        // A pre-flow alert remains queued for the second accounting pass.
+        let filter = self.entries.iter().find(|e| matches!(e.hook, Hook::PreFlow | Hook::Packet { first: false })
+            && matching(e));
+        if pre.is_some_and(|e| e.policy.alert && !e.policy.block) { counts.alerts += 1; }
+        let early = pre.map(|e| (&e.policy, &e.rule, "firewall pre flow hook", "pre_flow_hook"));
+        let normal = filter.map_or(
+            (&self.packet, &self.packet_alert, "firewall default packet policy", "default_packet_policy"),
+            |e| (&e.policy, &e.rule, "firewall rules", "rules"));
+        for (policy, rule, reason, counter) in early.into_iter().chain([normal]) {
+            if policy.alert {
+                counts.alerts += 1;
+                output.arp(crate::arp::Event { rule: Some(rule), firewall_drop: Some(policy.block), ..item })?;
+            }
+            if policy.block {
+                if item.context.tunnel.is_some() || item.context.gre.is_some() {
+                    // The inner verdict is charged to IPS on the wire carrier.
+                    // A second filter decision must not count the same packet.
+                    if counts.firewall.mark_blocked(counter) { counts.tunnel_filter_drops += 1; }
+                } else {
+                    counts.firewall.decide(counter, policy.reject.is_some());
+                }
+                output.firewall_decode_drop(LinkDrop { wire: item.wire, context: item.context, reason,
+                    rule: policy.alert.then_some(rule) })?;
+            }
+            if policy.block || policy.pass.is_some() { return Ok((policy.block, policy.pass.is_some())) }
+        }
+        Ok((false, false))
     }
 
     /// Stateless protocols still traverse the packet filter even when
@@ -882,22 +961,51 @@ impl Firewall {
             tx: None, default: entry.is_none() })
     }
 
-    fn packet_entry(&self, flow: &Flow, packet: &Packet, reverse: bool) -> Option<&Entry> {
+    fn packet_entry(&self, flow: &Flow, packet: &Packet, reverse: bool,
+                    wire: Option<&crate::decoder_events::Wire>) -> Option<&Entry> {
         self.entries.iter().find(|entry| {
-            let Hook::Packet { first } = entry.hook else { return false };
+            let first = match entry.hook {
+                Hook::Packet { first } => first,
+                Hook::PreFlow if !entry.rule.config_action && wire.is_some() => false,
+                _ => return false,
+            };
             (!first || flow.packets.iter().sum::<u64>() == 1) &&
-                entry.rule.matches(packet, Some((flow, reverse)), None)
+                (entry.rule.matches(packet, Some((flow, reverse)), None) ||
+                    !packet.proto.is_icmp() && wire.is_some_and(|w| entry.rule.link_matches(*w, false, &[])))
         })
     }
 
-    pub fn packet(&self, flow: &mut Flow, packet: &Packet, reverse: bool, counts: &mut Stats,
+    // A pre-flow alert survives until packet output. It sees the flow
+    // and protocol selected since the hook, including a prior flow drop.
+    pub fn pre_flow_alert(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
+                         wire: &crate::decoder_events::Wire, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let Some(e) = self.pre_flow_entry(packet, wire).filter(|e| e.policy.alert && !e.rule.config_action) else {
+            return Ok(())
+        };
+        let alerted = flow.alerted;
+        let stopped = flow.action == Some(Action::Drop);
+        if !stopped { counts.alerts += 1; }
+        Decision { applied: true, policy: &e.policy, rule: &e.rule, message: None, imap: None,
+            hook: "packet:pre_flow".into(), tx: None, default: false }
+            .log(flow, packet, reverse, counts, output, stopped)?;
+        flow.alerted = alerted;
+        Ok(())
+    }
+
+    pub fn packet(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
+                  wire: Option<&crate::decoder_events::Wire>, counts: &mut Stats,
                   output: &mut impl Sink) -> io::Result<bool> {
+        if let Some(wire) = wire.filter(|_| self.has_pre_flow) {
+            self.pre_flow_alert(flow, packet, reverse, wire, counts, output)?;
+        }
         if flow.firewall.accepted { return Ok(false) }
-        let entry = self.packet_entry(flow, packet, reverse);
+        let entry = self.packet_entry(flow, packet, reverse, wire);
         let (policy, rule) = entry.map_or((&self.packet, &self.packet_alert), |e| (&e.policy, &e.rule));
         flow.firewall.skip_app = policy.scope == Scope::Packet;
         if policy.pass.is_some() { flow.firewall.td_packet_drop = false; }
-        Decision { applied: false, policy, rule, message: None, imap: None, hook: "packet:filter".into(), tx: None, default: entry.is_none() }
+        let hook = if entry.is_some_and(|e| matches!(e.hook, Hook::PreFlow)) { "packet:pre_flow" }
+            else { "packet:filter" };
+        Decision { applied: false, policy, rule, message: None, imap: None, hook: hook.into(), tx: None, default: entry.is_none() }
             .apply_verdict(flow, packet, reverse, counts, output, policy.block || flow.firewall.td_packet_drop)
     }
 
@@ -913,7 +1021,7 @@ impl Firewall {
         // A blocked triggering packet belongs to the wire direction. Let
         // packet() apply that policy without delivering an opposite-side EOF.
         if self.after_detection &&
-                self.packet_entry(flow, packet, reverse).map_or(self.packet.block, |e| e.policy.block) {
+                self.packet_entry(flow, packet, reverse, None).map_or(self.packet.block, |e| e.policy.block) {
             return Ok(false)
         }
         flow.firewall.ssh_flushed = true;
@@ -922,10 +1030,10 @@ impl Firewall {
         end.payload = &[];
         std::mem::swap(&mut end.src, &mut end.dst);
         end.ports.swap(0, 1);
-        let blocked = self.packet(flow, &end, !reverse, counts, output)? || {
+        let blocked = self.packet(flow, &end, !reverse, None, counts, output)? || {
             end = *packet;
             end.payload = &[];
-            self.packet(flow, &end, reverse, counts, output)?
+            self.packet(flow, &end, reverse, None, counts, output)?
         };
         let mut blocked = blocked;
         if !blocked && !flow.firewall.skip_app && !flow.firewall.accepted {
@@ -948,7 +1056,7 @@ impl Firewall {
     // probe result and decide packet:filter before inspecting that
     // transaction. Packets without a transaction use the driver pass.
     pub fn filter_message(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
-                           replay: &crate::driver::Replay, counts: &mut Stats,
+                           (replay, wire): (&crate::driver::Replay, &crate::decoder_events::Wire), counts: &mut Stats,
                            output: &mut impl Sink) -> io::Result<bool> {
         if flow.firewall.filter != Filter::Pending { return Ok(false) }
         flow.firewall.filter = Filter::Inspected;
@@ -956,7 +1064,7 @@ impl Firewall {
         // A verdict can end processing before the regular TCP accounting
         // pass. Both directional probes may already have completed.
         if packet.proto == crate::decode::Protocol::Tcp { flow.detection.account_tcp(counts); }
-        self.packet(flow, packet, reverse, counts, output)
+        self.packet(flow, packet, reverse, Some(wire), counts, output)
     }
 
     pub fn message(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
@@ -1068,7 +1176,7 @@ impl Firewall {
             // The final server-side timeout can still log packet policy
             // after the transaction has reached its terminal state.
             let packet = flow.endpoint_packet(true);
-            self.packet(flow, &packet, true, counts, output)?;
+            self.packet(flow, &packet, true, None, counts, output)?;
         }
         for dir in 0..2 {
             if closed { break }
