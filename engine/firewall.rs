@@ -81,7 +81,7 @@ impl Protocol {
         Self::Message(App::Llmnr), Self::Dnp3, Self::Message(App::Snmp),
         Self::Message(App::Ntp), Self::Message(App::Dht), Self::Message(App::Dhcp),
         Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic), Self::Message(App::Sip),
-        Self::Message(App::Krb), Self::Smtp, Self::Imap,
+        Self::Message(App::Krb), Self::Message(App::Enip), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
 
@@ -241,7 +241,12 @@ impl Entry {
                     "dhcp.leasetime" | "dhcp.renewal_time" | "dhcp.rebinding_time" |
                     "ike.exchtype" | "ike.nonce_payload_length" | "ike.key_exchange_payload_length" |
                     "ike.chosen_sa_attribute" | "krb5_msg_type" | "krb5_err_code" |
-                    "krb5.ticket_encryption" => {
+                    "krb5.ticket_encryption" | "enip_command" | "cip_service" |
+                    "enip.status" | "enip.cip_status" | "enip.cip_extendedstatus" |
+                    "enip.cip_class" | "enip.cip_instance" | "enip.cip_attribute" |
+                    "enip.protocol_version" | "enip.capabilities" | "enip.device_type" |
+                    "enip.identity_status" | "enip.product_code" | "enip.revision" |
+                    "enip.vendor_id" | "enip.state" | "enip.serial" => {
                         crate::rules::log_load(config, &format!(
                             "Warning: detect-parse: keyword '{key}' has not been tested for firewall rules"))?;
                     }
@@ -317,6 +322,7 @@ impl Entry {
         let mut rule = Rule::compile_hook(&format!("alert {header} {tail}"), config, dir, analysis, catalog,
             matches!(hook, Hook::App { .. }).then_some(request))?;
         if let Hook::App { protocol, dir, index, .. } = hook {
+            ensure!(rule.enip_frame().is_none(), "unsupported ENIP frame in application policy");
             ensure!(policy.scope != Scope::Packet || crate::config::transports(config, name)?[0].enabled(),
                 "rule {} uses action scope \"packet\" for an non-UDP app hook", rule.sid);
             match protocol {
@@ -405,6 +411,10 @@ impl State {
         match &self.hooks { Some(value) => value, None => &EMPTY }
     }
 
+    pub(crate) fn accepted_transaction(&self, app: App, id: u64) -> bool {
+        self.hooks().accepted_tx == Some((Protocol::Message(app), id as usize))
+    }
+
     pub(crate) fn hooks_mut(&mut self) -> &mut Hooks {
         self.hooks.get_or_insert_with(Box::default)
     }
@@ -442,6 +452,7 @@ pub enum Message<'a> {
     Quic(u64, &'a crate::quic::Transaction),
     Sip(&'a crate::sip::Message),
     Krb(&'a crate::krb::Transaction),
+    Enip(&'a crate::enip::Transaction),
 }
 
 #[derive(Clone, Copy)]
@@ -505,7 +516,7 @@ impl Decision<'_> {
             output.firewall(Event { flow, packet, reverse, number: (!flow.firewall.stream_end).then_some(counts.packets), rule: self.rule,
                 default: self.default, hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
                 protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
-                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() || flow.krb.is_some() {
+                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() || flow.krb.is_some() || flow.enip.is_some() {
                     match flow.detection.current() {
                         App::Unknown if packet.proto == crate::decode::Protocol::Udp &&
                             !flow.firewall.skipped_udp_probe => Some(App::Failed.name()),
@@ -813,7 +824,7 @@ impl Firewall {
             (matches!(entry.hook, Hook::Packet { .. }) && (entry.policy.alert || entry.rule.tests_protocol() ||
                 entry.policy.block && entry.policy.scope == Scope::Packet)) ||
             matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal |
-                Protocol::DohStream | Protocol::Message(App::Sip | App::Krb), .. }));
+                Protocol::DohStream | Protocol::Message(App::Sip | App::Krb | App::Enip), .. }));
         let has_pre_flow = entries.iter().any(|e| matches!(e.hook, Hook::PreFlow));
         let pre_stream = entries.iter().any(|e| matches!(e.hook, Hook::PreStream)).then(||
             Policy::load(config, &["packet.pre-stream", "packet.default-policy", "default-policy"],
@@ -1098,6 +1109,7 @@ impl Firewall {
             Message::Quic(id, _) => (Protocol::Message(App::Quic), id),
             Message::Sip(tx) => (Protocol::Message(App::Sip), tx.id),
             Message::Krb(tx) => (Protocol::Message(App::Krb), tx.id),
+            Message::Enip(tx) => (Protocol::Message(App::Enip), tx.id),
         };
         let dir = usize::from(reverse);
         // DNP3 can hand off a partial application fragment. Inspect the
@@ -1121,6 +1133,7 @@ impl Firewall {
                     Message::Quic(_, tx) => entry.rule.matches_quic(flow, tx, &[]),
                     Message::Sip(tx) => entry.rule.matches_sip(flow, tx, reverse),
                     Message::Krb(tx) => entry.rule.matches_krb(flow, tx, reverse),
+                    Message::Enip(tx) => entry.rule.matches_enip(flow, tx, reverse, None),
                     Message::Dnp3(tx) => entry.rule.matches_dnp3(flow, tx),
                 }
             });

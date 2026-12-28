@@ -93,6 +93,8 @@ impl Firewall {
             for dir in 0..2 {
                 for (index, state) in protocol.names(dir).iter().enumerate() {
                     if protocol == Protocol::Dnp3 && !dnp3 && index > 0 { continue }
+                    if name == "enip" && index > 0 && matches!(config.get("app-layer.protocols.enip.enabled")
+                            .map(String::as_str), Some("no" | "false")) { continue }
                     let key = format!("{name}:{state}");
                     let matches = entries.iter().filter_map(|entry| {
                         let Hook::App { protocol: p, dir: d, index: i, prior } = entry.hook else { return None };
@@ -125,13 +127,11 @@ impl Firewall {
             for name in ["jabber", "irc", "modbus", "pgsql", "template"] {
                 register(name, &format!("{side}-started"))?;
             }
-            for name in ["smb", "dcerpc", "enip", "nfs",
+            for name in ["smb", "dcerpc", "nfs",
                          "rfb", "mqtt", "telnet", "websocket",
                          "ldap", "rdp", "pop3"] {
                 register(name, &format!("{side}-started"))?;
-                if name != "enip" || !matches!(config.get("app-layer.protocols.enip.enabled").map(String::as_str), Some("no" | "false")) {
-                    register(name, &format!("{side}-complete"))?;
-                }
+                register(name, &format!("{side}-complete"))?;
             }
         }
         let fw: Vec<_> = entries.iter().map(|e| e.source.as_str()).collect();

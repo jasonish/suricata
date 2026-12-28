@@ -4435,6 +4435,7 @@ impl Rule {
                 Condition::Dhcp(crate::dhcp::Field::Malformed | crate::dhcp::Field::Truncated) |
                 Condition::AnalysisTest("app-layer-event") => 0,
                 Condition::Ike(test) => test.progress(),
+                Condition::Enip(_) | Condition::Content(Content { buffer: Buffer::EnipName(_), .. }) |
                 Condition::Krb(crate::krb::Field::Malformed | crate::krb::Field::Weak) |
                 Condition::Nfs(_) | Condition::Content(Content { buffer: Buffer::Nfs | Buffer::NfsName, .. }) |
                 Condition::QuicEvent(_) | Condition::SipEvent(_) | Condition::FrameSize(Buffer::Sip(_), _) |

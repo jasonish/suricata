@@ -109,19 +109,24 @@ def policy(app, actions="accept:hook", phases=range(4), options=None):
     return rules
 
 
-def profiles(app):
+def profiles(app, *, tests=None, packet=True):
     for action, hook in (("accept:hook", "all"), ("drop:packet", "all"), ("drop:packet", "pre_flow")):
         yield f"{action} ip:{hook} any any -> any any (alert; sid:100;)\n", ""
     for action in ("accept:hook", "accept:tx", "accept:packet", "accept:flow", "drop:flow", "drop:packet"):
-        yield policy(app, action), ""
+        if packet or not action.endswith(":packet"):
+            yield policy(app, action), ""
     for phases in ((), (0, 2), (1, 3)):
         yield policy(app, phases=phases), ""
     for actions in (("accept:hook", "accept:tx", "accept:hook", "drop:flow"),
                     ("accept:hook", "drop:packet", "accept:hook", "accept:tx")):
-        yield policy(app, actions), ""
+        if packet or "drop:packet" not in actions:
+            yield policy(app, actions), ""
     yield policy(app, phases=(1, 3)).replace(":request_complete", ":<request_complete").replace(
         ":response_complete", ":<response_complete"), ""
-    if app == "krb5":
+    if tests is not None:
+        for options in tests:
+            yield policy(app, options=options), ""
+    elif app == "krb5":
         for options in ({1: "krb5_msg_type:10", 3: "krb5_msg_type:11"},
                         {1: "krb5_err_code:0", 3: "krb5_err_code:>0"},
                         {3: "krb5.cname; bsize:>0"}, {3: "krb5.sname; bsize:>0"},
@@ -178,13 +183,13 @@ def normalize(path, event):
         ike["payload"].sort()
 
 
-def replay(programs, root, config, rules, capture, index):
+def replay(programs, root, config, rules, capture, index, options=()):
     paths = []
     for side, prog in enumerate(programs):
         out = root / f"case{index}.{side}"
         out.mkdir()
         args = [prog, "-c", config, "-l", out, "--runmode=single", "--no-random", "--init-errors-fatal",
-                "-k", "none", "--simulate-ips", "--firewall-rules-exclusive", rules, "-r", TESTS / capture]
+                "-k", "none", "--simulate-ips", "--firewall-rules-exclusive", rules, "-r", TESTS / capture, *options]
         with (out / "log").open("wb") as log:
             subprocess.run(args, cwd=out, stdout=log, stderr=subprocess.STDOUT, timeout=60, check=True)
         paths.append(out)
@@ -227,15 +232,17 @@ def debug_config():
     return base.replace("- alert-debug:\n      enabled: no", "- alert-debug:\n      enabled: yes")
 
 
-def check_profiles(programs, root, cases, name):
+def check_profiles(programs, root, cases, name, *, options=(), logger=None):
     base = debug_config()
+    if logger:
+        base = base.replace("        - flow\n", f"        - {logger}\n        - flow\n")
     count = total = size = 0
     for capture, (source, settings) in cases:
         rules = root / f"{count}.rules"
         rules.write_text(source)
         config = root / f"{count}.yaml"
         config.write_text(base + settings)
-        records, length = replay(programs, root, config, rules, capture, count)
+        records, length = replay(programs, root, config, rules, capture, count, options)
         total += records
         size += length
         count += 1

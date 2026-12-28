@@ -55,7 +55,7 @@ mod detect {
         pub fn parse(key: &str, arg: &str) -> Result<Self> {
             let word = || detect_parse_uint::<u16>(arg).ok().context("invalid ENIP value").map(|p| p.1);
             Ok(match key {
-                "enip_command" | "enip.command" => Self::Command(detect_parse_uint_enum::<_, EnipCommand>(arg).context("invalid ENIP command")?),
+                "enip_command" => Self::Command(detect_parse_uint_enum::<_, EnipCommand>(arg).context("invalid ENIP command")?),
                 "enip.status" => Self::Status(detect_parse_uint_enum::<_, EnipStatus>(arg).context("invalid ENIP status")?),
                 "cip_service" => Self::Service(enip_parse_cip_service(arg).ok().context("invalid CIP service")?.1),
                 "enip.cip_status" => Self::CipStatus(detect_parse_uint(arg).ok().context("invalid CIP status")?.1),
@@ -146,6 +146,7 @@ pub struct Transaction {
     invalid_events: usize,
     logged: bool,
     inspected: [bool; 2],
+    accepted: bool,
     retained: usize,
 }
 
@@ -242,6 +243,7 @@ impl Frame {
 
 #[derive(Default)]
 pub struct State {
+    pending_inspection: bool,
     transactions: Vec<Transaction>,
     retired: Option<Box<Transaction>>,
     next: u64,
@@ -273,6 +275,7 @@ impl State {
     }
 
     pub(crate) fn unfinished(&self, dir: usize) -> bool {
+        if self.pending_inspection { return true }
         // The log cursor cannot pass an outstanding entry if logging
         // is disabled or a later transaction has already been freed.
         let Some(last) = self.transactions.last() else { return false };
@@ -444,8 +447,10 @@ impl State {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settings, replay: &Replay,
-              selected: crate::rules::Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &Settings, replay: &Replay,
+              selected: crate::rules::Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let crate::driver::MessagePacket { packet, reverse, .. } = input;
+    let mut blocked = false;
     let rules = selected.rules;
     let tcp = flow.proto == Protocol::Tcp;
     let mut state = flow.enip.take().unwrap_or_else(|| {
@@ -490,12 +495,28 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
             state.feed(dir, packet.payload, false);
         }
         let delivery = (counts.packets, tcp && crate::frames::closes(flow, packet), before != state.offset);
-        state.inspect(flow, reverse, Some(delivery), rules, counts, output)?;
+        if input.firewall.is_some() && state.transactions.iter().any(|tx| tx.pending(dir)) {
+            // A connection may have several outstanding requests. Carry
+            // transaction acceptance with the request until its reply.
+            let mut transactions = std::mem::take(&mut state.transactions);
+            flow.enip = Some(state);
+            for tx in transactions.iter_mut().filter(|tx| tx.pending(dir) && !tx.accepted) {
+                if input.blocked(flow, crate::firewall::Message::Enip(tx), counts, output)? {
+                    blocked = true;
+                    break
+                }
+                tx.accepted = flow.firewall.accepted_transaction(crate::app_proto::App::Enip, tx.id);
+            }
+            state = flow.enip.take().unwrap();
+            state.transactions = transactions;
+            state.pending_inspection = tcp && flow.firewall.skip_app;
+        }
+        state.inspect(flow, reverse, Some(delivery), if blocked { &[] } else { rules }, counts, output)?;
     } else if tcp {
         flow.finish_probe();
     }
     flow.enip = Some(state);
-    Ok(())
+    Ok(blocked)
 }
 
 pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
@@ -510,7 +531,9 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
 pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     // UDP teardown has no stream EOF packet to complete an unmatched
     // request or response. Completed pairs were logged on the wire.
-    if flow.proto == Protocol::Udp { return Ok(()) }
+    // A firewall flow drop also prevents stream EOF delivery. Do not
+    // manufacture an ENIP log for its unanswered request at shutdown.
+    if flow.proto == Protocol::Udp || flow.firewall.blocked { return Ok(()) }
     if let Some(mut state) = flow.enip.take() {
         if state.detect_only { flow.enip = Some(state); return Ok(()) }
         for (dir, stream) in flow.streams.iter_mut().enumerate() {

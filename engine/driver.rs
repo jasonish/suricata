@@ -3073,7 +3073,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 } else if let Some(settings) = enip.filter(|s| udp &&
                         (flow.enip.is_some() || probe && s.detect(flow, packet.payload))) {
-                    crate::enip::packet(flow, &packet, *reverse, settings, &replay, selected, &mut counts, output)?;
+                    blocked_message = crate::enip::packet(flow, input, settings, &replay, selected, &mut counts, output)?;
                 } else if udp &&
                         (flow.ldap.is_some() || probe && ldap.detect(false, flow, packet.payload, *reverse)) {
                     let tx = (guess_tx || selected.packet_app(Application::Ldap)).then_some(&mut alerts);
@@ -3211,7 +3211,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if let Some(parser) = nfs.filter(|s| s.ports.accepts(flow)) {
                         crate::nfs::packet(flow.parser_input(), &packet, *reverse, wire, parser.settings, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = enip.filter(|s| flow.enip.is_some() || s.detect(flow, prefix)) {
-                        crate::enip::packet(flow.parser_input(), &packet, *reverse, settings, &replay, selected, &mut counts, output)?;
+                        blocked_message = crate::enip::packet(flow.parser_input(), input, settings, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = modbus.as_ref().filter(|s| flow.modbus.is_some() || s.detect(flow, prefix)) {
                         if !crate::modbus::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)? {
                             parser_error = Some("modbus");
