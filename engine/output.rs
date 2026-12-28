@@ -403,6 +403,15 @@ impl<'a> Outputs<'a> {
         // Deliver flow close after the last EVE writer has seen its flow state.
         if let Some(hooks) = loggers { plugins.push(Box::new(hooks)); }
         ensure!(destinations.is_empty(), "no matching EVE output for plugin");
+        // Keep protocol registrations separate from the wider set of
+        // anomaly consumers. NFS also waits for its file transactions.
+        let tx_logs = crate::driver::TransactionLogs {
+            tls: tx_loggers.contains("tls"), dcerpc: tx_loggers.contains("dcerpc"),
+            nfs: tx_loggers.contains("nfs") || tx_loggers.contains("files"),
+            ftp_data: tx_loggers.contains("ftp_data") || tx_loggers.contains("ftp"),
+            http: tx_loggers.contains("http"), http2: tx_loggers.contains("http2"),
+            smb: tx_loggers.contains("smb"),
+        };
         // Generic transaction loggers (anomaly) run for protocols
         // registered by any destination, independent of output order.
         if anomaly {
@@ -423,11 +432,6 @@ impl<'a> Outputs<'a> {
         let payload_limit = sinks.iter().map(|s| s.payload_limit())
             .chain(plugins.iter().map(|s| s.payload_limit())).max().unwrap_or(0);
         let file_options = crate::config::outputs::FileOptions::from_config(config);
-        let with_files = |name: &str| tx_loggers.contains(name) || tx_loggers.contains("files");
-        let tx_logs = crate::driver::TransactionLogs {
-            tls: tx_loggers.contains("tls"), nfs: with_files("nfs"), http: with_files("http"),
-            smb: with_files("smb"), dcerpc: tx_loggers.contains("dcerpc"),
-        };
         let files = Files { file_options, threaded: threaded_files && plugins.is_empty(), counters: None, recyclers: None, ranges: crate::ranges::Shared::load(config)?, expectations: Default::default(), heartbeat, payload_limit, tcp_trace, alert_debug, file_logging, tx_logs, thread_stats, interface: origin.iface, interval, sinks: Arc::new(std::sync::Mutex::new(sinks)), store, packet_logger, packet_data, streaming };
         Ok(Self { files, plugins, pcap, pending: false, store_hits: 0 })
     }

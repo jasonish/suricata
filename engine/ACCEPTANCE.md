@@ -5462,3 +5462,37 @@ An additional diagnostic using a port filter on a single-flow input
 unfiltered comparisons above matched. The separate filtered check
 of 11 subsets in two mixed captures identified the last one-way
 DCE/RPC request. Keep these diagnostics outside the acceptance count.
+
+### Account for final TCP inspection and HTTP frame delivery · 2026-12-27
+
+On Linux x86_64 with reference 1699232e2e and SV 4419875ec, repeat
+check_application_shutdown.py against the optimized v2753 build.
+It matched 725,676 counter values on 126 captures across 1,484
+comparisons, including separate file and protocol outputs. The new
+check_frames.py transition cases matched 579 records in 16 comparisons
+including 468 frames and 107 frame alerts. Check both the wire packet
+and the completeness flag. Only independent timeout flows can be
+reordered. The unit tests passed 5,155 including 4,370 engine tests.
+Clippy passed with warnings denied. All 1,704 SV cases in 24 focused
+groups passed without skips. Maintenance, reporting, worker counters
+and pressure checks also passed. See target/regroup2753.log and
+target/shut2753-*.
+
+The worker diagnostic in target/retireall{2742,2753}.json fixed 76
+of 87 differences without introducing any in 3,140 comparisons. The
+remaining 11 involve imap-parser-events, output-eve-ftp-data,
+smtp-errors and smtp-bdat-bad-tail-next-mail. The last of these
+depends on transaction logging.
+
+Separately replay 42 HTTP/2 captures with the same five signature
+groups, two frame settings and two inspection modes. Use the h2 case
+list plus detect-bidir-http2-filedata-directions, http2-errorcode
+and http2-range. The profiles
+without file output matched 1,680 runs, with and without the HTTP/2
+logger. File output differed on 32 of the other 1,680 comparisons.
+These involve http2-errorcode and both detect-bidir-doh2-tc-fast-pattern
+cases. See target/retireh2all*2753.json.
+
+A separate port filter on the encapsulated connection in detect-flow-pkts
+did not finish within the five-second diagnostic limit. Compare the
+original capture without that filter in the permanent checks.

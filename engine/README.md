@@ -2899,7 +2899,11 @@ Run `engine/check_application_shutdown.py` with the C and Rust binaries.
 It holds longer flows until shutdown, compares packet, application,
 inspection and worker counters in passive and simulated IPS modes, and
 varies frame logging and directional TCP signature groups. It also
-repeats selected cases with HTTP, SMB and DCE/RPC logging enabled.
+repeats selected cases with HTTP/1, HTTP/2, FTP, SMB and DCE/RPC
+transaction logging enabled. A separate profile registers the file
+logger without those protocol loggers. On inline shutdown a bare ACK
+can finish a transfer without starting inspection on the peer. Only
+a registered transaction logger can advance the shared log cursor.
 
 An ACK can complete a transaction on the opposite stream without
 inspecting that side. This includes DCE/RPC one-way requests and SMB

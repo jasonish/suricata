@@ -308,7 +308,7 @@ impl Flow {
             (self.session.received_reset(0) || self.session.received_reset(1));
         self.ssh.is_some() && !reset_before_parse ||
             self.http.as_ref().is_some_and(|s| s.unfinished(self, dir)) ||
-            self.http2.as_ref().is_some_and(|s| s.unfinished()) ||
+            self.http2.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.mqtt.as_ref().is_some_and(|s| s.unfinished()) ||
             self.pgsql.as_ref().is_some_and(|s| s.unfinished()) ||
             self.enip.as_ref().is_some_and(|s| s.unfinished()) ||
@@ -318,7 +318,8 @@ impl Flow {
             self.nfs.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.smb.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.ftp.as_ref().is_some_and(|s| s.unfinished(dir)) ||
-            self.transfer.as_ref().is_some_and(|t| usize::from(t.reverse) == dir && t.awaits_eof(self)) ||
+            self.transfer.as_ref().is_some_and(|t| t.pending_inspection[dir] ||
+                usize::from(t.reverse) == dir && t.awaits_eof(self)) ||
             self.imap.as_ref().is_some_and(|s| s.unfinished()) ||
             self.ldap.as_ref().is_some_and(|s| s.unfinished()) ||
             self.pop3.as_ref().is_some_and(|s| s.unfinished()) ||

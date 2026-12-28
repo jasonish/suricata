@@ -397,6 +397,8 @@ pub struct TransactionLogs {
     pub http: bool,
     pub smb: bool,
     pub dcerpc: bool,
+    pub http2: bool,
+    pub ftp_data: bool,
 }
 
 pub trait Sink {
@@ -3447,6 +3449,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         packet.proto == Protocol::Udp && (flow.nfs.is_some() && selected.packet_app(Application::Nfs) ||
                             flow.enip.is_some() && selected.packet_app(Application::Enip)) {
                     flow.prepare_packet_guess(usize::from(*reverse), false, !inline || !packet.payload.is_empty());
+                }
+                if flow.http.is_some() && packet.proto == Protocol::Tcp && packet.header[13] & 4 != 0 &&
+                        flow.tcp_state == "closed" {
+                    crate::http::reset(flow, usize::from(*reverse), wire.trigger(packet.payload),
+                        selected, &mut counts, output)?;
                 }
                 if packet.proto == Protocol::Tcp && (replay.log_frames || budget.has_frame_rules()) &&
                         flow.tls.is_none() && flow.mqtt.is_none() && flow.http.is_none() && flow.sip.is_none() &&

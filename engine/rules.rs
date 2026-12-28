@@ -3935,10 +3935,7 @@ impl Rule {
         // through the next acknowledgement. Header-only rules run apart
         // from this group and do not hold the response transaction.
         if self.header.paired { return self.header.ftp && self.header.flow_matches(flow, false) }
-        !self.once_per_direction(Protocol::Tcp) && self.header.flow_matches(flow, true) &&
-            !self.ftp_bounce && !self.conditions.iter().any(|c| matches!(c,
-            Condition::Reverse(false) |
-            Condition::Content(Content { buffer: Buffer::Ftp("ftp.command" | "ftp.command_data"), .. })))
+        !self.ftp_bounce && self.tcp_group(flow.ports[1], true)
     }
 
     pub fn matches_ftp(&self, flow: &crate::flow::Flow, tx: &crate::ftp::Transaction, dir: usize) -> bool {

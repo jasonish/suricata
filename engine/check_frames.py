@@ -693,6 +693,16 @@ def sip_frames(reference, rust, root):
 
 
 def http_frames(reference, rust, root):
+    # Hold short connections through the last packet. A late reset
+    # can flush the message frame while leaving the stream incomplete.
+    # CONNECT also starts a second pair of stream frames in the tunnel.
+    transitions = ("streamsize-rst-invalid-ack", "detect-flow-pkts", "elephant-flow-toclient-only",
+                   "http2-errorcode")
+    streams = ('alert tcp any any -> any any (frame:http1.stream; bsize:>1; sid:1;)\n'
+               'alert tcp any any -> any any (frame:http2.stream; bsize:>1; sid:2;)\n')
+    paired_frames(reference, rust, root, "http", transitions,
+                  [("close-log", "", True, []), ("close-stream", streams, True, [])],
+                  ["--set", "stream.midstream=true"], per_flow=True, transactions=False)
     cases = ["imap-protocol-detection-collisions"]
     for name in ("frame", "gap", "exchange", "event"):
         path = Path(__file__).with_name(f"http-{name}-cases.txt")

@@ -471,6 +471,14 @@ pub(crate) struct FinalInspection {
 }
 
 impl FinalInspection {
+    // A bare inline ACK cannot start the peer's inspection. Until all
+    // groups have run, cleanup holds both cursors. A transaction logger
+    // can already have advanced the side that inspected the close.
+    pub(crate) fn inline_close(group: [bool; 2], seen: [bool; 2], logged: bool) -> [bool; 2] {
+        if (0..2).all(|dir| !group[dir] || seen[dir]) { return [false; 2] }
+        [0, 1].map(|dir| !logged || !group[dir] || !seen[dir])
+    }
+
     pub(crate) fn complete(rules: Selection<'_>, server: u16, dir: usize) -> Self {
         Self { peer: 1 - dir, pending: rules.pending_tcp(server, [dir == 0, dir == 1], [true; 2]) }
     }
@@ -480,6 +488,17 @@ impl FinalInspection {
     }
 
     pub(crate) fn pending(&self, dir: usize) -> bool { self.pending[dir] }
+}
+
+#[test]
+fn inline_close_waits_for_an_unseen_group() {
+    let seen = [true, false];
+    let both = [true; 2];
+    assert_eq!(FinalInspection::inline_close(both, seen, false), both);
+    assert_eq!(FinalInspection::inline_close(both, seen, true), [false, true]);
+    assert_eq!(FinalInspection::inline_close([false, true], seen, true), both);
+    assert_eq!(FinalInspection::inline_close([true, false], seen, false), [false; 2]);
+    assert_eq!(FinalInspection::inline_close(both, both, false), [false; 2]);
 }
 
 #[test]

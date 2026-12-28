@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Account for final TCP inspection and HTTP frame delivery
+
+- v2753 distinguishes file and transaction loggers. A final TCP ACK can
+  advance its own inline inspection cursor. Complete FTP data transfers
+  and HTTP/2 streams may still need work in the other direction.
+  Match CONNECT tunnel frame offsets, late resets and parser shutdown.
+- Matched 725,676 counters in 1,484 shutdown comparisons and 579
+  records in 16 frame replays. The wider shutdown diagnostic improved
+  from 87 differences to 11 across 3,140 comparisons. Keep the new
+  file logging, SMTP and IMAP cases in the follow-up.
+
 ### 2026-12-27 · Finish TCP transactions in the inspected direction
 
 - v2742 accounts for directional HTTP, SMB, named pipe and DCE/RPC

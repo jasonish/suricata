@@ -1924,8 +1924,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
     }
     fn transaction_logs(&self) -> crate::driver::TransactionLogs {
         crate::driver::TransactionLogs {
-            tls: self.tls, nfs: self.nfs || self.files, http: self.http || self.files,
-            smb: self.smb || self.files, dcerpc: self.dcerpc,
+            tls: self.tls, nfs: self.nfs || self.files, http: self.http,
+            smb: self.smb, dcerpc: self.dcerpc,
+            http2: self.http2, ftp_data: self.ftp || self.ftp_data,
         }
     }
     fn file_logging(&self) -> bool { self.files }

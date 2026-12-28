@@ -445,6 +445,7 @@ pub(crate) struct State {
     final_ack: bool,
     inline: bool,
     file_logging: bool,
+    tx_logging: bool,
     unflushed_trailers: bool,
     pending: Option<Delivery>,
     flushed: [bool; 2],
@@ -475,9 +476,11 @@ impl Event<'_> {
 }
 
 impl State {
-    pub(crate) fn unfinished(&self) -> bool {
+    pub(crate) fn unfinished(&self, dir: usize) -> bool {
         self.unflushed_trailers || self.transactions.values().any(|tx| !tx.complete() ||
-            self.file_logging && (tx.pending_file(0) || tx.pending_file(1)))
+            self.file_logging && (tx.pending_file(0) || tx.pending_file(1)) ||
+            self.inline && tx.stream != 0 && crate::rules::FinalInspection::inline_close(
+                self.inspect_direction, tx.inspected, self.tx_logging && !self.doh2)[dir])
     }
 
     pub fn connect(view: suricata_htp::native::View<'_>) -> Self {
@@ -909,9 +912,12 @@ impl State {
                     flow.state() == "closed") || eof_dir.is_some();
                 let updated = hook_delivery && !std::mem::replace(&mut tx.hook_seen[dir], true);
                 let changed = hook_delivery && std::mem::take(&mut tx.new_bits[dir]);
-                // A bare inline ACK cannot retire the request side
-                // after a response closed the stream on the prior packet.
-                if delivery.is_some_and(|d| d.can_start) { tx.inspected[dir] = !empty; }
+                // A bare inline ACK cannot start a new inspection pass.
+                // The final ACK carries EOF for the sender and can
+                // advance its cursor even when there is no more data.
+                if delivery.is_some_and(|d| d.can_start || flow.tcp_state == "closed") {
+                    tx.inspected[dir] = !empty;
+                }
                 for (rank, rule) in rules.http2(tx, dir, flow, &mut candidates) {
                     if rule.frame.is_some() { continue }
                     let hook = rule.header.http_version == Some(2) && rule.plain_hook();
@@ -1165,10 +1171,18 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
               rules: Selection<'_>, groups: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     if replay.detect_only.identify(flow, crate::app_proto::App::Http2, counts) { return Ok(()) }
     if flow.http2.is_none() {
+        // CONNECT has already consumed the HTTP/1 stream frames.
+        // Start both tunnel frames at the current reassembly offsets.
+        if flow.connect_h2.is_some() {
+            for stream in flow.streams.iter_mut().flatten() {
+                stream.observe_from_here("http2", replay, rules.rules);
+            }
+        }
         flow.file_magic = [false, true].map(|reverse| rules.http_magic(flow.ports[1], reverse, 2));
         flow.file_hashes = rules.http_hashes();
     }
     let mut state = flow.http2.take().or_else(|| flow.connect_h2.take()).unwrap_or_default();
+    state.tx_logging = output.transaction_logs().http2;
     state.file_logging = output.file_logging() || output.storing();
     state.disable_doh2 = !replay.doh2;
     // FIN cannot release records beyond the last retained segment.
@@ -1223,6 +1237,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     }
     let prefaced = state.prefaced;
     let inspect = if replay.inline { dir } else { 1 - dir };
+    let mut delivered = false;
     if !state.decoders[inspect].stopped && (replay.inline || packet.header[13] & 16 != 0) {
         let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
         if let Some(stream) = &mut flow.streams[inspect] {
@@ -1248,6 +1263,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                 let base = stream.consumed;
                 stream.feed_record(flow.raw.as_deref(), inspect, ack,
                     |data| state.parse(inspect, data, base, counts));
+                delivered = stream.consumed > base;
                 if std::mem::take(&mut state.decoders[inspect].raw_ready) && !replay.inline {
                     if let Some(raw) = &mut flow.raw { raw.trigger(inspect); }
                 }
@@ -1267,7 +1283,10 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     // newly identified direction. Hold earlier server SETTINGS until
     // its next inspection packet.
     let frame_end = state.final_ack || flow.state() == "closed" && packet.header[13] & 4 != 0;
-    let frames_ready = frame_end || can_start && (dir == 0 || prefaced || !state.prefaced);
+    // The first server ACK after a tunneled preface can release
+    // SETTINGS that were buffered before the protocol switch.
+    let frames_ready = frame_end || (can_start || delivered && flow.tunnel) &&
+        (dir == 0 || prefaced || !state.prefaced);
     if !can_start && state.frames.stream.contains(&true) {
         if let Some(stream) = &mut flow.streams[dir] {
             stream.slide_frame(flow.progress[1 - dir].last_ack());

@@ -83,6 +83,7 @@ pub struct Transfer {
     pub truncated: bool,
     pub file_sids: Vec<u32>,
     inspected: [bool; 2],
+    pub(crate) pending_inspection: [bool; 2],
     hook_done: [bool; 2],
 }
 
@@ -116,7 +117,7 @@ impl Expectations {
         list.insert(0, Pending { owner: flow.id, source, port, time, transfer: Transfer {
             bits: Default::default(),
             command, filename, reverse, parent: flow.public_id, bytes: Vec::new(), size: 0,
-            inspected: [false; 2], hook_done: [false; 2], magic: None, matched: Vec::new(), closed: false, stored: None, truncated: false, file_sids: Vec::new(),
+            inspected: [false; 2], pending_inspection: [false; 2], hook_done: [false; 2], magic: None, matched: Vec::new(), closed: false, stored: None, truncated: false, file_sids: Vec::new(),
         }});
     }
 
@@ -252,6 +253,9 @@ impl Transfer {
         if inline && self.closed {
             if let Some((reverse, n)) = delivery {
                 self.command(flow, (reverse, Some(n)), true, rules, counts, output)?;
+                let groups = [false, true].map(|rev| rules.tcp_group(flow.ports[1], rev));
+                self.pending_inspection = crate::rules::FinalInspection::inline_close(
+                    groups, self.inspected, output.transaction_logs().ftp_data);
             }
         }
         // Passive reassembly inspects a command on the packet that

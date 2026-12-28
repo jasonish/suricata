@@ -177,7 +177,12 @@ impl State {
         let end = match number {
             None if switched => Some(End::Encrypted),
             None => Some(End::Timeout),
-            Some(n) if self.closed || self.reset_eof && flow.tcp_state == "closed" ||
+            // A late peer reset releases the message frames. Match the
+            // remaining stream bytes without claiming a final length.
+            Some(_) if !self.inline && flow.session.previous == Some("closed") &&
+                flow.session.received_reset(dir) => Some(End::Partial),
+            Some(n) if self.closed || (self.reset_eof || flow.session.received_reset(1 - dir)) &&
+                flow.tcp_state == "closed" ||
                 !reverse && self.defer_response && flow.state() == "closed" => Some(End::Ack(n)),
             _ => None,
         };

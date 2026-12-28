@@ -23,10 +23,15 @@ GROUPS = {
 DIRECTIONAL = ("nfs4-01", "ja4-tls", "smtp-startssl", "smtp-tls-protodetect")
 # An ACK can finish the other direction before its inspection group
 # runs. Repeat these fixtures with a shared logger cursor as well.
-TRANSACTIONS = (
+FILE_CASES = (
+    "bug-9117-doh2-split-data", "detect-bidir-http2-filedata-directions", "dns-over-http2",
+    "ftp-epsv", "ftp/ftp-upload-passive", "ftp/ftp-download-active", "http2-basic", "http2-range",
+)
+TRANSACTIONS = FILE_CASES + (
     "dcerpc/dcerpc-3109", "dcerpc/dcerpc-ctxids", "filestore-filecontainer-smb1-data-offset",
     "flow-tx-cnt", "http-multiple-cl", "http1-connect-second-9201",
     "smb-version-keyword", "smb2-07-frames", "truncate-applayer-test-02",
+    "detect-flow-pkts", "elephant-flow-toclient-only", "http2-errorcode", "streamsize-rst-invalid-ack",
 )
 COUNTERS = ("decoder.", "tcp.", "app_layer.", "ips.", "flow.total", "flow.active", "flow.end.",
             "flow.wrk.flows_evicted_needs_work", "flow.wrk.flows_evicted_pkt_inject",
@@ -46,9 +51,10 @@ def final(binary, root, case, out, args):
 
 def check(reference, rust):
     cases = sorted({case for names in CASES.values() for case in names.split()} | set(TRANSACTIONS))
-    jobs = [(case, "empty", False) for case in cases]
-    jobs.extend(product(DIRECTIONAL + TRANSACTIONS, [name for name in GROUPS if name != "empty"], [False]))
-    jobs.extend(product(TRANSACTIONS, GROUPS, [True]))
+    jobs = [(case, "empty", ()) for case in cases]
+    jobs.extend(product(DIRECTIONAL + TRANSACTIONS, [name for name in GROUPS if name != "empty"], [()]))
+    jobs.extend(product(TRANSACTIONS, GROUPS, [("http", "http2", "ftp", "smb", "dcerpc")]))
+    jobs.extend(product(FILE_CASES, GROUPS, [("files",)]))
     config = CONFIG.replace("        - dcerpc", "        - drop\n        - flow\n        - stats")
     config = config.replace("stats:\n  enabled: no", "stats:\n  enabled: yes")
     args = ["--no-random", "--init-errors-fatal", "--set", "stream.midstream=true"]
@@ -69,7 +75,8 @@ def check(reference, rust):
             (root / "test.rules").write_text(GROUPS[group])
             settings = config if frames else config.replace("        - frame\n", "")
             if logged:
-                settings = settings.replace("        - stats", "        - stats\n        - http\n        - smb\n        - dcerpc")
+                additions = "".join(f"\n        - {name}" for name in logged)
+                settings = settings.replace("        - stats", "        - stats" + additions)
             (root / "check.yaml").write_text(settings)
             a = final(reference, root, case, root / "reference", options)
             b = final(rust, root, case, root / "rust", options)

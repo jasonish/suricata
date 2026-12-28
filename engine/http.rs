@@ -818,9 +818,7 @@ impl State {
     }
 
     pub(crate) fn unfinished(&self, flow: &Flow, dir: usize) -> bool {
-        // An accepted reset can finish HTP without delivering a
-        // new response on the opposite stream.
-        if self.final_inspection.pending(dir) && !flow.session.received_reset(dir) { return true }
+        if self.final_inspection.pending(dir) { return true }
         // A response EOF can finish HTP while the request inspection
         // cursor still trails a lost tail. Give that side its timeout.
         if dir == 0 && self.response_eof && !self.inline && flow.progress[0].missing_tail() { return true }
@@ -2107,6 +2105,16 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
     }
     if !failed && (state.alloc_error || state.parser_error) {
         flow.parser_failure(counts, "http");
+        if state.frames.is_some() && state.parser_error && !state.inline {
+            // A delivery failure on the opposite stream still runs this
+            // packet's logger before disabling application inspection.
+            if let Some(view) = crate::frames::inspect_stream_end(flow, dir, "http",
+                    Some(crate::frames::End::ParserError(counts.packets)), std::iter::empty()) {
+                view.log_frame(flow, Some(counts.packets), output)?;
+                state.stream_logged[dir] = true;
+            }
+            for stream in flow.streams.iter_mut().flatten() { stream.take_frame(); }
+        }
     }
     // A later range may arrive over another connection, including h2c.
     state.assemble(flow, &replay.ranges);
@@ -2221,6 +2229,25 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         }
         flow.http = Some(state);
     }
+    Ok(())
+}
+
+// An accepted reset can close the sender's stream without a delivery
+// to HTP. In passive mode a reset from the other side of an already
+// closed session releases pending message frames on the wire packet.
+// Its stream frame gets no second EOF callback.
+pub(crate) fn reset(flow: &mut Flow, dir: usize, trigger: crate::stream::Trigger,
+        rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let Some(mut state) = flow.http.take() else { return Ok(()) };
+    let sender = flow.session.received_reset(1 - dir);
+    let peer = flow.session.previous == Some("closed") && flow.session.received_reset(dir);
+    if sender || peer {
+        state.final_inspection.inspect(dir);
+        if sender || !state.inline {
+            state.deliver_frames(flow, dir, Some(trigger), rules, counts, output)?;
+        }
+    }
+    flow.http = Some(state);
     Ok(())
 }
 
