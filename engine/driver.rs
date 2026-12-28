@@ -3223,7 +3223,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             parser_error = Some("modbus");
                         }
                     } else if let Some(selected) = template.select(flow, prefix) {
-                        crate::template::packet(flow.parser_input(), &packet, *reverse, &template, selected, &replay, rules, &mut counts, output)?;
+                        blocked_message = crate::template::packet(flow.parser_input(), input, &template, selected, &replay, rules, &mut counts, output)?;
                     } else if let Some(settings) = dnp3.as_ref().filter(|s| flow.dnp3.is_some() || s.detect(flow, prefix)) {
                         if crate::dnp3::packet(flow.parser_input(), &packet, *reverse, wire, settings, &replay, firewall, rules, &mut counts, output)? {
                             blocked_frame = true;

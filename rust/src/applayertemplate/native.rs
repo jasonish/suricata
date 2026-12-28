@@ -22,6 +22,7 @@ use std::collections::VecDeque;
 
 pub struct Transaction {
     pub(super) bits: crate::hooks::Bits,
+    pub(crate) policy: crate::firewall::MessageStatus,
     pub id: u64,
     pub request: String,
     pub response: Option<String>,
@@ -118,7 +119,8 @@ impl TemplateState {
             }
             if dir == 0 {
                 self.retained += message.len();
-                self.pending.push_back(Transaction { id: self.next, bits: Default::default(), request: message, response: None,
+                self.pending.push_back(Transaction { id: self.next, bits: Default::default(),
+                    policy: Default::default(), request: message, response: None,
                     over_limit: self.pending.len() >= self.limit,
                     inspected: [false; 2], request_inspected: false, logged: false });
                 self.next += 1;

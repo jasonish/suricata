@@ -5,7 +5,6 @@
 mod parser;
 
 use crate::app_proto::Probe;
-use crate::decode::Packet;
 use crate::driver::{Replay, Sink, Stats};
 use crate::flow::Flow;
 use crate::rules::Rule;
@@ -115,6 +114,11 @@ pub struct Event<'a> {
 }
 
 impl Transaction {
+    pub(crate) fn matches(&self, flow: &Flow, reverse: bool, rule: &Rule) -> bool {
+        let data = if reverse { self.response.as_deref().unwrap_or_default() } else { &self.request };
+        rule.matches_template("template", flow, reverse, self.over_limit, data.as_bytes())
+    }
+
     pub(crate) fn metadata(&self) -> serde_json::Value {
         let mut value = serde_json::json!({"request":self.request});
         if let Some(reply) = &self.response { value["response"] = serde_json::json!(reply); }
@@ -200,7 +204,8 @@ impl State {
                 }
             }
             if !tx.logged {
-                output.template(Event { flow, tx, name, number, reverse: false, rule: None })?;
+                let reverse = packet.is_some_and(|(side, _)| side);
+                output.template(Event { flow, tx, name, number, reverse, rule: None })?;
                 tx.logged = true;
             }
         }
@@ -217,12 +222,14 @@ impl State {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, p: &Packet, reverse: bool, settings: &Settings, selected: Selection, replay: &Replay,
-              rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &Settings, selected: Selection, replay: &Replay,
+              rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let crate::driver::MessagePacket { packet: p, reverse, .. } = input;
+    let mut blocked = false;
+    let new_flow = flow.template.is_none();
     let mut state = flow.template.take().unwrap_or_else(|| {
         let mut state = State::new();
         state.extension = selected.0;
-        state.counters(counts).flows += 1;
         state.next = flow.transactions;
         state.limit = state.extension.as_ref().map_or(settings.limit, |ext| ext.limit);
         Box::new(state)
@@ -239,12 +246,23 @@ pub fn packet(flow: &mut Flow, p: &Packet, reverse: bool, settings: &Settings, s
             state.deliver(flow, 1 - dir, Some(ack), counts);
         }
         state.active = state.updates.packet(dir, state.parsed.take()).active;
+        if let Some((fw, _, wire)) = input.firewall.filter(|_| state.extension.is_none() &&
+                (state.active || flow.tcp_state == "closed")) {
+            flow.template = Some(state);
+            blocked = fw.filter_message(flow, p, reverse, (replay, wire), counts, output)?;
+            state = flow.template.take().unwrap();
+            let messages = state.pending.iter().filter(|tx| !tx.inspected[dir])
+                .map(crate::firewall::Message::Template);
+            blocked = blocked || fw.messages(flow, p, reverse, messages, counts, output)?;
+        }
+        let rules = if blocked { &[][..] } else { rules };
         state.inspect(flow, Some((reverse, counts.packets)), rules, counts, output)?;
     } else {
         state.stopped = true;
     }
+    if new_flow && !flow.firewall.blocked { state.counters(counts).flows += 1; }
     flow.template = Some(state);
-    Ok(())
+    Ok(blocked)
 }
 
 pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
@@ -255,6 +273,7 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
 }
 
 pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
     if let Some(mut state) = flow.template.take() {
         for dir in 0..2 { state.deliver(flow, dir, None, counts); }
         state.inspect(flow, None, rules, counts, output)?;

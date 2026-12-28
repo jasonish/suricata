@@ -86,15 +86,17 @@ impl Firewall {
             .map(|e| e.source.as_str()).collect();
         let mut tables = json!({"packet:filter": table(&self.packet.text, packet, true),
             "packet:td":{"policy":"accept:hook","rules":[]}, "app:td":{"policy":"accept:hook","rules":[]}});
-        let dnp3 = matches!(config.get("app-layer.protocols.dnp3.enabled").map(String::as_str), Some("yes" | "true" | "1"));
+
         for &protocol in Protocol::ALL {
             let name = protocol.name();
             let group = name.split(':').next().unwrap();
+            // Disabled parsers have only the initial table in the
+            // analysis output. Use the same defaults as registration.
+            let disabled = matches!(protocol, Protocol::Dnp3 | Protocol::Message(_)) &&
+                !crate::config::transports(config, name)?.iter().any(|mode| mode.enabled());
             for dir in 0..2 {
                 for (index, state) in protocol.names(dir).iter().enumerate() {
-                    if protocol == Protocol::Dnp3 && !dnp3 && index > 0 { continue }
-                    if name == "enip" && index > 0 && matches!(config.get("app-layer.protocols.enip.enabled")
-                            .map(String::as_str), Some("no" | "false")) { continue }
+                    if disabled && index > 0 { continue }
                     let key = format!("{name}:{state}");
                     let matches = entries.iter().filter_map(|entry| {
                         let Hook::App { protocol: p, dir: d, index: i, prior } = entry.hook else { return None };
@@ -124,7 +126,7 @@ impl Firewall {
         for dir in 0..2 {
             let side = ["request", "response"][dir];
             register("ssh", &format!("{side}-complete"))?;
-            for name in ["jabber", "irc", "modbus", "pgsql", "template"] {
+            for name in ["jabber", "irc", "modbus", "pgsql"] {
                 register(name, &format!("{side}-started"))?;
             }
             for name in ["rfb", "telnet", "websocket",

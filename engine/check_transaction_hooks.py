@@ -75,14 +75,17 @@ def mqtt(programs, root):
     exercise(programs, root, "mqtt", fields, samples, tests, packet=False)
 
 
-def detection(programs, root, app, samples, fields):
+def detection(programs, root, app, samples, fields, *, logger=None):
     # Compare the same transaction buffers in ordinary detection,
     # including alerts deferred until the final stream packet.
     rules = root / "detection.rules"
     rules.write_text("".join(f"alert {app} any any -> any any ({field}; sid:{i};)\n"
                              for i, field in enumerate(fields, 1)))
     config = root / "detection.yaml"
-    config.write_text(debug_config())
+    base = debug_config()
+    if logger:
+        base = base.replace("        - flow\n", f"        - {logger}\n        - flow\n")
+    config.write_text(base)
     total = size = 0
     for index, capture in enumerate(samples):
         for inline in (False, True):
@@ -160,10 +163,23 @@ def nfs(programs, root):
              {0: "app-layer-event:nfs.unsupported_version"}]
     exercise(programs, root, "nfs", fields, samples, tests, isolated=True)
 
+
+def template(programs, root):
+    fields = ["template.buffer; bsize:>0", "template:>0", "app-layer-event:template.too_many_transactions"]
+    samples = ["app-layer-template/input.pcap"]
+    tests = [{0: "template.buffer; bsize:>0", 2: "template.buffer; bsize:>0"},
+             {0: 'template.buffer; content:"Hello"'}, {0: "app-layer-event:template.too_many_transactions"}]
+    exercise(programs, root, "template", fields, samples, tests, packet=False, logger="template",
+             isolated=True)
+    detection(programs, root / "template", "template", samples, ["template.buffer; bsize:>0"],
+              logger="template")
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    template(programs, root)
     nfs(programs, root)
     smb(programs, root)
     dcerpc(programs, root)

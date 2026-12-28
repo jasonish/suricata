@@ -1978,6 +1978,8 @@ impl Rule {
                 "rpc" => rule.conditions.push(Condition::Rpc(rpc::Call::parse(v)?)),
                 "dsize" => rule.conditions.push(Condition::Size(Comparison::parse_bound(v, 65535)?)),
                 "geoip" => bail!("no GeoIP support built in, needed for geoip keyword"),
+                "template" if firewall_request.is_some() =>
+                    bail!("can't use packet keywords in an app hook rule."),
                 "template" => rule.conditions.push(Condition::Template(
                     crate::uint::detect_parse_uint(v).ok().context("invalid template")?.1)),
                 "ttl" => rule.conditions.push(Condition::Ttl(Comparison::parse_bound(v, 255)?)),
@@ -4499,6 +4501,7 @@ impl Rule {
                 Condition::Mqtt(_) | Condition::Content(Content { buffer: Buffer::Mqtt(_), .. }) |
                 Condition::Enip(_) | Condition::Content(Content { buffer: Buffer::EnipName(_), .. }) |
                 Condition::Krb(crate::krb::Field::Malformed | crate::krb::Field::Weak) |
+                Condition::TemplateLimit | Condition::Content(Content { buffer: Buffer::Template, .. }) |
                 Condition::Nfs(_) | Condition::Content(Content { buffer: Buffer::Nfs | Buffer::NfsName, .. }) |
                 Condition::QuicEvent(_) | Condition::SipEvent(_) | Condition::FrameSize(Buffer::Sip(_), _) |
                 Condition::Content(Content { buffer: Buffer::Ike(_) | Buffer::Quic(_) | Buffer::Sip(_), .. }) => 0,

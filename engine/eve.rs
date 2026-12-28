@@ -2335,6 +2335,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let mut event = self.application_event(item.flow, item.name, item.number, item.rule, item.reverse);
         self.community(&mut event, item.flow);
         if item.rule.is_some() { event["tx_id"] = json!(item.tx.id); }
+        if item.rule.is_none() && item.reverse { item.flow.reverse_tuple(&mut event, self.compress_ipv6); }
         event[item.name] = item.tx.metadata();
         self.write_event(&mut event)
     }
@@ -3503,6 +3504,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 Message::Enip(tx) => event["enip"] = tx.metadata()?,
                 Message::Mqtt(tx) => event["mqtt"] = tx.value(self.mqtt_passwords, 1024)?,
                 Message::Dcerpc(tx) => event["dcerpc"] = tx.metadata(),
+                Message::Template(tx) => event["template"] = tx.metadata(),
                 Message::Nfs(tx) => self.nfs_fields(&mut event, alert.flow, tx, alert.reverse, false, Some(alert.rule)),
                 Message::Smb(tx) => {
                     smb_metadata(&mut event, tx.tx);
