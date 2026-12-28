@@ -1291,10 +1291,13 @@ impl Inspection {
     // but no stored segment edge yet. The worker still receives an EOF
     // for that direction, including a lone SYN and an empty reset side.
     pub(crate) fn awaiting_edge(&self, flow: &Flow, dir: usize) -> bool {
-        self.raw_group[dir] && flow.progress[dir].isn().is_some_and(|n| n != u32::MAX) &&
+        let Some(n) = flow.progress[dir].isn() else { return false };
+        self.raw_group[dir] && n != u32::MAX &&
             (flow.progress[dir].stored_end.is_none() || flow.tcp_state == "syn_sent" ||
                 self.pending_at_depth[dir] ||
-                self.inline && flow.gap[dir] && !self.sides[dir].stream.queued.is_empty())
+                self.inline && flow.gap[dir] && !self.sides[dir].stream.queued.is_empty() &&
+                    flow.progress[dir].stored_end.is_some_and(|end|
+                        end.wrapping_sub(n.wrapping_add(1)) as usize > self.inspected(dir)))
     }
 
     // A later ACK cannot inspect bytes released on reaching depth.
@@ -1854,6 +1857,23 @@ mod tests {
         assert_eq!(raw.history(&flow, 1), 32);
         flow.tcp_state = "closed";
         assert_eq!(raw.history(&flow, 1), 0);
+    }
+
+    #[test]
+    fn inline_gap_needs_eof_only_until_the_last_run_is_inspected() {
+        let budget = Budget::default();
+        let mut flow = crate::legacy::established_tcp(8080);
+        let mut raw = Inspection::new(&budget, true, [4; 2]);
+        raw.raw_group[1] = true;
+        let start = flow.progress[1].isn().unwrap().wrapping_add(1);
+        raw.sides[1].stream.push(start, b"ok");
+        raw.sides[1].stream.push(start.wrapping_add(5), b"end");
+        flow.progress[1].retained(start.wrapping_add(5), 3);
+        flow.gap[1] = true;
+        for offset in [2, 7, 8] {
+            raw.sides[1].raw_progress = offset;
+            assert_eq!(raw.awaiting_edge(&flow, 1), offset < 8);
+        }
     }
 
     #[test]
