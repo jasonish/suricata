@@ -4097,7 +4097,7 @@ impl Rule {
                     tx.interfaces.iter().any(|i| i.uuid.as_bytes() == test.if_uuid.as_slice() &&
                         (test.any_frag != 0 || i.first) && i.result == Some(0) &&
                         test.du16.as_ref().is_none_or(|v| crate::uint::detect_match_uint(v, i.major))),
-                Condition::DceOp(ops) => tx.opnum.is_some_and(|n| ops.matches(n)),
+                Condition::DceOp(ops) => tx.request_opnum().is_some_and(|n| ops.matches(n)),
                 Condition::DceSize(size) => size.matches(tx.stub[usize::from(reverse)].len() as u64),
                 Condition::Content(c) if matches!(c.buffer, Buffer::Payload) =>
                     tx.payload(usize::from(reverse)).is_some_and(|data|

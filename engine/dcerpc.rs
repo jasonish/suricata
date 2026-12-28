@@ -127,6 +127,13 @@ pub struct Call {
 }
 
 impl Call {
+    // The UDP activity header carries an operation number for the
+    // logger. Only a parsed connection-oriented request sets the first
+    // request flag used by the operation-number keyword.
+    pub(crate) fn request_opnum(&self) -> Option<u16> {
+        self.opnum.filter(|_| self.activity.is_none())
+    }
+
     pub fn metadata(&self) -> Value {
         let mut value = if let Some(activity) = self.activity {
             json!({"activityuuid":activity,"seqnum":self.call,"rpc_version":"4.0"})
@@ -628,10 +635,10 @@ impl State {
         counts.dcerpc_errors[protocol] += std::mem::take(&mut self.errors);
         counts.dcerpc_tx[protocol] += self.next.saturating_sub(flow.transactions);
         flow.transactions = self.next;
+        let parsed = self.parsed.take();
         let hooks = flow.proto == Protocol::Tcp &&
             rules.iter().any(|rule| rule.header.dcerpc && rule.hook().is_some());
         if hooks {
-            let parsed = self.parsed.take();
             for dir in 0..2 {
                 let reverse = dir == 1;
                 if sender != reverse { continue }
@@ -666,7 +673,10 @@ impl State {
                 // Detection runs in the packet direction. A passive ACK
                 // can make the opposite side available before its reply.
                 if packet.is_some_and(|(_, rev)| usize::from(rev) != dir) ||
-                    !tx.complete.iter().any(|v| *v) { continue }
+                    tx.request_opnum().is_none() && !tx.complete.iter().any(|v| *v) { continue }
+                // Inline ACKs do not deliver the other half of a call.
+                // Wait for application data or the synthetic EOF packet.
+                if protocol == 1 && self.inline && number.is_some() && parsed.is_none() { continue }
                 let stub_ready = tx.complete[dir] && !tx.stub_inspected[dir];
                 if tx.inspected[dir] && !stub_ready { continue }
                 let reverse = dir == 1;
@@ -701,14 +711,21 @@ impl State {
                     output.dcerpc(Event { flow, tx, rule: None, reverse: false, number })?;
                     tx.logged = true;
                 }
+                // A passive ACK may finish the last call before its
+                // sender gets to inspect the request or response stub.
                 if packet.is_some() && ((hooks && !tx.hooks.finished()) ||
-                        (!tx.stub_inspected[1] && !tx.stub[1].is_empty() && rules.iter().any(Rule::dcerpc_stub))) {
+                        ((0..2).any(|dir| !tx.stub_inspected[dir] && !tx.stub[dir].is_empty()) &&
+                            rules.iter().any(Rule::dcerpc_stub))) {
                     i += 1;
                     continue;
                 }
                 if (self.stopped || flow.tcp_state == "closed") && tx.complete != [true; 2] {
                     for dir in 0..2 {
-                        self.incomplete_at_close[dir] |= !tx.complete[dir];
+                        // At a confirmed gap the missing side cannot
+                        // supply a later fragment. Inspection of the
+                        // surviving side can retire the incomplete pair.
+                        let retired = flow.gap[dir] && self.inspect_independently[1 - dir];
+                        self.incomplete_at_close[dir] |= !tx.complete[dir] && !retired;
                     }
                 }
                 // An ACK can complete a reply or a one-way request
@@ -762,7 +779,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             counts.dcerpc_flows[usize::from(tcp)] += 1;
         }
         let stream_frames = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("dcerpc"));
-        let inspect_independently = [false, true].map(|rev| tcp && !output.transaction_logs().dcerpc &&
+        // A passive ACK can advance a single inspection cursor.
+        // The inline logger still waits for both halves at EOF.
+        let inspect_independently = [false, true].map(|rev| tcp &&
+            (!replay.inline || !output.transaction_logs().dcerpc) &&
             selected.tcp_group(flow.ports[1], rev));
         Box::new(State { inspect_independently, settings: replay.dcerpc_settings, stopped: mode == crate::config::ParserMode::Detect,
             log_frames: replay.log_frames, inline: replay.inline, guess_tx: replay.guess_tx,
