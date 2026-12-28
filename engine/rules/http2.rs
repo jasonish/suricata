@@ -120,6 +120,56 @@ impl Registration {
 }
 
 impl Rule {
+    // The response body selector switches the bound file list to
+    // the response. A request-side file.data selector uses Upload.
+    pub(crate) fn h2_response_body(&self) -> bool {
+        self.conditions.iter().any(|test| matches!(test,
+            Condition::Content(Content { buffer: Buffer::Http(Http::ResponseBody), .. }) |
+            Condition::BufferSize(Http::ResponseBody, ..) | Condition::HttpAbsent(Http::ResponseBody) |
+            Condition::Dataset(Buffer::Http(Http::ResponseBody), _) |
+            Condition::Entropy(Buffer::Http(Http::ResponseBody), _)))
+    }
+
+    pub(crate) fn h2_outer_buffer(&self) -> bool {
+        self.conditions.iter().any(|test| matches!(test,
+            Condition::Content(Content { buffer: Buffer::Http(_), .. }) |
+            Condition::BufferSize(..) | Condition::HttpAbsent(_) | Condition::HeaderPattern { .. } |
+            Condition::Dataset(Buffer::Http(_), _) | Condition::Entropy(Buffer::Http(_), _) |
+            Condition::Http2(Test::Error(..) | Test::Frame(..) | Test::Priority(_) | Test::Window(_) |
+                Test::Setting(_) | Test::SizeUpdate(_)) | Condition::FileSize(..) | Condition::FileHash(_)))
+    }
+
+    // The same numeric list is registered on both transaction
+    // types, at their respective completion stages. SETTINGS
+    // is registered at the first stage on both.
+    pub(crate) fn h2_shared_stage(&self, end: usize) -> Option<usize> {
+        if self.h2_complete() { return Some(end) }
+        self.conditions.iter().any(|test| matches!(test, Condition::Http2(Test::Setting(_)))).then_some(0)
+    }
+
+    pub(crate) fn h2_header_names(&self) -> bool {
+        self.conditions.iter().any(|test| matches!(test, Condition::Content(Content {
+            buffer: Buffer::Http(Http::HeaderName), .. })))
+    }
+
+    pub(crate) fn h2_file_properties(&self) -> bool {
+        self.conditions.iter().any(|test| matches!(test, Condition::FileSize(..) | Condition::FileHash(_)))
+    }
+
+    pub(crate) fn h2_pattern(&self, tx: &crate::http2::Transaction, dir: usize) -> Option<bool> {
+        let side = &tx.sides[dir];
+        self.conditions.iter().find_map(|test| {
+            let Condition::Content(c) = test else { return None };
+            if c.negative || c.or_absent || c.bytes.is_empty() || c.pattern.is_some() { return None }
+            match c.buffer {
+                Buffer::Http(field) => Some(side.matches(field, dir, tx.stream, |data| c.matches(data))),
+                Buffer::Dns(field) => Some(side.dns.as_ref().is_some_and(|msg|
+                    field.matches(msg, |data| c.matches(data)))),
+                _ => None,
+            }
+        })
+    }
+
     pub(super) fn validate_h2_hook(&self, vars: &BTreeMap<String, String>, global: bool,
                                    reverse: bool, index: usize) -> Result<()> {
         let name = if self.header.doh2 { "doh2" } else { "http2" };

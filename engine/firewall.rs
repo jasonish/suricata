@@ -316,7 +316,7 @@ impl Entry {
             policy.text = format!("rejectsrc:{suffix}");
         }
         policy.bypass = bypass;
-        let hook = match hook {
+        let mut hook = match hook {
             "pre_flow" => Hook::PreFlow,
             "pre_stream" => Hook::PreStream,
             "flow_start" | "all" | "filter" => Hook::Packet { first: hook == "flow_start" },
@@ -378,6 +378,9 @@ impl Entry {
             if matches!(protocol, Protocol::Message(_)) {
                 rule.bind_message_hook(config, dir != 0, index)?;
             }
+        }
+        if let Hook::App { protocol: Protocol::H2Stream | Protocol::DohStream, dir, .. } = &mut hook {
+            if rule.h2_response_body() { *dir = 1; }
         }
         if analysis { rule.noalert = !policy.alert; }
         ensure!(rule.script.is_none() || matches!(hook, Hook::App { protocol: Protocol::Tls, .. }),

@@ -393,6 +393,8 @@ impl Side {
         Some(&path[start..])
     }
 
+    fn body_ready(&self) -> bool { self.progress >= 3 || self.length >= 32768 }
+
     pub(crate) fn file_closed(&self) -> bool { self.progress >= 3 && !self.file_truncated }
 
     pub fn field(&self, name: &[u8]) -> Option<&[u8]> {
@@ -1624,7 +1626,7 @@ impl Side {
     pub fn matches(&self, field: crate::http::Buffer, dir: usize, stream: u32, mut test: impl FnMut(&[u8]) -> bool) -> bool {
         use crate::http::Buffer::*;
         if field.direction().is_some_and(|reverse| reverse != (dir == 1)) { return false }
-        if matches!(field, Upload | RequestBody | ResponseBody) && self.progress < 3 && self.length < 32768 {
+        if matches!(field, Upload | RequestBody | ResponseBody) && !self.body_ready() {
             return false;
         }
         match field {

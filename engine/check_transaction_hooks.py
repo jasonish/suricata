@@ -738,10 +738,85 @@ def http2_declarations(programs, root):
             check_declarations(programs, root, rows, firewall=firewall, options=options)
 
 
+def http2_conditions(programs, root):
+    # Try both selectors on the carrier and on the DNS flows. A
+    # request field may be available before the DNS body is parsed.
+    path = root / "http2-conditions"
+    path.mkdir()
+    default = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook", "alert"]\n'
+    header = "accept:hook ip:all any any -> any any (alert; sid:100;)\n"
+    ordinary = ("http2-keywords/input.pcap",
+                "firewall/ruletype-firewall-245-lte-http2-request-body-segmented/input.pcap")
+    dns = ("dns-over-http2/dns_over_https.pcap", "dns-over-http2-post/dns_over_https_POST.pcap")
+    fields = (
+        ("stream:request_headers", "http.method; bsize:>0"),
+        ("stream:request_headers", 'http.method; content:"PUT"'),
+        ("stream:request_headers", 'http2.header_name; content:":method"'),
+        ("stream:request_headers", 'http.uri; content:"/"'),
+        ("stream:request_headers", 'http.uri; content:"unused/path"'),
+        ("stream:request_headers", "http.host; bsize:>0"),
+        ("stream:response_headers", "http.stat_code; bsize:3"),
+        ("stream:response_headers", 'http2.header_name; content:"x-test-header"'),
+        ("stream:response_headers", 'http2.header_name; content:":status"'),
+        ("stream:request_started", "http.protocol; bsize:>0"),
+        ("stream:response_started", "http.protocol; bsize:>0"),
+        ("global:request_complete", "http2.frametype:settings"),
+        ("global:response_complete", "http2.frametype:settings"),
+        ("stream:response_complete", "http2.frametype:headers"),
+        ("stream:request_complete", "http2.frametype:headers"),
+        ("global:response_started", "http2.settings:SETTINGS_HEADER_TABLE_SIZE>1000"),
+        ("stream:request_data", 'http.request_body; content:"HTTP2MARKERABCD1"'),
+        ("stream:request_data", 'http.request_body; content:"no-such-marker"'),
+        ("stream:request_data", "file.data; bsize:>0"),
+        ("stream:response_data", "file.data; bsize:>0"),
+        ("stream:response_data", "http.response_body; bsize:>0"),
+        ("stream:request_data", "http.response_body; bsize:>0"),
+        ("stream:response_data", "filesize:>1"),
+    )
+    messages = (
+        ("stream:request_closed", 'dns.query; content:"."'),
+        ("stream:request_closed", "dns.opcode:0"),
+        ("stream:request_closed", "dns.rrtype:1"),
+        ("stream:response_closed", "dns.rcode:0"),
+        ("stream:response_closed", "dns.rcode:4"),
+    )
+    shared = (
+        ("http2.frametype:settings", "complete"),
+        ("http2.frametype:headers", "complete"),
+        ("http2.errorcode:0", "complete"),
+        ("http2.settings:SETTINGS_HEADER_TABLE_SIZE>1000", "started"),
+        ("app-layer-event:http2.too_many_streams", "started"),
+    )
+
+    def policies(sample, app, hook, condition, sid=101):
+        for op in ("", "<"):
+            state = hook.replace(":", ":" + op)
+            rule = f"accept:hook {app}:{state} any any -> any any ({condition}; alert; sid:{sid};)\n"
+            yield sample, (header + rule, default)
+
+    def cases():
+        for sample in ordinary + dns:
+            for app in ("http2", "doh2"):
+                tests = fields + messages if sample in dns and app == "doh2" else fields
+                for sid, (hook, condition) in enumerate(tests, 101):
+                    yield from policies(sample, app, hook, condition, sid)
+        # Both global and stream transactions register these lists.
+        for sample in (*ordinary, "http2-multi-headers/input.pcap", dns[0]):
+            app = "doh2" if sample in dns else "http2"
+            for condition, stage in shared:
+                for kind in ("global", "stream"):
+                    for side in ("request", "response"):
+                        yield from policies(sample, app, f"{kind}:{side}_{stage}", condition)
+
+    options = ("--set", "app-layer.protocols.http2.enabled=yes", "--set", "app-layer.protocols.doh2.enabled=yes")
+    check_profiles(programs, path, cases(), "HTTP/2 and DoH2 conditions", options=options)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    http2_conditions(programs, root)
     http2_declarations(programs, root)
     http2_early(programs, root)
     http2(programs, root)

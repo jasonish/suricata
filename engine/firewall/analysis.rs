@@ -100,7 +100,9 @@ impl Firewall {
                     let key = format!("{name}:{state}");
                     let matches = entries.iter().filter_map(|entry| {
                         let Hook::App { protocol: p, dir: d, index: i, prior } = entry.hook else { return None };
-                        if p == protocol && d == dir && (i == index || (prior && index < i)) {
+                        let shared = entry.rule.h2_event() &&
+                            p.name().split(':').next() == Some(group);
+                        if (p == protocol || shared) && d == dir && (i == index || (prior && index < i)) {
                             Some(entry.source.as_str())
                         } else { None }
                     }).flat_map(|source| {

@@ -3462,9 +3462,15 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         } else if proto == "websocket" || alert.protocol == Some("websocket") {
             event["app_proto_orig"] = json!("http");
         }
-        if alert.flow.http2.as_ref().is_some_and(|state| state.doh2) {
-            event["app_proto"] = json!("doh2");
-            event["app_proto_orig"] = json!("http2");
+        if let Some(state) = &alert.flow.http2 {
+            if state.doh2 {
+                event["app_proto"] = json!("doh2");
+                event["app_proto_orig"] = json!("http2");
+            } else if proto == "doh2" {
+                // The policy may inspect an outer field before the
+                // flow is promoted to DoH2.
+                event["app_proto"] = json!("http2");
+            }
         }
         if let Some(inspection) = alert.imap {
             if let Some(tx) = inspection.tx {

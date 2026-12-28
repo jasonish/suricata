@@ -2434,6 +2434,11 @@ impl Rule {
         if let (Some(global), Some(index)) = (rule.h2_global, rule.app_phase) {
             rule.validate_h2_hook(vars, global, flow_direction == Some(true), index)
                 .map_err(|e| content::invalid("detect-parse", e.to_string()))?;
+            if rule.h2_response_body() {
+                for test in &mut rule.conditions {
+                    if let Condition::Reverse(dir) = test { *dir = true; }
+                }
+            }
         } else if !rule.header.paired && (rule.header.tls || rule.header.dns.is_some() || rule.header.doh2 ||
                 rule.header.imap || rule.header.ldap || rule.header.sip || rule.header.ssh) {
             let mut required = flow_direction;
@@ -4826,7 +4831,8 @@ impl Rule {
             // A frame belongs to the active connection protocol, even
             // when its enclosing stream has no parsed DNS message.
             (self.frame.is_some() && self.header.doh2 != doh2) ||
-            (self.frame.is_none() && self.header.doh2 && (!doh2 || (tx.stream != 0 && tx.dns().is_none()))) ||
+            (self.frame.is_none() && self.header.doh2 && (!doh2 || (tx.stream != 0 && tx.dns().is_none())) &&
+                !(self.h2_global.is_some() && self.h2_outer_buffer())) ||
             (self.header.doh2 && self.header.paired && (dir != 1 || dns.is_none())) ||
             self.h2_global.is_some_and(|global| global != (tx.stream == 0)) ||
             self.app_phase.is_some_and(|phase| side.progress < phase) ||

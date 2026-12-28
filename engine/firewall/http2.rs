@@ -14,6 +14,20 @@ struct Candidate<'a> {
     protocol: Protocol,
     level: usize,
     prior: bool,
+    auto: bool,
+}
+
+fn transaction_protocol(doh2: bool, global: bool) -> Protocol {
+    match (doh2, global) {
+        (false, true) => Protocol::H2Global, (true, true) => Protocol::DohGlobal,
+        (false, false) => Protocol::H2Stream, (true, false) => Protocol::DohStream,
+    }
+}
+
+enum Outcome {
+    Continue,
+    PacketDefault,
+    MissingPolicy { stop: bool },
 }
 
 impl Firewall {
@@ -28,15 +42,18 @@ impl Firewall {
         state.advance_policy(dir);
         let mut queue = Vec::new();
         let mut packet_default = false;
+        let mut missing_policy = None;
         for (_, tx) in state.transactions.range_mut(start..) {
             if !tx.policy_ready(dir) { continue }
             let last = last == Some(tx.id);
-            let protocol = match (state.doh2, tx.stream == 0) {
-                (false, true) => Protocol::H2Global, (true, true) => Protocol::DohGlobal,
-                (false, false) => Protocol::H2Stream, (true, false) => Protocol::DohStream,
-            };
-            if self.h2_transaction(flow, tx, protocol, dir, last, &mut queue) && last {
-                packet_default = true;
+            let protocol = transaction_protocol(state.doh2, tx.stream == 0);
+            match self.h2_transaction(flow, tx, protocol, dir, last, &mut queue) {
+                Outcome::Continue => {}
+                Outcome::PacketDefault => packet_default = last,
+                Outcome::MissingPolicy { stop } => {
+                    missing_policy = Some(tx.id);
+                    if stop { break }
+                }
             }
             if queue.last().is_some_and(|d| d.1.default && d.1.policy.block) { break }
         }
@@ -47,10 +64,17 @@ impl Firewall {
             return drop.1.apply(flow, packet, reverse, counts, output)
         }
         order_transactions(&mut queue, last.filter(|_| !packet_default));
-        let drop = queue.iter().any(|(_, d)| d.policy.block) || packet_default && self.packet.block;
+        let drop = missing_policy.is_some() || queue.iter().any(|(_, d)| d.policy.block) ||
+            packet_default && self.packet.block;
         for (_, decision) in queue {
             if decision.apply_verdict(flow, packet, reverse, counts, output, drop)? { return Ok(true) }
             if flow.firewall.accepted || decision.policy.scope == Scope::Tx { return Ok(false) }
+        }
+        if let Some(id) = missing_policy {
+            let policy = super::Policy::parse("drop:flow", false).unwrap();
+            return Decision { applied: false, policy: &policy, rule: &self.app_alert, message: None,
+                imap: None, hook: String::new(), tx: Some(id), default: true }
+                .apply(flow, packet, reverse, counts, output)
         }
         if packet_default && !flow.firewall.stream_end {
             let default = Decision { applied: false, policy: &self.packet, rule: &self.packet_alert,
@@ -60,13 +84,12 @@ impl Firewall {
         Ok(false)
     }
 
-    // True when the last matched hook did not deliver a packet verdict.
     fn h2_transaction<'a>(&'a self, flow: &mut Flow, tx: &mut Transaction, protocol: Protocol,
-                          dir: usize, last: bool, queue: &mut Vec<(usize, Decision<'a>)>) -> bool {
+                          dir: usize, last: bool, queue: &mut Vec<(usize, Decision<'a>)>) -> Outcome {
         let states = protocol.names(dir);
         let progress = tx.sides[dir].progress;
         let start = tx.next[dir];
-        if start > progress { return false }
+        if start > progress { return Outcome::Continue }
         let complete = progress + 1 == states.len();
         let doh2 = matches!(protocol, Protocol::DohStream | Protocol::DohGlobal);
         let mut candidates = Vec::new();
@@ -75,14 +98,25 @@ impl Firewall {
         for (rank, &id) in self.h2_order.iter().enumerate() {
             let entry = &self.entries[id];
             let Hook::App { protocol: proto, dir: side, index: level, prior } = entry.hook else { continue };
-            let outer = matches!((protocol, proto), (Protocol::DohStream, Protocol::H2Stream) |
-                (Protocol::DohGlobal, Protocol::H2Global));
-            if (proto != protocol && !outer) || dir != side { continue }
-            if proto == Protocol::DohGlobal || proto == Protocol::DohStream && tx.sides[dir].dns.is_none() { continue }
+            let global = matches!(proto, Protocol::H2Global | Protocol::DohGlobal);
+            let cross = global != (tx.stream == 0);
+            if dir != side { continue }
+            // A DoH2 rule can inspect an outer HTTP field before
+            // the DNS message is available. Only the DNS engines
+            // and the plain DoH2 hook use the inner transaction.
+            let inner = matches!(proto, Protocol::DohStream | Protocol::DohGlobal);
+            let field = inner && entry.rule.h2_outer_buffer();
+            let stage = if cross {
+                let Some(stage) = entry.rule.h2_shared_stage(states.len() - 1) else { continue };
+                stage
+            } else { level };
+            let inner_ready = !inner || doh2 && tx.sides[dir].dns.is_some();
+            if !inner_ready && !field { continue }
+            let auto = prior && !cross && inner_ready;
             // A failed auto-accept uses the default at the declared
             // hook. Keep its name even when an address test rejects
             // the rule before we inspect any content.
-            if prior {
+            if auto {
                 for hook in &mut covered[..=level] {
                     if hook.is_none() { *hook = Some(level); }
                 }
@@ -92,32 +126,41 @@ impl Firewall {
             // stages. A partially inspected rule resumes from stored
             // state even after the prefilter advanced past it.
             let early = prior && level != 0 && !entry.rule.has_app_test();
-            let end = if early { level - 1 } else { level };
-            if !tx.policy_started.contains(&rank) && (end < start || !prior && level > progress) { continue }
-            if (outer || protocol != Protocol::DohStream) && (early || level < progress) {
+            let stored = tx.policy_started.contains(&rank);
+            let end = if early { level - 1 } else { stage };
+            if !stored && (end < start || !auto && stage > progress) { continue }
+            if (!inner || field) && (early || stage < progress) {
                 // Inner DNS progress never advances the outer stream.
                 resume = resume.max((end + 1).min(progress));
             }
-            candidates.push(Candidate { entry, rank, protocol: proto, level, prior });
+            if !prior && !stored && entry.rule.h2_pattern(tx, dir) == Some(false) {
+                continue
+            }
+            candidates.push(Candidate { entry, rank, protocol: proto, level, prior, auto });
         }
 
         // Accepted traffic can complete inspection without applying
         // the same action again.
         if flow.firewall.accepted || tx.policy_accepted {
             if !candidates.is_empty() { tx.next[dir] = if complete { states.len() } else { resume }; }
-            return false
+            return Outcome::Continue
         }
 
         // A default verdict on the final transaction returns before
         // marking it inspected. Revisit it on the next parser update.
-        tx.next[dir] = if complete && (!last || !candidates.is_empty()) { states.len() } else { resume };
-        let mut previous = None;
+        tx.next[dir] = if last && candidates.is_empty() { start } else if complete { states.len() } else { resume };
+        let mut previous = candidates.iter().find(|c| c.level < start && tx.policy_matched.contains(&c.rank))
+            .map(|c| c.level);
         for candidate in &candidates {
+            if candidate.prior && candidate.level >= states.len() {
+                return Outcome::MissingPolicy { stop: true }
+            }
             if candidate.prior && candidate.level > progress && !tx.policy_started.contains(&candidate.rank) {
                 tx.policy_started.push(candidate.rank);
             }
         }
-        let mut default_protocol = candidates.first().map_or(protocol, |c| c.protocol);
+        let mut default_protocol = candidates.first().map_or(protocol, |c|
+            transaction_protocol(matches!(c.protocol, Protocol::DohGlobal | Protocol::DohStream), tx.stream == 0));
         for (index, &fallback) in covered.iter().enumerate().take(progress + 1).skip(start) {
             let mut pending = false;
             let mut matched = None;
@@ -134,25 +177,38 @@ impl Firewall {
                     continue
                 }
                 let rule = &candidate.entry.rule;
-                if rule.matches_h2(flow, tx, dir, doh2) {
-                    if candidate.prior && tx.policy_started.contains(&candidate.rank) {
+                if (!rule.h2_file_properties() || tx.sides[dir].file_closed()) &&
+                        rule.matches_h2(flow, tx, dir, doh2) {
+                    let active = tx.policy_started.contains(&candidate.rank);
+                    if active || rule.has_app_test() && (!candidate.auto || index == 0) &&
+                            (candidate.prior || progress == index || rule.h2_pattern(tx, dir).is_none()) {
+                        if !active { tx.policy_started.push(candidate.rank); }
                         tx.policy_matched.push(candidate.rank);
                     }
                     matched = Some(candidate);
                     break
                 }
-                prior |= candidate.prior;
-                pending |= rule.has_app_test() && index + 1 < states.len() &&
-                    (progress == index || index < 2 && progress == 3);
+                if candidate.auto && rule.has_app_test() && !tx.policy_started.contains(&candidate.rank) {
+                    tx.policy_started.push(candidate.rank);
+                }
+                prior |= candidate.auto;
+                pending |= candidate.auto && index != 0 && rule.h2_outer_buffer() && !complete &&
+                    (progress == index || rule.h2_header_names());
             }
             if matched.is_none() {
                 if pending {
                     tx.next[dir] = resume.min(index);
-                    return false
+                    return Outcome::Continue
                 }
                 if candidates.iter().any(|c| c.prior && c.level > index) { continue }
-                if let Some(level) = previous { return level != progress }
-                if prior { default_protocol = protocol; }
+                if let Some(level) = previous {
+                    return if level != progress { Outcome::PacketDefault } else { Outcome::Continue }
+                }
+                if prior && index != 0 {
+                    for c in candidates.iter().filter(|c| c.prior && c.level == index) {
+                        if tx.policy_started.contains(&c.rank) { tx.policy_matched.push(c.rank); }
+                    }
+                }
             }
             if let Some(c) = matched { default_protocol = c.protocol; }
             let level = if matched.is_some() { index } else { fallback.unwrap_or(index) };
@@ -164,16 +220,22 @@ impl Firewall {
             tx.bits.extend(rule.tx_set.iter().cloned());
             queue.push((rank, Decision { applied: true, policy, rule, message: None, imap: None,
                 hook, tx: Some(tx.id), default: matched.is_none() }));
-            if policy.block || policy.scope != Scope::Hook { return false }
+            if policy.block || policy.scope != Scope::Hook { return Outcome::Continue }
             if let Some(c) = matched.filter(|_| progress > index) {
                 // Only the final candidate at a hook can sweep later
                 // defaults. A match skips its remaining siblings.
                 if candidates.iter().any(|other| other.rank > c.rank && other.level == index) &&
                         !candidates.iter().any(|other| other.level > index) {
-                    return true
+                    return Outcome::PacketDefault
                 }
             }
         }
-        false
+        // A stream rule on a shared list can prefilter a global
+        // transaction. A default sweep stops at the last packet
+        // verdict, otherwise an unregistered hook fails closed.
+        if !last && candidates.iter().any(|c| c.level >= states.len()) {
+            return Outcome::MissingPolicy { stop: false }
+        }
+        Outcome::Continue
     }
 }
