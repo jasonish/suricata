@@ -82,7 +82,8 @@ impl Protocol {
         Self::Message(App::Ntp), Self::Message(App::Dht), Self::Message(App::Dhcp),
         Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic), Self::Message(App::Sip),
         Self::Message(App::Krb), Self::Message(App::Enip),
-        Self::Message(App::Mqtt), Self::Message(App::Dcerpc), Self::Message(App::Smb), Self::Smtp, Self::Imap,
+        Self::Message(App::Mqtt), Self::Message(App::Dcerpc), Self::Message(App::Smb),
+        Self::Message(App::Nfs), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
 
@@ -251,7 +252,7 @@ impl Entry {
                     "mqtt.type" | "mqtt.reason_code" | "mqtt.protocol_version" | "mqtt.qos" |
                     "mqtt.flags" | "mqtt.connect.flags" | "mqtt.connack.session_present" |
                     "dcerpc.opnum" | "dce_opnum" | "dcerpc.iface" | "dce_iface" |
-                    "smb.version" => {
+                    "smb.version" | "nfs_version" | "nfs.version" | "nfs_procedure" => {
                         crate::rules::log_load(config, &format!(
                             "Warning: detect-parse: keyword '{key}' has not been tested for firewall rules"))?;
                     }
@@ -331,7 +332,7 @@ impl Entry {
             ensure!(policy.scope != Scope::Packet || crate::config::transports(config, name)?[0].enabled(),
                 "rule {} uses action scope \"packet\" for an non-UDP app hook", rule.sid);
             match protocol {
-                Protocol::Message(_) => rule.validate_message_hook(config, dir != 0, index)?,
+                Protocol::Message(_) => rule.bind_message_hook(config, dir != 0, index)?,
                 Protocol::DohStream | Protocol::H2Stream => rule.validate_h2_hook(config, false)?,
                 Protocol::DohGlobal | Protocol::H2Global => rule.validate_h2_hook(config, true)?,
                 _ => {}
@@ -457,6 +458,7 @@ pub enum Message<'a> {
     Mqtt(&'a crate::mqtt::Transaction),
     Dcerpc(&'a crate::dcerpc::Call),
     Smb(crate::smb::PolicyTransaction<'a>),
+    Nfs(&'a crate::nfs::Transaction),
 }
 
 #[derive(Clone, Copy)]
@@ -581,7 +583,8 @@ impl Decision<'_> {
                 protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
                 else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() ||
                         flow.krb.is_some() || flow.enip.is_some() || flow.mqtt.is_some() ||
-                        flow.dcerpc.is_some() || flow.smb.is_some() || matches!(self.message, Some(Message::Smb(_))) {
+                        flow.dcerpc.is_some() || flow.smb.is_some() || flow.nfs.is_some() ||
+                        matches!(self.message, Some(Message::Smb(_) | Message::Nfs(_))) {
                     match flow.detection.current() {
                         App::Unknown if packet.proto == crate::decode::Protocol::Udp &&
                             !flow.firewall.skipped_udp_probe => Some(App::Failed.name()),
@@ -890,7 +893,7 @@ impl Firewall {
                 entry.policy.block && entry.policy.scope == Scope::Packet)) ||
             matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal |
                 Protocol::DohStream | Protocol::Message(App::Sip | App::Krb | App::Enip |
-                    App::Mqtt | App::Dcerpc | App::Smb), .. }));
+                    App::Mqtt | App::Dcerpc | App::Smb | App::Nfs), .. }));
         let has_pre_flow = entries.iter().any(|e| matches!(e.hook, Hook::PreFlow));
         let pre_stream = entries.iter().any(|e| matches!(e.hook, Hook::PreStream)).then(||
             Policy::load(config, &["packet.pre-stream", "packet.default-policy", "default-policy"],
@@ -1184,6 +1187,7 @@ impl Firewall {
             Message::Mqtt(tx) => Some(&tx.policy),
             Message::Dcerpc(tx) => Some(&tx.policy),
             Message::Smb(tx) => Some(tx.policy),
+            Message::Nfs(tx) => Some(&tx.policy),
             _ => None,
         };
         let (protocol, id) = match message {
@@ -1200,6 +1204,7 @@ impl Firewall {
             Message::Mqtt(tx) => (Protocol::Message(App::Mqtt), tx.id),
             Message::Dcerpc(tx) => (Protocol::Message(App::Dcerpc), tx.id),
             Message::Smb(tx) => (Protocol::Message(App::Smb), tx.id),
+            Message::Nfs(tx) => (Protocol::Message(App::Nfs), tx.id - 1),
         };
         let dir = usize::from(reverse);
         // Inspect partial application data at the start hook, then wait
@@ -1209,6 +1214,7 @@ impl Firewall {
             Message::Mqtt(tx) => tx.complete,
             Message::Dcerpc(tx) => tx.complete[dir],
             Message::Smb(tx) => tx.complete,
+            Message::Nfs(tx) => tx.progress(dir),
             _ => true,
         };
         queue.end = Some(id as usize);
@@ -1226,7 +1232,7 @@ impl Firewall {
                 // A stateful match can supply the same verdict only at the
                 // original progress. When the final transaction advances
                 // without another applicable rule the packet table decides.
-                if matches!(message, Message::Smb(_)) && (complete || start == StartInspection::Exhausted) {
+                if matches!(message, Message::Smb(_) | Message::Nfs(_)) && (complete || start == StartInspection::Exhausted) {
                     queue.fallback = Some(Decision { applied: false, policy: &self.packet,
                         rule: &self.packet_alert, hook: "packet:filter".into(), tx: None,
                         message: None, imap: None, default: true });
@@ -1249,6 +1255,10 @@ impl Firewall {
                     Message::Enip(tx) => entry.rule.matches_enip(flow, tx, reverse, None),
                     Message::Mqtt(tx) => entry.rule.matches_mqtt(flow, tx),
                     Message::Dcerpc(tx) => entry.rule.matches_dcerpc(flow, tx, reverse, None),
+                    Message::Nfs(tx) => {
+                        exhausted |= entry.rule.nfs_file_buffer() && (tx.data.is_none() || reverse != tx.is_read());
+                        entry.rule.matches_nfs(flow, tx, reverse, packet.payload)
+                    }
                     Message::Smb(tx) => {
                         // Name inspection is terminal. A data buffer can
                         // still grow if there is an open transfer.

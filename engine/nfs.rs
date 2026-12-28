@@ -33,7 +33,9 @@ mod nfs3_records;
 #[path = "../rust/src/nfs/nfs4_records.rs"]
 mod nfs4_records;
 
-use crate::decode::{Packet, Protocol};
+pub(crate) const INSPECT_MIN: usize = 32768;
+
+use crate::decode::Protocol;
 use crate::decoder_events::Wire;
 use crate::detect::EnumString;
 use crate::driver::{Replay, Sink, Stats};
@@ -202,6 +204,7 @@ pub struct Transaction {
     inspected: bool,
     done: bool,
     hooks: crate::hooks::Transaction,
+    pub(crate) policy: crate::firewall::MessageStatus,
     write_response: bool,
 }
 
@@ -229,7 +232,7 @@ impl Transaction {
     // A file transaction can span many RPC requests and replies. The
     // last read completes both sides. A stable write may finish just
     // the request, while the transaction still awaits a commit.
-    fn progress(&self, dir: usize) -> bool {
+    pub(crate) fn progress(&self, dir: usize) -> bool {
         if self.error.is_some() && self.done { return true }
         if self.is_read() { return self.last }
         if self.write() {
@@ -470,7 +473,7 @@ struct Request {
 }
 
 enum Inspection<'a> {
-    Packet(bool, Wire<'a>),
+    Packet(crate::driver::MessagePacket<'a>, Wire<'a>, bool),
     RequestEof,
     Finish(bool),
 }
@@ -808,8 +811,9 @@ impl State {
             }
             tx.truncated |= tx.last && !tx.queued.is_empty();
         }
-        if tx.is_read() && (tx.version == 4 || self.pending.iter().any(|p| p.is_read() &&
+        if tx.is_read() && (tx.version != 3 || self.pending.iter().any(|p| p.is_read() &&
                 p.version == tx.version && (p.read_closing && !p.done || p.read_file_pending) && p.handle == tx.handle)) {
+            // Only v3 allocates a READ transaction on the request.
             // A request made while the old file awaits its final bytes
             // has an RPC association, but no new tracker until the reply.
         } else if tx.version == 4 && tx.proc <= 1 && tx.error.is_none() {
@@ -1260,9 +1264,9 @@ impl State {
     }
 
     fn inspect(&mut self, flow: &mut Flow, inspection: Inspection<'_>, rules: Selection<'_>,
-               counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+               counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
         let (reverse, wire) = match inspection {
-            Inspection::Packet(side, wire) => (side, Some(wire)),
+            Inspection::Packet(input, wire, _) => (input.reverse, Some(wire)),
             Inspection::RequestEof => (false, None),
             Inspection::Finish(side) => (side, None),
         };
@@ -1274,7 +1278,8 @@ impl State {
         }
         counts.nfs_tx[usize::from(tcp)] += self.id.saturating_sub(flow.transactions);
         flow.transactions = self.id;
-        let hooks = rules.nfs().any(|rule| rule.header.nfs && rule.hook().is_some());
+        let hooks = matches!(inspection, Inspection::Packet(input, _, _) if input.firewall.is_some()) ||
+            rules.nfs().any(|rule| rule.header.nfs && rule.hook().is_some());
         let mut ready: [Vec<usize>; 2] = Default::default();
         let sender = usize::from(reverse);
         let delivery = number.map(|_| self.updates.packet(sender,
@@ -1285,7 +1290,7 @@ impl State {
         }
         for (index, tx) in self.pending.iter_mut().enumerate() {
             if tx.id == 0 { continue }
-            if self.established_version == 0 && (tx.write() || tx.version == 4) {
+            if self.established_version == 0 && (tx.write() || tx.version != 3) {
                 tx.log_version = Some(0);
             } else if self.established_version == tx.version && (tx.error.is_none() || tx.version == 4) {
                 tx.log_version = None;
@@ -1316,6 +1321,21 @@ impl State {
                 }
             }
         }
+        let mut defaults = [false; 2];
+        let blocked = if let Inspection::Packet(input, _, blocked) = inspection {
+            if let Some((fw, _, _)) = input.firewall {
+                defaults = fw.message_groups(flow, crate::app_proto::App::Nfs).map(|active| !active);
+            }
+            // With no signatures the default table follows the newest
+            // transaction. An older WRITE may still receive updates after
+            // the newer file has closed and left the inspection list.
+            let last = self.retired.as_deref().filter(|tx| self.retired_gap &&
+                defaults[sender] && tx.id == self.id);
+            let messages = ready[sender].iter().map(|&index| &self.pending[index])
+                .chain(last).map(crate::firewall::Message::Nfs);
+            blocked || !ready[sender].is_empty() && input.blocked_messages(flow, messages, counts, output)?
+        } else { false };
+        let rules = if blocked { Selection::from(&[][..]) } else { rules };
         let request_eof = matches!(inspection, Inspection::RequestEof);
         for (dir, list) in ready.iter().enumerate() {
             if list.is_empty() && !(request_eof && dir == 0) { continue }
@@ -1343,7 +1363,7 @@ impl State {
                 if tx.request_ready() { tx.inspected = true; }
             }
             self.request_eof = true;
-            return Ok(())
+            return Ok(false)
         }
         // Flow shutdown delivers request EOF before response EOF.
         // Collect references into the bounded pending list, not file data.
@@ -1510,19 +1530,24 @@ impl State {
             self.retained -= tx.queued.bytes + tx.data.as_ref().map_or(0, Vec::len);
             if tx.id == self.id && tx.id != 0 { retired_last = true; }
             if self.release_reads && tx.read_file_pending && tx.last && tx.retain_reads() { return true }
-            if packet && tx.id == self.id && tx.id != 0 {
+            let keep_default = earlier_pending && defaults.contains(&true);
+            if (packet || keep_default) && tx.id == self.id && tx.id != 0 {
+                // A logged file is already closed. Only the metadata
+                // can accompany a default verdict on a later packet.
+                if !packet { tx.data = None; }
                 self.retired = Some(Box::new(std::mem::take(tx)));
             }
             false
         });
         self.retired_gap = retired_last && (earlier_pending || self.closing && self.retired_gap);
-        Ok(())
+        Ok(blocked)
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, settings: Settings,
-              replay: &Replay, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: Wire<'_>, settings: Settings,
+              replay: &Replay, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let crate::driver::MessagePacket { packet, reverse, .. } = input;
     let mut state = flow.nfs.take().unwrap_or_default();
     if let Some(tx) = state.retired.as_mut() { tx.file_released = tx.file_logged; }
     if state.settings.is_none() {
@@ -1546,7 +1571,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
     let detected = state.detected;
     if packet.proto == Protocol::Udp {
         state.payload[usize::from(reverse)] = packet.payload.to_vec();
-        if !detected && (reverse || packet.payload.len() < 48) { return Ok(()) }
+        if !detected && (reverse || packet.payload.len() < 48) { return Ok(false) }
         if let Some(frames) = &mut state.frames { frames.rpc(usize::from(reverse), 0, packet.payload); }
         let parsed = if reverse {
             parse_rpc_udp_reply(packet.payload).is_ok_and(|(_, reply)| {
@@ -1642,9 +1667,15 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
             state.frames = None;
         }
     }
-    state.inspect(flow, Inspection::Packet(reverse, wire), rules, counts, output)?;
+    let mut blocked = false;
+    if let Some((fw, _, packet_wire)) = input.firewall.filter(|_| state.detected) {
+        flow.nfs = Some(state);
+        blocked = fw.filter_message(flow, packet, reverse, (replay, packet_wire), counts, output)?;
+        state = flow.nfs.take().unwrap();
+    }
+    let blocked = state.inspect(flow, Inspection::Packet(input, wire, blocked), rules, counts, output)?;
     flow.nfs = Some(state);
-    Ok(())
+    Ok(blocked)
 }
 
 pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
@@ -1667,7 +1698,7 @@ pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
         flow.transactions = state.id;
         if state.established_version == 0 {
             for tx in &mut state.pending {
-                if tx.write() || tx.version == 4 { tx.log_version = Some(0); }
+                if tx.write() || tx.version != 3 { tx.log_version = Some(0); }
             }
         }
     }
@@ -1685,6 +1716,7 @@ pub(crate) fn finish_requests(flow: &mut Flow, rules: Selection<'_>, counts: &mu
 }
 
 pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
     drain(flow, counts);
     if let Some(mut state) = flow.nfs.take() {
         if let Some(frames) = state.frames.as_mut().filter(|_| state.detected) {
@@ -2105,6 +2137,27 @@ mod tests {
         assert_eq!(state.interrupt_record(1, &bytes, settings), 0);
         state.skip[1] = 45;
         assert_eq!(state.interrupt_record(1, &[], settings), 45);
+    }
+
+    #[test]
+    fn read_transaction_starts_at_the_version_specific_stage() {
+        let settings = Settings::load(&BTreeMap::new()).unwrap().unwrap();
+        let mut state = State::default();
+        // NFSv2 has a fixed 32-byte file handle. Its request only
+        // reserves the RPC association and must not consume a tx ID.
+        let first = record(&[1, 0, 2, 100003, 2, 6, 0, 0, 0, 0,
+            1, 2, 3, 4, 5, 6, 7, 8, 0, 32, 32]);
+        assert_eq!(state.feed(0, &first, settings), first.len());
+        assert!(state.pending[0].is_read());
+        assert_eq!(state.pending[0].id, 0);
+        assert_eq!(state.id, 0);
+
+        let mut state = State::default();
+        let second = record(&[1, 0, 2, 100003, 3, 6, 0, 0, 0, 0, 4, 42, 0, 0, 32]);
+        assert_eq!(state.feed(0, &second, settings), second.len());
+        assert!(state.pending[0].is_read());
+        assert_eq!(state.pending[0].id, 1);
+        assert_eq!(state.id, 1);
     }
 
     #[test]

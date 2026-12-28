@@ -147,10 +147,24 @@ def smb(programs, root):
     check_profiles(programs, pipes, cases, "SMB pipe", options=("tcp port 445",))
 
 
+def nfs(programs, root):
+    fields = ["nfs_version:3", "nfs.version:3", "nfs_procedure:17", "nfs.procedure:17",
+              "app-layer-event:nfs.unsupported_version", "file.name; bsize:>0", "file.data; bsize:>0"]
+    samples = [f"{name}/input.pcap" for name in (
+        "nfs3-read-attr-follows-0", "nfs3-readdirplus", "nfs4-gss-none-write",
+        "nfs3-01", "nfs3-create-segmented", "nfs4-01")]
+    samples.append("nfs-bug-5140/nfsv2.pcap")
+    tests = [{0: "nfs.version:3"}, {0: "nfs_procedure:17"},
+             {0: "file.name; bsize:>0", 2: "file.name; bsize:>0"},
+             {0: "file.data; bsize:>0", 2: "file.data; bsize:>0"},
+             {0: "app-layer-event:nfs.unsupported_version"}]
+    exercise(programs, root, "nfs", fields, samples, tests, isolated=True)
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    nfs(programs, root)
     smb(programs, root)
     dcerpc(programs, root)
     enip(programs, root)

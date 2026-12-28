@@ -2323,6 +2323,8 @@ impl Rule {
                     let test = plugin::Test::parse(&catalog.keywords[key], v, &rule.conditions)?;
                     rule.conditions.push(Condition::Plugin(test));
                 }
+                _ if firewall_request.is_some() && crate::keywords::canonical(name).is_none() =>
+                    bail!("unknown rule keyword '{name}'."),
                 _ => bail!("unsupported keyword {name}"),
             }
         }
@@ -4170,6 +4172,11 @@ impl Rule {
         self.conditions.iter().any(|c| matches!(c, Condition::Nfs(crate::nfs::Field::Event(_))))
     }
 
+    pub(crate) fn nfs_file_buffer(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::NfsName | Buffer::Nfs, .. })))
+    }
+
     pub fn matches_nfs(&self, flow: &crate::flow::Flow, tx: &crate::nfs::Transaction, reverse: bool, payload: &[u8]) -> bool {
         self.nfs_frame.is_none() && (self.header.nfs || self.generic_magic()) && self.matches_variables(flow) &&
             (!self.filestore || (tx.data.is_some() && reverse == tx.is_read())) &&
@@ -4180,6 +4187,9 @@ impl Rule {
                 Condition::Nfs(test) => test.matches(tx),
                 Condition::FileSize(_, test) => tx.last && reverse == tx.is_read() &&
                     tx.data.as_ref().is_some_and(|data| test.matches(data.len() as u64)),
+                Condition::Content(content @ Content { buffer: Buffer::Nfs, .. }) =>
+                    reverse == tx.is_read() && tx.data.as_deref().is_some_and(|data|
+                        (self.app_phase.is_none() || tx.last || data.len() >= crate::nfs::INSPECT_MIN) && content.matches(data)),
                 Condition::Content(content @ Content { buffer: Buffer::NfsName, .. }) =>
                     reverse == tx.is_read() && tx.data.is_some() && !tx.name.is_empty() && content.matches(&tx.name),
                 Condition::Reverse(want) => *want == reverse,
@@ -4429,7 +4439,21 @@ impl Rule {
     /// The two-stage message parsers register event tests at progress
     /// zero and decoded fields at completion. An explicit firewall hook
     /// must agree with both the progress and the buffer direction.
-    pub(crate) fn validate_message_hook(&self, config: &BTreeMap<String, String>,
+    pub(crate) fn bind_message_hook(&mut self, config: &BTreeMap<String, String>,
+                                    reverse: bool, index: usize) -> Result<()> {
+        self.validate_message_hook(config, reverse, index)?;
+        if self.header.nfs {
+            // The implicit NFS direction applies to ordinary rules only.
+            // An explicit hook fixes the direction even without a buffer.
+            self.app_phase = Some(index);
+            if !self.conditions.iter().any(|c| matches!(c, Condition::Reverse(_))) {
+                self.conditions.push(Condition::Reverse(reverse));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_message_hook(&self, config: &BTreeMap<String, String>,
                                         reverse: bool, index: usize) -> Result<()> {
         for condition in &self.conditions {
             if let Condition::Reverse(side) = condition {

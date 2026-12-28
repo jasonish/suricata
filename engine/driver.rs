@@ -3117,7 +3117,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         output.tftp(flow, counts.packets, &tx, None)?;
                     }
                 } else if let Some(parser) = nfs.filter(|s| udp && probe && s.ports.accepts(flow)) {
-                    crate::nfs::packet(flow, &packet, *reverse, wire, parser.settings, &replay, selected, &mut counts, output)?;
+                    blocked_message = crate::nfs::packet(flow, input, wire, parser.settings, &replay, selected, &mut counts, output)?;
                 } else if udp &&
                         (flow.quic.is_some() || probe && quic.accepts(flow, packet.payload)) {
                     blocked_message = crate::quic::packet(flow, input, &quic,
@@ -3215,7 +3215,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             crate::rfb::probe(prefix)) {
                         crate::rfb::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
                     } else if let Some(parser) = nfs.filter(|s| s.ports.accepts(flow)) {
-                        crate::nfs::packet(flow.parser_input(), &packet, *reverse, wire, parser.settings, &replay, selected, &mut counts, output)?;
+                        blocked_message = crate::nfs::packet(flow.parser_input(), input, wire, parser.settings, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = enip.filter(|s| flow.enip.is_some() || s.detect(flow, prefix)) {
                         blocked_message = crate::enip::packet(flow.parser_input(), input, settings, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = modbus.as_ref().filter(|s| flow.modbus.is_some() || s.detect(flow, prefix)) {
