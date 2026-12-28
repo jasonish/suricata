@@ -66,14 +66,15 @@ app-layer:
 """
 
 
-def window_config(cap, *, retain_udp=False):
+def window_config(cap, *, retain_non_tcp=False):
     # Do not let a PCAP clock jump retire the connection before its last ACK.
     settings = APPLICATIONS + """
 flow-timeouts:
   tcp: {new: 86400, established: 86400, closed: 86400}
 """
-    if retain_udp:
-        settings += "  udp: {new: 86400, established: 86400}\n"
+    if retain_non_tcp:
+        for protocol in ("udp", "icmp", "default"):
+            settings += f"  {protocol}: {{new: 86400, established: 86400}}\n"
     if cap != "default":
         settings += "\nstream:\n  reassembly:\n    segment-prealloc: 0\n"
         if cap != "auto":

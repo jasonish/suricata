@@ -279,8 +279,12 @@ impl Progress {
     pub(crate) fn has_discarded_data(&self) -> bool { self.discarded }
 
     pub(crate) fn missing_tail(&self) -> bool {
-        self.discarded && self.observed_end.is_some_and(|end|
-            self.stored_end.is_some_and(|stored| end.wrapping_sub(stored) as i32 > 0))
+        self.discarded && self.observed_end.zip(self.stored_end).is_some_and(|(end, stored)| {
+            // The wire cursor may include the FIN acknowledged by the
+            // peer. Only payload beyond the retained edge is missing.
+            let fin = u32::from(self.fin == Some(end.wrapping_sub(1)));
+            end.wrapping_sub(fin).wrapping_sub(stored) as i32 > 0
+        })
     }
 
     // No FIN can deliver application EOF for an unretained tail,
@@ -468,6 +472,22 @@ mod tests {
         side.retained(u32::MAX - 1, 4);
         assert!(!side.missing_data_at_eof());
         assert!(side.has_discarded_data());
+    }
+
+    #[test]
+    fn fin_ack_does_not_create_a_new_missing_tail() {
+        for initial in [10, u32::MAX - 3] {
+            let mut side = Progress::default();
+            side.observe(initial, false, 4);
+            side.discarded();
+            let fin = initial.wrapping_add(4);
+            side.observe_fin(fin, 0);
+            side.observe_edge(fin.wrapping_add(1));
+            side.retained(initial, 3);
+            assert!(side.missing_tail());
+            side.retained(initial, 4);
+            assert!(!side.missing_tail());
+        }
     }
 
     #[test]

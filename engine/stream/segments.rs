@@ -607,8 +607,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
         if let Some(base) = stream.base_seq() {
             // The parser can retain a copy of an unfinished message
             // while the TCP segment descriptors are already reusable.
-            let parsed = if let Some(http) = &flow.http { http.partial_progress(dir, stream.consumed) }
-                else if let Some(nfs) = &flow.nfs { nfs.file_progress(dir) }
+            let parsed = if let Some(nfs) = &flow.nfs { nfs.file_progress(dir) }
                 else if let Some(smb) = &flow.smb { smb.file_progress(dir, stream.consumed) as usize }
                 else if let Some(tls) = &flow.tls { tls.sides[dir].partial_progress }
                 else if let Some(ssh) = &flow.ssh { ssh.sides[dir].partial_progress }

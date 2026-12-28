@@ -662,12 +662,10 @@ pub struct State {
     file_types: std::collections::BTreeMap<usize, [Option<std::sync::Arc<str>>; 2]>,
     last_file_packet: Option<u64>,
     response_prefix: Vec<u8>,
-    // HTP can wait for its peer without consuming the bytes offered
-    // by TCP. Retain them for the parser but release ACKed segments.
-    offered: [u64; 2],
     request_probe: RequestProbe,
     initial_request_gap: bool,
     delivered_request_gap: u32,
+    counted_response_probe: bool,
     probe_dcerpc: bool,
     probe_sip: bool,
     tunnel_request: bool,
@@ -764,10 +762,6 @@ impl State {
         self.inspected_files > id && self.last_file_packet != number
     }
 
-    pub(crate) fn partial_progress(&self, dir: usize, consumed: u64) -> usize {
-        self.offered[dir].saturating_sub(consumed) as usize
-    }
-
     // HTP resets the raw inspection minimum for each message. Once
     // body inspection advances, the parser no longer needs that prefix.
     pub(crate) fn raw_depth(&self, dir: usize) -> usize {
@@ -785,13 +779,10 @@ impl State {
     // probe without identifying the peer. Each such delivery counts.
     pub(crate) fn flow_count(&self, flow: &Flow) -> u64 {
         if self.initial_request_gap && flow.gap[0] {
-            // A missing start leaves the request probe unresolved. Count
-            // that first gap and any later gap or probe exhaustion.
-            // A peer reset leaves the initial gap alone if the
-            // remaining request never reached the parser.
-            let exhausted = u32::from(flow.flags[1] & 4 == 0);
+            // Each delivery of an unidentified request gap counts once.
+            // Ignore duplicate observations by the detector on earlier ACKs.
             let later = flow.gap_count[0].saturating_sub(self.delivered_request_gap);
-            1 + u64::from(later.max(exhausted))
+            1 + u64::from(later) + u64::from(self.counted_response_probe)
         } else if self.response_prefix.starts_with(b"HTTP/") { 1 }
         else { u64::from(flow.gap_count[1].max(1)) }
     }
@@ -833,11 +824,18 @@ impl State {
         // Body inspection may retain a fully logged transaction. It
         // does not keep the parser active. A gap in the first request
         // is different, since the two sides could not be paired.
-        if !self.closed && !self.parser_error && !self.initial_request_gap &&
-                self.logged == self.parser.count() { return false }
+        // Reaching stream depth also completes the affected direction,
+        // even though HTP may never have received the response header.
+        if (!self.closed || flow.progress.iter().any(|side| side.at_depth())) &&
+                !self.parser_error && !self.initial_request_gap && self.logged == self.parser.count() {
+            return false
+        }
         self.transactions().any(|tx| {
             let (request, response) = tx.progress();
-            if response == HtpResponseProgress::COMPLETE && flow.gap[0] { return false }
+            // A complete response can retire an absent request. An
+            // interrupted upload still needs its own EOF callback.
+            if response == HtpResponseProgress::COMPLETE && flow.gap[0] &&
+                    request != HtpRequestProgress::BODY { return false }
             if request < HtpRequestProgress::COMPLETE && flow.session.received_reset(0) {
                 // A passive reset before the first response flushes
                 // only the partial request. Inline, the parser already
@@ -1010,7 +1008,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, file_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), offered: [0; 2], request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
+        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, file_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1077,13 +1075,18 @@ impl State {
             }
             loop {
                 let mut wait_for_peer = false;
-                let base = stream.consumed;
                 stream.feed_delivery(flow.raw.as_deref(), dir, ack, |data| {
-                    let (result, consumed) = self.parser.feed(dir != 0, data);
+                    let (result, consumed) = self.parser.feed_stream(dir != 0, data);
                     if let Some(batch) = &mut self.frames { batch.sides[dir].updated |= consumed != 0; }
                     wait_for_peer = result == HtpStreamState::DATA_OTHER;
-                    if wait_for_peer { self.offered[dir] = base + data.len() as u64; }
                     if dir == 1 && self.response_prefix.len() < 16 {
+                        // The first successful response callback counts
+                        // the flow independently if replaying a request
+                        // gap already completed detection on that side.
+                        if self.response_prefix.is_empty() && self.delivered_request_gap != 0 &&
+                                result == HtpStreamState::DATA {
+                            self.counted_response_probe = true;
+                        }
                         let len = consumed.min(16 - self.response_prefix.len());
                         self.response_prefix.extend_from_slice(&data[..len]);
                     }
@@ -1633,7 +1636,7 @@ impl State {
             }
             // File logging follows response inspection, or connection close
             // for bodies whose only delimiter is EOF.
-            let closing = self.closed || (number.is_none() && !self.defer_response);
+            let closing = self.closed || self.parser_error || (number.is_none() && !self.defer_response);
             let upload_depth = flow.streams[0].as_ref().is_some_and(|stream| stream.at_depth());
             // In passive mode the peer ACK feeds the parser first. Keep
             // newly closed parts until detection runs on the request side.

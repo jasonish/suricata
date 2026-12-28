@@ -481,7 +481,10 @@ impl TcpProbes {
 
     pub(crate) fn exhausted(&self, flow: &Flow, inline: bool) -> bool {
         let [client, server] = &flow.progress;
-        if client.at_depth() || server.at_depth() { return false }
+        // A retained span after a missing prefix contributes to the
+        // sequence space, but supplies no bytes to a pattern probe.
+        if client.at_depth() || server.at_depth() ||
+                flow.streams.iter().flatten().any(|stream| stream.leading_gap()) { return false }
         let request = client.detection_bytes(server, inline);
         let response = server.detection_bytes(client, inline);
         let midstream = flow.session.midstream && flow.syn_ack.is_none();

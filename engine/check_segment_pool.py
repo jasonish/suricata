@@ -178,8 +178,8 @@ def application_windows(reference, rust, root):
     configs = []
     regular_caps = ("default", "auto", "4kb", "16kb", "64kb", "128kb", "256kb", "1mb")
     for cap in (*regular_caps, "8kb", "32kb"):
-        # Keep UDP carriers alive for the same interval as inner TCP.
-        settings = window_config(cap, retain_udp=True)
+        # Avoid expiring background ICMP or UDP while exercising TCP.
+        settings = window_config(cap, retain_non_tcp=True)
         path = root / f"app-{cap}.yaml"
         path.write_text(settings)
         if cap in regular_caps:
@@ -325,11 +325,19 @@ def application_windows(reference, rust, root):
                              (root / "app-4kb.yaml",), (False,), (None, empty))
         early_ack = product(("tcp-fastopen-07", "imap-compress", "ssh-hassh-long-kexinit"),
                             (root / "app-8kb.yaml", root / "app-16kb.yaml"), (False,), (None, empty))
+        # Resolve an HTTP probe after the leading segment is lost.
+        # A FIN ACK cannot create a new hole after the tail arrived.
+        proxies = product(("bug-2482-01",),
+                          (root / f"app-{kb}kb.yaml" for kb in (4, 64, 128, 256)), (False,), (None, empty))
+        truncation = product(("bug-4663",), (root / "app-8kb.yaml",), (False,), (None, empty))
+        close = product(("http-sticky-location", "http-sticky-server", "flowint-add-overflow"),
+                        (root / "app-256kb.yaml",), (False,), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
                        final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc,
                        tails, clipped, missing, reopened, losses, lost_request,
                        nfs_depth, nfs_gaps, nfs_calls, nfs_retire, mail_probe, mail_gaps, mail_acks,
-                       negotiation, framed, transition, lost_reply, early_ack)
+                       negotiation, framed, transition, lost_reply, early_ack,
+                       proxies, truncation, close)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

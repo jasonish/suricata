@@ -313,8 +313,13 @@ impl ConnectionParser {
                 resp.response_message_len =
                     resp.response_message_len.wrapping_add(bytes_to_consume);
                 #[cfg(feature = "native-only")]
-                if let Some(memory) = &mut resp.memory {
-                    memory.response_gap(resp.response_entity_len, bytes_to_consume);
+                {
+                    // A gap invokes the same file hook as body data. It
+                    // can close a file already at its capture limit.
+                    resp.last_body_start[1] = usize::try_from(resp.response_entity_len).unwrap_or(usize::MAX);
+                    if let Some(memory) = &mut resp.memory {
+                        memory.response_gap(resp.response_entity_len, bytes_to_consume);
+                    }
                 }
                 // Create a new gap of the appropriate length
                 let parser_data = ParserData::from(bytes_to_consume as usize);

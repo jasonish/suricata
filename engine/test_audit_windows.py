@@ -84,5 +84,6 @@ class WindowAudit(unittest.TestCase):
         self.assertNotIn("memcap:", window_config("auto"))
         self.assertIn("segment-prealloc: 0", window_config("auto"))
         self.assertIn("memcap: 8kb", window_config("8kb"))
-        self.assertNotIn("  udp: {new:", window_config("8kb"))
-        self.assertIn("  udp: {new:", window_config("8kb", retain_udp=True))
+        for proto in ("udp", "icmp", "default"):
+            self.assertNotIn(f"  {proto}: {{new:", window_config("8kb"))
+            self.assertIn(f"  {proto}: {{new:", window_config("8kb", retain_non_tcp=True))

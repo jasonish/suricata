@@ -1021,14 +1021,14 @@ pub(crate) fn detect_flush(flow: &Flow, first: bool, time: DateTime<Utc>,
 
 #[allow(clippy::too_many_arguments)]
 fn sweep(time: DateTime<Utc>, cursor: Option<u64>, flows: &mut Table, clock: &ReplayClock,
-         replay: &Replay, control: &mut crate::control::Control, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-    drain_timeouts(|| flows.sweep(time), cursor, clock, replay, control, counts, output)?;
+         replay: &Replay, control: &mut crate::control::Control, counts: &mut Stats, output: &mut impl Sink) -> io::Result<u64> {
+    let pending = drain_timeouts(|| flows.sweep(time), cursor, clock, replay, control, counts, output)?;
     flows.maintain(time, counts.memory.pressure);
-    Ok(())
+    Ok(pending)
 }
 
 fn drain_timeouts(mut next: impl FnMut() -> io::Result<Option<Flow>>, cursor: Option<u64>, clock: &ReplayClock,
-                  replay: &Replay, control: &mut crate::control::Control, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+                  replay: &Replay, control: &mut crate::control::Control, counts: &mut Stats, output: &mut impl Sink) -> io::Result<u64> {
     let (mut expired, mut pending) = (0, 0);
     while let Some(mut flow) = next()? {
         if let Some(number) = cursor { flow.last_packet = number; }
@@ -1039,7 +1039,7 @@ fn drain_timeouts(mut next: impl FnMut() -> io::Result<Option<Flow>>, cursor: Op
     // The next packet may reuse an expired tuple and its public ID.
     if expired > 0 { counts.retired.sweep(expired, pending); }
     if expired > pending { output.finish_flows()?; }
-    Ok(())
+    Ok(pending)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1792,12 +1792,14 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         if !batch_timeouts || (worker && flows.full()) ||
                 (!worker && !flows.managed() && (flows.full() || counts.packets.is_multiple_of(max_pending_packets))) {
             let cursor = (batch_timeouts && single).then_some(counts.packets);
-            sweep(time, cursor, &mut flows, &clock, &replay, control, &mut counts, output)?;
+            let pending = sweep(time, cursor, &mut flows, &clock, &replay, control, &mut counts, output)?;
+            counts.retired.wire_batch(pending);
         } else if !worker && flows.manager_boundary(received) && flows.work_due(time) {
             // Use capture progress to keep replay independent of host load.
             let mut batch = flows.manager_pass(time, counts.memory.pressure)?;
-            drain_timeouts(|| Ok(batch.next()), Some(counts.packets), &clock, &replay,
+            let pending = drain_timeouts(|| Ok(batch.next()), Some(counts.packets), &clock, &replay,
                 control, &mut counts, output)?;
+            counts.retired.wire_batch(pending);
         }
         let all_rules = control.rules.as_ref();
         // Decoder and link-layer rules can run before a transport
@@ -3938,6 +3940,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // A rejected TCP state transition does not mark this
                 // packet as established for post-inspection pruning.
                 if !stream_drop && packet.proto == Protocol::Tcp && !flow.invalid_fin &&
+                        !stream_events.contains(StreamEvents::FIN_INVALID_ACK) &&
+                        !stream_events.contains(StreamEvents::FIN_OUT_OF_WINDOW) &&
                         !flow.invalid_handshake && !flow.invalid_reset(&packet, *reverse) {
                     crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
                 }

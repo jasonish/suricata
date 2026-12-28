@@ -325,6 +325,17 @@ impl Session {
 
     /// Supply contiguous bytes. The caller retains any unconsumed suffix.
     pub fn feed(&mut self, response: bool, bytes: &[u8]) -> (HtpStreamState, usize) {
+        self.feed_slice(response, bytes, false)
+    }
+
+    /// TCP delivers a whole slice when HTP waits for the peer. Capture
+    /// that same range for frames, including a CONNECT line terminator.
+    /// A protocol switch still returns the exact upgrade boundary.
+    pub fn feed_stream(&mut self, response: bool, bytes: &[u8]) -> (HtpStreamState, usize) {
+        self.feed_slice(response, bytes, true)
+    }
+
+    fn feed_slice(&mut self, response: bool, bytes: &[u8], stream: bool) -> (HtpStreamState, usize) {
         #[cfg(feature = "native-only")]
         let start = self.0.request_index();
         #[cfg(feature = "native-only")]
@@ -336,6 +347,9 @@ impl Session {
             let state = self.0.request_data(bytes.into(), None);
             (state, self.0.request_data_consumed())
         };
+        let result = if stream && result.0 == HtpStreamState::DATA_OTHER {
+            (result.0, bytes.len())
+        } else { result };
         #[cfg(feature = "native-only")]
         {
             self.capture(usize::from(response), first, &bytes[..result.1.min(bytes.len())]);
@@ -852,6 +866,33 @@ mod event_tests {
         assert_eq!(b.data, second);
         assert_eq!(b.offset, first.len());
         assert_eq!(parser.stream_frame(false).unwrap().length, first.len() + second.len());
+    }
+
+    #[test]
+    fn connect_stream_captures_the_delivered_slice() {
+        let mut parser = Session::new("127.0.0.1:1234".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        parser.enable_frames(false);
+        let request = b"CONNECT example.org:443 HTTP/1.1\r\nHost: example.org\r\n\r\n";
+        let (_, accepted) = parser.feed_stream(false, request);
+        assert_eq!(accepted, request.len());
+        assert_eq!(parser.stream_frame(false).unwrap().data, request);
+        assert_eq!(parser.get(0).unwrap().frame(false).unwrap().data, request);
+    }
+
+    #[test]
+    fn gap_after_body_limit_triggers_the_file_hook() {
+        let mut parser = Session::new("127.0.0.1:1234".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        let budget = memory::Budget::new(0);
+        assert!(budget.attach(&mut parser, [3; 2]));
+        parser.feed_stream(false, b"GET / HTTP/1.0\r\n\r\n");
+        parser.feed_stream(true, b"HTTP/1.0 200 OK\r\nContent-Length: 8\r\n\r\nabc");
+        assert!(!parser.get(0).unwrap().past_body_limit(true, 3));
+        parser.gap(true, 2);
+        let tx = parser.get(0).unwrap();
+        assert!(tx.past_body_limit(true, 3));
+        assert_eq!(tx.response_file_gaps(), 0);
+        assert_eq!(tx.file_length(true), 3);
+        assert_eq!(tx.length(), 5);
     }
 
     #[test]

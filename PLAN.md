@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · HTTP delivery, FIN boundaries and manager cleanup
+
+- v2659 accounts for gaps after protocol detection, consumes the full
+  HTTP delivery when waiting for a peer, and closes truncated files at
+  the body limit. Validate FIN before releasing queued bytes. ICMPv6
+  follows the default flow timeouts. Manager and shutdown workers now
+  treat dropped IPS flows separately.
+- All 5,132 unit tests, 116 comparison tests and Clippy passed. The
+  HTTP checks covered 2,446 frame comparisons and 1,240 SV cases.
+  Follow up the TLS and Fast Open worker counts under reassembly pressure.
+
 ### 2026-12-27 · Fast Open, compression and incomplete replies
 
 - Deliver the Fast Open request on a retained response or reset and

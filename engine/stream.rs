@@ -535,7 +535,7 @@ impl Stream {
         self.feed_from(self.inline_source(raw, dir), ack, consume);
     }
 
-    // A parser that defers a suffix (for example HTTP DATA_OTHER)
+    // A parser that defers a suffix at a protocol switch
     // needs to see it from pending() even on a peer ACK or at EOF.
     pub(crate) fn feed_delivery(&mut self, raw: Option<&Inspection>, dir: usize,
                                ack: Option<u32>, consume: impl FnOnce(&[u8]) -> usize) {

@@ -114,6 +114,11 @@ impl Retired {
         self.timed_out += expired;
         self.timed_out_pending += pending;
         self.injected += pending;
+    }
+
+    // Only a wire packet taking work from the manager contributes
+    // to the maximum. Idle and shutdown flushes still count in total.
+    pub(crate) fn wire_batch(&mut self, pending: u64) {
         self.injected_max = self.injected_max.max(pending);
     }
 

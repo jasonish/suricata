@@ -4956,3 +4956,42 @@ The v2651 frame suites for the four protocols matched 4,114 pairs,
 782 SV cases passed. The seven focused captures matched all 98 pairs
 with detection disabled. All 20 new passive pressure cases matched
 (152 records). v2652 passed 5,128 Cargo tests and Clippy.
+
+### HTTP delivery, FIN boundaries and manager cleanup · 2026-12-27
+
+- v2655 passed 1,240 SV cases plus HTTP configuration, field, range,
+  353 file metadata and 268 file selection pairs. A CONNECT frame
+  differed when the parser waited for a peer. v2656 tracks the entire
+  stream delivery for capture while preserving partial consumption for
+  other HTP callers and the exact boundary on protocol switches. All
+  969,155 records matched in 2,446 HTTP/1, HTTP/2 and DoH2 frame pairs.
+- On v2656 all packet decisions agreed in 20,566 pressure pairs with
+  detection disabled and another 20,566 with an empty ruleset. The
+  former flagged 33 worker injection counts. The latter flagged 47
+  counter sets including six TLS reassembly memory differences. The
+  183 and 181 record flags involved timestamps or flow expiry reasons.
+- v2659 passed 5,132 unit tests including 4,350 engine tests, Clippy
+  and 116 comparison tests. Matched 155 startup reports, 45 maintenance
+  settings, six flow budgets, 18 resource and ten master policies,
+  100,001 alerts with 2,433 flowless packets, and 246,456 shutdown
+  counters across 504 comparisons. Both application profiles ran on
+  1,829 inputs. See the earlier survey for residual timing, exception
+  policy, packet association and IKE payload ordering differences.
+- All 201 segment allocation and delivery checks and 2,528 TCP window
+  pairs matched, including 1,314,398 records. These focused checks now
+  retain ICMP and default protocols for the same day as UDP and TCP.
+  The wider survey keeps the original background timeouts.
+- In the original 16 KiB inline pressure profile for ethernet-eve the
+  reference accepted 66 of 132 packets once, compared with 63 on Rust.
+  Repeated 20 times, C accepted 63 in 18 runs and 72 in two. Both v2651
+  and v2659 accepted 63 every time. With ten-year timeouts all three
+  agreed in five repeats. Keep the timing-sensitive result visible.
+
+- A subsequent TCP counter comparison found 276 HTTP flows on
+  http-sticky-location against 277 in C and v2651, with 577 transactions
+  in all three. v2662 counts the successful first response as well as the
+  gap when replaying a missing request prefix completes detection before
+  that response. The three builds agreed in three default and three
+  extended-timeout repeats. All 224 focused pressure pairs across eight
+  captures agreed on counters and decisions. There were 42 record flags
+  per detection profile.

@@ -969,10 +969,13 @@ impl Policy {
             _ => 0,
         };
         let row = match flow.proto {
-            Protocol::IpTunnel(_) | Protocol::Fragment(_) | Protocol::Other(_) | Protocol::Gre | Protocol::Esp | Protocol::Igmp | Protocol::Sctp => 0,
+            // FlowGetProtoMapping only assigns IP protocol 1 to
+            // the ICMP row. ICMPv6 follows the default timeouts.
+            Protocol::IpTunnel(_) | Protocol::Fragment(_) | Protocol::Other(_) | Protocol::Gre |
+                Protocol::Esp | Protocol::Igmp | Protocol::Sctp | Protocol::Icmp6 => 0,
             Protocol::Tcp => 1,
             Protocol::Udp => 2,
-            Protocol::Icmp | Protocol::Icmp6 => 3,
+            Protocol::Icmp => 3,
         };
         let seconds = self.timeouts[usize::from(emergency)][row][state];
         flow.end + TimeDelta::seconds(seconds.into())
@@ -1136,7 +1139,9 @@ impl Table {
         match removal {
             Removal::Manager => {
                 flow.reason = "timeout";
-                flow.recycle = !flow.needs_reassembly();
+                // The manager sends dropped IPS flows straight to
+                // recycling. Shutdown has a separate ownership pass.
+                flow.recycle = flow.inspection_dropped(self.policy.ips) || !flow.needs_reassembly();
             }
             Removal::Worker(reason) => flow.reason = reason,
         }
@@ -1658,6 +1663,24 @@ mod tests {
             src: "192.0.2.1".parse().unwrap(), dst: "192.0.2.2".parse().unwrap(),
             ttl: 64, sctp: None, ignore_checksum: false, ip_header: &[], options: &[], ports: [4000, 53], context: Context::default(), proto: Protocol::Udp,
             header: &[0; 8], payload: &[],
+        }
+    }
+
+    #[test]
+    fn icmpv6_uses_default_flow_timeouts() {
+        let policy = Policy::from_config(&BTreeMap::from([
+            ("flow-timeouts.default.new".into(), "47".into()),
+            ("flow-timeouts.icmp.new".into(), "13".into()),
+            ("flow-timeouts.default.emergency-established".into(), "37".into()),
+            ("flow-timeouts.icmp.emergency-established".into(), "11".into()),
+        ])).unwrap();
+        let start = DateTime::UNIX_EPOCH;
+        for (proto, new, emergency) in [(Protocol::Icmp, 13, 11), (Protocol::Icmp6, 47, 37)] {
+            let p = packet();
+            let mut flow = Flow::init(1, 1, start, p.context, proto, [p.src, p.dst], [0; 2]);
+            assert_eq!(policy.deadline(&flow, false), start + TimeDelta::seconds(new));
+            flow.seen = [true; 2];
+            assert_eq!(policy.deadline(&flow, true), start + TimeDelta::seconds(emergency));
         }
     }
 
