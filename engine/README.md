@@ -3244,7 +3244,11 @@ before declaring a direction finished. A responder's partial record
 header can already supply the version, ahead of the client's offer.
 
 Run check_encryption_modes.py for packet, stream and disabled detection
-comparisons. The TLS depth and CONNECT batches retain original checksums
+comparisons. The stream trace batch compares ordered TCP packet and
+session fields on twelve SSH and TLS captures in default, track-only,
+full and bypass modes. It disables transaction logging and checksum
+validation and keeps flows alive for one day.
+The TLS depth and CONNECT batches retain original checksums
 and set the TCP, UDP, ICMP and default flow timeouts to one day. They
 retain the normal EVE comparison, including flow ownership, packet
 association, order within a flow and alert counts. The CONNECT batches with and without

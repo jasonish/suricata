@@ -59,6 +59,13 @@ def profiles():
         yield "tls", case, mode, ips, STREAM, options
 
 
+def trace_profiles():
+    for profile in profiles():
+        _, _, _, _, signatures, options = profile
+        if not options and signatures in (None, "", STREAM, SIZE):
+            yield profile
+
+
 def depth_profiles(*, rules=False):
     # Exercise records that end immediately before or after the
     # threshold. Acknowledgements govern passive parser delivery.
@@ -96,13 +103,17 @@ def http_profiles(*, rules=False):
         yield "http", case, None, ips, signatures, (f"stream.reassembly.depth={size}",)
 
 
-def batch(programs, root, cases, *, validate=False, sum_segments=False, frames=False, http=False):
+def batch(programs, root, cases, *, validate=False, sum_segments=False, frames=False, http=False, trace=False):
     root.mkdir()
     config = root / "config.yaml"
     settings = CONFIG.replace("ssh, tls]", "ssh, tls, frame]") if frames else CONFIG
     if http:
         settings = settings.replace("ssh, tls", "http, tls")
-    if validate or http:
+    if trace:
+        # Leave application loggers off so they cannot extend the life
+        # of an unfinished transaction or alter the TCP timeout trace.
+        settings = settings.replace("anomaly, ssh, tls", "{stream: {all: yes}}")
+    if validate or http or trace:
         # Keep all flows through shutdown so the clocks, retirement
         # reasons and flow identities can be compared without projection.
         settings += "\nflow-timeouts:\n"
@@ -165,6 +176,7 @@ def check(programs):
     root = Path(tempfile.mkdtemp(prefix="encryption-modes.", dir="target")).resolve()
     print(root, flush=True)
     batch(programs, root / "encryption", profiles())
+    batch(programs, root / "stream-trace", trace_profiles(), trace=True)
     batch(programs, root / "TLS-depth", depth_profiles(), validate=True)
     # Frame consumers retain a sliding window across ACKs and protocol
     # changes, including when a packet reaches depth on its own side.
