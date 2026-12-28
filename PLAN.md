@@ -248,6 +248,15 @@ See `target/paired2946.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · SMTP windows and TLS frame delivery
+
+- Commits 400baa05fe and 1d292af591 cover SMTP window retirement,
+  TLS depth updates and frame logging. The two focused checkers
+  matched 1,392 SMTP and 2,240 encryption profiles. v3085 passed
+  5,194 unit tests and strict Clippy. Continue with frame logging
+  on the large CONNECT input at low depth, including stream gaps,
+  and the optional stream_tcp session diagnostics.
+
 ### 2026-12-28 · CONNECT delivery and TCP probe boundaries
 
 - Commits 3abebc6dc7, 6e7468317a and 89e88a4992 handle protocol changes,

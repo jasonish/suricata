@@ -6274,3 +6274,29 @@ when the filter was combined with default application policies.
   1,314,520 records in target/gp3056-segment_pool.log. The v3058
   protocol checks compared 256,040 packet alerts and 5,979 action
   alerts in 622 and 888 replays in target/gy3058-protocol*.log.
+
+### SMTP windows and TLS frame delivery · 2026-12-28
+
+- Reference release 1699232e2e, SV 4419875ec and default Linux x86-64
+  Rust snapshots v3070 and v3085. See ~/scratch/rust-port.vNuKn9SC
+  alt3070-{unit,lint} and alt3085-{unit,lint}. The first passed 5,193
+  tests and the second 5,194 (4,408 engine). Both passed Clippy with
+  warnings denied. v3085 also included work on stream_tcp diagnostics,
+  which these profiles leave off.
+- target/smf3070-*.log covers 1,392 window comparisons (58 SMTP captures,
+  53,826 records), shutdown (3,584 flows, 10,800 frames, 5,564 alerts),
+  216 MIME messages, 160 rule declarations and 30 recipient profiles.
+  check_smtp_windows.py holds flows for 1,261,440,000 seconds and runs
+  with checksums off. The earlier v3067 application window and shutdown
+  checks matched 1,314,520 records in 2,542 pairs and 1,032,768 counter
+  values in 2,112 pairs. See target/budget3067-*.log.
+- target/enc3085-encryption_modes.log matches 2,240 profiles and
+  161,127 records. The new 144 TLS frame logger comparisons and two
+  groups of 432 frame rule comparisons check pool and cache separately.
+  These use the same 8 inputs, 9 limits, checksums, one-day timeouts and
+  both inspection modes as the existing TLS depth group. CONNECT still
+  sums pool and cache in its 72 profiles. Those profiles exclude frame
+  logging. With frame logging enabled, the original bug-2482-01 passive
+  replay matched all 20,493 records. At smaller limits in the separate
+  28-profile frame experiment, v3085 differed in 22 EVE comparisons
+  and 12 counter comparisons. See target/chan-confr.dir, res-3085.
