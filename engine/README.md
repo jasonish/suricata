@@ -694,22 +694,28 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   and cross-worker nested reassembly remain open.
 - `flow/memory.rs` accounts for `flow.hash-size` at 64 bytes per bucket
   and `flow.prealloc` at 296 bytes per base flow, as measured on the
-  x86-64 reference release. These are logical reservations. Preallocation
-  is limited to the capacity left after the hash. The reported high water
-  mark includes retained slots and spares. `memcap.pressure` takes the
-  larger percentage of flow and stream usage across workers. Workers
-  acquire spare reservations in batches of up to 100. Spare counters
-  describe logical flow slots and allocations can still fail for a
-  larger Rust record.
+  x86-64 reference release. MAC history and rate tracking each add
+  an eight-byte storage pointer to every slot. New flows try the
+  optional allocations in that order using the remaining capacity.
+  MAC history costs 56 bytes and up to two 60-byte extensions. Rate
+  tracking costs 80 bytes plus two eight-byte counters per second of
+  the configured interval. A failed extension leaves the flow usable.
+  At shutdown `flow.memuse` retains allocated slots and spares and
+  excludes per-flow storage released during cleanup. `memcap.pressure`
+  samples live charges, taking the larger percentage of flow and stream
+  usage across workers. Workers acquire spares in batches of up to 100.
+  Preallocation is limited to the capacity left after the hash.
 - `flow/compact.rs` keeps plain IPv4 UDP records in a separate hash
   table. One expanded tuple can stay with its worker between packets.
   Management, memory pressure and shutdown return it to the index.
   A later deadline can wait until the scheduled check. An earlier one
   must move immediately. The manager considers actual deadlines across
-  both tables and shutdown uses stable tuple order. Parser, variable, device
-  and firewall state can require the full Rust record and index charge.
-  Allocator overhead, native pools, worker partitions and expanded record
-  costs can change when memory pressure starts. The manager refills
+  both tables and shutdown uses stable tuple order. Parser, variable,
+  device and firewall state can require the full Rust record. Each
+  compact, full or queued flow occupies one logical slot. Check resident
+  memory separately when sizing a deployment. Rust record and index
+  sizes, allocator overhead and native pools affect actual memory use.
+  Worker partitions can change when pressure starts. The manager refills
   spares below 90% of requested preallocation in blocks of 100 up to
   the cap. Above 110% it can release a tenth of the excess in whole
   blocks. Emergency mode uses shorter deadlines. Managed recovery

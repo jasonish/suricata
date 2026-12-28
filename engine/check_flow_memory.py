@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from check_workers import fixture
+
 
 CASE = Path("../../verify/master/tests/threshold/threshold-cache-bounded").resolve()
 CAPTURE = CASE / "threshold-cache-bounded.pcap"
@@ -90,6 +92,71 @@ def check(directory, binaries, label, capture, config, options, inline=False,
     return c
 
 
+def mixed_replay(binary, out, capture, config, rules, cap, inline):
+    options = ["hash-size=1", "prealloc=0", f"memcap={cap}"]
+    path = replay(binary, out, capture, config, options, inline, rules, None)
+    ids, packet_events, flows = {}, [], []
+    with path.open() as stream:
+        for line in stream:
+            event = json.loads(line)
+            if event["event_type"] == "stats":
+                stats = event["stats"]
+                continue
+            if "flow_id" in event:
+                endpoints = sorted((event[side + "_ip"], event[side + "_port"]) for side in ("src", "dest"))
+                key = (event["flow_id"], event["proto"], *endpoints)
+                event["flow_id"] = ids.setdefault(key, len(ids))
+            (flows if event["event_type"] == "flow" else packet_events).append(event)
+    # The shutdown hash order depends on the random seed. Preserve all
+    # per-packet event order and the IDs linking those events to flows.
+    flows.sort(key=lambda e: (e["proto"], e["src_ip"]))
+    counts = {k: stats["flow"][k] for k in ("tcp", "udp", "total", "memuse", "memcap", "end", "active")}
+    return counts, stats.get("ips"), stats["detect"]["alert"], packet_events, flows
+
+
+def mixed(root, binaries):
+    # Alternate a UDP rule variable write and a TCP SYN for each host.
+    # All eight tuples stay active. Holding the only row rules out reuse.
+    records = []
+    for tcp, length in [(False, 29), (True, 40)]:
+        source = root / f"worker-{length}.pcap"
+        fixture(source, tcp=tcp, hosts=4)
+        data = source.read_bytes()
+        size = 16 + length
+        records.append([data[i:i + size] for i in range(24, len(data), size)])
+    capture = root / "mixed.pcap"
+    capture.write_bytes(data[:24] + b"".join(udp + tcp for udp, tcp in zip(*records, strict=True)))
+    rules = root / "mixed.rules"
+    rules.write_text("alert udp any any -> any any (flowbits:set,marked; flowbits:noalert; sid:1;)\n"
+                     "alert udp any any -> any any (flowbits:isset,marked; sid:2;)\n"
+                     "alert tcp any any -> any any (flags:S; sid:3;)\n")
+    config = root / "mixed.yaml"
+    budgets = [(slots, 0, False, min(slots, 8)) for slots in (1, 2, 3, 4, 7, 8, 9)]
+    budgets += [(4, 2, False, 3), (4, 0, True, 3), (4, 5, True, 2), (9, 5, True, 5)]
+    for index, (slots, interval, ethernet, expected) in enumerate(budgets):
+        settings = f"""%YAML 1.1
+---
+stats: {{enabled: yes}}
+unix-command: {{enabled: no}}
+outputs:
+  - eve-log:
+      enabled: yes
+      ethernet: {"yes" if ethernet else "no"}
+      types: [flow, stats, {{alert: {{verdict: yes}}}}, {{drop: {{verdict: yes}}}}]
+"""
+        if interval:
+            settings += f"flow:\n  rate-tracking: {{bytes: 100, interval: {interval}}}\n"
+        config.write_text(settings)
+        for inline in (False, True):
+            label = f"mixed-{index}-{inline}"
+            a, b = [mixed_replay(binary, root / f"{label}-{i}", capture, config, rules, 64 + slots * 296, inline)
+                    for i, binary in enumerate(binaries)]
+            assert a[0]["total"] == expected and a[0]["memcap"] == 8 * (8 - expected), (label, a[0])
+            assert len(a[-1]) == expected and a[2] > 0, label
+            assert a == b, (label, a[:3], b[:3])
+    print(f"Matched {2 * len(budgets)} mixed flow caps, storage options and IDS/IPS decisions")
+
+
 def pool_capture(path, arrivals):
     """UDP conversations with a controlled worker clock and tuple count."""
     with path.open("wb") as out:
@@ -165,6 +232,7 @@ def main(binaries):
     with tempfile.TemporaryDirectory(prefix="flow-memory-", dir="target") as tmp:
         root = Path(tmp)
         pools(root, binaries)
+        mixed(root, binaries)
         capture = root / "small.pcap"
         prefix(capture)
         config = root / "suricata.yaml"

@@ -137,6 +137,7 @@ impl Timeout {
         Self(Stored::Full(flow))
     }
 
+    #[cfg(test)]
     pub(super) fn compact(&self) -> bool { matches!(self.0, Stored::Compact(_)) }
 
     pub(super) fn finish(self) -> Flow {

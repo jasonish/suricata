@@ -90,6 +90,7 @@ def check(reference, rust):
                 ["stream.reassembly.toserver-chunk-size=1kb", "stream.reassembly.toclient-chunk-size=8kb"],
                 ["stream.reassembly.randomize-chunk-size=no", "stream.reassembly.raw=off"],
                 ["flow.hash-size=64", "flow.memcap=8mb", "defrag.hash-size=1024", "defrag.memcap=4mb"],
+                ["flow.rate-tracking.bytes=100", "flow.rate-tracking.interval=2", "flow.memcap=8mb"],
                 ["defrag.prealloc=yes", "defrag.trackers=127"],
                 ["exception-policy=auto"], ["exception-policy=bypass"], ["exception-policy=ignore"],
                 ["exception-policy=pass-flow"], ["exception-policy=drop-flow"], ["exception-policy=rejectboth"],

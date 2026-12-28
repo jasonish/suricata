@@ -21,8 +21,13 @@ impl Policy {
         Ok(Some(Self { interval: interval.into(), threshold }))
     }
 
-    pub(super) fn cost(self) -> usize {
-        size_of::<Tracker>() + self.interval * 2 * size_of::<u64>()
+    pub(super) fn tracker(self, pool: &crate::memory::Pool, available: usize) -> Option<Box<Tracker>> {
+        // FlowRateStoreInit reserves two 40-byte direction descriptors
+        // and both rings before recording the first packet.
+        let bytes = 2 * (40 + self.interval * size_of::<u64>());
+        if available < bytes { return None }
+        Some(Box::new(Tracker { windows: Default::default(), marked: [false; 2],
+            _charge: pool.claim(bytes)? }))
     }
 }
 
@@ -75,8 +80,8 @@ impl Window {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Tracker {
+    _charge: crate::memory::Charge,
     windows: [Window; 2],
     pub(super) marked: [bool; 2],
 }
@@ -115,7 +120,7 @@ mod tests {
     #[test]
     fn independently_latched_directions() {
         let policy = Policy { interval: 2, threshold: 100 };
-        let mut rate = Tracker::default();
+        let mut rate = policy.tracker(&crate::memory::Pool::new(112), 112).unwrap();
         rate.update(policy, 0, 100, 70);
         rate.update(policy, 1, 100, 30);
         assert_eq!(rate.marked, [false, false]);

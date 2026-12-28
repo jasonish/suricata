@@ -725,9 +725,9 @@ pub struct Policy {
     timeouts: [[[u32; 4]; 4]; 2],
 }
 
-// Charge the flow, both index entries and space for tree nodes per slot.
-// This is a logical budget, not a measurement of the process allocator.
-pub(crate) const SLOT: usize = size_of::<Flow>() + 2 * size_of::<Key>() + size_of::<DateTime<Utc>>() + 128;
+// Size the optional hot tuple cache from the Rust record, both index
+// entries and space for tree nodes. Admission uses the release slot size.
+const EXPANDED: usize = size_of::<Flow>() + 2 * size_of::<Key>() + size_of::<DateTime<Utc>>() + 128;
 
 pub(crate) use crate::config::size::byte_size;
 
@@ -820,8 +820,12 @@ impl Policy {
         let depth = crate::config::size::size_u32(config.get("stream.reassembly.depth")
             .map_or("1 MiB", String::as_str))? as usize;
         let rate = rate::Policy::parse(config)?;
-        let slot = SLOT + rate.map_or(0, rate::Policy::cost);
-        let capacity = memory::Capacity::load(config, bytes, slot)?;
+        let ethernet = config.iter().any(|(k, v)| k.starts_with("outputs.") &&
+            k.strip_suffix(".eve-log.ethernet").is_some_and(|prefix|
+                crate::config::boolean(v) == Some(true) && config.get(&format!("{prefix}.eve-log.enabled"))
+                    .and_then(|s| crate::config::boolean(s)) != Some(false)));
+        let extensions = usize::from(ethernet) + usize::from(rate.is_some());
+        let capacity = memory::Capacity::load(config, bytes, extensions)?;
         let hash_seed = if random {
             use std::hash::{BuildHasher, RandomState};
             RandomState::new().hash_one("flow") as u32
@@ -948,10 +952,6 @@ impl Policy {
         let liberal_timestamps = flag(config, "stream.liberal-timestamps", true);
         let raw_enabled = flag(config, "stream.reassembly.raw", true);
         let drop_invalid = flag(config, "stream.drop-invalid", true);
-        let ethernet = config.iter().any(|(k, v)| k.starts_with("outputs.") &&
-            k.strip_suffix(".eve-log.ethernet").is_some_and(|prefix|
-                crate::config::boolean(v) == Some(true) && config.get(&format!("{prefix}.eve-log.enabled"))
-                    .and_then(|s| crate::config::boolean(s)) != Some(false)));
         let defrag = crate::fragment::Settings::load(config)?;
         let dcerpc = crate::config::transports(config, "dcerpc")?;
         let mut rpc_diagnostics = Vec::new();
@@ -990,13 +990,12 @@ impl Policy {
 pub struct Table {
     retiring: std::collections::VecDeque<Key>,
     local: std::collections::VecDeque<compact::Timeout>,
-    local_compact: usize,
     policy: Policy,
     sessions: sessions::Sessions,
     pressure: memory::Pressure,
     rows: maintenance::Rows,
     reservation: crate::memory::Charge,
-    addresses: Option<crate::memory::Pool>,
+    storage: Option<crate::memory::Pool>,
     active: Option<Key>,
     // A packet can borrow a compact record without installing a
     // temporary full-table entry. Its key is always the active key.
@@ -1032,11 +1031,11 @@ impl Table {
     }
 
     pub fn new(policy: Policy) -> Self {
-        let addresses = policy.ethernet.then(|| crate::memory::Pool::new(policy.flow_cap()));
+        let storage = (policy.ethernet || policy.rate.is_some()).then(|| crate::memory::Pool::new(policy.flow_cap()));
         let reservation = policy.flow_memory.tracker();
         let sessions = sessions::Sessions::new(&policy.stream_memory);
-        Self { local: Default::default(), local_compact: 0,
-            rows: maintenance::Rows::for_policy(&policy), retiring: Default::default(), policy, reservation, sessions, addresses, pressure: Default::default(), active: None, pending: None, cached: 0, datagrams: Default::default(), flows: BTreeMap::new(), deadlines: BTreeSet::new(), total: 0, protocols: Default::default() }
+        Self { local: Default::default(),
+            rows: maintenance::Rows::for_policy(&policy), retiring: Default::default(), policy, reservation, sessions, storage, pressure: Default::default(), active: None, pending: None, cached: 0, datagrams: Default::default(), flows: BTreeMap::new(), deadlines: BTreeSet::new(), total: 0, protocols: Default::default() }
     }
 
     // Administrative lookups are infrequent. Read the owning table
@@ -1098,7 +1097,6 @@ impl Table {
         Ok((records, self.sessions.counters))
     }
 
-    #[cfg(test)]
     fn len(&self) -> usize {
         self.flows.len() + self.datagrams.len() + usize::from(self.pending.is_some())
     }
@@ -1189,7 +1187,6 @@ impl Table {
                 timeout
             };
             if self.active == Some(*member) { self.active = None; }
-            self.local_compact += usize::from(waiting.compact());
             self.local.push_back(waiting);
             true
         });
@@ -1205,7 +1202,6 @@ impl Table {
 
     pub(crate) fn local_timeout(&mut self) -> Option<Flow> {
         let waiting = self.local.pop_front()?;
-        self.local_compact -= usize::from(waiting.compact());
         let flow = waiting.finish();
         self.pressure.release(&self.policy.spares, false);
         self.sessions.release(&flow.session.slot);
@@ -1260,8 +1256,7 @@ impl Table {
         let p = embedded.as_ref().unwrap_or(packet);
         let key = Key::new(p, self.policy.vlan, self.policy.recursion);
         self.prepare_packet(&key);
-        let observation = self.addresses.as_ref().zip(ethernet)
-            .map(|(pool, packet)| (pool, packet, self.address_room(&key)));
+        let storage = self.storage.as_ref().map(|pool| (pool, self.storage_room(&key)));
         let temporary = self.pending.is_some();
         let (flow, indexed) = match self.pending.as_mut() {
             Some(flow) => (flow, false),
@@ -1326,6 +1321,15 @@ impl Table {
                 flow.kind = p.header.first().copied().unwrap_or_default();
                 flow.code = p.header.get(1).copied().unwrap_or_default();
                 flow.spi = p.spi();
+                // FlowInit tries each extension once. If either allocation
+                // fails the base flow still participates in inspection.
+                if let Some((pool, mut room)) = storage {
+                    if self.policy.ethernet {
+                        flow.macs = macs::Set::new(pool, room);
+                        if flow.macs.is_some() { room -= macs::BASE; }
+                    }
+                    flow.rate = self.policy.rate.and_then(|rate| rate.tracker(pool, room));
+                }
                 flow.awaiting_payload = self.policy.midstream && self.policy.midstream_policy.permits_pickup() &&
                     p.proto == Protocol::Tcp &&
                     p.header[13] == 0x10 && p.payload.is_empty();
@@ -1343,8 +1347,8 @@ impl Table {
         }
         let reverse = !matches!(p.proto, Protocol::IpTunnel(_)) &&
             (((flow.src, flow.ports[0]) != (p.src, p.ports[0])) ^ packet.is_ipv4_error());
-        if let Some((pool, packet, room)) = observation {
-            flow.observe_macs(packet, reverse, pool, room);
+        if let (Some((_, room)), Some(packet)) = (storage, ethernet) {
+            flow.observe_macs(packet, reverse, room);
         }
         let dir = usize::from(reverse);
         if p.context.overlay.is_some() { flow.context = p.context; }
@@ -1363,8 +1367,8 @@ impl Table {
         flow.last_packet = id;
         flow.app_alerts.reset();
         flow.packets[dir] += 1;
-        if let Some(policy) = self.policy.rate {
-            flow.rate.get_or_insert_with(Box::default).update(policy, dir, time.timestamp(), size as u64);
+        if let (Some(policy), Some(rate)) = (self.policy.rate, &mut flow.rate) {
+            rate.update(policy, dir, time.timestamp(), size as u64);
         }
         flow.ttl[dir][0] = flow.ttl[dir][0].min(p.ttl);
         flow.ttl[dir][1] = flow.ttl[dir][1].max(p.ttl);
@@ -2260,7 +2264,7 @@ mod tests {
         }
         let later = time + TimeDelta::seconds(31);
         table.expire_row(&next, later);
-        assert_eq!(table.local_compact, 3);
+        assert_eq!(table.local.iter().filter(|t| t.compact()).count(), 3);
         assert!(table.full());
         assert!(table.reserve(&next, later).is_err());
         let first = table.local_timeout().unwrap();
@@ -2280,7 +2284,7 @@ mod tests {
         let time = DateTime::UNIX_EPOCH;
         table.track(&p, time, 1, 62).unwrap();
         table.expire_row(&p, time + TimeDelta::seconds(30));
-        assert_eq!(table.local_compact, 0);
+        assert_eq!(table.local.iter().filter(|t| t.compact()).count(), 0);
         let f = table.local_timeout().unwrap();
         assert_eq!((f.src, f.dst, f.ports, f.reason), (p.src, p.dst, p.ports, "timeout"));
         assert!(!table.has_local_timeouts());
@@ -2289,7 +2293,7 @@ mod tests {
     #[test]
     fn mixed_timeout_queue_preserves_state_and_order() {
         let config = BTreeMap::from([("flow.hash-size".into(), "1".into()),
-            ("flow.prealloc".into(), "0".into()), ("flow.memcap".into(), (64 + SLOT + memory::BASE).to_string())]);
+            ("flow.prealloc".into(), "0".into()), ("flow.memcap".into(), (64 + 2 * memory::BASE).to_string())]);
         let mut table = Table::new(Policy::from_config(&config).unwrap());
         let time = DateTime::UNIX_EPOCH;
         let mut p = packet();
@@ -2297,7 +2301,7 @@ mod tests {
         p.ports[0] += 1;
         table.track(&p, time, 2, 56).unwrap();
         table.expire_row(&p, time + TimeDelta::seconds(31));
-        assert_eq!(table.local_compact, 1);
+        assert_eq!(table.local.iter().filter(|t| t.compact()).count(), 1);
         assert!(table.full());
         let first = table.local_timeout().unwrap();
         assert_eq!((first.id, first.bytes), (2, [56, 0]));
@@ -2402,7 +2406,7 @@ mod tests {
     #[test]
     fn emergency_eviction_checks_only_the_latest_insertion_in_a_row() {
         let config = [("flow.hash-size".into(), "2".into()), ("flow.prealloc".into(), "0".into()),
-            ("flow.memcap".into(), (128 + 2 * SLOT).to_string())].into();
+            ("flow.memcap".into(), (128 + 2 * memory::BASE).to_string())].into();
         let mut table = Table::new(Policy::from_config(&config).unwrap());
         let at = |s| DateTime::UNIX_EPOCH + TimeDelta::seconds(s);
         let mut port = 4000;
@@ -2443,7 +2447,8 @@ mod tests {
         f.packet_carry = true;
         f.packet_vlan = Some(Box::new([23]));
         let mut ethernet = macs::Observation { addresses: [[1; 6], [2; 6]], added: [0; 2] };
-        f.observe_macs(&mut ethernet, false, &crate::memory::Pool::new(128), 128);
+        f.macs = macs::Set::new(&crate::memory::Pool::new(128), 128);
+        f.observe_macs(&mut ethernet, false, 128 - macs::BASE);
         table.track(&second, start, 12, 43).unwrap();
         assert_eq!(table.datagrams.len(), 1);
         let (stored, _) = table.carrier(&first).unwrap();
@@ -2548,7 +2553,8 @@ mod tests {
                 _ => {
                     let (flow, _) = table.track(&p, at(5), 3, 0).unwrap().unwrap();
                     flow.vars.named_mut().bits.insert("held".into());
-                    assert!(table.usage().0 > base);
+                    assert_eq!(table.usage().0, base);
+                    assert_eq!((table.flows.len(), table.datagrams.len()), (1, 0));
                     let flow = table.expire(at(35)).unwrap();
                     assert!(flow.vars.named().bits.contains("held"));
                     flow
@@ -2655,6 +2661,48 @@ mod tests {
         assert!(!flow.record_alert(6, true, &mut counts));
         assert_eq!(flow.app_alerts.rendered.as_ref().unwrap().ranks, [3]);
         assert_eq!((counts.alerts, counts.overflow, flow.app_alerts.overflow), (3, 3, 1));
+    }
+
+    #[test]
+    fn extensions_use_remaining_space_once_and_release_on_cleanup() {
+        // Two storage pointers, a MacSet, two two-second rings and
+        // their direction descriptors. There is room for two base
+        // flows but only one set of extensions.
+        let slots = 64 + 2 * (memory::BASE + 16);
+        let bytes = slots + 56 + 112;
+        let config = [
+            ("flow.hash-size".into(), "1".into()),
+            ("flow.prealloc".into(), "0".into()),
+            ("flow.memcap".into(), bytes.to_string()),
+            ("flow.rate-tracking.interval".into(), "2".into()),
+            ("flow.rate-tracking.bytes".into(), "100".into()),
+            ("outputs.0.eve-log.ethernet".into(), "yes".into()),
+        ].into();
+        let mut table = Table::new(Policy::from_config(&config).unwrap());
+        let at = |s| DateTime::UNIX_EPOCH + TimeDelta::seconds(s);
+        let mut p = packet();
+        let first = table.track(&p, at(0), 1, 44).unwrap().unwrap().0;
+        assert!(first.rate.is_some() && first.macs.is_some() && first.macs().is_none());
+        p.ports[0] += 1;
+        assert!(table.reserve(&p, at(8)).unwrap().is_none());
+        let second = table.track(&p, at(8), 2, 44).unwrap().unwrap().0;
+        assert!(second.rate.is_none() && second.macs.is_none());
+        assert_eq!(table.usage(), (bytes, bytes));
+        assert_eq!(table.policy.flow_memory.used(), bytes);
+        let expired = table.expire(at(31)).unwrap();
+        assert_eq!(expired.id, 1);
+        assert_eq!(table.usage(), (bytes, bytes));
+        drop(expired);
+        assert_eq!(table.usage(), (slots, bytes));
+        assert_eq!(table.policy.flow_memory.used(), slots);
+        let mut link = macs::Observation { addresses: [[1; 6], [2; 6]], added: [0; 2] };
+        let second = table.track_filtered(&p, at(32), 3, 44, Some(&mut link), |_, _| true).unwrap().unwrap().0;
+        assert_eq!(second.id, 2);
+        assert!(second.rate.is_none() && second.macs.is_none());
+        p.ports[0] += 1;
+        let next = table.track(&p, at(33), 4, 44).unwrap().unwrap().0;
+        assert!(next.rate.is_some() && next.macs.is_some());
+        assert_eq!(table.usage(), (bytes, bytes));
     }
 
     #[test]

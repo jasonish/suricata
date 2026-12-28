@@ -9,7 +9,7 @@ use crate::stats::flows::Admission;
 const BLOCK: usize = 100;
 
 /// The shared reservation holds logical base slots. Actual packet state
-/// is allocated lazily by the owning worker under the flow byte budget.
+/// is allocated lazily by the worker. Sizes refer to the release ABI.
 pub(super) struct Spares {
     available: AtomicUsize,
     prune: AtomicU32,
@@ -38,18 +38,21 @@ pub(super) struct Capacity {
     hash: usize,
     prealloc: usize,
     target: usize,
-    expanded: usize,
+    pub(super) slot: usize,
     recovery: usize,
 }
 
 impl Capacity {
-    pub(super) fn load(config: &BTreeMap<String, String>, bytes: usize, expanded: usize) -> Result<Self> {
+    pub(super) fn load(config: &BTreeMap<String, String>, bytes: usize, extensions: usize) -> Result<Self> {
         let buckets = config.get("flow.hash-size").map_or("65536", String::as_str)
             .trim().parse::<u32>().ok().filter(|&n| n != 0)
             .ok_or_else(|| anyhow::anyhow!("invalid flow.hash-size, expected 1-4294967295"))?;
         let hash = (buckets as usize).checked_mul(BUCKET)
             .ok_or_else(|| anyhow::anyhow!("flow.hash-size exceeds address space"))?;
-        let slots = bytes.saturating_sub(hash) / BASE;
+        // SCFlowStorageSize adds one pointer for every registered storage
+        // type. Its contents have independent charges, claimed on demand.
+        let slot = BASE + extensions * 8;
+        let slots = bytes.saturating_sub(hash) / slot;
         ensure!(slots > 0, "flow.memcap must accommodate the flow hash and at least one flow");
         let prealloc = config.get("flow.prealloc").and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(10000) as usize;
@@ -60,7 +63,7 @@ impl Capacity {
         let full = prealloc.div_ceil(BLOCK).saturating_mul(BLOCK);
         let target = prealloc;
         let prealloc = if full <= slots { full } else { prealloc.min(slots) };
-        Ok(Self { bytes, hash, prealloc, target, expanded, recovery })
+        Ok(Self { bytes, hash, prealloc, target, slot, recovery })
     }
 
     pub(super) fn spares(self) -> Arc<Spares> {
@@ -71,16 +74,16 @@ impl Capacity {
     // that reservation can keep frequently used tuples expanded. Allow
     // for partially occupied tree nodes and never allocate eagerly.
     pub(super) fn cache_limit(self) -> usize {
-        (self.hash / self.expanded / 2).min(512)
+        (self.hash / EXPANDED / 2).min(512)
     }
 
     #[cfg(unix)]
-    pub(super) fn initial(self) -> usize { self.hash + self.prealloc * BASE }
+    pub(super) fn initial(self) -> usize { self.hash + self.prealloc * self.slot }
 
     pub(super) fn rows(self) -> usize { self.hash / BUCKET }
 
     pub(super) fn slots(self) -> usize {
-        (self.bytes - self.hash) / BASE
+        (self.bytes - self.hash) / self.slot
     }
 
     pub(super) fn partition(self, i: usize, n: usize) -> Self {
@@ -88,7 +91,7 @@ impl Capacity {
         // separately would lose slots when the worker count changes.
         let part = |x: usize| x / n + usize::from(i < x % n);
         let hash = part(self.hash);
-        let bytes = hash + part(self.slots()) * BASE + part((self.bytes - self.hash) % BASE);
+        let bytes = hash + part(self.slots()) * self.slot + part((self.bytes - self.hash) % self.slot);
         Self { bytes, hash, prealloc: part(self.prealloc), ..self }
     }
 }
@@ -141,45 +144,41 @@ impl Table {
         Admission { initial: self.policy.current_capacity().prealloc as u64, ..self.pressure.admission }
     }
 
-    fn resident(&self) -> usize {
-        // The active record can acquire parser state during inspection,
-        // before the next lookup reclassifies it in prepare().
-        let mut compact = self.cached;
-        if let Some(flow) = self.pending.as_ref().or_else(|| self.active.as_ref().and_then(|key| self.flows.get(key)).map(Box::as_ref)) {
-            compact = compact - usize::from(flow.cached) + usize::from(compact::eligible(flow));
-        }
-        let cap = self.policy.current_capacity();
-        // Detached worker timeouts still own their state until the
-        // local logger drains them. Do not admit a new flow into that
-        // space while a previous row is waiting for delivery.
-        let full = self.flows.len() + usize::from(self.pending.is_some()) - compact;
-        cap.hash + (self.datagrams.len() + compact + self.local_compact) * BASE +
-            (full + self.local.len() - self.local_compact) * cap.expanded + self.address_usage()
+    // A flow owns one slot from admission through delivery, including
+    // a borrowed compact tuple or a timeout detached onto the local queue.
+    // Changing the Rust representation never allocates another slot.
+    fn occupied(&self, cap: Capacity) -> usize {
+        cap.hash + (self.len() + self.local.len()) * cap.slot
     }
 
-    fn address_usage(&self) -> usize {
-        self.addresses.as_ref().map_or(0, crate::memory::Pool::used)
+    fn storage_usage(&self) -> usize {
+        self.storage.as_ref().map_or(0, crate::memory::Pool::used)
     }
 
-    pub(super) fn address_room(&self, key: &Key) -> usize {
+    pub(super) fn storage_room(&self, key: &Key) -> usize {
         let cap = self.policy.current_capacity();
-        let extra = if self.pending.is_some() || self.flows.contains_key(key) { 0 }
-            else if self.active.is_some() && self.policy.rate.is_none() { BASE }
-            else { cap.expanded };
-        let floor = cap.hash + cap.prealloc * BASE + self.address_usage();
-        cap.bytes.saturating_sub(self.resident().saturating_add(extra).max(floor))
+        let extra = if self.pending.is_some() || self.flows.contains_key(key) { 0 } else { cap.slot };
+        // Even unoccupied spares are allocated and cannot be spent on
+        // optional storage. Include the incoming slot before reserving it.
+        let slots = (self.occupied(cap) + extra).max(self.pressure.reserved)
+            .max(cap.hash + cap.prealloc * cap.slot);
+        cap.bytes.saturating_sub(slots + self.storage_usage())
     }
 
     pub fn usage(&mut self) -> (usize, usize) {
-        // A sample closes the packet. Classify its last active flow once
-        // before the admission and pressure checks for the next packet.
         self.settle();
         let cap = self.policy.current_capacity();
-        let floor = cap.hash + cap.prealloc * BASE + self.address_usage();
-        let high = self.pressure.reserved.max(floor).max(self.resident()).min(cap.bytes);
-        if self.reservation.reserve_to(high) { self.pressure.reserved = high; }
-        (high, cap.bytes)
+        let floor = cap.hash + cap.prealloc * cap.slot;
+        let storage = self.storage_usage();
+        let high = self.pressure.reserved.max(floor).max(self.occupied(cap))
+            .min(cap.bytes.saturating_sub(storage));
+        if self.reservation.resize(high + storage) { self.pressure.reserved = high; }
+        (high + storage, cap.bytes)
     }
+
+    // At shutdown the slot pool survives flow cleanup. Per-flow MAC and
+    // rate storage does not. Preserve the last pressure sample separately.
+    pub(crate) fn slot_usage(&self) -> usize { self.pressure.reserved }
 
     // FlowSparePoolUpdate runs once per manager tick, before expiring
     // rows. The target is the requested preallocation, not its rounded
@@ -192,17 +191,18 @@ impl Table {
         let percent = (available as u64 * 100) / target.max(1) as u64;
         if (90..=110).contains(&percent) { return pressure }
         let cap = self.policy.current_capacity();
-        let floor = cap.hash + cap.prealloc * BASE + self.address_usage();
-        let used = self.resident().max(floor);
+        let storage = self.storage_usage();
+        let floor = cap.hash + cap.prealloc * cap.slot;
+        let used = self.occupied(cap).max(floor);
         let old = self.pressure.reserved;
         if available < target {
             // The final block can be partially filled at the memcap.
             let blocks = (target - available) / BLOCK + 1;
             let size = old.max(used);
-            let add = blocks.saturating_mul(BLOCK).min(cap.bytes.saturating_sub(size) / BASE);
+            let add = blocks.saturating_mul(BLOCK).min(cap.bytes.saturating_sub(size + storage) / cap.slot);
             if add == 0 { return pressure }
-            let new = size + add * BASE;
-            if !self.reservation.reserve_to(new) { return pressure }
+            let new = size + add * cap.slot;
+            if !self.reservation.resize(new + storage) { return pressure }
             if pool.compare_exchange(available, available + add, Ordering::Relaxed, Ordering::Relaxed).is_err() {
                 self.reservation.release(new - old);
                 return pressure
@@ -211,14 +211,14 @@ impl Table {
             self.pressure.admission.replenished += add as u64;
         } else {
             // Return one tenth of the excess, in complete blocks.
-            let count = ((available - target) / 10).min(old.saturating_sub(used) / BASE);
+            let count = ((available - target) / 10).min(old.saturating_sub(used) / cap.slot);
             let remove = count / BLOCK * BLOCK;
             if remove == 0 || pool.compare_exchange(available, available - remove,
                     Ordering::Relaxed, Ordering::Relaxed).is_err() {
                 return pressure
             }
-            self.reservation.release(remove * BASE);
-            self.pressure.reserved -= remove * BASE;
+            self.reservation.release(remove * cap.slot);
+            self.pressure.reserved -= remove * cap.slot;
             self.pressure.admission.reclaimed += remove as u64;
         }
         let mut sample = crate::driver::Memory::default();
@@ -227,7 +227,8 @@ impl Table {
     }
 
     pub fn full(&self) -> bool {
-        self.policy.current_capacity().bytes.saturating_sub(self.resident()) < BASE
+        let cap = self.policy.current_capacity();
+        cap.bytes.saturating_sub(self.occupied(cap) + self.storage_usage()) < cap.slot
     }
 
     pub fn emergencies(&self) -> (u64, u64) {
@@ -267,7 +268,7 @@ impl Table {
     pub(super) fn recover(&mut self) {
         if !self.pressure.emergency { return }
         let cap = self.policy.current_capacity();
-        let free = cap.bytes.saturating_sub(self.resident()) / BASE;
+        let free = cap.bytes.saturating_sub(self.occupied(cap) + self.storage_usage()) / cap.slot;
         if free >= (cap.prealloc.max(1) * cap.recovery).div_ceil(100) {
             self.emergency(false);
         }
@@ -277,23 +278,11 @@ impl Table {
     /// Err means the packet has no flow, and can still match packet rules.
     pub fn reserve(&mut self, p: &Packet, now: DateTime<Utc>) -> Result<Option<Flow>, ()> {
         if p.is_ipv4_error() { return Ok(None) }
-        // With room for even a new full record, track_filtered can do
-        // the only key construction and lookup. Memory pressure still
-        // needs the exact tuple and its admission charge below.
-        let cap = self.policy.current_capacity();
-        if cap.bytes.saturating_sub(self.resident()) >= cap.expanded.max(BASE) {
-            return Ok(None)
-        }
+        if !self.full() { return Ok(None) }
+        // An existing flow remains usable even when no new slot fits.
         let key = Key::new(p, self.policy.vlan, self.policy.recursion);
         self.prepare(&key);
         if self.flows.contains_key(&key) { return Ok(None) }
-        let charge = if self.active.is_some() && self.policy.rate.is_none() {
-            BASE
-        } else {
-            cap.expanded
-        };
-        let available = cap.bytes.saturating_sub(self.resident());
-        if available >= charge { return Ok(None) }
         self.pressure.refill(&self.policy.spares, now.timestamp());
         if !self.pressure.emergency { self.emergency(true); }
 
@@ -314,7 +303,6 @@ impl Table {
                 continue
             }
             let Some(key) = self.rows.head(index) else { continue };
-            let small = available + BASE >= charge;
             let eligible = if let Some(flow) = self.flows.get(&key) {
                 let seconds = match flow.state() {
                     "new" => 1,
@@ -322,9 +310,9 @@ impl Table {
                     "closed" => 3,
                     _ => 29,
                 };
-                (!flow.cached || small) && now.timestamp() - flow.end.timestamp() > seconds
+                now.timestamp() - flow.end.timestamp() > seconds
             } else {
-                small && self.datagrams.evictable(&key, now)
+                self.datagrams.evictable(&key, now)
             };
             if eligible {
                 self.pressure.admission.evaluated += u64::from(tried);

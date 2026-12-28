@@ -4021,6 +4021,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     counts.managers = flows.manager_counts(counts.memory.pressure);
     counts.admission = flows.admission();
     let flow_usage = flows.usage();
+    let slots = flows.slot_usage();
     counts.protocols = flows.protocols;
     let mut flush = control.firewall.as_ref();
     let (remaining, sessions) = flows.shutdown(Flow::needs_reassembly)?;
@@ -4043,6 +4044,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     } else {
         counts.memory.sample(flow_usage, budget.usage());
     }
+    counts.memory.flow = slots;
     counts.memory.include(counts.sessions.bytes, stream_memory.limit());
     counts.lua = crate::lua::take_counters();
     counts.store_hits = output.store_hits();

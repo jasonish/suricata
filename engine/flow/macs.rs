@@ -7,7 +7,7 @@ type Address = [u8; 6];
 const MAX: usize = 10;
 const HISTORY: usize = MAX * size_of::<Address>();
 // Logical base charge in the reference release on 64-bit platforms.
-const BASE: usize = 56;
+pub(super) const BASE: usize = 56;
 
 pub(super) struct Set {
     first: [Address; 2],
@@ -17,7 +17,7 @@ pub(super) struct Set {
 }
 
 impl Set {
-    fn new(pool: &Pool, available: usize) -> Option<Box<Self>> {
+    pub(super) fn new(pool: &Pool, available: usize) -> Option<Box<Self>> {
         if available < BASE { return None }
         Some(Box::new(Self { first: [[0; 6]; 2], extra: [None, None], counts: [0, 0],
             charge: pool.claim(BASE)? }))
@@ -68,18 +68,16 @@ impl Observation {
 }
 
 impl super::Flow {
-    pub(crate) fn macs(&self) -> Option<[Address; 2]> { self.macs.as_ref().map(|set| set.first) }
+    pub(crate) fn macs(&self) -> Option<[Address; 2]> {
+        self.macs.as_ref().filter(|set| set.counts[0] != 0).map(|set| set.first)
+    }
 
     pub fn mac_addresses(&self, dir: usize) -> impl Iterator<Item = &Address> {
         self.macs.iter().flat_map(move |set| set.addresses(dir))
     }
 
     pub(super) fn observe_macs(&mut self, packet: &mut Observation, reverse: bool,
-                              pool: &Pool, mut available: usize) {
-        if self.macs.is_none() {
-            self.macs = Set::new(pool, available);
-            available = available.saturating_sub(BASE);
-        }
+                              mut available: usize) {
         let Some(set) = self.macs.as_mut() else { return };
         for dir in 0..2 {
             let wire = dir ^ usize::from(reverse);

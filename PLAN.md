@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Charge the same flow slot across transports
+
+- v2675 uses one reference slot per flow through promotion, reuse and
+  expiry. Optional MAC history and rate buffers are separately charged.
+  The memory checks now include 22 mixed IDS/IPS comparisons. 5,137
+  tests, Clippy, flow reports, maintenance, worker, MAC history and TCP
+  counter comparisons passed. See bench_flow_memory.py for the gap in
+  resident memory with many TCP sessions and no payload.
+
 ### 2026-12-27 · Allocate named variables and firewall hooks on demand
 
 - v2672 reduced the expanded flow from 1,808 to 1,440 bytes on x86-64.

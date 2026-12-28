@@ -47,12 +47,10 @@ fn fill(table: &mut Table, n: u32) {
 }
 
 fn pressure(elapsed: i64) {
-    // Charge actual expanded TCP slots. A literal C byte budget would
-    // exercise a different number of flows as the native Flow evolves.
     let slots = (10_000 - 64) / memory::BASE;
     // The packet lookup holds one bucket. Give the admission scan
     // a second bucket from which it can reclaim an existing flow.
-    let cap = 128 + slots * SLOT;
+    let cap = 128 + slots * memory::BASE;
     let config = [("flow.hash-size".into(), "2".into()), ("flow.prealloc".into(), "100".into()),
         ("flow.memcap".into(), cap.to_string())].into();
     let mut table = Table::new(Policy::from_config(&config).unwrap());
@@ -101,7 +99,8 @@ fn protocol_cleanup() {
     for proto in [Protocol::Other(33), Protocol::Tcp, Protocol::Udp, Protocol::Icmp] {
         let mut f = flow(proto);
         let mut pair = macs::Observation { addresses: [[1; 6], [2; 6]], added: [0; 2] };
-        f.observe_macs(&mut pair, false, &pool, 1024);
+        f.macs = macs::Set::new(&pool, 1024);
+        f.observe_macs(&mut pair, false, 1024 - macs::BASE);
         assert_ne!(pool.used(), 0);
         drop(f);
         assert_eq!(pool.used(), 0);

@@ -1,6 +1,6 @@
 //! Startup reporting uses the resolved policy and the same limits as
 //! packet processing. The origin of a setting is part of the log format.
-use super::{memory, ParserPolicy, Policy};
+use super::{ParserPolicy, Policy};
 use crate::config::{diagnostic, flag};
 use anyhow::Result;
 use std::collections::BTreeMap;
@@ -127,7 +127,7 @@ impl Policy {
 
         // This diagnostic projects the configured byte limit before
         // reserving the hash. The built-in fallback has no explicit value.
-        let size = memory::BASE;
+        let size = self.capacity.slot;
         let slots = if config.contains_key("flow.memcap") { self.capacity.bytes / size } else { 0 };
         log.push(format!("Config: flow: flow size {size}, memcap allows for {slots} flows. Per hash row in perfect conditions {}", slots / self.capacity.rows()));
 

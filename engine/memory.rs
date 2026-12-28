@@ -57,8 +57,10 @@ pub(crate) struct Charge {
 impl Charge {
     pub(crate) fn limit(&self) -> usize { self.pool.limit() }
 
-    pub(crate) fn reserve_to(&mut self, target: usize) -> bool {
-        target <= self.bytes || self.grow(target - self.bytes)
+    pub(crate) fn resize(&mut self, target: usize) -> bool {
+        if target > self.bytes { return self.grow(target - self.bytes) }
+        if target < self.bytes { self.release(self.bytes - target); }
+        true
     }
 
     pub(crate) fn grow(&mut self, amount: usize) -> bool {

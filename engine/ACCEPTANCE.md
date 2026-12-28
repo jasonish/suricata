@@ -5112,3 +5112,37 @@ to use the named variable accessors and made the shared defaults explicit.
 Both passed the 522 firewall, HTTP/2 firewall, decision and TLS action
 cases. 5,136 Rust tests including lazy state isolation and strict Clippy
 passed on v2672.
+
+### Charge the same flow slot across transports · 2026-12-27
+
+On Linux x86-64, four TCP tuples, four hash rows and 1,440 bytes admitted
+all four flows on both releases in v2673. Previously Rust rejected all
+32 packets. Admission uses the same logical charge for compact, expanded
+and queued records. Add eight bytes per slot for each optional storage
+pointer. Per-flow MAC and rate buffers can fail independently. Their
+charges survive until cleanup and do not inflate the retained slot pool.
+
+On v2675 check_flow_memory.py matched 22 mixed TCP and UDP comparisons
+against C 1699232e2e. They include flow variables, alternate budgets,
+rate and MAC storage, EVE flow records, ordered packet events and final
+IPS decisions. Generated IDs retain both directions and protocol.
+Only shutdown flow order is sorted by protocol and client. The larger
+threshold replay still matched 100,001 alerts and 2,433 flowless packets.
+The 157 startup reports, 16 MAC replays, worker and manager suites and
+check_tcp_counters.py passed. 5,137 Rust tests and strict Clippy passed.
+
+In the v2673 survey of 1,829 SV 4419875ec inputs per mode, active and
+normal end counts matched across the board. Passive flow memory differed
+on flowbits-prefilter-14-multigroup. Eight of ten C repeats matched all
+three Rust runs at 7,746,304 bytes and 23% pressure. The other two C
+runs reserved one fewer block. The saved C run used 7,539,104 bytes.
+Manager scheduling and locks can affect spare counts and row sampling.
+
+Run taskset -c 3 python3 -B engine/bench_flow_memory.py REF RUST on
+Linux with the optimized binaries. The three alternating repetitions
+in target/rss2675.json admitted every flow and session. C and Rust
+median peak KiB were 57,008 and 94,712 on 40,000 established TCP flows
+without payload, 57,108 and 94,136 on the closed variant, 48,128 and
+37,032 on 40,000 UDP flows and 152,364 and 131,192 on 10,000 HTTP
+flows. Detection is disabled and only stats are written. Logical
+capacity does not guarantee equal process memory.
