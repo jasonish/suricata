@@ -3243,6 +3243,22 @@ The timeout logger uses the parser's consumption as well as the window
 before declaring a direction finished. A responder's partial record
 header can already supply the version, ahead of the client's offer.
 
+Run check_encryption_modes.py for packet, stream and disabled detection
+comparisons. The TLS depth and CONNECT batches retain original checksums
+and set the TCP, UDP, ICMP and default flow timeouts to one day. They
+retain the normal EVE comparison, including flow ownership, packet
+association, order within a flow and alert counts. The CONNECT batch
+compares the sum of segment allocations from the worker cache and pool.
+The smaller TLS and SSH inputs check each source separately.
+
+On a protocol switch, the new probe gets a limit of 4,096 bytes in
+each direction beyond the HTTP exchange. Passive detection advances
+on the peer's ACK. If depth discards the first request, the response
+can identify its direction without creating a request-first parser.
+The pending HTTP exchange can still require synthetic packets through
+shutdown. Count the parser and its completed transactions independently
+from the final flow record.
+
 ### File type and digest selection
 
 Enabled EVE files loggers and the active file store contribute forced

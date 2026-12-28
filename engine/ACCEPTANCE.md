@@ -6250,3 +6250,27 @@ when the filter was combined with default application policies.
   pcap-log-uncompressed-03-multi-bpf and threshold-rule-flow-backoff
   still differ on total segment allocations. Both reference the
   same proxyCONNECT_443.pcap with normal checksum handling.
+
+### CONNECT delivery and TCP probe boundaries · 2026-12-28
+
+- C 1699232e2e, SV 4419875ec and the default Linux x86-64 Rust build
+  at 89e88a4992. In ~/scratch/rust-port.vNuKn9SC see alt3060-unit
+  (4,405 engine and 786 other tests) and alt3060-lint. The 18 groups in
+  target/regroup3060.log passed 1,384 checks with no skips.
+- target/tfinal3060-encryption_modes.log compared 1,016 SSH and TLS
+  profiles (15,024 records), 144 TLS depth profiles (1,719 records)
+  and 72 CONNECT profiles (126,239 records). The latter two batches
+  enable checksum validation and hold flows until EOF. Only CONNECT
+  sums pool and cache for segment allocations. EVE fields use the
+  standard per-flow comparator. The separate check_connect.py with
+  checksums disabled matched 186,684 alerts, 34,558 guessed transactions
+  and 3,180 flows across 12 comparisons. Application shutdown matched
+  1,032,768 values over 2,112 comparisons on 133 inputs.
+- Repeated the 119 selected v2985 cases with single and default workers.
+  Both Rust runs passed all cases and now matched v3020 C on total
+  segment allocations. Keep target/fields3060scsr.json and
+  target/fields3060cr.json for the separate counters and timing fields.
+  The v3056 segment pool run matched 2,542 application pairs and
+  1,314,520 records in target/gp3056-segment_pool.log. The v3058
+  protocol checks compared 256,040 packet alerts and 5,979 action
+  alerts in 622 and 888 replays in target/gy3058-protocol*.log.

@@ -248,6 +248,15 @@ See `target/paired2946.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · CONNECT delivery and TCP probe boundaries
+
+- Commits 3abebc6dc7, 6e7468317a and 89e88a4992 handle protocol changes,
+  missing stream prefixes, late ACKs and retirement at reassembly depth.
+  Version 3060 passed 5,191 Rust tests, strict Clippy, 1,384 selected SV
+  cases and 1,232 encryption comparisons. All 119 focused cases matched
+  total segment allocations in each of two run modes. Keep comparing
+  pool and cache separately where the timing of returns still differs.
+
 ### 2026-12-28 · Restore TCP accounting through SSH and TLS transitions
 
 - The clean v2994 pair passed all 3,073 SV cases per engine. The
