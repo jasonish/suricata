@@ -5311,3 +5311,17 @@ paired counters in 34 logs, channels, worker ownership, replies,
 upgrades and probe checks passed. Cargo passed 5,148 tests and Clippy
 passed with warnings denied. The preceding v2696 stream boundary check
 matched 22,507 alerts and 844 flows in 454 comparisons.
+
+### Separate SSH content from record frames · 2026-12-27
+
+On Linux x86_64 against 1699232e2e and SV 4419875ec, plain SSH content
+covered the banners and reassembled payload. Raw rules used to run on
+record callbacks only. Exclude those rules from record inspection even
+in the scalar path with no prefiltered signature lists. Otherwise
+ssh-newkeys emits the same alert twice on a single stream flush.
+
+The SSH additions to check_stream_actions.py matched 228 comparisons,
+3,836 ordered records, 15 suppressed alerts and verdict counters. All
+23 SSH SV cases passed, as did the application counters in 22 logs.
+Cargo passed 5,149 tests including a banner and frame routing check.
+Clippy passed with warnings denied.

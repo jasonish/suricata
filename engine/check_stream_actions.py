@@ -18,7 +18,8 @@ INPUTS = (
 PAYLOADS = (
     ("ftp", "ftp-quit", "QUIT"), ("smtp", "smtp-no-helo-quit", "QUIT"),
     ("smb", "smb-named-pipe-ascii", "SMB"), ("tls", "tls-random-6989", "|03|"),
-    ("http", "web", "GET"),
+    ("ssh", "ssh-banner-only", "SSH"), ("ssh", "ssh-hassh", "SSH"),
+    ("ssh", "ssh-hassh-reassembled", "SSH"), ("http", "web", "GET"),
     *(("ftp-data", f"ftp-{operation}-{mode}", "root") for operation in ("upload", "download")
       for mode in ("active", "passive")),
 )
@@ -72,7 +73,7 @@ def check(reference, native):
                 count += 1
                 records += emitted
                 suppressed += silent
-    assert (count, records, suppressed) == (1390, 15432, 124), (count, records, suppressed)
+    assert (count, records, suppressed) == (1618, 19268, 139), (count, records, suppressed)
     print(f"Matched {count} stream action comparisons, {records} records and {suppressed} suppressed alerts")
 
 

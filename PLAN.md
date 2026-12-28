@@ -247,6 +247,13 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Separate SSH content from record frames
+
+- v2701 selects packet or raw stream inspection for ordinary SSH payload
+  rules. Keep record frames in the parser and exclude raw matches from
+  transaction inspection. All 23 SSH SV cases and 228 additional action
+  and banner comparisons passed.
+
 ### 2026-12-27 · Inspect FTP filenames on the first file delivery
 
 - v2698 applies FTP data actions to commands and file tests. Directory

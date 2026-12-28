@@ -2569,7 +2569,9 @@ impl Rule {
         }
         let http_packet = rule.header.http && (rule.replaces ||
             rule.conditions.iter().any(|c| matches!(c, Condition::Size(_))));
-        rule.app_payload = (rule.header.ftp || rule.header.transfer || rule.header.smtp ||
+        let ssh_payload = rule.header.ssh && rule.ssh_frame.is_none() &&
+            rule.frame_filter.is_none() && firewall_request.is_none();
+        rule.app_payload = (ssh_payload || rule.header.ftp || rule.header.transfer || rule.header.smtp ||
             rule.header.smb || rule.header.tls || http_packet) && !rule.header.dcerpc &&
             !rule.ftp_bounce && rule.ftp_command.is_none() && rule.smb_event.is_none() &&
             rule.smb_version.is_none() && rule.smtp_frame.is_none() && rule.tls_frame.is_none() &&
@@ -2787,7 +2789,7 @@ impl Rule {
                 (!rule.app_protocol() || (rule.header.http && rule.header.http_version != Some(2))) &&
                 !rule.header.ssh && !rule.header.tls, "unsupported bypass condition");
         }
-        if rule.header.ssh {
+        if rule.inspect_ssh() {
             ensure!(!rule.header.http && !rule.header.tls && (action == Action::Alert ||
                 !rule.ssh_record() || (rule.ssh_frame.is_some() && rule.reject.is_none())), "unsupported SSH record action");
             let record = rule.ssh_record();
@@ -3042,7 +3044,7 @@ impl Rule {
 
     pub fn applies_to_flow(&self) -> bool {
         if self.protocol_hostbits() { return self.scope.unwrap_or(false) }
-        if self.header.dns.is_some() || (self.header.ssh && !self.conditions.is_empty()) {
+        if self.header.dns.is_some() || (self.inspect_ssh() && !self.conditions.is_empty()) {
             return self.scope.unwrap_or(true)
         }
         if self.conditions.iter().any(|c| matches!(c, Condition::Size(_) | Condition::Rpc(_))) { return self.scope.unwrap_or(false) }
@@ -3633,6 +3635,7 @@ impl Rule {
         (!self.header.http || (self.header.http_version != Some(2) && flow.http.as_ref().is_some_and(|h| h.detected())) ||
             (self.header.http_version != Some(1) && flow.http2.is_some())) &&
             (!self.header.ftp || flow.ftp.is_some()) &&
+            (!self.header.ssh || flow.ssh.is_some()) &&
             (!self.header.transfer || flow.transfer.is_some()) &&
             (!self.header.smb || flow.smb.is_some()) &&
             (!self.header.smtp || flow.smtp.is_some()) &&
@@ -4530,8 +4533,14 @@ impl Rule {
                 Condition::Content(Content { buffer: Buffer::Ssh(Hash(_) | Algorithms(_)), .. })))
     }
 
+    // Scalar selections can visit every signature, including raw
+    // content rules that already ran on the stream or packet.
+    fn inspect_ssh(&self) -> bool {
+        self.header.ssh && !self.app_payload
+    }
+
     pub fn ssh_record(&self) -> bool {
-        self.header.ssh && self.conditions.iter().any(|c| matches!(c,
+        self.inspect_ssh() && self.conditions.iter().any(|c| matches!(c,
             Condition::SshSize(_) | Condition::Content(Content { buffer: Buffer::Payload, .. })))
     }
 
@@ -4550,7 +4559,7 @@ impl Rule {
     }
 
     pub fn ssh_transaction_pass(&self) -> bool {
-        self.action == Action::Pass && self.header.ssh && !self.conditions.is_empty() && !self.ssh_record()
+        self.action == Action::Pass && self.inspect_ssh() && !self.conditions.is_empty() && !self.ssh_record()
     }
 
     pub fn ssh_protocol_pass(&self) -> bool {
@@ -4559,7 +4568,7 @@ impl Rule {
 
     pub fn matches_ssh(&self, flow: &crate::flow::Flow, dir: usize) -> bool {
         let reverse = dir == 1;
-        if !self.header.ssh || (self.header.paired && !reverse) || !self.matches_variables(flow) ||
+        if !self.inspect_ssh() || (self.header.paired && !reverse) || !self.matches_variables(flow) ||
                 !self.header.flow_matches(flow, !self.header.paired && reverse) {
             return false;
         }
@@ -5234,7 +5243,7 @@ impl Rule {
         if self.header.pgsql || self.header.rfb || self.header.nfs || self.header.ldap || self.header.enip || self.header.modbus ||
                 (self.header.dnp3 && !(self.dnp3_packet() && tracked.is_some_and(|(f, _)| f.detection.name() == Some("dnp3")))) ||
                 self.header.template.is_some() || self.header.imap || self.header.datagram.is_some() || (!self.app_payload && (self.header.transfer || self.header.ftp)) || self.header.pkthdr || self.header.mqtt || self.header.dhcp || self.header.sip ||
-                (self.header.ssh && (self.ssh_record() || !(self.action == Action::Pass && tracked.is_some_and(|(f, _)| f.ssh.is_some())))) ||
+                (self.inspect_ssh() && (self.ssh_record() || !(self.action == Action::Pass && tracked.is_some_and(|(f, _)| f.ssh.is_some())))) ||
                 (self.header.tls && !self.app_payload && !(self.tls_packet() && tracked.is_some_and(|(f, _)| self.packet_protocol_matches(f)))) ||
                 (self.header.http && !self.app_payload &&
                 !(self.protocol_only() && tracked.is_some_and(|(f, _)| self.http_protocol(f)))) ||

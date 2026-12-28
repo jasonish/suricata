@@ -274,7 +274,7 @@ impl Scopes {
                 scopes.sip.push(rank);
             }
             if rule.header.smb || rule.smb_file() || rule.smb_event.is_some() { scopes.smb.push(rank); }
-            if rule.header.ssh || rule.ssh_frame.is_some() || rule.hassh() || rule.stream_frame() == Some("ssh") {
+            if rule.inspect_ssh() || rule.ssh_frame.is_some() || rule.hassh() || rule.stream_frame() == Some("ssh") {
                 scopes.ssh.push(rank);
             }
             if rule.http_frame() { scopes.http_frames.push(rank); }

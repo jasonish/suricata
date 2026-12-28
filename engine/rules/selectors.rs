@@ -7,6 +7,19 @@ fn compile(signature: &str) -> anyhow::Result<Rule> {
 }
 
 #[test]
+fn ssh_payloads_and_frames_use_distinct_inspectors() {
+    let raw = r#"alert ssh any any -> any any (content:"SSH-"; sid:1;)"#;
+    let rule = compile(raw).unwrap();
+    assert!(rule.stream_width().is_some());
+    assert!(!rule.ssh_record());
+    let framed = compile(r#"alert ssh any any -> any any (frame:ssh.record.data; content:"SSH-"; sid:2;)"#).unwrap();
+    assert!(framed.ssh_record());
+    assert!(framed.stream_width().is_none());
+    let packets = tcp_exchange(22, &[(true, b"SSH-2.0-server\r\n"), (false, b"SSH-2.0-client\r\n")]);
+    assert_eq!(replay(101, &packets, &[raw]), [1, 1]);
+}
+
+#[test]
 fn icmp_seq_01() {
     let test = crate::uint::detect_parse_unquote_uint::<u16>("300");
     let (_, field) = test.unwrap();
