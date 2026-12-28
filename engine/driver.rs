@@ -1100,7 +1100,9 @@ fn trace_drop(output: &mut impl Sink, flow: &Flow, packet: &Packet, number: u64,
 
 fn trace_timeout(flow: &mut Flow, dir: usize, after_first: bool, output: &mut impl Sink) -> io::Result<()> {
     if let Some(trace) = flow.session.trace_log.as_mut() {
-        if !trace[dir].depth_seen { trace[dir].detected = true; }
+        if !trace[dir].depth_seen && (dir == 1 || !trace[1].failed_eof || trace[0].failed_eof) {
+            trace[dir].detected = true;
+        }
     }
     output.tcp_trace(crate::stream_events::Trace {
         flush_time: None, after_first,
@@ -1242,8 +1244,9 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
                     trace_timeout(&mut flow, 0, false, output)?;
                     traced_request = true;
                 }
-                detect_flush(&flow, dir == 1, flow.timeout_time, counts, output)?;
-                Inspection::finish(hosts).flush_pair(&mut flow, dir == 1, selected,
+                let first = (dir == 1) ^ replay.inline;
+                detect_flush(&flow, first, flow.timeout_time, counts, output)?;
+                Inspection::finish(hosts).flush_pair(&mut flow, first, selected,
                     replay.guess_tx, counts, output)?;
             }
         }

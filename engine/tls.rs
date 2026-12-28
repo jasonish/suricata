@@ -704,6 +704,7 @@ impl State {
     }
 
     pub fn framing(&self) -> bool { self.frames.is_some() }
+    pub(crate) fn passive(&self) -> bool { !self.inline }
 
     pub(crate) fn deferred_edge(&self, dir: usize) -> Option<u64> {
         self.frames.as_ref()?[dir].deferred_edge()

@@ -84,7 +84,9 @@ fn side(t: Trace, dir: usize) -> Value {
     let inline = bypass.map_or_else(|| raw.is_some_and(|r| r.inline()), |s| s.inline);
     let inspected = if inline { !flushing && usize::from(t.reverse) == dir }
         else { !flushing || previous || usize::from(t.reverse) == dir };
-    let retired = current.at_depth() && !crossing ||
+    let retired = previous && !flushing && raw.is_none() &&
+            trace.is_some_and(|s| s.failed_eof) ||
+        current.at_depth() && !crossing ||
         (ssh_end && !active || bypassed && (!active || !inline)) && (!flushing || previous);
     let stopped = flow.session.stopped[dir] || retired;
     if stopped { flags.push("noreassembly"); }
@@ -103,15 +105,18 @@ fn side(t: Trace, dir: usize) -> Value {
         true
     } else if let Some(raw) = raw {
         if masked {
-            trace.is_some_and(|s| s.raw_trigger(eof && !stopped))
+            flow.failed_tls_gap(dir) || trace.is_some_and(|s| s.raw_trigger(eof && !stopped))
         } else if flushing && http_switch {
             let ack = if flow.protocol_switching { peer.last_ack() } else { None };
             !inspected || (flow.protocol_switching || raw.triggered(dir)) && !raw.flush_ready(dir, ack)
         } else if flushing && ssh_end {
             raw.inline() || !previous && usize::from(t.reverse) != dir
+        } else if raw.inline() && current.at_depth() {
+            http_switch && raw.triggered(dir)
         } else { raw.triggered(dir) && (!eof || (flow.tunnel || flow.connect_pending || flow.nfs.is_some()) && !raw.pending(dir)) }
     } else {
-        flow.session.raw_requested[dir] || flushing && flow.protocol_switching
+        flow.session.raw_requested[dir] || flushing && flow.protocol_switching ||
+            eof && flow.tls.is_some() && flow.session.received_reset(dir) && flow.session.reset_pending[dir]
     };
     let triggered = if bypassed { !active || !inspected }
         else { triggered || trace.is_some_and(|s| s.trigger && (s.depth_seen || raw.is_none())) };
@@ -121,14 +126,15 @@ fn side(t: Trace, dir: usize) -> Value {
     let disabled = flow.skip_payload && flow.reassembly_error.is_some();
     let failed_eof = timeout && flow.session.trace_log.as_ref()
         .is_some_and(|log| log[usize::from(t.reverse)].failed_eof);
-    let tls = flow.tls.is_some() && raw.is_some_and(|r| !r.inline());
+    let passive_tls = flow.tls.as_ref().is_some_and(|s| s.passive());
     let both_fin = flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0);
     let completed = if response_pending(t) {
         false
-    } else if tls && flow.session.received_reset(dir) && !eof && flow.session.reset_pending[dir] {
-        trace.is_some_and(|s| s.detected)
+    } else if passive_tls && flow.session.received_reset(dir) && !eof && flow.session.reset_pending[dir] &&
+            (raw.is_some() || trace.is_none()) {
+        trace.map_or(flow.session.raw_requested[dir], |s| s.detected)
     } else if failed_eof || connect_eof || flushing && flow.protocol_switching ||
-            tls && both_fin && !current.at_depth() {
+            passive_tls && both_fin && !current.at_depth() {
         true
     } else if let Some(done) = crate::stream::trace::upgrade_complete(flow, dir) {
         done || eof && !current.at_depth()
@@ -145,8 +151,7 @@ fn side(t: Trace, dir: usize) -> Value {
                 flow.session.received_reset(0) && (eof || !flow.session.reset_before_parse)
         }
     } else { flow.detection.side_complete(dir) ||
-        both_fin && (flow.tls.is_some() && raw.is_none() && !current.at_depth() ||
-            flow.nfs.as_ref().is_some_and(|s| s.closed_probe())) };
+        both_fin && flow.nfs.as_ref().is_some_and(|s| s.closed_probe()) };
     let probe_gap = flow.gap[dir] && flow.streams[dir].as_ref().is_some_and(|s| s.leading_gap());
     if completed || disabled || bypassed || flow.failed_tls_gap(dir) || probe_gap ||
             flow.nfs.is_some() && flow.app_error.is_some() ||
@@ -155,7 +160,9 @@ fn side(t: Trace, dir: usize) -> Value {
         flags.push("appproto_detection_completed");
     }
     if disabled || encrypted || bypassed { flags.push("new_raw_disabled"); }
-    if flow.session.raw_disabled_at_start || masked || bypassed && inspected ||
+    let masked_eof = eof && encrypted && passive_tls && flow.session.received_reset(dir) &&
+        flow.session.reset_pending[dir] && !stopped && raw.is_some();
+    if flow.session.raw_disabled_at_start || masked || masked_eof || bypassed && inspected ||
             !active && (flow.session.disable_raw || flow.raw.is_none()) &&
                 (current.initialized() || flow.session.received_reset(1 - dir)) {
         flags.push("disable_raw");
@@ -178,11 +185,15 @@ fn side(t: Trace, dir: usize) -> Value {
         _ => stream.map(|s| (s.consumed as u32, s.diagnostics())).unwrap_or_default(),
     };
     let base = current.isn().map_or(0, |n| n.wrapping_add(1));
-    let release = if connect_eof && (timeout || previous) || failed_eof && previous && flow.session.trace_log.as_ref().is_some_and(|log| log[0].failed_eof) ||
+    // A failed response-only probe leaves the request untouched.
+    // Otherwise the second timeout sees the first after pruning.
+    // Inline raw inspection retains its trailing chunk across EOF.
+    let probed = !failed_eof || flow.session.trace_log.as_ref().is_some_and(|log| log[0].failed_eof);
+    let release = if connect_eof && (timeout || previous) || failed_eof && probed && previous && !inline ||
             flushing && previous && (http_switch && raw.is_none() && completed ||
                 ssh_end && raw.is_some_and(|r| !r.inline())) {
         peer.last_ack()
-    } else if timeout && previous && completed && !failed_eof {
+    } else if timeout && previous && completed && probed {
         let edge = peer.last_ack().and_then(|ack| match raw {
             Some(raw) if !masked => raw.timeout_edge(flow, ack),
             _ => Some(ack),
@@ -206,8 +217,12 @@ fn side(t: Trace, dir: usize) -> Value {
     } else if let Some(window) = &flow.session.segments {
         window.reported_edge(dir, current.stored_end).unwrap_or(0)
     } else { current.stored_end.unwrap_or(0) };
-    let (base, edge, storage) = if retired { Default::default() }
-        else { trace.filter(|_| !http_switch || release.is_none()).and_then(|s| s.snapshot())
+    // With active frames the descriptor window still owns bytes
+    // the parser already consumed. It also survives a parser drop.
+    let framed = retained.is_some() && (flow.http.as_ref().is_some_and(|s| s.framing()) ||
+        flow.tls.as_ref().is_some_and(|s| s.framing() || flow.app_error.is_some()));
+    let (base, edge, storage) = if stopped { Default::default() }
+        else { trace.filter(|_| !framed && (!http_switch || release.is_none())).and_then(|s| s.snapshot())
             .unwrap_or((base, edge, storage)) };
 
     let next = if dir == 0 && flow.session.ignored_syn_data && flow.tcp_state == "syn_recv" {

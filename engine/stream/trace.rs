@@ -172,7 +172,8 @@ pub(crate) fn observe_http(flow: &mut Flow, dir: usize, packet: &Packet) {
         side.trigger |= state.triggered(index);
     }
     let bits = packet.header[13];
-    if bits & 4 != 0 || packet.payload.is_empty() { return }
+    if bits & 4 != 0 || packet.payload.is_empty() ||
+            flow.progress[dir].at_depth() || flow.session.stopped[dir] { return }
     let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
     let start = seq.wrapping_add(u32::from(bits & 2 != 0));
     trace[dir].observe(isn.wrapping_add(1), start, packet.payload.len() as u32, flow.gap[dir]);
@@ -269,13 +270,16 @@ pub(crate) fn observe_tls(flow: &mut Flow, dir: usize, packet: &Packet) {
     let Some(isn) = flow.progress[dir].isn() else { return };
     let trace = flow.session.trace_log.get_or_insert_with(Box::default);
     for (index, side) in trace.iter_mut().enumerate() {
-        side.detected |= flow.detection.side_complete(index);
+        if !flow.progress[index].at_depth() && !side.depth_seen {
+            side.detected |= flow.detection.side_complete(index);
+        }
     }
     if state.sides.iter().any(|s| s.data) {
         for side in trace.iter_mut() { side.encrypted = true; }
     }
     let bits = packet.header[13];
     if bits & 4 != 0 || packet.payload.is_empty() { return }
+    if flow.progress[dir].at_depth() || flow.session.stopped[dir] { return }
     let side = &mut trace[dir];
     side.detected = true;
     let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
@@ -296,7 +300,8 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize) {
             // notification. Subsequent peer ACKs cannot consume either.
             trace[dir].depth_seen = true;
             if let Some(done) = probe { trace[dir].detected = done; }
-            trace[dir].trigger |= flow.raw.as_ref().is_some_and(|r| r.triggered(dir) && !r.masked(dir));
+            trace[dir].trigger |= flow.raw.as_ref().is_some_and(|r|
+                (!r.inline() || flow.session.change_at.is_some()) && r.triggered(dir) && !r.masked(dir));
             trace[dir].retired_before_mask = flow.raw.as_ref().is_some_and(|r| !r.masked(dir));
         }
         if dir == 0 && flow.tcp_state != "closed" && flow.http.as_ref().is_some_and(|s| s.pending_connect()) {
