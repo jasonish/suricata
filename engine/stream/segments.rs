@@ -391,11 +391,12 @@ pub(crate) struct Window {
     budget: Rc<Retained>,
     sides: [Side; 2],
     pub(super) peak_regions: [u16; 2],
+    dropped: [u32; 2],
 }
 
 impl Window {
     fn new(budget: &Rc<Retained>) -> Self {
-        Self { budget: Rc::clone(budget), sides: Default::default(), peak_regions: [1; 2] }
+        Self { budget: Rc::clone(budget), sides: Default::default(), peak_regions: [1; 2], dropped: [0; 2] }
     }
 
     // Clearing the streaming buffer resets its absolute offset, but
@@ -421,7 +422,8 @@ impl Window {
         let side = &self.sides[dir];
         let base = side.base?;
         if side.sparse() || side.extra.as_ref().is_some_and(|e| e.deferred != 0) { return None }
-        let consecutive = side.spans.last().map_or(0, |&(_, end)| end.saturating_sub(side.offset) as usize);
+        let consecutive = side.spans.last().map_or(self.dropped[dir] as usize,
+            |&(_, end)| end.saturating_sub(side.offset) as usize);
         // The second timeout sees the first direction after pruning.
         // Project the slide without changing descriptors or pool usage.
         let slide = release.map_or(0, |ack| (ack.wrapping_sub(base) as i32).max(0) as usize).min(consecutive);
@@ -555,7 +557,10 @@ impl Window {
     // A drop on a previous packet stops further TCP inspection. The
     // session still owns its buffers until it is recycled.
     pub(crate) fn return_segments(&mut self) {
-        for side in &mut self.sides {
+        for (dir, side) in self.sides.iter_mut().enumerate() {
+            if let Some(&(_, end)) = side.spans.last() {
+                self.dropped[dir] = end.saturating_sub(side.offset) as u32;
+            }
             self.budget.return_slots(side.spans.len());
             side.spans.clear();
             if let Some(extra) = &mut side.extra { extra.saved.clear(); }
@@ -575,6 +580,7 @@ impl Window {
     }
 
     pub(crate) fn clear(&mut self, dir: usize) {
+        self.dropped[dir] = 0;
         let side = std::mem::take(&mut self.sides[dir]);
         self.budget.return_slots(side.spans.len());
         if let Some(extra) = &side.extra {
@@ -629,7 +635,8 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     if flow.session.segments.is_none() || flow.payloads.as_ref().is_some_and(|h| h.holds_reply(dir)) { return }
     // The dropped flow can give back its descriptors on the next
     // packet. Its streaming buffer remains charged until cleanup.
-    if flow.reassembly_error.is_some() && flow.action == Some(crate::rules::Action::Drop) { return }
+    if (flow.reassembly_error.is_some() || flow.app_error.is_some()) &&
+            flow.action == Some(crate::rules::Action::Drop) { return }
     let ssh_done = flow.ssh.as_ref().is_some_and(|s| s.detect_end);
     let encrypted = flow.skip_payload && flow.tls.is_some();
     if flow.skip_payload && !encrypted && !ssh_done || ssh_done && !track_ssh(flow, dir) {
@@ -799,6 +806,10 @@ mod tests {
         window.return_segments();
         window.return_segments();
         assert!(!window.pending());
+        for dir in 0..2 {
+            let (base, view) = window.diagnostics(dir, None).unwrap();
+            assert_eq!((base, view.count, view.consecutive), (1, 0, 20));
+        }
         assert_eq!(b.0.slots.cached(), 2);
         assert_eq!(b.0.get(), 2 * (PAGE + SLOT));
         drop(window);
