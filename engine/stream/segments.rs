@@ -156,6 +156,7 @@ struct Extra {
     blocks: BTreeMap<u64, u64>,
     live: u64,
     deferred: usize,
+    deferred_data: usize,
 }
 
 impl Extra {
@@ -350,6 +351,12 @@ impl Side {
         let old = self.charge();
         let mut slide = (target - self.offset) as usize;
         if let Some(extra) = &mut self.extra {
+            // A deferred slide prunes descriptors and logical blocks,
+            // but the physical prefix stays put until compaction.
+            if extra.deferred == 0 {
+                extra.deferred_data = extra.blocks.get(&self.offset)
+                    .map_or(0, |end| end.saturating_sub(self.offset) as usize);
+            }
             slide += std::mem::take(&mut extra.deferred);
         }
         // On crossing a hole, promote the first surviving region.
@@ -448,10 +455,17 @@ impl Window {
         let slide = release.map_or(0, |ack| (ack.wrapping_sub(base) as i32).max(0) as usize).min(consecutive);
         let count = if slide == 0 { side.spans.len() }
             else { side.spans.iter().filter(|(_, end)| *end > side.offset + slide as u64).count() };
+        let tracked = extra.map_or(0, |e| (e.live as usize).saturating_sub(slide));
+        let deferred = extra.map_or(0, |e| {
+            if slide == 0 { return e.deferred }
+            let pending = e.deferred + slide;
+            if e.live != 0 && pending < PAGE.max(side.capacity / 2) { pending } else { 0 }
+        });
+        let physical = if deferred != 0 && tracked != 0 {
+            extra.filter(|e| e.deferred != 0).map_or(consecutive, |e| e.deferred_data)
+        } else { consecutive - slide };
         Some((base.wrapping_add(slide as u32), super::Diagnostics {
-            count, capacity: side.capacity, consecutive: consecutive - slide,
-            deferred: extra.map_or(0, |e| e.deferred),
-            tracked: extra.map_or(0, |e| (e.live as usize).saturating_sub(slide)),
+            count, capacity: side.capacity, consecutive: physical, deferred, tracked,
         }))
     }
 
@@ -922,7 +936,14 @@ mod tests {
         let (base, d) = window.diagnostics(0, None).unwrap();
         assert_eq!((base, d.count, d.consecutive, d.tracked), (1, 2, 2048, 8192));
         let (base, d) = window.diagnostics(0, Some(4097)).unwrap();
-        assert_eq!((base, d.count, d.consecutive, d.tracked), (2049, 1, 0, 6144));
+        // The first timeout releases the entire logical prefix. The
+        // physical prefix remains in the region until compaction.
+        assert_eq!((base, d.count, d.consecutive, d.deferred, d.tracked),
+            (2049, 1, 2048, 2048, 6144));
+        assert_eq!(d.consecutive - d.deferred, 0);
+        assert_eq!(window.contiguous_end(0), 2048);
+        assert_eq!(window.diagnostics(0, None).unwrap().0, 1);
+        assert_eq!(b.0.get(), 2 * SLOT + 2 * BLOCK + 6 * PAGE);
         // Filling the hole needs a transient block before the three
         // nodes can be consolidated into one.
         b.acquire(&mut counts).unwrap();
@@ -938,7 +959,7 @@ mod tests {
         assert_eq!(side.extra.as_ref().unwrap().live, 8192);
         let (base, d) = window.diagnostics(0, None).unwrap();
         assert_eq!((base, d.count, d.consecutive, d.tracked, d.deferred),
-            (2049, 2, 8192, 8192, 2048));
+            (2049, 2, 10240, 8192, 2048));
         let side = &mut window.sides[0];
         side.slide(8193, 0, &b.0);
         assert_eq!(side.capacity, 2 * PAGE);
