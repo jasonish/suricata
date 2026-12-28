@@ -533,7 +533,8 @@ impl TcpProbes {
     // probes. The next delivery on the opposite side can then finish
     // detection with the bytes it held, including at EOF.
     pub(crate) fn after_gap(&self, flow: &Flow, side: usize, flush: bool) -> bool {
-        if !flow.gap[1 - side] || !flow.streams[1 - side].as_ref().is_some_and(|s| s.leading_gap()) {
+        if !flow.gap[1 - side] || flow.progress[side].has_discarded_data() ||
+                !flow.streams[1 - side].as_ref().is_some_and(|s| s.leading_gap()) {
             return false
         }
         let bytes = flow.progress[side].detection_bytes(&flow.progress[1 - side], flush);
