@@ -253,11 +253,16 @@ pub(super) struct Writer {
     compress: bool,
     pcap: bool,
     inline: bool,
+    guess_tx: bool,
+    guess_limit: u8,
 }
 
 impl Writer {
-    pub(super) fn new(file: Log, compress: bool, pcap: bool, inline: bool) -> Self {
-        Self { file, cursor: None, groups: HashMap::new(), compress, pcap, inline }
+    pub(super) fn new(file: Log, compress: bool, pcap: bool, inline: bool,
+            config: &std::collections::BTreeMap<String, String>) -> Self {
+        let guess_tx = crate::config::flag(config, "detect.guess-applayer-tx", false);
+        let guess_limit = crate::packet_tx::log_limit(config);
+        Self { file, cursor: None, groups: HashMap::new(), compress, pcap, inline, guess_tx, guess_limit }
     }
 
     pub(super) fn pending(&self) -> bool { self.groups.contains_key(&current().id()) }
@@ -287,7 +292,10 @@ impl Writer {
             Some((id, _)) if item.rule.dns_frame => Location::transaction(id + 1),
             Some((id, _)) if item.rule.guess_dns_transaction() => Location::PacketTx(id),
             Some((id, _)) => Location::transaction(id),
-            None => Location::Packet,
+            // A packet rule can name the parser transaction while
+            // retaining the PACKET location and payload in this log.
+            None => item.datagram.filter(|tx| tx.visible(item.packet.proto, self.guess_tx, self.guess_limit))
+                .map_or(Location::Packet, |tx| Location::PacketTx(tx.id)),
         };
         group.alerts.push(Match::new(item.rule, location));
         Ok(())

@@ -344,7 +344,7 @@ impl<'a> Outputs<'a> {
                     .with_context(|| path.display().to_string())?;
                 let compress = get("ipv6-compress").and_then(crate::config::boolean) == Some(true);
                 let output = if kind == "alert-debug" {
-                    Text::Debug(debug::Writer::new(file, compress, !origin.omit_pcap_count, origin.ips))
+                    Text::Debug(debug::Writer::new(file, compress, !origin.omit_pcap_count, origin.ips, config))
                 } else {
                     Text::Lines(Lines::new(Destination::Fast(file), compress, &origin))
                 };

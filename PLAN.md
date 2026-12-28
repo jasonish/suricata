@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Keep packet transaction IDs in the debug log
+
+- v2807 passed the application comparison and all 3,073 paired SV
+  cases per binary. The next difference was the debug log on a DNS
+  packet rule. v2818 retains the packet location and its transaction
+  ID in both output paths. Matched 60 pairs and 128 application logs.
+  The wider checks after the original stop are running separately.
+
 ### 2026-12-28 · Stream SMTP transfer decoding and raw extraction
 
 - v2815 decodes attachments incrementally across DATA fragments. Track

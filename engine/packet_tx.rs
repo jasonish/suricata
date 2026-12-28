@@ -3,6 +3,10 @@
 //! survives ACKs and resets on a new transaction or a protocol switch.
 use crate::{app_proto::App, flow::Flow};
 
+pub(crate) fn log_limit(config: &std::collections::BTreeMap<String, String>) -> u8 {
+    config.get("detect.stream-tx-log-limit").and_then(|s| s.parse().ok()).unwrap_or(4)
+}
+
 pub(crate) enum Transaction<'a> {
     Http2(&'a crate::http2::Transaction),
     Ssh(&'a crate::ssh::State),

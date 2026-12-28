@@ -85,6 +85,14 @@ def examples(root):
     path = root / "dns.pcap"
     datagram(path, 53, b"\x12\x34\x01\0\0\x01" + bytes(6) + b"\x07example\x03org\0\0\x01\0\x01")
     yield path, RULES + DNS, []
+    more = """alert dns any any -> any any (sid:10;)
+alert dns any any -> any any (content:"org"; sid:11;)
+alert udp any any -> any any (content:"org"; sid:12;)
+"""
+    for enabled in ("yes", "no"):
+        for limit in (0, 1, 4):
+            yield path, RULES + DNS + more, [f"detect.guess-applayer-tx={enabled}",
+                                            f"detect.stream-tx-log-limit={limit}"]
     path = root / "mqtt.pcap"
     mqtt_fixture(path)
     yield path, RULES + MQTT, []

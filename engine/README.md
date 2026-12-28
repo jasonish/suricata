@@ -2241,8 +2241,10 @@ The Linux comparison uses a private /dev/log under bubblewrap. Other
 platforms and the complete C debug trace remain outside this comparison.
 The separate alert-debug file logger groups selected alerts by packet
 with the flow snapshot, packet variables, hex data and available stream
-segments. It can write full packet contents. Apply log permissions and
-retention appropriate to the capture.
+segments. Packet matches retain a directly associated datagram transaction
+ID within the same per-transaction logging limit as EVE. This file can
+contain full packet contents. Apply log permissions and retention
+appropriate to the capture.
 
 The compiler intersects the protocols required by JA3, JA3S, JA4 and
 parser-specific buffers before registering a signature. An earlier

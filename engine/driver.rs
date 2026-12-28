@@ -742,6 +742,10 @@ pub(crate) struct DatagramTx {
 }
 
 impl DatagramTx {
+    pub(crate) fn visible(&self, proto: Protocol, guess: bool, limit: u8) -> bool {
+        self.alerts <= u16::from(limit) && (proto == Protocol::Udp || guess)
+    }
+
     pub(crate) fn new(app: Application, id: u64, log: serde_json::Value) -> Self {
         Self { app, id, log, alerts: 0 }
     }

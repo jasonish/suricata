@@ -1144,8 +1144,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
     // Both packet and raw stream matches can refer to a single
     // message. A TCP association is a guess, UDP has a direct ID.
     fn message_transaction(&self, event: &mut Value, proto: Protocol, tx: Option<&crate::driver::DatagramTx>) {
-        if let Some(tx) = tx.filter(|tx| tx.alerts <= u16::from(self.guess_limit) &&
-                (proto == Protocol::Udp || self.guess_tx)) {
+        if let Some(tx) = tx.filter(|tx| tx.visible(proto, self.guess_tx, self.guess_limit)) {
             event["tx_id"] = json!(tx.id);
             if proto == Protocol::Tcp { event["tx_guessed"] = json!(true); }
             if self.metadata && !tx.log.is_null() {
@@ -1704,8 +1703,8 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
             hooks, open_thread: None, worker_log, shutdown_cursor: None,
             ja3: matches!(config.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("yes" | "true")),
             firewall, pending_hooks: Vec::new(), origin, single: config.get("runmode").is_some_and(|mode| mode == "single"),
-            guess_limit: config.get("detect.stream-tx-log-limit").and_then(|s| s.parse().ok()).unwrap_or(4),
-            guess_tx: matches!(config.get("detect.guess-applayer-tx").map(String::as_str), Some("true" | "yes")),
+            guess_limit: crate::packet_tx::log_limit(config),
+            guess_tx: crate::config::flag(config, "detect.guess-applayer-tx", false),
             metadata,
             alert_flow: metadata && type_option(".alert.metadata.flow", true),
             alert_app: metadata && type_option(".alert.metadata.app-layer", true),

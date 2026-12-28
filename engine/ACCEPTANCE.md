@@ -5672,3 +5672,17 @@ separately on a clean build.
   with warnings denied.
 - The SMTP frame matrix matched 558,100 records in 5,790 comparisons
   including packet, depth and mixed inspection.
+
+### Keep packet transaction IDs in the debug log · 2026-12-28
+
+- The clean 698807240d comparison against 1699232e2e differed at
+  byte 1,823 of the DNS alert-debug log. A UDP DNS payload rule has
+  transaction ID 0 even when TCP transaction guessing is disabled.
+  An ordinary UDP rule matched earlier has no such association.
+- The v2818 Linux working tree included the ongoing rule registration
+  changes. check_alert_debug.py compared passive and simulated IPS
+  output, including transaction guessing on and off and limits of
+  0, 1 and 4. Matched 60 debug and fast log pairs, 119 debug groups
+  and 2,323,908 bytes, plus 128 application logs with 42,620,876 bytes
+  and two empty results. The optimized build repeated the same result.
+  All 5,171 unit tests and strict Clippy passed.
