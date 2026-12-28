@@ -175,7 +175,7 @@ impl Flow {
                 }
             }
         }
-        if self.proto != crate::decode::Protocol::Tcp && !matches!(self.detection.current(), App::Nfs | App::Enip) ||
+        if self.proto != crate::decode::Protocol::Tcp && !matches!(self.detection.current(), App::Nfs | App::Enip | App::Dcerpc) ||
                 self.pending_starttls().is_some() {
             return None
         }

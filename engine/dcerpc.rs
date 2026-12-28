@@ -907,8 +907,13 @@ pub fn mismatch(flow: &mut Flow, number: u64, output: &mut impl Sink) -> io::Res
     Ok(())
 }
 
-pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-    if flow.firewall.blocked || flow.dcerpc.as_ref().is_some_and(|state| state.stopped) { return Ok(()) }
+pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink,
+              response_alerts: &[&Rule]) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
+    if flow.dcerpc.as_ref().is_some_and(|state| state.stopped) {
+        for rule in response_alerts { output.raw(flow, rule, true, None)?; }
+        return Ok(())
+    }
     if let Some(mut state) = flow.dcerpc.take() {
         // Flush queued requests before responses so timeout alerts see
         // the transaction progress at the end of their own direction.
@@ -923,6 +928,7 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
                 output.complete_packet()?;
             }
         }
+        for rule in response_alerts { output.raw(flow, rule, true, None)?; }
         state.inspect(flow, (None, first == 0), true, rules, counts, output)?;
         flow.dcerpc = Some(state);
     }

@@ -1045,7 +1045,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                             rule: &crate::rules::Rule, number: Option<u64>) -> io::Result<()> {
         use crate::packet_tx::Transaction;
         if flow.proto == Protocol::Udp {
-            if !matches!(rule.packet_protocol(), Some(crate::app_proto::App::Nfs | crate::app_proto::App::Enip)) {
+            if !matches!(rule.packet_protocol(), Some(crate::app_proto::App::Nfs | crate::app_proto::App::Enip | crate::app_proto::App::Dcerpc)) {
                 return Ok(())
             }
         } else if !self.guess_tx { return Ok(()) }

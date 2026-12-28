@@ -1332,6 +1332,9 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     let ftp_guess = !reassembly_drop && replay.guess_tx && flow.ftp.is_some() &&
         (protocol_packets || flow.raw.as_ref().is_some_and(|raw| raw.pending(0) || raw.pending(1)));
     if ftp_guess { crate::ftp::drain(&mut flow, replay.inline, selected, counts, output)?; }
+    // A drained request may finish an RPC or a file. Log that group
+    // before emitting alerts on the synthetic response packet.
+    let mut response_alerts = Vec::new();
     if protocol_packets {
         if replay.guess_tx { crate::smtp::drain(&mut flow, counts); }
         // Flow timeout packets go through protocol-only detection too.
@@ -1390,7 +1393,12 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
                         }
                     }
                 }
-                output.raw(&flow, rule, reverse, None)?;
+                if reverse && !replay.guess_tx && !reassembly_drop && !flow.firewall.blocked &&
+                        (flow.nfs.is_some() || flow.dcerpc.is_some()) {
+                    response_alerts.push(rule);
+                } else {
+                    output.raw(&flow, rule, reverse, None)?;
+                }
             }
             if flow.ssh.is_some() { crate::ssh::eof(&mut flow, dir, None, output)?; }
             if flow.action.is_some() || flow.passive_drop { break }
@@ -1516,8 +1524,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         crate::pgsql::drain(&mut flow, counts);
         crate::rdp::finish(&mut flow, rules, counts, output)?;
         crate::rfb::finish(&mut flow, rules, counts, output)?;
-        crate::dcerpc::finish(&mut flow, rules, counts, output)?;
-        crate::nfs::finish(&mut flow, selected, counts, output)?;
+        crate::dcerpc::finish(&mut flow, rules, counts, output, &response_alerts)?;
+        crate::nfs::finish(&mut flow, selected, counts, output, &response_alerts)?;
         crate::pop3::finish(&mut flow, rules, counts, output)?;
         crate::telnet::finish(&mut flow, rules, counts, output)?;
         crate::krb::finish(&mut flow, rules, counts, output)?;
@@ -3867,7 +3875,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if replay.guess_tx && packet.proto == Protocol::Tcp ||
                         packet.proto == Protocol::Udp && (flow.nfs.is_some() && selected.packet_app(Application::Nfs) ||
-                            flow.enip.is_some() && selected.packet_app(Application::Enip)) {
+                            flow.enip.is_some() && selected.packet_app(Application::Enip) ||
+                            flow.dcerpc.is_some() && selected.packet_app(Application::Dcerpc)) {
                     flow.prepare_packet_guess(usize::from(*reverse), false, !inline || !packet.payload.is_empty());
                 }
                 if flow.http.is_some() && packet.proto == Protocol::Tcp && packet.header[13] & 4 != 0 &&
@@ -4228,7 +4237,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // identified this packet's application transaction.
                     let eligible = replay.guess_tx && !rule.once_per_direction(packet.proto);
                     let guess = eligible || packet.proto == Protocol::Udp &&
-                        matches!(protocol, Some(Application::Nfs | Application::Enip));
+                        matches!(protocol, Some(Application::Nfs | Application::Enip | Application::Dcerpc));
                     if guess {
                         if let Some((flow, _)) = &mut tracked { flow.record_packet_guess(); }
                     }

@@ -475,7 +475,7 @@ struct Request {
 enum Inspection<'a> {
     Packet(crate::driver::MessagePacket<'a>, Wire<'a>, bool),
     RequestEof,
-    Finish(bool),
+    Finish(bool, &'a [&'a Rule]),
 }
 
 #[derive(Default)]
@@ -1296,7 +1296,7 @@ impl State {
         let (reverse, wire) = match inspection {
             Inspection::Packet(input, wire, _) => (input.reverse, Some(wire)),
             Inspection::RequestEof => (false, None),
-            Inspection::Finish(side) => (side, None),
+            Inspection::Finish(side, _) => (side, None),
         };
         let number = wire.map(|w| w.number);
         let tcp = flow.proto == Protocol::Tcp;
@@ -1346,7 +1346,7 @@ impl State {
                     if match inspection {
                         Inspection::Packet(..) => dir != sender,
                         Inspection::RequestEof => dir != 0,
-                        Inspection::Finish(_) => dir == 0 && self.request_eof,
+                        Inspection::Finish(..) => dir == 0 && self.request_eof,
                     } { continue }
                     if tx.hooks.visit(dir, tx.progress(dir), delivery) { list.push(index); }
                 }
@@ -1524,8 +1524,13 @@ impl State {
                 tx.logged = true;
             }
         }
-        if !responses.is_empty() || writes {
+        let alerts = match inspection {
+            Inspection::Finish(_, alerts) => alerts,
+            _ => &[][..],
+        };
+        if !responses.is_empty() || writes || !alerts.is_empty() {
             output.complete_packet()?;
+            for rule in alerts { output.raw(flow, rule, true, None)?; }
             if writes { inspect_hooks(1, self, flow, counts, output)?; }
             for (file, log, index) in responses {
                 let tx = &mut self.pending[index];
@@ -1760,7 +1765,8 @@ pub(crate) fn finish_requests(flow: &mut Flow, rules: Selection<'_>, counts: &mu
     Ok(())
 }
 
-pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink,
+              response_alerts: &[&Rule]) -> io::Result<()> {
     if flow.firewall.blocked { return Ok(()) }
     drain(flow, counts);
     if let Some(mut state) = flow.nfs.take() {
@@ -1770,7 +1776,7 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             frames.flush(flow, 1, None, rules.rules, counts, output)?;
         }
         let reverse = state.pending.iter().any(|t| t.is_read() && t.error.is_some());
-        state.inspect(flow, Inspection::Finish(reverse), rules, counts, output)?;
+        state.inspect(flow, Inspection::Finish(reverse, response_alerts), rules, counts, output)?;
         flow.nfs = Some(state);
     }
     Ok(())
