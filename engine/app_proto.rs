@@ -560,6 +560,15 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     else if let Some(h2) = &flow.http2 {
         if h2.doh2 { Doh2 } else { Http2 }
     } else if let Some(http) = &flow.http {
+        // The first acknowledged response can also release the Fast
+        // Open request. Publish both probes on the delivery packet.
+        if !immediate && side == 1 && flow.session.fast_open && !flow.session.ignored_syn_data &&
+                detection.current == Unknown && http.detected() &&
+                flow.streams[0].as_ref().is_some_and(|s| s.consumed != 0) {
+            detection.sides[0] = Http;
+            detection.current = Http;
+            detection.pending[0] = true;
+        }
         if ssh { Ssh }
         else if side == 1 && !flow.gap[1] && http.response_pending() { Unknown }
         else if http.detected() { Http } else { Unknown }

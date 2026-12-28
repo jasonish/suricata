@@ -318,11 +318,18 @@ def application_windows(reference, rust, root):
         transition = product(("tls/tls-bypass-missing-event", "tls-dual-match-sni-cert",
                               "imap-starttls", "streamsize-fin-noack"),
                              (root / "app-16kb.yaml",), (False,), (None, empty))
+        # An ACK of a lost response can release a SYN request late,
+        # or leave a transaction pending until the worker drains it.
+        lost_reply = product(("tcp-fastopen-07", "firewall/ruletype-firewall-imap-fetch-streaming",
+                              "mqtt-events-invalid-qos", "dcerpc/dcerpc-fault-bindnak"),
+                             (root / "app-4kb.yaml",), (False,), (None, empty))
+        early_ack = product(("tcp-fastopen-07", "imap-compress", "ssh-hassh-long-kexinit"),
+                            (root / "app-8kb.yaml", root / "app-16kb.yaml"), (False,), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
                        final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc,
                        tails, clipped, missing, reopened, losses, lost_request,
                        nfs_depth, nfs_gaps, nfs_calls, nfs_retire, mail_probe, mail_gaps, mail_acks,
-                       negotiation, framed, transition)
+                       negotiation, framed, transition, lost_reply, early_ack)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

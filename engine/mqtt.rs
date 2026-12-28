@@ -339,7 +339,8 @@ fn emit(flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: Se
     // A passive closing ACK releases messages without a packet ID.
     // A CONNECT whose reply exceeded the size limit can also be
     // logged here. A one-sided handshake still has to wait for EOF.
-    let closed = !counts.ips && flow.tcp_state == "closed" && state.frames.iter().all(|f| f.fin);
+    let closed = !counts.ips && flow.tcp_state == "closed" && state.frames.iter().all(|f| f.fin) &&
+        !flow.progress.iter().any(|side| side.missing_data_at_eof());
     // The first synthetic packet can complete a message, but only
     // the second closes the peer's side of a pending exchange.
     let eof = number.is_none() && reverse;

@@ -2774,12 +2774,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // tracking the encrypted record stream and its ACKs.
                 let tracking = valid_transport && packet.proto == Protocol::Tcp && !flow.session.stopped[sender] &&
                     (!flow.skip_payload || crate::tls::track_encrypted(flow, &packet, sender, &mut counts));
+                let compressed = tracking && !replay.inline && !*reverse && flow.imap.is_some() &&
+                    crate::imap::acknowledge_compress(flow, &packet, &replay, rules);
+                let tracking = tracking && !compressed;
                 let different = normalized.is_some() ||
                     stream_events.contains(StreamEvents::REASSEMBLY_OVERLAP_DIFFERENT_DATA);
                 let insert_failed = tracking && !budget.track_segment(flow, sender,
                     &packet, limit, different, &mut counts);
-                let packet = if insert_failed {
-                    flow.progress[sender].discarded();
+                if insert_failed { flow.progress[sender].discarded(); }
+                let packet = if insert_failed || compressed {
                     Packet { payload: &[], ..received }
                 } else { received };
                 if headers && tracking && !alerted_before && !inner && !packet.payload.is_empty() {
@@ -2831,7 +2834,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if valid_transport && !flow.skip_payload && packet.proto == Protocol::Tcp {
                     if !replay.inline && !flow.session.ignored_syn_data &&
                             flow.session.acknowledges_response(&packet, *reverse, flow.syn_ack) {
-                        crate::http::release_fast_open(flow);
+                        crate::http::release_fast_open(flow, &packet);
                     }
                     let segment = crate::stream::Segment { packet: &packet, reverse: *reverse, wire, normalized: normalized.is_some() };
                     // HTTP frame loggers run before detection emits a raw

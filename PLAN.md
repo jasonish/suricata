@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Fast Open, compression and incomplete replies
+
+- Deliver the Fast Open request on a retained response or reset and
+  let an acknowledged IMAP COMPRESS stop segment insertion. Keep
+  incomplete MQTT and SSH records for the worker after lost data.
+- v2651 matched the seven focused captures in all 98 disabled-detection
+  comparisons and passed 782 SV cases. Check the remaining HTTP and
+  TLS flows with small TCP windows, particularly bug-2482-01.
+
 ### 2026-12-27 · TLS record progress and TCP cleanup
 
 - Deliver passive ACKs before discarding encrypted data. Preserve the

@@ -283,6 +283,12 @@ impl Progress {
             self.stored_end.is_some_and(|stored| end.wrapping_sub(stored) as i32 > 0))
     }
 
+    // No FIN can deliver application EOF for an unretained tail,
+    // including a direction whose first payload could not be stored.
+    pub(crate) fn missing_data_at_eof(&self) -> bool {
+        self.missing_tail() || self.discarded && self.stored_end.is_none()
+    }
+
     // A TCP ACK can cover data the reassembly window never stored.
     // Only the retained prefix can release bytes from that window.
     pub(crate) fn prune_edge(&self, ack: u32) -> Option<u32> {
@@ -449,6 +455,19 @@ mod tests {
         side.discarded();
         assert_eq!(side.prune_edge(22), None);
         assert_eq!(side.detection_bytes(&peer, true), 0);
+    }
+
+    #[test]
+    fn missing_tail_can_be_filled_by_retransmission() {
+        let mut side = Progress::default();
+        side.observe(u32::MAX - 5, false, 8);
+        side.discarded();
+        assert!(side.missing_data_at_eof());
+        side.retained(u32::MAX - 5, 4);
+        assert!(side.missing_data_at_eof());
+        side.retained(u32::MAX - 1, 4);
+        assert!(!side.missing_data_at_eof());
+        assert!(side.has_discarded_data());
     }
 
     #[test]

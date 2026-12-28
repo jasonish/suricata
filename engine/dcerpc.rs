@@ -196,6 +196,17 @@ impl Call {
         }
     }
 
+    // The interface table belongs to the association. A new bind or
+    // ALTER_CONTEXT can replace a context before an earlier call is
+    // inspected or logged, including unanswered calls at EOF.
+    fn resolve_interfaces(&mut self, contexts: &[Interface]) {
+        if self.command[0] == Some(DCERPC_TYPE_BIND) || self.context.is_some() {
+            self.interfaces.clear();
+            self.interfaces.extend(contexts.iter().filter(|i|
+                self.context.map_or(i.call == self.call, |c| i.context == c)).cloned());
+        }
+    }
+
     fn retained(&self) -> usize {
         self.stub.iter().chain(&self.wire).map(Vec::len).sum()
     }
@@ -599,14 +610,7 @@ impl State {
                 let mut ready = Vec::new();
                 for tx in self.calls.iter_mut().rev() {
                     if !tx.hooks.visit(dir, tx.complete[dir], delivery) { continue }
-                    // The interface table belongs to the association. An
-                    // ALTER_CONTEXT on the same ACK can change it before
-                    // the original bind's response hook runs.
-                    if tx.command[0] == Some(DCERPC_TYPE_BIND) || tx.context.is_some() {
-                        tx.interfaces.clear();
-                        tx.interfaces.extend(self.contexts.iter().filter(|i|
-                            tx.context.map_or(i.call == tx.call, |c| i.context == c)).cloned());
-                    }
+                    tx.resolve_interfaces(&self.contexts);
                     ready.push(&*tx);
                 }
                 for rule in rules.iter().filter(|r| r.header.dcerpc && r.hook().is_some()) {
@@ -660,11 +664,11 @@ impl State {
                     // for EOF, independently of the verdict mode.
                     (!self.inline && tx.complete[0] && number.is_some() &&
                         flow.tcp_state == "closed" && flow.flags.iter().all(|flags| flags & 1 != 0) &&
-                        !flow.progress.iter().any(|side| side.missing_tail() ||
-                            side.has_discarded_data() && side.stored_end.is_none())) ||
+                        !flow.progress.iter().any(|side| side.missing_data_at_eof())) ||
                     (tx.complete[0] &&
                     tx.command[0].is_some_and(|cmd| get_resp_type_for_req(cmd) == DCERPC_TYPE_UNKNOWN)) {
                 if !tx.logged {
+                    tx.resolve_interfaces(&self.contexts);
                     output.dcerpc(Event { flow, tx, rule: None, reverse: false, number })?;
                     tx.logged = true;
                 }
@@ -908,6 +912,18 @@ mod tests {
         assert_eq!(usize::from(context.context), index);
         assert_eq!(context.uuid.simple().to_string(), uuid);
         assert!(context.result.is_some());
+    }
+
+    #[test]
+    fn delayed_bind_uses_current_association() {
+        let mut state = State::default();
+        feed(&mut state, NONZERO, 0);
+        let tx = state.calls.front_mut().unwrap();
+        tx.resolve_interfaces(&state.contexts);
+        assert_eq!(tx.interfaces.len(), 1);
+        state.contexts[0].call = tx.call.wrapping_add(1);
+        tx.resolve_interfaces(&state.contexts);
+        assert!(tx.metadata().get("interfaces").is_none());
     }
 
     #[test]

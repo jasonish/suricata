@@ -4939,3 +4939,20 @@ outside timers and IKE ordering. v2647 matched all 560 LDAP and POP3
 pairs with detection disabled or empty rules, including transaction
 accounting after failed delivery. All 44 additions to the pressure
 suite matched. Cargo tests passed (5,126) and Clippy passed.
+
+### Fast Open, compression and incomplete replies · 2026-12-27
+
+v2648 matched 98 disabled-detection Fast Open pairs. With empty rules
+the same records and verdicts matched, with two inline worker injection
+count differences at 4 KiB. v2650 matched all 2,408 IMAP, MQTT and SSH
+comparisons (86 captures, two modes, seven caps, detection disabled or
+empty rules). The missing literal tail no longer creates an additional
+IMAP transaction on close. Delayed DCE/RPC logging in v2651 uses the
+current association's interface table, matching the reference when a
+context was replaced while a bind waited for a reply.
+
+The v2651 frame suites for the four protocols matched 4,114 pairs,
+747,574 records, 167,430 frame alerts and 540,461 frames. The selected
+782 SV cases passed. The seven focused captures matched all 98 pairs
+with detection disabled. All 20 new passive pressure cases matched
+(152 records). v2652 passed 5,128 Cargo tests and Clippy.

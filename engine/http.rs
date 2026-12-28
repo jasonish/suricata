@@ -1773,7 +1773,14 @@ pub fn looks_like_http(data: &[u8]) -> bool {
 
 // Deliver the deferred SYN payload before raw inspection so both raw
 // and transaction alerts carry the detected protocol on this packet.
-pub fn release_fast_open(flow: &mut Flow) {
+pub fn release_fast_open(flow: &mut Flow, packet: &Packet) {
+    // The ACK may cover a response lost to the reassembly memcap.
+    // Only retained data triggers peer delivery before a reset.
+    let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+    if packet.header[13] & 4 == 0 &&
+            flow.streams[1].as_ref().is_none_or(|s| s.available(Some(ack)) == 0) {
+        return
+    }
     if let Some(mut state) = flow.http.take() {
         state.process(flow, 0, flow.client_seq);
         flow.http = Some(state);

@@ -249,7 +249,10 @@ pub struct Inspection<'a> {
 }
 
 impl ImapState {
-    pub(crate) fn compressed(&self) -> bool { self.compressed }
+    // Publish the transition when the delivery reaches inspection.
+    pub(crate) fn compressed(&self) -> bool {
+        self.compressed && self.state_data.parsed.is_none()
+    }
 
     pub(crate) fn guess(&self, id: u64) -> Option<&ImapTransaction> {
         self.transactions.iter().find(|tx| tx.tx_id == id + 1)
@@ -563,10 +566,29 @@ impl ImapState {
     }
 }
 
+// In passive mode an ACK can complete COMPRESS before its own payload
+// needs a descriptor. Let the parser decide from the tagged response,
+// including ambiguous tags and rejected commands. Leave inspection and
+// logging for the normal packet path.
+pub(crate) fn acknowledge_compress(flow: &mut Flow, packet: &Packet, replay: &Replay, rules: &[Rule]) -> bool {
+    if flow.session.asynchronous || packet.header[13] & 0x14 != 0x10 || packet.payload.is_empty() ||
+            !flow.imap.as_ref().is_some_and(|s| s.transactions.iter().rev().any(|tx|
+                tx.command == Some(ImapCommand::Compress) && !tx.complete())) {
+        return false
+    }
+    let mut state = flow.imap.take().unwrap();
+    let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+    let frames = replay.log_frames || replay.firewall || rules.iter().any(Rule::imap_frame);
+    state.deliver(flow, 1, Some(ack), frames);
+    let compressed = state.compressed;
+    flow.imap = Some(state);
+    compressed
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Settings, replay: &Replay,
               rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-    if flow.imap.as_ref().is_some_and(|s| s.compressed) { return Ok(()) }
+    if flow.imap.as_ref().is_some_and(|s| s.compressed()) { return Ok(()) }
     let mut state = flow.imap.take().unwrap_or_else(|| {
         flow.detection.defer_counter(crate::app_proto::App::Imap);
         Box::new(ImapState { max_tx: settings.max_tx, max_responses: settings.max_responses, ..Default::default() })
@@ -604,7 +626,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
         // peer ACK. Preserve parser calls at the packet boundaries.
         let edge = flow.streams[dir].as_ref().and_then(|s| s.inline_edge(flow.progress[1-dir].last_ack()));
         state.deliver(flow, dir, edge, frames);
-    } else if packet.header[13] & 0x14 == 0x10 {
+    } else if state.state_data.parsed.is_none() && packet.header[13] & 0x14 == 0x10 {
         let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
         state.deliver(flow, 1-dir, Some(ack), frames);
     }
@@ -704,6 +726,14 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
         for dir in 0..2 {
             if !state.state_data.drained[dir] {
                 state.deliver(flow, dir, None, state.state_data.log_frames || rules.iter().any(Rule::imap_frame));
+            }
+            // A reset after the loss of a literal tail closes the
+            // stream without an EOF callback for an orphan response.
+            // No transaction has been allocated for it yet.
+            if dir == 1 && !state.state_data.drained[dir] && flow.tcp_state == "closed" &&
+                    flow.progress[dir].missing_tail() &&
+                    state.pending_response_literal.as_ref().is_some_and(|p| p.tx_id.is_none()) {
+                state.pending_response_literal = None;
             }
             state.complete_transactions_at_eof(Direction::from_dir(dir));
             state.inspect(flow, dir, rules, counts, output, None)?;
