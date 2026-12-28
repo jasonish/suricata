@@ -307,7 +307,9 @@ impl Progress {
     pub(crate) fn has_discarded_data(&self) -> bool { self.discarded }
 
     pub(crate) fn missing_tail(&self) -> bool {
-        self.discarded && self.observed_end.zip(self.stored_end).is_some_and(|(end, stored)| {
+        // Reassembly depth supplies a deliberate EOF. A past allocation
+        // failure must not classify the rest of the wire stream as lost.
+        !self.reached && self.discarded && self.observed_end.zip(self.stored_end).is_some_and(|(end, stored)| {
             // The wire cursor may include the FIN acknowledged by the
             // peer. Only payload beyond the retained edge is missing.
             let fin = u32::from(self.fin == Some(end.wrapping_sub(1)));
@@ -694,6 +696,24 @@ mod tests {
         let mut pair = [Progress::default(), Progress::default()];
         midstream(&mut pair, 1, &synack);
         assert!(pair.iter().all(|side| side.scale.is_none()));
+    }
+
+    #[test]
+    fn depth_after_an_allocation_failure_delivers_eof() {
+        let mut side = Progress::default();
+        side.observe(0, true, 0);
+        side.observe(1, false, 4);
+        side.retained(1, 4);
+        side.observe(5, false, 2);
+        side.discarded();
+        assert!(side.missing_tail());
+        side.retained(5, 2);
+        assert!(!side.missing_tail());
+        side.observe(7, false, 4);
+        assert!(side.crosses_depth(7, 4, 8));
+        side.retained(7, 4);
+        assert_eq!(side.stored_end, Some(7));
+        assert!(!side.missing_data_at_eof());
     }
 
     #[test]
