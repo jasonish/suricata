@@ -25,6 +25,7 @@
  */
 
 #include "suricata-common.h"
+#include "rust.h"
 #include "util-profiling.h"
 
 #ifdef PROFILING
@@ -97,19 +98,15 @@ static void DoDumpJSON(SCProfileSghDetectCtx *rules_ctx, FILE *fp, const char *n
     uint32_t i;
     struct timeval tval;
 
-    json_t *js = json_object();
+    SCJsonBuilder *js = SCJbNewObject();
     if (js == NULL)
         return;
-    json_t *jsa = json_array();
-    if (jsa == NULL) {
-        json_decref(js);
-        return;
-    }
 
     gettimeofday(&tval, NULL);
     CreateIsoTimeString(SCTIME_FROM_TIMEVAL(&tval), timebuf, sizeof(timebuf));
-    json_object_set_new(js, "timestamp", json_string(timebuf));
-
+    if (!SCJbSetString(js, "timestamp", timebuf) || !SCJbOpenArray(js, "rule_groups")) {
+        goto done;
+    }
     for (i = 0; i < rules_ctx->cnt; i++) {
         SCProfileSghData *d = &rules_ctx->data[i];
         if (d == NULL || d->checks == 0)
@@ -125,27 +122,20 @@ static void DoDumpJSON(SCProfileSghDetectCtx *rules_ctx, FILE *fp, const char *n
             avgmpms = (double)((double)d->mpm_match_cnt_total / (double)d->checks);
         }
 
-        json_t *jsm = json_object();
-        if (jsm) {
-            json_object_set_new(jsm, "id", json_integer(i));
-            json_object_set_new(jsm, "checks", json_integer(d->checks));
-            json_object_set_new(jsm, "avgmpms", json_real(avgmpms));
-            json_object_set_new(jsm, "mpm_match_cnt_max", json_integer(d->mpm_match_cnt_max));
-            json_object_set_new(jsm, "avgsigs", json_real(avgsigs));
-            json_object_set_new(jsm, "post_prefilter_sigs_max", json_integer(d->post_prefilter_sigs_max));
-            json_array_append_new(jsa, jsm);
+        if (!SCJbStartObject(js) || !SCJbSetUint(js, "id", i) ||
+                !SCJbSetUint(js, "checks", d->checks) || !SCJbSetFloat(js, "avgmpms", avgmpms) ||
+                !SCJbSetUint(js, "mpm_match_cnt_max", d->mpm_match_cnt_max) ||
+                !SCJbSetFloat(js, "avgsigs", avgsigs) ||
+                !SCJbSetUint(js, "post_prefilter_sigs_max", d->post_prefilter_sigs_max) ||
+                !SCJbClose(js)) {
+            goto done;
         }
     }
-    json_object_set_new(js, "rule_groups", jsa);
+    if (SCJbClose(js) && SCJbClose(js))
+        fwrite(SCJbPtr(js), 1, SCJbLen(js), fp);
 
-    char *js_s = json_dumps(js,
-            JSON_PRESERVE_ORDER|JSON_COMPACT|JSON_ENSURE_ASCII|
-            JSON_ESCAPE_SLASH);
-    if (likely(js_s != NULL)) {
-        fprintf(fp, "%s", js_s);
-        free(js_s);
-    }
-    json_decref(js);
+done:
+    SCJbFree(js);
 }
 
 static void DoDump(SCProfileSghDetectCtx *rules_ctx, FILE *fp, const char *name)
