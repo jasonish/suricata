@@ -604,8 +604,10 @@ impl Window {
     // session still owns its buffers until it is recycled.
     pub(crate) fn return_segments(&mut self) {
         for (dir, side) in self.sides.iter_mut().enumerate() {
-            if let Some(&(_, end)) = side.spans.last() {
-                self.dropped[dir] = end.saturating_sub(side.offset) as u32;
+            if !side.spans.is_empty() {
+                // Dropping the descriptors does not fill a hole. Keep
+                // only the prefix that was contiguous before the drop.
+                self.dropped[dir] = side.contiguous_end().saturating_sub(side.offset) as u32;
             }
             self.budget.return_slots(side.spans.len());
             side.spans.clear();
@@ -876,6 +878,27 @@ mod tests {
         assert_eq!(b.0.get(), 2 * (PAGE + SLOT));
         drop(window);
         assert_eq!(b.0.get(), 2 * SLOT);
+    }
+
+    #[test]
+    fn dropping_sparse_descriptors_preserves_the_actual_prefix() {
+        let b = Budget::new(0, usize::MAX);
+        let mut counts = Stats::default();
+        let mut window = Window::new(&b.0);
+        for (dir, seq) in [(0, 1), (0, 81), (1, 81)] {
+            b.acquire(&mut counts).unwrap();
+            assert!(window.insert(dir, 1, seq, 20, b.2).failure.is_none());
+        }
+        let charge = b.0.get();
+        window.return_segments();
+        window.return_segments();
+        for (dir, prefix, tracked) in [(0, 20, 40), (1, 0, 20)] {
+            let (base, view) = window.diagnostics(dir, None).unwrap();
+            assert_eq!((base, view.count, view.consecutive, view.tracked),
+                (1, 0, prefix, tracked));
+        }
+        assert_eq!(b.0.slots.cached(), 3);
+        assert_eq!(b.0.get(), charge);
     }
 
     #[test]
