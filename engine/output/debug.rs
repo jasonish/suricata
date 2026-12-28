@@ -379,10 +379,14 @@ impl Writer {
             self.complete()?;
         }
         let group = self.groups.entry(current().id()).or_default();
-        if key.is_some() && group.synthetic.is_none() {
+        if key.is_some() && (group.synthetic.is_none() || flow.action == Some(Action::Drop)) {
+            // A later application rule can block the flow after a
+            // packet alert has already supplied a provisional header.
+            group.header.0.clear();
+            group.stream.0.clear();
             group.synthetic = key;
             let change = flow.protocol_switching || flow.starttls_protocol().is_some() && flow.tls.is_none() ||
-                flow.ssh.as_ref().is_some_and(|state| state.detect_end && !state.hook_eof);
+                !flow.firewall.timeout && flow.ssh.as_ref().is_some_and(|state| state.detect_end && !state.hook_eof);
             let (time, source) = if change { (flow.packet_time, "stream (detect/log)") }
                                  else { (flow.timeout_time, "stream (flow timeout)") };
             group.header.header(time, self.cursor.filter(|_| self.pcap), source)?;

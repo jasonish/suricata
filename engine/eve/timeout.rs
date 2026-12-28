@@ -48,10 +48,15 @@ pub(crate) fn frame<'a>(buf: &'a mut [u8; 60], flow: &Flow, reverse: bool, chang
         let (seq, ack) = flush_numbers(flow, dir);
         (seq, Some(ack))
     } else {
-        let mut seq = flow.progress[dir].wire_next().unwrap_or_default();
-        // A final ACK may account for data missing from the capture.
-        if let Some(ack) = flow.progress[1 - dir].last_ack() {
-            if ack.wrapping_sub(seq) as i32 > 0 { seq = ack; }
+        // A pure ACK can carry a sender position beyond the
+        // captured data. Preserve that position independently of
+        // how far the other side has acknowledged the missing data.
+        let sender = &flow.progress[dir];
+        let mut seq = sender.sender_position().unwrap_or_default();
+        if sender.wire_next() == Some(seq) {
+            if let Some(ack) = flow.progress[1 - dir].last_ack() {
+                if ack.wrapping_sub(seq) as i32 > 0 { seq = ack; }
+            }
         }
         (seq, None)
     };
@@ -156,6 +161,18 @@ mod tests {
         let packet = frame(&mut buf, &flow, false, false).unwrap();
         assert_eq!(packet[0] >> 4, 6);
         assert!(crate::decode::Packet::decode(101, packet, true).unwrap().transport_checksum());
+    }
+
+    #[test]
+    fn timeout_uses_sender_position_after_missing_data() {
+        let mut flow = crate::legacy::tcp_flow(22);
+        flow.progress[0].observe_ack_seq(103);
+        let mut buf = [0; 60];
+        let raw = frame(&mut buf, &flow, false, false).unwrap();
+        let packet = crate::decode::Packet::decode(101, raw, true).unwrap();
+        assert_eq!(&packet.header[4..8], &103u32.to_be_bytes());
+        assert_eq!(flow.progress[0].next_seq(), Some(1));
+        assert!(packet.transport_checksum());
     }
 
     #[test]

@@ -135,6 +135,7 @@ impl Protocol {
 #[derive(Clone, Copy, PartialEq)]
 enum Scope { Packet, Hook, Flow, Tx }
 
+#[derive(Clone)]
 struct Policy {
     pass: Option<Scope>,
     bypass: bool,
@@ -399,6 +400,8 @@ pub struct Counters {
     blocked: u64,
     rejected: u64,
     discarded_alerts: u64,
+    #[serde(skip)]
+    preempted: u64,
     drop_reason: BTreeMap<&'static str, u64>,
     #[serde(skip)]
     frame: Option<(u64, Option<&'static str>)>,
@@ -437,6 +440,8 @@ pub struct State {
 // rules that set transaction bits need per-transaction bookkeeping.
 #[derive(Default, PartialEq)]
 pub(crate) struct Hooks {
+    ssh_kex: [bool; 2],
+    ssh_resume: [usize; 2],
     tls_pending: [bool; 2],
     tls_resume: [usize; 2],
     pub http_accepted: std::collections::BTreeSet<usize>,
@@ -741,7 +746,16 @@ impl Decision<'_> {
 }
 
 impl Counters {
-    pub fn blocked(&self) -> u64 { self.blocked + self.rejected }
+    pub fn blocked(&self) -> u64 { self.blocked + self.rejected + self.preempted }
+
+    // A synthetic flow drop prevents dispatch of the wire packet.
+    // Neither packet receives an independent firewall verdict.
+    fn preempt(&mut self) {
+        if self.mark_blocked("synthetic") {
+            self.accepted -= 1;
+            self.preempted += 1;
+        }
+    }
 
     pub fn block(&mut self, reason: &'static str) { self.decide(reason, false); }
 
@@ -1306,24 +1320,30 @@ impl Firewall {
         std::mem::swap(&mut end.src, &mut end.dst);
         end.ports.swap(0, 1);
         let blocked = self.packet(flow, &end, !reverse, None, counts, output)? || {
+            // The peer logs the negotiated session before the
+            // triggering direction reaches its synthetic hooks.
+            crate::ssh::flush(flow, None, output)?;
             end = *packet;
             end.payload = &[];
             self.packet(flow, &end, reverse, None, counts, output)?
         };
         let mut blocked = blocked;
         if !blocked && !flow.firewall.skip_app && !flow.firewall.accepted {
-            let next = flow.firewall.hooks().next;
             let mut queue = Vec::new();
             self.transaction(flow, reverse, (Protocol::Ssh, 0), &mut queue);
-            flow.firewall.hooks_mut().next = next;
+            order_transactions(&mut queue, Some(0));
             for (_, decision) in queue {
-                if decision.apply(flow, &end, reverse, counts, output)? {
+                if flow.with_protocol_flush(|flow| decision.apply(flow, &end, reverse, counts, output))? {
+                    if flow.firewall.blocked { counts.firewall.preempt(); }
                     blocked = true;
                     break
                 }
             }
         }
         flow.firewall.stream_end = false;
+        // Both directions have finished plaintext inspection. The
+        // synthetic logger already saw the final cleartext segments.
+        if flow.ssh.as_ref().is_some_and(|s| s.detect_end) { flow.session.segments = None; }
         Ok(blocked)
     }
 
@@ -1518,14 +1538,14 @@ impl Firewall {
     pub fn finish(&self, flow: &mut Flow, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         if flow.firewall.accepted || flow.firewall.blocked || flow.firewall.skip_app ||
                 flow.bypassed || flow.action.is_some() || flow.invalid_fin && flow.tls.is_none() ||
-                (flow.http.is_none() && flow.tls.is_none()) {
+                (flow.http.is_none() && flow.tls.is_none() && flow.ssh.is_none()) {
             return Ok(())
         }
         // The synthetic HTTP packet has no wire header. Its packet
         // default must let inspection proceed to the application table.
         if flow.http.is_some() && (self.packet.block || self.packet.scope == Scope::Packet) { return Ok(()) }
         let closed = flow.state() == "closed";
-        if closed && flow.tls.is_none() { return Ok(()) }
+        if closed && flow.tls.is_none() && flow.ssh.is_none() { return Ok(()) }
         flow.firewall.stream_end = true;
         flow.firewall.timeout = true;
         for dir in 0..2 {
@@ -1536,6 +1556,14 @@ impl Firewall {
             if let Some(state) = &mut flow.tls {
                 // An unused half of the handshake remains at Started.
                 if state.progress(dir, false) != 0 { state.sides[dir].finish(); }
+            }
+            if flow.ssh.is_some() {
+                // Resume from the last prefilter below the parser
+                // progress, even after both peers sent NEWKEYS.
+                let hooks = flow.firewall.hooks_mut();
+                hooks.next[dir] = hooks.ssh_resume[dir];
+            }
+            if flow.tls.is_some() || flow.ssh.is_some() {
                 // A timeout is a fresh detection packet. Its packet
                 // default decides whether to inspect application EOF.
                 let default = Decision { applied: false, policy: &self.packet, rule: &self.packet_alert,
@@ -1630,10 +1658,11 @@ impl Firewall {
             if flow.transactions == 0 || packet.payload.is_empty() && !transfer.closed { return Ok(false) }
             (Protocol::Transfer, 0)
         } else if let Some(state) = &flow.ssh {
-            if packet.payload.is_empty() || state.sides[dir].protocol.is_empty() { return Ok(false) }
+            if !flow.firewall.timeout && (packet.payload.is_empty() || !state.policy_update ||
+                    state.sides[dir].protocol.is_empty()) { return Ok(false) }
             // A record can arrive after the transaction has left its
             // banner hook. Frame inspection follows the record itself.
-            if !state.firewall_frames.is_empty() {
+            if !flow.firewall.timeout && !state.firewall_frames.is_empty() {
                 for entry in &self.entries {
                     let Hook::App { protocol: Protocol::Ssh, dir: side, index, .. } = entry.hook else { continue };
                     let rule = &entry.rule;
@@ -1714,10 +1743,20 @@ impl Firewall {
             }
             return Ok(false)
         }
-        if matches!(protocol, Protocol::Tls | Protocol::Smtp | Protocol::Transfer) { order_transactions(&mut queue, Some(tx)); }
+        if matches!(protocol, Protocol::Tls | Protocol::Smtp | Protocol::Transfer | Protocol::Ssh) { order_transactions(&mut queue, Some(tx)); }
         let verdict_drop = queue.iter().any(|(_, decision)| decision.policy.block);
         for (_, decision) in queue {
             if decision.apply_verdict(flow, packet, reverse, counts, output, verdict_drop)? { return Ok(true) }
+        }
+        if protocol == Protocol::Ssh && !flow.firewall.timeout && flow.firewall.hooks().ssh_kex[dir] &&
+                flow.firewall.hooks().next[dir] == 2 && flow.ssh.as_ref().unwrap().sides[dir].new_keys {
+            // The final packet default runs after alert finalization.
+            // Synthetic flushes do not have a wire verdict.
+            flow.firewall.hooks_mut().next[dir] = SSH[dir].len();
+            let policy = Policy { alert: false, ..self.packet.clone() };
+            return Decision { applied: false, policy: &policy, rule: &self.packet_alert,
+                message: None, imap: None, hook: "packet:filter".into(), tx: None, default: true }
+                .apply(flow, packet, reverse, counts, output);
         }
         Ok(false)
     }
@@ -1787,12 +1826,22 @@ impl Firewall {
                 (protocol == Protocol::Http && flow.firewall.hooks().http_accepted.contains(&tx)) { return }
         let states = protocol.names(dir);
         let mut resume = flow.firewall.hooks().next[dir];
+        let inspected_kex = protocol == Protocol::Ssh && flow.firewall.hooks().ssh_kex[dir];
         let mut skip_to = None;
         loop {
             let index = if let Some(state) = &flow.http2 {
                 state.transactions[&tx].next[dir]
             } else { flow.firewall.hooks().next[dir] };
-            if index >= states.len() { return }
+            if index >= states.len() {
+                // NewKeys triggers a final synthetic pass before
+                // processing the wire record. Only lower prefilters
+                // encountered there have advanced for that record.
+                if protocol == Protocol::Ssh {
+                    flow.firewall.hooks_mut().ssh_resume[dir] = resume;
+                    if flow.firewall.stream_end { flow.firewall.hooks_mut().next[dir] = resume; }
+                }
+                return
+            }
             let Some(app) = Application::for_tx(flow, tx) else { return };
             let progress = app.progress(dir, flow);
             let progress = if protocol == Protocol::Http && progress != 0 &&
@@ -1800,14 +1849,24 @@ impl Firewall {
                 states.len() - 1
             } else { progress };
             if index > progress {
+                if protocol == Protocol::Ssh { flow.firewall.hooks_mut().ssh_resume[dir] = resume; }
                 // The current hook is still open. Only candidates below
                 // it advanced the prefilter. Default actions do not move
                 // that cursor and can run again on the next parser update.
-                if matches!(protocol, Protocol::Http | Protocol::Smtp | Protocol::Ftp | Protocol::Transfer) {
+                if matches!(protocol, Protocol::Http | Protocol::Smtp | Protocol::Ftp | Protocol::Transfer | Protocol::Ssh) {
                     flow.firewall.hooks_mut().next[dir] = resume;
                 }
                 return
             }
+            // The stored software match still covers the exchange
+            // without emitting another alert. Once the parser advances,
+            // only an actual session candidate can supply a verdict.
+            if inspected_kex && index == 1 {
+                flow.firewall.hooks_mut().next[dir] += 1;
+                if progress > index { resume = index + 1; }
+                continue
+            }
+            let mut candidate = false;
             let mut pending = false;
             let mut matched = None;
             let mut future = false;
@@ -1821,6 +1880,7 @@ impl Firewall {
                 if prior { first = Some(first.map_or(level, |n: usize| n.min(level))); }
                 if !entry.rule.header.flow_matches(flow, reverse) { continue }
                 if level > index { future |= entry.hook.covers(index); continue }
+                candidate = true;
                 if protocol == Protocol::Http && !entry.rule.http_bits_match(flow, tx) { continue }
                 if protocol == Protocol::Http && progress < entry.rule.http_ready() {
                     pending = true;
@@ -1853,11 +1913,16 @@ impl Firewall {
                     pending |= index + 1 < states.len() && entry.rule.tests_tls_version() && (progress < 2 || progress == index);
                     continue
                 }
+                if protocol == Protocol::Ssh && index == 1 { continue }
                 pending |= entry.rule.has_app_test() && index + 1 < states.len() &&
                     (progress == index ||
                      (matches!(protocol, Protocol::H2Stream | Protocol::DohStream) && index < 2 && progress == 3));
             }
             if pending && matched.is_none() { return }
+            if inspected_kex && index == 2 && !candidate {
+                flow.firewall.hooks_mut().ssh_resume[dir] = resume;
+                return
+            }
             if let Some(state) = &mut flow.http2 {
                 state.transactions.get_mut(&tx).unwrap().next[dir] += 1;
             } else {
@@ -1870,7 +1935,14 @@ impl Firewall {
             let hook = format!("{}:{}", selected.name(), states[first.unwrap_or(index).min(states.len() - 1)]);
             let (rank, policy, rule) = matched.map_or((usize::MAX, &self.defaults[&hook], &self.app_alert),
                 |(rank, e)| (rank, &e.policy, &e.rule));
-            if protocol == Protocol::Smtp && matched.is_some() && index < progress { resume = index + 1; }
+            if index < progress && (protocol == Protocol::Smtp && matched.is_some() ||
+                    protocol == Protocol::Ssh && candidate) {
+                resume = index + 1;
+            }
+            if protocol == Protocol::Ssh && index == 1 && matched.is_some() &&
+                    policy.scope == Scope::Hook && rule.has_app_test() {
+                flow.firewall.hooks_mut().ssh_kex[dir] = true;
+            }
             if protocol == Protocol::Tls && matched.is_some() && (index < progress || rule.has_app_test()) {
                 flow.firewall.hooks_mut().tls_resume[dir] = index + 1;
             }

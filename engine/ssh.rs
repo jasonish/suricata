@@ -229,6 +229,7 @@ pub struct State {
     inline: bool,
     records: [frames::Records; 2],
     pub firewall_frames: Hits,
+    pub(crate) policy_update: bool,
     hassh: bool,
 }
 
@@ -273,6 +274,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     let share = flow.borrow_inline(replay, dir);
     let state = flow.ssh.get_or_insert_with(Default::default);
     state.firewall_frames.clear();
+    state.policy_update = false;
     state.inline = replay.inline;
     state.log_frames = replay.log_frames;
     state.framing = state.log_frames || rules.ssh().any(|(_, r)|
@@ -294,6 +296,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     // ACK-based parsing sees the peer's bytes first. Inspect the resulting
     // transactions and frames on the next packet in their own direction, or at stream end.
     if !encrypted && flow.ssh.as_ref().unwrap().detect_end {
+        let deferred = firewall.is_some() && !flow.firewall.accepted;
         // The synthetic log packets already see bypass counters. The
         // triggering packet is not part of the bypassed traffic.
         if replay.bypass_ssh { flow.bypassed = true; }
@@ -312,7 +315,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             for direction in [reverse ^ replay.inline, !reverse ^ replay.inline] {
                 crate::stream::protocol_flush(flow, direction, rules, counts, output)?;
                 inspection.protocol_flush(flow, direction, rules.rules, replay.guess_tx, counts, output)?;
-                if !flow.ssh.as_ref().unwrap().framing { flush(flow, None, output)?; }
+                if !deferred && !flow.ssh.as_ref().unwrap().framing { flush(flow, None, output)?; }
                 output.complete_packet()?;
                 flow.app_alerts = Default::default();
             }
@@ -332,7 +335,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             deliver(flow, side, None, rules, counts, output, inspection)?;
             // The first synthetic packet logs its frames, then
             // finishes the transaction before the other direction.
-            flush(flow, None, output)?;
+            if !deferred { flush(flow, None, output)?; }
             output.complete_packet()?;
             flow.packet_action = None;
             flow.ssh.as_mut().unwrap().packet_drop = false;
@@ -549,6 +552,7 @@ fn process(flow: &mut Flow, delivery: (usize, Option<u32>, Option<u64>), rules: 
         let records = &mut state.records[inspect];
         stream.feed_delivery(flow.raw.as_deref(), inspect, ack, |bytes| {
             state.hooks.parsed(inspect);
+            state.policy_update = true;
             let waiting = side.waiting_kex;
             let mut end = 0;
             let used = side.feed(bytes, inspect == 1, state.hassh, |index, pos, pdu| {
@@ -667,7 +671,8 @@ fn process(flow: &mut Flow, delivery: (usize, Option<u32>, Option<u64>), rules: 
     if flow.ssh.as_ref().unwrap().encrypted() {
         // The second NEWKEYS may first be delivered at EOF.
         flow.ssh.as_mut().unwrap().detect_end = true;
-        if !flow.ssh.as_ref().unwrap().framing && (number.is_none() || !rules.packet_app(crate::app_proto::App::Ssh)) {
+        if !flow.ssh.as_ref().unwrap().framing && (number.is_none() || firewall.is_none() &&
+                !rules.packet_app(crate::app_proto::App::Ssh)) {
             flush(flow, None, output)?;
         }
     }
@@ -678,7 +683,8 @@ fn process(flow: &mut Flow, delivery: (usize, Option<u32>, Option<u64>), rules: 
         output.anomaly(flow, number, (inspect != 0) ^ ack.is_some(), "ssh", "long_banner", 0)?;
     }
     let state = flow.ssh.as_ref().unwrap();
-    if state.failed() || state.sides.iter().all(|s| s.done) && !(state.detect_end && state.framing) {
+    if state.failed() || state.sides.iter().all(|s| s.done) &&
+            !(state.detect_end && (state.framing || firewall.is_some())) {
         flush(flow, number, output)?;
     }
     Ok(())

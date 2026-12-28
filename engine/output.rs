@@ -1158,7 +1158,7 @@ impl Sink for Text {
                 // affect the wire packet. An earlier default verdict
                 // or a flow action can still mark the alert group.
                 let drop = item.verdict_drop && !(item.blocked && item.number.is_none() &&
-                    (item.flow.protocol_switching || item.flow.firewall.timeout && item.tx.is_none()));
+                    (item.flow.protocol_switching || item.flow.firewall.timeout && item.tx.is_none() && !item.flow.firewall.blocked));
                 writer.application(item.flow, item.rule, item.reverse, item.number, location, drop)
             }
             Self::Lines(writer) => {

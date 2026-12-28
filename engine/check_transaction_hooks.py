@@ -492,10 +492,74 @@ def upgrade_alerts(programs, root):
             progress_policies(programs, directory, app, captures, STATES, extra)
 
 
+def ssh(programs, root):
+    samples = (
+        "ssh-banner-only/input.pcap", "ssh-hassh/input.pcap", "ssh-newkeys/input.pcap",
+        "ssh-hassh-reassembled/input.pcap", "ssh-hassh-incomplete/input.pcap",
+        "ssh-long-banner-event/input.pcap",
+    )
+    states = ("request_banner", "request_kex", "request_session",
+              "response_banner", "response_kex", "response_session")
+    progress_policies(programs, root, "ssh", samples, states)
+    default = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook"]\n'
+    header = "accept:hook ip:all any any -> any any (alert; sid:100;)\n"
+
+    # NEWKEYS in both directions causes two synthetic packets before
+    # the wire packet. Exercise each session hook independently, then
+    # vary whether inspection stored a match during key exchange.
+    def cases():
+        for sample in samples[1:4]:
+            for config in (default, default.replace('hook"]', 'hook", "alert"]')):
+                for action in ("accept:hook", "accept:tx", "accept:flow", "drop:flow"):
+                    for phases in ((1, 4), (2, 5), (2,), (5,)):
+                        source = header + "".join(
+                            f"{action} ssh:{states[i]} any any -> any any (alert; sid:{101 + i};)\n"
+                            for i in phases)
+                        yield sample, (source, config)
+                for size in (">0", "0"):
+                    for phases in ((), (0, 3), (2, 5), (0, 2, 3, 5)):
+                        source = header
+                        for i in sorted((1, 4, *phases)):
+                            condition = f"ssh.software; bsize:{size}; " if i in (1, 4) else ""
+                            source += f"accept:hook ssh:{states[i]} any any -> any any ({condition}alert; sid:{101 + i};)\n"
+                        yield sample, (source, config)
+
+    directory = root / "ssh-session"
+    directory.mkdir()
+    check_profiles(programs, directory, cases(), "SSH session",
+                   options=("--set", "app-layer.protocols.ssh.enabled=yes"))
+
+
+    def timeout():
+        for sample in samples:
+            # Timeout packets have no wire header, so the packet
+            # default can close the table before either application pass.
+            for action in ("drop:packet", "accept:packet", "drop:flow", "accept:hook"):
+                config = (f'\nfirewall:\n  policies:\n    packet:\n      filter: ["{action}", "alert"]\n'
+                          '    app:\n      default-policy: ["accept:hook", "alert"]\n')
+                yield sample, (header, config)
+                if action == "accept:hook":
+                    for phases in ((0, 3), (1, 4), (2, 5), range(6)):
+                        source = header + "".join(
+                            f"accept:hook ssh:{states[i]} any any -> any any (alert; sid:{101 + i};)\n"
+                            for i in phases)
+                        yield sample, (source, config)
+                    source = header + "".join(
+                        f"accept:hook ssh:{states[i]} any any -> any any (ssh.software; bsize:>0; alert; sid:{101 + i};)\n"
+                        for i in (1, 4))
+                    yield sample, (source, config)
+
+    directory = root / "ssh-timeout"
+    directory.mkdir()
+    check_profiles(programs, directory, timeout(), "SSH timeout",
+                   options=("--set", "app-layer.protocols.ssh.enabled=yes"))
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    ssh(programs, root)
     upgrade_alerts(programs, root)
     ftp(programs, root)
     parser_errors(programs, root)
