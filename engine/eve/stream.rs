@@ -166,6 +166,8 @@ fn side(t: Trace, dir: usize) -> Value {
     } else { base };
     let edge = if crossing && retained.is_some() {
         base.wrapping_add(storage.consecutive as u32)
+    } else if let Some(window) = &flow.session.segments {
+        window.reported_edge(dir, current.stored_end).unwrap_or(0)
     } else { current.stored_end.unwrap_or(0) };
     let (base, edge, storage) = if retired { Default::default() }
         else { trace.and_then(|s| s.snapshot()).unwrap_or((base, edge, storage)) };

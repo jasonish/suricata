@@ -147,6 +147,9 @@ struct Side {
 #[derive(Default)]
 struct Extra {
     sparse: Vec<Region>,
+    // A rejected insert advances the segment list's right edge but
+    // cannot contribute any bytes to an application or raw probe.
+    refused_end: Option<u32>,
     saved: BTreeMap<(u64, u64), crate::pcap_log::Saved>,
     // Once a hole appears, the buffer tracks disjoint runs until the
     // last byte is retired. Adjacent segments share a single block.
@@ -197,6 +200,16 @@ impl Extra {
 
 impl Side {
     fn sparse(&self) -> bool { self.extra.as_ref().is_some_and(|e| !e.blocks.is_empty()) }
+
+    // Only a run beginning at the current base is in order. The
+    // descriptor list may contain later segments beyond a hole.
+    fn contiguous_end(&self) -> u64 {
+        if let Some(extra) = self.extra.as_deref().filter(|e| !e.blocks.is_empty()) {
+            extra.blocks.get(&self.offset).copied().unwrap_or(self.offset)
+        } else {
+            self.spans.last().map_or(self.offset, |&(_, end)| end)
+        }
+    }
 
     fn track_blocks(&mut self, span: (u64, u64), budget: &Retained,
                     limit: usize) -> Result<(), Failure> {
@@ -269,6 +282,19 @@ impl Side {
             capacity = (stop - start).next_multiple_of(PAGE as u64);
             past += 1;
         }
+        // The region limit applies to bytes beyond the first hole.
+        // Charge the unrounded span, including any intervening gap.
+        // Never refuse a legal insert just because of page rounding.
+        let mut ceiling = 1 << 30;
+        if limits.size != 0 {
+            let prefix = if primary {
+                let edge = self.contiguous_end();
+                if left <= edge { right.max(edge) - start } else { edge - start }
+            } else { 0 };
+            ceiling = ceiling.min(prefix + u64::from(limits.size));
+            if stop - start > ceiling { return Err(Failure::Regions) }
+            capacity = capacity.min(ceiling);
+        }
         let capacity = usize::try_from(capacity).map_err(|_| Failure::Limit)?;
         let old = sparse[first..past].iter().map(Region::charge).sum::<usize>() +
             if primary { self.capacity } else { 0 };
@@ -287,11 +313,7 @@ impl Side {
             } else {
                 capacity.next_multiple_of(GAP_STEP)
             };
-            let mut ceiling = 1 << 30;
-            if limits.size != 0 {
-                let exempt = if dense { capacity } else { 0 };
-                ceiling = ceiling.min(exempt.saturating_add(limits.size as usize));
-            }
+            let mut ceiling = ceiling as usize;
             if let Some(next) = sparse.first() {
                 ceiling = ceiling.min((next.start - start) as usize);
             }
@@ -407,13 +429,7 @@ impl Window {
     }
 
     pub(crate) fn contiguous_end(&self, dir: usize) -> u64 {
-        let side = &self.sides[dir];
-        let mut edge = side.offset;
-        for &(start, end) in &side.spans {
-            if start > edge { break }
-            edge = edge.max(end);
-        }
-        edge
+        self.sides[dir].contiguous_end()
     }
 
     // Parser consumption can precede inspection and logging. The
@@ -425,12 +441,8 @@ impl Window {
         // Only the run starting at the current base is contiguous.
         // The tracked length includes every disjoint run.
         let extra = side.extra.as_deref();
-        let consecutive = if let Some(sparse) = extra.filter(|e| !e.blocks.is_empty()) {
-            sparse.blocks.get(&side.offset).map_or(0, |end| (end - side.offset) as usize)
-        } else {
-            side.spans.last().map_or(self.dropped[dir] as usize,
-                |&(_, end)| end.saturating_sub(side.offset) as usize)
-        };
+        let consecutive = if side.spans.is_empty() { self.dropped[dir] as usize }
+            else { side.contiguous_end().saturating_sub(side.offset) as usize };
         // The second timeout sees the first direction after pruning.
         // Project the slide without changing descriptors or pool usage.
         let slide = release.map_or(0, |ack| (ack.wrapping_sub(base) as i32).max(0) as usize).min(consecutive);
@@ -441,6 +453,11 @@ impl Window {
             deferred: extra.map_or(0, |e| e.deferred),
             tracked: extra.map_or(0, |e| (e.live as usize).saturating_sub(slide)),
         }))
+    }
+
+    pub(crate) fn reported_edge(&self, dir: usize, stored: Option<u32>) -> Option<u32> {
+        let refused = self.sides[dir].extra.as_ref().and_then(|s| s.refused_end);
+        refused.filter(|end| stored.is_none_or(|n| end.wrapping_sub(n) as i32 > 0)).or(stored)
     }
 
     pub(crate) fn pending(&self) -> bool { self.sides.iter().any(|s| !s.spans.is_empty()) }
@@ -538,6 +555,13 @@ impl Window {
 
         if let Err(failure) = side.reserve(span, &self.budget, limit)
                 .and_then(|_| side.track_blocks(span, &self.budget, limit)) {
+            if failure == Failure::Regions {
+                let edge = seq.wrapping_add(len as u32);
+                let extra = side.extra.get_or_insert_with(Default::default);
+                if extra.refused_end.is_none_or(|old| edge.wrapping_sub(old) as i32 > 0) {
+                    extra.refused_end = Some(edge);
+                }
+            }
             self.budget.return_slots(1);
             return Insert { failure: Some(failure), overlap, duplicate }
         }
@@ -862,6 +886,27 @@ mod tests {
         assert_eq!(b.0.get(), PAGE);
         drop(window);
         assert_eq!(b.0.get(), 0);
+    }
+
+    #[test]
+    fn sparse_limit_counts_the_gap_and_exempts_in_order_bytes() {
+        let b = Budget::new(0, usize::MAX);
+        let mut limits = b.0.limits.get();
+        limits.size = PAGE as u32;
+        b.set_limits(limits);
+        let mut window = Window::new(&b.0);
+        let mut counts = Stats::default();
+        b.acquire(&mut counts).unwrap();
+        assert_eq!(window.insert(0, 1, 1, 4, b.2).failure, None);
+        b.acquire(&mut counts).unwrap();
+        assert_eq!(window.insert(0, 1, 1029, 1025, b.2).failure, Some(Failure::Regions));
+        let (_, d) = window.diagnostics(0, None).unwrap();
+        assert_eq!((d.count, d.consecutive, d.tracked), (1, 4, 0));
+        assert_eq!(window.reported_edge(0, Some(5)), Some(2054));
+        b.acquire(&mut counts).unwrap();
+        assert_eq!(window.insert(0, 1, 1029, 1024, b.2).failure, None);
+        let (_, d) = window.diagnostics(0, None).unwrap();
+        assert_eq!((d.capacity, d.consecutive, d.tracked), (2052, 4, 1028));
     }
 
     #[test]
