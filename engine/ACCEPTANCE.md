@@ -6435,3 +6435,32 @@ tcp_pickup,stream_logging}.log.
   profiles reproduced differences in probe flags, retained buffers and
   synthetic packet accounting. Their final counters matched. This
   diagnostic extension is separate from the 144 profiles above.
+
+### NFS file delivery and sparse stream diagnostics · 2026-12-28
+
+- Same Linux host, compiler and separate non-ASAN reference as above.
+  The previous clean run stopped at `nfs3-ooo-file-sync-terminal-0`.
+  The terminal header requested reply inspection before all the
+  request data arrived. Notify each side once and keep the remaining
+  bytes for the next delivery. On sparse slides compare physical and
+  logical sizes independently. The attempted edge of a refused allocation
+  does not extend the retained window.
+- `target/nfs3157-*.log` matched 454 replays with 22,507 ordered alerts
+  and 844 flows plus 4,620 stream action pairs with 62,257 records and
+  822 suppressed alerts. `target/reass3162-*.log` and
+  `target/mem3162-*.log` matched 272 pickup pairs, 47 TCP traces, 18
+  policy replays, 2,542 application windows, 34 transaction counter
+  captures, 34 flow resource profiles and 776 exception replays with
+  153 startup rejections. The flow budgets include 2,433 flowless packets.
+- `target/fgrp3166.log` matched 1,218 NFS frame comparisons with
+  784,713 records. `target/trace3166-*.log` matched 588 logging pairs
+  and 1,032,768 values over 2,112 application shutdown comparisons.
+  `target/nfs3167-nfs_delivery.log` matched 144 declarations, 128
+  file profiles (480 records and 974,844 text bytes) and 984 profiles
+  with TCP logging (959,567 records). Compare ordered events and
+  selected final counters. Set all four flow timeouts equally on both
+  engines to 1,261,440,000 seconds in these stream tests because
+  `nfs3-procedure` spans over 19 years. This does not test expiration.
+- v3167 had 5,215 passing Rust tests including 4,429 engine tests.
+  All-target Clippy passed with warnings denied. These are focused
+  worktree results pending a clean checkout.

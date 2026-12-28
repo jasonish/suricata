@@ -250,6 +250,18 @@ See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · NFS file delivery and sparse stream diagnostics
+
+- `ce68288feb`, `fe91bce73a`, `2a33ea7356` and `0b00497b89` address
+  terminal WRITE and READ notifications, sparse allocation, and the
+  deferred physical prefix in TCP stream records. Compare to the pinned
+  main build with `engine/check_nfs_delivery.py` (`2d1491956f`).
+- v3167 matched all 984 NFS stream profiles and 959,567 records,
+  plus 128 file profiles. v3166 matched all 1,218 NFS frame pairs.
+  The earlier clean comparison failed on the terminal out-of-order
+  WRITE. The fixed build matches the 454 focused stream replays. Rerun
+  the complete paired gate on a new checkout after the CONNECT work.
+
 ### 2026-12-28 · CONNECT allocation counters and TCP inspection at depth
 
 - `fcd0fc29af` retains the final HTTP record at the 8 KiB cap.

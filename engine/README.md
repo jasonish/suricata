@@ -644,6 +644,13 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   `check_frames.py` covers the NFS case list and 16 focused captures,
   comparing numeric flow IDs, packet order and order within each flow
   on shutdown. It also retains the original five normalized replays.
+  `check_nfs_delivery.py` tests file inspection on split records and
+  includes the TCP stream log on all 123 NFS cases. It checks each
+  capture with detection off, empty rules, a stream signature and a
+  packet-only signature in both passive and inline modes. Its stream
+  profiles use a 40-year timeout to retain even the longest capture.
+  Physical buffer data can include a prefix already released by the
+  parser until TCP compacts a sparse region.
 - `reputation.rs` loads categories and scores on first use of `iprep` in a
   ruleset. An exact host entry provides all 60 slots, including zero
   for categories left unset. Otherwise each category uses longest-prefix
