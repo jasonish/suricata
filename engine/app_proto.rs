@@ -248,7 +248,6 @@ impl Detection {
     }
 
     fn finish_response_only(&mut self, app: App, inline: bool, reset: bool) {
-        self.response_eof = false;
         self.finish_unknown(inline);
         self.sides[1] = app;
         // A passive reset ends the probe without scheduling packet
@@ -655,12 +654,14 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             side == 1 && detection.data[1] {
         if let Some(app @ (Tls | Http)) = detection.probe_only {
             let reset = packet.header[13] & 4 != 0;
-            if !inline && flow.progress[1].detection_bytes(&flow.progress[0], false) == 0 {
-                // A reset without a response ACK cannot deliver a
-                // server-first probe. Let the worker release it at EOF.
+            if !inline && (reset || flow.progress[1].detection_bytes(&flow.progress[0], false) == 0) {
+                // An accepted reset handles the sender's stream. Even
+                // when it carries the first response ACK, the peer probe
+                // must wait for a normal delivery or worker EOF.
                 detection.response_eof |= reset;
                 return
             }
+            detection.response_eof = false;
             detection.finish_response_only(app, inline, reset);
             return
         }
@@ -1127,7 +1128,7 @@ mod tests {
             d.response_eof = true;
             assert_eq!(d.current(), App::Unknown);
             d.finish_upgrade(false);
-            assert!(!d.response_eof);
+            assert!(d.response_eof);
             assert!(d.failed());
             assert_eq!(d.sides, [App::Failed, app]);
             assert_eq!(d.pending, [false; 2]);
