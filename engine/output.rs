@@ -939,7 +939,7 @@ impl Sink for Text {
     }
 
     fn raw(&mut self, flow: &Flow, rule: &Rule, reverse: bool, trigger: Option<crate::stream::Trigger<'_>>) -> io::Result<()> {
-        self.flow_alert(flow, rule, reverse, trigger.map(|t| t.number), Location::Stream)
+        self.flow_alert(flow, rule, reverse, trigger.map(|t| t.number), Location::Stream(None))
     }
 
     fn mqtt(&mut self, item: crate::mqtt::Event<'_>) -> io::Result<()> {

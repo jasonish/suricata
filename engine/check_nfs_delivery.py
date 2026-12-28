@@ -1,0 +1,95 @@
+"""Compare NFS request, stream and hook inspection across both delivery modes."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from check_message_hooks import STATES, check_declarations, compare_logs, debug_config
+from check_shipped_rules import TESTS
+
+
+CASE = "nfs3-readdirplus"
+ENABLE = ("--set", "app-layer.protocols.nfs.enabled=yes")
+
+
+def declarations():
+    for proto in ("nfs", "tcp", "udp", "ip", *(f"nfs:{s}" for s in STATES)):
+        for key in ("nfs_version:3", "nfs.version:3", "nfs_procedure:17", "app-layer-event:nfs.unsupported_version",
+                    'file.name; content:"test"', 'file.data; content:"test"'):
+            for direction in ("", "flow:to_client; ", "flow:to_server; "):
+                yield f"alert {proto} any any -> any any ({direction}{key};"
+
+
+def profiles():
+    request, response = (TESTS / CASE / "test.rules").read_text().splitlines()
+    raw = response.replace("alert nfs ", "alert tcp ")
+
+    def change(rule, sid):
+        return rule.replace("sid:2;", f"sid:{sid};")
+
+    # The passive request and response both arrive on flow timeout.
+    # A queue for one direction must never reorder the other direction.
+    for rules in (
+        [request], [response, request], [request, response],
+        [request.replace("alert nfs ", "alert nfs:request_started "), response],
+        [request, response, "alert nfs:response_complete any any -> any any (sid:3;)"],
+        [request, response, "alert nfs:request_complete any any -> any any (sid:3;)"],
+        [response], [raw, request],
+        [request.replace("alert nfs ", "alert tcp "), response],
+        [request.replace("alert nfs ", "alert ip "), response],
+        [raw], [raw, request, change(response, 3)],
+        [request, change(response, 5), response, change(raw, 3), change(response, 4), change(response, 6)],
+        [change(response, 3).replace("sid:3;", "sid:3; noalert;"), response],
+    ):
+        for guess in (False, True):
+            yield rules, guess, None
+    # Header matches keep their PACKET label on the synthetic stream
+    # ends. The transaction ID is independent of the inspection location.
+    for proto in ("nfs", "tcp", "ip"):
+        for test in ("flow:to_server", "flow:to_client", "dsize:>0", "flow:established"):
+            for guess in (False, True):
+                yield [f"alert {proto} any any -> any any ({test}; sid:1;)"], guess, None
+    # A silent signature also consumes one of the transaction log slots.
+    for rule in (raw, response):
+        for first in (rule, rule.replace("sid:2;", "noalert; sid:2;")):
+            for limit in (0, 1, 2):
+                yield [first, change(response, 3)], True, limit
+
+
+def check(programs):
+    root = Path(tempfile.mkdtemp(prefix="nfs-delivery.", dir="target")).resolve()
+    print(root, flush=True)
+    declarations_with_sid = [f"{line} sid:{sid};)" for sid, line in enumerate(declarations(), 1)]
+    check_declarations(programs, root, declarations_with_sid, firewall=False, options=ENABLE)
+    config = root / "test.yaml"
+    config.write_text(debug_config())
+    count = total = size = 0
+    for rows, guess, limit in profiles():
+        rules = root / f"{count}.rules"
+        rules.write_text("\n".join(rows) + "\n")
+        for inline in (False, True):
+            paths = []
+            for side, prog in enumerate(programs):
+                out = root / f"case{count}.{side}"
+                out.mkdir()
+                args = [prog, "-c", config, "-l", out, "--runmode=single", "-k", "none", "--no-random",
+                        "--init-errors-fatal", "-r", TESTS / CASE / "input.pcap", "-S", rules,
+                        "--set", "stream.midstream=true", *ENABLE]
+                if inline:
+                    args.append("--simulate-ips")
+                if guess:
+                    args.extend(("--set", "detect.guess-applayer-tx=true"))
+                if limit is not None:
+                    args.extend(("--set", f"detect.stream-tx-log-limit={limit}"))
+                with (out / "log").open("wb") as log:
+                    subprocess.run(args, cwd=out, stdout=log, stderr=subprocess.STDOUT, timeout=60, check=True)
+                paths.append(out)
+            records, length = compare_logs(paths, CASE, count)
+            count += 1
+            total += records
+            size += length
+    print(f"Matched {count} NFS profiles, {total} EVE records, counters and {size} text log bytes")
+
+
+if __name__ == "__main__":
+    check([Path(path).resolve() for path in sys.argv[1:]])

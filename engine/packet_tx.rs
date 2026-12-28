@@ -142,6 +142,11 @@ impl Flow {
         self.packet_guess.as_ref()?.connect.as_deref()
     }
 
+    pub(crate) fn http_guess(&self) -> Option<&crate::http::State> {
+        self.http.as_deref().filter(|s| s.detected()).or_else(|| self.connect_guess())
+            .or_else(|| self.websocket.as_ref()?.previous.as_deref())
+    }
+
     pub(crate) fn prepare_flush_guess(&mut self, dir: usize) {
         if let Some(http) = self.http.as_mut().or_else(|| self.packet_guess.as_mut().and_then(|c| c.connect.as_mut())) {
             http.prepare_connect_guess(dir);

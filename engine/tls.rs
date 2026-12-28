@@ -589,6 +589,11 @@ fn handshake_len(h: &[u8]) -> usize {
 }
 
 impl State {
+    pub(crate) fn guess_packet(&self, reverse: bool, limit: u8) -> bool {
+        self.retired_guess != Some(usize::from(reverse)) &&
+            (1..=u16::from(limit)).contains(&self.packet_alerts)
+    }
+
     pub(crate) fn parser_failed(&self) -> bool { self.status == ParserStatus::Reported }
 
     pub(crate) fn reset(&mut self, unacked: bool) {

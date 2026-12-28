@@ -615,6 +615,9 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   file bodies share a 16 MiB per-flow cap, raised to 64 MiB for larger
   or unlimited transfers. Per-handle offset queues enforce read and write
   count and size limits. Queued writes reserve file IDs in arrival order.
+  At EOF, inspect pending non-file requests before raw response
+  matches. Check rule directions, hook progress, packet and stream
+  alerts and their guessed transaction IDs with `check_nfs_delivery.py`.
   The NFS comparison ignores the synthetic capture index of defragmented
   packets, which varies between reference runs, and checks their timestamps
   and endpoints. The parser supports a single detection port. Multi-fragment
@@ -1083,8 +1086,8 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   appearing in this report does not imply support in the packet driver.
   A secondary pass action can apply to a packet or a flow.
 - `firewall.rs` implements selected packet, DNS, mDNS, LLMNR, NTP,
-  SNMP, BitTorrent DHT, DNP3, SSH, FTP control and data, HTTP/1, HTTP/2,
-  DoH2, IMAP, SMTP and TLS hooks. Offline replay
+  SNMP, BitTorrent DHT, DHCP, TFTP, IKE, QUIC, SIP, DNP3, SSH, FTP
+  control and data, HTTP/1, HTTP/2, DoH2, IMAP, SMTP and TLS hooks. Offline replay
   supports --firewall or firewall.enabled with firewall.rule-path and
   firewall.rule-files. --firewall-rules-exclusive overrides that list.
   Hook policies load at startup. DNS-family and datagram hooks share the

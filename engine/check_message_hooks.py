@@ -67,16 +67,21 @@ def declarations(programs, root):
     check_declarations(programs, root, [f"accept:hook {row}" for row in rows])
 
 
-def check_declarations(programs, root, rows):
+def check_declarations(programs, root, rows, *, firewall=True, options=()):
     rules = root / "input.rules"
-    rules.write_text("accept:hook ip:all any any -> any any (sid:50000;)\n" +
-                     "".join(f"{row}\n" for row in rows))
+    first = "accept:hook ip:all" if firewall else "alert ip"
+    rules.write_text(f"{first} any any -> any any (sid:50000;)\n" + "".join(f"{row}\n" for row in rows))
+    selector = ["--simulate-ips", "--firewall-rules-exclusive"] if firewall else ["-S"]
     results = []
     for prog in programs:
-        run = subprocess.run([prog, "-T", "-v", "-c", BASE, "-l", root, "--runmode=single", "--simulate-ips",
-                              "--firewall-rules-exclusive", rules], cwd=root, text=True, capture_output=True, timeout=60)
+        run = subprocess.run([prog, "-T", "-v", "-c", BASE, "-l", root, "--runmode=single", *options,
+                              *selector, rules], cwd=root, text=True, capture_output=True, timeout=60)
         log = run.stdout + run.stderr
         rejected = set(map(int, re.findall(r"error parsing signature .*?sid:(\d+);", log)))
+        # Line one is the known valid control. Each following row uses
+        # its one-based index in the matrix as the signature ID.
+        rejected.update(int(n) - 1 for n in re.findall(r"error parsing signature at .*?input\.rules:(\d+):", log))
+        assert all(1 <= sid <= len(rows) for sid in rejected), rejected
         messages = Counter(line.split(" [", 1)[0] for line in log.splitlines()
                            if re.match(r"(Warning|Error): detect-(parse|flow):", line))
         assert run.returncode == 1 and 0 < len(rejected) < len(rows), (prog, run.returncode, len(rejected))
@@ -84,7 +89,8 @@ def check_declarations(programs, root, rows):
     (a, left), (b, right) = results
     assert a == b, [rows[i - 1] for i in sorted(a ^ b)[:5]]
     assert left == right, (left - right, right - left)
-    print(f"Matched {len(rows)} firewall declarations, including {len(a)} rejections and diagnostics", flush=True)
+    kind = "firewall" if firewall else "detection"
+    print(f"Matched {len(rows)} {kind} declarations, including {len(a)} rejections and diagnostics", flush=True)
 
 
 def policy(app, actions="accept:hook", phases=range(4), options=None):
@@ -171,6 +177,10 @@ def replay(programs, root, config, rules, capture, index):
             capture, index, "firewall.json")
     else:
         assert not any((out / "firewall.json").exists() for out in paths), (capture, index, "firewall.json")
+    return compare_logs(paths, capture, index)
+
+
+def compare_logs(paths, capture, index):
     left, right = (out / "eve.json" for out in paths)
     diff, records, _ = compare(left, right, transform=normalize)
     assert records and not diff, (capture, index, diff)
@@ -192,9 +202,13 @@ def check(programs):
     check_profiles(programs, root, cases, "firewall")
 
 
-def check_profiles(programs, root, cases, name):
+def debug_config():
     base = BASE.read_text().replace("threaded: yes", "threaded: no")
-    base = base.replace("- alert-debug:\n      enabled: no", "- alert-debug:\n      enabled: yes")
+    return base.replace("- alert-debug:\n      enabled: no", "- alert-debug:\n      enabled: yes")
+
+
+def check_profiles(programs, root, cases, name):
+    base = debug_config()
     count = total = size = 0
     for capture, (source, settings) in cases:
         rules = root / f"{count}.rules"

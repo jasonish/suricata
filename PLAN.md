@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Preserve NFS direction and guessed transaction IDs
+
+- v2879 inspects pending non-file NFS requests before the raw response
+  at EOF. Generic TCP matches share the transaction logging limit with
+  protocol rules. Preserve the packet or stream label in alert-debug.
+- check_nfs_delivery.py matched 144 declarations and 128 profiles.
+  The 622 packet replays, debug and fast log checks, 5,181 unit tests
+  and strict Clippy passed. The selected 1,310 SV cases passed. See
+  engine/ACCEPTANCE.md for the nine packet cases repeated under single
+  and normal scheduling. Continue checking flow retirement and hooks.
+
 ### 2026-12-28 · Resolve HTTP/1 hook order across parser updates
 
 - v2873 replays HTTP defaults from the prefilter cursor and distinguishes

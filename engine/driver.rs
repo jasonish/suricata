@@ -526,6 +526,7 @@ pub trait Sink {
 enum AlertSource {
     Rendered,
     Silent,
+    SilentRaw,
     Packet,
     Dns,
     Raw,
@@ -871,6 +872,12 @@ impl AlertQueue {
 
     pub(crate) fn silent(&mut self, rank: usize) {
         self.silent.push(QueuedAlert { rank, blocked: false, source: AlertSource::Silent });
+    }
+
+    pub(crate) fn silent_raw(&mut self, rank: usize, app_header: bool) {
+        if self.guess_tx || app_header {
+            self.silent.push(QueuedAlert { rank, blocked: false, source: AlertSource::SilentRaw });
+        }
     }
 
     // A silent match can consume a transaction metadata slot. Order
@@ -3901,13 +3908,14 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let rule = &rules[index];
                 let protocol = rule.packet_protocol();
                 let mut datagram = None;
-                if matches!(source, AlertSource::Packet | AlertSource::Raw | AlertSource::Silent) {
+                let raw = matches!(source, AlertSource::Raw | AlertSource::SilentRaw);
+                if raw || matches!(source, AlertSource::Packet | AlertSource::Silent) {
                     // An IP-only alert was decided before the parser
                     // identified this packet's application transaction.
                     let eligible = replay.guess_tx && !rule.once_per_direction(packet.proto);
                     let guess = eligible || packet.proto == Protocol::Udp &&
                         matches!(protocol, Some(Application::Nfs | Application::Enip));
-                    if guess && (source != AlertSource::Raw || rule.protocol_guess()) {
+                    if guess {
                         if let Some((flow, _)) = &mut tracked { flow.record_packet_guess(); }
                     }
                     if packet.proto == Protocol::Udp && alerts.datagram.is_none() {
@@ -3921,20 +3929,20 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         tx.alerts = tx.alerts.saturating_add(1);
                         &*tx
                     });
-                    if source != AlertSource::Raw || rule.protocol_guess() {
-                        if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.http.as_mut()) {
-                            state.record_guess(None);
+                    if let Some((flow, reverse)) = &mut tracked {
+                        if let Some(state) = &mut flow.http {
+                            state.record_guess((raw && !rule.protocol_guess()).then_some(*reverse));
                         }
-                        if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.tls.as_mut())
-                                .filter(|s| s.record_version(0) != 0 || s.record_version(1) != 0) {
-                            state.packet_alerts = state.packet_alerts.saturating_add(1);
-                        }
+                    }
+                    if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.tls.as_mut())
+                            .filter(|s| s.record_version(0) != 0 || s.record_version(1) != 0) {
+                        state.packet_alerts = state.packet_alerts.saturating_add(1);
                     }
                     if rule.protocol_guess() && drop_tx.is_none() && drop_rule.is_some_and(|r| r.rank == index) {
                         drop_tx = datagram.map(|tx| DropTransaction::Packet { id: tx.id, ordinal: tx.alerts })
                             .or_else(|| tracked.as_ref().and_then(|(flow, _)| flow.packet_drop_tx()));
                     }
-                    if source == AlertSource::Silent { continue }
+                    if matches!(source, AlertSource::Silent | AlertSource::SilentRaw) { continue }
                 }
                 if let AlertSource::Tls(dir) = source {
                     if let Some((flow, _)) = &tracked {
@@ -3948,9 +3956,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if source == AlertSource::Raw {
                     if let Some((flow, reverse)) = &mut tracked {
-                        if let Some(http) = flow.http.as_mut().filter(|_| !rule.protocol_guess()) {
-                            http.record_guess(Some(*reverse));
-                        }
                         let mut trigger = wire.trigger(packet.payload);
                         trigger.transaction = datagram;
                         output.raw(flow, rule, *reverse, Some(trigger))?;

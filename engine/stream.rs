@@ -1020,28 +1020,32 @@ impl RawView<'_> {
                 // ACK may carry no packet payload of its own.
                 rule.capture_packet(Some(&mut flow.vars), bytes, &mut packet);
                 matched.push(index);
-                if hidden {
+                // Raw stream matches can be exposed by a later ACK.
+                // A suppressed drop can still affect the packet.
+                let report = if hidden {
                     rule.vars.apply(&mut flow.vars);
-                    if rule.protocol_guess() {
-                        if let Some(queue) = alerts.as_deref_mut() { queue.silent(index); }
-                        else if flow.packet_guess.is_some() { flow.record_packet_guess(); }
+                    false
+                } else {
+                    let decision = rule.application_decision(flow, dir == 1, counts);
+                    if decision == crate::threshold::Decision::Skip { continue }
+                    rule.vars.apply(&mut flow.vars);
+                    rule.application_action(None, flow, counts, decision)
+                };
+                // Wire alerts consume their transaction log slots in the
+                // ranked packet queue. EOF has no queue, even for noalert.
+                if alerts.is_none() {
+                    if flow.packet_guess.is_some() { flow.record_packet_guess(); }
+                    if let Some(state) = &mut flow.tls {
+                        state.packet_alerts = state.packet_alerts.saturating_add(1);
                     }
+                    if let Some(http) = &mut flow.http {
+                        http.record_guess((!rule.protocol_guess()).then_some(dir == 1));
+                    }
+                }
+                if !report || rule.noalert {
+                    if let Some(queue) = alerts.as_deref_mut() { queue.silent_raw(index, rule.protocol_guess()); }
                     continue
                 }
-                // Application headers select the payload to inspect.
-                // These are raw stream matches, including when an ACK
-                // first exposes bytes from an earlier packet.
-                let decision = rule.application_decision(flow, dir == 1, counts);
-                if decision == crate::threshold::Decision::Skip { continue }
-                rule.vars.apply(&mut flow.vars);
-                // Even a suppressed drop affects the packet. A pass
-                // can be silent and still stop later signatures.
-                let report = rule.application_action(None, flow, counts, decision);
-                if (rule.noalert || !report) && rule.protocol_guess() {
-                    if let Some(queue) = alerts.as_deref_mut() { queue.silent(index); }
-                    else if flow.packet_guess.is_some() { flow.record_packet_guess(); }
-                }
-                if !report || rule.noalert { continue }
                 flow.alerted = true;
                 flow.bypass_pending |= number.is_some() && rule.bypass;
                 if number.is_some() && !rule.tags.is_empty() { flow.pending_tags.push(index); }
@@ -1052,15 +1056,6 @@ impl RawView<'_> {
                     continue
                 }
                 counts.alerts += 1;
-                if rule.protocol_guess() {
-                    if flow.packet_guess.is_some() { flow.record_packet_guess(); }
-                    if let Some(state) = &mut flow.tls {
-                        state.packet_alerts = state.packet_alerts.saturating_add(1);
-                    }
-                }
-                if let Some(http) = &mut flow.http {
-                    http.record_guess((!rule.protocol_guess()).then_some(dir == 1));
-                }
                 output.raw(flow, rule, dir == 1, trigger)?;
             }
         }
@@ -1409,7 +1404,7 @@ impl Inspection {
                 if (self.pending(dir) || guess && dir == 0 && self.pending(1)) && flow.tls.is_some() {
                     crate::tls::drain(flow, dir, rules, counts);
                 }
-                if guess && self.pending(dir) && (flow.ftp.is_some() || rules.packet_app(flow.detection.current())) {
+                if guess && self.pending(dir) {
                     // The final bytes can complete a message for the
                     // timeout alert even without a protocol-only rule.
                     crate::websocket::drain(flow, dir, counts);
@@ -1417,6 +1412,9 @@ impl Inspection {
                     flow.prepare_packet_guess(dir, true, true);
                 }
                 self.inspect(flow, dir, None, rules, counts, output, None)?;
+                if dir == 0 && flow.nfs.is_some() && self.pending(1) {
+                    crate::nfs::finish_requests(flow, rules, counts, output)?;
+                }
             }
             if !alerted && flow.alerted { first = Some(dir); }
             if output.streaming(false) { self.sides[dir].log(flow, dir == 1, true, output)?; }

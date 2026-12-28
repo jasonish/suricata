@@ -16,14 +16,14 @@ pub(super) const LIMIT: usize = 1024 * 1024;
 pub(super) enum Location {
     Packet,
     PacketTx(u64),
-    Stream,
+    Stream(Option<u64>),
     State(Option<u64>),
 }
 
 impl Location {
     pub(super) fn transaction(id: u64) -> Self { Self::State(Some(id)) }
 
-    fn stream(self) -> bool { matches!(self, Self::Stream | Self::State(_)) }
+    fn stream(self) -> bool { matches!(self, Self::Stream(_) | Self::State(_)) }
 }
 
 // Numeric values in the debug format are the public AppProtoEnum
@@ -193,12 +193,12 @@ impl Match {
         writeln!(out, "ALERT PRIO [{i:02}]:   {pad}{}", self.priority)?;
         if !decoder {
             let location = match self.location {
-                Location::Stream => "STREAM", Location::State(_) => "STATE", Location::Packet | Location::PacketTx(_) => "PACKET",
+                Location::Stream(_) => "STREAM", Location::State(_) => "STATE", Location::Packet | Location::PacketTx(_) => "PACKET",
             };
             writeln!(out, "ALERT FOUND IN [{i:02}]: {location}")?;
             match self.location {
-                Location::State(Some(id)) | Location::PacketTx(id) => writeln!(out, "ALERT IN TX [{i:02}]:    {id}")?,
-                Location::State(None) | Location::Packet | Location::Stream => writeln!(out, "ALERT IN TX [{i:02}]:    N/A")?,
+                Location::State(Some(id)) | Location::Stream(Some(id)) | Location::PacketTx(id) => writeln!(out, "ALERT IN TX [{i:02}]:    {id}")?,
+                Location::State(None) | Location::Packet | Location::Stream(None) => writeln!(out, "ALERT IN TX [{i:02}]:    N/A")?,
             }
         }
         Ok(())
@@ -279,7 +279,26 @@ impl Writer {
         Ok(())
     }
 
+    fn packet_id(&self, flow: &Flow, rule: &Rule, reverse: bool) -> Option<u64> {
+        if flow.proto == Protocol::Udp {
+            if !matches!(rule.packet_protocol(), Some(App::Nfs | App::Enip)) { return None }
+        } else if !self.guess_tx { return None }
+        if let Some(state) = flow.http_guess() {
+            return state.guess_packet(self.guess_limit).map(|(id, _)| id as u64)
+        }
+        if let Some(state) = &flow.tls {
+            return state.guess_packet(reverse, self.guess_limit).then_some(0)
+        }
+        if let Some(state) = &flow.dns {
+            if let [(id, msg)] = state.pending[usize::from(reverse)].as_slice() {
+                if (1..=u16::from(self.guess_limit)).contains(&msg.packet_alerts) { return Some(*id) }
+            }
+        }
+        flow.guessed(self.guess_limit).map(|tx| tx.id())
+    }
+
     pub(super) fn alert(&mut self, item: Alert<'_>) -> io::Result<()> {
+        let packet_id = item.tracked.and_then(|(flow, reverse)| self.packet_id(flow, item.rule, reverse));
         let group = self.groups.entry(current().id()).or_default();
         group.reassembled = item.reassembled;
         if group.header.0.is_empty() && item.packet_vars.is_none() && item.dns.is_none() {
@@ -295,7 +314,7 @@ impl Writer {
             // A packet rule can name the parser transaction while
             // retaining the PACKET location and payload in this log.
             None => item.datagram.filter(|tx| tx.visible(item.packet.proto, self.guess_tx, self.guess_limit))
-                .map_or(Location::Packet, |tx| Location::PacketTx(tx.id)),
+                .map(|tx| tx.id).or(packet_id).map_or(Location::Packet, Location::PacketTx),
         };
         group.alerts.push(Match::new(item.rule, location));
         Ok(())
@@ -320,6 +339,19 @@ impl Writer {
 
     pub(super) fn application(&mut self, flow: &Flow, rule: &Rule, reverse: bool,
             number: Option<u64>, location: Location, verdict_drop: bool) -> io::Result<()> {
+        let location = if matches!(location, Location::Stream(_)) {
+            // Protocol and header rules on timeout or protocol change
+            // still inspect a packet. Only a raw data match dumps segments.
+            let packet = number.is_none() && (rule.protocol_timeout() || rule.protocol_flush());
+            let id = if !packet && !rule.protocol_guess() && flow.http_guess().is_some() {
+                flow.http_guess().filter(|_| self.guess_tx).and_then(|state|
+                    state.guess(reverse).filter(|(id, _)| state.can_guess(*id, self.guess_limit)))
+                    .map(|(id, _)| id as u64)
+            } else {
+                self.packet_id(flow, rule, reverse)
+            };
+            if packet { id.map_or(Location::Packet, Location::PacketTx) } else { Location::Stream(id) }
+        } else { location };
         let key = number.is_none().then_some((flow.id, reverse));
         if self.groups.get(&current().id()).is_some_and(|group| group.synthetic != key) {
             self.complete()?;

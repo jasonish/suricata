@@ -72,6 +72,7 @@ impl Registration {
 #[derive(Clone, Copy)]
 pub struct Settings {
     detect_only: bool,
+    guess_tx: bool,
     limit: usize,
     requests: usize,
     metadata: usize,
@@ -114,6 +115,7 @@ impl Settings {
             queue_size: [queue("max-write-queue-size", 67108864)?, queue("max-read-queue-size", 67108864)?],
             queue_count: [count("max-write-queue-cnt"), count("max-read-queue-cnt")],
             detect_only,
+            guess_tx: crate::config::flag(config, "detect.guess-applayer-tx", false),
             limit: get("max-tx").unwrap_or("1024").parse()?,
             requests: get("max-requests").unwrap_or("512").parse::<usize>()?.max(1),
             metadata: match queue("max-metadata-size", MAX_BODY)? {
@@ -204,6 +206,22 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    fn inspect_rule(&self, flow: &mut Flow, reverse: bool, packet: (Option<Wire>, &[u8]),
+                    rule: &Rule, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let (wire, payload) = packet;
+        if rule.matches_nfs(flow, self, reverse, payload) &&
+                rule.scoped_alert(flow, reverse, counts, (self.id - 1) as usize, &self.bits) {
+            output.nfs(Event { flow, wire, payload, tx: self, number: wire.map(|w| w.number),
+                reverse, rule: Some(rule), file: false })?;
+        }
+        Ok(())
+    }
+
+    fn request_ready(&self) -> bool {
+        self.id != 0 && !self.logged && !self.inspected && self.error.is_none() &&
+            !self.write() && !self.is_read()
+    }
+
     pub fn is_read(&self) -> bool { nfs_is_read(self.version as u16, self.proc) }
 
     fn write(&self) -> bool { self.version != 2 && nfs_is_write(self.version as u16, self.proc) }
@@ -451,6 +469,12 @@ struct Request {
     opaque: bool,
 }
 
+enum Inspection<'a> {
+    Packet(bool, Wire<'a>),
+    RequestEof,
+    Finish(bool),
+}
+
 #[derive(Default)]
 pub struct State {
     settings: Option<Settings>,
@@ -477,6 +501,7 @@ pub struct State {
     retired: Option<Box<Transaction>>,
     pub(crate) active: bool,
     drained: bool,
+    request_eof: bool,
     names: BTreeMap<Vec<u8>, Vec<u8>>,
     // A file transaction can span many RPC calls. Keep the outstanding
     // XIDs independently of the first and last XID exposed in EVE.
@@ -1234,8 +1259,13 @@ impl State {
         pos
     }
 
-    fn inspect(&mut self, flow: &mut Flow, reverse: bool, wire: Option<Wire>, rules: Selection<'_>,
+    fn inspect(&mut self, flow: &mut Flow, inspection: Inspection<'_>, rules: Selection<'_>,
                counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let (reverse, wire) = match inspection {
+            Inspection::Packet(side, wire) => (side, Some(wire)),
+            Inspection::RequestEof => (false, None),
+            Inspection::Finish(side) => (side, None),
+        };
         let number = wire.map(|w| w.number);
         let tcp = flow.proto == Protocol::Tcp;
         if std::mem::take(&mut self.parser_error) {
@@ -1277,23 +1307,43 @@ impl State {
             }
             if hooks && (number.is_some() || tcp) {
                 for (dir, list) in ready.iter_mut().enumerate() {
-                    if number.is_some() && dir != sender { continue }
+                    if match inspection {
+                        Inspection::Packet(..) => dir != sender,
+                        Inspection::RequestEof => dir != 0,
+                        Inspection::Finish(_) => dir == 0 && self.request_eof,
+                    } { continue }
                     if tx.hooks.visit(dir, tx.progress(dir), delivery) { list.push(index); }
                 }
             }
         }
-        for (dir, list) in ready.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
-            let reverse = dir == 1;
-            let payload = &self.payload[dir];
-            for rule in rules.nfs().filter(|rule| rule.header.nfs && rule.hook().is_some()) {
-                for &index in list.iter().rev() {
-                    let tx = &self.pending[index];
-                    if (rule.hook() == Some(0) || tx.progress(dir)) &&
-                            rule.matches_nfs(flow, tx, reverse, payload) && rule.scoped_alert(flow, reverse, counts, (tx.id - 1) as usize, &tx.bits) {
-                        output.nfs(Event { flow, wire, payload, tx, number, reverse, rule: Some(rule), file: false })?;
+        let request_eof = matches!(inspection, Inspection::RequestEof);
+        for (dir, list) in ready.iter().enumerate() {
+            if list.is_empty() && !(request_eof && dir == 0) { continue }
+            let packet = (wire, self.payload[dir].as_slice());
+            // Both kinds of request alerts belong to the same timeout
+            // packet. Emit them in signature order before the raw response.
+            for rule in rules.nfs() {
+                if let Some(stage) = rule.hook() {
+                    for &index in list.iter().rev() {
+                        let tx = &self.pending[index];
+                        if stage == 0 || tx.progress(dir) {
+                            tx.inspect_rule(flow, dir == 1, packet, rule, counts, output)?;
+                        }
+                    }
+                } else if request_eof && !rule.nfs_event() {
+                    for tx in self.pending.iter().rev().filter(|tx| tx.request_ready()) {
+                        tx.inspect_rule(flow, false, packet, rule, counts, output)?;
                     }
                 }
             }
+        }
+        if request_eof {
+            // File and parser events still need finalization below.
+            for tx in &mut self.pending {
+                if tx.request_ready() { tx.inspected = true; }
+            }
+            self.request_eof = true;
+            return Ok(())
         }
         // Flow shutdown delivers request EOF before response EOF.
         // Collect references into the bounded pending list, not file data.
@@ -1392,12 +1442,8 @@ impl State {
                 if !side && (tx.inspected || (reverse && !finish) ||
                         self.partial[0] == Some(tx.xid) && !file_ready) { continue }
                 let payload = &self.payload[usize::from(side)];
-                for rule in rules.nfs() {
-                    if rule.hook().is_some() || rule.nfs_event() || !rule.matches_nfs(flow, tx, side, payload) ||
-                            !rule.scoped_alert(flow, side, counts, (tx.id - 1) as usize, &tx.bits) {
-                        continue
-                    }
-                    output.nfs(Event { flow, wire, payload, tx, number, reverse: side, rule: Some(rule), file: false })?;
+                for rule in rules.nfs().filter(|r| r.hook().is_none() && !r.nfs_event()) {
+                    tx.inspect_rule(flow, side, (wire, payload), rule, counts, output)?;
                 }
                 if !side { tx.inspected = true; } else { tx.replied = false; }
             }
@@ -1435,7 +1481,10 @@ impl State {
         if self.closing {
             self.incomplete_at_close = std::array::from_fn(|dir| self.uninspected(dir));
         }
-        let packet = number.is_some() && rules.packet_app(crate::app_proto::App::Nfs);
+        // Generic transport matches also consult the last transaction
+        // when guessing is enabled, after parser cleanup on this packet.
+        let packet = number.is_some() && (rules.packet_app(crate::app_proto::App::Nfs) ||
+            self.settings.is_some_and(|s| s.guess_tx) && !rules.rules.is_empty());
         if self.retired.as_ref().is_some_and(|tx| tx.id < self.id) { self.retired = None; }
         // Logging and inspection walk transaction IDs in order. If the
         // last RPC retires behind an unfinished one, its ID no longer
@@ -1593,7 +1642,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
             state.frames = None;
         }
     }
-    state.inspect(flow, reverse, Some(wire), rules, counts, output)?;
+    state.inspect(flow, Inspection::Packet(reverse, wire), rules, counts, output)?;
     flow.nfs = Some(state);
     Ok(())
 }
@@ -1624,6 +1673,17 @@ pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
     }
 }
 
+pub(crate) fn finish_requests(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats,
+                              output: &mut impl Sink) -> io::Result<()> {
+    if let Some(mut state) = flow.nfs.take() {
+        if state.detected && state.drained {
+            state.inspect(flow, Inspection::RequestEof, rules, counts, output)?;
+        }
+        flow.nfs = Some(state);
+    }
+    Ok(())
+}
+
 pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     drain(flow, counts);
     if let Some(mut state) = flow.nfs.take() {
@@ -1633,7 +1693,7 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             frames.flush(flow, 1, None, rules.rules, counts, output)?;
         }
         let reverse = state.pending.iter().any(|t| t.is_read() && t.error.is_some());
-        state.inspect(flow, reverse, None, rules, counts, output)?;
+        state.inspect(flow, Inspection::Finish(reverse), rules, counts, output)?;
         flow.nfs = Some(state);
     }
     Ok(())

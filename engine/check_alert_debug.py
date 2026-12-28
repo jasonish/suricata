@@ -66,6 +66,8 @@ def examples(root):
             path = root / f"http-{split}-{closed}.pcap"
             http(path, split, closed)
             yield path, RULES, []
+            yield path, RULES, ["detect.guess-applayer-tx=true"]
+            yield path, RULES, ["detect.guess-applayer-tx=true", "detect.stream-tx-log-limit=1"]
     yield path, RULES, ["packet-alert-max=1"]
     yield path, RULES.replace("alert http", "drop http"), []
     yield path, RULES.replace("alert tcp-pkt", "drop tcp-pkt"), []

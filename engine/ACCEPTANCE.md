@@ -5929,3 +5929,30 @@ when the filter was combined with default application policies.
   report on both engines. All 1,454 selected SV cases passed without
   skips. The dedicated analysis and policy comparisons also passed.
   See target/firelog2873-http_firewall.log and target/regroup2873.log.
+
+### Preserve NFS direction and guessed transaction IDs · 2026-12-28
+
+- Linux v2879, reference 1699232e2e, SV 4419875ec. The stock
+  nfs3-readdirplus capture now delivers the request alert before the
+  response stream alert on timeout. The new check_nfs_delivery.py runs
+  both directions, signature orders, hook progress, ordinary transport
+  headers, guessed metadata and silent matches at limits 0, 1 and 2.
+  All 144 declarations (66 errors and their diagnostics), 128 profiles,
+  480 EVE records, selected counters and 974,844 text log bytes matched.
+  check_protocol_packets.py matched 256,040 ordered packet alerts,
+  including 20,603 guessed IDs, and 1,186 flows in 622 replays.
+  check_alert_debug.py matched 76 fast/debug pairs (183 groups and
+  2,442,894 bytes) and 128 application logs (42,620,876 bytes).
+- v2878 passed 1,310 selected SV cases. Use compare_event_rules,
+  compare_analysis and single-mode compare_cursors for those groups.
+  All 97 packet application counter pairs matched. Checking the full
+  128,618 records in 135 packet logs flagged 14 strict and nine
+  projected differences. v2879 repeated the nine cases with two C
+  controls, one Rust run and a single-worker pair. All 45 passed.
+  The same eight cases differed across the new C runs and both
+  normal C/Rust pairs. The single-worker pair agreed on event counts,
+  delivery, alert metadata and application counters. Six record checks
+  still flagged flow retirement or ID relationships. Keep those visible.
+  See target/repeat2879.txt, target/reps2879out.json, target/batch2879-*
+  and target/debug2879-alert_debug.log. Tests total 5,181 and strict
+  Clippy passed.

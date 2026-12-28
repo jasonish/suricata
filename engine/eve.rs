@@ -1042,14 +1042,12 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 return Ok(())
             }
         } else if !self.guess_tx { return Ok(()) }
-        let upgrade = flow.websocket.as_ref().and_then(|ws| ws.previous.as_ref());
-        if let Some(state) = flow.http.as_deref().filter(|s| s.detected())
-                .or_else(|| flow.connect_guess()).or(upgrade.map(Box::as_ref)) {
+        if let Some(state) = flow.http_guess() {
             if let Some((id, tx)) = state.guess_packet(self.guess_limit) {
                 event["tx_id"] = json!(id);
                 event["tx_guessed"] = json!(true);
                 http_progress(event, tx);
-                if upgrade.is_some() { event["tc_progress"] = json!("response_headers"); }
+                if flow.websocket.as_ref().is_some_and(|ws| ws.previous.is_some()) { event["tc_progress"] = json!("response_headers"); }
                 if self.metadata {
                     self.http_log.alert(event, tx, reverse, flow.http_limits);
                     self.http_alert_files(event, crate::http::Event { frame: None,
@@ -1467,8 +1465,7 @@ fn tls_progress(event: &mut Value, state: &crate::tls::State, closed: [bool; 2])
 
 impl<W, H: crate::observe::Enrich> Writer<W, H> {
     fn guessed_tls(&self, event: &mut Value, flow: &Flow, state: &crate::tls::State, reverse: bool) {
-        if !self.guess_tx || state.retired_guess == Some(usize::from(reverse)) ||
-                !(1..=u16::from(self.guess_limit)).contains(&state.packet_alerts) {
+        if !self.guess_tx || !state.guess_packet(reverse, self.guess_limit) {
             return
         }
         event["tx_guessed"] = json!(true);
@@ -2786,6 +2783,13 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 self.guessed_tls(&mut event, flow, state, reverse);
             }
         }
+        if self.guess_tx && !rule.protocol_guess() && !rule.protocol_only() && flow.http_guess().is_none() {
+            if let Some(state) = flow.tls.as_deref() {
+                self.guessed_tls(&mut event, flow, state, reverse);
+            } else {
+                self.guessed_transaction(&mut event, flow, reverse, rule, number)?;
+            }
+        }
         if number.is_some() && rule.protocol_guess() && self.guess_tx {
             self.guessed_transaction(&mut event, flow, reverse, rule, number)?;
             self.message_transaction(&mut event, flow.proto, trigger.and_then(|t| t.transaction));
@@ -2809,8 +2813,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         // Merge header and raw alerts by rank within a detect/log
         // packet. Each direction completes its own packet queue.
         let rank = (flow.smtp.is_some() && rule.app_payload ||
-            flow.protocol_switching && number.is_none() || flow.nfs.is_some() && number.is_some() && rule.packet_protocol().is_none() || (flow.http.is_some() && number.is_none() &&
-            !rule.protocol_only())).then_some(rule.rank);
+            flow.protocol_switching && number.is_none() || flow.nfs.is_some() && number.is_some() ||
+            flow.http.is_some() && number.is_none() && !rule.protocol_only()).then_some(rule.rank);
         self.write_ranked(&mut event, rank)
     }
 
