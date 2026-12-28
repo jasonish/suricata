@@ -257,7 +257,10 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     if side.is_some_and(|s| s.pending_preview()) { return true }
     // A reset may itself carry data. Only outstanding bytes from
     // before the reset belong to application reassembly.
-    let parsing = !flow.detection.failed() && !flow.unidentified_tunnel() &&
+    // A failed parser leaves its last input behind if raw inspection
+    // still owns the window. Only the raw cursor can request another
+    // delivery of those bytes. Incomplete transactions remain separate.
+    let parsing = flow.app_error.is_none() && !flow.detection.failed() && !flow.unidentified_tunnel() &&
         !flow.rdp.as_ref().is_some_and(|s| s.stopped) &&
         !flow.mqtt.as_ref().is_some_and(|s| s.stopped());
     let unread = side.is_some_and(|s| s.pending_len(flow.raw.as_deref(), dir) != 0) &&

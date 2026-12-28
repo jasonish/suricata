@@ -734,10 +734,11 @@ impl State {
                 }
                 if (self.stopped || flow.tcp_state == "closed") && tx.complete != [true; 2] {
                     for dir in 0..2 {
-                        // At a confirmed gap the missing side cannot
-                        // supply a later fragment. Inspection of the
-                        // surviving side can retire the incomplete pair.
-                        let retired = flow.gap[dir] && self.inspect_independently[1 - dir];
+                        // An inline delivery visits both sides before
+                        // retiring a missing fragment. Passive inspection
+                        // still owes the missing side a timeout packet.
+                        let retired = (self.inline || self.firewall) && flow.gap[dir] &&
+                            self.inspect_independently[1 - dir];
                         self.incomplete_at_close[dir] |= !tx.complete[dir] && !retired;
                     }
                 }
