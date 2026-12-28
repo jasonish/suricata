@@ -25,9 +25,18 @@ pub(super) fn log(event: &mut serde_json::Value, flow: &Flow, reverse: bool) {
 }
 
 pub(super) fn flush(event: &mut serde_json::Value, flow: &Flow, reverse: bool) {
-    if let Some(frame) = frame(&mut [0; 60], flow, reverse, true) {
-        packet_info(event, 101, frame);
+    let mut buf = [0; 60];
+    if let Some(frame) = frame(&mut buf, flow, reverse, true) {
+        let len = frame.len();
+        packet_info(event, 101, logged_flush(&mut buf[..len]));
     }
+}
+
+// The detect/log worker clears the IPv6 flow word. Preserve a
+// decodable packet until only the log representation is needed.
+pub(crate) fn logged_flush(buf: &mut [u8]) -> &[u8] {
+    if buf.len() == 60 { buf[0] = 0; }
+    buf
 }
 
 pub(crate) fn frame<'a>(buf: &'a mut [u8; 60], flow: &Flow, reverse: bool, change: bool) -> Option<&'a [u8]> {
@@ -120,6 +129,18 @@ mod tests {
         assert_eq!(&frame[28..32], &9u32.to_be_bytes());
         assert_eq!(frame[33], 0x10);
         assert_eq!(&frame[36..38], &[0; 2]);
+    }
+
+    #[test]
+    fn ipv6_flush_keeps_the_version_until_logging() {
+        let mut buf = [0; 60];
+        let raw = encode(&mut buf, "2001:db8::1".parse().unwrap(), "2001:db8::2".parse().unwrap(),
+            12345, 389, 3, Some(9)).unwrap();
+        assert_eq!(raw[0], 0x60);
+        let logged = logged_flush(&mut buf);
+        assert_eq!(&logged[..4], &[0; 4]);
+        assert_eq!(&logged[48..52], &9u32.to_be_bytes());
+        assert_eq!(logged[53], 0x10);
     }
 
     #[test]

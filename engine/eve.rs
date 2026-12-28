@@ -1128,10 +1128,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             Transaction::Dcerpc(tx) => event["dcerpc"] = tx.metadata(),
             Transaction::DcerpcRetired(tx) => event["dcerpc"] = tx.metadata.clone(),
             Transaction::Smb(tx) => smb_metadata(event, tx),
-            Transaction::Ldap(tx) => {
-                let item = crate::ldap::Event { flow, tx, reverse: false, number: None, frame: None, rule: None };
-                event["ldap"] = item.metadata()?;
-            }
+            Transaction::Ldap(tx) => event["ldap"] = tx.metadata()?,
         }
         Ok(())
     }
@@ -1472,19 +1469,20 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
         event["tx_id"] = json!(0);
         tls_progress(event, state, state.packet_eof);
         event["tls"] = self.tls_metadata(flow, state, true);
-        if let Some(tls) = event["tls"].as_object_mut() { tls.remove("from_proto"); }
     }
 
     fn tls_metadata(&self, flow: &Flow, state: &crate::tls::State, alert: bool) -> Value {
         let mut tls = state.cert.as_ref().map_or_else(|| json!({}), |cert| json!(cert));
         tls["version"] = json!(state.version());
-        if flow.detection.started_as_http() { tls["from_proto"] = json!("http"); }
-        if flow.pgsql_tls { tls["from_proto"] = json!("pgsql"); }
-        if flow.ldap_tls { tls["from_proto"] = json!("ldap"); }
-        if flow.pop3_tls { tls["from_proto"] = json!("pop3"); }
-        if flow.imap_tls { tls["from_proto"] = json!("imap"); }
-        if flow.detection.started_as_ftp() { tls["from_proto"] = json!("ftp"); }
-        if flow.detection.started_as_smtp() { tls["from_proto"] = json!("smtp"); }
+        if !alert {
+            if flow.detection.started_as_http() { tls["from_proto"] = json!("http"); }
+            if flow.pgsql_tls { tls["from_proto"] = json!("pgsql"); }
+            if flow.ldap_tls { tls["from_proto"] = json!("ldap"); }
+            if flow.pop3_tls { tls["from_proto"] = json!("pop3"); }
+            if flow.imap_tls { tls["from_proto"] = json!("imap"); }
+            if flow.detection.started_as_ftp() { tls["from_proto"] = json!("ftp"); }
+            if flow.detection.started_as_smtp() { tls["from_proto"] = json!("smtp"); }
+        }
         // The fingerprint option controls rule availability. The EVE
         // logger derives JA4 directly from the recorded handshake.
         if let Some(hash) = &state.ja4 { tls["ja4"] = json!(hash.as_ref()); }
@@ -2291,7 +2289,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event["pkt_src"] = json!("stream (detect/log)");
             if item.rule.is_some() { event["app_proto_expected"] = json!("tls"); }
         }
-        if item.rule.is_none() || self.metadata { event["ldap"] = item.metadata()?; }
+        if item.rule.is_none() || self.metadata { event["ldap"] = item.tx.metadata()?; }
         self.write_event(&mut event)
     }
 
@@ -3445,6 +3443,11 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             if alert.rule.tests_protocol() { alert.flow.detection.metadata(&mut event); }
         }
         if alert.flow.detection.failed_response() { alert.flow.detection.metadata(&mut event); }
+        if alert.flow.ldap_tls && (proto == "ldap" || alert.protocol == Some("ldap")) {
+            event["app_proto_expected"] = json!("tls");
+        } else if alert.flow.ldap_tls && (proto == "tls" || alert.protocol == Some("tls")) {
+            event["app_proto_orig"] = json!("ldap");
+        }
         if alert.flow.detection.expecting_websocket() {
             event["app_proto_expected"] = json!("websocket");
             if alert.tx.is_some() { event["tc_progress"] = json!("response_headers"); }
@@ -3520,6 +3523,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                     event["rfb"] = value;
                 },
                 Message::Websocket(tx) => self.websocket_metadata(&mut event, tx, true),
+                Message::Ldap(tx) => event["ldap"] = tx.metadata()?,
                 Message::Template(tx) => event["template"] = tx.metadata(),
                 Message::Nfs(tx) => self.nfs_fields(&mut event, alert.flow, tx, alert.reverse, false, Some(alert.rule)),
                 Message::Smb(tx) => {
@@ -3711,10 +3715,13 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if flow.nfs.as_ref().is_some_and(|state| state.detected) { event["app_proto"] = json!("nfs"); }
         if flow.detection.name() == Some("rdp") { event["app_proto"] = json!("rdp"); }
         if flow.ldap_tls {
-            event["app_proto_orig"] = json!("ldap");
-            if flow.tls.is_none() {
-                event["app_proto_expected"] = json!("tls");
-                event["app_proto"] = json!("failed");
+            if flow.tls.is_none() { event["app_proto_expected"] = json!("tls"); }
+            if flow.firewall.blocked && flow.tls.is_none() {
+                // A flow blocked during the LDAP flush never tried TLS.
+                event["app_proto"] = json!("ldap");
+            } else {
+                event["app_proto_orig"] = json!("ldap");
+                if flow.tls.is_none() { event["app_proto"] = json!("failed"); }
             }
         } else if flow.ldap.is_some() { event["app_proto"] = json!("ldap"); }
         if flow.enip.is_some() { event["app_proto"] = json!("enip"); }

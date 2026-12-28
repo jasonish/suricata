@@ -373,8 +373,8 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, replay: &Replay,
         if state.next == 0 {
             if let Some((fw, _, _)) = input.firewall.filter(|_| packet.payload.is_empty() &&
                     flow.detection.current() == crate::app_proto::App::Http) {
-                fw.change_packet(flow, packet, reverse, true, counts, output)?;
-                fw.change_packet(flow, packet, reverse, false, counts, output)?;
+                fw.change_packet(flow, input, true, [], counts, output)?;
+                fw.change_packet(flow, input, false, [], counts, output)?;
             }
             state.log_frames = replay.log_frames;
             state.frame_kinds = [Part::Header, Part::Pdu, Part::Data].map(|part|

@@ -1435,8 +1435,7 @@ pub(crate) fn payload_mask(flow: &mut Flow, reverse: bool, packet: &Packet, insp
     if flow.skip_payload { raw.delivered = false; }
     if !raw.raw_group[dir] || raw.mask_done[dir] || flow.session.disable_raw { return }
     let compressed = flow.imap.as_ref().is_some_and(|s| s.compressed());
-    let stop = compressed || !inspect_encrypted &&
-        flow.tls.as_ref().is_some_and(|s| s.sides.iter().any(|side| side.data));
+    let stop = compressed || flow.tls.as_ref().is_some_and(|s| s.mask_payload(inspect_encrypted));
     if !stop && !flow.skip_payload { return }
     let data = !packet.payload.is_empty() && packet.header[13] & 4 == 0;
     let ready = if raw.inline { data } else {

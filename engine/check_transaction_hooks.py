@@ -279,10 +279,31 @@ def websocket(programs, root):
                    options=("--set", "app-layer.protocols.websocket.enabled=yes"))
 
 
+def ldap(programs, root):
+    fields = [
+        "ldap.request.operation:3", "ldap.bind_request.version:3",
+        "ldap.bind_request.authentication:0", "ldap.responses.operation:4",
+        "ldap.responses.result_code:0", "ldap.responses.count:>0",
+        "ldap.request.dn; bsize:>0", "ldap.responses.dn; bsize:>0",
+        "ldap.responses.message; bsize:>0", "app-layer-event:ldap.invalid_data",
+    ]
+    samples = [
+        "ldap-search/ldap.pcap", "ldap-extended/ldap.pcap", "ldap-compare/ldap.pcap",
+        "ldap-udp/cldap.pcap", "ldap-add/ldap.pcap", "ldap-abandon/ldap.pcap",
+        "ldap-unbind/ldap.pcap", "ldap-unsolicited/ldap.pcap", "ldap-starttls/input.pcap",
+        "ldap-modify/ldap.pcap", "ldap-delete/ldap.pcap",
+    ]
+    tests = [{0: fields[0], 2: fields[5]}, {0: fields[6], 2: fields[4]},
+             {0: "ldap.request.operation:extended_request", 2: fields[8]},
+             {0: fields[9], 2: fields[9]}]
+    exercise(programs, root, "ldap", fields, samples, tests, isolated=True)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    ldap(programs, root)
     websocket(programs, root)
     rfb(programs, root)
     pop3(programs, root)

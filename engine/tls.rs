@@ -588,7 +588,15 @@ fn handshake_len(h: &[u8]) -> usize {
     (usize::from(h[1]) << 16) | usize::from(word(&h[2..]))
 }
 
+pub(crate) fn inspect_encrypted(config: &std::collections::BTreeMap<String, String>) -> bool {
+    config.get("app-layer.protocols.tls.encryption-handling").is_some_and(|mode| mode == "full")
+}
+
 impl State {
+    pub(crate) fn mask_payload(&self, inspect_encrypted: bool) -> bool {
+        !inspect_encrypted && self.sides.iter().any(|side| side.data)
+    }
+
     pub(crate) fn guess_packet(&self, reverse: bool, limit: u8) -> bool {
         self.retired_guess != Some(usize::from(reverse)) &&
             (1..=u16::from(limit)).contains(&self.packet_alerts)

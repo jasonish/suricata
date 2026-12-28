@@ -2234,7 +2234,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         if let Some((fw, _, _)) = firewall {
             flow.detection.expect_websocket();
             flow.http = Some(state);
-            fw.change_packet(flow, packet, reverse, true, counts, output)?;
+            fw.change_packet(flow, input, true, [], counts, output)?;
             state = flow.http.take().unwrap();
         }
         flow.with_protocol_flush(|flow| {
@@ -2256,7 +2256,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         if let Some((fw, _, _)) = firewall {
             state.bodies = inspection;
             flow.http = Some(state);
-            fw.change_packet(flow, packet, reverse, false, counts, output)?;
+            fw.change_packet(flow, input, false, [], counts, output)?;
             state = flow.http.take().unwrap();
         }
         // HTP can leave the trailing line break of CONNECT in the input queue.

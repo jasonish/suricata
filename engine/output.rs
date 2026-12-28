@@ -1145,7 +1145,10 @@ impl Sink for Text {
                     Some(id) => Location::transaction(id as u64),
                     None => Location::Packet,
                 };
-                let drop = item.verdict_drop && !(item.number.is_none() && item.flow.protocol_switching);
+                // A packet drop on the synthetic delivery does not
+                // affect the wire packet. An earlier default verdict
+                // or a flow action can still mark the alert group.
+                let drop = item.verdict_drop && !(item.blocked && item.number.is_none() && item.flow.protocol_switching);
                 writer.application(item.flow, item.rule, item.reverse, item.number, location, drop)
             }
             Self::Lines(writer) => {

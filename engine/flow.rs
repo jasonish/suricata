@@ -967,7 +967,7 @@ impl Policy {
             Some(mode) => mode == "bypass",
             None => flag(config, "app-layer.protocols.tls.no-reassemble", flag(config, "tls.no-reassemble", false)),
         };
-        let inspect_encrypted = handling == Some("full");
+        let inspect_encrypted = crate::tls::inspect_encrypted(config);
         let session_policy = ParserPolicy::load(config, "stream.memcap-policy", ips)?;
         let reassembly_policy = ParserPolicy::load(config, "stream.reassembly.memcap-policy", ips)?;
         let session_prealloc = integer_or(config, "stream.prealloc-sessions", 2048)? as u32 as usize;

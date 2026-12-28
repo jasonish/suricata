@@ -12,7 +12,7 @@ mod fields {
     include!("../rust/src/ldap/fields.rs");
 }
 
-use crate::{decode::{Packet, Protocol}, driver::{Replay, Sink, Stats}, flow::Flow, rules::Rule, uint::*};
+use crate::{decode::Protocol, driver::{MessagePacket, Replay, Sink, Stats}, flow::Flow, rules::Rule, uint::*};
 use anyhow::{Context, Result, bail};
 use ldap_parser::{asn1_rs::ToStatic, ldap::*};
 use std::{collections::{BTreeMap, BTreeSet}, io};
@@ -158,7 +158,8 @@ pub struct Transaction {
     pub id: usize,
     request: Option<LdapMessage<'static>>,
     responses: Vec<LdapMessage<'static>>,
-    complete: bool,
+    pub(crate) complete: bool,
+    pub(crate) policy: crate::firewall::MessageStatus,
     packet_alerts: u16,
     dirty: [bool; 2],
     hook_done: [bool; 2],
@@ -191,10 +192,10 @@ pub struct Event<'a> {
     pub rule: Option<&'a Rule>,
 }
 
-impl Event<'_> {
+impl Transaction {
     pub fn metadata(&self) -> io::Result<serde_json::Value> {
         let mut js = crate::jsonbuilder::JsonBuilder::try_new_object().map_err(io::Error::other)?;
-        fields::log_ldap(self.tx, &mut js).map_err(io::Error::other)?;
+        fields::log_ldap(self, &mut js).map_err(io::Error::other)?;
         js.close().map_err(io::Error::other)?;
         let mut value: serde_json::Value = serde_json::from_str(js.as_str())?;
         Ok(value["ldap"].take())
@@ -272,6 +273,8 @@ pub struct State {
     // Keep one through packet inspection without cloning its fields.
     retired: Option<Box<Transaction>>,
     guess_tx: bool,
+    firewall: bool,
+    pending_policy: bool,
     carriers: usize,
     next: usize,
     settings: Option<Limits>,
@@ -303,7 +306,7 @@ fn resync_accepts(input: &[u8], limit: usize) -> bool {
 
 impl State {
     pub(crate) fn unfinished(&self) -> bool {
-        self.transactions.iter().any(|tx| !tx.complete)
+        self.pending_policy || self.transactions.iter().any(|tx| !tx.complete)
     }
 
     pub(crate) fn guess(&self) -> Option<&Transaction> {
@@ -592,7 +595,7 @@ impl State {
                 tx.logged = true;
             }
         }
-        let hooks = rules.iter().any(|r| r.header.ldap && r.hook().is_some());
+        let hooks = self.firewall || rules.iter().any(|r| r.header.ldap && r.hook().is_some());
         let done = |tx: &Transaction| tx.complete && tx.logged && !tx.dirty.contains(&true) &&
             (!hooks || tx.hook_done == [true; 2]);
         if self.guess_tx && self.transactions.len() == 1 && done(&self.transactions[0]) {
@@ -613,9 +616,11 @@ impl State {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settings, replay: &Replay,
+pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings, replay: &Replay,
               rules: &[Rule], counts: &mut Stats, output: &mut impl Sink,
-              datagram: Option<&mut crate::driver::AlertQueue>) -> io::Result<()> {
+              datagram: Option<&mut crate::driver::AlertQueue>) -> io::Result<bool> {
+    let MessagePacket { packet, reverse, .. } = input;
+    let mut blocked = false;
     let tcp = flow.proto == Protocol::Tcp;
     let mut state = flow.ldap.take().unwrap_or_else(|| {
         if tcp && settings.ports[1].parse {
@@ -627,6 +632,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
     });
     state.retired = None;
     state.guess_tx = tcp && replay.guess_tx;
+    state.firewall = input.firewall.is_some();
     if settings.ports[usize::from(tcp)].parse {
         state.log_stream = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("ldap"));
         state.capture_frames = replay.log_frames || rules.iter().any(|r| r.inspects_frame("ldap", "pdu"));
@@ -635,7 +641,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         if tcp {
             if state.invalid {
                 flow.ldap = Some(state);
-                return Ok(())
+                return Ok(false)
             }
             state.closing = crate::frames::closes(flow, packet);
             // The final passive ACK can bring an established reply
@@ -692,36 +698,51 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
             state.feed(dir, packet.payload, settings, true);
             if let Some(slot) = datagram {
                 if let Some(tx) = state.transactions.iter().rev().find(|tx| tx.dirty[dir]) {
-                    let event = Event { flow, number: Some(counts.packets), reverse, tx, frame: None, rule: None };
                     slot.datagram = Some(crate::driver::DatagramTx {
                         app: crate::app_proto::App::Ldap, id: tx.id as u64,
-                        log: event.metadata()?, alerts: tx.packet_alerts,
+                        log: tx.metadata()?, alerts: tx.packet_alerts,
                     });
                 }
             }
         }
+        let updated = !tcp || !replay.inline || !packet.payload.is_empty() || packet.header[13] & 5 != 0;
+        if let Some((fw, _, wire)) = input.firewall.filter(|_| updated && !state.upgrade && !state.transactions.is_empty()) {
+            flow.ldap = Some(state);
+            blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
+            state = flow.ldap.take().unwrap();
+            state.pending_policy = tcp && flow.firewall.skip_app;
+            let messages = state.transactions.iter().filter(|tx| !tx.hook_done[dir])
+                .map(crate::firewall::Message::Ldap);
+            blocked = blocked || fw.messages(flow, packet, reverse, messages, counts, output)?;
+        }
+        let rules = if blocked { &[][..] } else { rules };
         if tcp && state.upgrade {
             // StartTLS retires LDAP on a pair of detection packets before
             // the TLS parser gets the next bytes, regardless of direction.
             flow.detection.count_pending(counts);
             state.settings = None;
             for side in [false, true] {
+                if let Some((fw, _, _)) = input.firewall {
+                    let messages = state.transactions.iter().filter(|tx| !tx.hook_done[usize::from(side)])
+                        .map(crate::firewall::Message::Ldap);
+                    fw.change_packet(flow, input, reverse != side, messages, counts, output)?;
+                }
                 state.inspect(flow, side, None, rules, counts, output)?;
                 output.complete_packet()?;
             }
             state.log_stream = false;
         } else {
-            let updated = !tcp || !replay.inline || !packet.payload.is_empty() || packet.header[13] & 5 != 0;
             state.inspect(flow, reverse, Some((counts.packets, updated)), rules, counts, output)?;
         }
     } else if tcp {
         flow.finish_probe();
     }
     flow.ldap = Some(state);
-    Ok(())
+    Ok(blocked)
 }
 
 pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
     if let Some(mut state) = flow.ldap.take() {
         if let Some(settings) = state.settings {
             for (dir, stream) in flow.streams.iter_mut().enumerate() {

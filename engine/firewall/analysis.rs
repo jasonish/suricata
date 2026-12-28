@@ -129,10 +129,6 @@ impl Firewall {
             for name in ["jabber", "irc"] {
                 register(name, &format!("{side}-started"))?;
             }
-            for name in ["ldap"] {
-                register(name, &format!("{side}-started"))?;
-                register(name, &format!("{side}-complete"))?;
-            }
         }
         let fw: Vec<_> = entries.iter().map(|e| e.source.as_str()).collect();
         let td: Vec<_> = rules.iter().filter_map(|r| r.source.as_deref()).collect();

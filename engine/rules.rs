@@ -4508,6 +4508,7 @@ impl Rule {
                 Condition::Mqtt(_) | Condition::Content(Content { buffer: Buffer::Mqtt(_), .. }) |
                 Condition::Enip(_) | Condition::Content(Content { buffer: Buffer::EnipName(_), .. }) |
                 Condition::Krb(crate::krb::Field::Malformed | crate::krb::Field::Weak) |
+                Condition::Ldap(_) | Condition::Content(Content { buffer: Buffer::Ldap(_), .. }) |
                 Condition::Websocket(crate::websocket::Field::Event(_)) |
                 Condition::Content(Content { buffer: Buffer::Websocket(crate::websocket::Part::Payload), .. }) |
                 Condition::RfbType(_) | Condition::RfbResult(_) | Condition::RfbEvent(_) |

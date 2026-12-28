@@ -1294,8 +1294,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     if let Some(mut raw) = flow.raw.take() {
         // The last ACK can be the first to expose encrypted data.
         // Apply the payload mask to the timeout packet as on the wire.
-        flow.skip_payload |= !replay.inspect_encrypted &&
-            flow.tls.as_ref().is_some_and(|s| s.sides.iter().any(|side| side.data));
+        flow.skip_payload |= flow.tls.as_ref().is_some_and(|s| s.mask_payload(replay.inspect_encrypted));
         let raw_guess = replay.guess_tx && !protocol_packets;
         if raw_guess && selected.packet_app(Application::Pgsql) && (raw.pending(0) || raw.pending(1)) {
             crate::pgsql::drain(&mut flow, counts);
@@ -1450,7 +1449,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
                 replay.probes.exhausted(&flow, true) {
             flow.detection.finish_unknown(false);
         }
-        let failed_upgrade = (flow.ldap_tls && flow.tls.is_none()) ||
+        let failed_upgrade = (flow.ldap_tls && flow.tls.is_none() && !flow.firewall.blocked) ||
             flow.unidentified_tunnel();
         flow.detection.account_failure(failed_upgrade, counts);
         let late_probe = reset_before_parse && flow.imap.is_some() ||
@@ -2522,7 +2521,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // the packet mask starting with the following packet.
                 if flow.imap.as_ref().is_some_and(|s| s.compressed()) ||
                         flow.ssh.as_ref().is_some_and(|s| s.detect_end) ||
-                        !inspect_encrypted && flow.tls.as_ref().is_some_and(|s| s.sides.iter().any(|side| side.data)) {
+                        flow.tls.as_ref().is_some_and(|s| s.mask_payload(inspect_encrypted)) {
                     flow.skip_payload = true;
                 }
                 if firewall.is_some() { counts.firewall.start(counts.packets); }
@@ -3107,7 +3106,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 } else if udp &&
                         (flow.ldap.is_some() || probe && ldap.detect(false, flow, packet.payload, *reverse)) {
                     let tx = (guess_tx || selected.packet_app(Application::Ldap)).then_some(&mut alerts);
-                    crate::ldap::packet(flow, &packet, *reverse, &ldap, &replay, rules, &mut counts, output, tx)?;
+                    blocked_message = crate::ldap::packet(flow, input, &ldap, &replay, rules, &mut counts, output, tx)?;
                 } else if udp &&
                         (flow.ike.is_some() || (probe && ike.accepts(flow) && crate::ike::probe(packet.payload))) {
                     blocked_message = crate::ike::packet(flow, input, ike.parse,
@@ -3265,10 +3264,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         blocked_message = crate::krb::packet(flow.parser_input(), input, krb[1].parse, &replay,
                             PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                     } else if !flow.ldap_tls && (flow.ldap.is_some() || ldap.detect(true, flow, prefix, *reverse)) {
-                        crate::ldap::packet(flow.parser_input(), &packet, *reverse, &ldap, &replay, rules, &mut counts, output, None)?;
+                        blocked_message = crate::ldap::packet(flow.parser_input(), input, &ldap, &replay, rules, &mut counts, output, None)?;
                         // Only passive parsing can accept the LDAP reply
                         // on the ACK carrying the client's next protocol.
-                        if tls && !inline && flow.ldap_tls && !packet.payload.is_empty() {
+                        if !blocked_message && tls && !inline && flow.ldap_tls && !packet.payload.is_empty() {
                             crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
                         }
                     } else if flow.detection.started_as_ftp() {
@@ -3389,6 +3388,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 (flow.connect_pending || flow.tunnel && flow.detection.current() == Application::Http) ||
                                 flow.imap.as_ref().is_some_and(|s| s.compressed()) ||
                                 flow.http2.as_ref().is_some_and(|s| s.upgrade_pending && !s.passive_drop) {
+                            if let Some(fw) = firewall.filter(|_| !changed && flow.ldap_tls && flow.tls.is_none()) {
+                                fw.change_packet(flow, input, true, [], &mut counts, output)?;
+                                fw.change_packet(flow, input, false, [], &mut counts, output)?;
+                            }
                             Inspection::finish(&mut control.hosts).flush_pair(flow, *reverse ^ inline,
                                 selected, replay.guess_tx, &mut counts, output)?;
                             if flow.websocket.is_some() || flow.connect_pending || flow.pending_starttls().is_some() {
@@ -3552,9 +3555,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                     }
                 }
-                // A policy on the synthetic HTTP response can block the
-                // flow before the wire packet reaches its packet filter.
-                if !blocked_message && flow.firewall.blocked && flow.websocket.is_some() {
+                // A policy on a synthetic packet can block the flow
+                // before the wire packet reaches its packet filter.
+                if !blocked_message && flow.firewall.blocked && (flow.websocket.is_some() || flow.ldap_tls) {
                     flow_drop(output, flow, &packet, *reverse, wire, &mut counts, stream_events)?;
                     blocked_message = true;
                 }

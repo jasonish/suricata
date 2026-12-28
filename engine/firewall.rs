@@ -98,6 +98,7 @@ impl Protocol {
         Self::Message(App::Pop3),
         Self::Message(App::Rfb),
         Self::Message(App::Websocket),
+        Self::Message(App::Ldap),
         Self::Message(App::Template), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
@@ -106,7 +107,8 @@ impl Protocol {
     // TCP packet that triggered a packet rule.
     fn tcp_message(app: App) -> bool {
         matches!(app, App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc |
-            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Telnet | App::Pop3 | App::Rfb | App::Websocket | App::Template)
+            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Telnet |
+            App::Pop3 | App::Rfb | App::Websocket | App::Ldap | App::Template)
     }
 
     fn parse(name: &str) -> Result<Self> {
@@ -280,6 +282,8 @@ impl Entry {
                     "modbus.read.address" | "modbus.read.quantity" | "modbus.write.address" |
                     "modbus.write.value" | "modbus.write.quantity" |
                     "websocket.flags" | "websocket.mask" | "websocket.opcode" |
+                    "ldap.request.operation" | "ldap.bind_request.version" | "ldap.bind_request.authentication" |
+                    "ldap.responses.count" | "ldap.responses.operation" | "ldap.responses.result_code" |
                     "rfb.sectype" | "rfb.secresult" |
                     "template" | "smb.version" | "nfs_version" | "nfs.version" | "nfs_procedure" => {
                         crate::rules::log_load(config, &format!(
@@ -495,6 +499,7 @@ pub enum Message<'a> {
     Pop3(&'a crate::pop3::Transaction),
     Rfb(&'a crate::rfb::RFBTransaction, bool),
     Websocket(&'a crate::websocket::Transaction),
+    Ldap(&'a crate::ldap::Transaction),
     Template(&'a crate::template::Transaction),
 }
 
@@ -531,6 +536,7 @@ impl<'a> Message<'a> {
             Self::Pop3(tx) => (App::Pop3, tx.id, tx.ready(dir), Some(&tx.policy)),
             Self::Rfb(tx, complete) => (App::Rfb, 0, complete, Some(&tx.policy)),
             Self::Websocket(tx) => (App::Websocket, tx.id, true, None),
+            Self::Ldap(tx) => (App::Ldap, tx.id as u64, tx.complete, Some(&tx.policy)),
             Self::Template(tx) => (App::Template, tx.id, tx.response.is_some(), Some(&tx.policy)),
         };
         MessageInspection { protocol: Protocol::Message(app), id, complete, status }
@@ -626,7 +632,10 @@ impl MessageQueue<'_> {
         order_transactions(&mut self.decisions, self.end);
         if let Some(drop) = silent_drop { self.decisions.push(drop); }
         if let Some(fallback) = self.fallback { self.decisions.push((usize::MAX, fallback)); }
-        let drop = self.decisions.iter().any(|(_, decision)| decision.policy.block);
+        // A parser-change flush is detached from the wire packet.
+        // Only immediate defaults and flow actions set its DROP flag.
+        let drop = self.decisions.iter().any(|(_, decision)| decision.policy.block &&
+            (!flow.protocol_switching || decision.default || decision.policy.scope == Scope::Flow));
         for (_, decision) in self.decisions {
             if decision.apply_verdict(flow, packet, reverse, counts, output, drop)? { return Ok(true) }
             if flow.firewall.accepted || decision.policy.scope == Scope::Packet { break }
@@ -1217,8 +1226,11 @@ impl Firewall {
     // During a protocol change the stream engine delivers the peer
     // and sender before continuing with the wire packet. These are
     // separate detection passes on the original protocol.
-    pub(crate) fn change_packet(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
-            peer: bool, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    pub(crate) fn change_packet<'a>(&self, flow: &mut Flow, input: crate::driver::MessagePacket,
+            peer: bool, messages: impl IntoIterator<Item = Message<'a>>, counts: &mut Stats,
+            output: &mut impl Sink) -> io::Result<()> {
+        if flow.firewall.blocked { return Ok(()) }
+        let crate::driver::MessagePacket { packet, reverse, .. } = input;
         let mut end = *packet;
         end.payload = &[];
         if peer {
@@ -1229,9 +1241,11 @@ impl Firewall {
         flow.firewall.stream_end = true;
         flow.with_protocol_flush(|flow| {
             if !self.packet(flow, &end, reverse ^ peer, None, counts, output)? &&
-                    !peer && !flow.firewall.skip_app && !flow.firewall.accepted {
-                if let Some(state) = &flow.http {
+                    !flow.firewall.skip_app && !flow.firewall.accepted {
+                if let Some(state) = flow.http.as_ref().filter(|_| !peer) {
                     self.http(flow, packet, reverse, state.pending(usize::from(reverse)), counts, output)?;
+                } else {
+                    self.messages(flow, &end, reverse ^ peer, messages, counts, output)?;
                 }
             }
             output.complete_packet()
@@ -1379,6 +1393,7 @@ impl Firewall {
                     Message::Pop3(tx) => entry.rule.matches_pop3(flow, tx, reverse),
                     Message::Rfb(tx, _) => entry.rule.matches_rfb(flow, tx, reverse, &[]),
                     Message::Websocket(tx) => entry.rule.matches_websocket(flow, tx, reverse),
+                    Message::Ldap(tx) => entry.rule.matches_ldap(flow, tx, reverse),
                     Message::Template(tx) => tx.matches(flow, reverse, &entry.rule),
                     Message::Nfs(tx) => {
                         exhausted |= entry.rule.nfs_file_buffer() && (tx.data.is_none() || reverse != tx.is_read());
@@ -1632,7 +1647,12 @@ impl Firewall {
             let repeated = (progress == 2 && *next == 3 && side.record_complete) ||
                 (progress == 3 && *next == 4 && (side.data || side.cipher_change || side.record_complete));
             let inspected = hooks.tls_inspected[dir];
-            if !pending && *next > 0 && *next < TLS[dir].len() &&
+            // Without a prefilter in this direction there is no saved
+            // candidate position. Re-evaluate the defaults on each update.
+            if !self.entries.iter().any(|entry| matches!(entry.hook,
+                    Hook::App { protocol: Protocol::Tls, dir: d, .. } if d == dir)) {
+                *next = 0;
+            } else if !pending && *next > 0 && *next < TLS[dir].len() &&
                     inspected != Some(*next - 1) && (progress >= *next || repeated) {
                 *next -= 1;
             }

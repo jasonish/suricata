@@ -86,7 +86,7 @@ impl Dump {
         writeln!(self, "PKT SRC:           {source}")
     }
 
-    fn network(&mut self, p: &Packet, compress: bool, tracked: Option<(&Flow, bool)>, drop: bool) -> io::Result<()> {
+    fn network(&mut self, p: &Packet, compress: bool, inspect_encrypted: bool, tracked: Option<(&Flow, bool)>, drop: bool) -> io::Result<()> {
         writeln!(self, "SRC IP:            {}", crate::eve::format_ip(p.src, compress))?;
         writeln!(self, "DST IP:            {}", crate::eve::format_ip(p.dst, compress))?;
         writeln!(self, "PROTO:             {}", p.proto.number())?;
@@ -109,7 +109,10 @@ impl Dump {
         let encrypted = flow.ssh.as_ref().is_some_and(|ssh| ssh.detect_end);
         let disabled = encrypted || flow.proto == Protocol::Tcp &&
             (flow.app_error.is_some() || flow.detection.failed());
-        let skipped = encrypted || flow.skip_payload || flow.quic.as_ref().is_some_and(|q| q.skip_payload);
+        // Inspection uses the mask on the next packet. The debug
+        // logger already sees the new flow flags on this packet.
+        let skipped = encrypted || flow.skip_payload || flow.quic.as_ref().is_some_and(|q| q.skip_payload) ||
+            flow.tls.as_ref().is_some_and(|s| s.mask_payload(inspect_encrypted));
         writeln!(self, "FLOW PAYLOAD: {}, APP_LAYER: {}", yes(skipped), yes(disabled))?;
         let id = protocol(match flow.detection.current() {
             App::Unknown if flow.proto == Protocol::Udp && !flow.firewall.skipped_udp_probe => {
@@ -252,6 +255,7 @@ pub(super) struct Writer {
     pub(super) cursor: Option<u64>,
     groups: HashMap<ThreadId, Group>,
     compress: bool,
+    inspect_encrypted: bool,
     pcap: bool,
     inline: bool,
     guess_tx: bool,
@@ -263,7 +267,8 @@ impl Writer {
             config: &std::collections::BTreeMap<String, String>) -> Self {
         let guess_tx = crate::config::flag(config, "detect.guess-applayer-tx", false);
         let guess_limit = crate::packet_tx::log_limit(config);
-        Self { file, cursor: None, groups: HashMap::new(), compress, pcap, inline, guess_tx, guess_limit }
+        let inspect_encrypted = crate::tls::inspect_encrypted(config);
+        Self { file, cursor: None, groups: HashMap::new(), compress, inspect_encrypted, pcap, inline, guess_tx, guess_limit }
     }
 
     pub(super) fn pending(&self) -> bool { self.groups.contains_key(&current().id()) }
@@ -304,7 +309,7 @@ impl Writer {
         group.reassembled = item.reassembled;
         if group.header.0.is_empty() && item.packet_vars.is_none() && item.dns.is_none() {
             group.header.header(item.time, self.pcap.then_some(item.number), "wire/pcap")?;
-            group.header.network(item.packet, self.compress, item.tracked, false)?;
+            group.header.network(item.packet, self.compress, self.inspect_encrypted, item.tracked, false)?;
             group.header.packet(item.frame)?;
             if item.packet.proto != crate::decode::Protocol::Gre { group.payload(item.packet.payload)?; }
         }
@@ -335,7 +340,7 @@ impl Writer {
         if group.alerts.is_empty() {
             group.header.header(wire.time, self.pcap.then_some(wire.number), "wire/pcap")?;
             if let Some(packet) = packet {
-                group.header.network(packet, self.compress, None, false)?;
+                group.header.network(packet, self.compress, self.inspect_encrypted, None, false)?;
                 group.header.packet(wire.frame)?;
                 group.payload(packet.payload)?;
             } else {
@@ -377,10 +382,15 @@ impl Writer {
             let mut storage = [0; 60];
             let bytes = crate::eve::timeout::frame(&mut storage, flow, reverse, change).unwrap_or_default();
             let packet = Packet::decode(101, bytes, false).unwrap_or_else(|_| flow.endpoint_packet(reverse));
-            group.header.network(&packet, self.compress, Some((flow, reverse)),
+            group.header.network(&packet, self.compress, self.inspect_encrypted, Some((flow, reverse)),
                 verdict_drop || rule.action == Action::Drop && rule.applies_to_flow())?;
             if let Some(vars) = &flow.vars.packet { group.header.variables(vars)?; }
-            group.header.packet(bytes)?;
+            if change {
+                let len = bytes.len();
+                group.header.packet(crate::eve::timeout::logged_flush(&mut storage[..len]))?;
+            } else {
+                group.header.packet(bytes)?;
+            }
             group.stream.segments(flow, reverse, true)?;
         }
         group.alerts.push(Match::new(rule, location));
@@ -398,7 +408,7 @@ impl Writer {
             group.data.0.clear();
             let source = if group.reassembled { "defrag" } else { "wire/pcap" };
             group.header.header(wire.time, self.pcap.then_some(wire.number), source)?;
-            group.header.network(packet, self.compress, tracked, group.alerts.iter().any(|m| m.drop))?;
+            group.header.network(packet, self.compress, self.inspect_encrypted, tracked, group.alerts.iter().any(|m| m.drop))?;
             group.header.variables(vars)?;
             if let Some((flow, reverse)) = tracked {
                 if let Some(captured) = &flow.vars.packet { group.header.variables(captured)?; }
