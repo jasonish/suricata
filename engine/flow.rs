@@ -316,7 +316,7 @@ impl Flow {
             self.http2.as_ref().is_some_and(|s| s.unfinished(self, dir)) ||
             self.mqtt.as_ref().is_some_and(|s| s.unfinished()) ||
             self.pgsql.as_ref().is_some_and(|s| s.unfinished()) ||
-            self.enip.as_ref().is_some_and(|s| s.unfinished()) ||
+            self.enip.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.rfb.as_ref().is_some_and(|s| s.unfinished()) ||
             self.modbus.as_ref().is_some_and(|s| s.unfinished()) ||
             self.dnp3.as_ref().is_some_and(|s| s.unfinished()) ||

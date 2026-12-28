@@ -394,6 +394,7 @@ pub enum FlowRecord {
 pub struct TransactionLogs {
     pub tls: bool,
     pub nfs: bool,
+    pub enip: bool,
     pub http: bool,
     pub smb: bool,
     pub dcerpc: bool,
@@ -1108,7 +1109,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     let one_sided = (replay.inline || flow.flags.iter().any(|flags| flags & 4 != 0)) &&
         (flow.ldap.is_some() || flow.rdp.is_some() || flow.rfb.is_some() || flow.pgsql.is_some() ||
          flow.dns.is_some() || flow.mqtt.is_some() || flow.sip.is_some() || flow.telnet.is_some());
-    let missing_peer = (one_sided || replay.inline && (flow.krb.is_some() || flow.dnp3.is_some())) &&
+    let missing_peer = (one_sided || replay.inline && (flow.krb.is_some() || flow.dnp3.is_some() ||
+        flow.enip.as_ref().is_some_and(|s| s.requests_only()))) &&
         !flow.needs_reassembly();
     flow.vars.packet = None;
     flow.packet_action = None;
@@ -1406,6 +1408,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             flow.unidentified_tunnel();
         flow.detection.account_failure(failed_upgrade, counts);
         let late_probe = reset_before_parse && flow.imap.is_some() ||
+            !replay.inline && flow.enip.is_some() && flow.transactions == 0 &&
+                flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty()) ||
             flow.smtp.as_ref().is_some_and(|s| s.failed_before_request() ||
                 flow.reassembly_error.is_some() && (flow.detection.name().is_none() ||
                     s.request_pending() && flow.progress[0].at_depth())) ||
@@ -2964,7 +2968,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 } else if let Some(settings) = enip.filter(|s| udp &&
                         (flow.enip.is_some() || probe && s.detect(flow, packet.payload))) {
-                    crate::enip::packet(flow, &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
+                    crate::enip::packet(flow, &packet, *reverse, settings, &replay, selected, &mut counts, output)?;
                 } else if udp &&
                         (flow.ldap.is_some() || probe && ldap.detect(false, flow, packet.payload, *reverse)) {
                     let tx = (guess_tx || selected.packet_app(Application::Ldap)).then_some(&mut alerts);
@@ -3100,7 +3104,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if let Some(parser) = nfs.filter(|s| s.ports.accepts(flow)) {
                         crate::nfs::packet(flow.parser_input(), &packet, *reverse, wire, parser.settings, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = enip.filter(|s| flow.enip.is_some() || s.detect(flow, prefix)) {
-                        crate::enip::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
+                        crate::enip::packet(flow.parser_input(), &packet, *reverse, settings, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = modbus.as_ref().filter(|s| flow.modbus.is_some() || s.detect(flow, prefix)) {
                         if !crate::modbus::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)? {
                             parser_error = Some("modbus");

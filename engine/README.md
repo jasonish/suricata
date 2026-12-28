@@ -1472,9 +1472,18 @@ each contained item in wire order. UDP previews use at most 256 bytes.
 Compare alerts, transactions and anomalies in
 packet, port and signature order. Ignore stream timeout timestamps and
 check the protocol totals separately for enip-stats-udp. The default
-transaction limit is 1024. A separate 16 MiB wire buffer cap, limited
-gap and flood handling, single port and missing inline actions restrict
-parity with the configured build.
+transaction limit is 1024. An over-limit PDU completes the queue and
+raises the event on its oldest entry. A reply can still pair with a
+completed request until the worker retires it. In passive TCP the ACK
+delivers peer data. Work on the next packet in either direction can
+retire earlier transactions. Inline parsing updates only the packet
+direction. A silent peer can leave work for the closing ACK or timeout.
+
+check_enip_limits.py compares the complete EVE stream and application
+and worker counters across 208 client-first and server-first flows. It
+varies ACK placement, segmentation, close, rule groups, detection,
+logging, limits of 1 to 3 and passive or simulated IPS mode. Gap
+recovery and the separate 16 MiB wire buffer limit still need review.
 
 ### HTTP warnings, file ranges and packet tags
 

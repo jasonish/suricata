@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Retire EtherNet/IP transactions after directional inspection
+
+- v2825 follows parser updates on ACKs and inline packets, keeps
+  responses associated with completed requests and inspects the
+  limit event on the oldest transaction. Honor the final acknowledged
+  boundary when draining passive streams. Include outstanding logger
+  and directional work in the timeout counters.
+- check_enip_limits.py matched 32,331 records and counters across
+  60 profiles. Keep the 16 MiB retention bound and gap handling open.
+
 ### 2026-12-28 · Keep packet transaction IDs in the debug log
 
 - v2807 passed the application comparison and all 3,073 paired SV

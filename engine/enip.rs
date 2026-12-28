@@ -253,6 +253,10 @@ pub struct State {
     offset: [u64; 2],
     limit: usize,
     detect_only: bool,
+    inline: bool,
+    logging: bool,
+    grouped: [bool; 2],
+    updated: [bool; 2],
     retained: usize,
     resync: [bool; 2],
     errors: u64,
@@ -264,8 +268,19 @@ impl State {
             .or_else(|| self.transactions.iter().find(|tx| tx.id == id))
     }
 
-    pub(crate) fn unfinished(&self) -> bool {
-        self.transactions.iter().any(|tx| !tx.done)
+    pub(crate) fn requests_only(&self) -> bool {
+        self.offset[0] != 0 && self.offset[1] == 0
+    }
+
+    pub(crate) fn unfinished(&self, dir: usize) -> bool {
+        // The log cursor cannot pass an outstanding entry if logging
+        // is disabled or a later transaction has already been freed.
+        let Some(last) = self.transactions.last() else { return false };
+        !self.logging || last.id + 1 < self.next || self.transactions.iter().any(|tx| {
+            let missing = if dir == 0 { tx.request.is_none() } else { tx.response.is_none() };
+            !tx.logged || !self.grouped[dir] || !tx.done && missing ||
+                tx.limit_events != 0 && !tx.inspected[dir]
+        })
     }
 
     pub(crate) fn inspected(&self, dir: usize) -> u64 {
@@ -290,7 +305,7 @@ impl State {
             let Ok((_, pdu)) = parser::parse_enip_pdu(data) else { self.errors += 1; continue };
             let found = if side == 1 {
                 self.transactions.iter_mut().position(|tx| {
-                    if tx.done { return false }
+                    if tx.response.is_some() { return false }
                     let Some(request) = &tx.request else { return false };
                     tx.done = true;
                     association::pair(request, &pdu)
@@ -324,17 +339,27 @@ impl State {
         input.len() - bytes.len()
     }
 
-    fn inspect(&mut self, flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: &[Rule],
+    fn inspect(&mut self, flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool, bool)>, rules: &[Rule],
                counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-        let number = delivery.map(|(n, _)| n);
+        let number = delivery.map(|(n, _, _)| n);
         let transport = usize::from(flow.proto == Protocol::Tcp);
         counts.enip_errors[transport] += std::mem::take(&mut self.errors);
         counts.enip_tx[transport] += self.next.saturating_sub(flow.transactions);
         flow.transactions = self.next;
         let side = usize::from(reverse);
+        // A passive TCP ACK parses the other direction. Detection
+        // sees the new event now, but cleanup runs on the next packet
+        // in each direction. Inline packets update their own direction.
+        let parsed = delivery.is_none_or(|(_, closed, updated)| {
+            updated || closed && self.offset[side] != 0
+        });
+        let deferred = transport == 1 && !self.inline && delivery.is_some();
+        let cleanup = std::mem::take(&mut self.updated[side]) || !deferred && parsed;
+        if deferred && parsed { self.updated = [true; 2]; }
+        let inspect_limit = parsed || cleanup;
         let end = match delivery {
             None => Some(crate::frames::End::Timeout),
-            Some((n, true)) => Some(crate::frames::End::Ack(n)),
+            Some((n, true, _)) => Some(crate::frames::End::Ack(n)),
             _ => None,
         };
         let stream = if transport == 1 && (end.is_some() || self.transactions.iter().any(|tx| tx.pending(side))) {
@@ -360,7 +385,7 @@ impl State {
             } else {
                 for tx in &self.transactions {
                     if tx.inspected[side] { continue }
-                    if !tx.pending(side) && (tx.limit_events == 0 || !rule.enip_limit()) { continue }
+                    if !tx.pending(side) && (!inspect_limit || tx.limit_events == 0 || !rule.enip_limit()) { continue }
                     if !rule.matches_enip(flow, tx, reverse, None) { continue }
                     if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
                     output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame: None })?;
@@ -371,7 +396,7 @@ impl State {
             view.log_frame(flow, number, output)?;
         }
         for tx in &mut self.transactions {
-            if tx.pending(side) || tx.limit_events > 0 {
+            if tx.pending(side) || inspect_limit && tx.done {
                 tx.inspected[side] = true;
                 if self.log_frames {
                     for item in &tx.frames[side] {
@@ -385,13 +410,15 @@ impl State {
                 tx.frames[side].clear();
             }
         }
+        let both_closed = !self.inline && self.offset.iter().all(|n| *n != 0) &&
+            matches!(end, Some(crate::frames::End::Ack(_)));
         for tx in &mut self.transactions {
             // Invalid PDUs are reported on delivery, including UDP
             // requests which never acquire a matching response.
             for _ in 0..std::mem::take(&mut tx.invalid_events) {
                 output.anomaly(flow, number, reverse, "enip", "invalid_pdu", tx.id as usize)?;
             }
-            if !tx.logged && (tx.done || number.is_none()) {
+            if !tx.logged && (tx.done || number.is_none() || both_closed) {
                 for _ in 0..tx.limit_events {
                     output.anomaly(flow, number, reverse, "enip", "too_many_transactions", tx.id as usize)?;
                 }
@@ -401,8 +428,10 @@ impl State {
         }
         self.retired = None;
         let keep = flow.proto == Protocol::Udp || flow.packet_guess.is_some();
+        if !cleanup { return Ok(()) }
         self.transactions.retain_mut(|tx| {
-            if tx.logged && !tx.pending(0) && !tx.pending(1) {
+            let inspected = self.grouped.iter().zip(tx.inspected).all(|(&group, seen)| !group || seen);
+            if tx.done && tx.logged && inspected && !tx.pending(side) {
                 self.retained -= tx.retained;
                 if keep && tx.id + 1 == self.next {
                     self.retired = Some(Box::new(std::mem::take(tx)));
@@ -416,7 +445,8 @@ impl State {
 
 #[allow(clippy::too_many_arguments)]
 pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settings, replay: &Replay,
-              rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+              selected: crate::rules::Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let rules = selected.rules;
     let tcp = flow.proto == Protocol::Tcp;
     let mut state = flow.enip.take().unwrap_or_else(|| {
         if tcp && !settings.detect_only {
@@ -432,10 +462,15 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
             kinds
         });
         Box::new(State { limit: settings.limit, detect_only: settings.detect_only, frame_kinds,
+            inline: tcp && replay.inline, logging: output.transaction_logs().enip,
             frame_ids: [u64::from(stream); 2], log_frames: replay.log_frames, ..Default::default() })
     });
     if !settings.detect_only {
+        if tcp && replay.detection_enabled {
+            state.grouped = [false, true].map(|reverse| selected.tcp_group(flow.ports[1], reverse));
+        }
         let dir = usize::from(reverse);
+        let before = state.offset;
         if tcp {
             let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
             stream.observe("enip", replay, rules);
@@ -454,7 +489,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         } else {
             state.feed(dir, packet.payload, false);
         }
-        let delivery = (counts.packets, tcp && crate::frames::closes(flow, packet));
+        let delivery = (counts.packets, tcp && crate::frames::closes(flow, packet), before != state.offset);
         state.inspect(flow, reverse, Some(delivery), rules, counts, output)?;
     } else if tcp {
         flow.finish_probe();
@@ -465,7 +500,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
 
 pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
     if let (Some(state), Some(stream)) = (&mut flow.enip, &mut flow.streams[dir]) {
-        stream.feed(None, |data| state.feed(dir, data, true));
+        let ack = if state.inline { None } else { flow.progress[1 - dir].last_ack() };
+        stream.feed(ack, |data| state.feed(dir, data, true));
         counts.enip_tx[1] += state.next.saturating_sub(flow.transactions);
         flow.transactions = state.next;
     }
@@ -478,7 +514,10 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
     if let Some(mut state) = flow.enip.take() {
         if state.detect_only { flow.enip = Some(state); return Ok(()) }
         for (dir, stream) in flow.streams.iter_mut().enumerate() {
-            if let Some(stream) = stream { stream.feed(None, |bytes| state.feed(dir, bytes, true)); }
+            if let Some(stream) = stream {
+                let ack = if state.inline { None } else { flow.progress[1 - dir].last_ack() };
+                stream.feed(ack, |bytes| state.feed(dir, bytes, true));
+            }
         }
         for reverse in [false, true] {
             state.inspect(flow, reverse, None, rules, counts, output)?;

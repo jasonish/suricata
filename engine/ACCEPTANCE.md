@@ -5686,3 +5686,17 @@ separately on a clean build.
   and 2,323,908 bytes, plus 128 application logs with 42,620,876 bytes
   and two empty results. The optimized build repeated the same result.
   All 5,171 unit tests and strict Clippy passed.
+
+### Retire EtherNet/IP transactions after directional inspection · 2026-12-28
+
+- Linux v2825 on the 1699232e2e reference and 4419875ec SV checkout
+  used the in-progress event registration work. The optimized binaries
+  matched 32,331 records and counters on 208 flows in each of 60
+  profiles. Both directions, each direction alone, an unrelated TCP
+  rule and disabled detection ran with and without the ENIP logger.
+  Limits of 1, 2 and 3 each ran in passive and simulated IPS mode.
+  The same development comparison also passed limits 4 and 1024.
+- check_application_records.py matched 49,070 records in 260 pairs
+  over 124 captures. Three pairs needed the existing retirement
+  normalization. The working tree passed 5,173 tests and all-target
+  Clippy with warnings denied. See target/enlim2825-*.log.
