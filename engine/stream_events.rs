@@ -139,7 +139,11 @@ impl StreamEvents {
     pub(crate) fn packet_names(self, overlaps: u8) -> impl Iterator<Item = &'static str> {
         // A rule tests an event bit once, but packet diagnostics and
         // counters retain repeated reports up to PACKET_ENGINE_EVENT_MAX.
-        self.names().flat_map(move |name| {
+        // ACK validation reports the packet error before the more
+        // specific FIN error. The bitset retains each event only once.
+        let early_ack = self.contains(Self::FIN_INVALID_ACK) && self.contains(Self::PKT_INVALID_ACK);
+        let rest = if early_ack { Self(self.0 & !Self::PKT_INVALID_ACK.0) } else { self };
+        early_ack.then_some("stream.pkt_invalid_ack").into_iter().chain(rest.names()).flat_map(move |name| {
             let count = if name == "stream.reassembly_overlap_different_data" { overlaps.max(1) } else { 1 };
             std::iter::repeat_n(name, usize::from(count))
         }).take(15)
@@ -264,6 +268,7 @@ pub struct Session {
     pub(crate) reset_before_parse: bool,
     pub simultaneous: bool,
     pub confirmed: bool,
+    pub(crate) handshake_anomaly: bool,
     pub fast_open: bool,
     pub ignored_syn_data: bool,
     pub disable_raw: bool,
@@ -671,6 +676,7 @@ impl Session {
                     if let Some(reply) = reply {
                         reply.select(flow);
                     } else {
+                        self.handshake_anomaly = true;
                         events.insert(E::THREE_RIGHT_SEQ_WRONG_ACK_EVASION);
                         if !policy.inline && !policy.ips && self.missing_synack {
                             // In passive mode only, a refused or evicted

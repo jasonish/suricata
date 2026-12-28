@@ -2593,7 +2593,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         stream_events.contains(StreamEvents::CLOSEWAIT_PKT_BEFORE_LAST_ACK) ||
                         stream_events.contains(StreamEvents::PKT_BAD_WINDOW_UPDATE) ||
                         stream_events.contains(StreamEvents::PKT_INVALID_ACK) ||
-                        (flow.tcp_state == "established" && stream_events.contains(StreamEvents::FIN_OUT_OF_WINDOW)) ||
+                        (matches!(flow.tcp_state, "established" | "syn_recv") && stream_events.contains(StreamEvents::FIN_OUT_OF_WINDOW)) ||
                         stream_events.contains(StreamEvents::THREE_ASYNC_WRONG_SEQ) ||
                         (flow.tcp_state == "syn_sent" && packet.proto == Protocol::Tcp &&
                             packet.header[13] & 0x12 == 0x10 && !asynchronous &&
@@ -2733,6 +2733,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     blocked_frame = true;
                     output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &packet,
                         tracked: Some((flow, *reverse)), rule: None, first: first_midstream, tx: None, reason: Some(reason) })?;
+                    trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events, Some(reason))?;
                     continue;
                 }
                 if flow.midstream == Some(Midstream::Bypass) {

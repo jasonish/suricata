@@ -154,6 +154,7 @@ fn session(t: Trace) -> Value {
     if flow.progress[0].window().2 != 0 { flags.push("server_wscale"); }
     if flow.tcp_state == "closed" && (flow.flags[0] | flow.flags[1]) & 4 != 0 { flags.push("closed_by_rst"); }
     if s.simultaneous { flags.push("4whs"); }
+    if s.handshake_anomaly { flags.push("detect_evasion_attempt"); }
     if s.client_sack { flags.extend(["client_sackok", "sackok"]); }
     if s.confirmed { flags.push("3whs_confirmed"); }
     if flow.app_error.is_some() || flow.detection.failed() ||
