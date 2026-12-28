@@ -6300,3 +6300,25 @@ when the filter was combined with default application policies.
   replay matched all 20,493 records. At smaller limits in the separate
   28-profile frame experiment, v3085 differed in 22 EVE comparisons
   and 12 counter comparisons. See target/chan-confr.dir, res-3085.
+
+### CONNECT frame bounds and HTTP depth · 2026-12-28
+
+The paired run at 597140e624 used C 1699232e2e and SV 4419875ec
+under ~/scratch/p3037.mLKzab/s/r/target/compare.VhcBI3aQ. Both builds
+passed 3,073 SV cases in 94 groups. The inventory reported 36 parsers,
+56 rows and 140 focused checks. See target/paired3037.log.
+
+- The complete frame run before the new HTTP depth batch passed in
+  target/fram3091-frames.log. The new batch compared 432 passive and
+  inline profiles, 3,788 records, 1,964 frame alerts and 876 frames.
+- v3095 passed 5,195 tests and strict Clippy. The encryption checker
+  compared 2,312 profiles and 562,913 EVE records. The 72 new CONNECT
+  frame profiles account for 401,786 records. Total allocations agree,
+  with different pool/cache splits in 22 profiles. Separately, 2,542
+  TCP application window pairs matched 1,314,520 records and 2,112
+  shutdown comparisons matched 1,032,768 counter values. See
+  target/enc3095-*.log and target/regroup3095.log.
+- Broader frame replay caught an inline CONNECT stream preview that
+  included five bytes before their ACK. cd89fb7a84 limits previews on
+  parser error. The HTTP frame subset then matched 2,056 replays and
+  562,423 records. v3098 also matched all CONNECT frame profiles.

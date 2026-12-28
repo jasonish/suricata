@@ -3247,8 +3247,8 @@ Run check_encryption_modes.py for packet, stream and disabled detection
 comparisons. The TLS depth and CONNECT batches retain original checksums
 and set the TCP, UDP, ICMP and default flow timeouts to one day. They
 retain the normal EVE comparison, including flow ownership, packet
-association, order within a flow and alert counts. The CONNECT batch
-compares the sum of segment allocations from the worker cache and pool.
+association, order within a flow and alert counts. The CONNECT batches with and without
+frame logging compare the sum of segment allocations from the worker cache and pool.
 The smaller TLS and SSH inputs check each source separately. TLS depth
 coverage also runs with frame logging and with stream and record rules,
 individually and together. An inline segment at depth can trigger one
@@ -3257,7 +3257,10 @@ can parse peer records whose log waits for the next application update.
 An unlogged open stream has no retained bytes after pruning. As in the
 reference, its reported length is the unsigned difference between the
 empty buffer edge and the stream offset. This field is metadata and
-never determines how much data to allocate or inspect.
+never determines how much data to allocate or inspect. Missing bytes
+between acknowledged runs can appear as markers in the EVE preview.
+These markers are never delivered to the parser. Parser errors alone
+do not release unacknowledged bytes for logging.
 
 Run check_smtp_windows.py for SMTP descriptor retention across ACKs,
 parser errors, frames and STARTTLS. It replays both modes without
