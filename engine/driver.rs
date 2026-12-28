@@ -736,11 +736,17 @@ pub(crate) struct MessagePacket<'a> {
 impl MessagePacket<'_> {
     pub fn blocked(self, flow: &mut Flow, message: crate::firewall::Message,
                    counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+        self.blocked_messages(flow, [message], counts, output)
+    }
+
+    pub fn blocked_messages<'a>(self, flow: &mut Flow,
+            messages: impl IntoIterator<Item = crate::firewall::Message<'a>>,
+            counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
         let Some((fw, replay, wire)) = self.firewall else { return Ok(false) };
         if fw.filter_message(flow, self.packet, self.reverse, (replay, wire), counts, output)? {
             return Ok(true)
         }
-        fw.message(flow, self.packet, self.reverse, message, counts, output)
+        fw.messages(flow, self.packet, self.reverse, messages, counts, output)
     }
 }
 

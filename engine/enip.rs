@@ -146,7 +146,7 @@ pub struct Transaction {
     invalid_events: usize,
     logged: bool,
     inspected: [bool; 2],
-    accepted: bool,
+    pub(crate) policy: crate::firewall::MessageStatus,
     retained: usize,
 }
 
@@ -498,15 +498,10 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &S
         if input.firewall.is_some() && state.transactions.iter().any(|tx| tx.pending(dir)) {
             // A connection may have several outstanding requests. Carry
             // transaction acceptance with the request until its reply.
-            let mut transactions = std::mem::take(&mut state.transactions);
+            let transactions = std::mem::take(&mut state.transactions);
             flow.enip = Some(state);
-            for tx in transactions.iter_mut().filter(|tx| tx.pending(dir) && !tx.accepted) {
-                if input.blocked(flow, crate::firewall::Message::Enip(tx), counts, output)? {
-                    blocked = true;
-                    break
-                }
-                tx.accepted = flow.firewall.accepted_transaction(crate::app_proto::App::Enip, tx.id);
-            }
+            let messages = transactions.iter().filter(|tx| tx.pending(dir)).map(crate::firewall::Message::Enip);
+            blocked = input.blocked_messages(flow, messages, counts, output)?;
             state = flow.enip.take().unwrap();
             state.transactions = transactions;
             state.pending_inspection = tcp && flow.firewall.skip_app;

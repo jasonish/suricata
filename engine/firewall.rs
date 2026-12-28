@@ -415,10 +415,6 @@ impl State {
         match &self.hooks { Some(value) => value, None => &EMPTY }
     }
 
-    pub(crate) fn accepted_transaction(&self, app: App, id: u64) -> bool {
-        self.hooks().accepted_tx == Some((Protocol::Message(app), id as usize))
-    }
-
     pub(crate) fn hooks_mut(&mut self) -> &mut Hooks {
         self.hooks.get_or_insert_with(Box::default)
     }
@@ -515,14 +511,17 @@ fn order_transactions(queue: &mut Vec<(usize, Decision<'_>)>, end: Option<usize>
     }
 }
 
-#[derive(Default, Clone, Copy)]
+/// Owned by each outstanding transaction. Alerts borrow the decoded
+/// transaction until the whole packet has its verdict. Only these bits
+/// change while the queue holds those borrows.
+#[derive(Default)]
 pub(crate) struct MessageStatus {
-    pub accepted: bool,
-    matched: bool,
+    accepted: std::cell::Cell<bool>,
+    matched: [std::cell::Cell<bool>; 2],
 }
 
 #[derive(Default)]
-pub(crate) struct MessageQueue<'a> {
+struct MessageQueue<'a> {
     decisions: Vec<(usize, Decision<'a>)>,
     end: Option<usize>,
 }
@@ -1151,14 +1150,27 @@ impl Firewall {
 
     pub fn message(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
                    message: Message<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+        self.messages(flow, packet, reverse, [message], counts, output)
+    }
+
+    pub(crate) fn messages<'a>(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
+            messages: impl IntoIterator<Item = Message<'a>>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+        if flow.firewall.accepted || flow.firewall.skip_app { return Ok(false) }
         let mut queue = MessageQueue::default();
-        self.enqueue(flow, packet, reverse, message, MessageStatus::default(), &mut queue);
+        for message in messages {
+            self.enqueue(flow, packet, reverse, message, &mut queue);
+        }
         queue.apply(flow, packet, reverse, counts, output)
     }
 
-    pub(crate) fn enqueue<'a>(&'a self, flow: &mut Flow, packet: &Packet, reverse: bool,
-            message: Message<'a>, mut status: MessageStatus, queue: &mut MessageQueue<'a>) -> MessageStatus {
-        if flow.firewall.accepted || flow.firewall.skip_app { return status }
+    fn enqueue<'a>(&'a self, flow: &mut Flow, packet: &Packet, reverse: bool,
+            message: Message<'a>, queue: &mut MessageQueue<'a>) {
+        let status = match message {
+            Message::Enip(tx) => Some(&tx.policy),
+            Message::Mqtt(tx) => Some(&tx.policy),
+            Message::Dcerpc(tx) => Some(&tx.policy),
+            _ => None,
+        };
         let (protocol, id) = match message {
             Message::Dns(id, msg) => (Protocol::Message(App::dns(msg.kind)), id),
             Message::Dnp3(tx) => (Protocol::Dnp3, tx.tx_num - 1),
@@ -1183,15 +1195,14 @@ impl Firewall {
             _ => true,
         };
         queue.end = Some(id as usize);
-        if status.accepted || flow.firewall.hooks().accepted_tx == Some((protocol, id as usize)) {
-            return status
-        }
+        if status.map_or_else(|| flow.firewall.hooks().accepted_tx == Some((protocol, id as usize)),
+                |state| state.accepted.get()) { return }
         for (step, name) in protocol.names(dir).iter().enumerate() {
             if step > 0 && !complete { break }
             let mut deferred = false;
             // Field matches are stateful. A plain start hook is
             // reconsidered until the transaction reaches completion.
-            if step == 0 && status.matched { continue }
+            if step == 0 && status.is_some_and(|s| s.matched[dir].get()) { continue }
             let entry = self.entries.iter().enumerate().find(|(_, entry)| {
                 let Hook::App { protocol: app, dir: side, index, .. } = entry.hook else { return false };
                 if app != protocol || side != dir || !entry.rule.header.flow_matches(flow, reverse) { return false }
@@ -1216,19 +1227,18 @@ impl Firewall {
             let (rank, policy, rule) = entry.map_or((usize::MAX, &self.defaults[&hook], &self.app_alert),
                 |(index, e)| (index + 1, &e.policy, &e.rule));
             if step == 0 && !complete && entry.is_some() && !rule.plain_conditions() {
-                status.matched = true;
+                if let Some(state) = status { state.matched[dir].set(true); }
             }
             rule.vars.apply(&mut flow.vars);
             let rank = if entry.is_none() && policy.alert { 0 } else { rank };
             queue.decisions.push((rank, Decision { applied: true, policy, rule, hook, tx: Some(id as usize),
                 message: Some(message), imap: None, default: entry.is_none() }));
             if policy.scope == Scope::Tx {
-                status.accepted = true;
-                flow.firewall.hooks_mut().accepted_tx = Some((protocol, id as usize));
+                if let Some(state) = status { state.accepted.set(true); }
+                else { flow.firewall.hooks_mut().accepted_tx = Some((protocol, id as usize)); }
             }
             if policy.scope != Scope::Hook { break }
         }
-        status
     }
 
     fn imap(&self, state: &crate::imap::ImapState, flow: &mut Flow, packet: &Packet, reverse: bool,

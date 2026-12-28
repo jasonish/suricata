@@ -122,7 +122,7 @@ pub struct Call {
     pub(crate) complete: [bool; 2],
     hooks: crate::hooks::Transaction,
     dirty: [bool; 2],
-    policy: [crate::firewall::MessageStatus; 2],
+    pub(crate) policy: crate::firewall::MessageStatus,
     inspected: [bool; 2],
     stub_inspected: [bool; 2],
     logged: bool,
@@ -835,26 +835,17 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         crate::frames::closes(flow, packet) && !(replay.inline && flow.session.previous == Some("closed"));
     let dir = usize::from(reverse);
     let mut blocked = false;
-    if let Some((fw, _, wire)) = input.firewall.filter(|_| state.calls.iter().any(|tx| tx.dirty[dir])) {
+    if input.firewall.is_some() && state.calls.iter().any(|tx| tx.dirty[dir]) {
         let mut calls = std::mem::take(&mut state.calls);
         for tx in calls.iter_mut().filter(|tx| tx.dirty[dir]) {
             tx.resolve_interfaces(&state.contexts);
         }
         flow.dcerpc = Some(state);
-        blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
-        if !blocked {
-            let mut queue = crate::firewall::MessageQueue::default();
-            let mut updates = Vec::new();
-            for tx in calls.iter().filter(|tx| tx.dirty[dir]) {
-                updates.push(fw.enqueue(flow, packet, reverse, crate::firewall::Message::Dcerpc(tx), tx.policy[dir], &mut queue));
-            }
-            blocked = queue.apply(flow, packet, reverse, counts, output)?;
-            for (tx, policy) in calls.iter_mut().filter(|tx| tx.dirty[dir]).zip(updates) {
-                tx.dirty[dir] = false;
-                tx.policy[dir] = policy;
-                if policy.accepted { tx.policy[1 - dir] = policy; }
-            }
-        }
+        let messages = calls.iter_mut().filter(|tx| tx.dirty[dir]).map(|tx| {
+            tx.dirty[dir] = false;
+            crate::firewall::Message::Dcerpc(tx)
+        });
+        blocked = input.blocked_messages(flow, messages, counts, output)?;
         state = flow.dcerpc.take().unwrap();
         state.calls = calls;
         state.pending_inspection = flow.firewall.skip_app;

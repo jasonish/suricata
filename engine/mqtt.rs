@@ -86,7 +86,7 @@ pub(crate) struct Transaction {
     inner: mqtt::MQTTTransaction,
     key: Option<u32>,
     pub complete: bool,
-    policy: crate::firewall::MessageStatus,
+    pub(crate) policy: crate::firewall::MessageStatus,
     logged: bool,
     dirty: bool,
     events: Vec<&'static str>,
@@ -398,21 +398,12 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
     state.guess_tx = replay.guess_tx;
     state.retired = None;
     let mut blocked = false;
-    if let Some((fw, _, wire)) = input.firewall.filter(|_| active &&
+    if let Some((fw, _, _)) = input.firewall.filter(|_| active &&
             state.pending.iter().any(|tx| tx.dirty && tx.reverse == reverse)) {
-        let mut pending = std::mem::take(&mut state.pending);
-        blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
-        if !blocked {
-            let mut queue = crate::firewall::MessageQueue::default();
-            let mut updates = Vec::new();
-            for tx in pending.iter().filter(|tx| tx.dirty && tx.reverse == reverse) {
-                updates.push(fw.enqueue(flow, packet, reverse, crate::firewall::Message::Mqtt(tx), tx.policy, &mut queue));
-            }
-            blocked = queue.apply(flow, packet, reverse, counts, output)?;
-            for (tx, policy) in pending.iter_mut().filter(|tx| tx.dirty && tx.reverse == reverse).zip(updates) {
-                tx.policy = policy;
-            }
-        }
+        let pending = std::mem::take(&mut state.pending);
+        let messages = pending.iter().filter(|tx| tx.dirty && tx.reverse == reverse)
+            .map(crate::firewall::Message::Mqtt);
+        blocked = input.blocked_messages(flow, messages, counts, output)?;
         let paired = fw.message_groups(flow, crate::app_proto::App::Mqtt) == [true; 2];
         let state = flow.mqtt.as_mut().unwrap();
         state.pending_inspection = std::array::from_fn(|side|
