@@ -6322,3 +6322,17 @@ passed 3,073 SV cases in 94 groups. The inventory reported 36 parsers,
   included five bytes before their ACK. cd89fb7a84 limits previews on
   parser error. The HTTP frame subset then matched 2,056 replays and
   562,423 records. v3098 also matched all CONNECT frame profiles.
+
+### Tunneled HTTP probes and handshake accounting · 2026-12-28
+
+v3101 passed 1,377 selected SV cases across 17 lists. v3102 used the
+same engine with two additional unit tests. The optimized replay in
+target/enc3102-encryption_modes.log includes 528 HTTP profiles with
+protocol and packet rules and 1,056 profiles with detection disabled,
+HTTP message rules, stream rules or both. This adds 29,928 records to
+the 562,913 checked in v3095. Both checksum modes, passive and inline,
+agree on the new records and counter fields, including each source of
+TCP segment descriptors. The larger CONNECT input still compares total
+allocations. The HTTP subset of check_frames.py independently matched
+2,488 replays, 566,211 records and 59,813 frame alerts. See also
+target/regroup3101.log and ~/scratch/rust-port.vNuKn9SC/alt3102-unit.

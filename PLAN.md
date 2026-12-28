@@ -248,6 +248,15 @@ See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Tunneled HTTP probes and handshake accounting
+
+- 8259dd991e, 434a8f845d and 16f41f5897 track valid TCP peers,
+  tunneled HTTP probes and their regression cases. v3102 passed
+  5,197 tests and strict Clippy. The expanded encryption and HTTP
+  checker matched 3,896 profiles and 592,841 EVE records. Continue
+  checking the optional stream_tcp output, particularly protocol
+  completion, depth and raw inspection flags.
+
 ### 2026-12-28 · CONNECT frame bounds and HTTP depth
 
 - The clean paired run at 597140e624 passed 3,073 SV cases on each

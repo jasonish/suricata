@@ -3262,6 +3262,14 @@ between acknowledged runs can appear as markers in the EVE preview.
 These markers are never delivered to the parser. Parser errors alone
 do not release unacknowledged bytes for logging.
 
+The HTTP depth batches replay twelve short captures with original and
+disabled checksum validation. They also compare disabled detection,
+message frames, stream frames and both rule groups together. A second
+HTTP connection inside CONNECT starts new directional probes even if
+the application label stays the same. Depth can truncate the first
+tunnel prefix before a new parser takes over. In that case the flow
+retains the completed HTTP transaction.
+
 Run check_smtp_windows.py for SMTP descriptor retention across ACKs,
 parser errors, frames and STARTTLS. It replays both modes without
 checksum validation and holds flows through shutdown so the result is
