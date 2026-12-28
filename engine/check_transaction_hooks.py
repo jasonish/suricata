@@ -366,7 +366,8 @@ def progress_policies(programs, root, app, samples, states):
 
     directory = root / app
     directory.mkdir()
-    check_profiles(programs, directory, cases(), app, options=("--set", f"app-layer.protocols.{app}.enabled=yes"))
+    parser = "ftp" if app == "ftp-data" else app
+    check_profiles(programs, directory, cases(), app, options=("--set", f"app-layer.protocols.{parser}.enabled=yes"))
 
 
 def imap(programs, root):
@@ -443,10 +444,22 @@ def parser_errors(programs, root):
         check_profiles(programs, directory, cases(), f"{policy} exception", options=options)
 
 
+def ftp(programs, root):
+    transfers = (
+        "ftp-epsv/input.pcap",
+        "ftp/ftp-download-active/input.pcap", "ftp/ftp-download-passive/input.pcap",
+        "ftp/ftp-upload-active/input.pcap", "ftp/ftp-upload-passive/input.pcap",
+    )
+    control = ("ftp-quit/input.pcap", "ftp/ftp-reply-code-no-message/input.pcap", *transfers)
+    progress_policies(programs, root, "ftp", control, STATES)
+    progress_policies(programs, root, "ftp-data", transfers, STATES)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    ftp(programs, root)
     parser_errors(programs, root)
     smtp(programs, root)
     imap(programs, root)

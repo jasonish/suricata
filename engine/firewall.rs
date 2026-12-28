@@ -1342,9 +1342,19 @@ impl Firewall {
         self.packet(flow, packet, reverse, Some(wire), counts, output)
     }
 
+    pub(crate) fn hold_ftp_reply(&self, flow: &Flow) -> bool {
+        // Without both detection groups the last completed reply is
+        // still available for continuation lines on the next packet.
+        self.groups(flow, Protocol::Ftp) != [true; 2]
+    }
+
     pub(crate) fn message_groups(&self, flow: &Flow, app: App) -> [bool; 2] {
+        self.groups(flow, Protocol::Message(app))
+    }
+
+    fn groups(&self, flow: &Flow, protocol: Protocol) -> [bool; 2] {
         std::array::from_fn(|dir| self.entries.iter().any(|e| matches!(e.hook,
-            Hook::App { protocol: Protocol::Message(proto), dir: side, .. } if proto == app && side == dir) &&
+            Hook::App { protocol: proto, dir: side, .. } if proto == protocol && side == dir) &&
             e.rule.header.flow_matches(flow, dir == 1)))
     }
 
@@ -1573,13 +1583,14 @@ impl Firewall {
         }
         if let Some(state) = &flow.ftp {
             let ids = state.pending.iter().filter(|t| t.updated).map(|t| t.id).collect::<Vec<_>>();
-            for tx in ids {
-                let mut queue = Vec::new();
+            let mut queue = Vec::new();
+            for &tx in &ids {
                 self.transaction(flow, reverse, (Protocol::Ftp, tx), &mut queue);
-                for (_, decision) in queue {
-                    if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
-                    if flow.firewall.accepted { return Ok(false) }
-                }
+            }
+            order_transactions(&mut queue, ids.last().copied());
+            for (_, decision) in queue {
+                if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
+                if flow.firewall.accepted { break }
             }
             return Ok(false)
         }
@@ -1617,7 +1628,8 @@ impl Firewall {
         } else if let Some(state) = &flow.http {
             let pending = state.pending(dir);
             return self.http(flow, packet, reverse, pending, counts, output)
-        } else if flow.transfer.is_some() {
+        } else if let Some(transfer) = &flow.transfer {
+            if flow.transactions == 0 || packet.payload.is_empty() && !transfer.closed { return Ok(false) }
             (Protocol::Transfer, 0)
         } else if let Some(state) = &flow.ssh {
             if packet.payload.is_empty() || state.sides[dir].protocol.is_empty() { return Ok(false) }
@@ -1699,7 +1711,7 @@ impl Firewall {
             }
             return Ok(false)
         }
-        if matches!(protocol, Protocol::Tls | Protocol::Smtp) { order_transactions(&mut queue, Some(tx)); }
+        if matches!(protocol, Protocol::Tls | Protocol::Smtp | Protocol::Transfer) { order_transactions(&mut queue, Some(tx)); }
         let verdict_drop = queue.iter().any(|(_, decision)| decision.policy.block);
         for (_, decision) in queue {
             if decision.apply_verdict(flow, packet, reverse, counts, output, verdict_drop)? { return Ok(true) }
@@ -1788,7 +1800,9 @@ impl Firewall {
                 // The current hook is still open. Only candidates below
                 // it advanced the prefilter. Default actions do not move
                 // that cursor and can run again on the next parser update.
-                if matches!(protocol, Protocol::Http | Protocol::Smtp) { flow.firewall.hooks_mut().next[dir] = resume; }
+                if matches!(protocol, Protocol::Http | Protocol::Smtp | Protocol::Ftp | Protocol::Transfer) {
+                    flow.firewall.hooks_mut().next[dir] = resume;
+                }
                 return
             }
             let mut pending = false;

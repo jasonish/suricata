@@ -3305,7 +3305,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if ftp_enabled && (flow.ftp.is_some() ||
                             (flow.http.is_none() && flow.smtp.is_none() && flow.tls.is_none() &&
                             crate::ftp::detect(flow, prefix, *reverse, &replay.probes.ftp))) {
-                        crate::ftp::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;
+                        crate::ftp::packet(flow.parser_input(), input, &replay, selected, &mut counts, output)?;
                     } else if let Some(limit) = mqtt_limit.filter(|_| flow.mqtt.is_some() ||
                             (flow.sip.is_none() && flow.http.is_none() && flow.http2.is_none() && flow.tls.is_none() &&
                             flow.ssh.is_none() && flow.smtp.is_none() && !prefix.is_empty() &&

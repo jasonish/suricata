@@ -1,6 +1,6 @@
 //! Match data connections to previously negotiated control transfers.
-use super::{Flow, Packet, Replay, Rule, Selection, Sink, Stats, Transaction};
-use crate::decode::Context;
+use super::{Flow, Replay, Rule, Selection, Sink, Stats, Transaction};
+use crate::decode::{Context, Packet};
 use std::collections::BTreeMap;
 use std::io;
 use std::net::IpAddr;
@@ -341,6 +341,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         if flow.state() != "closed" || (packet.header[13] & 1 == 0 &&
                 (replay.inline || !transfer.awaits_eof(flow))) {
             transfer.emit(flow, Some((reverse, counts.packets)), replay.inline, rules, counts, output)?;
+            if replay.firewall && transfer.closed {
+                transfer.pending_inspection[usize::from(!reverse)] = true;
+            }
         }
     }
     flow.transfer = Some(transfer);
@@ -348,6 +351,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
 }
 
 pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
     if let Some(mut transfer) = flow.transfer.take() {
         if flow.transactions == 0 {
             if !transfer.closed { counts.ftp_data_flows += 1; }

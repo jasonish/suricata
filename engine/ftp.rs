@@ -6,7 +6,6 @@ mod parser;
 mod response;
 pub mod data;
 
-use crate::decode::Packet;
 use crate::driver::{Replay, Sink, Stats};
 use crate::flow::Flow;
 use crate::rules::{Rule, Selection};
@@ -66,6 +65,7 @@ pub struct State {
     active_request: Option<Option<u16>>,
     settings: Option<Settings>,
     keep_reply: bool,
+    hold_reply: bool,
     guess_tx: bool,
     release_after_packet: bool,
 }
@@ -406,6 +406,7 @@ impl State {
                 (!hooks || t.hook_pending == [false; 2])) {
             // Packet and raw stream alerts can still name the last
             // transaction on the packet which delivered its reply.
+            if self.hold_reply && number.is_some() && self.pending.len() == 1 { break }
             if self.guess_tx && number.is_some() && self.pending.len() == 1 {
                 self.release_after_packet = true;
                 break;
@@ -422,8 +423,9 @@ impl State {
     }
 }
 
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
+pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Replay,
               rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let crate::driver::MessagePacket { packet, reverse, .. } = input;
     let dir = usize::from(reverse);
     let state = flow.ftp.get_or_insert_with(|| {
         flow.detection.defer_counter(crate::app_proto::App::Ftp);
@@ -433,6 +435,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     if replay.ftp.detection_only { return Ok(()) }
     let mut state = std::mem::take(state.as_mut());
     state.guess_tx = replay.guess_tx;
+    if state.settings.is_none() {
+        state.hold_reply = input.firewall.is_some_and(|(fw, _, _)| fw.hold_ftp_reply(flow));
+    }
     // A standalone response (including the greeting) skips request
     // inspection. Its packet alerts have now consumed the transaction.
     while state.pending.front().is_some_and(|tx| tx.logged &&
@@ -442,7 +447,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     // A request lost to reassembly pressure cannot retire the last
     // server-only transaction. A second reply on the next ACK can
     // still belong to the same exchange.
-    state.keep_reply = (!replay.inline && flow.progress[0].has_discarded_data()) ||
+    state.keep_reply = state.hold_reply || (!replay.inline && flow.progress[0].has_discarded_data()) ||
         flow.action == Some(crate::rules::Action::Pass) ||
         rules.rules.iter().any(|r| r.ftp_response(flow));
     if state.settings.is_none() && dir == 0 {
