@@ -29,6 +29,12 @@ fn parse_size(value: &str) -> Result<f64> {
     Ok(number * f64::from(scale))
 }
 
+pub(crate) fn size_u64(value: &str) -> Result<u64> {
+    let bytes = parse_size(value)?;
+    ensure!(bytes < u64::MAX as f64, "byte size overflow");
+    Ok(bytes as u64)
+}
+
 pub(crate) fn byte_size(value: &str) -> Result<usize> {
     let bytes = parse_size(value)?;
     ensure!(bytes < (usize::MAX as f64 + 1.0), "byte size overflow");

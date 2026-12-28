@@ -90,9 +90,68 @@ def profile(name):
     return smtp + f"      mime:\n        decode-{name}: no\n"
 
 
+def pair(reference, rust, directory, settings, capture, rules, inline):
+    directory.mkdir()
+    cfg = directory / "suricata.yaml"
+    cfg.write_text(settings)
+    logs = []
+    for side, binary in (("reference", reference), ("rust", rust)):
+        out = directory / side
+        rc = replay(binary, cfg, capture, out, simulate_ips=inline, rules=rules)
+        if rc != 0:
+            raise AssertionError((rc, out))
+        logs.append(out / "eve.json")
+    diff, count, _ = compare(*logs)
+    if diff or not count:
+        raise AssertionError((directory, diff))
+    left, right = map(counters, logs)
+    if left != right:
+        raise AssertionError((directory, {k: (left.get(k), right.get(k))
+                                          for k in left.keys() | right.keys() if left.get(k) != right.get(k)}))
+    return count, logs[0]
+
+
+def configuration(reference, rust, root):
+    capture = root / "config.pcap"
+    body = (b"From: Sender <sender@example.test>\r\nSubject: meeting notes for Tuesday\r\n"
+            b"Content-Type: text/plain\r\n\r\n"
+            b"HTTP://example.test/a HTTPS://example.test/b mail://example.test/c End\r\n")
+    with capture.open("wb") as out:
+        out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+        for index, split in enumerate((None, body.index(b"/a"))):
+            write_message(out, index, body, split, start=index * 24)
+    rules = root / "packet.rules"
+    rules.write_text("alert smtp any any -> any any (sid:111;)\n")
+    cfg = profile("default").replace(", smtp,", ", {smtp: {extended: yes, md5: [body, subject]}},")
+    cfg += "\napp-layer:\n  protocols:\n    smtp:\n      "
+    mime = ("", "extract-urls: yes", "extract-urls-schemes: []", "extract-urls: off",
+            "extract-urls-schemes: ['http://', 'https://', mail], log-url-scheme: on",
+            "extract-urls-schemes: [http, https, mail], log-url-scheme: 1",
+            "extract-urls-schemes: [http, b, c, d, e, f, g, h, i, https, mail]",
+            "body-md5: 1", "body-md5: no", "header-value-depth: 0x08",
+            "header-value-depth: 010", "header-value-depth: 8")
+    profiles = ["mime: {" + option + "}" for option in mime]
+    profiles.extend(f"max-tx: {limit}" for limit in ("0", "1", "4gb", "invalid", "2tb"))
+    profiles.extend(("max-rcpt: 0", "max-rcpt-size: invalid"))
+    total = 0
+    for (index, option), inline in product(enumerate(profiles), (False, True)):
+        directory = root / f"config-{index}-{int(inline)}"
+        count, log = pair(reference, rust, directory, cfg + option + "\n", capture, rules, inline)
+        sample = counters(log)
+        assert sample["app_layer.flow.smtp"] == 2, directory
+        if option in ("max-tx: 0", "max-tx: invalid", "max-tx: 2tb"):
+            assert sample["app_layer.error.smtp.parser"] == 2, directory
+            with log.open() as stream:
+                events = Counter(e["event_type"] for e in map(json.loads, stream))
+            assert events["smtp"] == 0 and events["alert"] == (0 if inline else 30), directory
+        total += count
+    print(f"Matched {2 * len(profiles)} SMTP configuration pairs, {total} records and counters")
+
+
 def check(reference, rust):
     root = Path(tempfile.mkdtemp(prefix="smtp-mime.", dir="target")).resolve()
     print(root, flush=True)
+    configuration(reference, rust, root)
     rules = root / "check.rules"
     rules.write_text(RULES)
     capture = root / "messages.pcap"
@@ -106,25 +165,9 @@ def check(reference, rust):
     events = Counter()
     for name, inline in product(profiles, (False, True)):
         directory = root / f"{name}-{int(inline)}"
-        directory.mkdir()
-        cfg = directory / "suricata.yaml"
-        cfg.write_text(profile(name))
-        logs = []
-        for side, binary in (("reference", reference), ("rust", rust)):
-            out = directory / side
-            rc = replay(binary, cfg, capture, out, simulate_ips=inline, rules=rules)
-            if rc != 0:
-                raise AssertionError((rc, out))
-            logs.append(out / "eve.json")
-        diff, count, _ = compare(*logs)
-        if diff or not count:
-            raise AssertionError((directory, diff))
-        left, right = map(counters, logs)
-        if left != right:
-            raise AssertionError((directory, {k: (left.get(k), right.get(k))
-                                              for k in left.keys() | right.keys() if left.get(k) != right.get(k)}))
+        count, log = pair(reference, rust, directory, profile(name), capture, rules, inline)
         total += count
-        with logs[0].open() as stream:
+        with log.open() as stream:
             for event in map(json.loads, stream):
                 events[event["event_type"]] += 1
                 if event["event_type"] == "alert":

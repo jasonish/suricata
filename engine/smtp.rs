@@ -17,7 +17,7 @@ pub(crate) struct Settings {
     skip_mime: bool,
     skip_base64: bool,
     skip_quoted: bool,
-    max_tx: Option<usize>,
+    max_tx: Option<u64>,
     max_rcpt: Option<u16>,
     max_rcpt_size: Option<u32>,
     header_depth: usize,
@@ -55,7 +55,8 @@ impl Settings {
         }
         if !config.keys().any(|k| k.starts_with("app-layer.protocols.smtp.max-")) { return Ok(()) }
         let settings = Self::load(config);
-        for (key, valid) in [("max-tx", settings.max_tx.is_some()),
+        for (key, valid) in [("max-tx", config.get("app-layer.protocols.smtp.max-tx")
+                    .is_none_or(|v| crate::config::size::size_u64(v).is_ok())),
                 ("max-rcpt-size", settings.max_rcpt_size.is_some()),
                 ("max-rcpt", settings.max_rcpt.is_some())] {
             if !valid {
@@ -103,7 +104,7 @@ impl Settings {
         let header_depth = get("header-value-depth").and_then(crate::config::integer)
             .and_then(|n| u32::try_from(n).ok()).unwrap_or(2000) as usize;
         let max_tx = config.get("app-layer.protocols.smtp.max-tx")
-            .and_then(|v| crate::config::size::byte_size(v).ok());
+            .map(|v| crate::config::size::size_u64(v).unwrap_or(0));
         let max_rcpt = config.get("app-layer.protocols.smtp.max-rcpt").and_then(|v| v.trim_ascii_start().parse().ok());
         let max_rcpt_size = config.get("app-layer.protocols.smtp.max-rcpt-size")
             .and_then(|v| crate::config::size::size_u32(v).ok());
@@ -814,7 +815,9 @@ impl State {
     }
 
     pub(crate) fn failed_before_request(&self) -> bool {
-        self.stopped && !self.started
+        // A failed transaction allocation can follow successful
+        // identification in both directions without creating a tx.
+        self.stopped && !self.started && self.request_probe.is_none()
     }
 
     pub(crate) fn identified(&self, probe: bool) -> bool {
@@ -873,7 +876,7 @@ impl State {
 
     fn next(&mut self) {
         let live = self.previous.len() + usize::from(self.pending());
-        if live >= self.settings.max_tx.unwrap_or(256) { self.stopped = true; return }
+        if live as u64 >= self.settings.max_tx.unwrap_or(256) { self.stopped = true; return }
         let mut next = State {
             hooks: self.hooks, settings: std::mem::take(&mut self.settings),
             request_probe: self.request_probe, store_flow: self.store_flow,
@@ -890,6 +893,9 @@ impl State {
 
     fn line(&mut self, dir: usize, line: &[u8], ending: &[u8]) {
         if dir == 1 { return self.reply(line) }
+        // The banner and directional probes precede allocation. A
+        // zero transaction limit fails on the first client command.
+        if self.settings.max_tx == Some(0) { self.stopped = true; return }
         // Each client line, including DATA, requires a prior banner.
         // A trailing QUIT after the logged message has no transaction.
         if !self.greeted && !self.logged { self.anomaly("NO_SERVER_WELCOME_MESSAGE"); }
@@ -1387,7 +1393,7 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
             rules.tcp_group(flow.ports[1], true);
         let client_first = reverse && flow.streams[0].as_ref().is_some_and(|s| !s.pending().is_empty());
         let hooks = rules.smtp().any(|r| r.header.smtp && r.plain_hook());
-        Box::new(State { hooks, frames, client_first, stopped: settings.max_tx == Some(0), settings,
+        Box::new(State { hooks, frames, client_first, settings,
             file_hashes: crate::rules::FileHashes::for_rules(rules.smtp().filter(|r| r.header.smtp)),
             ..Default::default() })
     });
@@ -1502,12 +1508,13 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
     }
     if gap || active && state.parser_error(flow) {
         if gap { counts.smtp_gaps += 1; } else { counts.smtp_errors += 1; }
-        // Detection and transaction allocation precede the verdict.
-        // A drop can prevent both transaction inspection and parser EOF.
-        if state.started {
+        // Count identification before the verdict, even if the
+        // first command failed to allocate a transaction. An inline
+        // drop can prevent all further parser and EOF deliveries.
+        if state.started || state.request_probe == Some(true) {
             flow.detection.count_pending(counts);
-            flow.transactions = state.id as u64 + 1;
         }
+        if state.started { flow.transactions = state.id as u64 + 1; }
         flow.parser_failure(counts, "smtp");
     }
     if state.in_data && state.entity.filename.is_some() {
@@ -2218,6 +2225,21 @@ STARTTLS
         assert!(!state.starttls);
         state.feed(1, b"220 Ready\r\n");
         assert!(state.starttls);
+    }
+
+    #[test]
+    fn zero_transaction_limit_still_allows_the_server_greeting() {
+        for value in ["0", "invalid"] {
+            let settings = Settings::load(&BTreeMap::from([
+                ("app-layer.protocols.smtp.max-tx".into(), value.into())]));
+            let mut state = State { settings, ..Default::default() };
+            state.feed(1, b"220 Ready\r\n");
+            assert!(state.greeted && !state.stopped);
+            state.feed(0, b"HELO example.test\r\n");
+            assert!(state.stopped && !state.started);
+            assert!(!state.failed_before_request());
+            assert_eq!(state.request_probe, Some(true));
+        }
     }
 
     #[test]
