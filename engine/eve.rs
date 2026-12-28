@@ -3443,10 +3443,12 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             if alert.rule.tests_protocol() { alert.flow.detection.metadata(&mut event); }
         }
         if alert.flow.detection.failed_response() { alert.flow.detection.metadata(&mut event); }
-        if alert.flow.ldap_tls && (proto == "ldap" || alert.protocol == Some("ldap")) {
-            event["app_proto_expected"] = json!("tls");
-        } else if alert.flow.ldap_tls && (proto == "tls" || alert.protocol == Some("tls")) {
-            event["app_proto_orig"] = json!("ldap");
+        if let Some(app) = alert.flow.starttls_protocol() {
+            if proto == "tls" || alert.protocol == Some("tls") {
+                event["app_proto_orig"] = json!(app.name());
+            } else if proto == app.name() || alert.protocol == Some(app.name()) {
+                event["app_proto_expected"] = json!("tls");
+            }
         }
         if alert.flow.detection.expecting_websocket() {
             event["app_proto_expected"] = json!("websocket");

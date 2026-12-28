@@ -40,6 +40,7 @@ struct Updates {
     inspected: [bool; 2],
     inspected_before_eof: [bool; 2],
     hook_seen: [bool; 2],
+    policy_accepted: Cell<bool>,
     skipped: Option<usize>,
     logged: bool,
     matches: Vec<(bool, u32, u32)>,
@@ -80,6 +81,7 @@ struct AppLayerStateData {
     inspect_transactions: [bool; 2],
     drained: [bool; 2],
     hold_transition: bool,
+    hold_default: bool,
     updates: crate::hooks::Updates,
     parsed: Option<usize>,
     delivery: crate::hooks::Delivery,
@@ -228,6 +230,8 @@ impl ImapTransaction {
 
     pub fn event(&self, id: u8) -> bool { self.tx_data.0.events.contains(&id) }
 
+    pub(crate) fn policy_accepted(&self) -> &Cell<bool> { &self.tx_data.0.policy_accepted }
+
     pub fn progress(&self) -> [bool; 2] {
         [self.progress_ts == ImapStateProgress::ImapStateComplete, self.complete()]
     }
@@ -289,20 +293,27 @@ impl ImapState {
         })
     }
 
+    pub(crate) fn latest_id(&self) -> Option<usize> {
+        self.tx_id.checked_sub(1).map(|id| id as usize)
+    }
+
     // Inline hooks inspect every delivery while the side is open, then
     // the completion transition once. Keep pipelined transactions distinct.
-    pub fn latest(&self, tx: &ImapTransaction) -> bool { self.tx_id == tx.tx_id }
-
-    pub fn pending(&self, dir: usize) -> impl Iterator<Item = (Option<&ImapTransaction>, Vec<&Pdu>)> {
+    pub fn pending(&self, dir: usize, have_rules: bool) -> impl Iterator<Item = (Option<&ImapTransaction>, Vec<&Pdu>)> {
         let start = self.state_data.first_frame;
         let pdus = &self.state_data.pdus[dir].queue;
+        let mut earlier = false;
         self.transactions.iter().filter_map(move |tx| {
             let data = &tx.tx_data.0;
-            if data.inspected[dir] { return None }
+            // An earlier incomplete transaction holds the inspection
+            // cursor. A default has no saved candidate of its own.
+            if data.inspected[dir] && (have_rules || !earlier) { return None }
+            earlier = true;
             let frames = pdus.iter().filter(|p| p.complete && p.id >= start &&
                 p.tx == Some(tx.tx_id - 1)).collect::<Vec<_>>();
             let updated = if dir == 0 { data.updated_ts } else { data.updated_tc };
-            (updated || !frames.is_empty()).then_some((Some(tx), frames))
+            (updated || !frames.is_empty() || !data.hook_seen[dir] || tx.progress()[dir])
+                .then_some((Some(tx), frames))
         }).chain(pdus.iter().filter(move |p| p.complete && p.id >= start && p.tx.is_none())
             .map(|p| (None, vec![p])))
     }
@@ -556,7 +567,11 @@ impl ImapState {
             // last consumer. An open continuation can then become the
             // most recent command again before the next client line.
             if number.is_some() && !self.state_data.delivery.cleanup && !self.state_data.final_ack { continue }
-            if self.state_data.hold_transition && tx.tx_id == self.tx_id { continue }
+            // A default on the final transaction can end the packet
+            // before the full-inspection flag is set. Keep it available
+            // for a continuation until another transaction supersedes it.
+            if tx.tx_id == self.tx_id && (self.state_data.hold_transition ||
+                    self.state_data.hold_default || tx.policy_accepted().get()) { continue }
             if flow.protocol_switching && self.state_data.pdus[1].queue.iter().any(|p|
                     p.tx == Some(tx.tx_id - 1)) { continue }
             if tx.complete() && (0..2).all(|dir| !self.state_data.inspect_transactions[dir] ||
@@ -589,8 +604,9 @@ pub(crate) fn acknowledge_compress(flow: &mut Flow, packet: &Packet, replay: &Re
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Settings, replay: &Replay,
+pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: Settings, replay: &Replay,
               selected: crate::rules::Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let crate::driver::MessagePacket { packet, reverse, .. } = input;
     let rules = selected.rules;
     if flow.imap.as_ref().is_some_and(|s| s.compressed()) { return Ok(()) }
     let mut state = flow.imap.take().unwrap_or_else(|| {
@@ -617,6 +633,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
     state.state_data.inline = replay.inline;
     state.state_data.inspect_transactions = [false, true].map(|reverse| replay.firewall ||
         replay.detection_enabled && selected.tcp_group(flow.ports[1], reverse));
+    state.state_data.hold_default = input.firewall.is_some_and(|(fw, _, _)| fw.imap_groups.contains(&false));
     state.state_data.first_frame = state.state_data.pdus[dir].next_id(state.state_data.reserve_stream);
     // A passive reset carries no new application ACK. A pending
     // request can still be completed while draining its reply below.
@@ -655,7 +672,18 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
         flow.imap_tls = state.state_data.started_tls;
         // Stop payload inspection on the next packet. The ACK
         // carrying the transition still satisfies wire-size tests.
-        state.state_data.hold_transition = replay.guess_tx;
+        state.state_data.hold_transition = replay.guess_tx || input.firewall.is_some();
+        if let Some((fw, _, _)) = input.firewall {
+            for peer in [true, false] {
+                fw.change_filter(flow, input, peer, counts, output, |flow, end, side, counts, output| {
+                    fw.imap(&state, flow, end, side, counts, output)
+                })?;
+                if peer {
+                    flow.with_protocol_flush(|flow| state.log_transactions(flow, None, reverse, output))?;
+                    output.complete_packet()?;
+                }
+            }
+        }
         flow.with_protocol_flush(|flow| state.inspect(flow, dir, rules, counts, output, None))?;
         output.complete_packet()?;
         if replay.guess_tx && state.transactions.back().is_some_and(|tx| tx.tx_id == state.tx_id) {

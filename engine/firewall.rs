@@ -386,6 +386,7 @@ pub struct Firewall {
     pre_stream: Option<Policy>,
     entries: Vec<Entry>,
     missing_hooks: [Vec<usize>; 2],
+    pub(crate) imap_groups: [bool; 2],
     packet: Policy,
     defaults: BTreeMap<String, Policy>,
     app_alert: Rule,
@@ -666,7 +667,10 @@ impl Decision<'_> {
             flow.alerted = true;
             output.firewall(Event { flow, packet, reverse, number: (!flow.firewall.stream_end).then_some(counts.packets), rule: self.rule,
                 default: self.default, hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
-                protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
+                protocol: if let Some(app) = flow.starttls_protocol().filter(|_| flow.tls.is_none()) { Some(app.name()) }
+                else if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
+                else if flow.smtp.is_some() { Some("smtp") }
+                else if flow.ftp.is_some() { Some("ftp") }
                 else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() ||
                         Protocol::tcp_message(flow.detection.current()) {
                     match flow.detection.current() {
@@ -996,14 +1000,18 @@ impl Firewall {
         // If a stage is unnamed, the reference cannot register that
         // directional packet group. The packet default then applies.
         let mut missing_hooks: [Vec<usize>; 2] = Default::default();
+        let mut imap_groups = [false; 2];
         for (id, entry) in entries.iter().enumerate() {
+            if let Hook::App { protocol: Protocol::Imap, dir, .. } = entry.hook {
+                imap_groups[dir] = true;
+            }
             if let Hook::App { prior: true, protocol, dir, index } = entry.hook {
                 if protocol.names(dir)[..index].contains(&"unknown") {
                     missing_hooks[dir].push(id);
                 }
             }
         }
-        Ok(Self { after_detection, has_pre_flow, pre_stream, entries, missing_hooks, packet, defaults, packet_alert: default_rule("packet", 2201000)?,
+        Ok(Self { after_detection, has_pre_flow, pre_stream, entries, missing_hooks, imap_groups, packet, defaults, packet_alert: default_rule("packet", 2201000)?,
             app_alert: default_rule("app", 2201001)? })
     }
 
@@ -1229,6 +1237,18 @@ impl Firewall {
     pub(crate) fn change_packet<'a>(&self, flow: &mut Flow, input: crate::driver::MessagePacket,
             peer: bool, messages: impl IntoIterator<Item = Message<'a>>, counts: &mut Stats,
             output: &mut impl Sink) -> io::Result<()> {
+        self.change_filter(flow, input, peer, counts, output, |flow, end, reverse, counts, output| {
+            if let Some(state) = flow.http.as_ref().filter(|_| !peer) {
+                self.http(flow, input.packet, reverse, state.pending(usize::from(reverse)), counts, output)
+            } else {
+                self.messages(flow, end, reverse, messages, counts, output)
+            }
+        })
+    }
+
+    pub(crate) fn change_filter<S: Sink>(&self, flow: &mut Flow, input: crate::driver::MessagePacket,
+            peer: bool, counts: &mut Stats, output: &mut S,
+            inspect: impl FnOnce(&mut Flow, &Packet, bool, &mut Stats, &mut S) -> io::Result<bool>) -> io::Result<()> {
         if flow.firewall.blocked { return Ok(()) }
         let crate::driver::MessagePacket { packet, reverse, .. } = input;
         let mut end = *packet;
@@ -1242,11 +1262,7 @@ impl Firewall {
         flow.with_protocol_flush(|flow| {
             if !self.packet(flow, &end, reverse ^ peer, None, counts, output)? &&
                     !flow.firewall.skip_app && !flow.firewall.accepted {
-                if let Some(state) = flow.http.as_ref().filter(|_| !peer) {
-                    self.http(flow, packet, reverse, state.pending(usize::from(reverse)), counts, output)?;
-                } else {
-                    self.messages(flow, &end, reverse ^ peer, messages, counts, output)?;
-                }
+                inspect(flow, &end, reverse ^ peer, counts, output)?;
             }
             output.complete_packet()
         })?;
@@ -1438,17 +1454,20 @@ impl Firewall {
         }
     }
 
-    fn imap(&self, state: &crate::imap::ImapState, flow: &mut Flow, packet: &Packet, reverse: bool,
+    pub(crate) fn imap(&self, state: &crate::imap::ImapState, flow: &mut Flow, packet: &Packet, reverse: bool,
             counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
         let dir = usize::from(reverse);
-        for (tx, frames) in state.pending(dir) {
+        // Only the most recent transaction can close the packet
+        // table, even if it has already passed its hook in this direction.
+        let mut queue = MessageQueue { end: state.latest_id(), ..Default::default() };
+        for (tx, frames) in state.pending(dir, self.imap_groups[dir]) {
             let id = tx.map(|tx| (tx.tx_id - 1) as usize);
-            if id.is_some_and(|id| flow.firewall.hooks().accepted_tx == Some((Protocol::Imap, id))) { continue }
+            if tx.is_some_and(|tx| tx.policy_accepted().get()) { continue }
             let complete = tx.is_some_and(|tx| tx.progress()[dir]);
             for (index, name) in IMAP[dir].iter().enumerate().take(1 + usize::from(complete)) {
                 let mut deferred = false;
                 let mut frame = None;
-                let entry = self.entries.iter().find(|entry| {
+                let entry = self.entries.iter().enumerate().find(|(_, entry)| {
                     let Hook::App { protocol: Protocol::Imap, dir: side, index: step, .. } = entry.hook else { return false };
                     if side != dir || !entry.rule.header.flow_matches(flow, reverse) { return false }
                     deferred |= entry.hook.covers(index + 1);
@@ -1461,25 +1480,16 @@ impl Firewall {
                 });
                 if entry.is_none() && (deferred || tx.is_none()) { continue }
                 let hook = format!("imap:{name}");
-                let (policy, rule) = entry.map_or((&self.defaults[&hook], &self.app_alert), |e| (&e.policy, &e.rule));
-                let decision = Decision { applied: false, policy, rule, hook, tx: id, message: None,
-                    imap: Some(crate::imap::Inspection { tx, frame }), default: entry.is_none() };
-                // Hook accepts are resolved newest transaction first. A successful
-                // final hook terminates the packet verdict, including when the
-                // latest pipelined transaction was already inspected.
-                if !policy.block && policy.scope == Scope::Hook && tx.is_some_and(|t| !state.latest(t)) {
-                    rule.vars.apply(&mut flow.vars);
-                    continue;
-                }
-                if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
-                if policy.scope == Scope::Tx {
-                    flow.firewall.hooks_mut().accepted_tx = id.map(|id| (Protocol::Imap, id));
-                    break;
-                }
-                if policy.scope != Scope::Hook { return Ok(false) }
+                let (rank, policy, rule) = entry.map_or((usize::MAX, &self.defaults[&hook], &self.app_alert),
+                    |(i, entry)| (i + 1, &entry.policy, &entry.rule));
+                rule.vars.apply(&mut flow.vars);
+                queue.decisions.push((rank, Decision { applied: true, policy, rule, hook, tx: id,
+                    message: None, imap: Some(crate::imap::Inspection { tx, frame }), default: entry.is_none() }));
+                if let Some(tx) = tx.filter(|_| policy.scope == Scope::Tx) { tx.policy_accepted().set(true); }
+                if policy.scope != Scope::Hook { break }
             }
         }
-        Ok(false)
+        queue.apply(flow, packet, reverse, counts, output)
     }
 
     /// Advance incomplete transactions at EOF. A policy can still

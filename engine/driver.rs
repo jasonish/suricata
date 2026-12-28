@@ -3280,12 +3280,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 &mut control.hosts, &mut alerts)?;
                         }
                     } else if flow.pop3_tls || flow.imap_tls || flow.pgsql_tls || flow.ldap_tls {
-                        if tls && (!flow.ldap_tls || flow.tls.is_some() || !packet.payload.is_empty()) { crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?; }
+                        if tls && (flow.tls.is_some() || !packet.payload.is_empty() || !inline && !flow.ldap_tls) { crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?; }
                     } else if (probing || flow.pop3.is_some()) && pop3.detect(flow, prefix, *reverse) {
                         blocked_message = crate::pop3::packet(flow.parser_input(), input, &pop3, &replay, rules, &mut counts, output)?;
                     } else if imap.enabled && crate::imap::detect(flow, prefix, *reverse,
                             replay.probes.imap.accepts_midstream(flow, pickup)) {
-                        crate::imap::packet(flow.parser_input(), &packet, *reverse, imap, &replay, selected, &mut counts, output)?;
+                        crate::imap::packet(flow.parser_input(), input, imap, &replay, selected, &mut counts, output)?;
                     } else if smb && (flow.smb.is_some() || (flow.http.is_none() && flow.tls.is_none() &&
                             flow.transactions == 0 && crate::smb::detect(prefix, replay.probes.smb.accepts(flow)))) {
                         blocked_message = crate::smb::packet(flow.parser_input(), input, &replay, selected, &mut counts, output)?;
@@ -3366,6 +3366,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             flow.progress[i].detection_bytes(&flow.progress[1 - i], inline));
                         if changed {
                             flow.session.change_at = Some(visible);
+                            // Retire the negotiation bytes after their
+                            // synthetic alerts and before TLS delivery.
+                            if flow.ldap_tls || flow.pgsql_tls {
+                                if let Some(history) = &mut flow.payloads {
+                                    for (side, stream) in flow.streams.iter().enumerate() {
+                                        if let Some(stream) = stream { history.switch(side, stream.consumed); }
+                                    }
+                                }
+                            }
                         } else if flow.session.change_at != Some(visible) &&
                                 (!flow.detection.started_as_ftp() || flow.tls.is_some()) &&
                                 // A server SETTINGS frame can arrive first in
@@ -3388,7 +3397,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 (flow.connect_pending || flow.tunnel && flow.detection.current() == Application::Http) ||
                                 flow.imap.as_ref().is_some_and(|s| s.compressed()) ||
                                 flow.http2.as_ref().is_some_and(|s| s.upgrade_pending && !s.passive_drop) {
-                            if let Some(fw) = firewall.filter(|_| !changed && flow.ldap_tls && flow.tls.is_none()) {
+                            if let Some(fw) = firewall.filter(|_| !changed && flow.pending_starttls().is_some() && flow.tls.is_none()) {
                                 fw.change_packet(flow, input, true, [], &mut counts, output)?;
                                 fw.change_packet(flow, input, false, [], &mut counts, output)?;
                             }
@@ -3557,7 +3566,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 // A policy on a synthetic packet can block the flow
                 // before the wire packet reaches its packet filter.
-                if !blocked_message && flow.firewall.blocked && (flow.websocket.is_some() || flow.ldap_tls) {
+                if !blocked_message && flow.firewall.blocked && (flow.websocket.is_some() || flow.pending_starttls().is_some()) {
                     flow_drop(output, flow, &packet, *reverse, wire, &mut counts, stream_events)?;
                     blocked_message = true;
                 }
@@ -3674,6 +3683,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         blocked_frame = true;
                         if flow.http2.is_some() {
                             crate::http2::after_firewall(flow, Default::default(), &mut counts, output)?;
+                        }
+                        if flow.imap.is_some() {
+                            crate::imap::after_firewall(flow, *reverse, &[], &mut counts, output)?;
                         }
                         if flow.ftp.is_some() {
                             crate::ftp::after_firewall(flow, *reverse, Default::default(), &mut counts, output)?;

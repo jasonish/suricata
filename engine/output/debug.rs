@@ -106,12 +106,14 @@ impl Dump {
         writeln!(self, "FLOW PKTS TOSRC:   {}", flow.packets[1])?;
         writeln!(self, "FLOW Total Bytes:  {}", flow.bytes.iter().sum::<u64>())?;
         writeln!(self, "FLOW ACTION:       DROP: {}", yes(drop || flow.action == Some(Action::Drop) || flow.passive_drop))?;
+        let compressed = flow.imap.as_ref().is_some_and(|state| state.compressed()) ||
+            flow.protocol_switching && flow.detection.current() == App::Imap && !flow.imap_tls;
         let encrypted = flow.ssh.as_ref().is_some_and(|ssh| ssh.detect_end);
-        let disabled = encrypted || flow.proto == Protocol::Tcp &&
+        let disabled = compressed || encrypted || flow.proto == Protocol::Tcp &&
             (flow.app_error.is_some() || flow.detection.failed());
         // Inspection uses the mask on the next packet. The debug
         // logger already sees the new flow flags on this packet.
-        let skipped = encrypted || flow.skip_payload || flow.quic.as_ref().is_some_and(|q| q.skip_payload) ||
+        let skipped = compressed || encrypted || flow.skip_payload || flow.quic.as_ref().is_some_and(|q| q.skip_payload) ||
             flow.tls.as_ref().is_some_and(|s| s.mask_payload(inspect_encrypted));
         writeln!(self, "FLOW PAYLOAD: {}, APP_LAYER: {}", yes(skipped), yes(disabled))?;
         let id = protocol(match flow.detection.current() {

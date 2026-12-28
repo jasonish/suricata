@@ -194,7 +194,7 @@ def pgsql(programs, root):
               "app-layer-event:pgsql.invalid_length", "app-layer-event:pgsql.too_many_transactions",
               "app-layer-event:pgsql.too_many_responses"]
     samples = [f"pgsql/pgsql-{name}/input.pcap" for name in (
-        "query-keyword-01", "5524", "simple-query-rollback", "copy-data-out")]
+        "query-keyword-01", "5524", "simple-query-rollback", "copy-data-out", "upgrade-tls")]
     samples.append("pgsql/pgsql-events/UnknownMessage.pcap")
     tests = [{0: "pgsql.query; bsize:>0"}, {0: 'pgsql.query; content:"SELECT"'},
              {0: "app-layer-event:pgsql.malformed_request", 2: "app-layer-event:pgsql.malformed_response"}]
@@ -344,10 +344,70 @@ def tls(programs, root):
     check_profiles(programs, directory, cases(), "TLS", options=("--set", "app-layer.protocols.tls.enabled=yes"))
 
 
+def progress_policies(programs, root, app, samples, states):
+    # Interleave explicit rules and defaults. A server response can
+    # update a command that already had one policy pass on the request.
+    default = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook"]\n'
+    header = "accept:hook ip:all any any -> any any (sid:100;)\n"
+
+    def cases():
+        indices = tuple(range(len(states)))
+        for sample in samples:
+            for phases in (*[(i,) for i in indices], indices, ()):
+                source = header + "".join(
+                    f"accept:hook {app}:{states[i]} any any -> any any (alert; sid:{101 + i};)\n"
+                    for i in phases)
+                for config in (default, default.replace('hook"]', 'hook", "alert"]')):
+                    yield sample, (source, config)
+            for action in ("accept:tx", "accept:flow", "drop:flow"):
+                for i in (0, len(states) // 2):
+                    rule = f"{action} {app}:{states[i]} any any -> any any (alert; sid:{101 + i};)\n"
+                    yield sample, (header + rule, default)
+
+    directory = root / app
+    directory.mkdir()
+    check_profiles(programs, directory, cases(), app, options=("--set", f"app-layer.protocols.{app}.enabled=yes"))
+
+
+def imap(programs, root):
+    samples = [
+        "imap-starttls/input.pcap", "imap-compress/input.pcap", "imap-pipelined-responses/input.pcap",
+        "imap-command-grammar/input.pcap", "imap-literals/input.pcap",
+        "firewall/ruletype-firewall-imap-progress/input.pcap",
+    ]
+    states = ("request_in_progress", "request_complete", "response_in_progress", "response_complete")
+    progress_policies(programs, root, "imap", samples, states)
+
+
+def starttls(programs, root):
+    samples = ("imap-starttls/input.pcap", "pgsql/pgsql-upgrade-tls/input.pcap")
+    default = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook"]\n'
+
+    def cases():
+        for sample in samples:
+            for config in (default, default.replace('hook"]', 'hook", "alert"]')):
+                # Packet-only alerts expose the expected protocol on
+                # the old parser and the original protocol on the new one.
+                yield sample, ("accept:hook ip:all any any -> any any (alert; sid:100;)\n", config)
+                for phase in ("started", "hello", "cert", "data", "finished"):
+                    rules = "accept:hook ip:all any any -> any any (sid:100;)\n"
+                    for sid, direction in enumerate(("client", "server"), 101):
+                        rules += f"accept:hook tls:{direction}_{phase} any any -> any any (alert; sid:{sid};)\n"
+                    yield sample, (rules, config)
+
+    options = tuple(arg for app in ("tls", "imap", "pgsql")
+                    for arg in ("--set", f"app-layer.protocols.{app}.enabled=yes"))
+    directory = root / "starttls"
+    directory.mkdir()
+    check_profiles(programs, directory, cases(), "StartTLS", options=options)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    imap(programs, root)
+    starttls(programs, root)
     tls(programs, root)
     ldap(programs, root)
     websocket(programs, root)

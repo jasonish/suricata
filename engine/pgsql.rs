@@ -469,7 +469,8 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: Se
             Some(std::mem::take(&mut state.pending[dir]))
         } else { None };
         let updated = !replay.inline || delivered || state.firewall && packet.header[13] & 4 != 0;
-        if let Some((fw, _, wire)) = input.firewall.filter(|_| updated && !state.transactions.is_empty()) {
+        let upgrading = state.state_progress == PgsqlStateProgress::Finished;
+        if let Some((fw, _, wire)) = input.firewall.filter(|_| !upgrading && updated && !state.transactions.is_empty()) {
             flow.pgsql = Some(state);
             blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
             state = flow.pgsql.take().unwrap();
@@ -480,10 +481,24 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: Se
             blocked = blocked || fw.messages(flow, packet, reverse, messages, counts, output)?;
         }
         let rules = if blocked { &[][..] } else { rules };
-        if state.state_progress == PgsqlStateProgress::Finished {
+        if upgrading {
             // The next parser will own the deferred counter slot.
             flow.detection.count_pending(counts);
             flow.pgsql_tls = true;
+            if let Some((fw, _, _)) = input.firewall {
+                // The SSL negotiation is logged by the first flush,
+                // before the response hooks on the second flush.
+                for side in [1 - dir, dir] {
+                    let messages = state.transactions.iter()
+                        .filter(|tx| !tx.hook_done[side] && !tx.incomplete_error())
+                        .map(crate::firewall::Message::Pgsql);
+                    fw.change_packet(flow, input, side != dir, messages, counts, output)?;
+                    if side != dir {
+                        state.log(flow, None, true, output)?;
+                        output.complete_packet()?;
+                    }
+                }
+            }
             state.inspect(flow, dir, None, rules, counts, output)?;
             flow.transactions = 0;
             return Ok(blocked);
