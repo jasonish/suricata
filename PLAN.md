@@ -247,6 +247,12 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Retry HTTP uploads at the next body chunk
+
+- v2688 separates the inspected length from the current file and
+  releases upload reservations after logging. The PUT matrix matches
+  at 129 settings including two failed opens in the same transaction.
+
 ### 2026-12-27 · Keep an HTTP file after an append error
 
 - v2686 distinguishes a refused file stream from a failed append. Log

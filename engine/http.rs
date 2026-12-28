@@ -472,16 +472,18 @@ impl<'a> Event<'a> {
         let limit = (body_limit as u64).saturating_add(if reverse { tx.response_file_gaps() } else { 0 });
         // Forced output alone cannot extend the file past the configured
         // limit. Only a storage rule can request the extra body bytes.
-        let clipped = size > limit && file_sids.is_empty() && !tx.selected_file(reverse);
+        let separate = tx.separate_file(reverse);
+        let clipped = !separate && size > limit && file_sids.is_empty() && !tx.selected_file(reverse);
+        let stopped = separate && tx.past_body_limit(reverse, body_limit) && !tx.selected_file(reverse);
         // Timeout alerts are emitted after the final file callback.
         // An incomplete entity can no longer receive any more data.
-        let truncated = file || self.number.is_none() ||
+        let truncated = stopped || file || self.number.is_none() ||
             (clipped && (!matches.is_empty() || tx.past_body_limit(reverse, body_limit))) ||
             (gaps && (complete || tx.past_body_limit(reverse, body_limit)));
         let size = if clipped { limit } else { size };
         // A compressed entity can cross the body limit in the
         // final callback, after its entire message was delivered.
-        let complete = complete && !gaps && (!clipped ||
+        let complete = complete && !gaps && !stopped && (!clipped ||
             !tx.past_body_limit(reverse, body_limit));
         Entity { size, matches, complete, gaps, clipped, truncated }
     }
@@ -491,7 +493,7 @@ impl<'a> Event<'a> {
     pub fn file_data(&self) -> Option<&'a [u8]> {
         if let Some(part) = self.part { return Some(part.data) }
         let data = self.tx.file_data(self.reverse)?;
-        if !self.file_sids.is_empty() { return Some(data) }
+        if !self.file_sids.is_empty() || self.tx.separate_file(self.reverse) { return Some(data) }
         Some(&data[..data.len().min(self.flow.http_limits[usize::from(self.reverse)])])
     }
 
@@ -1681,8 +1683,10 @@ impl State {
                     if upload_done { self.next_upload = id + 1; }
                 }
             }
+            let release_upload = self.next_upload <= id && upload_done &&
+                tx.request_length() > 0 && upload_method(tx) && !tx.upload_reported();
             if self.next_upload <= id && upload_done {
-                if tx.request_length() > 0 && upload_method(tx) {
+                if release_upload {
                     if !deferred {
                         queue.files.push((id, false, std::mem::take(&mut file_sids[0])));
                     } else {
@@ -1690,7 +1694,9 @@ impl State {
                             file_sids: &file_sids[0], file_expired: false, stored: None, whole: None, payload: None, wire: None }.emit_file(output, counts)?;
                     }
                 }
-                self.next_upload = id + 1;
+                if !upload_error || !tx.retry_upload() || request == HtpRequestProgress::COMPLETE || closing {
+                    self.next_upload = id + 1;
+                }
             } else if !file_sids[0].is_empty() {
                 self.upload_sids.insert(id, std::mem::take(&mut file_sids[0]));
             }
@@ -1773,8 +1779,8 @@ impl State {
                     queue.http_transactions.push((id, packet.is_some_and(|(_, reverse, _)| reverse)));
                 }
             }
-            if failed { self.parser.release_failed_file(id, true); }
-            if upload_error { self.parser.release_failed_file(id, false); }
+            if failed { self.parser.release_file(id, true); }
+            if release_upload { self.parser.release_file(id, false); }
         }
         Ok(())
     }

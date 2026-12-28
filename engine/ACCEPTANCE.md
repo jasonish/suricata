@@ -5236,3 +5236,19 @@ fileinfo, packet number, timestamp, direction and transaction ID.
 The earlier range suite, 5,144 tests and strict Clippy passed. Separate
 PUT cases can retry a failed open at the next chunk. Range memory is
 still reserved too late during a split response under pressure.
+
+### Retry HTTP uploads at the next body chunk · 2026-12-27
+
+A PUT split into 5,200-byte packets at a 5,000-byte HTTP cap yields
+two ERROR files of 5,104 and 5,200 bytes and a CLOSED file of 1,796
+bytes. Compare each record against C. Keep failed appends on an already
+open file terminal. Only the upload handler retries failed opens. The
+next file starts at the new callback offset. Bytes already delivered
+to the file handler still contribute to its size if inspection failed
+to reserve a chunk. The successful file buffer can be released before
+the response arrives.
+
+v2688 passed 129 PUT and 117 GET settings, earlier range checks,
+5,145 unit tests and strict Clippy. The v2687 passive and simulated
+inline 1,829-input surveys changed only queue statistics, uptime and
+the order of IKE payload names compared with v2684.

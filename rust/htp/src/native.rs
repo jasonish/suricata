@@ -451,12 +451,12 @@ impl Session {
         }
     }
 
-    /// Release a failed file buffer once the directional file logger
+    /// Release a file buffer once the directional file logger
     /// has seen it. Keep the terminal state for other consumers.
     #[cfg(feature = "native-only")]
-    pub fn release_failed_file(&mut self, id: usize, response: bool) {
+    pub fn release_file(&mut self, id: usize, response: bool) {
         if let Some(memory) = self.0.tx_mut(id).and_then(|tx| tx.memory.as_mut()) {
-            memory.release_failed_file(usize::from(response));
+            memory.release_file(usize::from(response));
         }
     }
 
@@ -673,7 +673,9 @@ impl Transaction {
             if !self.cfg.store_bodies { return }
         }
         if let Some(memory) = &mut self.memory {
-            if !memory.body(dir, self.body_prefix[dir].len(), data.len(), self.file_omitted[dir].is_some()) {
+            let offset = self.last_body_start[dir];
+            if !data.is_empty() { self.last_body_start[dir] = memory.inspected[dir]; }
+            if !memory.body(dir, offset, data.len(), self.file_omitted[dir].is_some()) {
                 self.contiguous[dir].get_or_insert(self.body_prefix[dir].len());
                 self.overflow[dir] = true;
                 return
@@ -725,7 +727,9 @@ impl<'a> View<'a> {
     /// Logical file size, excluding bytes discarded before a storage rule matched.
     pub fn file_length(self, response: bool) -> u64 {
         if let Some(file) = self.1.filter(|_| response) { return file.len() as u64 }
-        if let Some(end) = self.failed_at(response) { return end as u64 }
+        if let Some(file) = self.file(response) {
+            if file.error || self.separate_file(response) { return file.size as u64 }
+        }
         let size = if response {
             // The file callback sees decoded bytes and gaps admitted
             // under the remaining depth. A gap can stop decompression,
@@ -735,14 +739,32 @@ impl<'a> View<'a> {
         size.saturating_sub(self.0.file_omitted[usize::from(response)].unwrap_or(0))
     }
 
-    fn failed_at(self, response: bool) -> Option<usize> {
-        let end = self.0.memory.as_ref()?.failed_at[usize::from(response)];
-        (end != 0).then_some(end)
+    fn file(self, response: bool) -> Option<&'a memory::File> {
+        Some(&self.0.memory.as_ref()?.files[usize::from(response)])
+    }
+
+    /// A new upload can start after a failed open. A file handler
+    /// can also accept more data than body inspection under pressure.
+    pub fn separate_file(self, response: bool) -> bool {
+        let Some(m) = &self.0.memory else { return false };
+        let dir = usize::from(response);
+        let file = &m.files[dir];
+        file.start != 0 || file.size > m.inspected[dir]
+    }
+
+    /// The next request chunk can start a new file for this transaction.
+    pub fn retry_upload(self) -> bool {
+        self.file(false).is_some_and(|file| file.retry)
+    }
+
+    /// The failed upload has already reached the file logger.
+    pub fn upload_reported(self) -> bool {
+        self.file(false).is_some_and(memory::File::reported)
     }
 
     /// A file opened successfully but a later append exceeded the budget.
     pub fn file_error(self, response: bool) -> bool {
-        self.failed_at(response).is_some()
+        self.file(response).is_some_and(|file| file.error)
     }
 
     /// An interrupted stream may have reached parser EOF with an open file.
@@ -762,7 +784,7 @@ impl<'a> View<'a> {
 
     /// Was the file stream admitted under the shared HTTP budget?
     pub fn file_available(self, response: bool) -> bool {
-        !self.0.memory.as_ref().is_some_and(|m| m.file_lost[usize::from(response)])
+        !self.file(response).is_some_and(|file| file.lost)
     }
 
     /// Captured bytes only. Omit an object if it exceeded the retention cap.
@@ -771,6 +793,11 @@ impl<'a> View<'a> {
         if !self.file_available(response) || self.file_error(response) { return None }
         let dir = usize::from(response);
         let bytes = &self.0.body_prefix[dir];
+        if self.separate_file(response) {
+            if self.0.overflow[dir] { return None }
+            let file = self.file(response)?;
+            return bytes.get(file.start..file.start.checked_add(file.size)?)
+        }
         // A wholly missing body still represents an opened file. It has
         // a logical size and gaps, but the stored object contains no bytes.
         (!self.0.overflow[dir] && (!bytes.is_empty() || self.has_gap(response))).then_some(bytes)

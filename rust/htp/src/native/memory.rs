@@ -164,8 +164,49 @@ impl Connection {
             self.refused = true;
             return None
         };
-        Some(Box::new(Transfer { charge, limits: self.limits, body: [0; 2],
-            file: [0; 2], failed_at: [0; 2], response_file_gaps: 0, headers_lost: [false; 2], file_lost: [false; 2] }))
+        Some(Box::new(Transfer {
+            charge, limits: self.limits, body: [0; 2], inspected: [0; 2],
+            files: Default::default(), response_file_gaps: 0, headers_lost: [false; 2],
+        }))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct File {
+    allocated: usize,
+    pub(super) start: usize,
+    pub(super) size: usize,
+    pub(super) lost: bool,
+    pub(super) error: bool,
+    pub(super) retry: bool,
+}
+
+impl File {
+    fn append(&mut self, charge: &mut Charge, len: usize, upload: bool) -> bool {
+        if self.lost || self.error || (self.allocated == 0 && self.size > 0) { return false }
+        let opening = self.allocated == 0;
+        if opening {
+            if !charge.add(STREAM + PAGE) {
+                self.lost = true;
+                self.retry = upload;
+                return false
+            }
+            self.allocated = STREAM + PAGE;
+        }
+        // FileAppendData counts this write before growing the buffer.
+        self.size = self.size.saturating_add(len);
+        if let Some(size) = charge.stream(self.allocated, self.size, 0) {
+            self.allocated = size;
+            true
+        } else {
+            self.error = true;
+            self.retry = opening && upload;
+            false
+        }
+    }
+
+    pub(super) fn reported(&self) -> bool {
+        self.error && self.allocated == 0
     }
 }
 
@@ -173,11 +214,10 @@ pub(crate) struct Transfer {
     charge: Charge,
     limits: [usize; 2],
     body: [usize; 2],
-    file: [usize; 2],
-    pub(super) failed_at: [usize; 2],
+    pub(super) inspected: [usize; 2],
+    pub(super) files: [File; 2],
     pub(super) response_file_gaps: u64,
     pub(super) headers_lost: [bool; 2],
-    pub(super) file_lost: [bool; 2],
 }
 
 impl Transfer {
@@ -192,31 +232,23 @@ impl Transfer {
         if len != 0 && !self.charge.add(len) { self.headers_lost[dir] = true; }
     }
 
-    pub(super) fn body(&mut self, dir: usize, start: usize, len: usize, selected: bool) -> bool {
+    pub(super) fn body(&mut self, dir: usize, offset: usize, len: usize, selected: bool) -> bool {
         let limit = if selected { usize::MAX } else { self.limits[dir] };
+        // Only bytes accepted for body inspection consume its depth.
+        // A file can still accept the same write after a chunk refusal.
+        let start = self.inspected[dir];
         let len = len.min(limit.saturating_sub(start));
         if len == 0 { return true }
         let end = start.saturating_add(len);
-        // Body inspection and file tracking each request a stream. File
-        // tracking can still succeed if the extra body chunk did not fit.
         let inspect = self.append_body(dir, end);
-        if !self.file_lost[dir] && self.failed_at[dir] == 0 {
-            if self.file[dir] == 0 {
-                if !self.charge.add(STREAM + PAGE) {
-                    self.file_lost[dir] = true;
-                    return inspect
-                }
-                self.file[dir] = STREAM + PAGE;
-            }
-            if let Some(size) = self.charge.stream(self.file[dir], end, 0) {
-                self.file[dir] = size;
-            } else {
-                // Opening the stream succeeded. FileAppendData counts
-                // this write before trying to grow the buffer.
-                self.failed_at[dir] = end;
-            }
+        if inspect { self.inspected[dir] = end; }
+        let file = &mut self.files[dir];
+        // The upload handler retries the open on a later chunk. The
+        // response handler only attempts to open its file once.
+        if file.retry && (file.lost || file.reported()) {
+            *file = File { start: offset, ..File::default() };
         }
-        inspect || (!self.file_lost[dir] && self.failed_at[dir] == 0)
+        file.append(&mut self.charge, len, dir == 0) || inspect
     }
 
     fn append_body(&mut self, dir: usize, end: usize) -> bool {
@@ -236,14 +268,13 @@ impl Transfer {
         }
     }
 
-    pub(super) fn release_failed_file(&mut self, dir: usize) {
-        if self.failed_at[dir] == 0 { return }
-        let bytes = std::mem::take(&mut self.file[dir]);
+    pub(super) fn release_file(&mut self, dir: usize) {
+        let bytes = std::mem::take(&mut self.files[dir].allocated);
         if bytes != 0 { self.charge.release(bytes); }
     }
 
     pub(super) fn response_capacity(&self) -> usize {
-        self.file[1].saturating_sub(STREAM)
+        self.files[1].allocated.saturating_sub(STREAM)
     }
 }
 
@@ -288,11 +319,36 @@ mod tests {
         assert_eq!(tx.file_length(true), (PAGE + 1) as u64);
         assert_eq!(tx.file_data(true), None);
         assert_eq!(budget.stats(), (cap, cap, 1));
-        session.release_failed_file(0, true);
-        session.release_failed_file(0, true);
+        session.release_file(0, true);
+        session.release_file(0, true);
         assert_eq!(budget.stats().0, cap - stream);
         session.feed(true, &[3]);
         assert_eq!(session.get(0).unwrap().file_length(true), (PAGE + 1) as u64);
+        drop(session);
+        assert_eq!(budget.stats().0, 0);
+    }
+
+    #[test]
+    fn retried_put_starts_at_the_next_chunk() {
+        let budget = Budget::new(0);
+        let mut session = Session::new("127.0.0.1:12345".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        assert!(budget.attach(&mut session, [4 * PAGE; 2]));
+        session.feed(false, b"PUT /file HTTP/1.1\r\nHost: sample.local\r\nContent-Length: 4100\r\n\r\n");
+        let base = budget.stats().0;
+        budget.set_limit(base + 2 * STREAM + 3 * PAGE + CHUNK).unwrap();
+        session.feed(false, &vec![1; 2 * PAGE]);
+        let tx = session.get(0).unwrap();
+        assert!(tx.retry_upload() && tx.file_error(false));
+        assert_eq!(tx.file_length(false), 4096);
+        session.release_file(0, false);
+        assert!(session.get(0).unwrap().upload_reported());
+        budget.set_limit(0).unwrap();
+        session.feed(false, b"tail");
+        let tx = session.get(0).unwrap();
+        assert_eq!(tx.request_length(), 4100);
+        assert!(tx.file_complete(false) && !tx.retry_upload());
+        assert_eq!(tx.file_length(false), 4);
+        assert_eq!(tx.file_data(false), Some(b"tail".as_slice()));
         drop(session);
         assert_eq!(budget.stats().0, 0);
     }

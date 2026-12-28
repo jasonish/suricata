@@ -375,6 +375,19 @@ def streamed_download(path, total, chunk, start=None):
         write_stream(out, 0, 80, frames)
 
 
+def streamed_upload(path, total, chunk):
+    request = (f"PUT /large.txt HTTP/1.1\r\nHost: sample.local\r\nContent-Type: text/plain\r\n"
+               f"Content-Length: {total}\r\n\r\n").encode() + b"x" * total
+    frames = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
+    for offset in range(0, len(request), chunk):
+        frames.extend([(0, 24, request[offset:offset + chunk]), (1, 16, b"")])
+    frames.extend([(1, 24, b"HTTP/1.1 204 No Content\r\n\r\n"), (0, 16, b""),
+                   (1, 17, b""), (0, 17, b""), (1, 16, b"")])
+    with path.open("wb") as out:
+        out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+        write_stream(out, 0, 80, frames)
+
+
 def stream_growth(reference, rust):
     cases = [(12100, chunk, 0, depth) for chunk in (600, 1400, 4600, 14000)
              for depth in (6000, 7100, 9999, 12100, 0)]
@@ -398,16 +411,19 @@ def file_outcomes(root, name):
             for e in events if e["event_type"] == "fileinfo"]
 
 
-def file_pressure(reference, rust):
+def file_pressure(reference, rust, direction, fixture):
     count = 0
     states = set()
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
         root = Path(work)
         range_config(root)
         for chunk in (600, 1400, 5200):
-            streamed_download(root / "sample.pcap", 12100, chunk)
-            for cap in range(1000, 20001, 500):
-                opts = f"libhtp.default-config.response-body-limit=6000 memcap={cap}"
+            fixture(root / "sample.pcap", 12100, chunk)
+            caps = list(range(1000, 20001, 500))
+            if direction == "request":
+                caps.extend((14920, 14940, 14960, 15050))
+            for cap in caps:
+                opts = f"libhtp.default-config.{direction}-body-limit=6000 memcap={cap}"
                 label = f"{chunk}-{cap}"
                 a = accounting(reference, root, "ref-" + label, opts)
                 b = accounting(rust, root, "native-" + label, opts)
@@ -416,9 +432,12 @@ def file_pressure(reference, rust):
                 right = file_outcomes(root, "native-" + label)
                 assert left == right, (label, left, right)
                 states.add(left[0][-1]["state"] if left else None)
+                if direction == "request" and chunk == 5200 and cap == 5000:
+                    assert [(event[-1]["state"], event[-1]["size"]) for event in left] == [
+                        ("ERROR", 5104), ("ERROR", 5200), ("CLOSED", 1796)], left
                 count += 1
     assert {None, "ERROR", "TRUNCATED"} <= states, states
-    print(f"Matched {count} HTTP file records and counters under memory pressure")
+    print(f"Matched {count} HTTP {direction} file cases and counters under memory pressure")
 
 
 def idle_expiry(reference, rust):
@@ -467,7 +486,8 @@ def main(reference, rust):
     inspect_ranges(reference, rust, config)
     range_limits(reference, rust)
     stream_growth(reference, rust)
-    file_pressure(reference, rust)
+    file_pressure(reference, rust, "response", streamed_download)
+    file_pressure(reference, rust, "request", streamed_upload)
     idle_expiry(reference, rust)
     total = 0
     for name, count, size in [("http2-range", 6, 69), ("http-range-file", 16, 146515),
