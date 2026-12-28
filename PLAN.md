@@ -247,6 +247,13 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Apply actions to raw application payloads
+
+- v2696 shares stream and packet verdicts, thresholds and alert ordering
+  for raw application content. FTP expectations no longer identify
+  packets before protocol detection. The 1,390 stream action checks
+  matched C. FTP file and command actions are checked separately.
+
 ### 2026-12-27 · Account for live HTTP range writes
 
 - v2691 reserves a range while a response is in flight. The body and

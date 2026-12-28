@@ -2579,7 +2579,7 @@ impl Rule {
             rule.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_) |
                 Condition::Size(_) | Condition::Content(Content { buffer: Buffer::Payload, .. })));
         if rule.app_payload {
-            ensure!(action == Action::Alert, "unsupported raw application action");
+            ensure!(rule.reject.is_none(), "unsupported raw application action");
         }
         // Firewall application hooks carry the phase separately from
         // the rule body, even for hooks with no additional predicates.
@@ -5205,8 +5205,10 @@ impl Rule {
                 self.header.protocols.iter().all(|test| test.resolve(&flow.detection, reverse, dns.map(|m| crate::app_proto::App::dns(m.kind)), false))) { return false }
         if self.vars.reads_flow() && !tracked.is_some_and(|(flow, _)| self.matches_variables(flow)) { return false }
         if !self.header.sizes.is_empty() && !tracked.is_some_and(|(f, _)| self.header.sizes_match(f)) { return false }
+        // An FTP expectation can attach before a passive ACK exposes
+        // the first file bytes. It does not yet identify the packet.
         if self.app_payload && !tracked.is_some_and(|(f, _)| self.payload_protocol_matches(f) &&
-                (self.header.transfer || self.header.http || f.detection.name().is_some())) { return false }
+                (self.header.http || f.detection.name().is_some())) { return false }
         let smtp_packet = self.smtp_packet();
         if smtp_packet {
             if !tracked.is_some_and(|(f, _)| f.detection.name() == Some("smtp")) { return false }

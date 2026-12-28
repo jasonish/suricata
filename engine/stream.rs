@@ -1019,30 +1019,25 @@ impl RawView<'_> {
                 // ACK may carry no packet payload of its own.
                 rule.capture_packet(Some(&mut flow.vars), bytes, &mut packet);
                 matched.push(index);
-                if rule.app_payload {
-                    if !rule.application_alert(flow, dir == 1, counts) { continue }
-                } else {
-                    // As on packets, silent and thresholded matches can
-                    // publish flowbits for later rules in this delivery.
-                    let decision = rule.application_decision(flow, dir == 1, counts);
-                    if decision == crate::threshold::Decision::Skip { continue }
-                    rule.vars.apply(&mut flow.vars);
-                    // Even a suppressed drop affects the packet. A pass
-                    // can be silent and still stop later signatures.
-                    if !rule.application_action(None, flow, counts, decision) || rule.noalert { continue }
-                    flow.alerted = true;
-                }
+                // Application headers select the payload to inspect.
+                // These are raw stream matches, including when an ACK
+                // first exposes bytes from an earlier packet.
+                let decision = rule.application_decision(flow, dir == 1, counts);
+                if decision == crate::threshold::Decision::Skip { continue }
+                rule.vars.apply(&mut flow.vars);
+                // Even a suppressed drop affects the packet. A pass
+                // can be silent and still stop later signatures.
+                if !rule.application_action(None, flow, counts, decision) || rule.noalert { continue }
+                flow.alerted = true;
                 flow.bypass_pending |= number.is_some() && rule.bypass;
                 if number.is_some() && !rule.tags.is_empty() { flow.pending_tags.push(index); }
-                if !rule.app_payload {
-                    // Wire-triggered hits compete for the same queue and
-                    // keep the same signature order as packet matches.
-                    if let Some(queue) = alerts.as_deref_mut() {
-                        queue.raw(index, counts);
-                        continue
-                    }
-                    counts.alerts += 1;
+                // Wire-triggered hits compete for the same queue and
+                // keep the same signature order as packet matches.
+                if let Some(queue) = alerts.as_deref_mut() {
+                    queue.raw(index, counts);
+                    continue
                 }
+                counts.alerts += 1;
                 if let Some(http) = &mut flow.http {
                     http.record_guess(Some(dir == 1));
                 }

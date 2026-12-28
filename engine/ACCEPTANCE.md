@@ -5278,3 +5278,19 @@ and zero in the initial C baseline. In 40 more C replays per mode,
 10 in each matched the Rust tuple of session and segment cache hits,
 manager retirements, retirements needing work and worker retirements.
 The C manager can also retire the flow after all five sessions start.
+
+### Apply actions to raw application payloads · 2026-12-27
+
+v2696 used the Linux x86_64 nonsanitized 1699232e2e reference with
+SV 4419875ec. The raw scan now queues application-qualified content
+with other stream matches. Keep packet scope, silent drops and rate
+changes independent of whether an alert is emitted. An FTP data
+expectation can exist before the first acknowledged file byte.
+
+check_stream_actions.py compared 1,390 passive and simulated IPS
+runs including FTP control and data, SMTP, SMB, TLS and HTTP. All
+15,432 ordered records, 124 suppressed alerts, detection counters and
+IPS decisions matched. The optimized build passed 285 selected SV
+cases including protocol and stream counter comparisons. Cargo ran
+5,147 tests and Clippy passed with warnings denied. These checks use
+offline decisions and do not test active responses.

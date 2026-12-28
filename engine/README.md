@@ -2895,7 +2895,11 @@ compares stream-only alerts, mixed packet and stream signatures, and the
 same size predicate without a raw stream group. The second checks both
 implicit and explicit stream rules with a matching companion rule or
 an independent packet rule, including pass, drop, suppression, rate
-overrides and packet scope. Both run passive and simulated IPS replays.
+overrides and packet scope. It includes raw FTP, FTP data, SMTP, SMB and
+TLS payloads plus packet size tests on those protocols and HTTP. An FTP
+expectation alone does not authorize a match. In passive mode a later
+ACK can be the first packet to establish the application protocol.
+Both scripts run passive and simulated IPS replays.
 
 ACKs advance the opposite stream in passive mode. Parsers notify raw
 inspection after a complete message, subject to protocol-specific rules

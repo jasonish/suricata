@@ -105,3 +105,21 @@ fn apply_drop() {
     assert_eq!(result.rule_actions, (1, 0));
     assert_eq!(result.packet_actions, [(true, None)]);
 }
+
+#[test]
+fn raw_application_actions_respect_scope_and_suppression() {
+    let frames = super::tcp_exchange(21, &[
+        (true, b"220 FTP ready\r\n"), (false, b"QUIT\r\n"), (true, b"221 Bye\r\n"),
+    ]);
+    for (action, option, verdict, visible) in [
+        ("drop", "", Some(crate::rules::Action::Drop), true),
+        ("drop:packet", "", None, true),
+        ("drop", "noalert;", Some(crate::rules::Action::Drop), false),
+        ("pass", "", Some(crate::rules::Action::Pass), false),
+    ] {
+        let rule = format!(r#"{action} ftp any any -> any any (content:"QUIT"; {option} sid:1;)"#);
+        let result = super::replay_stats(101, &frames, &[&rule], true);
+        assert_eq!(result.actions, [verdict], "{rule}");
+        assert_eq!(result.sids, if visible { vec![1] } else { vec![] }, "{rule}");
+    }
+}
