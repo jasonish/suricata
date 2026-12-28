@@ -6411,3 +6411,27 @@ tcp_pickup,stream_logging}.log.
   record, tracked separately in the next depth follow-up. See target/
   tx3133-transaction_hooks.log, paired3139.log, enc3139-*.log and
   deps3139-*.log.
+
+### CONNECT allocation counters and TCP inspection at depth · 2026-12-28
+
+- Linux reference and SV revisions are unchanged. v3144 reproduced
+  the full application window and pool checks after fcd0fc29af. The
+  configured depth is an intentional end of input, so the missing-tail
+  test no longer suppresses the final HTTP log at that boundary. An
+  earlier base64 pressure case with a different flow retirement reason
+  matched in six repeat pairs. See target/seg3144-segment_pool.log
+  and target/upgrade3144-*.log.
+- v3152 (70da12d255 and ff399dcb53) passed 5,213 Cargo tests, including
+  4,427 in the engine, and Clippy with warnings denied. The 25 focused
+  SV group runs passed 1,646 tests in aggregate with zero skips or
+  failures. The groups can overlap. See target/regroup3152.log.
+- target/seg3152-segment_pool.log matched 201 pool and 2,542 application
+  window pairs with 1,314,520 records. target/up3152-encryption_modes.log
+  matched 4,440 profiles with 622,141 EVE records. These include 544
+  stream trace profiles (29,300 records) and 144 CONNECT profiles
+  (528,025 records). All 144 check separate TCP pool and cache
+  counters, superseding the total-only comparison on this input.
+- Enabling the optional all-packet TCP trace on seven more CONNECT
+  profiles reproduced differences in probe flags, retained buffers and
+  synthetic packet accounting. Their final counters matched. This
+  diagnostic extension is separate from the 144 profiles above.

@@ -250,6 +250,19 @@ See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · CONNECT allocation counters and TCP inspection at depth
+
+- `fcd0fc29af` retains the final HTTP record at the 8 KiB cap.
+  `81e6dae55b` and `331184ad6a` preserve raw windows across HTTP
+  upgrades and cover 160 more stream trace profiles.
+- `70da12d255` schedules raw inspection from wire ACKs across gaps,
+  handles a late FIN/ACK and ends forced scans with the tunnel probe.
+  `ff399dcb53` checks the pool and cache separately for all 144 CONNECT
+  profiles. v3152 passed 5,213 tests, Clippy, 4,440 encryption profiles,
+  201 pool checks and 2,542 application windows. See the
+  [comparison record](engine/ACCEPTANCE.md). Additional optional
+  `stream_tcp` diagnostics on the large CONNECT input still differ.
+
 ### 2026-12-28 · Rust checkout without the duplicate C application
 
 - 28b2313940 stages the four source probes for SV from the main revision
