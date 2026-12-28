@@ -1121,6 +1121,13 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   candidates only. In a pipeline the last transaction controls whether
   a hook can end packet inspection. Resolve actions in parser order,
   then order alerts by signature and descending transaction ID.
+  HTTP/2 has independent global and stream hooks. Each direction
+  tracks its inspected prefix and any partial auto-accept matches.
+  A completed stream can retire ahead of an earlier open stream.
+  Inspect DoH2 rules before outer HTTP/2 rules on the same transaction.
+  A DNS condition sees the message in its own direction. Check
+  multiplexing, duplicate hooks, queue limits, GET and POST in
+  `check_transaction_hooks.py`.
   DNP3 transactions can receive a default verdict without completing
   inspection. Count them against `max-tx` after releasing the logged
   bodies. Report parser events on the fragment where they occurred.

@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at e5dfbbb431. The clean 2e619556f3 build passed 5,181 unit tests and 3,375 schema-validated SV cases with 96 skips. Of 170 strict record differences, 62 remain after projection. Four of 2,399 application counter trees differed on repeated SIP replays. The same fields vary between C runs. See engine/ACCEPTANCE.md for the repeat survey, deployment checks and remaining differences. |
+| Last result | Both builds passed 3,073 paired SV cases at e5dfbbb431. The clean bbd42e3967 build passed 5,186 unit tests and 3,375 schema-validated SV cases with 96 skips. Of 169 strict record differences, 59 remain after projection. Four of 2,399 application counter trees differed on repeated SIP replays. The same fields vary between C runs. See engine/ACCEPTANCE.md for the repeat survey, deployment checks and remaining differences. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -247,6 +247,19 @@ complete comparison used `~/scratch/p2946.4USxW6/s/r/target/compare.3WOvBvVM/`.
 See `target/paired2946.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-28 · Replay HTTP/2 policies and refresh the stock comparison
+
+- Clean v2985 at `bbd42e3967` passed both bare Cargo commands, 5,186
+  tests, packaging, client checks, native audit and the stock SV survey.
+  See engine/COMPATIBILITY.md for the 59 residual cases and repeat runs.
+- `30311ce076` and `369cd5b0ac` track concurrent streams, order
+  global and stream alerts, enforce the alert limit and handle early
+  acceptance on mixed HTTP/2 and DoH2 policies. The 634 permanent profiles
+  matched 67,137 EVE records, counters and 701,854,443 text log bytes.
+  Passed 1,248 selected SV cases, 5,186 unit tests and strict Clippy.
+- Next compare hook declarations with protocol-specific conditions and
+  test the resulting policies with positive and negative body matches.
 
 ### 2026-12-28 · Compare protocol changes, inspection and timeout policies
 

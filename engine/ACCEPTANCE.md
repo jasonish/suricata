@@ -6146,3 +6146,41 @@ when the filter was combined with default application policies.
   v2984 passed 5,186 unit tests and strict Clippy. The 978 selected
   SV cases passed, including the dedicated RDP comparison without
   final statistics. See `target/regroup2984.log`.
+
+### Replay HTTP/2 policies and refresh the stock comparison · 2026-12-28
+
+- Clean distribution v2985 used `bbd42e3967`, reference `1699232e2e`
+  and SV `4419875ec` on the Linux x86-64 host in COMPATIBILITY.md.
+  See target/clean2985.log, target/release2985.log and
+  target/stock2985rust.log. Under ~/scratch/dist2985.Fplx2C/s/r/target
+  the source, installation and stock trees are source.8CwYVEmt,
+  release.x48rw_qd and survey.xlodcadf. Bare Cargo built all four tools
+  without Autoconf. The 462 local inputs include 184,406 Rust lines,
+  241 C/header and 57 C test lines. The suite ran 4,400 engine tests
+  and 786 component and other tests. The registration inventory counts
+  2,834 native registrations, 2,833 distinct names and 142 moved Rust tests.
+- The stock Rust survey passed 3,375 cases with 96 skips. All 59
+  projected cases passed in two more C replays, one more Rust replay
+  and independent single-thread runs. Pairwise C comparisons flagged
+  57, 55 and 53 cases. The new paired C/Rust replay flagged 53 and
+  the single-thread comparison 48. Fifty-eight of the 59 varied in
+  current C-only comparisons. The remaining http-sha256-drop-02 flow
+  retirement reason matched in single mode and varied in the earlier
+  reference control. Keep those flags for field-level comparison. See
+  target/reps2985out.json and target/varstock2691control.json.
+- The HTTP/2 runtime comparisons use the same reference and SV trees.
+  v2993 matched 554 profiles for the individual parsers, connection
+  and stream progress, reversed rules and a three-alert queue. Separate
+  checks matched 448 HTTP/2 limits, 750 HTTP policies, 682 message
+  policies and 2,112 shutdown comparisons in target/firelog2993-*.log.
+  The initial ordered hook change missed one mixed DoH2 alert in SV.
+  v2994 restored protocol priority and passed the 549-case rerun.
+- v3000 passed the 554 profiles and 80 additional mixed and early
+  policies in ~/scratch/rust-port.vNuKn9SC/check-tx3000.tj11o7la.
+  Twelve SV checks caught incorrect fallback hooks on failed matches.
+  v3001 restored the configured name, passed all 1,248 selected cases
+  and repeated the 80 policies. v3002 passed the final 510 firewall
+  cases after the iterator change. All 356 extended early, mixed and
+  protocol-switch profiles matched on those last two builds. See
+  target/regroup3001.log, target/regroup3002.log and the alt3002
+  unit and strict Clippy logs in the scratch tree.
