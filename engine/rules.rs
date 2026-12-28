@@ -3,6 +3,7 @@ mod legacy;
 mod direction;
 mod frame_options;
 mod inference;
+mod app_events;
 mod requires;
 pub(crate) mod flow_options;
 mod ip;
@@ -490,6 +491,7 @@ enum Condition {
     Size(Comparison),
     Ttl(Comparison),
     Template(crate::uint::DetectUintData<u8>),
+    TemplateLimit,
     Plugin(Box<plugin::Test>),
     IpOption(Option<u8>),
     VlanCount(Comparison),
@@ -803,7 +805,9 @@ impl Rule {
             }
         }
         let frame_filter = frame_options::bind(&mut parsed, &name, header, options, vars)?;
-        let inferred_at = inference::infer(&mut parsed, &name, generic_ip, options)?;
+        let mut events = app_events::resolve(&mut parsed, header, &name, options, vars, catalog.strict_events, analysis)?;
+        let inferred_at = inference::infer(&mut parsed, &name, generic_ip, options)?
+            .into_iter().chain(events.first).min();
         let header = parsed;
         let proto = header.proto;
         // SigParseBasics removes all trailing delimiters. The loader
@@ -814,7 +818,7 @@ impl Rule {
                 !body.ends_with('\\')) {
             return Err(content::invalid("detect-parse", r#"no terminating ";" found"#))
         }
-        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, decode_event: None, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: None, mark: Default::default(), replaces: false, config_action, disable_tx_log: false, explicit_alert: false, noalert: config_action, bypass: false, pre_stream, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
+        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, decode_event: None, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, disable_tx_log: false, explicit_alert: false, noalert: config_action, bypass: false, pre_stream, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
         if flow_start.is_some() { rule.conditions.push(Condition::FlowStart); }
         if let Some((_, reverse, _)) = phase { rule.conditions.push(Condition::Reverse(reverse)); }
         if rule.header.pkthdr && action == Action::Pass { rule.noalert = true; }
@@ -848,6 +852,11 @@ impl Rule {
                 normalized.as_str()
             } else { option };
             let option = crate::keywords::canonical(option).unwrap_or(option);
+            if events.tests.front().is_some_and(|(pos, _)| *pos == position) {
+                // SMB selects the transaction event on the file path.
+                if let Some((_, Some(test))) = events.tests.pop_front() { rule.conditions.push(test); }
+                continue
+            }
             let shortened;
             let option = if let Some(("frame", arg)) = option.split_once(':') {
                 if frame_filter.is_some() {
@@ -1245,10 +1254,6 @@ impl Rule {
                     pending = true;
                     continue;
                 }
-                if let Some(event) = option.strip_prefix("app-layer-event:sip.").and_then(crate::sip::ParseEvent::parse) {
-                    rule.conditions.push(Condition::SipEvent(event));
-                    continue;
-                }
             }
             if let Some(field) = crate::ssh::Buffer::parse(option) {
                 ensure!((rule.header.ssh || proto == Some(Protocol::Tcp)) && !pending, "expected SSH or TCP buffer");
@@ -1537,23 +1542,6 @@ impl Rule {
                 ("stream-event", event.strip_prefix("stream.").context("unknown engine event")?)
             } else { (name, v) };
             match name.trim() {
-                "app-layer-event" if matches!(v, "tls.certificate_missing_element" |
-                        "tls.certificate_unknown_element" | "tls.certificate_invalid_string") => {
-                    let message = format!("app-layer-event keyword no longer supports event \"{v}\"");
-                    ensure!(!catalog.strict_events, "{message}");
-                    return Err(RetiredEvent(message).into())
-                }
-                // The reference removed these spellings. Never turn an
-                // inactive legacy signature into a working alias.
-                "app-layer-event" if matches!(v, "dns.not_a_request" | "dns.not_a_response" |
-                        "ike.weak_crypto_nodh" | "ike.weak_crypto_noauth" |
-                        "ikev2.weak_crypto_nodh" | "ikev2.weak_crypto_noauth" |
-                        "modbus.invalid_unit_identifier") => {
-                    let (proto, event) = v.split_once('.').unwrap();
-                    let message = format!("app-layer-event keyword's protocol \"{proto}\" doesn't have event \"{event}\" registered");
-                    ensure!(!catalog.strict_events, "{message}");
-                    return Err(RetiredEvent(message).into())
-                }
                 "tag" => rule.tags.push(crate::tag::Tag::parse(v)?),
                 "lua" => {
                     ensure!(rule.script.is_none() && !pre_stream && !pending && action != Action::Pass,
@@ -1607,8 +1595,6 @@ impl Rule {
                 }
                 "isdataat" if analysis && v.parse::<u16>().is_ok() =>
                     rule.conditions.push(Condition::AnalysisTest("isdataat")),
-                "app-layer-event" if analysis && rule.header.dns.is_some() && v == "dns.malformed_data" =>
-                    rule.conditions.push(Condition::AnalysisTest("app-layer-event")),
                 "requires" => ensure!(requires::available(v, vars, &catalog.keywords)?, "unmet rule requirements"),
                 "frame" if rule.header.tls || v.starts_with("tls.") => {
                     ensure!(rule.header.tls && proto == Some(Protocol::Tcp) && !pending &&
@@ -1874,58 +1860,6 @@ impl Rule {
                 })),
                 "ftp.dynamic_port" if rule.header.ftp =>
                     rule.conditions.push(Condition::FtpPort(Comparison::parse_bound(v, 65535)?)),
-                "app-layer-event" if v.starts_with("tls.") && proto == Some(Protocol::Tcp) => {
-                    rule.header.tls = true;
-                    let event = crate::tls::Diagnostic::parse(&v[4..]).context("unsupported TLS event")?;
-                    rule.conditions.push(Condition::TlsEvent(event));
-                }
-                "app-layer-event" if rule.header.smb && v.starts_with("smb.") => {
-                    let name = &v[4..];
-                    ensure!(rule.smb_event.is_none() && matches!(name, "file_overlap" | "truncated_file_data" |
-                        "write_queue_cnt_exceeded" | "write_queue_size_exceeded" | "read_queue_cnt_exceeded" |
-                        "read_queue_size_exceeded" | "write_request_too_large" | "read_request_too_large" |
-                        "read_response_too_large" | "too_many_transactions" | "unusual_ntlmssp_order" |
-                        "negotiate_max_read_size_too_large" | "negotiate_max_write_size_too_large" |
-                        "internal_error" | "malformed_data" | "malformed_ntlmssp_request" |
-                        "negotiate_malformed_dialects" | "response_to_server" | "request_to_client"),
-                        "unsupported SMB event");
-                    rule.smb_event = Some(name.to_owned());
-                }
-                "app-layer-event" if v.get(..9).is_some_and(|s| s.eq_ignore_ascii_case("applayer_")) => {
-                    use crate::app_proto::Event;
-                    rule.conditions.push(Condition::DetectionEvent(match v.to_ascii_lowercase().as_str() {
-                        "applayer_mismatch_protocol_both_directions" => Event::Mismatch,
-                        "applayer_wrong_direction_first_data" => Event::WrongDirection,
-                        "applayer_detect_protocol_only_one_direction" => Event::OneDirection,
-                        "applayer_proto_detection_skipped" => Event::Skipped,
-                        "applayer_unexpected_protocol" => Event::Unexpected,
-                        "applayer_no_tls_after_starttls" => Event::NoTls,
-                        _ => bail!("unknown application layer event {v}"),
-                    }));
-                }
-                "app-layer-event" if (rule.header.http || rule.header.plain_tcp) && v.starts_with("http.") => {
-                    rule.header.http = true;
-                    ensure!(rule.header.http_version != Some(2), "HTTP/1 event requires HTTP/1");
-                    rule.header.http_version = Some(1);
-                    let code = crate::http::event(v).ok_or_else(|| anyhow::anyhow!("unsupported HTTP event {v}"))?;
-                    rule.conditions.push(Condition::HttpEvent(code));
-                }
-                "app-layer-event" if rule.header.ssh => {
-                    let event = match v {
-                        "ssh.long_banner" => "long_banner",
-                        "ssh.invalid_banner" => "invalid_banner",
-                        "ssh.invalid_record" => "invalid_record",
-                        "ssh.long_kex_record" => "long_kex_record",
-                        _ => bail!("unknown SSH event {v}"),
-                    };
-                    rule.conditions.push(Condition::SshEvent(event));
-                }
-                "app-layer-event" if rule.header.pgsql => {
-                    let event = v.strip_prefix("pgsql.").context("expected pgsql event")?;
-                    ensure!(matches!(event, "invalid_length" | "too_many_transactions" | "too_many_responses" |
-                        "malformed_request" | "malformed_response"), "unknown pgsql event");
-                    rule.conditions.push(Condition::PgsqlEvent(event.to_owned()));
-                }
                 "dcerpc.iface" | "dce_iface" | "dcerpc.opnum" | "dce_opnum" => {
                     ensure!(rule.header.dcerpc || rule.header.smb || rule.header.plain_tcp, "expected DCE/RPC protocol");
                     rule.header.dcerpc = true;
@@ -1938,26 +1872,6 @@ impl Rule {
                     };
                     rule.conditions.push(condition);
                 }
-                "app-layer-event" if rule.header.quic => {
-                    let event = match v {
-                        "quic.failed_decrypt" => "FAILED_DECRYPT",
-                        "quic.error_on_data" => "ERROR_ON_DATA",
-                        "quic.crypto_frag_too_long" => "CRYPTO_FRAG_TOO_LONG",
-                        _ => bail!("unknown QUIC event {v}"),
-                    };
-                    rule.conditions.push(Condition::QuicEvent(event));
-                }
-                "app-layer-event" if rule.header.rfb => {
-                    let event = match v {
-                        "rfb.malformed_message" => "malformed_message",
-                        "rfb.unimplemented_security_type" => "unimplemented_security_type",
-                        "rfb.unknown_security_result" => "unknown_security_result",
-                        "rfb.confused_state" => "confused_state",
-                        "rfb.too_long_string" => "too_long_string",
-                        _ => bail!("unknown RFB event {v}"),
-                    };
-                    rule.conditions.push(Condition::RfbEvent(event));
-                }
                 "rfb.sectype" if rule.header.rfb =>
                     rule.conditions.push(Condition::RfbType(crate::uint::detect_parse_uint(v).ok()
                         .context("invalid RFB security type")?.1)),
@@ -1968,29 +1882,20 @@ impl Rule {
                     rule.conditions.push(Condition::DceSize(Comparison::parse_bound(v, u64::MAX)?));
                     pending = false;
                 }
-                "nfs.version" | "nfs_version" | "nfs_procedure" | "app-layer-event" if rule.header.nfs => {
+                "nfs.version" | "nfs_version" | "nfs_procedure" if rule.header.nfs => {
                     rule.conditions.push(Condition::Nfs(crate::nfs::Field::parse(name, v)?));
                 }
-                "app-layer-event" if v.starts_with("pop3.") => {
-                    rule.header.pop3 = true;
-                    rule.conditions.push(Condition::Pop3(crate::pop3::event(&v[5..]).context("unknown POP3 event")?));
-                }
-                key if key.starts_with("websocket.") || (key == "app-layer-event" && v.starts_with("websocket.")) => {
+                key if key.starts_with("websocket.") => {
                     rule.header.websocket = true;
                     rule.conditions.push(Condition::Websocket(crate::websocket::Field::parse(key, v)?));
                 }
-                key if key.starts_with("ike.") || (key == "app-layer-event" && (v.starts_with("ike.") || v.starts_with("ikev2."))) => {
+                key if key.starts_with("ike.") => {
                     rule.header.ike = true;
                     rule.conditions.push(Condition::Ike(crate::ike::Field::parse(key, v)?));
                 }
-                key if matches!(key, "krb5_msg_type" | "krb5_err_code" | "krb5.ticket_encryption") ||
-                        (key == "app-layer-event" && v.starts_with("krb5.")) => {
+                key if matches!(key, "krb5_msg_type" | "krb5_err_code" | "krb5.ticket_encryption") => {
                     rule.header.krb = true;
                     rule.conditions.push(Condition::Krb(crate::krb::Field::parse(key, v)?));
-                }
-                "app-layer-event" if v.starts_with("ldap.") => {
-                    rule.header.ldap = true;
-                    rule.conditions.push(Condition::Ldap(crate::ldap::Field::parse("app-layer-event", v)?));
                 }
                 key if key.starts_with("ldap.") => {
                     rule.header.ldap = true;
@@ -2001,16 +1906,15 @@ impl Rule {
                     rule.conditions.push(Condition::EnipSize(kind, Comparison::parse_bound(v, u64::MAX)?));
                     pending = false;
                 }
-                key if key.starts_with("enip.") || matches!(key, "enip_command" | "cip_service") ||
-                        (rule.header.enip && key == "app-layer-event") => {
+                key if key.starts_with("enip.") || matches!(key, "enip_command" | "cip_service") => {
                     ensure!(rule.header.enip || !rule.app_protocol(), "conflicting application protocols");
                     rule.header.enip = true;
                     rule.conditions.push(Condition::Enip(crate::enip::Field::parse(key, v)?));
                 }
-                key if rule.header.modbus && (key == "modbus" || key.starts_with("modbus.") || key == "app-layer-event") => {
+                key if rule.header.modbus && (key == "modbus" || key.starts_with("modbus.")) => {
                     rule.conditions.push(Condition::Modbus(crate::modbus::Field::parse(key, v)?));
                 }
-                "app-layer-event" | "dnp3_func" | "dnp3.func" | "dnp3_obj" | "dnp3.obj" |
+                "dnp3_func" | "dnp3.func" | "dnp3_obj" | "dnp3.obj" |
                 "dnp3_ind" | "dnp3.ind" if rule.header.dnp3 => {
                     let key = crate::keywords::canonical(name).unwrap_or(name);
                     match crate::dnp3::Field::parse(key, v) {
@@ -2026,39 +1930,13 @@ impl Rule {
                         Err(error) => return Err(error),
                     }
                 }
-                "app-layer-event" if rule.header.imap => {
-                    let id = v.strip_prefix("imap.").and_then(crate::imap::event_id).context("unknown IMAP event")?;
-                    rule.conditions.push(Condition::ImapEvent(id));
-                }
-                "app-layer-event" if rule.header.ftp => {
-                    let name = v.strip_prefix("ftp.").context("expected FTP event")?;
-                    ensure!(matches!(name, "too_many_preliminary_responses" | "request_command_too_long" |
-                        "response_command_too_long" | "file_before_port" | "file_without_name" |
-                        "too_many_transactions"), "unknown FTP event");
-                    rule.conditions.push(Condition::FtpEvent(name.into()));
-                }
-                "app-layer-event" if (rule.header.smtp || rule.header.plain_tcp) && v.starts_with("smtp.") => {
-                    rule.header.smtp = true;
-                    let name = v.strip_prefix("smtp.").context("expected SMTP event")?.to_ascii_uppercase();
-                    ensure!(matches!(name.as_str(), "BDAT_CHUNK_LEN_EXCEEDED" | "INVALID_BDAT" |
-                        "DATA_COMMAND_REJECTED" | "INVALID_PIPELINED_SEQUENCE" | "MIME_LONG_FILENAME" |
-                        "INVALID_REPLY" | "DUPLICATE_FIELDS" | "NO_SERVER_WELCOME_MESSAGE" |
-                        "UNABLE_TO_MATCH_REPLY_WITH_REQUEST" | "MAX_COMMAND_LINE_LEN_EXCEEDED" |
-                        "MAX_REPLY_LINE_LEN_EXCEEDED" | "TLS_REJECTED" | "UNPARSABLE_CONTENT" |
-                        "FAILED_PROTOCOL_CHANGE" | "MIME_LONG_BOUNDARY" | "MIME_LONG_LINE" |
-                        "MIME_PARSE_FAILED" | "MIME_INVALID_BASE64" | "MIME_INVALID_QP" | "MIME_LONG_HEADER_NAME" |
-                        "MIME_LONG_ENC_LINE" | "MIME_LONG_HEADER_VALUE" | "MIME_TRUNCATED_HEADER_VALUE" |
-                        "MIME_MAX_HEADERS" | "MIME_MAX_URLS" | "MIME_MAX_BOUNDARIES" | "MIME_MAX_ATTACHMENTS" |
-                        "TOO_MANY_RECIPIENTS" | "MAX_RCPT_SIZE_EXCEEDED" | "TRUNCATED_LINE"), "unsupported SMTP event");
-                    rule.conditions.push(Condition::SmtpEvent(name));
-                }
                 key @ ("filemd5" | "filesha1" | "filesha256")
                     if rule.header.smtp || rule.header.http || rule.header.transfer ||
                         proto.is_none() || rule.header.plain_tcp => {
                     if !rule.header.smtp && !rule.header.transfer { rule.header.http = true; }
                     rule.conditions.push(Condition::FileHash(FileHash::parse(dir, key, v)?));
                 }
-                key if key.starts_with("http2.") || (key == "app-layer-event" && v.starts_with("http2.")) => {
+                key if key.starts_with("http2.") => {
                     ensure!(proto == Some(Protocol::Tcp), "expected HTTP/2 or TCP");
                     rule.header.http_version = Some(2);
                     rule.header.http = true;
@@ -2362,10 +2240,10 @@ impl Rule {
                     rule.conditions.push(Condition::Content(content));
                     pending = false;
                 }
-                "dns.rcode" | "dns.opcode" | "dns.rrtype" | "app-layer-event" if rule.header.dns.is_some() || rule.header.doh2 =>
+                "dns.rcode" | "dns.opcode" | "dns.rrtype" if rule.header.dns.is_some() || rule.header.doh2 =>
                 {
                     let kind = rule.header.dns.unwrap_or(crate::dns::Kind::Dns);
-                    let field = if name.trim() == "app-layer-event" { v } else { name.trim() };
+                    let field = name.trim();
                     ensure!(field.split_once('.').is_some_and(|(prefix, _)| prefix == kind.name()),
                         "wrong DNS protocol");
                     rule.conditions.push(Condition::Dns(crate::dns_detect::Field::parse(name.trim(), v)?));
@@ -2741,7 +2619,7 @@ impl Rule {
         }
         if rule.header.template.is_some() {
             ensure!(rule.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) |
-                Condition::Established(_) | Condition::Content(Content { buffer: Buffer::Template, .. }))),
+                Condition::Established(_) | Condition::TemplateLimit | Condition::Content(Content { buffer: Buffer::Template, .. }))),
                 "unsupported template condition");
         }
         if rule.header.dnp3 {
@@ -4419,9 +4297,10 @@ impl Rule {
             })
     }
 
-    pub fn matches_template(&self, name: &str, flow: &crate::flow::Flow, reverse: bool, data: &[u8]) -> bool {
+    pub fn matches_template(&self, name: &str, flow: &crate::flow::Flow, reverse: bool, over_limit: bool, data: &[u8]) -> bool {
         self.header.template.as_deref() == Some(name) && self.header.flow_matches(flow, reverse) && self.matches_variables(flow) &&
             self.conditions.iter().all(|c| match c {
+                Condition::TemplateLimit => over_limit,
                 Condition::Content(content) if matches!(content.buffer, Buffer::Template) => content.matches(data),
                 Condition::Reverse(want) => reverse == *want,
                 Condition::Established(want) => flow.established() == *want,
@@ -5277,7 +5156,7 @@ impl Rule {
             Condition::Entropy(..) => false,
             Condition::FrameSize(_, size) if self.dns_frame => dns.is_some_and(|msg| size.matches(msg.bytes.len() as u64)),
             Condition::FtpPort(_) | Condition::FtpReceived(_) | Condition::FtpMode(_) | Condition::FtpEvent(_) |
-            Condition::FrameSize(..) | Condition::Pop3(_) | Condition::Websocket(_) | Condition::Ike(_) | Condition::Krb(_) | Condition::DceIface(..) | Condition::DceOp(_) | Condition::DceSize(_) | Condition::Mqtt(_) | Condition::PgsqlEvent(_) | Condition::SshEvent(_) | Condition::SshSize(_) | Condition::RfbEvent(_) | Condition::QuicEvent(_) | Condition::RfbType(_) | Condition::RfbResult(_) | Condition::Nfs(_) | Condition::Enip(_) | Condition::EnipSize(..) | Condition::Ldap(_) | Condition::Modbus(_) | Condition::Dnp3(_) | Condition::ImapEvent(_) | Condition::Datagram(_) | Condition::DatagramAbsent(_) | Condition::Dhcp(_) | Condition::SipEvent(_) | Condition::AnalysisTest(_) | Condition::SmtpEvent(_) | Condition::SslVersion(_) | Condition::SslState(_) | Condition::TlsEvent(_) | Condition::TlsState(..) | Condition::Version(..) | Condition::ChainLength(_) | Condition::CertValidity(_) |
+            Condition::TemplateLimit | Condition::FrameSize(..) | Condition::Pop3(_) | Condition::Websocket(_) | Condition::Ike(_) | Condition::Krb(_) | Condition::DceIface(..) | Condition::DceOp(_) | Condition::DceSize(_) | Condition::Mqtt(_) | Condition::PgsqlEvent(_) | Condition::SshEvent(_) | Condition::SshSize(_) | Condition::RfbEvent(_) | Condition::QuicEvent(_) | Condition::RfbType(_) | Condition::RfbResult(_) | Condition::Nfs(_) | Condition::Enip(_) | Condition::EnipSize(..) | Condition::Ldap(_) | Condition::Modbus(_) | Condition::Dnp3(_) | Condition::ImapEvent(_) | Condition::Datagram(_) | Condition::DatagramAbsent(_) | Condition::Dhcp(_) | Condition::SipEvent(_) | Condition::AnalysisTest(_) | Condition::SmtpEvent(_) | Condition::SslVersion(_) | Condition::SslState(_) | Condition::TlsEvent(_) | Condition::TlsState(..) | Condition::Version(..) | Condition::ChainLength(_) | Condition::CertValidity(_) |
             Condition::HeaderPattern { .. } | Condition::FileHash(_) | Condition::HttpEvent(_) | Condition::Http2(_) | Condition::FileSize(..) | Condition::HttpAbsent(_) | Condition::BufferSize(..) => false,
             Condition::Dataset(Buffer::Dns(field), test) =>
                 dns.is_some_and(|msg| field.matches(msg, |data| test.matches(data))),
@@ -5813,9 +5692,7 @@ fn read_file(path: &Path, vars: &BTreeMap<String, String>, analysis: Option<&ana
             }
             Err(error) if error.is::<RetiredEvent>() => {
                 rejected()?;
-                let warning = format!("Warning: detect-app-layer-event: {error}");
-                eprintln!("{warning}");
-                log_load(vars, &warning)?;
+                log_load(vars, &format!("Warning: detect-app-layer-event: {error}"))?;
             }
             Err(error) if !fatal && error.downcast_ref::<DisabledFingerprint>().is_some_and(|e| e.0 == "ja3") => {
                 rejected()?;

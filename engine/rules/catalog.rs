@@ -40,7 +40,7 @@ impl Catalog {
 
     pub(super) fn load_checked(config: &BTreeMap<String, String>, strict: Option<&str>,
                                fatal: bool, config_test: bool) -> Result<Self> {
-        let enabled = |name| strict.is_some_and(|s| s == "all" || s.split(',').any(|item| item == name));
+        let enabled = |name| strict.is_some_and(|s| s == "all" || s.split(',').any(|item| item.eq_ignore_ascii_case(name)));
         let mut catalog = Self { detection: std::sync::Arc::new(super::settings::Settings::startup(config)?),
             reputation: crate::reputation::Database::load(config, fatal)?,
             parse_metadata: crate::eve::needs_rule_metadata(config),

@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Resolve application events against enabled transports
+
+- v2826 selects the packet or parser registry before inferring the
+  transaction header. Preserve IP family and restriction to one wire
+  transport, protocol aliases, event name case, retired names, strict
+  keyword diagnostics and failure levels.
+- check_event_rules.py matched 3,816 declarations in 23 profiles and
+  2,050 records in 10 paired replays. Follow up on multiple SMB events,
+  producer coverage and decoder and stream event handling.
+
 ### 2026-12-28 · Retire EtherNet/IP transactions after directional inspection
 
 - v2825 follows parser updates on ACKs and inline packets, keeps

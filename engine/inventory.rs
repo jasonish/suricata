@@ -98,7 +98,7 @@ fn hooks(out: &mut impl Write, name: &str, parse: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn registered(config: &BTreeMap<String, String>, app: &str) -> anyhow::Result<[ParserMode; 2]> {
+pub(crate) fn registered(config: &BTreeMap<String, String>, app: &str) -> anyhow::Result<[ParserMode; 2]> {
     let mut modes = transports(config, if app == "ftp-data" { "ftp" } else { app })?;
     if app == "doh2" {
         let carrier = transports(config, "http2")?[1];

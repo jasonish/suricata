@@ -116,7 +116,7 @@ impl Field {
                 let name = value.strip_prefix("dnp3.").context("expected DNP3 event")?.to_ascii_uppercase();
                 ensure!(matches!(name.as_str(), "FLOODED" | "LEN_TOO_SMALL" | "BAD_LINK_CRC" |
                     "BAD_TRANSPORT_CRC" | "MALFORMED" | "UNKNOWN_OBJECT" | "TOO_MANY_POINTS" |
-                    "TOO_MANY_OBJECTS" | "TOO_LONG_REASSEMBLY" | "MAX_POINTS_PER_OBJECT"),
+                    "TOO_MANY_OBJECTS" | "TOO_LONG_REASSEMBLY"),
                     "unknown DNP3 event");
                 Self::Event(name)
             }
@@ -130,8 +130,7 @@ impl Field {
             Self::Function(c) => !tx.buffer.is_empty() && detect_match_uint(c, tx.ah.function_code),
             Self::Object(g, v) => tx.objects.iter().any(|o| o.group == *g && o.variation == *v),
             Self::Indicators(c) => !tx.is_request && detect_match_uint(c, iin),
-            Self::Event(name) => tx.events.iter().any(|e| e.name() == name ||
-                (name == "MAX_POINTS_PER_OBJECT" && e.name() == "TOO_MANY_POINTS")),
+            Self::Event(name) => tx.events.iter().any(|e| e.name() == name),
         }
     }
 }

@@ -60,7 +60,7 @@ const PDUS: [&str; 9] = ["get_request", "get_next_request", "response", "set_req
     "trap_v1", "get_bulk_request", "inform_request", "trap_v2", "report"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParseEvent { MalformedData, MalformedPacket, VersionMismatch, UnknownSecurityModel }
+pub enum ParseEvent { MalformedData, UnsolicitedResponse, MalformedPacket, VersionMismatch, UnknownSecurityModel }
 
 impl ParseEvent {
     fn parse(proto: Protocol, name: &str) -> Option<Self> {
@@ -68,6 +68,7 @@ impl ParseEvent {
         if protocol != proto.name() { return None }
         match (proto, event) {
             (Protocol::Ntp | Protocol::Snmp, "malformed_data") => Some(Self::MalformedData),
+            (Protocol::Ntp, "unsolicited_response") => Some(Self::UnsolicitedResponse),
             (Protocol::Dht, "malformed_packet") => Some(Self::MalformedPacket),
             (Protocol::Snmp, "version_mismatch") => Some(Self::VersionMismatch),
             (Protocol::Snmp, "unknown_security_model") => Some(Self::UnknownSecurityModel),
@@ -78,6 +79,7 @@ impl ParseEvent {
     fn name(self) -> &'static str {
         match self {
             Self::MalformedData => "malformed_data",
+            Self::UnsolicitedResponse => "unsolicited_response",
             Self::MalformedPacket => "malformed_packet",
             Self::VersionMismatch => "version_mismatch",
             Self::UnknownSecurityModel => "unknown_security_model",

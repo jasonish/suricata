@@ -27,6 +27,7 @@ pub struct Transaction {
     pub response: Option<String>,
     pub(super) inspected: [bool; 2],
     pub(super) request_inspected: bool,
+    pub(super) over_limit: bool,
     pub(super) logged: bool,
 }
 
@@ -118,6 +119,7 @@ impl TemplateState {
             if dir == 0 {
                 self.retained += message.len();
                 self.pending.push_back(Transaction { id: self.next, bits: Default::default(), request: message, response: None,
+                    over_limit: self.pending.len() >= self.limit,
                     inspected: [false; 2], request_inspected: false, logged: false });
                 self.next += 1;
                 self.stopped = self.pending.len() >= self.limit;

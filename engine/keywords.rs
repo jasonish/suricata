@@ -25,6 +25,18 @@ pub fn canonical(name: &str) -> Option<&'static str> {
     NAMES.get(name).copied()
 }
 
+pub(crate) fn check_strict(config: &std::collections::BTreeMap<String, String>,
+        strict: Option<&str>, extensions: &Extensions) -> anyhow::Result<()> {
+    let Some(names) = strict.filter(|s| *s != "all") else { return Ok(()) };
+    for name in names.split(',').filter(|s| !s.is_empty()) {
+        let key = name.to_ascii_lowercase();
+        if canonical(&key).is_none() && !extensions.contains_key(&key) {
+            crate::rules::log_load(config, &format!("Warning: detect-parse: 'strict' command line argument '{name}' not found"))?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) type Extensions = std::collections::BTreeMap<String, std::sync::Arc<dyn suricata_plugin::keyword::Keyword>>;
 
 // Thread-local plugin resources must be closed in reverse order by the

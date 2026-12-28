@@ -1946,6 +1946,15 @@ compatibility names. Some names have no producer even in the reference.
 Older rules can trigger warnings for retired events. Strict checks
 and fatal rule loading have separate rejection paths.
 
+check_event_rules.py checks 340 transaction event registrations against
+the packaged rules and additional names from the reference tables. It
+compares rejection locations, counts, keyword diagnostics, case handling,
+retired names and packet events. Header inference keeps the IP family
+and wire transport. A generic IP header uses the TCP registry for lookup.
+A missing event on a recognized parser can skip a rule with a warning,
+while an unknown protocol is a load error. Replay the mixed protocol
+fixture in passive and simulated IPS modes for the runtime comparison.
+
 The event-rules comparison checks diagnostic and load counts from
 older rule sets. The http-event group compares alerts, HTTP and anomaly
 records. Events with the same packet position use endpoint fields to

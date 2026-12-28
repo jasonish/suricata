@@ -175,7 +175,7 @@ impl State {
                     // advances both completion hooks. Never match it twice.
                     for rule in rules {
                         let buffer = !reverse && !tx.request_inspected && rule.hook().is_none();
-                        if (buffer || rule.hook() == Some(0)) && rule.matches_template(name, flow, reverse,
+                        if (buffer || rule.hook() == Some(0)) && rule.matches_template(name, flow, reverse, tx.over_limit,
                                 if reverse { &[] } else { tx.request.as_bytes() }) &&
                                 rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) {
                             output.template(Event { flow, tx, name, reverse, number, rule: Some(rule) })?;
@@ -193,7 +193,7 @@ impl State {
                 for rule in rules {
                     if !reverse && tx.request_inspected && rule.hook().is_none() { continue }
                     if !(tx.response.is_none() && rule.hook() == Some(1)) &&
-                            rule.matches_template(name, flow, reverse, message.as_bytes()) &&
+                            rule.matches_template(name, flow, reverse, tx.over_limit, message.as_bytes()) &&
                             rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) {
                         output.template(Event { flow, tx, name, reverse, number, rule: Some(rule) })?;
                     }

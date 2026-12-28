@@ -808,6 +808,7 @@ where
     routes.validate_mode(&config, ips, load_regular && !analysis && !queued && !args.dump_features)?;
     let loaders = routes.loaders;
     policy.tunnels = routes;
+    keywords::check_strict(&config, args.strict_rule_keywords.as_deref(), &packet_keywords)?;
     let analysis_files = args.engine_analysis.then(|| rules::analysis::Files::open(&config)).transpose()?;
     let load_rules = |reload: bool, active: &[rules::Report]| -> Result<(Vec<rules::Rule>, Vec<rules::Report>)> {
         // -T sets engine.init-failure-fatal at its position on the command

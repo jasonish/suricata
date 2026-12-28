@@ -136,7 +136,7 @@ impl Field {
     pub fn parse(key: &str, value: &str) -> Result<Self> {
         if key == "app-layer-event" {
             let name = value.strip_prefix("nfs.").unwrap_or_default();
-            ensure!(matches!(name, "malformed_data" | "too_many_transactions" | "read_queue_size_exceeded" |
+            ensure!(matches!(name, "malformed_data" | "non_existing_version" | "unsupported_version" | "too_many_transactions" | "read_queue_size_exceeded" |
                 "read_queue_cnt_exceeded" | "write_queue_size_exceeded" | "write_queue_cnt_exceeded" |
                 "write_request_too_large" | "read_response_too_large" | "truncated_file_data"),
                 "unknown NFS event {value}");

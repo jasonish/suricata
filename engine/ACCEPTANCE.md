@@ -5700,3 +5700,20 @@ separately on a clean build.
   over 124 captures. Three pairs needed the existing retirement
   normalization. The working tree passed 5,173 tests and all-target
   Clippy with warnings denied. See target/enlim2825-*.log.
+
+### Resolve application events against enabled transports · 2026-12-28
+
+- The local Linux tree on 1699232e2e against the release reference
+  and 4419875ec SV suite passed 5,173 tests including 4,387 engine
+  tests and Clippy with warnings denied. See target/evr2826-*.log.
+- Compared 340 registered names including reserved parser events.
+  Across 3,816 declarations, 23 profiles matched exit status, summary,
+  failing signature IDs and the event and strict keyword diagnostics
+  after removing source locations. Warning order is immaterial.
+  Ten passive and simulated IPS pairs matched 2,050 records plus the
+  application, decoding, gap, worker and IPS counters.
+- The 473 shipped rules in 33 files, 36 CLI and YAML loading profiles,
+  743 protocol declarations and 965 DNP3 deliveries matched. v2825
+  also passed 878 SV checks across 34 groups before the additional
+  unknown packet event diagnostics. Use the dedicated checks for
+  analysis, requires, event-rules and anomaly. See target/regroup2825.log.
