@@ -40,6 +40,15 @@ pub(super) struct Inspection<'a, S> {
 }
 
 impl<S: Sink> Inspection<'_, S> {
+    pub fn log_transaction(&mut self, tx: &Value, reverse: bool) -> io::Result<()> {
+        if let Some(hooks) = self.hooks.as_mut() {
+            if self.number.is_some() {
+                if hooks.defer(tx, reverse) { return Ok(()) }
+            } else if !hooks.log_enabled(tx) { return Ok(()) }
+        }
+        self.output.smb(Event { flow: self.flow, number: self.number, reverse, tx, rule: None, file: None })
+    }
+
     pub fn observe(&mut self, version: u8, tx: &Value) {
         if let Some(hooks) = self.hooks.as_mut() { hooks.update(version, tx, None); }
     }
@@ -480,8 +489,7 @@ impl Files {
         }
         packet.history.response(&file.tx);
         file.observe(packet)?;
-        packet.output.smb(Event { flow: packet.flow, number: packet.number, reverse: read,
-            tx: &file.tx, rule: None, file: None })?;
+        packet.log_transaction(&file.tx, read)?;
         self.completed.push(file);
         Ok(())
     }
@@ -563,8 +571,7 @@ impl Files {
             }
             if file.chunks.bytes().is_empty() && !file.chunks.incomplete() {
                 file.tx["response_done"] = json!(true);
-                packet.output.smb(Event { flow: packet.flow, number: packet.number, reverse: read, tx: &file.tx,
-                    rule: None, file: None })?;
+                packet.log_transaction(&file.tx, read)?;
                 file.observe(packet)?;
                 self.transfers.remove(&key);
                 return Ok(())
@@ -929,8 +936,7 @@ impl Files {
                 if finish { transfer.flush_limits(packet)?; }
                 transfer.inspect(packet, finish)?;
                 if finish {
-                    packet.output.smb(Event { flow: packet.flow, number: packet.number, reverse: transfer.read,
-                        tx: &transfer.tx, rule: None, file: None })?;
+                    packet.log_transaction(&transfer.tx, transfer.read)?;
                 }
             }
         }

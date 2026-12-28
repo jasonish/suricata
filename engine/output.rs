@@ -407,7 +407,7 @@ impl<'a> Outputs<'a> {
         // anomaly consumers. NFS also waits for its file transactions.
         let tx_logs = crate::driver::TransactionLogs {
             tls: tx_loggers.contains("tls"), dcerpc: tx_loggers.contains("dcerpc"),
-            enip: tx_loggers.contains("enip"),
+            enip: tx_loggers.contains("enip"), pgsql: tx_loggers.contains("pgsql"),
             nfs: tx_loggers.contains("nfs") || tx_loggers.contains("files"),
             ftp_data: tx_loggers.contains("ftp_data") || tx_loggers.contains("ftp"),
             http: tx_loggers.contains("http"), http2: tx_loggers.contains("http2"),

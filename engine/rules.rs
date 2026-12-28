@@ -2769,8 +2769,8 @@ impl Rule {
                     if !matches!(content.buffer, Buffer::Payload) || content.transforms != Transforms::default())),
                 "replace requires raw packet inspection");
         }
-        ensure!(!rule.disable_tx_log || rule.header.dns.is_some() || rule.header.http,
-            "transaction logging configuration requires DNS or HTTP inspection");
+        ensure!(!rule.disable_tx_log || rule.app_protocol() || rule.header.smb,
+            "transaction logging configuration requires application inspection");
         if rule.filestore && !rule.header.nfs && !rule.header.smb && !rule.header.transfer && !rule.header.smtp {
             ensure!((rule.header.http || rule.conditions.is_empty()) && rule.header.http_version != Some(2) &&
                 rule.vars.empty() && rule.threshold.is_none() && rule.hosts.is_empty(),

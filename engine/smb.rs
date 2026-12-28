@@ -672,8 +672,7 @@ impl State {
                 packet.anomaly(version, &tx, event)?;
                 reported = true;
             }
-            packet.output.smb(Event { file: None, flow: packet.flow, number: packet.number,
-                reverse: packet.reverse, tx: &tx, rule: None })?;
+            packet.log_transaction(&tx, packet.reverse)?;
         }
         if !reported && newest != 0 {
             packet.anomaly(version, &json!({"id":newest}), event)?;
@@ -777,8 +776,7 @@ impl State {
             }
         }
         if tx["response_done"] == true || packet.flow.session.asynchronous || self.pipes.truncated {
-            packet.output.smb(Event { file: None, flow: packet.flow, number: packet.number,
-                reverse: packet.reverse, tx: &tx, rule: None })?;
+            packet.log_transaction(&tx, packet.reverse)?;
             if r.status.is_some() && packet.number.is_some() { self.delivered_reply = true; }
             self.completed = Some(tx);
         } else if r.status.is_none() && self.pending.contains_key(&(r.message, r.command)) {
@@ -809,8 +807,7 @@ impl State {
         self.pipes.complete_after_gap(keep);
         done.sort_by_key(|tx| tx["id"].as_u64());
         for tx in done {
-            packet.output.smb(Event { flow: packet.flow, number: packet.number, reverse: packet.reverse,
-                tx: &tx, rule: None, file: None })?;
+            packet.log_transaction(&tx, packet.reverse)?;
         }
         Ok(())
     }
@@ -1079,8 +1076,7 @@ impl State {
             self.outstanding.sort_by_key(|tx| tx["id"].as_u64());
             for mut tx in self.outstanding.drain(..) {
                 tx["response_done"] = json!(true);
-                packet.output.smb(Event { file: None, flow: packet.flow, number: packet.number,
-                    reverse: packet.reverse, tx: &tx, rule: None })?;
+                packet.log_transaction(&tx, packet.reverse)?;
             }
         }
         if shared.is_some() { packet.flow.raw = shared; }
@@ -1093,14 +1089,16 @@ impl State {
 
 pub fn flush(flow: &mut Flow, number: u64, rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
     let Some(state) = &mut flow.smb else { return Ok(()) };
-    if state.pipes.completed.is_empty() { return Ok(()) }
-    let inspect_response = rules.iter().any(|r| r.tcp_group(flow.ports[1], true));
+    let inspect_response = !state.pipes.completed.is_empty() && rules.iter().any(|r| r.tcp_group(flow.ports[1], true));
     for (tx, reverse) in std::mem::take(&mut state.pipes.completed) {
-        output.smb(Event { flow, number: Some(number), reverse, tx: &tx, rule: None, file: None })?;
+        if flow.smb.as_ref().and_then(|s| s.hooks.as_ref()).is_none_or(|h| h.log_enabled(&tx)) {
+            output.smb(Event { flow, number: Some(number), reverse, tx: &tx, rule: None, file: None })?;
+        }
         if inspect_response && !reverse && tx["response_done"] == true {
             flow.smb.as_mut().unwrap().completed_pipe = Some(tx);
         }
     }
+    if let Some(hooks) = flow.smb.as_mut().and_then(|s| s.hooks.as_mut()) { hooks.retire(); }
     Ok(())
 }
 
@@ -1303,15 +1301,16 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
         frames.flush(1, &mut packet, true, state.stopped)?;
     }
     packet.history = std::mem::take(&mut state.history);
+    packet.hooks = state.hooks.as_deref_mut();
     state.files.inspect(&mut packet)?;
     state.outstanding.extend(std::mem::take(&mut state.pending).into_values().map(|(_, tx)| tx));
     state.pipes.finish(&mut state.outstanding);
     state.outstanding.sort_by_key(|tx| tx["id"].as_u64());
     for tx in state.outstanding.drain(..) {
-        output.smb(Event { flow, number: None, reverse: false, tx: &tx, rule: None, file: None })?;
+        packet.log_transaction(&tx, false)?;
     }
     for (tx, reverse) in std::mem::take(&mut state.pipes.completed) {
-        output.smb(Event { flow, number: None, reverse, tx: &tx, rule: None, file: None })?;
+        packet.log_transaction(&tx, reverse)?;
     }
     flow.smb = Some(state);
     Ok(())

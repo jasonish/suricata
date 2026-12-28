@@ -325,8 +325,12 @@ impl State {
                 output.anomaly(flow, number, reverse, "modbus", event.name(), (tx.id - 1) as usize)?;
             }
             tx.reported = tx.events.len();
-            if tx.updated && ((tx.request.is_some() && tx.response.is_some()) || number.is_none()) {
-                output.modbus(Event { flow, number, reverse: false, tx, rule: None })?;
+            // A request left open at EOF still has a response inspection
+            // pass. Deliver its transaction record after the second pass.
+            if tx.updated && ((tx.request.is_some() && tx.response.is_some()) || number.is_none() && reverse) {
+                if tx.bits.log_enabled() {
+                    output.modbus(Event { flow, number, reverse: false, tx, rule: None })?;
+                }
                 tx.updated = false;
             }
         }

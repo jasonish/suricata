@@ -267,7 +267,7 @@ fn log(flow: &Flow, tx: &Message, number: Option<u64>, reverse: bool, output: &m
     if tx.has_event(ParseEvent::InvalidHeaderValue) {
         output.anomaly(flow, number, reverse, "sip", ParseEvent::InvalidHeaderValue.name(), tx.id as usize)?;
     }
-    if !tx.log.is_null() { output.sip(Event { flow, number, reverse, tx, rule: None })?; }
+    if tx.bits.log_enabled() && !tx.log.is_null() { output.sip(Event { flow, number, reverse, tx, rule: None })?; }
     Ok(())
 }
 

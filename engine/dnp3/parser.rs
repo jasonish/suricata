@@ -250,6 +250,7 @@ pub struct Dnp3Transaction {
     /// enough to be reported as done.
     pub flood_done: bool,
     pub logged: bool,
+    pub(super) bits: crate::hooks::Bits,
     pub(super) logged_events: usize,
     pub events: Vec<Dnp3Event>,
     // A transport fragment can satisfy a rule before the application
@@ -275,6 +276,7 @@ impl Dnp3Transaction {
             complete: false,
             flood_done: false,
             logged: false,
+            bits: Default::default(),
             logged_events: 0,
             events: Vec::new(),
             policy: Default::default(),

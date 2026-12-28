@@ -230,23 +230,24 @@ impl State {
             if !finished && (!inspect || tx.buffer.len() <= tx.inspected) { continue }
             let dir = usize::from(!tx.is_request);
             let payload = &self.payload[dir];
-            if tx.done && !tx.logged && !tx.buffer.is_empty() {
-                output.dnp3(Event { flow, tx, wire, rule: None, payload })?;
-            }
             // Without inspection rules the logger is the last consumer.
             // A later framing error needs its own transaction even if
             // the parser ran on an ACK from the opposite direction.
             if inspect || rules.is_empty() {
                 for rule in rules {
                     let key = (rule.gid, rule.sid);
-                    if tx.matched.contains(&key) || !rule.matches_dnp3(flow, tx) { continue }
+                    if rule.hook().is_some_and(|p| p > usize::from(finished)) ||
+                            tx.matched.contains(&key) || !rule.matches_dnp3(flow, tx) { continue }
                     if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Dnp3(tx))) { continue }
-                    if !finished { tx.matched.push(key); }
-                    if !rule.transaction_alert(flow, !tx.is_request, counts, (tx.tx_num - 1) as usize) { continue }
+                    if !finished && !rule.plain_hook() { tx.matched.push(key); }
+                    if !rule.scoped_alert(flow, !tx.is_request, counts, (tx.tx_num - 1) as usize, &tx.bits) { continue }
                     output.dnp3(Event { flow, tx, wire, rule: Some(rule), payload })?;
                 }
                 tx.inspected = tx.buffer.len();
                 if finished { release.push(tx.tx_num - 1); }
+            }
+            if tx.done && !tx.logged && !tx.buffer.is_empty() && tx.bits.log_enabled() {
+                output.dnp3(Event { flow, tx, wire, rule: None, payload })?;
             }
             tx.logged = finished;
         }

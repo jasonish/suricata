@@ -490,11 +490,28 @@ impl FinalInspection {
         Self { peer: 1 - dir, pending: rules.pending_tcp(server, [dir == 0, dir == 1], [true; 2]) }
     }
 
+    // A silent transaction records completion without advancing the
+    // log cursor. Until cleanup, it holds both inspection directions.
+    pub(crate) fn hold_log(&mut self) {
+        if self.pending.contains(&true) { self.pending = [true; 2]; }
+    }
+
     pub(crate) fn inspect(&mut self, dir: usize) {
         if self.peer == dir { self.pending = [false; 2]; }
     }
 
     pub(crate) fn pending(&self, dir: usize) -> bool { self.pending[dir] }
+}
+
+#[test]
+fn skipped_log_waits_for_peer_inspection() {
+    let mut terminal = FinalInspection::peer(0);
+    terminal.hold_log();
+    terminal.inspect(0);
+    assert!(terminal.pending(0) && terminal.pending(1));
+    terminal.inspect(1);
+    terminal.hold_log();
+    assert!(!terminal.pending(0) && !terminal.pending(1));
 }
 
 #[test]

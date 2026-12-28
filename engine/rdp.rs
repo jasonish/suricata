@@ -226,7 +226,9 @@ impl State {
         // packet in the sender's direction, or at EOF.
         let hooks = rules.iter().any(|r| r.header.rdp && r.hook().is_some());
         for tx in self.pending.drain(..) {
-            output.rdp(flow, reverse, number, &tx, None)?;
+            if tx.bits.log_enabled() {
+                output.rdp(flow, reverse, number, &tx, None)?;
+            }
             if hooks || self.guess_tx {
                 self.inspect[tx.dir()].push(tx);
             }

@@ -415,6 +415,7 @@ pub(crate) struct Transaction {
     pub bits: BTreeSet<String>,
     pub logged: bool,
     log_disabled: bool,
+    log_seen: [bool; 2],
     // Packet numbers start at one. Zero records file logging at EOF.
     file_logged_at: [Option<u64>; 2],
     inspected: [bool; 2],
@@ -579,7 +580,10 @@ impl State {
             self.policy_active && (self.policy_cursor[dir] < self.count || self.doh2 && self.tx_logging) &&
                 self.transactions.values().any(Transaction::policy_pending) ||
             self.transactions.values().any(|tx| !tx.complete() ||
-            self.file_logging && (tx.pending_file(0) || tx.pending_file(1)) ||
+            // Once the log cursor reaches the end, only the direction
+            // with an unreported file still needs delivery.
+            self.file_logging && (tx.pending_file(dir) ||
+                (!tx.log_disabled || self.log_cursor < self.count) && tx.pending_file(1 - dir)) ||
             self.inline && tx.stream != 0 && crate::rules::FinalInspection::inline_close(
                 self.inspect_direction, tx.inspected, self.tx_logging && !self.doh2)[dir])
     }
@@ -733,6 +737,7 @@ impl State {
         // ACK-driven delivery can change a side after it was inspected.
         tx.inspected[dir] = false;
         tx.hook_seen = [false; 2];
+        tx.log_seen = [false; 2];
         // The one-byte decoder event count is shared across directions.
         let remaining = usize::from(u8::MAX).saturating_sub(tx.sides[1 - dir].events.names.len());
         let current = &mut tx.sides[dir];
@@ -1255,6 +1260,10 @@ impl State {
         if eof_dir == Some(1) { return Ok(()) }
         let mut gap = false;
         for tx in self.transactions.values_mut() {
+            // A later stream may have advanced the transaction log cursor
+            // past a disabled stream. Even if its body was still open,
+            // the file loggers no longer visit it on a future delivery.
+            if tx.log_disabled && tx.id < self.log_cursor { continue }
             // Transaction logging observes completion immediately. File
             // logging runs when that direction is inspected, or at EOF.
             for dir in 0..2 {
@@ -1312,15 +1321,26 @@ impl State {
             // when the HTTP record has been written. In that case, and
             // while a previous stream is incomplete, subsequent updates
             // are still visible to the anomaly logger.
-            if tx.logged { continue }
-            if (self.prefaced && ready) || connection || delivery.is_none() {
-                if !tx.log_disabled {
-                    output.http2(Event { flow, tx, number, doh2: self.doh2, frame: None,
-                        file: None, stored: None, whole: None, alert: None })?;
-                }
+            // The parser resets both update flags on a new frame. Once
+            // both directions have visited the update, an unfinished
+            // stream holds the cursor even with a disabled logger.
+            let idle = tx.log_seen == [true; 2];
+            if let Some(d) = delivery { tx.log_seen[d.dir] = true; }
+            if !ready && idle && delivery.is_some() { gap = true; }
+            if tx.logged {
+                if !tx.log_disabled && self.file_logging && (tx.pending_file(0) || tx.pending_file(1)) { gap = true; }
+                continue
+            }
+            if tx.log_disabled {
                 tx.logged = true;
-                if !gap && !tx.log_disabled && self.tx_logging && !self.doh2 &&
-                        !(self.file_logging && (tx.pending_file(0) || tx.pending_file(1))) {
+                continue
+            }
+            if (self.prefaced && ready) || connection || delivery.is_none() {
+                output.http2(Event { flow, tx, number, doh2: self.doh2, frame: None,
+                    file: None, stored: None, whole: None, alert: None })?;
+                tx.logged = true;
+                gap |= self.file_logging && (tx.pending_file(0) || tx.pending_file(1));
+                if !gap && self.tx_logging && (!self.doh2 || tx.stream == 0) {
                     self.log_cursor = tx.id + 1;
                 }
             } else { gap = true; }

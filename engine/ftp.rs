@@ -400,7 +400,9 @@ impl State {
             tx.reported = tx.events.len();
             if !tx.logged && (tx.finished || side.is_none() || self.response_eof) {
                 tx.logged = true;
-                output.ftp(Event { flow, tx, number, alert: None })?;
+                if tx.bits.log_enabled() {
+                    output.ftp(Event { flow, tx, number, alert: None })?;
+                }
             }
         }
         while self.pending.front().is_some_and(|t| t.logged && t.inspected == [true, true] &&

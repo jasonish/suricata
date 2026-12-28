@@ -310,6 +310,8 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, mut rules: c
             output.anomaly(flow, Some(counts.packets), reverse, proto.name(), event.name(), flow.transactions as usize - 1)?;
         }
     }
-    output.datagram(Event { flow, number: counts.packets, reverse, tx: &tx, rule: None })?;
+    if bits.log_enabled() {
+        output.datagram(Event { flow, number: counts.packets, reverse, tx: &tx, rule: None })?;
+    }
     Ok(false)
 }

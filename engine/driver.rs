@@ -402,6 +402,7 @@ pub enum FlowRecord {
 // keep both directions active after one side finishes inspection.
 #[derive(Clone, Copy, Default)]
 pub struct TransactionLogs {
+    pub pgsql: bool,
     pub tls: bool,
     pub nfs: bool,
     pub enip: bool,
@@ -3305,10 +3306,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         flow.tftp = true;
                         flow.transactions += 1;
                         blocked_message = input.blocked(flow, crate::firewall::Message::Tftp(&tx), &mut counts, output)?;
+                        let bits = crate::hooks::Bits::default();
                         if !blocked_message {
                             PacketRules::new(selected, &mut alerts).capture(Application::Tftp,
                                 flow.transactions - 1, || Ok(tftp_metadata(&tx)))?;
-                            let bits = crate::hooks::Bits::default();
                             for rule in rules {
                                 if rule.header.tftp && rule.matches(&packet, Some((flow, false)), None) &&
                                         rule.scoped_alert(flow, false, &mut counts, (flow.transactions - 1) as usize, &bits) {
@@ -3316,7 +3317,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 }
                             }
                         }
-                        output.tftp(flow, counts.packets, &tx, None)?;
+                        if bits.log_enabled() { output.tftp(flow, counts.packets, &tx, None)?; }
                     }
                 } else if let Some(parser) = nfs.filter(|s| udp && probe && s.ports.accepts(flow)) {
                     blocked_message = crate::nfs::packet(flow, input, wire, parser.settings, &replay, selected, &mut counts, output)?;

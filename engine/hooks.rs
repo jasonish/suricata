@@ -36,6 +36,7 @@ pub(crate) struct Bits(std::cell::RefCell<Option<Box<BitState>>>);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct BitState {
+    log_disabled: bool,
     names: std::collections::BTreeSet<String>,
     readers: std::collections::BTreeSet<(u32, u32)>,
 }
@@ -47,10 +48,18 @@ impl Bits {
             rule.tx_required.iter().all(|name| state.names.contains(name)))
     }
 
+    // Logging policy shares the transaction lifetime with the bit names.
+    // Record it at match time, including for a silent config action. Only
+    // the transaction logger consults it. Files and alerts are independent.
+    pub(crate) fn log_enabled(&self) -> bool {
+        !self.0.borrow().as_ref().is_some_and(|state| state.log_disabled)
+    }
+
     pub(crate) fn record(&self, rule: &crate::rules::Rule) {
-        if rule.tx_set.is_empty() && rule.tx_required.is_empty() { return }
+        if !rule.disable_tx_log && rule.tx_set.is_empty() && rule.tx_required.is_empty() { return }
         let mut inner = self.0.borrow_mut();
         let state = inner.get_or_insert_with(Default::default);
+        state.log_disabled |= rule.disable_tx_log;
         state.names.extend(rule.tx_set.iter().cloned());
         if !rule.tx_required.is_empty() { state.readers.insert((rule.gid, rule.sid)); }
     }
@@ -200,6 +209,25 @@ impl Alerts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logging_policy_belongs_to_the_matched_transaction() {
+        let rule = |text| crate::rules::Rule::compile(text, &Default::default()).unwrap();
+        let silent = rule("config mqtt any any -> any any (mqtt.type:CONNECT; config:logging disable, type tx, scope tx; sid:1;)");
+        let ordinary = rule("alert mqtt any any -> any any (mqtt.type:CONNECT; sid:2;)");
+        let alert = rule("alert mqtt any any -> any any (mqtt.type:CONNECT; config:logging disable, type tx, scope tx; sid:3;)");
+        let first = Bits::default();
+        let second = Bits::default();
+        assert!(silent.noalert && !alert.noalert);
+        first.record(&silent);
+        first.record(&ordinary);
+        assert!(!first.log_enabled());
+        assert!(first.allows(&ordinary));
+        second.record(&ordinary);
+        assert!(second.log_enabled());
+        second.record(&alert);
+        assert!(!second.log_enabled());
+    }
 
     #[test]
     fn passive_delivery_and_cleanup_are_directional() {

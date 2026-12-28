@@ -212,7 +212,10 @@ impl Transfer {
         if self.closed && self.size == 0 {
             // Traffic in the opposite direction can identify FTP data
             // without opening the expected file or binding its metadata.
-            return output.transfer(Event { flow, transfer: self, number, alert: None, file: false })
+            if self.bits.log_enabled() {
+                output.transfer(Event { flow, transfer: self, number, alert: None, file: false })?;
+            }
+            return Ok(())
         }
         // Inline file inspection sees the data on its original
         // packet. A partial file needs at least 512 bytes to identify.
@@ -255,7 +258,7 @@ impl Transfer {
                 self.command(flow, (reverse, Some(n)), true, rules, counts, output)?;
                 let groups = [false, true].map(|rev| rules.tcp_group(flow.ports[1], rev));
                 self.pending_inspection = crate::rules::FinalInspection::inline_close(
-                    groups, self.inspected, output.transaction_logs().ftp_data);
+                    groups, self.inspected, output.transaction_logs().ftp_data && self.bits.log_enabled());
             }
         }
         // Passive reassembly inspects a command on the packet that
@@ -288,7 +291,9 @@ impl Transfer {
             if self.filename.is_some() {
                 output.transfer(Event { flow, transfer: self, number, alert: None, file: true })?;
             }
-            output.transfer(Event { flow, transfer: self, number, alert: None, file: false })?;
+            if self.bits.log_enabled() {
+                output.transfer(Event { flow, transfer: self, number, alert: None, file: false })?;
+            }
             self.bytes = Vec::new();
         }
         Ok(())

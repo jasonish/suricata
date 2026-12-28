@@ -22,18 +22,39 @@ pub(super) struct Hooks {
     limit: usize,
     updates: Updates,
     pub parsed: Option<usize>,
+    // A completed reply may precede this packet's transaction hooks.
+    // Keep its log record until inspection when a rule can change it.
+    deferred: Option<Vec<(Value, bool)>>,
 }
 
 impl Hooks {
     pub fn new(rules: Selection<'_>, limit: usize) -> Option<Box<Self>> {
-        rules.smb().any(|(_, r)| r.header.smb && r.hook().is_some()).then(|| Self::enabled(limit))
+        let config = rules.smb().any(|(_, r)| r.header.smb && r.disable_tx_log);
+        if !config && !rules.smb().any(|(_, r)| r.header.smb && r.hook().is_some()) { return None }
+        let mut hooks = Self::enabled(limit);
+        hooks.deferred = config.then(Vec::new);
+        Some(hooks)
     }
 
     pub fn enabled(limit: usize) -> Box<Self> {
         Box::new(Self {
             entries: BTreeMap::new(), limit,
-            updates: Updates::default(), parsed: None,
+            updates: Updates::default(), parsed: None, deferred: None,
         })
+    }
+
+    pub fn defer(&mut self, tx: &Value, reverse: bool) -> bool {
+        let Some(queue) = &mut self.deferred else { return false };
+        queue.push((tx.clone(), reverse));
+        true
+    }
+
+    pub fn log_enabled(&self, tx: &Value) -> bool {
+        tx["id"].as_u64().and_then(|id| self.entries.get(&id)).is_none_or(|e| e.bits.log_enabled())
+    }
+
+    pub fn retire(&mut self) {
+        if self.deferred.is_some() { self.entries.retain(|_, e| !e.seen.finished()); }
     }
 
     pub fn update(&mut self, version: u8, tx: &Value, file: Option<(bool, Value)>) {
@@ -89,12 +110,23 @@ impl Hooks {
                     reverse, tx: &entry.tx, rule: Some(rule), file })?;
             }
         }
+        if let Some(mut queue) = self.deferred.take() {
+            for (tx, reverse) in queue.drain(..) {
+                if self.log_enabled(&tx) {
+                    packet.output.smb(Event { flow: packet.flow, number: packet.number, reverse,
+                        tx: &tx, rule: None, file: None })?;
+                }
+            }
+            self.deferred = Some(queue);
+        }
         // A read EOF closes the file before SMB CLOSE finishes the
         // transaction. Only the first inspection can still see the file.
         self.entries.retain(|_, e| {
             e.file_logged |= delivery.is_none_or(|d| d.active) && e.file.as_ref().is_some_and(|(read, info)|
                 *read == reverse && info["state"] == "CLOSED");
-            !e.seen.finished()
+            // A completed pipe can still be waiting for the packet
+            // logger. Keep its policy until those replies are drained.
+            !e.seen.finished() || !e.bits.log_enabled()
         });
         Ok(())
     }

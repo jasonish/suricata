@@ -281,6 +281,7 @@ pub(crate) struct State {
     replied: bool,
     request_inspection: [bool; 2],
     logged: bool,
+    log_disabled: bool,
     pending_log: Option<(usize, u64)>,
     closed: bool,
     alerted: BTreeSet<(u32, u32, usize)>,
@@ -1297,6 +1298,7 @@ impl State {
         }
         if flow.transaction_passed(rule.rank) || !rule.application_hosts(flow, dir == 1) { return Ok(()) }
         self.bits.extend(rule.tx_set.iter().cloned());
+        self.log_disabled |= rule.disable_tx_log;
         rule.vars.apply(&mut flow.vars);
         if !rule.tx_required.is_empty() || self.progress[dir] == 2 || rule.hook() != Some(self.progress[dir]) {
             self.alerted.insert(key);
@@ -1343,6 +1345,7 @@ impl State {
                 let decision = rule.application_decision(flow, dir != 0, counts);
                 if decision == crate::threshold::Decision::Skip { continue }
                 self.bits.extend(rule.tx_set.iter().cloned());
+                self.log_disabled |= rule.disable_tx_log;
                 rule.vars.apply(&mut flow.vars);
                 if !rule.application_action(Some(self.id), flow, counts, decision) || rule.noalert { continue }
                 if !flow.record_alert(rule.rank, dir == 1, counts) { continue }
@@ -1379,7 +1382,9 @@ impl State {
         }
         if !self.logged && (self.closed || self.progress == [2, 2] || (self.stopped && !self.at_depth) || delivery.is_none()) {
             self.logged = true;
-            output.smtp(Event { flow, state: self, number, frame: None, file: None, alert: None })?;
+            if !self.log_disabled {
+                output.smtp(Event { flow, state: self, number, frame: None, file: None, alert: None })?;
+            }
         }
         Ok(())
     }

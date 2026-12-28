@@ -425,7 +425,9 @@ impl State {
                 for _ in 0..tx.limit_events {
                     output.anomaly(flow, number, reverse, "enip", "too_many_transactions", tx.id as usize)?;
                 }
-                output.enip(Event { flow, tx, number, reverse: false, rule: None, frame: None })?;
+                if tx.bits.log_enabled() {
+                    output.enip(Event { flow, tx, number, reverse: false, rule: None, frame: None })?;
+                }
                 tx.logged = true;
             }
         }

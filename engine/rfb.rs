@@ -147,7 +147,9 @@ impl State {
     fn log_transaction(&mut self, flow: &Flow, reverse: bool, number: Option<u64>,
                        output: &mut impl Sink) -> io::Result<()> {
         if !self.logged && self.tx.tc_server_protocol_version.is_some() {
-            output.rfb(Event { flow, tx: &self.tx, rule: None, reverse, number })?;
+            if self.tx.bits.log_enabled() {
+                output.rfb(Event { flow, tx: &self.tx, rule: None, reverse, number })?;
+            }
             self.logged = true;
         }
         Ok(())
@@ -261,7 +263,7 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
         let number = Some(counts.packets);
         let mut preview = None;
         let updated = std::mem::take(&mut state.frame_update[dir]);
-        let hooks = !replay.inline || updated || packet.header[13] & 5 != 0;
+        let hooks = !replay.inline || updated || state.complete || packet.header[13] & 5 != 0;
         if let Some((fw, _, wire)) = input.firewall.filter(|_| hooks && state.tx.tc_server_protocol_version.is_some() &&
                 (state.hook_pending[dir] || state.error.is_some())) {
             if let Some(error) = state.error { state.tx.error = Some(error); }

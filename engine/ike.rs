@@ -224,7 +224,9 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, parse: bool,
         for event in &tx.events {
             output.anomaly(flow, number, reverse, "ike", event.to_str(), tx.id as usize)?;
         }
-        output.ike(Event { flow, number, reverse, tx, rule: None })?;
+        if bits.log_enabled() {
+            output.ike(Event { flow, number, reverse, tx, rule: None })?;
+        }
     }
     txs.clear();
     flow.ike.as_mut().unwrap().transactions = txs;

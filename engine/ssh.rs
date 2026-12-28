@@ -268,7 +268,9 @@ pub fn flush(flow: &mut Flow, number: Option<u64>, output: &mut impl Sink) -> io
     if let Some(state) = flow.ssh.as_mut() {
         if !state.logged && state.sides.iter().any(|s| !s.protocol.is_empty()) {
             state.logged = true;
-            output.ssh(flow, number, None, None)?;
+            if state.bits.log_enabled() {
+                output.ssh(flow, number, None, None)?;
+            }
             // A synthetic log packet ends before the next directional
             // hook is inspected, even during a single flow drain.
             if number.is_none() { output.complete_packet()?; }

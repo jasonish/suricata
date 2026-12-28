@@ -633,7 +633,12 @@ impl State {
             // A fatal alert and a clean close finish both directions.
             [true; 2]
         } else { self.packet_eof };
-        rules.pending_tcp(flow.ports[1], self.inspected_eof, complete)
+        let pending = rules.pending_tcp(flow.ports[1], self.inspected_eof, complete);
+        // A skipped transaction does not advance the logger cursor.
+        // Both sides stay active until cleanup passes the last group.
+        if !self.no_logger && !self.bits.log_enabled() && pending.contains(&true) {
+            [true; 2]
+        } else { pending }
     }
 
     // An orderly close after the handshake or a TLS alert completes
@@ -1444,10 +1449,12 @@ impl State {
         let missing_request = flow.tunnel && flow.progress[0].at_depth() && self.client.is_none();
         if !self.logged && !missing_request && eligible && (ready || ended || closed) {
             // Packet alerts precede the transaction log on the same packet.
-            if let Some((_, queue)) = packet {
-                queue.log_tls = true;
-            } else {
-                output.tls(Event { flow, state: self, number, trigger: None, alert: None, blocked: false })?;
+            if self.bits.log_enabled() {
+                if let Some((_, queue)) = packet {
+                    queue.log_tls = true;
+                } else {
+                    output.tls(Event { flow, state: self, number, trigger: None, alert: None, blocked: false })?;
+                }
             }
             self.logged = true;
         }

@@ -308,6 +308,7 @@ pub struct State {
     retired: Option<Box<Retired>>,
     incomplete_at_close: [bool; 2],
     inspect_independently: [bool; 2],
+    tx_logging: bool,
     final_inspection: crate::rules::FinalInspection,
     pending_inspection: bool,
     firewall: bool,
@@ -346,7 +347,10 @@ impl State {
     pub(crate) fn unfinished(&self, dir: usize) -> bool {
         let pending = |side: usize| self.incomplete_at_close[side] ||
             self.calls.iter().any(|tx| !tx.complete[side] || !tx.stub_inspected[side]);
-        self.pending_inspection || self.final_inspection.pending(dir) || pending(dir) ||
+        // A pending response also holds the shared logging cursor,
+        // even if request inspection completed on a passive ACK.
+        self.tx_logging && self.calls.iter().any(|tx| !tx.logged) ||
+            self.pending_inspection || self.final_inspection.pending(dir) || pending(dir) ||
             !self.inspect_independently[dir] && !(self.firewall && self.stopped) && pending(1 - dir)
     }
 
@@ -721,7 +725,9 @@ impl State {
                     tx.command[0].is_some_and(|cmd| get_resp_type_for_req(cmd) == DCERPC_TYPE_UNKNOWN)) {
                 if !tx.logged {
                     tx.resolve_interfaces(&self.contexts);
-                    output.dcerpc(Event { flow, tx, rule: None, reverse: false, number })?;
+                    if tx.bits.log_enabled() {
+                        output.dcerpc(Event { flow, tx, rule: None, reverse: false, number })?;
+                    }
                     tx.logged = true;
                 }
                 // A passive ACK may finish the last call before its
@@ -749,6 +755,9 @@ impl State {
                         tx.complete[peer] && !tx.stub_inspected[peer] {
                     self.final_inspection = crate::rules::FinalInspection::complete(
                         rules.into(), flow.ports[1], usize::from(sender));
+                    if !tx.bits.log_enabled() && output.transaction_logs().dcerpc {
+                        self.final_inspection.hold_log();
+                    }
                 }
                 self.retire(i, number.is_some());
             } else { i += 1; }
@@ -799,7 +808,8 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         let inspect_independently = [false, true].map(|rev| tcp &&
             (!replay.inline || !output.transaction_logs().dcerpc) &&
             selected.tcp_group(flow.ports[1], rev));
-        Box::new(State { inspect_independently, firewall: input.firewall.is_some(), settings: replay.dcerpc_settings, stopped: mode == crate::config::ParserMode::Detect,
+        Box::new(State { inspect_independently, tx_logging: output.transaction_logs().dcerpc,
+            firewall: input.firewall.is_some(), settings: replay.dcerpc_settings, stopped: mode == crate::config::ParserMode::Detect,
             log_frames: replay.log_frames, inline: replay.inline, guess_tx: replay.guess_tx,
             stream_frames, frame_id: [u64::from(stream_frames); 2],
             enabled: ["hdr", "pdu", "data"].map(|k| replay.log_frames || rules.iter().any(|r| r.dcerpc_frame() == Some(k))),
@@ -890,7 +900,7 @@ pub fn mismatch(flow: &mut Flow, number: u64, output: &mut impl Sink) -> io::Res
     let calls = std::mem::take(&mut state.calls);
     for tx in &calls { state.retained -= tx.retained(); }
     for tx in &calls {
-        if !tx.logged {
+        if !tx.logged && tx.bits.log_enabled() {
             output.dcerpc(Event { flow, tx, rule: None, reverse: false, number: Some(number) })?;
         }
     }
@@ -910,7 +920,7 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
             }
             if dir == first {
                 state.inspect(flow, (None, dir == 1), false, rules, counts, output)?;
-                if state.capture_frames || state.stream_frames { output.complete_packet()?; }
+                output.complete_packet()?;
             }
         }
         state.inspect(flow, (None, first == 0), true, rules, counts, output)?;

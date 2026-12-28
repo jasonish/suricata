@@ -69,6 +69,7 @@ pub struct State {
 
 #[derive(Default)]
 pub struct Transaction {
+    bits: crate::hooks::Bits,
     header: Option<QuicHeader>,
     pub reverse: bool,
     cyu: Vec<cyu::Cyu>,
@@ -274,11 +275,10 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &S
         if index == 0 {
             rules.capture(crate::app_proto::App::Quic, id, || Ok(tx.metadata()))?;
         }
-        let bits = crate::hooks::Bits::default();
         for rule in rules.selected.rules {
             if !rule.matches_quic(flow, tx, rules.selected.rules) { continue }
             if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Quic(tx))) { continue }
-            if rule.scoped_alert(flow, reverse, counts, id as usize, &bits) {
+            if rule.scoped_alert(flow, reverse, counts, id as usize, &tx.bits) {
                 output.quic(Event { flow, tx, number, id, rule: Some(rule) })?;
             }
             if rule.action == Action::Pass { break }
@@ -287,7 +287,9 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &S
     for (index, tx) in txs.iter().enumerate() {
         let id = start + index as u64;
         if let Some(event) = tx.anomaly { output.anomaly(flow, Some(number), reverse, "quic", event, id as usize)?; }
-        output.quic(Event { flow, tx, number, id, rule: None })?;
+        if tx.bits.log_enabled() {
+            output.quic(Event { flow, tx, number, id, rule: None })?;
+        }
     }
     Ok(blocked)
 }

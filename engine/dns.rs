@@ -313,9 +313,19 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
         if passive { frames::link(&mut inspect, messages.first()); }
         else { frames::link(&mut messages, None); }
     }
+    // Apply the request policy when a response is parsed. A passive
+    // TCP ACK can also deliver an earlier request to inspection below.
+    // Its policy cannot apply retroactively to this batch of replies.
+    let mut disabled = std::collections::BTreeSet::new();
+    if let Some(config) = state.config.as_mut() {
+        for (id, message) in &messages {
+            if message.header.flags & 0x8000 != 0 && config.pending.remove(&message.header.tx_id) {
+                disabled.insert(*id);
+            }
+        }
+    }
     let ready = if passive { &mut inspect } else { &mut messages };
     let mut hits = Vec::new();
-    let mut disabled = std::collections::BTreeSet::new();
     let mut blocked = false;
     if let Some(fw) = firewall.filter(|_| !ready.is_empty()) {
         flow.dns = Some(state);
@@ -358,7 +368,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
             if !defer_frame && !inspect_rules.publish(rule, rank, flow, reverse, Some(&bits)) { continue }
             if rule.disable_tx_log {
                 disabled.insert(*id);
-                if message.header.flags & 0x8000 == 0 {
+                if kind == Kind::Dns && message.header.flags & 0x8000 == 0 {
                     state.config.get_or_insert_with(Default::default).add(message.header.tx_id);
                 }
             }
@@ -416,9 +426,6 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
         for name in &message.events {
             output.anomaly(flow, Some(counts.packets), reverse, kind.name(), name, *id as usize)?;
         }
-        let inherited = message.header.flags & 0x8000 != 0 && state.config.as_mut()
-            .is_some_and(|config| config.pending.remove(&message.header.tx_id));
-        if inherited { disabled.insert(*id); }
         if deferred.is_some() || disabled.contains(id) { continue }
         log(flow, &source, wire, *id, message, output)?;
     }

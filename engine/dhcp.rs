@@ -166,7 +166,9 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket,
     for (flag, name) in [(tx.malformed_options, "malformed_options"), (tx.truncated_options, "truncated_options")] {
         if flag { output.anomaly(flow, Some(number), reverse, "dhcp", name, id)?; }
     }
-    output.dhcp(Event { flow, number, reverse, tx: &tx, rule: None })?;
+    if bits.log_enabled() {
+        output.dhcp(Event { flow, number, reverse, tx: &tx, rule: None })?;
+    }
     Ok(blocked)
 }
 

@@ -237,8 +237,7 @@ impl Pipes {
             self.completed.push((pending.tx, false));
             pipe.state.truncate_pipe_responses();
         } else if packet.flow.session.asynchronous {
-            packet.output.smb(super::Event { file: None, flow: packet.flow, number: packet.number,
-                reverse: packet.reverse, tx: &pending.tx, rule: None })?;
+            packet.log_transaction(&pending.tx, packet.reverse)?;
         } else if reply {
             if let Some(keys) = &mut self.logged { keys.insert((r.session, id), ()); }
             if !packet.reverse && packet.rules.rules.iter().any(Rule::dcerpc_stub) {

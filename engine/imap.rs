@@ -561,7 +561,9 @@ impl ImapState {
             tx.tx_data.0.reported = tx.tx_data.0.events.len();
             if tx.complete() && !tx.tx_data.0.logged {
                 tx.tx_data.0.logged = true;
-                output.imap(Event { flow, number, reverse, tx, rule: None, frame: None })?;
+                if tx.tx_data.0.bits.log_enabled() {
+                    output.imap(Event { flow, number, reverse, tx, rule: None, frame: None })?;
+                }
             }
             // Without a transaction inspection group the logger is the
             // last consumer. An open continuation can then become the

@@ -556,7 +556,8 @@ impl State {
         // Without detection, cleanup advances both cursors together.
         // Loggers can catch up on the closing ACK even if inspection
         // stopped earlier. Packet guessing uses only inspection progress.
-        self.uninspected(dir) || (self.detection_disabled || !self.grouped[dir]) && self.uninspected(1 - dir) ||
+        let held = self.logging && self.pending.iter().any(|tx| tx.id != 0 && !tx.bits.log_enabled());
+        self.uninspected(dir) || (self.detection_disabled || !self.grouped[dir] || held) && self.uninspected(1 - dir) ||
             self.logging && (self.retired_gap ||
                 self.pending.iter().any(|tx| tx.id != 0 && !tx.logged && !tx.done))
     }
@@ -1367,26 +1368,37 @@ impl State {
         } else { false };
         let rules = if blocked { Selection::from(&[][..]) } else { rules };
         let request_eof = matches!(inspection, Inspection::RequestEof);
-        for (dir, list) in ready.iter().enumerate() {
-            if list.is_empty() && !(request_eof && dir == 0) { continue }
-            let packet = (wire, self.payload[dir].as_slice());
+        let eof = tcp && number.is_none();
+        let inspect_hooks = |dir: usize, state: &Self, flow: &mut Flow, counts: &mut Stats,
+                             output: &mut _| -> io::Result<()> {
+            let list = &ready[dir];
+            if list.is_empty() && !(request_eof && dir == 0) { return Ok(()) }
+            let packet = (wire, state.payload[dir].as_slice());
             // Both kinds of request alerts belong to the same timeout
             // packet. Emit them in signature order before the raw response.
             for rule in rules.nfs() {
                 if let Some(stage) = rule.hook() {
                     for &index in list.iter().rev() {
-                        let tx = &self.pending[index];
+                        let tx = &state.pending[index];
                         if stage == 0 || tx.progress(dir) {
                             tx.inspect_rule(flow, dir == 1, packet, rule, counts, output)?;
                         }
                     }
                 } else if request_eof && !rule.nfs_event() {
-                    for tx in self.pending.iter().rev().filter(|tx| tx.request_ready()) {
+                    for tx in state.pending.iter().rev().filter(|tx| tx.request_ready()) {
                         tx.inspect_rule(flow, false, packet, rule, counts, output)?;
                     }
                 }
             }
-        }
+            Ok(())
+        };
+        // At EOF the first synthetic packet logs pending writes
+        // before the response hooks run. Otherwise the response hooks
+        // share the current packet with any raw response alerts.
+        let writes = eof && !ready[1].is_empty() &&
+            self.pending.iter().any(|tx| tx.write() && tx.data.is_some() && !tx.file_logged);
+        inspect_hooks(0, self, flow, counts, output)?;
+        if !writes { inspect_hooks(1, self, flow, counts, output)?; }
         if request_eof {
             // File and parser events still need finalization below.
             for tx in &mut self.pending {
@@ -1396,9 +1408,10 @@ impl State {
             return Ok(false)
         }
         // Flow shutdown delivers request EOF before response EOF.
-        // Collect references into the bounded pending list, not file data.
+        // Keep indexes into the pending list until the response hooks
+        // have run. The first timeout packet logs completed writes.
         let mut responses = Vec::new();
-        for tx in &mut self.pending {
+        for (index, tx) in self.pending.iter_mut().enumerate() {
             if tx.id == 0 { continue }
             if (self.at_depth[1] || tx.error == Some("too_many_transactions")) && tx.is_read() {
                 if let Some(xid) = self.partial[1].filter(|x| tx.xid == *x || tx.read_offsets.contains_key(x)) {
@@ -1497,28 +1510,33 @@ impl State {
             let log = finish && !tx.logged && !(tx.log_version.unwrap_or(tx.version) <= 3 && tx.proc == 1) &&
                 (tcp || !(tx.write() || tx.is_read()) || tx.is_read() && tx.last ||
                     tx.write() && tx.done || tx.error.is_some());
-            let eof = tcp && number.is_none();
             if file && !(eof && tx.is_read()) {
                 output.nfs(Event { flow, wire, payload: &[], tx, number, reverse: tx.is_read(), rule: None, file: true })?;
                 tx.file_logged = true;
             }
             if tx.read_file_pending { tx.done = !wait_for_file; }
             if eof && (log || (file && !tx.file_logged)) {
-                responses.push((file && !tx.file_logged, log, tx));
+                responses.push((file && !tx.file_logged, log, index));
             } else if log {
-                output.nfs(Event { flow, wire, payload: &[], tx, number, reverse: false, rule: None, file: false })?;
+                if tx.bits.log_enabled() {
+                    output.nfs(Event { flow, wire, payload: &[], tx, number, reverse: false, rule: None, file: false })?;
+                }
                 tx.logged = true;
             }
         }
-        if !responses.is_empty() {
+        if !responses.is_empty() || writes {
             output.complete_packet()?;
-            for (file, log, tx) in responses {
+            if writes { inspect_hooks(1, self, flow, counts, output)?; }
+            for (file, log, index) in responses {
+                let tx = &mut self.pending[index];
                 if file {
                     output.nfs(Event { flow, wire, payload: &[], tx, number, reverse: true, rule: None, file: true })?;
                     tx.file_logged = true;
                 }
                 if log {
-                    output.nfs(Event { flow, wire, payload: &[], tx, number, reverse: false, rule: None, file: false })?;
+                    if tx.bits.log_enabled() {
+                        output.nfs(Event { flow, wire, payload: &[], tx, number, reverse: false, rule: None, file: false })?;
+                    }
                     tx.logged = true;
                 }
             }

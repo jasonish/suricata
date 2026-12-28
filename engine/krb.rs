@@ -244,7 +244,9 @@ impl State {
                 if tx.etype.is_some_and(test_weak_encryption) {
                     output.anomaly(flow, number, reverse, "krb5", "weak_encryption", tx.id as usize)?;
                 }
-                output.krb(Event { flow, tx, number, reverse, rule: None })?;
+                if tx.bits.log_enabled() {
+                    output.krb(Event { flow, tx, number, reverse, rule: None })?;
+                }
             }
             if delivery.is_none_or(|(d, _)| d == dir) {
                 if guess { self.retired = pending.pop().map(|tx| (dir, Box::new(tx))); }

@@ -103,6 +103,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_firewall_state.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_transaction_hooks.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_transaction_bits.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_transaction_logging.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_packets.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_iponly.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_ip_protocol.py "$reference/src/suricata" target/debug/suricata

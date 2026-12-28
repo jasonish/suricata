@@ -379,7 +379,11 @@ impl PgsqlState {
             if number.is_some() && tx.incomplete_error() { continue }
             if tx.tx_res_state < PgsqlTxProgress::Done && !eof { continue }
             if !tx.logged {
-                output.pgsql(Event { flow, tx, number, rule: None, reverse: false, payload: &[] })?;
+                if tx.bits.log_enabled() {
+                    output.pgsql(Event { flow, tx, number, rule: None, reverse: false, payload: &[] })?;
+                } else if tx.tx_id == self.tx_id && output.transaction_logs().pgsql {
+                    self.final_inspection.hold_log();
+                }
                 tx.logged = true;
             }
         }

@@ -343,7 +343,9 @@ impl State {
                 for event in &tx.events {
                     output.anomaly(flow, number, reverse, "websocket", event, tx.id as usize)?;
                 }
-                output.websocket(Event { flow, number, reverse, tx: Some(tx), frame: None, rule: None })?;
+                if tx.bits.log_enabled() {
+                    output.websocket(Event { flow, number, reverse, tx: Some(tx), frame: None, rule: None })?;
+                }
             }
             if delivery.is_none_or(|(d, ..)| d == dir) {
                 if guess { self.retired = pending.pop().map(|tx| (dir, Box::new(tx))); }
