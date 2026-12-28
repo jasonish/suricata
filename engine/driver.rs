@@ -3273,7 +3273,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 flow.mqtt = Some(Box::new(crate::mqtt::State::new(limit, log_frames, rules)));
                                 flow.detection.defer_counter(crate::app_proto::App::Mqtt);
                             }
-                            crate::mqtt::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;
+                            blocked_message = crate::mqtt::packet(flow.parser_input(), input, &replay, selected, &mut counts, output)?;
                         }
                     } else if sip && (flow.sip.is_some() || (flow.http.is_none() && flow.http2.is_none() &&
                             flow.ssh.is_none() && flow.tls.is_none() && flow.smtp.is_none() &&

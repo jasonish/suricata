@@ -3501,6 +3501,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 Message::Sip(tx) => event["sip"] = tx.log.clone(),
                 Message::Krb(tx) => event["krb5"] = tx.metadata(),
                 Message::Enip(tx) => event["enip"] = tx.metadata()?,
+                Message::Mqtt(tx) => event["mqtt"] = tx.value(self.mqtt_passwords, 1024)?,
                 Message::Ike(tx) => {
                     let item = crate::ike::Event { flow: alert.flow, number: alert.number, reverse: alert.reverse,
                         tx, rule: Some(alert.rule) };

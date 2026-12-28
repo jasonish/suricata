@@ -43,7 +43,6 @@ mod logger {
     }
 }
 
-use crate::decode::Packet;
 use crate::driver::{Replay, Sink, Stats};
 use crate::flow::Flow;
 use crate::rules::{Rule, Selection};
@@ -86,7 +85,8 @@ pub(crate) struct Transaction {
     pub reverse: bool,
     inner: mqtt::MQTTTransaction,
     key: Option<u32>,
-    complete: bool,
+    pub complete: bool,
+    policy: crate::firewall::MessageStatus,
     logged: bool,
     dirty: bool,
     events: Vec<&'static str>,
@@ -114,6 +114,7 @@ pub(crate) struct State {
     pending: VecDeque<Transaction>,
     retired: Option<Transaction>,
     guess_tx: bool,
+    pending_inspection: [bool; 2],
     retained: usize,
 }
 
@@ -128,8 +129,8 @@ impl State {
 
     pub(crate) fn stopped(&self) -> bool { self.stopped }
 
-    pub(crate) fn unfinished(&self) -> bool {
-        self.pending.iter().any(|tx| !tx.complete)
+    pub(crate) fn unfinished(&self, dir: usize) -> bool {
+        self.pending_inspection[dir] || self.pending.iter().any(|tx| !tx.complete)
     }
 
     pub fn new(limit: Limits, log: bool, rules: &[Rule]) -> Self {
@@ -219,7 +220,7 @@ impl State {
         // A missing or invalid message ID still leaves an unfinished
         // transaction. It remains subject to max-tx and EOF logging.
         self.pending.push_back(Transaction {
-            id: *next, reverse, key, complete, dirty: true, logged: false, version: self.version,
+            id: *next, reverse, key, complete, dirty: true, policy: Default::default(), logged: false, version: self.version,
             bits: Default::default(), events, reported: 0, matched: Vec::new(), size,
             topic_limits: [self.limit.subscribe, self.limit.unsubscribe],
             inner: mqtt::MQTTTransaction { msg: msg.into_iter().collect() },
@@ -368,10 +369,12 @@ fn emit(flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: Se
     Ok(())
 }
 
-pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
-                     rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Replay,
+                     rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let crate::driver::MessagePacket { packet, reverse, .. } = input;
     if flow.mqtt.as_ref().is_some_and(|s| s.stopped()) {
-        return emit(flow, reverse, Some((counts.packets, true)), rules, counts, output)
+        emit(flow, reverse, Some((counts.packets, true)), rules, counts, output)?;
+        return Ok(false)
     }
     let dir = usize::from(reverse);
     let share = flow.borrow_inline(replay, dir) && !flow.mqtt.as_ref().unwrap().frames[dir].enabled;
@@ -388,21 +391,44 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         check_gap(flow, 1-dir, ack, counts);
         deliver(flow, 1-dir, Some(ack), counts);
     }
-    let state = flow.mqtt.as_mut().unwrap();
-    state.guess_tx = replay.guess_tx;
-    state.retired = None;
     // An inline ACK alone cannot deliver the transaction updated
     // by a reply. Keep that update pending for the next message or EOF.
     let active = !replay.inline || !packet.payload.is_empty() || flow.state() == "closed";
-    let result = emit(flow, reverse, Some((counts.packets, active)), rules, counts, output);
+    let state = flow.mqtt.as_mut().unwrap();
+    state.guess_tx = replay.guess_tx;
+    state.retired = None;
+    let mut blocked = false;
+    if let Some((fw, _, wire)) = input.firewall.filter(|_| active &&
+            state.pending.iter().any(|tx| tx.dirty && tx.reverse == reverse)) {
+        let mut pending = std::mem::take(&mut state.pending);
+        blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
+        if !blocked {
+            let mut queue = crate::firewall::MessageQueue::default();
+            let mut updates = Vec::new();
+            for tx in pending.iter().filter(|tx| tx.dirty && tx.reverse == reverse) {
+                updates.push(fw.enqueue(flow, packet, reverse, crate::firewall::Message::Mqtt(tx), tx.policy, &mut queue));
+            }
+            blocked = queue.apply(flow, packet, reverse, counts, output)?;
+            for (tx, policy) in pending.iter_mut().filter(|tx| tx.dirty && tx.reverse == reverse).zip(updates) {
+                tx.policy = policy;
+            }
+        }
+        let paired = fw.message_groups(flow, crate::app_proto::App::Mqtt) == [true; 2];
+        let state = flow.mqtt.as_mut().unwrap();
+        state.pending_inspection = std::array::from_fn(|side|
+            flow.firewall.skip_app || side != dir && !paired);
+        state.pending = pending;
+    }
+    let selected = if blocked { Selection::from(&[][..]) } else { rules };
+    emit(flow, reverse, Some((counts.packets, active)), selected, counts, output)?;
     if packet.header[13] & 1 != 0 {
         flow.mqtt.as_mut().unwrap().frames[dir].fin = true;
     }
-    result
+    Ok(blocked)
 }
 
 pub(crate) fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-    if flow.mqtt.is_some() {
+    if flow.mqtt.is_some() && !flow.firewall.blocked {
         for dir in 0..2 {
             deliver(flow, dir, None, counts);
             emit(flow, dir != 0, None, rules, counts, output)?;

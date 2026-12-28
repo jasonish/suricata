@@ -128,7 +128,7 @@ impl Firewall {
                 register(name, &format!("{side}-started"))?;
             }
             for name in ["smb", "dcerpc", "nfs",
-                         "rfb", "mqtt", "telnet", "websocket",
+                         "rfb", "telnet", "websocket",
                          "ldap", "rdp", "pop3"] {
                 register(name, &format!("{side}-started"))?;
                 register(name, &format!("{side}-complete"))?;

@@ -314,7 +314,7 @@ impl Flow {
         self.ssh.is_some() && !reset_before_parse ||
             self.http.as_ref().is_some_and(|s| s.unfinished(self, dir)) ||
             self.http2.as_ref().is_some_and(|s| s.unfinished(self, dir)) ||
-            self.mqtt.as_ref().is_some_and(|s| s.unfinished()) ||
+            self.mqtt.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.pgsql.as_ref().is_some_and(|s| s.unfinished()) ||
             self.enip.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.krb.as_ref().is_some_and(|s| s.unfinished(dir)) ||

@@ -3435,8 +3435,11 @@ impl Rule {
     // scripts keep their own transaction state.
     pub(crate) fn plain_hook(&self) -> bool {
         self.app_phase.is_some() && self.script.is_none() && !self.filestore &&
-            !self.tls_store && self.conditions.iter().all(|c|
-                matches!(c, Condition::Reverse(_) | Condition::Established(_)))
+            !self.tls_store && self.plain_conditions()
+    }
+
+    pub(crate) fn plain_conditions(&self) -> bool {
+        self.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_)))
     }
 
     // A transaction-bit read can retry while the parser remains at the
@@ -4422,6 +4425,10 @@ impl Rule {
                 Condition::Nfs(crate::nfs::Field::Version(_) | crate::nfs::Field::Procedure(_)) => Some(false),
                 Condition::Content(Content { buffer: Buffer::Krb(_), .. }) |
                 Condition::Krb(crate::krb::Field::Ticket(_)) => Some(true),
+                Condition::Mqtt(crate::mqtt::Field::SessionPresent(_)) => Some(true),
+                Condition::Mqtt(crate::mqtt::Field::Version(_) | crate::mqtt::Field::Qos(_) |
+                    crate::mqtt::Field::Flags(_) | crate::mqtt::Field::ConnectFlags(_)) => Some(false),
+                Condition::Content(Content { buffer: Buffer::Mqtt(field), .. }) if !field.starts_with("publish.") => Some(false),
                 Condition::Ike(test) => test.direction(),
                 _ => groups::buffer_direction(condition),
             };
@@ -4435,6 +4442,7 @@ impl Rule {
                 Condition::Dhcp(crate::dhcp::Field::Malformed | crate::dhcp::Field::Truncated) |
                 Condition::AnalysisTest("app-layer-event") => 0,
                 Condition::Ike(test) => test.progress(),
+                Condition::Mqtt(_) | Condition::Content(Content { buffer: Buffer::Mqtt(_), .. }) |
                 Condition::Enip(_) | Condition::Content(Content { buffer: Buffer::EnipName(_), .. }) |
                 Condition::Krb(crate::krb::Field::Malformed | crate::krb::Field::Weak) |
                 Condition::Nfs(_) | Condition::Content(Content { buffer: Buffer::Nfs | Buffer::NfsName, .. }) |

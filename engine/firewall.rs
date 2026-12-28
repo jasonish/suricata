@@ -81,7 +81,8 @@ impl Protocol {
         Self::Message(App::Llmnr), Self::Dnp3, Self::Message(App::Snmp),
         Self::Message(App::Ntp), Self::Message(App::Dht), Self::Message(App::Dhcp),
         Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic), Self::Message(App::Sip),
-        Self::Message(App::Krb), Self::Message(App::Enip), Self::Smtp, Self::Imap,
+        Self::Message(App::Krb), Self::Message(App::Enip),
+        Self::Message(App::Mqtt), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
 
@@ -246,7 +247,9 @@ impl Entry {
                     "enip.cip_class" | "enip.cip_instance" | "enip.cip_attribute" |
                     "enip.protocol_version" | "enip.capabilities" | "enip.device_type" |
                     "enip.identity_status" | "enip.product_code" | "enip.revision" |
-                    "enip.vendor_id" | "enip.state" | "enip.serial" => {
+                    "enip.vendor_id" | "enip.state" | "enip.serial" |
+                    "mqtt.type" | "mqtt.reason_code" | "mqtt.protocol_version" | "mqtt.qos" |
+                    "mqtt.flags" | "mqtt.connect.flags" | "mqtt.connack.session_present" => {
                         crate::rules::log_load(config, &format!(
                             "Warning: detect-parse: keyword '{key}' has not been tested for firewall rules"))?;
                     }
@@ -453,6 +456,7 @@ pub enum Message<'a> {
     Sip(&'a crate::sip::Message),
     Krb(&'a crate::krb::Transaction),
     Enip(&'a crate::enip::Transaction),
+    Mqtt(&'a crate::mqtt::Transaction),
 }
 
 #[derive(Clone, Copy)]
@@ -493,6 +497,52 @@ pub struct Decision<'a> {
     imap: Option<crate::imap::Inspection<'a>>,
 }
 
+fn order_transactions(queue: &mut Vec<(usize, Decision<'_>)>, end: Option<usize>) {
+    // Sort only after applying rule side effects in parser order.
+    // The alerting default has the first signature ID. For equal
+    // IDs the newest transaction is visited first. The final
+    // action of the last transaction closes this packet table.
+    let last = queue.last().filter(|(_, d)| d.tx == end && (!d.default || d.policy.alert))
+        .map(|(rank, d)| (*rank, d.tx));
+    queue.sort_by_key(|(rank, d)| (if d.default && d.policy.alert { 0 } else { *rank },
+        std::cmp::Reverse(d.tx)));
+    if let Some(last) = last {
+        if let Some(index) = queue.iter().rposition(|(rank, d)| (*rank, d.tx) == last) {
+            queue.truncate(index + 1);
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct MessageStatus {
+    accepted: bool,
+    matched: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct MessageQueue<'a> {
+    decisions: Vec<(usize, Decision<'a>)>,
+    end: Option<usize>,
+}
+
+impl MessageQueue<'_> {
+    pub fn apply(mut self, flow: &mut Flow, packet: &Packet, reverse: bool,
+                 counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+        // A default drop is immediate. Closing the alert table on a
+        // later accept must not erase that verdict for an earlier tx.
+        let silent_drop = self.decisions.iter().position(|(_, d)|
+            d.default && d.policy.block && !d.policy.alert).map(|i| self.decisions.remove(i));
+        order_transactions(&mut self.decisions, self.end);
+        if let Some(drop) = silent_drop { self.decisions.push(drop); }
+        let drop = self.decisions.iter().any(|(_, decision)| decision.policy.block);
+        for (_, decision) in self.decisions {
+            if decision.apply_verdict(flow, packet, reverse, counts, output, drop)? { return Ok(true) }
+            if flow.firewall.accepted || decision.policy.scope == Scope::Packet { break }
+        }
+        Ok(false)
+    }
+}
+
 impl Decision<'_> {
     // A pre-stream bypass skips detection after the current packet has
     // updated TCP. Subsequent packets skip both through flow.bypassed.
@@ -516,7 +566,8 @@ impl Decision<'_> {
             output.firewall(Event { flow, packet, reverse, number: (!flow.firewall.stream_end).then_some(counts.packets), rule: self.rule,
                 default: self.default, hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
                 protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
-                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() || flow.krb.is_some() || flow.enip.is_some() {
+                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() ||
+                        flow.krb.is_some() || flow.enip.is_some() || flow.mqtt.is_some() {
                     match flow.detection.current() {
                         App::Unknown if packet.proto == crate::decode::Protocol::Udp &&
                             !flow.firewall.skipped_udp_probe => Some(App::Failed.name()),
@@ -824,7 +875,7 @@ impl Firewall {
             (matches!(entry.hook, Hook::Packet { .. }) && (entry.policy.alert || entry.rule.tests_protocol() ||
                 entry.policy.block && entry.policy.scope == Scope::Packet)) ||
             matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal |
-                Protocol::DohStream | Protocol::Message(App::Sip | App::Krb | App::Enip), .. }));
+                Protocol::DohStream | Protocol::Message(App::Sip | App::Krb | App::Enip | App::Mqtt), .. }));
         let has_pre_flow = entries.iter().any(|e| matches!(e.hook, Hook::PreFlow));
         let pre_stream = entries.iter().any(|e| matches!(e.hook, Hook::PreStream)).then(||
             Policy::load(config, &["packet.pre-stream", "packet.default-policy", "default-policy"],
@@ -1098,7 +1149,14 @@ impl Firewall {
 
     pub fn message(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
                    message: Message<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
-        if flow.firewall.accepted || flow.firewall.skip_app { return Ok(false) }
+        let mut queue = MessageQueue::default();
+        self.enqueue(flow, packet, reverse, message, MessageStatus::default(), &mut queue);
+        queue.apply(flow, packet, reverse, counts, output)
+    }
+
+    pub(crate) fn enqueue<'a>(&'a self, flow: &mut Flow, packet: &Packet, reverse: bool,
+            message: Message<'a>, mut status: MessageStatus, queue: &mut MessageQueue<'a>) -> MessageStatus {
+        if flow.firewall.accepted || flow.firewall.skip_app { return status }
         let (protocol, id) = match message {
             Message::Dns(id, msg) => (Protocol::Message(App::dns(msg.kind)), id),
             Message::Dnp3(tx) => (Protocol::Dnp3, tx.tx_num - 1),
@@ -1110,17 +1168,27 @@ impl Firewall {
             Message::Sip(tx) => (Protocol::Message(App::Sip), tx.id),
             Message::Krb(tx) => (Protocol::Message(App::Krb), tx.id),
             Message::Enip(tx) => (Protocol::Message(App::Enip), tx.id),
+            Message::Mqtt(tx) => (Protocol::Message(App::Mqtt), tx.id),
         };
         let dir = usize::from(reverse);
-        // DNP3 can hand off a partial application fragment. Inspect the
-        // available data at the initial hook and defer completion.
-        let complete = !matches!(message, Message::Dnp3(tx) if !tx.done);
-        if flow.firewall.hooks().accepted_tx == Some((protocol, id as usize)) { return Ok(false) }
-        let mut initial: Option<Decision<'_>> = None;
+        // Inspect partial application data at the start hook, then wait
+        // for the parser to signal completion before the final hook.
+        let complete = match message {
+            Message::Dnp3(tx) => tx.done,
+            Message::Mqtt(tx) => tx.complete,
+            _ => true,
+        };
+        queue.end = Some(id as usize);
+        if status.accepted || flow.firewall.hooks().accepted_tx == Some((protocol, id as usize)) {
+            return status
+        }
         for (step, name) in protocol.names(dir).iter().enumerate() {
             if step > 0 && !complete { break }
             let mut deferred = false;
-            let entry = self.entries.iter().find(|entry| {
+            // Field matches are stateful. A plain start hook is
+            // reconsidered until the transaction reaches completion.
+            if step == 0 && status.matched { continue }
+            let entry = self.entries.iter().enumerate().find(|(_, entry)| {
                 let Hook::App { protocol: app, dir: side, index, .. } = entry.hook else { return false };
                 if app != protocol || side != dir || !entry.rule.header.flow_matches(flow, reverse) { return false }
                 deferred |= entry.hook.covers(step + 1);
@@ -1134,36 +1202,28 @@ impl Firewall {
                     Message::Sip(tx) => entry.rule.matches_sip(flow, tx, reverse),
                     Message::Krb(tx) => entry.rule.matches_krb(flow, tx, reverse),
                     Message::Enip(tx) => entry.rule.matches_enip(flow, tx, reverse, None),
+                    Message::Mqtt(tx) => entry.rule.matches_mqtt(flow, tx),
                     Message::Dnp3(tx) => entry.rule.matches_dnp3(flow, tx),
                 }
             });
             if deferred && entry.is_none() { continue }
             let hook = format!("{}:{name}", protocol.name());
-            let (policy, rule) = entry.map_or((&self.defaults[&hook], &self.app_alert), |e| (&e.policy, &e.rule));
-            let mut decision = Decision { applied: false, policy, rule, hook, tx: Some(id as usize),
-                message: Some(message), imap: None, default: entry.is_none() };
-            if let Some(start) = initial.take() {
-                // An alerting completion default ranks before an explicit
-                // start rule. It closes the hook table before that alert
-                // reaches the logger. Two defaults retain progress order.
-                if start.default || !decision.default || !policy.alert {
-                    start.apply_verdict(flow, packet, reverse, counts, output, policy.block)?;
-                }
+            let (rank, policy, rule) = entry.map_or((usize::MAX, &self.defaults[&hook], &self.app_alert),
+                |(index, e)| (index + 1, &e.policy, &e.rule));
+            if step == 0 && !complete && entry.is_some() && !rule.plain_conditions() {
+                status.matched = true;
             }
-            if step == 0 && complete && policy.scope == Scope::Hook {
-                rule.vars.apply(&mut flow.vars);
-                decision.applied = true;
-                initial = Some(decision);
-                continue
+            rule.vars.apply(&mut flow.vars);
+            let rank = if entry.is_none() && policy.alert { 0 } else { rank };
+            queue.decisions.push((rank, Decision { applied: true, policy, rule, hook, tx: Some(id as usize),
+                message: Some(message), imap: None, default: entry.is_none() }));
+            if policy.scope == Scope::Tx {
+                status.accepted = true;
+                flow.firewall.hooks_mut().accepted_tx = Some((protocol, id as usize));
             }
-            if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
-            if policy.scope == Scope::Tx { flow.firewall.hooks_mut().accepted_tx = Some((protocol, id as usize)); }
             if policy.scope != Scope::Hook { break }
         }
-        if let Some(start) = initial {
-            return start.apply(flow, packet, reverse, counts, output)
-        }
-        Ok(false)
+        status
     }
 
     fn imap(&self, state: &crate::imap::ImapState, flow: &mut Flow, packet: &Packet, reverse: bool,
@@ -1430,19 +1490,7 @@ impl Firewall {
         // Bypass suppresses detection from that transaction onwards
         // even if an earlier flow accept wins the final verdict.
         flow.firewall.http_td_limit = queue.iter().find(|(_, d)| d.policy.bypass).and_then(|(_, d)| d.tx);
-        // Sort only after applying rule side effects in parser order.
-        // The alerting default has the first signature ID. For equal
-        // IDs the newest transaction is visited first. The final
-        // action of the last transaction closes this packet table.
-        let last = queue.last().filter(|(_, d)| d.tx == end.checked_sub(1) && (!d.default || d.policy.alert))
-            .map(|(rank, d)| (*rank, d.tx));
-        queue.sort_by_key(|(rank, d)| (if d.default && d.policy.alert { 0 } else { *rank },
-            std::cmp::Reverse(d.tx)));
-        if let Some(last) = last {
-            if let Some(index) = queue.iter().rposition(|(rank, d)| (*rank, d.tx) == last) {
-                queue.truncate(index + 1);
-            }
-        }
+        order_transactions(&mut queue, end.checked_sub(1));
         let verdict_drop = queue.iter().any(|(_, d)| d.policy.block);
         for (_, decision) in queue {
             if decision.apply_verdict(flow, packet, reverse, counts, output, verdict_drop)? { return Ok(true) }
