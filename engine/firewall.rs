@@ -51,6 +51,13 @@ pub(crate) const H2_GLOBAL: [[&str; 2]; 2] = [
     ["request_started", "request_complete"], ["response_started", "response_complete"],
 ];
 
+// PostgreSQL passes through Received between Init and Done. It has
+// a policy table but no named application hook.
+const PGSQL: [[&str; 3]; 2] = [
+    ["request_started", "unknown", "request_complete"],
+    ["response_started", "unknown", "response_complete"],
+];
+
 pub(crate) fn validate_state(names: &[&str], value: &str) -> Result<(usize, char)> {
     let (mode, state) = match value.chars().next() {
         Some(mode @ ('<' | '>')) => (mode, value[1..].trim()),
@@ -84,6 +91,7 @@ impl Protocol {
         Self::Message(App::Krb), Self::Message(App::Enip),
         Self::Message(App::Mqtt), Self::Message(App::Dcerpc), Self::Message(App::Smb),
         Self::Message(App::Nfs), Self::Message(App::Modbus),
+        Self::Message(App::Pgsql),
         Self::Message(App::Template), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
@@ -92,7 +100,7 @@ impl Protocol {
     // TCP packet that triggered a packet rule.
     fn tcp_message(app: App) -> bool {
         matches!(app, App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc |
-            App::Smb | App::Nfs | App::Modbus | App::Template)
+            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Template)
     }
 
     fn parse(name: &str) -> Result<Self> {
@@ -105,6 +113,7 @@ impl Protocol {
     fn names(self, dir: usize) -> &'static [&'static str] {
         match self { Self::Imap => &IMAP[dir], Self::Smtp => &SMTP[dir], Self::Http => &HTTP[dir], Self::Tls => &TLS[dir], Self::Ssh => &SSH[dir],
             Self::HttpAny => &H2_GLOBAL[dir][..1],
+            Self::Message(App::Pgsql) => &PGSQL[dir],
             Self::H2Stream | Self::DohStream => &H2_STREAM[dir], Self::Ftp | Self::Transfer | Self::Message(_) | Self::Dnp3 | Self::H2Global | Self::DohGlobal => &H2_GLOBAL[dir] }
     }
 
@@ -311,7 +320,7 @@ impl Entry {
                     _ => state,
                 };
                 let (dir, index) = (0..2).find_map(|dir| protocol.names(dir).iter()
-                    .position(|s| *s == state).map(|i| (dir, i))).with_context(||
+                    .position(|s| *s != "unknown" && *s == state).map(|i| (dir, i))).with_context(||
                         format!("protocol \"{name}\" does not support hook \"{state}\""))?;
                 if let Some((_, opts)) = parts {
                     for value in crate::rules::rule_options(opts).filter_map(|o| o.strip_prefix("app-layer-state:")) {
@@ -364,6 +373,7 @@ pub struct Firewall {
     pub has_pre_flow: bool,
     pre_stream: Option<Policy>,
     entries: Vec<Entry>,
+    missing_hooks: [Vec<usize>; 2],
     packet: Policy,
     defaults: BTreeMap<String, Policy>,
     app_alert: Rule,
@@ -472,6 +482,7 @@ pub enum Message<'a> {
     Smb(crate::smb::PolicyTransaction<'a>),
     Nfs(&'a crate::nfs::Transaction),
     Modbus(&'a crate::modbus::Transaction),
+    Pgsql(&'a crate::pgsql::PgsqlTransaction),
     Template(&'a crate::template::Transaction),
 }
 
@@ -503,6 +514,7 @@ impl<'a> Message<'a> {
             Self::Smb(tx) => (App::Smb, tx.id, tx.complete, Some(tx.policy)),
             Self::Nfs(tx) => (App::Nfs, tx.id - 1, tx.progress(dir), Some(&tx.policy)),
             Self::Modbus(tx) => (App::Modbus, tx.id - 1, tx.response.is_some(), Some(&tx.policy)),
+            Self::Pgsql(tx) => (App::Pgsql, tx.tx_id - 1, tx.complete(dir), Some(&tx.policy)),
             Self::Template(tx) => (App::Template, tx.id, tx.response.is_some(), Some(&tx.policy)),
         };
         MessageInspection { protocol: Protocol::Message(app), id, complete, status }
@@ -577,6 +589,7 @@ enum StartInspection {
     #[default]
     Pending,
     Matched,
+    Advanced,
     Exhausted,
 }
 
@@ -943,7 +956,18 @@ impl Firewall {
         let pre_stream = entries.iter().any(|e| matches!(e.hook, Hook::PreStream)).then(||
             Policy::load(config, &["packet.pre-stream", "packet.default-policy", "default-policy"],
                 "accept:hook")).transpose()?;
-        Ok(Self { after_detection, has_pre_flow, pre_stream, entries, packet, defaults, packet_alert: default_rule("packet", 2201000)?,
+        // A less-than hook needs a prefilter at each earlier stage.
+        // If a stage is unnamed, the reference cannot register that
+        // directional packet group. The packet default then applies.
+        let mut missing_hooks: [Vec<usize>; 2] = Default::default();
+        for (id, entry) in entries.iter().enumerate() {
+            if let Hook::App { prior: true, protocol, dir, index } = entry.hook {
+                if protocol.names(dir)[..index].contains(&"unknown") {
+                    missing_hooks[dir].push(id);
+                }
+            }
+        }
+        Ok(Self { after_detection, has_pre_flow, pre_stream, entries, missing_hooks, packet, defaults, packet_alert: default_rule("packet", 2201000)?,
             app_alert: default_rule("app", 2201001)? })
     }
 
@@ -1100,6 +1124,8 @@ impl Firewall {
 
     fn packet_entry(&self, flow: &Flow, packet: &Packet, reverse: bool,
                     wire: Option<&crate::decoder_events::Wire>) -> Option<&Entry> {
+        if self.missing_hooks[usize::from(reverse)].iter().any(|&i|
+                self.entries[i].rule.header.flow_matches(flow, reverse)) { return None }
         self.entries.iter().find(|entry| {
             let first = match entry.hook {
                 Hook::Packet { first } => first,
@@ -1235,8 +1261,11 @@ impl Firewall {
                 |state| state.accepted.get()) { return }
         let start = status.map(|s| s.start[dir].get()).unwrap_or_default();
         let mut exhausted = false;
-        for (step, name) in protocol.names(dir).iter().enumerate() {
-            if step > 0 && !complete { break }
+        let progress = match message {
+            Message::Pgsql(tx) => tx.progress(dir),
+            _ => usize::from(complete),
+        };
+        for (step, name) in protocol.names(dir).iter().take(progress + 1).enumerate() {
             let mut deferred = false;
             // Field matches are stateful. A plain start hook is
             // reconsidered until the transaction reaches completion.
@@ -1244,7 +1273,7 @@ impl Firewall {
                 // A stateful match can supply the same verdict only at the
                 // original progress. When the final transaction advances
                 // without another applicable rule the packet table decides.
-                if complete || start == StartInspection::Exhausted {
+                if complete && start == StartInspection::Matched || start == StartInspection::Exhausted {
                     queue.fallback = Some(Decision { applied: false, policy: &self.packet,
                         rule: &self.packet_alert, hook: "packet:filter".into(), tx: None,
                         message: None, imap: None, default: true });
@@ -1268,6 +1297,7 @@ impl Firewall {
                     Message::Mqtt(tx) => entry.rule.matches_mqtt(flow, tx),
                     Message::Dcerpc(tx) => entry.rule.matches_dcerpc(flow, tx, reverse, None),
                     Message::Modbus(tx) => entry.rule.matches_modbus(flow, tx, reverse),
+                    Message::Pgsql(tx) => tx.matches(flow, reverse, &entry.rule),
                     Message::Template(tx) => tx.matches(flow, reverse, &entry.rule),
                     Message::Nfs(tx) => {
                         exhausted |= entry.rule.nfs_file_buffer() && (tx.data.is_none() || reverse != tx.is_read());
@@ -1294,8 +1324,11 @@ impl Firewall {
             let hook = format!("{}:{name}", protocol.name());
             let (rank, policy, rule) = entry.map_or((usize::MAX, &self.defaults[&hook], &self.app_alert),
                 |(index, e)| (index + 1, &e.policy, &e.rule));
-            if step == 0 && !complete && entry.is_some() && !rule.plain_conditions() {
-                if let Some(state) = status { state.start[dir].set(StartInspection::Matched); }
+            if step == 0 && !complete && entry.is_some() {
+                if let Some(state) = status {
+                    if progress > 0 { state.start[dir].set(StartInspection::Advanced); }
+                    else if !rule.plain_conditions() { state.start[dir].set(StartInspection::Matched); }
+                }
             }
             rule.vars.apply(&mut flow.vars);
             let rank = if entry.is_none() && policy.alert { 0 } else { rank };

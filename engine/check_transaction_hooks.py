@@ -188,10 +188,37 @@ def modbus(programs, root):
     detection(programs, root / "modbus", "modbus", samples, fields, logger="modbus")
 
 
+def pgsql(programs, root):
+    fields = ["pgsql.query; bsize:>0", 'pgsql.query; content:"SELECT"',
+              "app-layer-event:pgsql.malformed_request", "app-layer-event:pgsql.malformed_response",
+              "app-layer-event:pgsql.invalid_length", "app-layer-event:pgsql.too_many_transactions",
+              "app-layer-event:pgsql.too_many_responses"]
+    samples = [f"pgsql/pgsql-{name}/input.pcap" for name in (
+        "query-keyword-01", "5524", "simple-query-rollback", "copy-data-out")]
+    samples.append("pgsql/pgsql-events/UnknownMessage.pcap")
+    tests = [{0: "pgsql.query; bsize:>0"}, {0: 'pgsql.query; content:"SELECT"'},
+             {0: "app-layer-event:pgsql.malformed_request", 2: "app-layer-event:pgsql.malformed_response"}]
+    exercise(programs, root, "pgsql", fields, samples, tests, packet=False, logger="pgsql",
+             isolated=True)
+
+    # Received has no named hook. Check coverage of that state in
+    # each direction, including a connection with a different protocol.
+    prior = root / "pgsql" / "prior"
+    prior.mkdir()
+    def cases():
+        for capture in ("pgsql/pgsql-5524/input.pcap", "app-layer-template/input.pcap"):
+            for phases in ((1,), (3,), (1, 3), (0, 1, 2, 3), (1, 2), (0, 3)):
+                rules = policy("pgsql", phases=phases).replace(":request_complete", ":<request_complete")
+                yield capture, (rules.replace(":response_complete", ":<response_complete"), "")
+    check_profiles(programs, prior, cases(), "PostgreSQL prior hook",
+                   options=("--set", "app-layer.protocols.pgsql.enabled=yes"), logger="pgsql")
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    pgsql(programs, root)
     modbus(programs, root)
     template(programs, root)
     nfs(programs, root)

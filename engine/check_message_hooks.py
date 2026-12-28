@@ -205,7 +205,21 @@ def replay(programs, root, config, rules, capture, index, options=()):
 
 def compare_logs(paths, capture, index):
     left, right = (out / "eve.json" for out in paths)
-    diff, records, _ = compare(left, right, transform=normalize)
+
+    def expected(path, event):
+        normalize(path, event)
+        if event.get("event_type") != "alert" or "pgsql" not in event:
+            return
+        # The reference alert logger can ignore the password setting.
+        # Require the native redaction marker, without reading or printing
+        # the value. Leave transaction logs and every other field strict.
+        request = event["pgsql"].get("request", {})
+        if "password" in request:
+            assert path == left, (capture, index, "unredacted PostgreSQL alert")
+            del request["password"]
+            request["password_redacted"] = True
+
+    diff, records, _ = compare(left, right, transform=expected)
     assert records and not diff, (capture, index, diff)
     x, y = statistics(left), statistics(right)
     assert x == y, (capture, index, [(k, x.get(k), y.get(k)) for k in x.keys() | y.keys() if x.get(k) != y.get(k)][:8])

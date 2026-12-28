@@ -3204,7 +3204,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         blocked_message = crate::dcerpc::packet(flow.parser_input(), input, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = pgsql.filter(|_| !flow.pgsql_tls && (flow.pgsql.is_some() ||
                             (!prefix.is_empty() && replay.probes.pgsql.accepts(flow)))) {
-                        crate::pgsql::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
+                        blocked_message = crate::pgsql::packet(flow.parser_input(), input, settings, &replay, rules, &mut counts, output)?;
                     } else if let Some(settings) = rdp.as_ref().filter(|s| flow.rdp.is_some() ||
                             (flow.tls.is_none() && flow.http.is_none() && s.detect(flow, prefix))) {
                         if crate::rdp::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts) {

@@ -1,5 +1,4 @@
 //! PostgreSQL v3 transactions on reassembled TCP streams.
-use crate::decode::Packet;
 use crate::driver::{Replay, Sink, Stats};
 use crate::flow::Flow;
 use crate::rules::Rule;
@@ -48,6 +47,7 @@ impl Settings {
 
 pub struct PgsqlTransaction {
     bits: crate::hooks::Bits,
+    pub(crate) policy: crate::firewall::MessageStatus,
     pub tx_id: u64,
     tx_req_state: PgsqlTxProgress,
     tx_res_state: PgsqlTxProgress,
@@ -86,6 +86,15 @@ impl PgsqlTransaction {
         serde_json::from_str::<serde_json::Value>(js.as_str()).ok()?.get_mut("pgsql").map(|v| v.take())
     }
 
+    pub(crate) fn progress(&self, dir: usize) -> usize {
+        [self.tx_req_state, self.tx_res_state][dir] as usize
+    }
+
+    pub(crate) fn matches(&self, flow: &Flow, reverse: bool, rule: &Rule) -> bool {
+        let events = &self.events[self.checked[usize::from(reverse)]..];
+        rule.matches_pgsql(flow, reverse, self, events, &[], false)
+    }
+
     pub(crate) fn complete(&self, dir: usize) -> bool {
         [self.tx_req_state, self.tx_res_state][dir] >= PgsqlTxProgress::Done
     }
@@ -122,6 +131,8 @@ pub struct PgsqlState {
     pub detected: bool,
     identified: [bool; 2],
     final_inspection: crate::rules::FinalInspection,
+    pending_policy: bool,
+    firewall: bool,
     // A terminal command can finish both directions before packet output.
     retired: Option<PgsqlTransaction>,
     guess_tx: bool,
@@ -140,7 +151,7 @@ impl PgsqlState {
 
     fn new(settings: Settings) -> Self {
         Self { settings, raw_ready: false, state_progress: PgsqlStateProgress::IdleState, transactions: VecDeque::new(),
-            tx_id: 0, pending: Default::default(), detected: false, identified: [false; 2], final_inspection: Default::default(), retired: None, guess_tx: false,
+            tx_id: 0, pending: Default::default(), detected: false, identified: [false; 2], final_inspection: Default::default(), pending_policy: false, firewall: false, retired: None, guess_tx: false,
             stopped: false, gap: [false; 2] }
     }
 
@@ -153,7 +164,7 @@ impl PgsqlState {
     }
 
     pub(crate) fn unfinished(&self) -> bool {
-        self.transactions.iter().any(|tx| !tx.logged || tx.tx_res_state < PgsqlTxProgress::Done)
+        self.pending_policy || self.transactions.iter().any(|tx| !tx.logged || tx.tx_res_state < PgsqlTxProgress::Done)
     }
 
     fn probe(dir: usize, bytes: &[u8]) -> bool {
@@ -172,7 +183,7 @@ impl PgsqlState {
             }
             old.checked = [old.events.len(); 2];
         }
-        PgsqlTransaction { tx_id: self.tx_id, bits: Default::default(), tx_req_state: PgsqlTxProgress::Init,
+        PgsqlTransaction { tx_id: self.tx_id, bits: Default::default(), policy: Default::default(), tx_req_state: PgsqlTxProgress::Init,
             tx_res_state: PgsqlTxProgress::Init, requests: vec![], responses: vec![],
             data_row_cnt: 0, data_size: 0, events: vec![], reported: 0, inspected: false, hook_done: [false; 2], checked: [0; 2], logged: false }
     }
@@ -350,7 +361,7 @@ impl PgsqlState {
         }
         let eof = number.is_none();
         self.log(flow, number, eof, output)?;
-        let hooks = rules.iter().any(|r| r.header.pgsql && r.hook().is_some());
+        let hooks = self.firewall || rules.iter().any(|r| r.header.pgsql && r.hook().is_some());
         while self.transactions.front().is_some_and(|tx| tx.logged &&
                 (!hooks || eof || tx.hook_done == [true; 2]) &&
                 (eof || tx.events.iter().enumerate().all(|(i, name)|
@@ -390,11 +401,12 @@ pub(crate) fn response_eof(flow: &mut Flow, number: u64, output: &mut impl Sink)
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Settings,
-              replay: &Replay, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: Settings,
+              replay: &Replay, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let crate::driver::MessagePacket { packet, reverse, .. } = input;
+    let mut blocked = false;
     let mut state = flow.pgsql.take().unwrap_or_else(|| {
-        Box::new(PgsqlState::new(settings))
+        Box::new(PgsqlState { firewall: input.firewall.is_some(), ..PgsqlState::new(settings) })
     });
     let dir = usize::from(reverse);
     state.guess_tx = replay.guess_tx;
@@ -446,7 +458,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
             }
             state.final_inspection = if matches!(state.state_progress,
                     PgsqlStateProgress::ConnectionTerminated | PgsqlStateProgress::CancelRequestReceived) {
-                crate::rules::FinalInspection::complete(rules.into(), flow.ports[1], dir)
+                if state.firewall { crate::rules::FinalInspection::peer(dir) }
+                else { crate::rules::FinalInspection::complete(rules.into(), flow.ports[1], dir) }
             } else { Default::default() };
         } else if !replay.inline || !packet.payload.is_empty() || packet.header[13] & 4 != 0 {
             state.final_inspection.inspect(dir);
@@ -455,21 +468,32 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
         let saved = if replay.inline && !delivered {
             Some(std::mem::take(&mut state.pending[dir]))
         } else { None };
+        let updated = !replay.inline || delivered || state.firewall && packet.header[13] & 4 != 0;
+        if let Some((fw, _, wire)) = input.firewall.filter(|_| updated && !state.transactions.is_empty()) {
+            flow.pgsql = Some(state);
+            blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
+            state = flow.pgsql.take().unwrap();
+            state.pending_policy = flow.firewall.skip_app;
+            let messages = state.transactions.iter()
+                .filter(|tx| !tx.hook_done[dir] && !tx.incomplete_error())
+                .map(crate::firewall::Message::Pgsql);
+            blocked = blocked || fw.messages(flow, packet, reverse, messages, counts, output)?;
+        }
+        let rules = if blocked { &[][..] } else { rules };
         if state.state_progress == PgsqlStateProgress::Finished {
             // The next parser will own the deferred counter slot.
             flow.detection.count_pending(counts);
             flow.pgsql_tls = true;
             state.inspect(flow, dir, None, rules, counts, output)?;
             flow.transactions = 0;
-            return Ok(());
+            return Ok(blocked);
         }
-        let updated = !replay.inline || delivered;
         state.inspect(flow, dir, Some((counts.packets, updated)), rules, counts, output)?;
         if let Some(saved) = saved { state.pending[dir] = saved; }
         if !replay.inline { state.pending[dir].clear(); }
     }
     flow.pgsql = Some(state);
-    Ok(())
+    Ok(blocked)
 }
 
 pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
@@ -485,6 +509,7 @@ pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
 }
 
 pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
     if let Some(mut state) = flow.pgsql.take() {
         state.inspect(flow, 1, None, rules, counts, output)?;
         flow.pgsql = Some(state);

@@ -482,6 +482,10 @@ impl FinalInspection {
         [0, 1].map(|dir| !logged || !group[dir] || !seen[dir])
     }
 
+    pub(crate) fn peer(dir: usize) -> Self {
+        Self { peer: 1 - dir, pending: [dir == 1, dir == 0] }
+    }
+
     pub(crate) fn complete(rules: Selection<'_>, server: u16, dir: usize) -> Self {
         Self { peer: 1 - dir, pending: rules.pending_tcp(server, [dir == 0, dir == 1], [true; 2]) }
     }
