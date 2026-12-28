@@ -250,11 +250,7 @@ pub fn inspect(flow: &mut Flow, input: crate::driver::MessagePacket, rules: &[Ru
         let current = state.pending.iter().filter(|tx| tx.dir() == dir);
         let messages = state.inspect[dir].iter().chain(current).map(crate::firewall::Message::Rdp);
         blocked = blocked || fw.messages(flow, packet, reverse, messages, counts, output)?;
-        // A one-sided transaction leaves work at EOF when only its
-        // sender has a rule group, or a packet policy skipped both.
-        let groups = fw.message_groups(flow, crate::app_proto::App::Rdp);
-        state.pending_inspection = std::array::from_fn(|side|
-            flow.firewall.skip_app || groups[dir] && !groups[side]);
+        state.pending_inspection = fw.pending_message(flow, crate::app_proto::App::Rdp, dir);
     }
     if blocked {
         // The ordinary packet pass (including flush) will be skipped.

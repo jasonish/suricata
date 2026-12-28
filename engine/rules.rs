@@ -4508,6 +4508,8 @@ impl Rule {
                 Condition::Mqtt(_) | Condition::Content(Content { buffer: Buffer::Mqtt(_), .. }) |
                 Condition::Enip(_) | Condition::Content(Content { buffer: Buffer::EnipName(_), .. }) |
                 Condition::Krb(crate::krb::Field::Malformed | crate::krb::Field::Weak) |
+                Condition::Websocket(crate::websocket::Field::Event(_)) |
+                Condition::Content(Content { buffer: Buffer::Websocket(crate::websocket::Part::Payload), .. }) |
                 Condition::RfbType(_) | Condition::RfbResult(_) | Condition::RfbEvent(_) |
                 Condition::Content(Content { buffer: Buffer::RfbName, .. }) |
                 Condition::Pop3(_) | Condition::PgsqlEvent(_) |
@@ -4517,6 +4519,7 @@ impl Rule {
                 Condition::Nfs(_) | Condition::Content(Content { buffer: Buffer::Nfs | Buffer::NfsName, .. }) |
                 Condition::QuicEvent(_) | Condition::SipEvent(_) | Condition::FrameSize(Buffer::Sip(_), _) |
                 Condition::Content(Content { buffer: Buffer::Ike(_) | Buffer::Quic(_) | Buffer::Sip(_), .. }) => 0,
+                Condition::Websocket(_) |
                 Condition::Krb(_) | Condition::Content(Content { buffer: Buffer::Krb(_), .. }) |
                 Condition::Dhcp(crate::dhcp::Field::Seconds(..)) => 1,
                 Condition::Dns(_) | Condition::Datagram(_) | Condition::DnsAbsent(_) |

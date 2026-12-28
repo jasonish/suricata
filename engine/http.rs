@@ -1912,8 +1912,9 @@ pub fn release_fast_open(flow: &mut Flow, packet: &Packet) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wire, reverse: bool, replay: &Replay,
+pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate::decoder_events::Wire, replay: &Replay,
               rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink, queue: &mut AlertQueue, hosts: &mut crate::hostbits::Table) -> io::Result<()> {
+    let crate::driver::MessagePacket { packet, reverse, .. } = input;
     if replay.detect_only.identify(flow, crate::app_proto::App::Http, counts) { return Ok(()) }
     // A tunnel may first be recognized as HTTP by its response. Let
     // the acknowledged server bytes establish the new parser direction
@@ -2226,6 +2227,16 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         if final_connect {
             state.logged = state.parser.count();
         }
+        let firewall = input.firewall.filter(|_| websocket.is_some());
+        // Logging advances the HTTP body cursors. Both the synthetic
+        // and wire response policies need the original inspection range.
+        let inspection = state.bodies;
+        if let Some((fw, _, _)) = firewall {
+            flow.detection.expect_websocket();
+            flow.http = Some(state);
+            fw.change_packet(flow, packet, reverse, true, counts, output)?;
+            state = flow.http.take().unwrap();
+        }
         flow.with_protocol_flush(|flow| {
             if replay.log_frames && (websocket.is_some() || upgraded.is_some()) {
                 state.upgrade_frames(flow, output)?;
@@ -2242,6 +2253,12 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
             }
             output.complete_packet()
         })?;
+        if let Some((fw, _, _)) = firewall {
+            state.bodies = inspection;
+            flow.http = Some(state);
+            fw.change_packet(flow, packet, reverse, false, counts, output)?;
+            state = flow.http.take().unwrap();
+        }
         // HTP can leave the trailing line break of CONNECT in the input queue.
         for stream in flow.streams.iter_mut().flatten() {
             stream.feed(None, |data| data.iter().take_while(|b| matches!(b, b'\r' | b'\n')).count());
@@ -2264,11 +2281,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
             flow.tunnel = true;
             let http_count = state.parser.count() as u64;
             flow.transactions = 0;
-            let previous = replay.guess_tx.then_some(state);
+            let previous = (replay.guess_tx || firewall.is_some()).then_some(state);
             let mut next = crate::websocket::State::new(settings, previous);
             next.http_count = http_count;
             flow.websocket = Some(Box::new(next));
-            counts.websocket_flows += 1;
+            if !replay.firewall { counts.websocket_flows += 1; }
         } else if let Some(mut next) = upgraded {
             next.passive_drop = state.passive_drop;
             if let Some(stream) = &mut flow.streams[0] {

@@ -258,6 +258,14 @@ impl Detection {
     pub fn started_as_smtp(&self) -> bool { self.original == App::Smtp }
     pub fn started_as_http(&self) -> bool { self.original == App::Http }
 
+    pub(crate) fn expecting_websocket(&self) -> bool {
+        self.current == App::Http && self.expected == App::Websocket
+    }
+
+    pub(crate) fn expect_websocket(&mut self) {
+        if self.current == App::Http { self.expected = App::Websocket; }
+    }
+
     pub fn smtp_mismatch(&self) -> bool { self.sides == [App::Tls, App::Smtp] }
 
     pub fn upgrading(&self) -> bool {

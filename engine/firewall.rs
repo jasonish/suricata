@@ -97,6 +97,7 @@ impl Protocol {
         Self::Message(App::Telnet),
         Self::Message(App::Pop3),
         Self::Message(App::Rfb),
+        Self::Message(App::Websocket),
         Self::Message(App::Template), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
@@ -105,7 +106,7 @@ impl Protocol {
     // TCP packet that triggered a packet rule.
     fn tcp_message(app: App) -> bool {
         matches!(app, App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc |
-            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Telnet | App::Pop3 | App::Rfb | App::Template)
+            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Telnet | App::Pop3 | App::Rfb | App::Websocket | App::Template)
     }
 
     fn parse(name: &str) -> Result<Self> {
@@ -278,6 +279,7 @@ impl Entry {
                     "modbus.unit_id" | "modbus.transaction_id" | "modbus.protocol_id" |
                     "modbus.read.address" | "modbus.read.quantity" | "modbus.write.address" |
                     "modbus.write.value" | "modbus.write.quantity" |
+                    "websocket.flags" | "websocket.mask" | "websocket.opcode" |
                     "rfb.sectype" | "rfb.secresult" |
                     "template" | "smb.version" | "nfs_version" | "nfs.version" | "nfs_procedure" => {
                         crate::rules::log_load(config, &format!(
@@ -492,6 +494,7 @@ pub enum Message<'a> {
     Rdp(&'a crate::rdp::Transaction),
     Pop3(&'a crate::pop3::Transaction),
     Rfb(&'a crate::rfb::RFBTransaction, bool),
+    Websocket(&'a crate::websocket::Transaction),
     Template(&'a crate::template::Transaction),
 }
 
@@ -527,6 +530,7 @@ impl<'a> Message<'a> {
             Self::Rdp(tx) => (App::Rdp, tx.id - 1, true, None),
             Self::Pop3(tx) => (App::Pop3, tx.id, tx.ready(dir), Some(&tx.policy)),
             Self::Rfb(tx, complete) => (App::Rfb, 0, complete, Some(&tx.policy)),
+            Self::Websocket(tx) => (App::Websocket, tx.id, true, None),
             Self::Template(tx) => (App::Template, tx.id, tx.response.is_some(), Some(&tx.policy)),
         };
         MessageInspection { protocol: Protocol::Message(app), id, complete, status }
@@ -665,7 +669,7 @@ impl Decision<'_> {
                 }
                 else if flow.ssh.is_some() || packet.payload.starts_with(b"SSH-") { Some("ssh") }
                 else if flow.tls.is_some() { Some("tls") }
-                else if flow.http.is_some() { Some("http") }
+                else if flow.http.is_some() || flow.detection.expecting_websocket() { Some("http") }
                 else if !blocked && packet.proto == crate::decode::Protocol::Tcp {
                     if packet.payload.starts_with(&[22, 3]) { Some("tls") }
                     else if crate::http::looks_like_http(packet.payload) { Some("http") }
@@ -698,7 +702,7 @@ impl Decision<'_> {
         }
         if !self.applied { self.rule.vars.apply(&mut flow.vars); }
         self.log(flow, packet, reverse, counts, output, verdict_drop)?;
-        if blocked && !flow.firewall.timeout {
+        if blocked && !flow.firewall.timeout && !flow.protocol_switching {
             if self.policy.scope == Scope::Flow {
                 crate::ssh::flush(flow, Some(counts.packets), output)?;
             }
@@ -795,7 +799,7 @@ impl<'a> Application<'a> {
         })
     }
 
-    fn progress(&self, dir: usize, closed: bool) -> usize {
+    fn progress(&self, dir: usize, flow: &Flow) -> usize {
         match self {
             Self::Ftp(tx) => usize::from(dir == 0 || tx.finished),
             Self::Transfer(tx) => usize::from(tx.closed || tx.reverse != (dir == 1)),
@@ -803,9 +807,14 @@ impl<'a> Application<'a> {
             Self::H2(tx) => tx.sides[dir].progress,
             Self::Http(tx, _) => {
                 let (req, resp) = tx.progress();
-                if dir == 0 { req as usize } else { resp as usize }
+                if dir == 0 { req as usize }
+                else if flow.detection.expecting_websocket() && crate::http::websocket_upgrade(*tx) {
+                    // Finishing HTP for the logger did not deliver a
+                    // response body or trailers to protocol inspection.
+                    suricata_htp::transaction::HtpResponseProgress::HEADERS as usize
+                } else { resp as usize }
             }
-            Self::Tls(state) => state.progress(dir, closed),
+            Self::Tls(state) => state.progress(dir, flow.state() == "closed"),
             Self::Ssh(state) => state.sides[dir].progress(),
         }
     }
@@ -1205,6 +1214,33 @@ impl Firewall {
             .apply_verdict(flow, packet, reverse, counts, output, policy.block || flow.firewall.td_packet_drop)
     }
 
+    // During a protocol change the stream engine delivers the peer
+    // and sender before continuing with the wire packet. These are
+    // separate detection passes on the original protocol.
+    pub(crate) fn change_packet(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
+            peer: bool, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let mut end = *packet;
+        end.payload = &[];
+        if peer {
+            std::mem::swap(&mut end.src, &mut end.dst);
+            end.ports.swap(0, 1);
+        }
+        let skip = flow.firewall.skip_app;
+        flow.firewall.stream_end = true;
+        flow.with_protocol_flush(|flow| {
+            if !self.packet(flow, &end, reverse ^ peer, None, counts, output)? &&
+                    !peer && !flow.firewall.skip_app && !flow.firewall.accepted {
+                if let Some(state) = &flow.http {
+                    self.http(flow, packet, reverse, state.pending(usize::from(reverse)), counts, output)?;
+                }
+            }
+            output.complete_packet()
+        })?;
+        flow.firewall.stream_end = false;
+        flow.firewall.skip_app = skip;
+        Ok(())
+    }
+
     // NewKeys in both directions closes cleartext inspection. The stream
     // engine delivers the opposite side first, then the current side, before
     // the wire packet. Only the current session hook is still pending.
@@ -1267,6 +1303,14 @@ impl Firewall {
         std::array::from_fn(|dir| self.entries.iter().any(|e| matches!(e.hook,
             Hook::App { protocol: Protocol::Message(proto), dir: side, .. } if proto == app && side == dir) &&
             e.rule.header.flow_matches(flow, dir == 1)))
+    }
+
+    // A one-sided message leaves work at EOF when only its sender
+    // has a rule group, or a packet policy skipped both directions.
+    pub(crate) fn pending_message(&self, flow: &Flow, app: App, dir: usize) -> [bool; 2] {
+        if flow.firewall.skip_app { return [true; 2] }
+        let groups = self.message_groups(flow, app);
+        std::array::from_fn(|side| groups[dir] && !groups[side])
     }
 
     pub fn message(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
@@ -1334,6 +1378,7 @@ impl Firewall {
                     Message::Rdp(_) => entry.rule.matches_hook_conditions(flow, reverse),
                     Message::Pop3(tx) => entry.rule.matches_pop3(flow, tx, reverse),
                     Message::Rfb(tx, _) => entry.rule.matches_rfb(flow, tx, reverse, &[]),
+                    Message::Websocket(tx) => entry.rule.matches_websocket(flow, tx, reverse),
                     Message::Template(tx) => tx.matches(flow, reverse, &entry.rule),
                     Message::Nfs(tx) => {
                         exhausted |= entry.rule.nfs_file_buffer() && (tx.data.is_none() || reverse != tx.is_read());
@@ -1466,6 +1511,17 @@ impl Firewall {
         if flow.firewall.accepted || flow.firewall.skip_app { return Ok(false) }
         if packet.payload.is_empty() && flow.state() != "closed" && !flow.firewall.timeout { return Ok(false) }
         let dir = usize::from(reverse);
+        // The wire packet still belongs to the HTTP response even
+        // though both stream directions have switched parsers.
+        if flow.detection.expecting_websocket() {
+            if let Some(state) = flow.websocket.as_mut().and_then(|ws| ws.previous.take()) {
+                let pending = state.pending(dir);
+                flow.http = Some(state);
+                let result = self.http(flow, packet, reverse, pending, counts, output);
+                flow.websocket.as_mut().unwrap().previous = flow.http.take();
+                return result
+            }
+        }
         if let Some(state) = flow.imap.take() {
             let verdict = self.imap(&state, flow, packet, reverse, counts, output);
             flow.imap = Some(state);
@@ -1679,7 +1735,7 @@ impl Firewall {
             } else { flow.firewall.hooks().next[dir] };
             if index >= states.len() { return }
             let Some(app) = Application::for_tx(flow, tx) else { return };
-            let progress = app.progress(dir, flow.state() == "closed");
+            let progress = app.progress(dir, flow);
             let progress = if protocol == Protocol::Http && progress != 0 &&
                     (flow.firewall.timeout || flow.flags[dir] & 4 != 0) {
                 states.len() - 1

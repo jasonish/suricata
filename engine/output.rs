@@ -1145,7 +1145,8 @@ impl Sink for Text {
                     Some(id) => Location::transaction(id as u64),
                     None => Location::Packet,
                 };
-                writer.application(item.flow, item.rule, item.reverse, item.number, location, item.verdict_drop)
+                let drop = item.verdict_drop && !(item.number.is_none() && item.flow.protocol_switching);
+                writer.application(item.flow, item.rule, item.reverse, item.number, location, drop)
             }
             Self::Lines(writer) => {
                 let time = if item.flow.firewall.timeout { item.flow.timeout_time } else { item.flow.packet_time };

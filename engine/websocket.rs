@@ -1,6 +1,6 @@
 //! HTTP/1 upgrade to WebSocket. Keep wire frames separate from the
 //! unmasked, reassembled and optionally inflated message inspected by rules.
-use crate::{decode::Packet, detect::EnumString, driver::{Replay, Sink, Stats}, flow::Flow,
+use crate::{detect::EnumString, driver::{MessagePacket, Replay, Sink, Stats}, flow::Flow,
     rules::{Action, Rule}, uint::{detect_match_uint, detect_parse_uint, detect_parse_uint_bitflags,
         detect_parse_uint_enum, DetectBitflagModifier, DetectUintData}};
 use anyhow::{bail, Context, Result};
@@ -202,6 +202,8 @@ pub struct State {
     frame_kinds: [bool; 3],
     log_frames: bool,
     reserve_stream: bool,
+    pub(crate) pending_inspection: [bool; 2],
+    seen: [bool; 2],
     stopped: bool,
 }
 
@@ -209,12 +211,15 @@ impl State {
     pub fn new(settings: Settings, previous: Option<Box<crate::http::State>>) -> Self {
         Self { settings, sides: Default::default(), pending: Default::default(), next: 0, logged: 0,
             frame_kinds: [true; 3], log_frames: false, reserve_stream: false,
+            pending_inspection: [false; 2], seen: [false; 2],
             stopped: settings.detect_only, previous, http_count: 0, retired: None }
     }
 
     pub(crate) fn guess(&self, id: u64) -> Option<(usize, &Transaction)> {
         crate::packet_tx::message(&self.pending, &self.retired, id, |tx| tx.id)
     }
+
+    pub(crate) fn both_sides(&self) -> bool { self.seen == [true; 2] }
 
     pub(crate) fn first_pending(&self) -> u64 {
         self.pending.iter().filter_map(|txs| txs.first().map(|tx| tx.id))
@@ -359,10 +364,18 @@ pub struct Event<'a> {
     pub rule: Option<&'a Rule>,
 }
 
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
-              rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn packet(flow: &mut Flow, input: MessagePacket, replay: &Replay,
+              rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let MessagePacket { packet, reverse, .. } = input;
+    let mut blocked = false;
     if let Some(mut state) = flow.websocket.take() {
+        if !replay.guess_tx { state.previous = None; }
         if state.next == 0 {
+            if let Some((fw, _, _)) = input.firewall.filter(|_| packet.payload.is_empty() &&
+                    flow.detection.current() == crate::app_proto::App::Http) {
+                fw.change_packet(flow, packet, reverse, true, counts, output)?;
+                fw.change_packet(flow, packet, reverse, false, counts, output)?;
+            }
             state.log_frames = replay.log_frames;
             state.frame_kinds = [Part::Header, Part::Pdu, Part::Data].map(|part|
                 replay.log_frames || rules.iter().any(|r| r.websocket_frame() == Some(part)));
@@ -376,14 +389,31 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             }
             if state.stopped { counts.websocket_errors += 1; }
         }
-        let delivery = (usize::from(reverse), counts.packets, crate::frames::closes(flow, packet));
+        let dir = usize::from(reverse);
+        if let Some((fw, _, wire)) = input.firewall.filter(|_| !state.pending[dir].is_empty()) {
+            flow.websocket = Some(state);
+            blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
+            state = flow.websocket.take().unwrap();
+            // A flow blocked on the initial direction never completes
+            // protocol detection on the peer.
+            if !state.seen[dir] {
+                state.seen[dir] = true;
+                if state.both_sides() { counts.websocket_flows += 1; }
+            }
+            state.pending_inspection = fw.pending_message(flow, crate::app_proto::App::Websocket, dir);
+            let messages = state.pending[dir].iter().map(crate::firewall::Message::Websocket);
+            blocked = blocked || fw.messages(flow, packet, reverse, messages, counts, output)?;
+        }
+        let rules = if blocked { &[][..] } else { rules };
+        let delivery = (dir, counts.packets, crate::frames::closes(flow, packet));
         state.inspect(flow, Some(delivery), rules, counts, output, replay.guess_tx)?;
         flow.websocket = Some(state);
     }
-    Ok(())
+    Ok(blocked)
 }
 
 pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
+    if flow.firewall.blocked { return }
     if let Some(state) = flow.websocket.as_mut().filter(|s| !s.stopped) {
         if let Some(stream) = &mut flow.streams[dir] {
             let offset = stream.consumed;
@@ -395,6 +425,7 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
 }
 
 pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
     if let Some(mut state) = flow.websocket.take() {
         if !state.stopped {
             crate::stream::finish_application(flow, |side, offset, data| state.feed(side, offset, data));

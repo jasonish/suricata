@@ -3445,6 +3445,12 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             if alert.rule.tests_protocol() { alert.flow.detection.metadata(&mut event); }
         }
         if alert.flow.detection.failed_response() { alert.flow.detection.metadata(&mut event); }
+        if alert.flow.detection.expecting_websocket() {
+            event["app_proto_expected"] = json!("websocket");
+            if alert.tx.is_some() { event["tc_progress"] = json!("response_headers"); }
+        } else if proto == "websocket" || alert.protocol == Some("websocket") {
+            event["app_proto_orig"] = json!("http");
+        }
         if alert.flow.http2.as_ref().is_some_and(|state| state.doh2) {
             event["app_proto"] = json!("doh2");
             event["app_proto_orig"] = json!("http2");
@@ -3513,6 +3519,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 Message::Rfb(tx, _) => if let Some(value) = tx.metadata() {
                     event["rfb"] = value;
                 },
+                Message::Websocket(tx) => self.websocket_metadata(&mut event, tx, true),
                 Message::Template(tx) => event["template"] = tx.metadata(),
                 Message::Nfs(tx) => self.nfs_fields(&mut event, alert.flow, tx, alert.reverse, false, Some(alert.rule)),
                 Message::Smb(tx) => {

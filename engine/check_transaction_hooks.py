@@ -249,10 +249,41 @@ def rfb(programs, root):
     exercise(programs, root, "rfb", fields, samples, tests, packet=False, isolated=True)
 
 
+def websocket(programs, root):
+    fields = ["websocket.payload; bsize:>0", "websocket.opcode:text", "websocket.flags:fin",
+              "websocket.mask:>0", "app-layer-event:websocket.skip_end_of_payload",
+              "app-layer-event:websocket.reassembly_limit_reached"]
+    samples = ["websocket/basic_websockets.pcap", "websocket-compressed/example_websocket.pcap",
+               "websocket-control-frag/input.pcap", "websocket-ping/input.pcap"]
+    tests = [{1: fields[1], 3: fields[1]}, {1: fields[2], 3: fields[2]},
+             {1: fields[3]}, {0: fields[0], 2: fields[0]}]
+    exercise(programs, root, "websocket", fields, samples, tests, packet=False, isolated=True)
+
+    def upgrades():
+        # A normal HTTP request can already end inspection under the
+        # default policy. Explicitly let it proceed to the upgrade.
+        allow_http = '\nfirewall:\n  policies:\n    app:\n      http1:\n        default-policy: ["accept:hook"]\n'
+        for capture in samples:
+            for rules, defaults in profiles("websocket", packet=False, tests=tests):
+                if not defaults and "websocket:" in rules:
+                    yield capture, (rules, allow_http)
+        allow = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook"]\n'
+        for capture in samples:
+            for phase in ("response_started", "response_line", "response_headers", "response_complete"):
+                for action in ("accept:hook", "accept:tx", "accept:flow", "drop:flow"):
+                    rules = policy("websocket") + f"{action} http1:{phase} any any -> any any (alert; sid:200;)\n"
+                    yield capture, (rules, allow)
+    directory = root / "websocket-upgrade"
+    directory.mkdir()
+    check_profiles(programs, directory, upgrades(), "HTTP/1 upgrade",
+                   options=("--set", "app-layer.protocols.websocket.enabled=yes"))
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    websocket(programs, root)
     rfb(programs, root)
     pop3(programs, root)
     telnet(programs, root)

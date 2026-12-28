@@ -1343,6 +1343,9 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     if flow.ftp.is_some() || flow.detection.started_as_ftp() { replay.expectations.clean(&flow); }
     crate::smtp::finish(&mut flow, selected, counts, output)?;
     if flow.smtp.is_some() { counts.smtp_tx += flow.transactions; }
+    if replay.firewall && !flow.firewall.blocked && flow.websocket.as_ref().is_some_and(|s| !s.both_sides()) {
+        counts.websocket_flows += 1;
+    }
     crate::websocket::finish(&mut flow, rules, counts, output)?;
     crate::http2::finish(&mut flow, selected, counts, output, &replay.ranges)?;
     if !http_finished { crate::http::finish(&mut flow, selected, counts, output, hosts, replay)?; }
@@ -1511,8 +1514,20 @@ impl Layers {
     fn take(&mut self) -> Option<Layer> { self.next.take().or_else(|| self.outer.pop()) }
 }
 
-// Wire packets without a flow (including individual IP fragments) still
-// participate in packet inspection and contribute to the inline verdict.
+// A flow verdict also applies to the packet which triggered a
+// protocol change when detection already ran on the old protocol.
+fn flow_drop(output: &mut impl Sink, flow: &mut Flow, packet: &Packet, reverse: bool,
+             wire: crate::decoder_events::Wire, counts: &mut Stats, events: crate::rules::StreamEvents) -> io::Result<()> {
+    if flow.firewall.blocked { counts.firewall.block("flow_drop"); }
+    else { counts.flow_drops += 1; }
+    let first = !std::mem::replace(&mut flow.drop_logged[usize::from(reverse)], true);
+    let reason = flow.firewall.blocked.then_some("firewall flow drop");
+    output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+        time: wire.time, number: counts.packets, packet, tracked: Some((flow, reverse)),
+        rule: None, first, tx: None, reason })?;
+    trace_drop(output, flow, packet, counts.packets, reverse, events, reason)
+}
+
 // A filter can finish inspection before the regular alert queue is
 // visited. Supply the debug logger with the same wire image and final
 // flow state it would receive at normal packet completion.
@@ -1524,6 +1539,8 @@ fn finish_filtered_alerts(output: &mut impl Sink, packet: &Packet, wire: crate::
     Ok(())
 }
 
+// Wire packets without a flow (including individual IP fragments) still
+// participate in packet inspection and contribute to the inline verdict.
 pub(crate) fn untracked(packet: &Packet, wire: crate::decoder_events::Wire, rules: crate::rules::Selection<'_>,
                         scratch: &mut Vec<u64>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
     let mut drop = false;
@@ -2681,16 +2698,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if let Some(fw) = firewall.filter(|fw| fw.has_pre_flow) {
                             fw.pre_flow_alert(flow, &packet, *reverse, &wire, &mut counts, output)?;
                         }
-                        if flow.firewall.blocked { counts.firewall.block("flow_drop"); }
-                        else { counts.flow_drops += 1; }
-                        let first = !std::mem::replace(&mut flow.drop_logged[usize::from(*reverse)], true);
                         blocked_frame = true;
-                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
-                            time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
-                            rule: None, first, tx: None, reason: flow.firewall.blocked.then_some("firewall flow drop"),
-                        })?;
-                        trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
-                            flow.firewall.blocked.then_some("firewall flow drop"))?;
+                        flow_drop(output, flow, &packet, *reverse, wire, &mut counts, stream_events)?;
                         if firewall.is_some_and(|fw| fw.has_pre_flow) {
                             finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         }
@@ -2844,7 +2853,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 !flow.skip_payload && (flow.http.is_some() || crate::http::looks_like_http(packet.payload)) {
                             // A bypass takes effect on the next packet. The
                             // current request still starts a transaction.
-                            crate::http::packet(flow, &packet, wire, *reverse, &replay, Default::default(), &mut counts, output,
+                            let input = MessagePacket { packet: &packet, reverse: *reverse, firewall: None };
+                            crate::http::packet(flow, input, wire, &replay, Default::default(), &mut counts, output,
                                 &mut alerts, &mut control.hosts)?;
                             crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
                         }
@@ -3250,7 +3260,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             && !prefix.starts_with(b"SSH-") && !crate::http::looks_like_http(prefix)) {
                         crate::telnet::packet(flow.parser_input(), &packet, *reverse, telnet.parse, &replay, rules, &mut counts, output)?;
                     } else if flow.websocket.is_some() {
-                        crate::websocket::packet(flow.parser_input(), &packet, *reverse, &replay, rules, &mut counts, output)?;
+                        blocked_message = crate::websocket::packet(flow.parser_input(), input, &replay, rules, &mut counts, output)?;
                     } else if flow.krb.is_some() || (krb[1].accepts(flow) && crate::krb::probe(prefix, true)) {
                         blocked_message = crate::krb::packet(flow.parser_input(), input, krb[1].parse, &replay,
                             PacketRules::new(selected, &mut alerts), &mut counts, output)?;
@@ -3327,7 +3337,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if tls && crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls) {
                         crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
                     } else if http && (flow.http.is_some() || text == ProbeResult::Match(Application::Http)) {
-                        crate::http::packet(flow.parser_input(), &packet, wire, *reverse, &replay, selected, &mut counts, output, &mut alerts, &mut control.hosts)?;
+                        crate::http::packet(flow.parser_input(), input, wire, &replay, selected, &mut counts, output, &mut alerts, &mut control.hosts)?;
                     } else if !transfer && flow.detection.name().is_none() &&
                             !packet.payload.is_empty() && flow.streams[dir].is_none() && !flow.progress[dir].at_depth() {
                         // An unrecognized prefix is still stream data. A peer
@@ -3541,6 +3551,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             continue
                         }
                     }
+                }
+                // A policy on the synthetic HTTP response can block the
+                // flow before the wire packet reaches its packet filter.
+                if !blocked_message && flow.firewall.blocked && flow.websocket.is_some() {
+                    flow_drop(output, flow, &packet, *reverse, wire, &mut counts, stream_events)?;
+                    blocked_message = true;
                 }
                 if blocked_message {
                     blocked_frame = true;
