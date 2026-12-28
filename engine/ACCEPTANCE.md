@@ -5892,3 +5892,26 @@ when the filter was combined with default application policies.
   analysis comparisons passed. See target/firelog2867-*.log and
   target/regroup2867.log. Additional split HTTP/1 captures still
   differ when an explicit rule shares a packet with alerting defaults.
+
+### Refresh the clean stock survey and scheduling controls · 2026-12-28
+
+- The v2865 source build, installation and survey used 2e619556f3,
+  C 1699232e2e and SV 4419875ec with the Linux features in
+  COMPATIBILITY.md. See target/clean2865.log, target/release2865.log
+  and target/stock2865rust.log. Build and replay temporaries are under
+  ~/scratch, including the isolated absolute-path test mount.
+- Compared target/survey.rtvrs3j9 against survey.k412jei0. The strict
+  inventory and field-level results are in target/{audit,stats,var}stock2865.json.
+  Reproduce the 62-case selection by saving the sorted residual keys
+  of varstock2865.json, one per line. Supply that file to survey.py
+  with --focus. Repeat with --single to request one worker on fixtures
+  that allow the change. Each of five focused runs passed 62/62.
+- Compare each focused pair with audit_variation.py. The two new C
+  controls differed on 55 cases, the fresh C/Rust pair on 58 and the
+  single-mode pair on 52 after projection. The existing C control
+  covered 56 of 62 flagged cases. Repeating C added issue-9194-nfs-xdr-pad-split
+  and the two pcap-log-lz4 multi-ring cases to this intersection.
+  The normal pair no longer flagged smtp-errors. The single-mode
+  pair agreed on detection_filter-distinct-dstport. nfs3-readdirplus
+  still reversed two alert records on the final timeout packet.
+  Keep target/repeat2865*.log and target/reps2865out.json for comparison.
