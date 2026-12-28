@@ -769,6 +769,24 @@ fn reply_packet(dir: usize, seq: u32, ack: u32, flags: u8, window: u16, ts: Opti
     frame
 }
 
+#[test]
+fn original_syn_owns_the_client_window_scale() {
+    let mut conn = Conversation::new(&[]);
+    conn.track(&reply_packet(0, 100, 0, 2, 300, None));
+    conn.send(1, 500, 101, 18);
+    let flow = conn.track(&reply_packet(0, 101, 501, 16, 400, None));
+    assert_eq!(flow.progress[0].window().0, 400 << 7);
+    assert_eq!(flow.progress[1].window().2, 0);
+
+    let mut conn = Conversation::new(&[]);
+    conn.send(0, 100, 0, 2);
+    conn.track(&reply_packet(1, 500, 101, 18, 300, None));
+    conn.send(0, 101, 501, 16);
+    let flow = conn.track(&reply_packet(1, 501, 101, 16, 400, None));
+    assert_eq!(flow.progress[1].window().0, 400);
+    assert_eq!(flow.progress[1].window().2, 0);
+}
+
 fn replies(max: u8, seqs: &[u32], accepted: u32, inline: bool, ts: Option<u32>) -> Flow {
     let mut conn = Conversation::new(&[("stream.max-synack-queued", &max.to_string()),
         ("stream.inline", if inline { "yes" } else { "no" })]);

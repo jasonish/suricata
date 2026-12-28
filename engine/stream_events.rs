@@ -517,7 +517,8 @@ impl Session {
                     self.held_handshake = true;
                     let reply = SynAck {
                         seq, ack, window: crate::decode::word(&packet.header[14..]),
-                        scale: crate::rules::window_scale(&packet.header[20..]),
+                        scale: crate::rules::window_scale(&packet.header[20..])
+                            .filter(|_| peer.offered_scale().is_some()),
                         timestamp: ts.map(|v| v.0),
                     };
                     let q = self.alternatives.get_or_insert_with(Box::default);

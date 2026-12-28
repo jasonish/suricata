@@ -92,7 +92,11 @@ pub fn window_event(pair: &mut [Progress; 2], dir: usize, packet: &crate::decode
     let header = packet.header;
     let syn = header[13] & 2 != 0;
     if syn {
-        let scale = crate::rules::window_scale(&header[20..]);
+        // Preserve the scale from the original SYN. A SYN/ACK
+        // can only supply the other scale if the client offered it.
+        let scale = crate::rules::window_scale(&header[20..]).filter(|_| {
+            dir == 0 || !pair[0].saw_syn || pair[0].scale.is_some()
+        });
         if scale.is_some() || pair[dir].advertised.is_none() && pair[dir].syn_window == 0 {
             pair[dir].scale = scale;
         }
@@ -120,7 +124,7 @@ pub fn window_event(pair: &mut [Progress; 2], dir: usize, packet: &crate::decode
             return Some("stream.est_packet_out_of_window");
         }
     }
-    let scale = if syn || pair[1 - dir].scale.is_none() { 0 } else { pair[dir].scale.unwrap_or(0) };
+    let scale = if syn { 0 } else { pair[dir].scale.unwrap_or(0) };
     let size = u32::from(crate::decode::word(&header[14..])) << scale;
     let latest = old.map_or(ack, |w| advance_ack(w.ack, ack, base));
     let side = &mut pair[dir];
@@ -259,7 +263,7 @@ impl Progress {
     pub(crate) fn bad_window_update(&self, peer: &Self, packet: &crate::decode::Packet,
                                     seq: u32, ack: u32) -> bool {
         let Some(old) = self.advertised else { return false };
-        let scale = if peer.scale.is_none() { 0 } else { self.scale.unwrap_or(0) };
+        let scale = self.scale.unwrap_or(0);
         let size = u32::from(crate::decode::word(&packet.header[14..])) << scale;
         let shrink = old.size.saturating_sub(size);
         // A genuine shrink must exceed the payload and the advance
