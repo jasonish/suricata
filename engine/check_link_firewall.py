@@ -1,5 +1,6 @@
 """Compare link and pre-flow policies with their carrier verdicts."""
 from pathlib import Path
+import struct
 import sys
 import tempfile
 
@@ -54,6 +55,23 @@ def cases():
             yield capture, policy("accept:hook ip:pre_flow", "drop:packet ether:all", silent=silent)
 
 
+def unknown_types(root):
+    # Both an 802.3 length field and an experimental EtherType leave
+    # the Ethernet header available without a transport or IP tuple.
+    path = root / "link.pcap"
+    with path.open("wb") as stream:
+        stream.write(struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+        for i, kind in enumerate((46, 0x88b5)):
+            frame = bytes.fromhex("020000000001020000000002") + struct.pack("!H", kind) + bytes(46)
+            stream.write(struct.pack("<IIII", 1690000000, i, len(frame), len(frame)) + frame)
+    for hook in ("ip:all", "ether:all", "arp:all", "ip:pre_flow", "ether:pre_flow",
+                 "arp:pre_flow", "udp:pre_flow"):
+        for action in ("drop:packet", "accept:hook"):
+            yield path, policy(f"{action} {hook}")
+    for group in ("ip", "ether", "arp"):
+        yield path, policy("accept:hook ether:pre_flow", f"drop:packet {group}:all")
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="link-firewall.", dir="target")).resolve()
     print(root, flush=True)
@@ -67,7 +85,7 @@ def check(programs):
             verdict: yes
         - alert:"""))
     count = total = size = 0
-    for capture, source in dict.fromkeys(cases()):
+    for capture, source in dict.fromkeys((*cases(), *unknown_types(root))):
         rules = root / f"{count}.rules"
         rules.write_text(source)
         records, length = replay(programs, root, config, rules, capture, count)

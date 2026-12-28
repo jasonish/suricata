@@ -561,7 +561,7 @@ impl Sink for Outputs<'_> {
     dispatch!(template, item: crate::template::Event<'_>);
     dispatch!(dnp3, item: crate::dnp3::Event<'_>);
     dispatch!(imap, item: crate::imap::Event<'_>);
-    dispatch!(arp, item: crate::arp::Event<'_>);
+    dispatch!(link, item: crate::driver::LinkEvent<'_>);
     dispatch!(krb, item: crate::krb::Event<'_>);
     dispatch!(application_frame, item: crate::frames::Event<'_>);
     dispatch!(websocket, item: crate::websocket::Event<'_>);
@@ -896,8 +896,13 @@ impl Sink for Text {
         Ok(())
     }
 
-    fn arp(&mut self, item: crate::arp::Event<'_>) -> io::Result<()> {
-        let (Self::Lines(writer), Some(rule)) = (self, item.rule) else { return Ok(()) };
+    fn link(&mut self, item: crate::driver::LinkEvent<'_>) -> io::Result<()> {
+        let Some(rule) = item.rule else { return Ok(()) };
+        let writer = match self {
+            Self::Lines(writer) => writer,
+            Self::Debug(writer) if item.arp.is_none() => return writer.raw(item.wire, rule),
+            Self::Debug(_) => return Ok(()),
+        };
         let mut wire = item.wire;
         if item.context.tunnel.is_some() || item.context.gre.is_some() { wire.number = 0; }
         let drop = item.firewall_drop.map_or_else(|| (rule.action == Action::Drop).then_some(writer.ips),

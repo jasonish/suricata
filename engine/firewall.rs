@@ -898,11 +898,11 @@ impl Firewall {
         Ok(Some(true))
     }
 
-    pub fn arp(&self, item: crate::arp::Event, counts: &mut Stats,
-               output: &mut impl Sink) -> io::Result<(bool, bool)> {
+    pub fn link(&self, item: crate::driver::LinkEvent, events: &[&str],
+                counts: &mut Stats, output: &mut impl Sink) -> io::Result<(bool, bool)> {
         counts.firewall.start(counts.packets);
         // GRE supplies an ARP body without an inner Ethernet header.
-        let matching = |entry: &Entry| item.context.gre.is_none() && entry.rule.link_matches(item.wire, true, &[]);
+        let matching = |entry: &Entry| item.context.gre.is_none() && entry.rule.link_matches(item.wire, item.arp.is_some(), events);
         let pre = self.entries.iter().find(|e| matches!(e.hook, Hook::PreFlow) &&
             (matching(e) || e.rule.wildcard_pre_flow()));
         // Non-IP rules also participate in the regular Ethernet group.
@@ -917,7 +917,7 @@ impl Firewall {
         for (policy, rule, reason, counter) in early.into_iter().chain([normal]) {
             if policy.alert {
                 counts.alerts += 1;
-                output.arp(crate::arp::Event { rule: Some(rule), firewall_drop: Some(policy.block), ..item })?;
+                output.link(crate::driver::LinkEvent { rule: Some(rule), firewall_drop: Some(policy.block), ..item })?;
             }
             if policy.block {
                 if item.context.tunnel.is_some() || item.context.gre.is_some() {

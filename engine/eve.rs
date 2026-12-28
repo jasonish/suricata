@@ -2387,7 +2387,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         self.write_event(&mut event)
     }
 
-    fn arp(&mut self, item: crate::arp::Event<'_>) -> io::Result<()> {
+    fn link(&mut self, item: crate::driver::LinkEvent<'_>) -> io::Result<()> {
         if !(if item.rule.is_some() { self.alerts } else { self.arp }) { return Ok(()) }
         let wire = item.wire;
         let mut event = json!({"timestamp": capture_time(wire.time, wire.ingress.timestamp_carry), "pkt_src": "wire/pcap"});
@@ -2406,7 +2406,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 event["alert"]["engine"] = json!(if item.firewall_drop.is_some() { "fw" } else { "td" });
             }
             if self.packet { packet_info(&mut event, wire.link, wire.frame); }
-        } else {
+        } else if let Some(item) = item.arp {
             event["event_type"] = json!("arp");
             event["arp"] = json!({"hw_type":"ethernet","proto_type":"ipv4","opcode": item.opcode,
                 "src_ip":item.source,"dest_ip":item.target,

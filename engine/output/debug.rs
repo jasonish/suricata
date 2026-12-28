@@ -322,16 +322,25 @@ impl Writer {
     }
 
     pub(super) fn decoder(&mut self, item: Event<'_>, rule: &Rule) -> io::Result<()> {
+        self.decoded(item.wire, item.packet, rule)
+    }
+
+    pub(super) fn raw(&mut self, wire: crate::decoder_events::Wire, rule: &Rule) -> io::Result<()> {
+        self.decoded(wire, None, rule)
+    }
+
+    fn decoded(&mut self, wire: crate::decoder_events::Wire, packet: Option<&crate::decode::Packet>,
+               rule: &Rule) -> io::Result<()> {
         let group = self.groups.entry(current().id()).or_default();
         if group.alerts.is_empty() {
-            group.header.header(item.wire.time, self.pcap.then_some(item.wire.number), "wire/pcap")?;
-            if let Some(packet) = item.packet {
+            group.header.header(wire.time, self.pcap.then_some(wire.number), "wire/pcap")?;
+            if let Some(packet) = packet {
                 group.header.network(packet, self.compress, None, false)?;
-                group.header.packet(item.wire.frame)?;
+                group.header.packet(wire.frame)?;
                 group.payload(packet.payload)?;
             } else {
                 group.decoder = true;
-                group.data.packet(item.wire.frame)?;
+                group.data.packet(wire.frame)?;
             }
         }
         group.alerts.push(Match::new(rule, Location::Packet));

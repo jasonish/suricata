@@ -316,6 +316,15 @@ pub enum DropTransaction {
 }
 
 #[derive(Clone, Copy)]
+pub struct LinkEvent<'a> {
+    pub wire: crate::decoder_events::Wire<'a>,
+    pub context: crate::decode::Context,
+    pub rule: Option<&'a Rule>,
+    pub firewall_drop: Option<bool>,
+    pub arp: Option<crate::arp::Message<'a>>,
+}
+
+#[derive(Clone, Copy)]
 pub struct DropEvent<'a> {
     pub timestamp_carry: bool,
     pub reject: Option<crate::verdict::Reject>,
@@ -457,7 +466,7 @@ pub trait Sink {
     fn template(&mut self, _: crate::template::Event<'_>) -> io::Result<()> { Ok(()) }
     fn dnp3(&mut self, _: crate::dnp3::Event<'_>) -> io::Result<()> { Ok(()) }
     fn imap(&mut self, _: crate::imap::Event<'_>) -> io::Result<()> { Ok(()) }
-    fn arp(&mut self, _: crate::arp::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn link(&mut self, _: LinkEvent<'_>) -> io::Result<()> { Ok(()) }
     fn krb(&mut self, _: crate::krb::Event<'_>) -> io::Result<()> { Ok(()) }
     fn application_frame(&mut self, _: crate::frames::Event<'_>) -> io::Result<()> { Ok(()) }
     fn websocket(&mut self, _: crate::websocket::Event<'_>) -> io::Result<()> { Ok(()) }
@@ -2016,6 +2025,24 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         clock.current = before_pre_flow;
                     }
                     continue;
+                }
+                // A valid Ethernet header still participates in link
+                // inspection when its payload has no network decoder.
+                if event == "ethernet.unknown_ethertype" && link == 1 {
+                    if let (Some(fw), Ok((context, _, _))) = (&control.firewall, crate::decode::link_layer(link, frame)) {
+                        let item = LinkEvent { wire, context, arp: None, rule: None, firewall_drop: None };
+                        let (blocked, pass) = fw.link(item, &["ethernet.unknown_ethertype"], &mut counts, output)?;
+                        blocked_frame |= blocked;
+                        if counts.firewall.pre_flow_drop(counts.packets) {
+                            clock.current = before_pre_flow;
+                        } else {
+                            counts.events.increment(event);
+                            if !blocked && !pass {
+                                blocked_frame |= wire.inspect(Some(event), None, early_rules(context), alert_limit, &mut counts, output)?;
+                            }
+                        }
+                        continue
+                    }
                 }
                 if event.starts_with("sctp.") { counts.sctp += 1; }
                 if event.starts_with("igmp.") { counts.igmp += 1; }

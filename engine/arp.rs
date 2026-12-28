@@ -2,17 +2,13 @@
 //! encapsulation source when emitting link-layer events.
 use crate::decode::{Context, word};
 use crate::decoder_events::Wire;
-use crate::driver::{Sink, Stats};
+use crate::driver::{LinkEvent, Sink, Stats};
 use crate::rules::Rule;
 use std::io;
 use std::net::Ipv4Addr;
 
 #[derive(Clone, Copy)]
-pub struct Event<'a> {
-    pub wire: Wire<'a>,
-    pub context: Context,
-    pub rule: Option<&'a Rule>,
-    pub firewall_drop: Option<bool>,
+pub struct Message<'a> {
     pub opcode: &'static str,
     pub source: Ipv4Addr,
     pub target: Ipv4Addr,
@@ -51,16 +47,17 @@ pub fn inspect(wire: Wire<'_>, context: Context, data: &[u8], rules: &[Rule], fi
             return wire.inspect(Some(name), None, rules, alert_limit, counts, output)
         }
     };
-    let event = Event {
-        wire, context, opcode, rule: None, firewall_drop: None,
+    let arp = Message {
+        opcode,
         source_mac: &data[8..14], target_mac: &data[18..24],
         source: Ipv4Addr::from(<[u8; 4]>::try_from(&data[14..18]).unwrap()),
         target: Ipv4Addr::from(<[u8; 4]>::try_from(&data[24..28]).unwrap()),
     };
+    let event = LinkEvent { wire, context, arp: Some(arp), rule: None, firewall_drop: None };
     if let Some(fw) = firewall {
-        let (blocked, pass) = fw.arp(event, counts, output)?;
+        let (blocked, pass) = fw.link(event, &[], counts, output)?;
         if blocked || pass {
-            output.arp(event)?;
+            output.link(event)?;
             return Ok(blocked)
         }
     }
@@ -68,9 +65,9 @@ pub fn inspect(wire: Wire<'_>, context: Context, data: &[u8], rules: &[Rule], fi
         if !rule.link_matches(wire, true, &[]) || rule.script.as_ref().is_some_and(|s|
             !s.matches(rule, None, crate::lua::Event::Link(wire))) || rule.noalert { continue }
         counts.alerts += 1;
-        output.arp(Event { rule: Some(rule), ..event })?;
+        output.link(LinkEvent { rule: Some(rule), ..event })?;
     }
-    output.arp(event)?;
+    output.link(event)?;
     if wire.ingress.truncated { wire.inspect(None, None, rules, alert_limit, counts, output) } else { Ok(false) }
 }
 
