@@ -6353,3 +6353,23 @@ reassembly, pickup, shutdown, stream settings, segment pool and SMTP
 window comparisons. v3114 uses fixed-size chunks for the SACK blocks
 and passed all 5,201 tests and strict Clippy. The optional stream_tcp
 logger is being tested separately at packet and timeout boundaries.
+
+### SMTP stream logging across 58 inputs · 2026-12-28
+
+The v3122 build passed all 5,203 tests and strict Clippy. v3123
+retains the greeting through the first inline reply update. Its
+optimized run matched all 58 captures under check_smtp_windows.py.
+The existing 1,392 pairs cover 53,826 records. The new 928 pairs
+enable stream.all without frame or SMTP logging and add 237,222
+records. Test both passive and simulated IPS with detection off, an
+empty rule group, nonmatching stream content, packet size and the
+four SMTP frame types. The replay keeps flow timeouts above capture
+duration and disables checksum validation on both builds.
+
+The independent shutdown checker matched 3,584 flows, 5,564 alerts,
+10,800 frames and 8,368 anomalies. Segment accounting matched 201
+pool comparisons and 2,542 application windows, including 1,314,520
+records. TCP pickup matched 127,840 counters, 82,482 alerts and 112
+HTTP records. Streaming matched 4,674 files and 65,412,900 bytes.
+See target/smtp3123-{smtp_windows,smtp_shutdown,segment_pool,
+tcp_pickup,stream_logging}.log.

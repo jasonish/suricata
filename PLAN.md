@@ -248,6 +248,16 @@ See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · SMTP stream logging across 58 inputs
+
+- 9d1de59a79 and bc433ddf63 preserve post-drop buffer lengths and
+  SMTP directional detection state at EOF. 79083d5f20 and 49c8d053b4
+  handle late ACKs, frame retention, file history and raw inspection.
+  c463699b36 extends check_smtp_windows.py with 928 ordered stream
+  traces. All 2,320 pairs agree on 291,048 EVE records and counters.
+- Check protocol changes and raw inspection flags with the same EVE
+  stream logger for other protocols. Continue the paired release run.
+
 ### 2026-12-28 · TCP trace and raw inspection checkpoints
 
 - 6caaf9ee05 records window scaling, FIN and reassembly progress in the
