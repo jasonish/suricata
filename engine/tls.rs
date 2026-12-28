@@ -1371,7 +1371,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     let mut state = flow.tls.take().unwrap_or_else(|| {
         flow.detection.defer_counter(crate::app_proto::App::Tls);
         flow.transactions = 1;
-        Box::new(State { inline: replay.inline, no_logger: !output.tls_logging(),
+        Box::new(State { inline: replay.inline, no_logger: !output.transaction_logs().tls,
             smtp_enabled: replay.smtp_enabled, disable_ja3: replay.disable_ja3,
             frames: (replay.log_frames || rules.tls_frames().next().is_some())
                 .then(|| Box::new(std::array::from_fn(|dir| {

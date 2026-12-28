@@ -663,6 +663,7 @@ pub struct State {
     raw_body: [(usize, u64); 2],
     logged: usize,
     file_logging: bool,
+    inspect_request: bool,
     next_file: usize,
     // A capped file can be logged before a to-client packet gets to
     // inspect the final bytes. Pruning for alerts follows inspection.
@@ -817,7 +818,9 @@ impl State {
     }
 
     pub(crate) fn unfinished(&self, flow: &Flow, dir: usize) -> bool {
-        if self.final_inspection.pending(dir) { return true }
+        // An accepted reset can finish HTP without delivering a
+        // new response on the opposite stream.
+        if self.final_inspection.pending(dir) && !flow.session.received_reset(dir) { return true }
         // A response EOF can finish HTP while the request inspection
         // cursor still trails a lost tail. Give that side its timeout.
         if dir == 0 && self.response_eof && !self.inline && flow.progress[0].missing_tail() { return true }
@@ -840,6 +843,11 @@ impl State {
         }
         self.transactions().any(|tx| {
             let (request, response) = tx.progress();
+            // A request-only transaction can still wait for a reply
+            // after the last ACK. A request group advances its own
+            // inspection cursor independently of the response.
+            if dir == 0 && self.inspect_request && request == HtpRequestProgress::COMPLETE &&
+                    response < HtpResponseProgress::COMPLETE { return false }
             // A complete response can retire an absent request. An
             // interrupted upload still needs its own EOF callback.
             if response == HtpResponseProgress::COMPLETE && flow.gap[0] &&
@@ -1050,7 +1058,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, file_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
+        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, file_logging: false, inspect_request: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1861,6 +1869,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         let mut state = State::new(flow, replay,
             output.storing() || flow.file_magic.iter().any(Option::is_some) || flow.file_hashes.any(),
             replay.firewall_headers || rules.http_raw_headers());
+        state.inspect_request = (!replay.inline || !output.transaction_logs().http) &&
+            rules.tcp_group(flow.ports[1], false);
         state.probe_dcerpc = replay.dcerpc[1].enabled();
         state.probe_sip = replay.sip[1].enabled();
         if reverse && !flow.tunnel && !flow.session.midstream {

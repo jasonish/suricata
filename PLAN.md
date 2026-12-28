@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Finish TCP transactions in the inspected direction
+
+- v2742 accounts for directional HTTP, SMB, named pipe and DCE/RPC
+  progress at shutdown and checks logger ownership. All 1,704 selected
+  SV cases passed. The permanent check matches 860 shutdown comparisons.
+  In a broader 3,140-case trial, 87 still differed, down from 208 with
+  no new differences. Keep investigating transaction and frame work.
+
 ### 2026-12-27 · Reduce repeated tuple and UDP port lookups
 
 - v2733 passes compact keys to the randomized table hasher in two

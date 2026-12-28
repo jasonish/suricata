@@ -2893,6 +2893,21 @@ including workloads without alerts. The timer alert comparison still
 runs separately. The private replay and output directories are removed
 at the end of each run.
 
+### Directional work at TCP shutdown
+
+Run `engine/check_application_shutdown.py` with the C and Rust binaries.
+It holds longer flows until shutdown, compares packet, application,
+inspection and worker counters in passive and simulated IPS modes, and
+varies frame logging and directional TCP signature groups. It also
+repeats selected cases with HTTP, SMB and DCE/RPC logging enabled.
+
+An ACK can complete a transaction on the opposite stream without
+inspecting that side. This includes DCE/RPC one-way requests and SMB
+replies. An unanswered request can have a completed inspection cursor
+while the reply still waits for EOF. A shared transaction logger can
+keep both directions active. Deciding this before the worker drains
+the flow preserves both its dispatch and its timeout packet count.
+
 ### Raw TCP inspection and application transitions
 
 Run `engine/check_stream_boundaries.py` and `engine/check_stream_actions.py`

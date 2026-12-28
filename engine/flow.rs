@@ -316,14 +316,14 @@ impl Flow {
             self.modbus.as_ref().is_some_and(|s| s.unfinished()) ||
             self.dnp3.as_ref().is_some_and(|s| s.unfinished()) ||
             self.nfs.as_ref().is_some_and(|s| s.unfinished(dir)) ||
-            self.smb.as_ref().is_some_and(|s| s.unfinished()) ||
+            self.smb.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.ftp.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.transfer.as_ref().is_some_and(|t| usize::from(t.reverse) == dir && t.awaits_eof(self)) ||
             self.imap.as_ref().is_some_and(|s| s.unfinished()) ||
             self.ldap.as_ref().is_some_and(|s| s.unfinished()) ||
             self.pop3.as_ref().is_some_and(|s| s.unfinished()) ||
             self.smtp.as_ref().is_some_and(|s| s.unfinished()) ||
-            self.dcerpc.as_ref().is_some_and(|s| s.unfinished())
+            self.dcerpc.as_ref().is_some_and(|s| s.unfinished(dir))
     }
 
     pub(crate) fn unidentified_tunnel(&self) -> bool {

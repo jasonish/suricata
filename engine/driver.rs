@@ -388,6 +388,17 @@ pub enum FlowRecord {
     Encoded(Vec<u8>),
 }
 
+// When a transaction logger is registered its shared cursor can
+// keep both directions active after one side finishes inspection.
+#[derive(Clone, Copy, Default)]
+pub struct TransactionLogs {
+    pub tls: bool,
+    pub nfs: bool,
+    pub http: bool,
+    pub smb: bool,
+    pub dcerpc: bool,
+}
+
 pub trait Sink {
     fn open_thread(&mut self, _: LogThread) -> io::Result<()> { Ok(()) }
     fn input_file(&mut self, _: &std::path::Path, _: u64) -> io::Result<()> { Ok(()) }
@@ -460,8 +471,7 @@ pub trait Sink {
     fn tls(&mut self, _: crate::tls::Event<'_>) -> io::Result<()> { Ok(()) }
     fn file_depth(&self) -> Option<usize> { None }
     fn forced(&self) -> bool { false }
-    fn tls_logging(&self) -> bool { false }
-    fn nfs_logging(&self) -> bool { false }
+    fn transaction_logs(&self) -> TransactionLogs { TransactionLogs::default() }
     fn file_logging(&self) -> bool { false }
     fn file_options(&self) -> Option<&crate::config::outputs::FileOptions> { None }
     fn storing(&self) -> bool { false }

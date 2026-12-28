@@ -1481,7 +1481,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, wire: Wire<'_>, s
             state.frames = frames::Frames::new(packet.proto == Protocol::Tcp, replay.log_frames, rules.rules);
         }
         state.detection_disabled = !replay.detection_enabled;
-        state.logging = output.nfs_logging();
+        state.logging = output.transaction_logs().nfs;
     }
     if flow.tcp_state == "closed" && replay.detection_enabled {
         // Only now can cleanup depend on the direction of the

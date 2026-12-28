@@ -21,6 +21,13 @@ GROUPS = {
     "other": "alert tcp any any -> any 9911 (dsize:>1024; sid:1;)\n",
 }
 DIRECTIONAL = ("nfs4-01", "ja4-tls", "smtp-startssl", "smtp-tls-protodetect")
+# An ACK can finish the other direction before its inspection group
+# runs. Repeat these fixtures with a shared logger cursor as well.
+TRANSACTIONS = (
+    "dcerpc/dcerpc-3109", "dcerpc/dcerpc-ctxids", "filestore-filecontainer-smb1-data-offset",
+    "flow-tx-cnt", "http-multiple-cl", "http1-connect-second-9201",
+    "smb-version-keyword", "smb2-07-frames", "truncate-applayer-test-02",
+)
 COUNTERS = ("decoder.", "tcp.", "app_layer.", "ips.", "flow.total", "flow.active", "flow.end.",
             "flow.wrk.flows_evicted_needs_work", "flow.wrk.flows_evicted_pkt_inject",
             "flow.wrk.flows_injected", "detect.alert")
@@ -38,9 +45,10 @@ def final(binary, root, case, out, args):
 
 
 def check(reference, rust):
-    cases = sorted({case for names in CASES.values() for case in names.split()})
-    jobs = [(case, "empty") for case in cases]
-    jobs.extend(product(DIRECTIONAL, [name for name in GROUPS if name != "empty"]))
+    cases = sorted({case for names in CASES.values() for case in names.split()} | set(TRANSACTIONS))
+    jobs = [(case, "empty", False) for case in cases]
+    jobs.extend(product(DIRECTIONAL + TRANSACTIONS, [name for name in GROUPS if name != "empty"], [False]))
+    jobs.extend(product(TRANSACTIONS, GROUPS, [True]))
     config = CONFIG.replace("        - dcerpc", "        - drop\n        - flow\n        - stats")
     config = config.replace("stats:\n  enabled: no", "stats:\n  enabled: yes")
     args = ["--no-random", "--init-errors-fatal", "--set", "stream.midstream=true"]
@@ -48,23 +56,26 @@ def check(reference, rust):
         args.extend(["--set", f"app-layer.protocols.{name}.enabled=yes"])
 
     def compare(job):
-        (case, group), frames, inline = job
+        (case, group, logged), frames, inline = job
         options = args.copy()
         if inline:
             options.append("--simulate-ips")
-        if case in ("modbus", "smtp-errors", "output-eve-ftp-data", "smb1-02"):
+        if case in TRANSACTIONS or case in ("modbus", "smtp-errors", "output-eve-ftp-data", "smb1-02"):
             # Keep these long captures on the worker until shutdown.
             for state in ("new", "established", "closed"):
                 options.extend(["--set", f"flow-timeouts.tcp.{state}=315360000"])
         with tempfile.TemporaryDirectory(prefix="shutdown.", dir="target") as temp:
             root = Path(temp)
             (root / "test.rules").write_text(GROUPS[group])
-            (root / "check.yaml").write_text(config if frames else config.replace("        - frame\n", ""))
+            settings = config if frames else config.replace("        - frame\n", "")
+            if logged:
+                settings = settings.replace("        - stats", "        - stats\n        - http\n        - smb\n        - dcerpc")
+            (root / "check.yaml").write_text(settings)
             a = final(reference, root, case, root / "reference", options)
             b = final(rust, root, case, root / "rust", options)
             if a != b:
                 diff = {k: (a.get(k), b.get(k)) for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)}
-                raise AssertionError((case, group, frames, inline, diff))
+                raise AssertionError((case, group, logged, frames, inline, diff))
             return len(a)
 
     with ThreadPoolExecutor(max_workers=3) as pool:

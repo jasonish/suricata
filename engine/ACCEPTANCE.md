@@ -5434,3 +5434,31 @@ in a separate ten-run trial (target/variants2733.json). These local
 timings include process startup. The two application controls varied
 by less than 1% within each trial. The timing harness compares packet,
 byte and alert counts. Keep the installed swap as the output gate.
+
+### Finish TCP transactions in the inspected direction · 2026-12-27
+
+On Linux x86_64 with C 1699232e2e and SV 4419875ec the optimized
+v2742 build matched 420,540 counter values across 860 shutdown
+comparisons on 118 captures. The check includes both sides, each
+single direction, an unrelated destination port and no signatures.
+Repeat with transaction loggers on nine captures. All 1,704 cases in
+24 focused SV groups passed without skips. The packet check matched
+256,040 alerts and 1,186 flows in 622 replays. Maintenance, startup,
+worker statistics and flow pressure checks passed. The unit suite
+passed 5,154 tests. Clippy passed with warnings denied. See
+target/shut2742-*, target/regroup2742.log and target/txn2742-*.
+
+For a broader diagnostic, combine the 110 captures in check_hooks.py
+with the 48 stock cases with differing flows_evicted_pkt_inject.
+Hold all three TCP timeouts at 315360000, vary the five shutdown
+rule groups, frame logging and inline mode. Of 3,140 paired runs on
+157 distinct inputs, 208 differed at v2733 and 87 at v2742, with no
+new mismatches. Compare target/retireall{2733,2742}.json. Two of the
+remaining cases differed in the FTP transaction count. The other
+differences concerned worker shutdown statistics.
+
+An additional diagnostic using a port filter on a single-flow input
+(truncate-applayer-test-02) timed out on C in all 20 modes. The 20
+unfiltered comparisons above matched. The separate filtered check
+of 11 subsets in two mixed captures identified the last one-way
+DCE/RPC request. Keep these diagnostics outside the acceptance count.

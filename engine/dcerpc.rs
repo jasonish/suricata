@@ -297,7 +297,9 @@ pub struct State {
     calls: VecDeque<Call>,
     guess_tx: bool,
     retired: Option<Box<Retired>>,
-    incomplete_at_close: bool,
+    incomplete_at_close: [bool; 2],
+    inspect_independently: [bool; 2],
+    final_inspection: crate::rules::FinalInspection,
     inline: bool,
     contexts: Vec<Interface>,
     next: u64,
@@ -330,8 +332,10 @@ impl State {
         self.offset == [0, 0] && self.needed[0] > 0
     }
 
-    pub(crate) fn unfinished(&self) -> bool {
-        self.incomplete_at_close || self.calls.iter().any(|tx| tx.complete != [true, true])
+    pub(crate) fn unfinished(&self, dir: usize) -> bool {
+        let pending = |side: usize| self.incomplete_at_close[side] ||
+            self.calls.iter().any(|tx| !tx.complete[side] || !tx.stub_inspected[side]);
+        self.final_inspection.pending(dir) || pending(dir) || !self.inspect_independently[dir] && pending(1 - dir)
     }
 
     pub fn pending(&self, id: u32) -> Option<&Call> {
@@ -615,6 +619,7 @@ impl State {
     fn inspect(&mut self, flow: &mut Flow, delivery: (Option<u64>, bool), finish: bool,
                rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         let (number, sender) = delivery;
+        if number.is_some() { self.final_inspection.inspect(usize::from(sender)); }
         // Final logging drains both sides. The first synthetic packet
         // has already visited its own transaction hooks.
         let packet = (!finish).then_some(delivery);
@@ -702,7 +707,17 @@ impl State {
                     continue;
                 }
                 if (self.stopped || flow.tcp_state == "closed") && tx.complete != [true; 2] {
-                    self.incomplete_at_close = true;
+                    for dir in 0..2 {
+                        self.incomplete_at_close[dir] |= !tx.complete[dir];
+                    }
+                }
+                // An ACK can complete a reply or a one-way request
+                // without running detection in its direction.
+                let peer = usize::from(!sender);
+                if number.is_some() && protocol == 1 && !self.inline &&
+                        tx.complete[peer] && !tx.stub_inspected[peer] {
+                    self.final_inspection = crate::rules::FinalInspection::complete(
+                        rules.into(), flow.ports[1], usize::from(sender));
                 }
                 self.retire(i, number.is_some());
             } else { i += 1; }
@@ -746,7 +761,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             counts.dcerpc_flows[usize::from(tcp)] += 1;
         }
         let stream_frames = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("dcerpc"));
-        Box::new(State { settings: replay.dcerpc_settings, stopped: mode == crate::config::ParserMode::Detect,
+        let inspect_independently = [false, true].map(|rev| tcp && !output.transaction_logs().dcerpc &&
+            rules.iter().any(|rule| rule.tcp_group(flow.ports[1], rev)));
+        Box::new(State { inspect_independently, settings: replay.dcerpc_settings, stopped: mode == crate::config::ParserMode::Detect,
             log_frames: replay.log_frames, inline: replay.inline, guess_tx: replay.guess_tx,
             stream_frames, frame_id: [u64::from(stream_frames); 2],
             enabled: ["hdr", "pdu", "data"].map(|k| replay.log_frames || rules.iter().any(|r| r.dcerpc_frame() == Some(k))),

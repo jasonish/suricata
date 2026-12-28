@@ -1922,8 +1922,12 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
     fn payload_limit(&self) -> usize {
         if self.alerts && (self.payload || self.payload_length || self.printable) { self.payload_size } else { 0 }
     }
-    fn tls_logging(&self) -> bool { self.tls }
-    fn nfs_logging(&self) -> bool { self.nfs || self.files }
+    fn transaction_logs(&self) -> crate::driver::TransactionLogs {
+        crate::driver::TransactionLogs {
+            tls: self.tls, nfs: self.nfs || self.files, http: self.http || self.files,
+            smb: self.smb || self.files, dcerpc: self.dcerpc,
+        }
+    }
     fn file_logging(&self) -> bool { self.files }
     fn transaction_loggers(&mut self, loggers: &std::collections::BTreeSet<String>) {
         if self.anomalies { self.transaction_loggers = Some(loggers.clone()); }

@@ -157,7 +157,10 @@ pub struct State {
     guess_tx: bool,
     completed: Option<Value>,
     reply_pending: bool,
+    delivered_reply: bool,
+    final_inspection: crate::rules::FinalInspection,
     pending: BTreeMap<(u64, u16), (u8, Value)>,
+    inspect_request: bool,
     inspected: std::collections::BTreeSet<(u64, u32, u32)>,
     dialect: Option<String>,
 }
@@ -511,9 +514,15 @@ impl State {
         } else { 0 }
     }
 
-    pub(crate) fn unfinished(&self) -> bool {
-        !self.pending.is_empty() || !self.outstanding.is_empty() ||
-            self.files.unfinished() || self.pipes.active() != 0
+    pub(crate) fn unfinished(&self, dir: usize) -> bool {
+        if self.files.unfinished() || self.final_inspection.pending(dir) { return true }
+        // Outstanding requests (including named pipe calls) can wait
+        // for a response after their request cursor advanced.
+        if dir == 0 && self.inspect_request {
+            return self.pending.values().map(|(_, tx)| tx).chain(&self.outstanding)
+                .chain(self.pipes.transactions()).any(|tx| tx["request_done"] != true)
+        }
+        !self.pending.is_empty() || !self.outstanding.is_empty() || self.pipes.active() != 0
     }
 
     fn new(settings: Settings, budget: Budget, log_frames: bool, inline: bool, rules: Selection<'_>) -> Self {
@@ -525,7 +534,7 @@ impl State {
             file_tail: [None, None], last_version: 0,
             files: files::Files::new(settings, budget),
             inspected: Default::default(), pipes: pipes::Pipes::new(settings), negotiated: None,
-            outstanding: Vec::new(), completed_pipe: None, guess_tx: false, completed: None, reply_pending: false, pending: Default::default(), dialect: None,
+            outstanding: Vec::new(), completed_pipe: None, inspect_request: false, guess_tx: false, completed: None, reply_pending: false, delivered_reply: false, final_inspection: Default::default(), pending: Default::default(), dialect: None,
         }
     }
 
@@ -733,6 +742,7 @@ impl State {
         if tx["response_done"] == true || packet.flow.session.asynchronous || self.pipes.truncated {
             packet.output.smb(Event { file: None, flow: packet.flow, number: packet.number,
                 reverse: packet.reverse, tx: &tx, rule: None })?;
+            if r.status.is_some() && packet.number.is_some() { self.delivered_reply = true; }
             if self.guess_tx { self.completed = Some(tx); }
         } else if r.status.is_none() && self.pending.contains_key(&(r.message, r.command)) {
             self.outstanding.push(tx);
@@ -1088,6 +1098,7 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
         let mut state = Box::new(State::new(replay.smb_settings, replay.smb_budget.clone(),
             replay.log_frames, replay.inline, rules));
         state.guess_tx = replay.guess_tx;
+        state.inspect_request = !output.transaction_logs().smb && rules.tcp_group(flow.ports[1], false);
         // A NetBIOS session request acknowledged on its own can exhaust
         // the request probe before any SMB header is visible. The short
         // positive response still allows detection on the server side.
@@ -1100,6 +1111,8 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
         state
     });
     if !state.reply_pending { state.completed = None; }
+    state.delivered_reply = false;
+    state.final_inspection.inspect(usize::from(reverse));
     if reverse { state.pipes.inspect_responses(flow, Some(counts.packets), rules.rules, counts, output)?; }
     let dir = usize::from(reverse);
     if state.frames.is_some() {
@@ -1180,6 +1193,11 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
     // A passive ACK can complete a reply before the next packet
     // to the client. Keep its metadata for the response inspection.
     state.reply_pending = !replay.inline && !reverse && state.completed.is_some();
+    // Keep the inspection cursor even when no alerts requested a
+    // copy of the completed transaction for metadata.
+    if !replay.inline && !reverse && state.delivered_reply {
+        state.final_inspection = crate::rules::FinalInspection::complete(rules, flow.ports[1], dir);
+    }
     flow.smb = Some(state);
     Ok(())
 }

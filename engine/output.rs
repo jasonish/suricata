@@ -41,8 +41,7 @@ pub(crate) struct Files {
     alert_debug: bool,
     file_logging: bool,
     file_options: crate::config::outputs::FileOptions,
-    tls_logging: bool,
-    nfs_logging: bool,
+    tx_logs: crate::driver::TransactionLogs,
     payload_limit: usize,
     streaming: [bool; 2],
 }
@@ -424,7 +423,12 @@ impl<'a> Outputs<'a> {
         let payload_limit = sinks.iter().map(|s| s.payload_limit())
             .chain(plugins.iter().map(|s| s.payload_limit())).max().unwrap_or(0);
         let file_options = crate::config::outputs::FileOptions::from_config(config);
-        let files = Files { file_options, threaded: threaded_files && plugins.is_empty(), counters: None, recyclers: None, ranges: crate::ranges::Shared::load(config)?, expectations: Default::default(), heartbeat, payload_limit, tcp_trace, alert_debug, file_logging, tls_logging: tx_loggers.contains("tls"), nfs_logging: tx_loggers.contains("nfs") || tx_loggers.contains("files"), thread_stats, interface: origin.iface, interval, sinks: Arc::new(std::sync::Mutex::new(sinks)), store, packet_logger, packet_data, streaming };
+        let with_files = |name: &str| tx_loggers.contains(name) || tx_loggers.contains("files");
+        let tx_logs = crate::driver::TransactionLogs {
+            tls: tx_loggers.contains("tls"), nfs: with_files("nfs"), http: with_files("http"),
+            smb: with_files("smb"), dcerpc: tx_loggers.contains("dcerpc"),
+        };
+        let files = Files { file_options, threaded: threaded_files && plugins.is_empty(), counters: None, recyclers: None, ranges: crate::ranges::Shared::load(config)?, expectations: Default::default(), heartbeat, payload_limit, tcp_trace, alert_debug, file_logging, tx_logs, thread_stats, interface: origin.iface, interval, sinks: Arc::new(std::sync::Mutex::new(sinks)), store, packet_logger, packet_data, streaming };
         Ok(Self { files, plugins, pcap, pending: false, store_hits: 0 })
     }
 }
@@ -567,8 +571,7 @@ impl Sink for Outputs<'_> {
     dispatch!(tls, item: crate::tls::Event<'_>);
     fn file_depth(&self) -> Option<usize> { self.files.store.as_ref().and_then(|store| store.depth) }
     fn forced(&self) -> bool { self.files.store.as_ref().is_some_and(|store| store.force) }
-    fn tls_logging(&self) -> bool { self.files.tls_logging }
-    fn nfs_logging(&self) -> bool { self.files.nfs_logging }
+    fn transaction_logs(&self) -> crate::driver::TransactionLogs { self.files.tx_logs }
     fn file_logging(&self) -> bool { self.files.file_logging }
     fn file_options(&self) -> Option<&crate::config::outputs::FileOptions> { Some(&self.files.file_options) }
     fn storing(&self) -> bool { self.files.store.is_some() }
