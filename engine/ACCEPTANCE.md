@@ -5996,3 +5996,33 @@ when the filter was combined with default application policies.
   analysis checks. check_alert_debug.py passed 76 pairs and 128
   application logs. All 5,181 Rust tests and strict Clippy passed.
   See target/early2883-*.log and target/regroup2883.log.
+
+### Compare link, EtherNet/IP and MQTT policies · 2026-12-28
+
+- Linux v2887 (e01f5d4191 and 0060dc04fd) vs 1699232e2e, SV 4419875ec.
+  The link suite matched 155 policies, 1,471 EVE records and 422,670
+  bytes of text logs. It includes two Ethernet frames with a length
+  field or an experimental EtherType. The ENIP suite matched 100
+  declarations, 54 rejections, 92 policies, 2,007 EVE records and
+  2,725,636 text bytes. Both suites also check policy JSON and counters.
+  The ENIP limit suite matched 32,331 records across 60 profiles.
+  All 799 selected SV cases passed. See target/test2887-*.log,
+  target/firelog2887-*.log and target/regroup2887.log.
+- The non-sanitized C reference exited with signal 11 during an offline
+  ENIP frame policy replay. Exclude this combination from the paired
+  checks. Rust returns an explicit error on that class of application
+  policy. This leaves the ordinary IDS frame path available.
+- Linux v2891 (6b7a34f521) added 80 MQTT declarations, 55 rejections,
+  176 policies on eight captures, 872 EVE records and 9,469,616 bytes
+  of text logs. All matched, including the policy JSON, diagnostics
+  and counters. The last update on a packet can close the alert
+  table even when an earlier exchange supplies the drop decision.
+  The sender revisits plain start hooks while waiting for the final
+  acknowledgement. The other 682 message policies still matched.
+  The 750 HTTP policies still matched 11,154 EVE records, counters and
+  8,975,819 fast and debug log bytes.
+  All 862 selected SV cases passed and the dedicated comparisons for
+  policies and analysis passed. check_analysis_files.py matched 1,517
+  ordered reports, 109 pattern lists and seven file sets. Both builds
+  passed 5,181 tests and strict Clippy. See target/flow2891-*.log,
+  target/ana2891-analysis_files.log and target/regroup2891.log.

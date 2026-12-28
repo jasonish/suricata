@@ -1086,14 +1086,20 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   appearing in this report does not imply support in the packet driver.
   A secondary pass action can apply to a packet or a flow.
 - `firewall.rs` implements selected packet, DNS, mDNS, LLMNR, NTP,
-  SNMP, BitTorrent DHT, DHCP, TFTP, IKE, QUIC, SIP, Kerberos, DNP3, SSH, FTP
-  control and data, HTTP/1, HTTP/2, DoH2, IMAP, SMTP and TLS hooks. Offline replay
+  SNMP, BitTorrent DHT, DHCP, TFTP, IKE, QUIC, SIP, Kerberos, ENIP, MQTT,
+  DNP3, SSH, FTP control and data, HTTP/1, HTTP/2, DoH2, IMAP, SMTP and TLS hooks. Offline replay
   supports --firewall or firewall.enabled with firewall.rule-path and
   firewall.rule-files. --firewall-rules-exclusive overrides that list.
   Hook policies load at startup. DNS-family and datagram hooks share the
   parser registry with the policy loader. Their event tests run at the
   initial hook and decoded fields at completion. Check both the hook and
-  its direction with `check_message_hooks.py`. The HTTP/1 selector and
+  its direction with `check_message_hooks.py`. ENIP and MQTT fields use
+  start hooks. The transaction keeps an acceptance through its reply.
+  An MQTT reply can leave an update for the next message from the
+  original sender. Compare both with `check_transaction_hooks.py`.
+  ENIP application policy rules using frames are rejected. See the
+  reference limitation in `ACCEPTANCE.md`.
+  The HTTP/1 selector and
   policy section use `http1`. The generic `http` selector has a distinct
   registration with one progress value per direction. Compare startup
   diagnostics, policy analysis and file records with

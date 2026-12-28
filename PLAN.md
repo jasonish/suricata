@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Compare link, EtherNet/IP and MQTT policies
+
+- v2887 and v2891 extend Ethernet pre-flow policy and application
+  transaction processing on TCP and UDP. See check_link_firewall.py
+  and check_transaction_hooks.py. The latter now runs in verify.sh.
+- The EtherNet/IP frame firewall case remains excluded. The C release
+  exited on that combination. Rust rejects that rule class explicitly.
+  Normal frame detection and message policy tests remain separate.
+
 ### 2026-12-28 · Inspect Kerberos messages at firewall hooks
 
 - v2883 runs the firewall packet filter before the Kerberos request
