@@ -3354,11 +3354,11 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         self.write_event(&mut event)
     }
 
-    fn firewall_shutdown(&mut self, rule: &crate::rules::Rule) -> io::Result<()> {
+    fn firewall_shutdown(&mut self, rule: &crate::rules::Rule, blocked: bool) -> io::Result<()> {
         if !self.alerts { return Ok(()) }
         let mut event = json!({"timestamp": timestamp(chrono::DateTime::UNIX_EPOCH),
             "event_type": "alert", "pkt_src": "shutdown flush"});
-        event["alert"] = signature(rule, false, &event);
+        event["alert"] = signature(rule, blocked, &event);
         event["alert"]["engine"] = json!("fw");
         self.write_event(&mut event)
     }

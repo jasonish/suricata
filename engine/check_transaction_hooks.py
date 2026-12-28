@@ -299,10 +299,56 @@ def ldap(programs, root):
     exercise(programs, root, "ldap", fields, samples, tests, isolated=True)
 
 
+def tls(programs, root):
+    samples = (
+        "firewall/ruletype-firewall-151-tls-fragmented-hello-sni/input.pcap",
+        "firewall/ruletype-firewall-157-tls-future-state-default-policy/input.pcap",
+        "firewall/ruletype-firewall-163-tls-ssl-v2-states/input.pcap",
+        "ldap-starttls/input.pcap",
+    )
+    states = ("started", "hello", "cert", "data", "finished")
+    both = ("client", "server")
+    all_states = tuple(range(len(states)))
+    app = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook", "alert"]\n'
+
+    def cases():
+        for capture in samples:
+            for levels in ((), (0,), (1,), (2,), (3,), (4,), all_states, (0, 2), (1, 3), (0, 1), (2, 3)):
+                for sides in (both, ("client",)):
+                    if not levels and sides != both:
+                        continue
+                    rules = "accept:hook ip:all any any -> any any (sid:100;)\n"
+                    for direction, side in enumerate(sides):
+                        for level in levels:
+                            sid = 101 + direction * len(states) + level
+                            hook = f"tls:{side}_{states[level]}"
+                            rules += f"accept:hook {hook} any any -> any any (alert; sid:{sid};)\n"
+                    yield capture, (rules, app)
+                    if sides == both and len(levels) == 1:
+                        for action in ("accept:tx", "accept:flow", "drop:flow"):
+                            changed = rules.replace("accept:hook tls:", action + " tls:")
+                            yield capture, (changed, app)
+                            yield capture, (changed, app.replace(', "alert"', ""))
+                    if sides != both or levels not in ((), (1,), (3,), (4,), all_states, (0, 2)):
+                        continue
+                    # The synthetic EOF packet uses the packet default.
+                    # Only an accept at hook scope continues to the TLS table.
+                    for action in ('"accept:hook"', '"accept:hook", "alert"',
+                                   '"drop:packet", "alert"', '"accept:packet", "alert"'):
+                        packet = f"    packet:\n      filter: [{action}]\n    app:"
+                        yield capture, (rules, app.replace("    app:", packet))
+                    yield capture, (rules, app.replace(', "alert"', ""))
+
+    directory = root / "tls"
+    directory.mkdir()
+    check_profiles(programs, directory, cases(), "TLS", options=("--set", "app-layer.protocols.tls.enabled=yes"))
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    tls(programs, root)
     ldap(programs, root)
     websocket(programs, root)
     rfb(programs, root)

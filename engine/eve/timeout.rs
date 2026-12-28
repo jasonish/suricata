@@ -8,34 +8,31 @@ use std::net::IpAddr;
 pub(super) fn log(event: &mut serde_json::Value, flow: &Flow, reverse: bool) {
     let mut buf = [0; 60];
     if let Some(bytes) = frame(&mut buf, flow, reverse, false) {
-        if bytes.len() == 60 {
-            // FlowPseudoPacketSetup clears the IPv6 flow word after
-            // setting the version and calls the IPv4 checksum helper.
-            // Reproduce only its EVE representation. The packet used
-            // by the decoder and embedded clients stays well formed.
-            buf[0] = 0;
-            buf[56..58].fill(0);
-            let digest = checksum(sum(&buf[8..16]) + 6 + 20 + sum(&buf[40..]));
-            buf[56..58].copy_from_slice(&digest.to_be_bytes());
-            packet_info(event, flow.link, &buf);
-        } else {
-            packet_info(event, flow.link, bytes);
-        }
+        let len = bytes.len();
+        packet_info(event, flow.link, logged(&mut buf[..len], false));
     }
 }
 
 pub(super) fn flush(event: &mut serde_json::Value, flow: &Flow, reverse: bool) {
     let mut buf = [0; 60];
-    if let Some(frame) = frame(&mut buf, flow, reverse, true) {
-        let len = frame.len();
-        packet_info(event, 101, logged_flush(&mut buf[..len]));
+    if let Some(bytes) = frame(&mut buf, flow, reverse, true) {
+        let len = bytes.len();
+        packet_info(event, 101, logged(&mut buf[..len], true));
     }
 }
 
-// The detect/log worker clears the IPv6 flow word. Preserve a
-// decodable packet until only the log representation is needed.
-pub(crate) fn logged_flush(buf: &mut [u8]) -> &[u8] {
-    if buf.len() == 60 { buf[0] = 0; }
+// Both workers clear the IPv6 flow word. FlowPseudoPacketSetup
+// also uses the IPv4 checksum helper. Keep the synthetic packet
+// decodable until only its log representation is needed.
+pub(crate) fn logged(buf: &mut [u8], change: bool) -> &[u8] {
+    if buf.len() == 60 {
+        buf[0] = 0;
+        if !change {
+            buf[56..58].fill(0);
+            let digest = checksum(sum(&buf[8..16]) + 6 + 20 + sum(&buf[40..]));
+            buf[56..58].copy_from_slice(&digest.to_be_bytes());
+        }
+    }
     buf
 }
 
@@ -137,14 +134,14 @@ mod tests {
         let raw = encode(&mut buf, "2001:db8::1".parse().unwrap(), "2001:db8::2".parse().unwrap(),
             12345, 389, 3, Some(9)).unwrap();
         assert_eq!(raw[0], 0x60);
-        let logged = logged_flush(&mut buf);
+        let logged = logged(&mut buf, true);
         assert_eq!(&logged[..4], &[0; 4]);
         assert_eq!(&logged[48..52], &9u32.to_be_bytes());
         assert_eq!(logged[53], 0x10);
     }
 
     #[test]
-    fn ipv6_timeout_packet_representation_is_local_to_eve() {
+    fn ipv6_timeout_packet_representation_is_local_to_loggers() {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let mut flow = crate::legacy::tcp_flow(443);
         flow.src = "2001:db8:1::1".parse().unwrap();

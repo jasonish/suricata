@@ -729,6 +729,9 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings, replay
                 }
                 state.inspect(flow, side, None, rules, counts, output)?;
                 output.complete_packet()?;
+                if let (Some(history), Some(stream)) = (&mut flow.payloads, &flow.streams[usize::from(side)]) {
+                    history.switch(usize::from(side), stream.consumed);
+                }
             }
             state.log_stream = false;
         } else {

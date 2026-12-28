@@ -1603,6 +1603,9 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize, rules: Selection<'_>, counts: &
 }
 
 pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink, hosts: &mut crate::hostbits::Table) -> io::Result<()> {
+    // A drop on the wire removes the flow from further inspection.
+    // An EOF policy still has pending transaction output.
+    if flow.firewall.blocked && flow.action == Some(Action::Drop) { return Ok(()) }
     if let Some(mut state) = flow.tls.take() {
         for dir in 0..2 {
             drain_side(&mut state, flow, dir, rules, counts);

@@ -477,7 +477,7 @@ pub trait Sink {
     fn dhcp(&mut self, _: crate::dhcp::Event<'_>) -> io::Result<()> { Ok(()) }
     fn sip(&mut self, _: crate::sip::Event<'_>) -> io::Result<()> { Ok(()) }
     fn ssh(&mut self, _: &Flow, _: Option<u64>, _: Option<(&Rule, bool)>, _: Option<&crate::ssh::Frame>) -> io::Result<()> { Ok(()) }
-    fn firewall_shutdown(&mut self, _: &Rule) -> io::Result<()> { Ok(()) }
+    fn firewall_shutdown(&mut self, _: &Rule, _: bool) -> io::Result<()> { Ok(()) }
     fn firewall(&mut self, _: crate::firewall::Event<'_>) -> io::Result<()> { Ok(()) }
     fn packet_vars(&mut self, _: &Flow, _: bool, _: Option<u64>, _: &crate::variables::PacketVars) -> io::Result<()> { Ok(()) }
     fn raw(&mut self, _: &Flow, _: &Rule, _: bool, _: Option<crate::stream::Trigger<'_>>) -> io::Result<()> { Ok(()) }

@@ -385,12 +385,8 @@ impl Writer {
             group.header.network(&packet, self.compress, self.inspect_encrypted, Some((flow, reverse)),
                 verdict_drop || rule.action == Action::Drop && rule.applies_to_flow())?;
             if let Some(vars) = &flow.vars.packet { group.header.variables(vars)?; }
-            if change {
-                let len = bytes.len();
-                group.header.packet(crate::eve::timeout::logged_flush(&mut storage[..len]))?;
-            } else {
-                group.header.packet(bytes)?;
-            }
+            let len = bytes.len();
+            group.header.packet(crate::eve::timeout::logged(&mut storage[..len], change))?;
             group.stream.segments(flow, reverse, true)?;
         }
         group.alerts.push(Match::new(rule, location));

@@ -437,7 +437,7 @@ pub struct State {
 #[derive(Default, PartialEq)]
 pub(crate) struct Hooks {
     tls_pending: [bool; 2],
-    tls_inspected: [Option<usize>; 2],
+    tls_resume: [usize; 2],
     pub http_accepted: std::collections::BTreeSet<usize>,
     pub http_bits: BTreeMap<usize, std::collections::BTreeSet<String>>,
     accepted_tx: Option<(Protocol, usize)>,
@@ -1033,9 +1033,9 @@ impl Firewall {
     /// The shutdown flush traverses packet policy without a flow, wire
     /// tuple or verdict. It contributes only to the detection counters.
     pub fn shutdown(&self, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-        if self.packet.alert && !self.packet.block {
+        if self.packet.alert {
             counts.alerts += 1;
-            output.firewall_shutdown(&self.packet_alert)?;
+            output.firewall_shutdown(&self.packet_alert, self.packet.block)?;
         }
         Ok(())
     }
@@ -1486,7 +1486,7 @@ impl Firewall {
     /// decide the flow, but there is no wire packet to drop or count.
     pub fn finish(&self, flow: &mut Flow, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         if flow.firewall.accepted || flow.firewall.blocked || flow.firewall.skip_app ||
-                flow.bypassed || flow.action.is_some() || flow.invalid_fin ||
+                flow.bypassed || flow.action.is_some() || flow.invalid_fin && flow.tls.is_none() ||
                 (flow.http.is_none() && flow.tls.is_none()) {
             return Ok(())
         }
@@ -1494,25 +1494,31 @@ impl Firewall {
         // default must let inspection proceed to the application table.
         if flow.http.is_some() && (self.packet.block || self.packet.scope == Scope::Packet) { return Ok(()) }
         let closed = flow.state() == "closed";
-        if closed && !(self.packet.alert && !self.packet.block && flow.tls.is_some()) {
-            return Ok(())
-        }
+        if closed && flow.tls.is_none() { return Ok(()) }
         flow.firewall.stream_end = true;
         flow.firewall.timeout = true;
-        if closed {
-            // The final server-side timeout can still log packet policy
-            // after the transaction has reached its terminal state.
-            let packet = flow.endpoint_packet(true);
-            self.packet(flow, &packet, true, None, counts, output)?;
-        }
         for dir in 0..2 {
-            if closed { break }
-            if let Some(state) = &mut flow.tls {
-                state.sides[dir].finish();
+            if closed && flow.tls.as_ref().is_some_and(|state| state.progress(dir, false) == TLS[dir].len() - 1) {
+                continue
             }
             let packet = flow.endpoint_packet(dir == 1);
+            if let Some(state) = &mut flow.tls {
+                // An unused half of the handshake remains at Started.
+                if state.progress(dir, false) != 0 { state.sides[dir].finish(); }
+                // A timeout is a fresh detection packet. Its packet
+                // default decides whether to inspect application EOF.
+                let default = Decision { applied: false, policy: &self.packet, rule: &self.packet_alert,
+                    message: None, imap: None, hook: "packet:filter".into(), tx: None, default: true };
+                let blocked = default.apply(flow, &packet, dir == 1, counts, output)?;
+                if blocked || self.packet.scope != Scope::Hook {
+                    output.complete_packet()?;
+                    if self.packet.scope == Scope::Flow { break }
+                    continue
+                }
+            }
             let dropped = self.application(flow, &packet, dir == 1, counts, output)?;
             // EOF on each side is an independent pseudo packet.
+            output.complete_packet()?;
             if flow.firewall.accepted || (dropped && flow.tls.is_none()) { break }
         }
         flow.firewall.timeout = false;
@@ -1624,7 +1630,7 @@ impl Firewall {
             // still be in its data hook until its timeout packet arrives.
             if closed { state.sides[dir].finish(); }
             let progress = state.progress(dir, false);
-            if progress == 0 && state.sides[dir].alert && state.sides[dir].record_complete {
+            if !flow.firewall.timeout && progress == 0 && state.sides[dir].alert && state.sides[dir].record_complete {
                 return Ok(false)
             }
             if flow.firewall.timeout && state.sides.iter().any(|side| side.alert) &&
@@ -1646,15 +1652,10 @@ impl Firewall {
             let side = &state.sides[dir];
             let repeated = (progress == 2 && *next == 3 && side.record_complete) ||
                 (progress == 3 && *next == 4 && (side.data || side.cipher_change || side.record_complete));
-            let inspected = hooks.tls_inspected[dir];
-            // Without a prefilter in this direction there is no saved
-            // candidate position. Re-evaluate the defaults on each update.
-            if !self.entries.iter().any(|entry| matches!(entry.hook,
-                    Hook::App { protocol: Protocol::Tls, dir: d, .. } if d == dir)) {
-                *next = 0;
-            } else if !pending && *next > 0 && *next < TLS[dir].len() &&
-                    inspected != Some(*next - 1) && (progress >= *next || repeated) {
-                *next -= 1;
+            // Only the prefilters crossed on the previous parser
+            // update have advanced. Defaults do not retire a hook.
+            if !pending && *next < TLS[dir].len() && (progress >= *next || repeated) {
+                *next = hooks.tls_resume[dir];
             }
             (Protocol::Tls, 0)
         } else { return Ok(false) };
@@ -1676,6 +1677,7 @@ impl Firewall {
             }
             return Ok(false)
         }
+        if protocol == Protocol::Tls { order_transactions(&mut queue, Some(tx)); }
         let verdict_drop = queue.iter().any(|(_, decision)| decision.policy.block);
         for (_, decision) in queue {
             if decision.apply_verdict(flow, packet, reverse, counts, output, verdict_drop)? { return Ok(true) }
@@ -1829,8 +1831,8 @@ impl Firewall {
             let hook = format!("{}:{}", selected.name(), states[first.unwrap_or(index).min(states.len() - 1)]);
             let (rank, policy, rule) = matched.map_or((usize::MAX, &self.defaults[&hook], &self.app_alert),
                 |(rank, e)| (rank, &e.policy, &e.rule));
-            if protocol == Protocol::Tls && matched.is_some() && rule.has_app_test() {
-                flow.firewall.hooks_mut().tls_inspected[dir] = Some(index);
+            if protocol == Protocol::Tls && matched.is_some() && (index < progress || rule.has_app_test()) {
+                flow.firewall.hooks_mut().tls_resume[dir] = index + 1;
             }
             if protocol == Protocol::Http {
                 if matched.is_some() && index < progress {
@@ -1869,6 +1871,9 @@ impl Firewall {
                 state.bits.extend(rule.tx_set.iter().cloned());
                 if rule.has_app_test() && matched.is_some() { state.accepted.insert((rule.gid, rule.sid)); }
             }
+            // TLS tables use parser order ahead of rule declaration
+            // order. Rank zero belongs to the alerting default.
+            let rank = if protocol == Protocol::Tls && matched.is_some() { index + 1 } else { rank };
             queue.push((rank, Decision { applied: true, policy, rule, message: None, imap: None, hook, tx: Some(tx), default: matched.is_none() }));
             if policy.block || policy.scope != Scope::Hook { return }
         }

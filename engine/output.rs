@@ -633,7 +633,7 @@ impl Sink for Outputs<'_> {
         }
         fanout!(self, http, item)
     }
-    dispatch!(firewall_shutdown, rule: &crate::rules::Rule);
+    dispatch!(firewall_shutdown, rule: &crate::rules::Rule, blocked: bool);
     dispatch!(firewall, item: crate::firewall::Event<'_>);
     dispatch!(dropped, item: DropEvent<'_>);
     fn dns_bytes(&self) -> bool { self.plugins.iter().any(|p| p.dns_bytes()) }
@@ -1133,6 +1133,15 @@ impl Sink for Text {
         Ok(())
     }
 
+    fn firewall_shutdown(&mut self, rule: &Rule, blocked: bool) -> io::Result<()> {
+        if let Self::Lines(writer) = self {
+            let mut line = writer.start(chrono::DateTime::UNIX_EPOCH, rule, blocked.then_some(true))?;
+            write!(line, " [**] [Raw pkt: ]")?;
+            writer.finish(rule, line)?;
+        }
+        Ok(())
+    }
+
     fn firewall(&mut self, item: crate::firewall::Event<'_>) -> io::Result<()> {
         // Firewall predicates are compiled as alerts. The selected policy
         // supplies the action, independently of the final packet verdict.
@@ -1148,7 +1157,8 @@ impl Sink for Text {
                 // A packet drop on the synthetic delivery does not
                 // affect the wire packet. An earlier default verdict
                 // or a flow action can still mark the alert group.
-                let drop = item.verdict_drop && !(item.blocked && item.number.is_none() && item.flow.protocol_switching);
+                let drop = item.verdict_drop && !(item.blocked && item.number.is_none() &&
+                    (item.flow.protocol_switching || item.flow.firewall.timeout && item.tx.is_none()));
                 writer.application(item.flow, item.rule, item.reverse, item.number, location, drop)
             }
             Self::Lines(writer) => {
