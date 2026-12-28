@@ -3263,19 +3263,29 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
 
     fn alert(&mut self, alert: Alert<'_>) -> io::Result<()> {
         if !self.alerts { return Ok(()) }
-        if self.transport_alert(alert)? { return Ok(()) }
+        let pickup = alert.tracked.is_some_and(|(flow, reverse)| reverse && flow.pending_orientation(alert.packet));
+        if !pickup && self.transport_alert(alert)? { return Ok(()) }
         let Alert { reject, pre_flow, packet_vars, timestamp_carry, time, blocked, dns, reassembled, frame, link, packet: p, number, rule, tracked, .. } = alert;
         let mut event = if let Some((flow, reverse)) = tracked {
             let mut event = flow.event("alert", self.compress_ipv6);
             self.community(&mut event, flow);
+            // A server-first pickup keeps its original counters for
+            // the alert on the first unacknowledged segment.
+            let reverse = reverse && !pickup;
+            if pickup {
+                event["flow"]["pkts_toserver"] = flow.packets[1].into();
+                event["flow"]["pkts_toclient"] = 0.into();
+                event["flow"]["bytes_toserver"] = flow.bytes[1].into();
+                event["flow"]["bytes_toclient"] = 0.into();
+            }
             // The quoted transport identifies the related flow, but the
             // alert's endpoints come from the outer packet in flow order.
             let (src, dst) = if reverse { (p.dst, p.src) } else { (p.src, p.dst) };
             event["flow"]["src_ip"] = format_ip(src, self.compress_ipv6).into();
             event["flow"]["dest_ip"] = format_ip(dst, self.compress_ipv6).into();
             if !p.proto.is_icmp() && !matches!(p.proto, Protocol::IpTunnel(_)) {
-                event["flow"]["src_port"] = json!(flow.ports[0]);
-                event["flow"]["dest_port"] = json!(flow.ports[1]);
+                event["flow"]["src_port"] = json!(flow.ports[usize::from(pickup)]);
+                event["flow"]["dest_port"] = json!(flow.ports[usize::from(!pickup)]);
             }
             event["direction"] = json!(if reverse { "to_client" } else { "to_server" });
             event

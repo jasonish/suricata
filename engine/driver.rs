@@ -2809,17 +2809,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 let no_stream = flow.midstream.is_some_and(|policy|
                     !policy.permits_pickup() || !flow.session.midstream);
-                if no_stream {
-                    valid_transport = false;
-                    if (flow.invalid_fin || stream_events.contains(StreamEvents::RST_BUT_NO_SESSION)) &&
-                            ips && drop_invalid {
-                        counts.stream_drops += 1;
-                        blocked_frame = true;
-                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
-                            tracked: Some((flow, *reverse)), rule: None, first: true, tx: None, reason: Some("stream error") })?;
-                        continue
-                    }
-                }
+                // An invalid pickup still permits header inspection.
+                // Apply the stream verdict with the other TCP errors.
+                if no_stream { valid_transport = false; }
                 if flow.midstream == Some(Midstream::PassPacket) { continue }
                 if !ips {
                     if flow.app_error == Some(ParserPolicy::DropFlow) { continue }
@@ -4030,7 +4022,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             if let (Some(rule), Some((flow, _))) = (drop_rule, &tracked) {
                 if flow.app_alerts.rate_drop(rule.rank) { reason = Some("threshold detection_filter"); }
             }
-            let reverse = tracked.as_ref().is_some_and(|(_, reverse)| *reverse);
+            let reverse = tracked.as_ref().is_some_and(|(flow, reverse)| *reverse && !flow.pending_orientation(&packet));
             let raw = tracked.as_ref().filter(|_| inspected).and_then(|(f, _)| f.raw.as_deref());
             let empty = packet.payload.is_empty();
             let stream_data = raw.is_some_and(|s| s.delivered);
@@ -4067,7 +4059,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // The request transaction ends immediately. A reply on the
                 // same tuple retains the protocol, without request metadata.
                 if rule.header.tftp && !tracked.as_ref().is_some_and(|(f, reverse)| f.tftp && *reverse) { continue }
-                let state = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
+                let state = tracked.as_ref().map(|(flow, _)| (&**flow, reverse));
                 // The payload mask admits an empty packet only when the same
                 // dispatch supplied reassembled bytes. A stream miss can
                 // then fall back to a packet that contributed no segment.

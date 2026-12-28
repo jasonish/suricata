@@ -508,6 +508,14 @@ impl Flow {
         packet
     }
 
+    // The reassembler must orient a server-first pickup immediately.
+    // Before detection gets its first delivery, a wire signature still
+    // sees the original tuple, including the initial packet direction.
+    pub(crate) fn pending_orientation(&self, packet: &Packet) -> bool {
+        self.session.reversed_detection && self.packets == [0, 1] &&
+            self.detection.name().is_none() && !packet.payload.is_empty()
+    }
+
     // Keep rejected resets in packet counts and traces. They cannot
     // acknowledge data or deliver the outstanding application records.
     pub(crate) fn rejected_reset(&self, packet: &Packet) -> bool {
@@ -2123,6 +2131,22 @@ mod tests {
             assert_eq!(flow.ports, p.ports);
             assert_eq!(flow.tcp_state, "syn_sent");
         }
+    }
+
+    #[test]
+    fn server_first_alert_uses_the_tuple_visible_at_detection() {
+        let mut flow = crate::legacy::tcp_flow(135);
+        flow.session.reversed_detection = true;
+        flow.packets = [0, 1];
+        let mut packet = flow.endpoint_packet(true);
+        assert!(!flow.pending_orientation(&packet));
+        packet.payload = b"reply";
+        assert!(flow.pending_orientation(&packet));
+        flow.packets[0] = 1;
+        assert!(!flow.pending_orientation(&packet));
+        flow.packets[0] = 0;
+        flow.detection.identify_at_eof(crate::app_proto::App::Dcerpc);
+        assert!(!flow.pending_orientation(&packet));
     }
 
     #[test]
