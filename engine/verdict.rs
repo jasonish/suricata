@@ -135,7 +135,7 @@ pub(crate) fn patched(frame: &[u8], packet: &Packet, edits: &[Edit]) -> Option<V
         _ => return None,
     };
     let start = (packet.payload.as_ptr() as usize).checked_sub(frame.as_ptr() as usize)?;
-    let at = start.checked_sub(packet.header.len())? + check;
+    let at = (packet.header.as_ptr() as usize).checked_sub(frame.as_ptr() as usize)?.checked_add(check)?;
     let mut updated = frame.to_vec();
     let payload = updated.get_mut(start..start.checked_add(packet.payload.len())?)?;
     for (offset, data) in edits.iter().rev() {

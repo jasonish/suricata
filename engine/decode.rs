@@ -102,6 +102,8 @@ pub struct Packet<'a> {
     pub ignore_checksum: bool,
     pub ip_header: &'a [u8],
     pub options: &'a [u8],
+    // ICMPv6 keeps the complete message here. Its inspection window
+    // can end before the last bytes covered by the wire checksum.
     pub header: &'a [u8],
     pub payload: &'a [u8],
 }
@@ -519,7 +521,9 @@ impl<'a> Packet<'a> {
             }
         };
         let ports = if proto.is_icmp() || matches!(proto, Protocol::Esp | Protocol::Igmp | Protocol::Other(_)) { [0; 2] } else { [word(data), word(&data[2..])] };
-        let (header, payload) = data.split_at(len);
+        let (header, payload) = if proto == Protocol::Icmp6 {
+            (data, crate::icmp::v6_payload(data))
+        } else { data.split_at(len) };
         let payload = sctp.as_ref().and_then(|chunks| chunks.bodies(header).next()).unwrap_or(payload);
         let packet = Self { ignore_checksum: false, context, src, dst, proto, ports, ttl, options, ip_header, header, payload, sctp };
         if verify && !matches!(proto, Protocol::Esp | Protocol::Sctp | Protocol::Igmp | Protocol::Other(_)) {
@@ -529,6 +533,10 @@ impl<'a> Packet<'a> {
             }
         }
         Ok(packet)
+    }
+
+    pub(crate) fn transport_header(&self) -> &'a [u8] {
+        if self.proto == Protocol::Icmp6 { &self.header[..8] } else { self.header }
     }
 
     pub fn ipv4_checksum(&self) -> bool {
@@ -542,6 +550,14 @@ impl<'a> Packet<'a> {
             (IpAddr::V6(src), IpAddr::V6(dst)) => sum(&src.octets()) + sum(&dst.octets()),
             _ => return None,
         };
+        if self.proto == Protocol::Icmp6 {
+            // The old and new windows are even-aligned and equal in
+            // length, so a trailing odd byte keeps its unseen neighbor.
+            let mut data = sum(self.header);
+            let old = crate::icmp::v6_payload(self.header);
+            if !std::ptr::eq(old, payload) { data = data - sum(old) + sum(payload); }
+            return Some(data + pseudo + self.header.len() as u32 + u32::from(self.proto.number()))
+        }
         let extra = if matches!(self.proto, Protocol::Icmp | Protocol::Igmp) { 0 } else {
             (self.header.len() + self.payload.len()) as u32 + u32::from(self.proto.number())
         };

@@ -5229,7 +5229,7 @@ impl Rule {
                 Buffer::SctpData => p.sctp.as_ref().is_some_and(|chunks|
                     chunks.bodies(p.header).any(|data| content.matches_with_bytes(data, slots))),
                 Buffer::Header(Some(protocol)) => p.proto == protocol && !p.header.is_empty() &&
-                    content.matches_with_bytes(p.header, slots),
+                    content.matches_with_bytes(p.transport_header(), slots),
                 Buffer::Header(None) => context.is_some_and(|ctx| ctx.wire.link == 1 &&
                     ctx.wire.frame.get(..14).is_some_and(|data| content.matches_with_bytes(data, slots))),
                 Buffer::IpHeader(v6) => p.src.is_ipv6() == v6 && content.matches_with_bytes(p.ip_header, slots),

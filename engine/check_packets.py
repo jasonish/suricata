@@ -54,7 +54,10 @@ HEADERS = rules([
 CHECKSUMS = rules([("ip", f"{family}-csum:{value}")
                    for family in ("ipv4", "tcpv4", "udpv4", "icmpv4", "tcpv6", "udpv6", "icmpv6", "igmp")
                    for value in ("valid", "invalid")])
-ICMP6 = rules([("ipv6", "icmpv6.mtu:<1280"), ("icmpv6", 'icmpv6.hdr; content:"|00 00|"; offset:6; depth:2')])
+ICMP6 = rules([
+    ("ipv6", "icmpv6.mtu:<1280"), ("icmpv6", 'icmpv6.hdr; content:"|00 00|"; offset:6; depth:2'),
+    ("icmpv6", "icmpv6.hdr; bsize:8"), ("icmpv6", "dsize:44"), ("icmpv6", "dsize:48"),
+])
 
 RECORDS = rules([
     ("dns", "dns.query; bsize:>1"),
@@ -109,7 +112,8 @@ APP_CASES = ("ftp-epsv", "ftp/ftp-download-passive", "smb-version-keyword",
              "smtp-file-data-01", "smtp-raw-extraction", *RECORD_CASES[:2])
 
 FRAGMENT_CASES = ("defrag/bug-6887-defrag-ipv4-tcp-syn", "defrag/bug-6887-defrag-ipv6-tcp")
-ICMP6_CASES = ("ipv6-evasion/ipv6-atomic-fragments-toobig", "ipv6-evasion/ipv6-kill-router-gateway")
+ICMP6_CASES = ("ipv6-evasion/ipv6-atomic-fragments-toobig", "ipv6-evasion/ipv6-kill-router-gateway",
+               "ipv6-evasion/ipv6-malformed-fragments-9")
 CHECKSUM_CASES = ("detect-chksum-01", "bug-5437-01", "hashaf-flow-v4-v6-collision",
                   "detect-icmp-id-01", "igmp/igmp-v1-v2-rgmp-01", *ICMP6_CASES)
 

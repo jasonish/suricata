@@ -618,8 +618,13 @@ fn v6_calculate_valid_checksum_with_fcs() {
     ];
     let p = Packet::decode(1, bytes, false).unwrap();
     assert_eq!(p.proto, Protocol::Icmp6);
-    assert_eq!(p.header.len() + p.payload.len(), 28);
+    assert_eq!(p.header.len(), 28);
+    assert_eq!(p.payload, &p.header[4..20]);
     assert!(p.transport_checksum());
+    let updated = crate::verdict::patched(bytes, &p, &[(1, vec![3, 4, 5].into())]).unwrap();
+    let after = Packet::decode(1, &updated, true).unwrap();
+    assert_eq!(&after.payload[1..4], &[3, 4, 5]);
+    assert_eq!(&after.header[20..], &p.header[20..]);
 }
 
 fn transport(protocol: u8, addresses: &[u8; 8], bytes: &[u8]) -> Vec<u8> {

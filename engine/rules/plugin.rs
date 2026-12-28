@@ -34,7 +34,7 @@ impl Test {
         self.keyword.matches(&self.bytes, &keyword::Packet {
             version: if packet.src.is_ipv4() { 4 } else { 6 }, protocol: packet.proto.number(),
             ttl: packet.ttl, ports: packet.ports, ip: packet.ip_header,
-            transport: packet.header, payload: packet.payload,
+            transport: packet.transport_header(), payload: packet.payload,
         }) == Some(!self.negated)
     }
 }
