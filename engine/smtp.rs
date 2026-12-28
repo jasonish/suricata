@@ -40,6 +40,8 @@ pub(crate) struct Settings {
     tx_logging: bool,
 }
 
+const SCHEMES: &str = "app-layer.protocols.smtp.mime.extract-urls-schemes";
+
 impl Settings {
     fn tracks_frames(&self) -> bool {
         self.frames || self.data || self.commands || self.stream
@@ -67,13 +69,28 @@ impl Settings {
 
     pub fn load(config: &BTreeMap<String, String>) -> Self {
         let get = |k| config.get(&format!("app-layer.protocols.smtp.mime.{k}")).map(String::as_str);
-        let mut schemes: Vec<_> = config.iter().filter(|(k, _)|
-            k.starts_with("app-layer.protocols.smtp.mime.extract-urls-schemes."))
-            .map(|(_, scheme)| format!("{scheme}://").into_bytes()).collect();
-        if schemes.is_empty() && config.keys().any(|k| k.starts_with("app-layer.protocols.smtp.mime.")) {
-            schemes.push(b"http://".to_vec());
+        // The MIME section installs the default scheme only when
+        // the list is absent. An explicit empty list selects none.
+        let mut schemes = Vec::new();
+        if crate::config::flag(config, "app-layer.protocols.smtp.mime.extract-urls", true) {
+            let mut entries: Vec<_> = config.iter().filter_map(|(key, value)| {
+                let index = key.strip_prefix(SCHEMES)?.strip_prefix('.')?;
+                Some((index.parse::<usize>().unwrap_or(usize::MAX), value))
+            }).collect();
+            // Numeric list positions sort differently than flattened
+            // keys once a list reaches its eleventh item.
+            entries.sort_by_key(|(index, _)| *index);
+            if entries.is_empty() && !config.contains_key(SCHEMES) &&
+                    (config.contains_key("app-layer.protocols.smtp.mime") ||
+                        config.keys().any(|k| k.starts_with("app-layer.protocols.smtp.mime."))) {
+                schemes.push(b"http://".to_vec());
+            }
+            for (_, value) in entries {
+                let mut scheme = value.as_bytes().to_vec();
+                if !scheme.ends_with(b"/") { scheme.extend_from_slice(b"://"); }
+                schemes.push(scheme);
+            }
         }
-        if matches!(get("extract-urls"), Some("no" | "false")) { schemes.clear(); }
         let frames = config.iter().any(|(k, v)| (k.ends_with(".frame.enabled") &&
             matches!(v.as_str(), "yes" | "true")) ||
             (v == "frame" && !config.contains_key(&format!("{k}.frame.enabled"))));
@@ -83,7 +100,8 @@ impl Settings {
         let minimum = tracker("content-inspect-min-size", 32768);
         let inspect_min = if limit == 0 { minimum } else { minimum.min(limit) };
         let inspect_window = tracker("content-inspect-window", 4096);
-        let header_depth = get("header-value-depth").and_then(|s| s.parse().ok()).unwrap_or(2000);
+        let header_depth = get("header-value-depth").and_then(crate::config::integer)
+            .and_then(|n| u32::try_from(n).ok()).unwrap_or(2000) as usize;
         let max_tx = config.get("app-layer.protocols.smtp.max-tx")
             .and_then(|v| crate::config::size::byte_size(v).ok());
         let max_rcpt = config.get("app-layer.protocols.smtp.max-rcpt").and_then(|v| v.trim_ascii_start().parse().ok());
@@ -97,11 +115,11 @@ impl Settings {
         // the client patterns as well before accepting a non-banner reply.
         let response_depth = if matches!(config.get("stream.midstream").map(String::as_str),
             Some("yes" | "true")) { 17 } else { 10 };
-        Self { raw, skip_mime, skip_base64, skip_quoted, response_depth, max_tx, max_rcpt, max_rcpt_size, header_depth, inspect_min, inspect_window, inspect_file_data: false, frames, log_frames: frames, commands: frames, data: frames, stream: frames, inline: false, schemes, keep_scheme: matches!(get("log-url-scheme"), Some("yes" | "true")),
+        Self { raw, skip_mime, skip_base64, skip_quoted, response_depth, max_tx, max_rcpt, max_rcpt_size, header_depth, inspect_min, inspect_window, inspect_file_data: false, frames, log_frames: frames, commands: frames, data: frames, stream: frames, inline: false, schemes, keep_scheme: get("log-url-scheme").and_then(crate::config::boolean) == Some(true),
             file_magic: crate::config::outputs::FileOptions::from_config(config).magic.map(Into::into),
             mime_list: config.iter().any(|(k, v)| k.starts_with("outputs.") && v == "lua"),
             request_group: false, tx_logging: false,
-            body_md5: matches!(get("body-md5"), Some("yes" | "true")) }
+            body_md5: get("body-md5").and_then(crate::config::boolean) == Some(true) }
     }
 }
 
@@ -1713,6 +1731,23 @@ pub(crate) fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mime_scheme_defaults_distinguish_empty_and_absent_lists() {
+        let settings = |mime: &str| Settings::load(&crate::config::from_yaml(&format!(
+            "app-layer: {{protocols: {{smtp: {{mime: {{{mime}}}}}}}}}")));
+        assert!(Settings::load(&Default::default()).schemes.is_empty());
+        assert_eq!(settings("").schemes, [b"http://"]);
+        assert!(settings("extract-urls-schemes: []").schemes.is_empty());
+        assert!(settings("extract-urls: OFF").schemes.is_empty());
+        let config = settings("log-url-scheme: ON, body-md5: 1, header-value-depth: 0x10, \
+            extract-urls-schemes: ['https://', b, c, d, e, f, g, h, i, j, mail]");
+        assert!(config.keep_scheme && config.body_md5);
+        assert_eq!(config.header_depth, 16);
+        assert_eq!(config.schemes[0], b"https://");
+        assert_eq!(config.schemes[10], b"mail://");
+        assert_eq!(settings("header-value-depth: 010").header_depth, 8);
+    }
 
     #[test]
     fn pending_reply_uses_the_configured_detection_depth() {
