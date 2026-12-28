@@ -218,8 +218,9 @@ These commands describe the current prototype. The helper currently uses
 The release manifest and test registration inventory are checked on the
 clean build. A complete operator compatibility audit remains open.
 
-Run from the rewrite worktree. The helper creates local links at
-`src/suricata` and `suricata.yaml`. Use the separate reference checkout below. Its build artifacts are disposable.
+Run from the rewrite worktree. The helper stages the Rust binary, YAML and
+four source probes for SV below `target/`. Use the separate reference
+checkout below. Its build artifacts are disposable.
 
 ```sh
 git status -sb

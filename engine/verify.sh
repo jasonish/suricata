@@ -2,30 +2,33 @@
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --locked
-# Use the runner's conventional paths without replacing an existing build.
-prepare_link() {
-    if [ ! -e "$2" ] && [ ! -L "$2" ]; then
-        ln -s "$1" "$2"
-    elif [ "$(readlink "$2" || true)" != "$1" ]; then
-        echo "Refusing to replace $2" >&2
-        exit 1
-    fi
+# Stage a private SV tree, including the four source probes from main.
+# Keep src/ and generated config files out of the Cargo checkout.
+workspace=$PWD
+stage_runner() {
+    run=$1
+    PYTHONPATH=engine python3 -B - "$run" <<'PYTHON'
+from pathlib import Path
+from survey import stage
+import sys
+stage(Path.cwd(), Path("target/debug/suricata"), Path(sys.argv[1]))
+PYTHON
 }
-prepare_link ../target/debug/suricata src/suricata
-prepare_link engine/suricata.yaml suricata.yaml
 runner="$PWD/../../verify/master/run.py"
 reference=${SURICATA_REFERENCE:-../main}
 cases=$(cat engine/cases.txt)
 groups="flow stream cursor payload config event-rules magic link link-events h2 h2-firewall transport xor reset ike pop3 websocket telnet krb quic change lua pcap-log packet tag reputation http-frame urgent http-exchange http-event subslice enip rdp ldap modbus depth text dht tunnels dcerpc bytes pgsql encoded rfb ssh anomaly metadata nfs netflow dnp3 truncated overlay gre filehash streamsize fragment decoder family store teredo bidir requires dataset http-gap localdns dns dnserr dnstx dnsv2 tls tls-action firewall app uri smtp ftp tftp community threshold limits midstream smb appproto sip dhcp datagram imap mqtt policies analysis http-file decisions"
-verify() {
+verify() (
+    if [ "$PWD" = "$workspace" ]; then cd "$run"; fi
     "$runner" --skip-unix-socket --exact \
         $cases "$@"
-}
+)
 # Use one worker for cursor checks and for cross-connection file
 # completion or dataset insertion, where scheduling changes the packet.
 verify_single() (
     base="$out/single-$group-$1"
     mkdir "$base"
+    if [ "$PWD" = "$workspace" ]; then cd "$run"; fi
     ln -s "$PWD/src" "$base/src"
     ln -s "$PWD/etc" "$base/etc"
     cat suricata.yaml >"$base/suricata.yaml"
@@ -38,6 +41,7 @@ if [ "${1:-}" = "--compare" ]; then
     shift
     out=$(mktemp -d "$PWD/target/compare.XXXXXXXX")
     echo "Comparison directory: $out"
+    stage_runner "$out/run"
     {
         uname -smr
         rustc -V
@@ -226,6 +230,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_cli.py "$reference" "$out"
     python3 engine/check_inventory.py "$reference/src/suricata" target/debug/suricata "$out"
 else
+    stage_runner "$(mktemp -d "$PWD/target/sv-run.XXXXXXXX")"
     for group in $groups; do
         # SV uses the basename for output. Isolate v2 and v3 fixtures.
         if [ "$group" = dnsv2 ]; then

@@ -109,17 +109,44 @@ def check_coverage(rows):
             yield f"{case} {status} {reason}"
 
 
+# Three SV feature probes and the Lua hashlib documentation check read
+# historical source. Use the exact C revision of the unit test inventory
+# even when a developer has since moved the main branch forward.
+SV_SOURCES = ("src/util-lua-hashlib.c", "src/output-json-alert.c",
+              "src/decode-ipv4.h", "src/app-layer-ssl.c")
+
+
+def stage_reference(run):
+    engine = Path(__file__).resolve().parent
+    with (engine / "legacy/registrations.tsv").open() as inventory:
+        name, revision = inventory.readline().strip().split("\t")
+    if name != "revision" or not re.fullmatch("[0-9a-f]{40,64}", revision):
+        raise ValueError("invalid legacy source revision")
+    repository = os.environ.get("SURICATA_REFERENCE", engine.parent)
+    for path in SV_SOURCES:
+        try:
+            content = subprocess.check_output(
+                ["git", "-C", repository, "cat-file", "blob", f"{revision}:{path}"])
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(f"SV needs {revision}:{path}. Set SURICATA_REFERENCE "
+                               "to a checkout with that revision.") from exc
+        (run / path).write_bytes(content)
+
+
 def stage(source, binary, run, config=None):
     (run / "src").mkdir(parents=True)
     shutil.copy2(binary, run / "src" / ("suricata.exe" if os.name == "nt" else "suricata"))
-    shutil.copy2(config or source / "engine/suricata.yaml", run / "suricata.yaml")
+    rust = (source / "engine/suricata.yaml").is_file()
+    default = "engine/suricata.yaml" if rust else "suricata.yaml"
+    shutil.copy2(config or source / default, run / "suricata.yaml")
+    if rust:
+        stage_reference(run)
+    else:
+        for path in SV_SOURCES:
+            shutil.copy2(source / path, run / path)
     # SV sets classification and reference overrides when it finds these.
-    # SV gates several tests on grep probes of the historical sources.
-    # Stage the actual files for those checks, never fake feature markers.
-    # A Rust unit test also checks the live Lua hashlib registration.
     for path in ("etc/classification.config", "etc/reference.config", "etc/schema.json", "threshold.config",
-                 "doc/userguide/lua/libs/hashlib.rst", "src/util-lua-hashlib.c",
-                 "src/output-json-alert.c", "src/decode-ipv4.h", "src/app-layer-ssl.c"):
+                 "doc/userguide/lua/libs/hashlib.rst"):
         if (source / path).is_file():
             (run / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source / path, run / path)
@@ -144,7 +171,7 @@ def fixed_replay(config):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path.cwd(),
-                        help="source tree containing the src/suricata binary under test")
+                        help="Rust workspace or C reference source tree")
     parser.add_argument("--verify", type=Path, default=Path("../../verify/master"),
                         help="Suricata-Verify checkout")
     parser.add_argument("--binary", type=Path,
@@ -163,7 +190,9 @@ def main():
                         help="enable the absolute-path setup only inside an isolated /tmp")
     args = parser.parse_args()
     source = args.source.resolve()
-    binary = args.binary.resolve() if args.binary else source / "src/suricata"
+    rust = (source / "engine/suricata.yaml").is_file()
+    default = "target/debug/suricata" if rust else "src/suricata"
+    binary = args.binary.resolve() if args.binary else source / default
     build_info = subprocess.check_output([binary, "--build-info"], text=True)
     features = set(next(line for line in build_info.splitlines() if line.startswith("Features:")).split()[1:])
     sv = args.verify.resolve()
@@ -171,7 +200,7 @@ def main():
     out = Path(tempfile.mkdtemp(prefix="survey.", dir=Path("target").resolve()))
     print(out, flush=True)
     run_dir = source
-    if args.binary or args.config:
+    if rust or args.binary or args.config:
         run_dir = out / "run"
         stage(source, binary, run_dir, args.config)
     tests = out / "tests"

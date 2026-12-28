@@ -1,8 +1,9 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from survey import check_coverage, fixed_replay, ok_status, runner_totals, single_replay, stage
+from survey import SV_SOURCES, check_coverage, fixed_replay, ok_status, runner_totals, single_replay, stage
 
 
 class SummaryTests(unittest.TestCase):
@@ -40,21 +41,26 @@ class SummaryTests(unittest.TestCase):
             errors = list(check_coverage({**rows, "other": (status, "detail")}))
             self.assertEqual(errors, [f"other {status} detail"])
 
-    def test_staged_source(self):
+    @patch("survey.subprocess.check_output")
+    def test_staged_source(self, show):
+        show.side_effect = lambda cmd: cmd[-1].encode()
         source = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as d:
             run = Path(d)
             stage(source, Path(__file__), run)
             for path in ("etc/classification.config", "etc/reference.config", "etc/schema.json", "threshold.config",
-                         "doc/userguide/lua/libs/hashlib.rst", "src/util-lua-hashlib.c",
-                         "src/output-json-alert.c", "src/decode-ipv4.h", "src/app-layer-ssl.c"):
-                if path.startswith("src/") and not (source / path).exists():
-                    continue
+                         "doc/userguide/lua/libs/hashlib.rst"):
                 self.assertEqual((source / path).read_bytes(), (run / path).read_bytes())
+            with (source / "engine/legacy/registrations.tsv").open() as inventory:
+                revision = inventory.readline().strip().split("\t")[1]
+            self.assertEqual(show.call_count, 4)
+            for path in SV_SOURCES:
+                self.assertEqual((run / path).read_text(), f"{revision}:{path}")
             self.assertEqual((source / "engine/suricata.yaml").read_bytes(),
                              (run / "suricata.yaml").read_bytes())
 
-    def test_explicit_configuration_is_copied_unchanged(self):
+    @patch("survey.subprocess.check_output", return_value=b"")
+    def test_explicit_configuration_is_copied_unchanged(self, show):
         source = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as d:
             custom = Path(d) / "custom.yaml"
@@ -62,6 +68,14 @@ class SummaryTests(unittest.TestCase):
             run = Path(d) / "run"
             stage(source, Path(__file__), run, custom)
             self.assertEqual((run / "suricata.yaml").read_bytes(), custom.read_bytes())
+
+    def test_missing_history_stops_staging(self):
+        import subprocess
+        source = Path(__file__).resolve().parents[1]
+        error = subprocess.CalledProcessError(128, "git")
+        with tempfile.TemporaryDirectory() as d, patch("survey.subprocess.check_output", side_effect=error):
+            with self.assertRaisesRegex(RuntimeError, "SURICATA_REFERENCE"):
+                stage(source, Path(__file__), Path(d))
 
     def test_disabled_validation(self):
         from survey import validation_disabled

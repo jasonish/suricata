@@ -38,8 +38,12 @@ unshare --user --map-root-user --net --mount --propagation private python3 -B en
 
 The helper uses `../../verify/master` and a built reference source tree.
 The default is `../main`. Override it with SURICATA_REFERENCE for a separate
-build as above. Local runner links
-point to the Cargo binary and engine YAML. Each paired run under `target/`
+build as above. Both `verify.sh` and `survey.py` stage the Rust binary,
+configuration, and four source files read by SV under `target/`. Git supplies
+those files from the exact main revision in `legacy/registrations.tsv`.
+For a shallow clone or source archive, set `SURICATA_REFERENCE` to a Git
+checkout containing that revision. Building and testing with Cargo needs
+no reference checkout or Git history. Each paired run under `target/`
 records build versions and features, option forms from suricata.c and the
 reference YAML dump. The option inventory tracks help visibility and the
 argument matrix in `argument-cases.tsv` exercises each form, including
