@@ -129,7 +129,7 @@ impl Firewall {
             for name in ["jabber", "irc"] {
                 register(name, &format!("{side}-started"))?;
             }
-            for name in ["rfb", "websocket",
+            for name in ["websocket",
                          "ldap"] {
                 register(name, &format!("{side}-started"))?;
                 register(name, &format!("{side}-complete"))?;

@@ -4475,7 +4475,8 @@ impl Rule {
                     crate::quic::Field::UserAgent | crate::quic::Field::Cyu(_)), .. }) => Some(false),
                 Condition::Content(Content { buffer: Buffer::Ike(crate::ike::Buffer::Responder), .. }) => Some(true),
                 Condition::Content(Content { buffer: Buffer::PgsqlQuery, .. }) |
-                Condition::Modbus(crate::modbus::Field::Legacy(_)) => Some(false),
+                Condition::RfbType(_) | Condition::Modbus(crate::modbus::Field::Legacy(_)) => Some(false),
+                Condition::RfbResult(_) | Condition::Content(Content { buffer: Buffer::RfbName, .. }) => Some(true),
                 Condition::Nfs(crate::nfs::Field::Version(_) | crate::nfs::Field::Procedure(_)) => Some(false),
                 Condition::Content(Content { buffer: Buffer::Krb(_), .. }) |
                 Condition::Krb(crate::krb::Field::Ticket(_)) => Some(true),
@@ -4507,6 +4508,8 @@ impl Rule {
                 Condition::Mqtt(_) | Condition::Content(Content { buffer: Buffer::Mqtt(_), .. }) |
                 Condition::Enip(_) | Condition::Content(Content { buffer: Buffer::EnipName(_), .. }) |
                 Condition::Krb(crate::krb::Field::Malformed | crate::krb::Field::Weak) |
+                Condition::RfbType(_) | Condition::RfbResult(_) | Condition::RfbEvent(_) |
+                Condition::Content(Content { buffer: Buffer::RfbName, .. }) |
                 Condition::Pop3(_) | Condition::PgsqlEvent(_) |
                 Condition::Content(Content { buffer: Buffer::PgsqlQuery, .. }) |
                 Condition::Modbus(_) |

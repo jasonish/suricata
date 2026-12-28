@@ -96,6 +96,7 @@ impl Protocol {
         // The Telnet parser registers transaction hooks but only produces frames.
         Self::Message(App::Telnet),
         Self::Message(App::Pop3),
+        Self::Message(App::Rfb),
         Self::Message(App::Template), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
@@ -104,7 +105,7 @@ impl Protocol {
     // TCP packet that triggered a packet rule.
     fn tcp_message(app: App) -> bool {
         matches!(app, App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc |
-            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Telnet | App::Pop3 | App::Template)
+            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Telnet | App::Pop3 | App::Rfb | App::Template)
     }
 
     fn parse(name: &str) -> Result<Self> {
@@ -277,6 +278,7 @@ impl Entry {
                     "modbus.unit_id" | "modbus.transaction_id" | "modbus.protocol_id" |
                     "modbus.read.address" | "modbus.read.quantity" | "modbus.write.address" |
                     "modbus.write.value" | "modbus.write.quantity" |
+                    "rfb.sectype" | "rfb.secresult" |
                     "template" | "smb.version" | "nfs_version" | "nfs.version" | "nfs_procedure" => {
                         crate::rules::log_load(config, &format!(
                             "Warning: detect-parse: keyword '{key}' has not been tested for firewall rules"))?;
@@ -489,6 +491,7 @@ pub enum Message<'a> {
     Pgsql(&'a crate::pgsql::PgsqlTransaction),
     Rdp(&'a crate::rdp::Transaction),
     Pop3(&'a crate::pop3::Transaction),
+    Rfb(&'a crate::rfb::RFBTransaction, bool),
     Template(&'a crate::template::Transaction),
 }
 
@@ -523,6 +526,7 @@ impl<'a> Message<'a> {
             Self::Pgsql(tx) => (App::Pgsql, tx.tx_id - 1, tx.complete(dir), Some(&tx.policy)),
             Self::Rdp(tx) => (App::Rdp, tx.id - 1, true, None),
             Self::Pop3(tx) => (App::Pop3, tx.id, tx.ready(dir), Some(&tx.policy)),
+            Self::Rfb(tx, complete) => (App::Rfb, 0, complete, Some(&tx.policy)),
             Self::Template(tx) => (App::Template, tx.id, tx.response.is_some(), Some(&tx.policy)),
         };
         MessageInspection { protocol: Protocol::Message(app), id, complete, status }
@@ -1329,6 +1333,7 @@ impl Firewall {
                     Message::Pgsql(tx) => tx.matches(flow, reverse, &entry.rule),
                     Message::Rdp(_) => entry.rule.matches_hook_conditions(flow, reverse),
                     Message::Pop3(tx) => entry.rule.matches_pop3(flow, tx, reverse),
+                    Message::Rfb(tx, _) => entry.rule.matches_rfb(flow, tx, reverse, &[]),
                     Message::Template(tx) => tx.matches(flow, reverse, &entry.rule),
                     Message::Nfs(tx) => {
                         exhausted |= entry.rule.nfs_file_buffer() && (tx.data.is_none() || reverse != tx.is_read());

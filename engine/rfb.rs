@@ -1,6 +1,5 @@
 //! RFB connection setup. Keep one bounded transaction per connection.
-use crate::decode::Packet;
-use crate::driver::{Replay, Sink, Stats};
+use crate::driver::{MessagePacket, Replay, Sink, Stats};
 use crate::flow::Flow;
 use crate::rules::Rule;
 use std::{collections::BTreeMap, io};
@@ -55,6 +54,8 @@ pub(crate) fn probe(prefix: &[u8]) -> bool {
 #[derive(Default)]
 pub struct RFBTransaction {
     bits: crate::hooks::Bits,
+    pub(crate) policy: crate::firewall::MessageStatus,
+    pending_policy: bool,
     pub error: Option<&'static str>,
     pub chosen_security_type: Option<u32>,
     tc_server_protocol_version: Option<parser::ProtocolVersion>,
@@ -105,7 +106,7 @@ impl State {
     pub(crate) fn complete(&self) -> bool { self.complete }
 
     pub(crate) fn unfinished(&self) -> bool {
-        self.tx.tc_server_protocol_version.is_some() && !self.complete
+        self.tx.tc_server_protocol_version.is_some() && (!self.complete || self.tx.pending_policy)
     }
 
     fn inspect(&mut self, flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: &[Rule],
@@ -207,8 +208,10 @@ impl State {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settings,
-              replay: &Replay, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
+              replay: &Replay, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+    let MessagePacket { packet, reverse, .. } = input;
+    let mut blocked = false;
     let mut state = flow.rfb.take().unwrap_or_else(|| {
         if settings.detect_only { counts.rfb_flows += 1; }
         else { flow.detection.defer_counter(crate::app_proto::App::Rfb); }
@@ -234,7 +237,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         }
         let frames = replay.log_frames || replay.budget.has_frame_rules();
         let pending = state.frames.iter().any(|frames| !frames.is_empty());
-        if state.phase != Skip || (frames || pending) && !flow.gap.contains(&true) {
+        // The parser stops after setup. The next payload on the
+        // other side can still expose its completion hook.
+        let inspect = input.firewall.is_some() && state.hook_pending[dir];
+        if state.phase != Skip || (frames || pending || inspect) && !flow.gap.contains(&true) {
             let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
             stream.observe("rfb", replay, rules);
             stream.accept(packet);
@@ -255,6 +261,18 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         let number = Some(counts.packets);
         let mut preview = None;
         let updated = std::mem::take(&mut state.frame_update[dir]);
+        let hooks = !replay.inline || updated || packet.header[13] & 5 != 0;
+        if let Some((fw, _, wire)) = input.firewall.filter(|_| hooks && state.tx.tc_server_protocol_version.is_some() &&
+                (state.hook_pending[dir] || state.error.is_some())) {
+            if let Some(error) = state.error { state.tx.error = Some(error); }
+            flow.rfb = Some(state);
+            blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
+            state = flow.rfb.take().unwrap();
+            state.tx.pending_policy = flow.firewall.skip_app;
+            let message = crate::firewall::Message::Rfb(&state.tx, state.complete);
+            blocked = blocked || fw.message(flow, packet, reverse, message, counts, output)?;
+        }
+        let rules = if blocked { &[][..] } else { rules };
         if frames {
             let closed = flow.state() == "closed" && packet.header[13] & 4 != 0;
             let limit = flow.streams[dir].as_ref().is_some_and(|stream| stream.at_depth());
@@ -269,7 +287,6 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
             // EOF, and subsequent ACKs must not reopen the same frame.
             if limit { flow.streams[dir].as_mut().unwrap().take_frame(); }
         }
-        let hooks = !replay.inline || updated || packet.header[13] & 5 != 0;
         state.inspect(flow, reverse, Some((counts.packets, hooks)), rules, counts, output)?;
         // Only a closing ACK in passive mode delivers the peer EOF
         // here. Inline and reset closures log on the timeout packet.
@@ -284,7 +301,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
         flow.finish_probe();
     }
     flow.rfb = Some(state);
-    Ok(())
+    Ok(blocked)
 }
 
 pub(crate) fn drain(flow: &mut Flow, dir: usize) {
@@ -294,6 +311,7 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize) {
 }
 
 pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
     if let Some(mut state) = flow.rfb.take() {
         for dir in [1, 0, 1] {
             if let Some(stream) = &mut flow.streams[dir] { stream.feed(None, |data| state.feed(dir, data)); }

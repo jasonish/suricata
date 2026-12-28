@@ -3227,7 +3227,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         blocked_message = crate::rdp::inspect(flow, input, rules, &mut counts, output)?;
                     } else if let Some(settings) = rfb.as_ref().filter(|_| flow.rfb.is_some() ||
                             crate::rfb::probe(prefix)) {
-                        crate::rfb::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
+                        blocked_message = crate::rfb::packet(flow.parser_input(), input, settings, &replay, rules, &mut counts, output)?;
                     } else if let Some(parser) = nfs.filter(|s| s.ports.accepts(flow)) {
                         blocked_message = crate::nfs::packet(flow.parser_input(), input, wire, parser.settings, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = enip.filter(|s| flow.enip.is_some() || s.detect(flow, prefix)) {

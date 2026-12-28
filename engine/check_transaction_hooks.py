@@ -239,10 +239,21 @@ def pop3(programs, root):
     exercise(programs, root, "pop3", fields, samples, tests, packet=False, isolated=True)
 
 
+def rfb(programs, root):
+    fields = ["rfb.name; bsize:>0", "rfb.sectype:2", "rfb.secresult:ok", "rfb.secresult:0",
+              "app-layer-event:rfb.too_long_string", "app-layer-event:rfb.malformed_message"]
+    samples = ["rfb-parser/input.pcap", "rfb-failure/rfb_failure_16.pcap",
+               "rfb-rules/00-vnc-openwall-3.7.pcap"]
+    tests = [{0: fields[1], 2: fields[2]}, {0: "rfb.sectype:>0", 2: fields[0]},
+             {0: fields[5], 2: fields[4]}]
+    exercise(programs, root, "rfb", fields, samples, tests, packet=False, isolated=True)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    rfb(programs, root)
     pop3(programs, root)
     telnet(programs, root)
     rdp(programs, root)
