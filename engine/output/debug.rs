@@ -121,11 +121,11 @@ impl Dump {
             app => app,
         });
         writeln!(self, "FLOW APP_LAYER:    DETECTED: {}, PROTO {id}", yes(id != 0))?;
-        for bit in &flow.vars.bits { writeln!(self, "FLOWBIT:           {bit}")?; }
-        for (key, value) in &flow.vars.integers {
+        for bit in &flow.vars.named().bits { writeln!(self, "FLOWBIT:           {bit}")?; }
+        for (key, value) in &flow.vars.named().integers {
             writeln!(self, "FLOWINT:           \"{key}\" => {value}")?;
         }
-        for (name, string) in &flow.vars.strings {
+        for (name, string) in &flow.vars.named().strings {
             write!(self, "FLOWVAR:           \"{name}\" => \"")?;
             for b in string {
                 if self.full() { return Ok(()) }

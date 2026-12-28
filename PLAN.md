@@ -247,6 +247,13 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Allocate named variables and firewall hooks on demand
+
+- v2672 reduced the expanded flow from 1,808 to 1,440 bytes on x86-64.
+  Packet flags stay with the flow. Rule variable maps and application
+  firewall hook cursors are private on first write. 5,136 Cargo tests,
+  Clippy, 522 SV cases and the focused comparisons passed.
+
 ### 2026-12-27 · Account for forced reuse outside normal flow ends
 
 - v2670 keeps the forced EVE records and follows FlowGetUsedFlow for

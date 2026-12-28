@@ -409,7 +409,7 @@ impl Variable {
             packet.and_then(|p| p.get(&self.name))
                 .or_else(|| vars?.packet.as_ref()?.get(&self.name))
         } else {
-            vars.and_then(|v| v.strings.get(&self.name))
+            vars.and_then(|v| v.named().strings.get(&self.name))
         };
         data.is_some_and(|d| spm::offsets(d, &self.bytes, false).next().is_some())
     }
@@ -3349,12 +3349,12 @@ impl Rule {
     }
 
     pub fn http_bits_match(&self, flow: &crate::flow::Flow, id: usize) -> bool {
-        self.tx_required.iter().all(|key| flow.firewall.http_bits.get(&id).is_some_and(|set| set.contains(key)))
+        self.tx_required.iter().all(|key| flow.firewall.hooks().http_bits.get(&id).is_some_and(|set| set.contains(key)))
     }
 
     pub fn set_http_bits(&self, flow: &mut crate::flow::Flow, id: usize) {
         if !self.tx_set.is_empty() {
-            flow.firewall.http_bits.entry(id).or_default().extend(self.tx_set.iter().cloned());
+            flow.firewall.hooks_mut().http_bits.entry(id).or_default().extend(self.tx_set.iter().cloned());
         }
     }
 
@@ -4672,8 +4672,8 @@ impl Rule {
                 let value = pattern.captures(&line)?.get(1)?;
                 Some(value.as_bytes()[..value.len().min(4096)].to_vec())
             }) {
-                if flow.vars.strings.len() < 64 || flow.vars.strings.contains_key(key) {
-                    flow.vars.strings.insert(key.clone(), value);
+                if flow.vars.named().strings.len() < 64 || flow.vars.named().strings.contains_key(key) {
+                    flow.vars.named_mut().strings.insert(key.clone(), value);
                 }
             }
         }

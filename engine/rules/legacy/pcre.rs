@@ -205,7 +205,7 @@ fn capture() {
     let mut flow = crate::variables::Variables::default();
     let mut packet = crate::variables::PacketVars::new();
     capture.apply(&mut flow, b"Server: name123\r\n", 0, &mut packet);
-    assert_eq!(flow.strings["somecapture"], b"name");
+    assert_eq!(flow.named().strings["somecapture"], b"name");
     assert_eq!(packet["anothercap"], b"123");
     assert!(Rule::parse(r#"alert http any any -> any any (content:"Server: "; http_header; pcre:"/([a-z]+)\r\n/HR, flow:somecapture, pkt:anothercap"; content:"xyz"; http_header; sid:3;)"#).is_err());
 }

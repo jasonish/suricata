@@ -5094,3 +5094,21 @@ expanded check_flow_memory.py matched the same forced tuples and counters,
 six budgets, 28 exception policy cases and 100,001 ordered alerts with
 2,433 flowless packets on SV 4419875ec. check_stats.py and
 check_flow_report.py passed as well.
+
+### Allocate named variables and firewall hooks on demand · 2026-12-27
+
+On the Linux x86-64 development profile, v2671 reduced an expanded flow
+by 368 bytes including empty IndexMaps and application firewall state.
+Four TCP tuples without preallocation on four rows used 7,248 logical
+bytes in this build, down from 8,720. The C release used 1,440. This
+measurement includes 256 bytes of bucket reservations. It shows why
+flow admission needs a separate logical charge.
+
+Against 1699232e2e and SV 4419875ec, v2671 matched 508 variable declarations
+and 115 alerts, 3,136 transaction comparisons with 95,404 alerts, 48
+fast and debug pairs, 797 flow and session declarations with 1,391 alerts
+and the full flow memory comparison. v2672 updated three legacy assertions
+to use the named variable accessors and made the shared defaults explicit.
+Both passed the 522 firewall, HTTP/2 firewall, decision and TLS action
+cases. 5,136 Rust tests including lazy state isolation and strict Clippy
+passed on v2672.

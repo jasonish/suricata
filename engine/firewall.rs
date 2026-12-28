@@ -344,18 +344,57 @@ pub struct State {
     pub accepted: bool,
     pub blocked: bool,
     pub http_td_limit: Option<usize>,
+    pub(crate) skip_app: bool,
+    stream_end: bool,
+    pub timeout: bool,
+    ssh_flushed: bool,
+    hooks: Option<Box<Hooks>>,
+}
+
+// Keep packet disposition inline. Only application firewall hooks and
+// rules that set transaction bits need per-transaction bookkeeping.
+#[derive(Default, PartialEq)]
+pub(crate) struct Hooks {
     http_pending: [Option<(usize, usize)>; 2],
     tls_pending: [bool; 2],
     tls_inspected: [Option<usize>; 2],
     pub http_accepted: std::collections::BTreeSet<usize>,
     pub http_bits: BTreeMap<usize, std::collections::BTreeSet<String>>,
     accepted_tx: Option<(Protocol, usize)>,
-    pub(crate) skip_app: bool,
-    stream_end: bool,
-    pub timeout: bool,
-    ssh_flushed: bool,
     next: [usize; 2],
     tx: [usize; 2],
+}
+
+impl State {
+    pub(crate) fn hooks(&self) -> &Hooks {
+        static EMPTY: std::sync::LazyLock<Hooks> = std::sync::LazyLock::new(Hooks::default);
+        match &self.hooks { Some(value) => value, None => &EMPTY }
+    }
+
+    pub(crate) fn hooks_mut(&mut self) -> &mut Hooks {
+        self.hooks.get_or_insert_with(Box::default)
+    }
+
+    pub(crate) fn forget_http(&mut self, id: usize) {
+        if let Some(hooks) = &mut self.hooks {
+            hooks.http_accepted.remove(&id);
+            hooks.http_bits.remove(&id);
+        }
+    }
+}
+
+#[test]
+fn http_hook_storage_is_private_and_lazy() {
+    let mut state = State::default();
+    state.forget_http(3);
+    assert!(state.hooks().http_bits.is_empty() && state.hooks.is_none());
+    state.hooks_mut().http_accepted.insert(3);
+    state.hooks_mut().http_bits.entry(3).or_default().insert("bit".into());
+    state.hooks_mut().http_accepted.insert(4);
+    assert!(State::default().hooks().http_accepted.is_empty());
+    state.forget_http(3);
+    assert!(state.hooks().http_bits.is_empty());
+    assert_eq!(state.hooks().http_accepted.iter().copied().collect::<Vec<_>>(), [4]);
 }
 
 #[derive(Clone, Copy)]
@@ -847,10 +886,10 @@ impl Firewall {
         };
         let mut blocked = blocked;
         if !blocked && !flow.firewall.skip_app && !flow.firewall.accepted {
-            let next = flow.firewall.next;
+            let next = flow.firewall.hooks().next;
             let mut queue = Vec::new();
             self.transaction(flow, reverse, (Protocol::Ssh, 0), &mut queue);
-            flow.firewall.next = next;
+            flow.firewall.hooks_mut().next = next;
             for (_, decision) in queue {
                 if decision.apply(flow, &end, reverse, counts, output)? {
                     blocked = true;
@@ -881,7 +920,7 @@ impl Firewall {
         // DNP3 can hand off a partial application fragment. Inspect the
         // available data at the initial hook and defer completion.
         let complete = !matches!(message, Message::Dnp3(tx) if !tx.done);
-        if flow.firewall.accepted_tx == Some((protocol, id as usize)) { return Ok(false) }
+        if flow.firewall.hooks().accepted_tx == Some((protocol, id as usize)) { return Ok(false) }
         for (step, name) in protocol.names(dir).iter().enumerate() {
             if step > 0 && !complete { break }
             let mut deferred = false;
@@ -900,7 +939,7 @@ impl Firewall {
             let (policy, rule) = entry.map_or((&self.defaults[&hook], &self.app_alert), |e| (&e.policy, &e.rule));
             let decision = Decision { applied: false, policy, rule, hook, tx: Some(id as usize), message: Some(message), imap: None, default: entry.is_none() };
             if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
-            if policy.scope == Scope::Tx { flow.firewall.accepted_tx = Some((protocol, id as usize)); }
+            if policy.scope == Scope::Tx { flow.firewall.hooks_mut().accepted_tx = Some((protocol, id as usize)); }
             if policy.scope != Scope::Hook { break }
         }
         Ok(false)
@@ -911,7 +950,7 @@ impl Firewall {
         let dir = usize::from(reverse);
         for (tx, frames) in state.pending(dir) {
             let id = tx.map(|tx| (tx.tx_id - 1) as usize);
-            if id.is_some_and(|id| flow.firewall.accepted_tx == Some((Protocol::Imap, id))) { continue }
+            if id.is_some_and(|id| flow.firewall.hooks().accepted_tx == Some((Protocol::Imap, id))) { continue }
             let complete = tx.is_some_and(|tx| tx.progress()[dir]);
             for (index, name) in IMAP[dir].iter().enumerate().take(1 + usize::from(complete)) {
                 let mut deferred = false;
@@ -941,7 +980,7 @@ impl Firewall {
                 }
                 if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
                 if policy.scope == Scope::Tx {
-                    flow.firewall.accepted_tx = id.map(|id| (Protocol::Imap, id));
+                    flow.firewall.hooks_mut().accepted_tx = id.map(|id| (Protocol::Imap, id));
                     break;
                 }
                 if policy.scope != Scope::Hook { return Ok(false) }
@@ -1038,7 +1077,7 @@ impl Firewall {
             if !state.started { return Ok(false) }
             // Envelope commands and replies can revisit the initial hook.
             if packet.payload.is_empty() { return Ok(false) }
-            if flow.firewall.next[dir] <= 1 && self.entries.iter().any(|entry| matches!(entry.hook,
+            if flow.firewall.hooks().next[dir] <= 1 && self.entries.iter().any(|entry| matches!(entry.hook,
                 Hook::App { protocol: Protocol::Smtp, dir: d, index: 0, .. } if d == dir)) {
                 if state.progress[dir] == 0 && dir == 0 && !state.accepted.is_empty() { return Ok(false) }
                 // A streaming DATA callback can retry a pending predicate
@@ -1046,7 +1085,7 @@ impl Firewall {
                 let streaming = dir == 0 && state.progress[0] != 0 && state.progress[1] != 0 &&
                     self.entries.iter().any(|entry| matches!(entry.hook,
                         Hook::App { protocol: Protocol::Smtp, dir: 0, index: 1, prior: true }));
-                if !streaming { flow.firewall.next[dir] = 0; }
+                if !streaming { flow.firewall.hooks_mut().next[dir] = 0; }
             }
             (Protocol::Smtp, state.id)
         } else if let Some(state) = &flow.http {
@@ -1122,12 +1161,13 @@ impl Firewall {
             // state. Incomplete record fragments do not advance inspection.
             // If an LTE rule is waiting for more data at the current
             // hook, the preceding hook has already finished.
-            let pending = std::mem::take(&mut flow.firewall.tls_pending[dir]);
-            let next = &mut flow.firewall.next[dir];
+            let hooks = flow.firewall.hooks_mut();
+            let pending = std::mem::take(&mut hooks.tls_pending[dir]);
+            let next = &mut hooks.next[dir];
             let side = &state.sides[dir];
             let repeated = (progress == 2 && *next == 3 && side.record_complete) ||
                 (progress == 3 && *next == 4 && (side.data || side.cipher_change || side.record_complete));
-            let inspected = flow.firewall.tls_inspected[dir];
+            let inspected = hooks.tls_inspected[dir];
             if !pending && *next > 0 && *next < TLS[dir].len() &&
                     inspected != Some(*next - 1) && (progress >= *next || repeated) {
                 *next -= 1;
@@ -1162,17 +1202,17 @@ impl Firewall {
     fn transaction<'a>(&'a self, flow: &mut Flow, reverse: bool, (protocol, tx): (Protocol, usize),
                        queue: &mut Vec<(usize, Decision<'a>)>) {
         let dir = usize::from(reverse);
-        if flow.firewall.tx[dir] != tx {
-            flow.firewall.tx[dir] = tx;
-            flow.firewall.next[dir] = 0;
+        if flow.firewall.hooks().tx[dir] != tx {
+            flow.firewall.hooks_mut().tx[dir] = tx;
+            flow.firewall.hooks_mut().next[dir] = 0;
         }
-        if flow.firewall.accepted_tx == Some((protocol, tx)) ||
-                (protocol == Protocol::Http && flow.firewall.http_accepted.contains(&tx)) { return }
+        if flow.firewall.hooks().accepted_tx == Some((protocol, tx)) ||
+                (protocol == Protocol::Http && flow.firewall.hooks().http_accepted.contains(&tx)) { return }
         let states = protocol.names(dir);
         loop {
             let index = if let Some(state) = &flow.http2 {
                 state.transactions[&tx].next[dir]
-            } else { flow.firewall.next[dir] };
+            } else { flow.firewall.hooks().next[dir] };
             if index >= states.len() { return }
             let Some(app) = Application::for_tx(flow, tx) else { return };
             let progress = if protocol == Protocol::Http &&
@@ -1180,10 +1220,10 @@ impl Firewall {
                 states.len() - 1
             } else { app.progress(dir, flow.state() == "closed") };
             if protocol == Protocol::Http {
-                if let Some((id, last)) = flow.firewall.http_pending[dir] {
+                if let Some((id, last)) = flow.firewall.hooks().http_pending[dir] {
                     if id == tx && last < progress && index == last + 1 {
-                        flow.firewall.next[dir] = last;
-                        flow.firewall.http_pending[dir] = None;
+                        flow.firewall.hooks_mut().next[dir] = last;
+                        flow.firewall.hooks_mut().http_pending[dir] = None;
                         continue
                     }
                 }
@@ -1224,7 +1264,7 @@ impl Firewall {
                 }
                 // While DATA is open a partial LTE match defers its siblings.
                 if matches!(protocol, Protocol::Smtp | Protocol::Tls) && prior && progress == index && index + 1 < states.len() && entry.rule.has_app_test() {
-                    if protocol == Protocol::Tls { flow.firewall.tls_pending[dir] = true; }
+                    if protocol == Protocol::Tls { flow.firewall.hooks_mut().tls_pending[dir] = true; }
                     return;
                 }
                 if protocol == Protocol::Tls {
@@ -1242,7 +1282,7 @@ impl Firewall {
             if let Some(state) = &mut flow.http2 {
                 state.transactions.get_mut(&tx).unwrap().next[dir] += 1;
             } else {
-                flow.firewall.next[dir] += 1;
+                flow.firewall.hooks_mut().next[dir] += 1;
             }
             if matched.is_none() && future { continue }
             let selected = matched.and_then(|(_, entry)| match entry.hook {
@@ -1252,22 +1292,22 @@ impl Firewall {
             let (rank, policy, rule) = matched.map_or((usize::MAX, &self.defaults[&hook], &self.app_alert),
                 |(rank, e)| (rank, &e.policy, &e.rule));
             if protocol == Protocol::Tls && matched.is_some() && rule.has_app_test() {
-                flow.firewall.tls_inspected[dir] = Some(index);
+                flow.firewall.hooks_mut().tls_inspected[dir] = Some(index);
             }
             if protocol == Protocol::Http && matched.is_some() && index == progress &&
                     index + 1 < states.len() && policy.scope == Scope::Hook && !rule.vars.empty() {
                 // A rule that sets a flowbit at a partially parsed hook
                 // runs again when the parser leaves it, before later hooks
                 // inspect the bit.
-                flow.firewall.http_pending[dir] = Some((tx, index));
+                flow.firewall.hooks_mut().http_pending[dir] = Some((tx, index));
             }
             if policy.scope == Scope::Tx {
                 if let Some(state) = &mut flow.http2 {
                     state.transactions.get_mut(&tx).unwrap().next = [H2_STREAM[0].len(); 2];
                 } else if protocol == Protocol::Http {
-                    flow.firewall.http_accepted.insert(tx);
+                    flow.firewall.hooks_mut().http_accepted.insert(tx);
                 } else {
-                    flow.firewall.accepted_tx = Some((protocol, tx));
+                    flow.firewall.hooks_mut().accepted_tx = Some((protocol, tx));
                 }
             }
             // Following hooks must see the effects of earlier matches

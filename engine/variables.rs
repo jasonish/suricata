@@ -15,25 +15,48 @@ pub struct Variables {
     // fails. Values are keyed by inspection buffer, independent of rule ID.
     pub entropy: std::cell::RefCell<Vec<(&'static str, f64)>>,
     pub packet: Option<Box<PacketVars>>,
+    pub unnamed_bit: bool,
+    named: Option<Box<Named>>,
+}
+
+// Packet variables and threshold state can be present without any
+// rule ever writing a named flow variable. Share the empty maps on
+// reads and create private storage only for writes.
+#[derive(Default, PartialEq)]
+pub(crate) struct Named {
     pub strings: IndexMap<String, Vec<u8>>,
     pub bits: IndexSet<Arc<str>>,
-    pub unnamed_bit: bool,
     pub integers: IndexMap<Arc<str>, u32>,
 }
 
+impl Named {
+    fn is_empty(&self) -> bool {
+        let Self { strings, bits, integers } = self;
+        strings.is_empty() && bits.is_empty() && integers.is_empty()
+    }
+}
+
 impl Variables {
+    pub(crate) fn named(&self) -> &Named {
+        static EMPTY: std::sync::LazyLock<Named> = std::sync::LazyLock::new(Named::default);
+        match &self.named { Some(value) => value, None => &EMPTY }
+    }
+
+    pub(crate) fn named_mut(&mut self) -> &mut Named {
+        self.named.get_or_insert_with(Box::default)
+    }
+
     // Only storage attached to the flow satisfies SIG_FLAG_REQUIRE_FLOWVAR.
     pub(crate) fn has_flowvar(&self) -> bool {
-        self.threshold || self.unnamed_bit || !self.bits.is_empty() ||
-            !self.strings.is_empty() || !self.integers.is_empty()
+        self.threshold || self.unnamed_bit || self.named.as_ref().is_some_and(|n| !n.is_empty())
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         // A compact flow must not discard any state. List every field
         // here so new kinds of variables require an explicit decision.
-        let Self { threshold, entropy, packet, strings, bits, unnamed_bit, integers } = self;
-        !threshold && !unnamed_bit && packet.is_none() && strings.is_empty() &&
-            bits.is_empty() && integers.is_empty() && entropy.borrow().is_empty()
+        let Self { threshold, entropy, packet, named, unnamed_bit } = self;
+        !threshold && !unnamed_bit && packet.is_none() &&
+            named.as_ref().is_none_or(|n| n.is_empty()) && entropy.borrow().is_empty()
     }
 }
 
@@ -63,7 +86,7 @@ impl Target {
     fn resolve(&self, vars: &Variables) -> u32 {
         match self {
             Self::Value(n) => *n,
-            Self::Variable(name) => vars.integers.get(name).copied().unwrap_or(0),
+            Self::Variable(name) => vars.named().integers.get(name).copied().unwrap_or(0),
         }
     }
 
@@ -272,9 +295,9 @@ impl Operations {
 
     pub fn matches(&self, vars: &Variables) -> bool {
         self.tests.iter().all(|test| match test {
-            Test::Bits(names, want) => names.iter().any(|n| vars.bits.contains(n) == *want),
-            Test::Present(key, want) => vars.integers.contains_key(key) == *want,
-            Test::Compare(key, mode, target) => vars.integers.get(key).is_some_and(|value| {
+            Test::Bits(names, want) => names.iter().any(|n| vars.named().bits.contains(n) == *want),
+            Test::Present(key, want) => vars.named().integers.contains_key(key) == *want,
+            Test::Compare(key, mode, target) => vars.named().integers.get(key).is_some_and(|value| {
                 let cmp = crate::rules::Comparison { mode: mode.clone(), arg1: target.resolve(vars).into(), arg2: 0 };
                 cmp.matches((*value).into())
             }),
@@ -284,21 +307,24 @@ impl Operations {
     pub fn apply(&self, vars: &mut Variables) {
         for (key, change) in &self.writes {
             match change {
-                Update::Set => { vars.bits.insert(key.clone()); }
-                Update::Unset => { vars.bits.shift_remove(key); }
+                Update::Set => { vars.named_mut().bits.insert(key.clone()); }
+                Update::Unset => { vars.named_mut().bits.shift_remove(key); }
                 // An OR list supplies alternatives to a test. For a write
                 // the reference uses its unnamed slot, leaving all named
                 // alternatives unchanged.
                 Update::BitList(_, set) => vars.unnamed_bit = *set,
-                Update::Assign(v) => { vars.integers.insert(key.clone(), v.resolve(vars)); }
+                Update::Assign(v) => {
+                    let v = v.resolve(vars);
+                    vars.named_mut().integers.insert(key.clone(), v);
+                }
                 Update::Add(v) => {
                     let v = v.resolve(vars);
-                    let n = vars.integers.entry(key.clone()).or_default();
+                    let n = vars.named_mut().integers.entry(key.clone()).or_default();
                     *n = n.saturating_add(v);
                 }
                 Update::Subtract(v) => {
                     let v = v.resolve(vars);
-                    if let Some(n) = vars.integers.get_mut(key) { *n = n.saturating_sub(v); }
+                    if let Some(n) = vars.named_mut().integers.get_mut(key) { *n = n.saturating_sub(v); }
                 }
             }
         }
@@ -377,7 +403,7 @@ impl Captures {
             let values = match local {
                 Scope::Packet => &mut *packet,
                 Scope::Flow => match flow.as_mut() {
-                    Some(vars) => &mut vars.strings,
+                    Some(vars) => &mut vars.named_mut().strings,
                     None => continue,
                 },
                 Scope::Alert => continue,
@@ -395,6 +421,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_do_not_allocate_named_flow_state() {
+        let mut vars = Variables::default();
+        let mut ops = Operations::default();
+        ops.bits("isnotset,seen").unwrap();
+        assert!(ops.matches(&vars));
+        assert!(vars.named().strings.is_empty() && vars.named.is_none());
+        vars.named_mut().bits.insert("seen".into());
+        assert!(!ops.matches(&vars) && vars.has_flowvar() && !vars.is_empty());
+        assert!(ops.matches(&Variables::default()));
+        vars.named_mut().bits.clear();
+        assert!(!vars.has_flowvar() && vars.is_empty());
+    }
+
+    #[test]
     fn condition_before_update() {
         let mut ops = Operations::default();
         ops.bits("isnotset,seen").unwrap();
@@ -402,10 +442,10 @@ mod tests {
         ops.integer("count,+,1").unwrap();
         let mut vars = Variables::default();
         assert!(ops.matches(&vars));
-        assert!(vars.integers.is_empty());
+        assert!(vars.named().integers.is_empty());
         ops.apply(&mut vars);
         assert!(!ops.matches(&vars));
-        assert_eq!(vars.integers["count"], 1);
+        assert_eq!(vars.named().integers["count"], 1);
     }
 
     #[test]
@@ -414,8 +454,8 @@ mod tests {
         for s in ["num,=,4294967294", "num,+,5", "min,=,0", "min,-,1"] { ops.integer(s).unwrap(); }
         let mut vars = Variables::default();
         ops.apply(&mut vars);
-        assert_eq!(vars.integers["num"], u32::MAX);
-        assert_eq!(vars.integers["min"], 0);
+        assert_eq!(vars.named().integers["num"], u32::MAX);
+        assert_eq!(vars.named().integers["min"], 0);
     }
 
     #[test]
@@ -442,13 +482,13 @@ mod tests {
         let mut flow = Variables::default();
         let mut packet = PacketVars::default();
         assert!(captures.apply(&mut flow, b"first=1", 0, &mut packet));
-        assert_eq!(flow.strings["name"], b"first");
+        assert_eq!(flow.named().strings["name"], b"first");
         assert_eq!(packet["value"], b"1");
         packet.clear();
         assert!(!captures.apply(&mut flow, b"first=1", 7, &mut packet));
         assert!(packet.is_empty());
         assert!(captures.apply(&mut flow, b"first=1 next=2", 7, &mut packet));
-        assert_eq!(flow.strings["name"], b"next");
+        assert_eq!(flow.named().strings["name"], b"next");
         assert_eq!(packet["value"], b"2");
     }
 }

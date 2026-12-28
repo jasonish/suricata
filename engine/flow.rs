@@ -1780,7 +1780,7 @@ mod tests {
             let live = id > 80;
             let (flow, _) = table.track(&p, at(if live { 120 } else { 100 }), id, 42).unwrap().unwrap();
             // Alternate full and compact members of each manager's rows.
-            if id % 2 == 0 { flow.vars.bits.insert("hold".into()); }
+            if id % 2 == 0 { flow.vars.named_mut().bits.insert("hold".into()); }
             if !live {
                 let row = flow.public_id as u32 % 8;
                 expected[(row % 4 / 2) as usize].push((row, std::cmp::Reverse(id)));
@@ -1816,14 +1816,14 @@ mod tests {
         for id in 1..=30 {
             p.ports[0] += 1;
             let (flow, _) = table.track(&p, DateTime::UNIX_EPOCH, id, 42).unwrap().unwrap();
-            if id % 2 == 0 { flow.vars.bits.insert("hold".into()); }
+            if id % 2 == 0 { flow.vars.named_mut().bits.insert("hold".into()); }
             expected.push((flow.public_id as u32 % 5, std::cmp::Reverse(id)));
         }
         expected.sort_unstable();
         assert_eq!(table.datagrams.len(), 15);
         let actual: Vec<_> = table.into_flows().map(|f| {
             assert!(f.recycle);
-            assert_eq!(f.vars.bits.contains("hold"), f.id % 2 == 0);
+            assert_eq!(f.vars.named().bits.contains("hold"), f.id % 2 == 0);
             (f.public_id as u32 % 5, std::cmp::Reverse(f.id))
         }).collect();
         assert_eq!(actual, expected);
@@ -2293,7 +2293,7 @@ mod tests {
         let mut table = Table::new(Policy::from_config(&config).unwrap());
         let time = DateTime::UNIX_EPOCH;
         let mut p = packet();
-        table.track(&p, time, 1, 42).unwrap().unwrap().0.vars.bits.insert("old".into());
+        table.track(&p, time, 1, 42).unwrap().unwrap().0.vars.named_mut().bits.insert("old".into());
         p.ports[0] += 1;
         table.track(&p, time, 2, 56).unwrap();
         table.expire_row(&p, time + TimeDelta::seconds(31));
@@ -2303,7 +2303,7 @@ mod tests {
         assert_eq!((first.id, first.bytes), (2, [56, 0]));
         assert!(!table.full());
         let last = table.local_timeout().unwrap();
-        assert!(last.vars.bits.contains("old"));
+        assert!(last.vars.named().bits.contains("old"));
         assert_eq!((last.id, last.reason), (1, "timeout"));
         assert!(!table.has_local_timeouts());
     }
@@ -2356,7 +2356,7 @@ mod tests {
             let mut table = Table::new(Policy::from_config(&BTreeMap::new()).unwrap());
             let first = packet();
             let second = Packet { ports: [4001, 53], ..packet() };
-            table.track(&first, at(0), 1, 42).unwrap().unwrap().0.vars.bits.insert("keep".into());
+            table.track(&first, at(0), 1, 42).unwrap().unwrap().0.vars.named_mut().bits.insert("keep".into());
             table.track(&second, at(5), 2, 42).unwrap();
             for i in 6..=10 {
                 table.track(&first, at(i), 3, 42).unwrap();
@@ -2411,7 +2411,7 @@ mod tests {
         let third = next_row_packet(&mut port, 0);
         for (p, id) in [(&first, 1), (&second, 2)] {
             table.reserve(p, at(id)).unwrap();
-            table.track(p, at(id), id as u64, 42).unwrap().unwrap().0.vars.bits.insert("keep".into());
+            table.track(p, at(id), id as u64, 42).unwrap().unwrap().0.vars.named_mut().bits.insert("keep".into());
         }
         table.track(&first, at(3), 3, 42).unwrap();
         assert!(table.reserve(&third, at(3)).is_err());
@@ -2463,11 +2463,11 @@ mod tests {
         assert_eq!(f.packets, [1, 1]);
         assert_eq!(f.ttl, [[64, 64], [57, 57]]);
         assert_eq!(f.state(), "established");
-        f.vars.bits.insert("kept".into());
+        f.vars.named_mut().bits.insert("kept".into());
         table.track(&second, later, 14, 42).unwrap();
         assert_eq!(table.datagrams.len(), 0);
         let (f, reverse) = table.carrier(&first).unwrap();
-        assert!(!reverse && f.vars.bits.contains("kept"));
+        assert!(!reverse && f.vars.named().bits.contains("kept"));
         assert_eq!(f.packets, [1, 1]);
         assert_eq!(table.total, 2);
         assert_eq!(table.datagrams.len(), 1);
@@ -2491,18 +2491,18 @@ mod tests {
         assert_eq!(table.datagrams.len(), 4);
         // Promoting an interior slot moves another pair into its place.
         let (f, _) = table.track(&packets[1], at(3), 5, 55).unwrap().unwrap();
-        f.vars.bits.insert("held".into());
+        f.vars.named_mut().bits.insert("held".into());
         for i in [3, 2, 3] {
             let (f, _) = table.track(&packets[i], at(7), 6, 61).unwrap().unwrap();
             assert_eq!((f.id, f.ports), (i as u64 + 1, packets[i].ports));
-            assert!(!f.vars.bits.contains("held"));
+            assert!(!f.vars.named().bits.contains("held"));
         }
         table.usage();
         assert_eq!((table.len(), table.datagrams.len(), table.datagrams.deadlines.len()), (4, 3, 3));
         assert_eq!(table.expire(at(30)).unwrap().id, 1);
         assert!(table.expire(at(31)).is_none());
         let promoted = table.expire(at(33)).unwrap();
-        assert!(promoted.vars.bits.contains("held"));
+        assert!(promoted.vars.named().bits.contains("held"));
         assert_eq!((promoted.id, promoted.bytes[0]), (2, 97));
         let remaining = table.into_flows().map(|f| (f.id, f.bytes[0])).collect::<Vec<_>>();
         // Both survivors occupy the same row, newest entry first.
@@ -2547,10 +2547,10 @@ mod tests {
                 }
                 _ => {
                     let (flow, _) = table.track(&p, at(5), 3, 0).unwrap().unwrap();
-                    flow.vars.bits.insert("held".into());
+                    flow.vars.named_mut().bits.insert("held".into());
                     assert!(table.usage().0 > base);
                     let flow = table.expire(at(35)).unwrap();
-                    assert!(flow.vars.bits.contains("held"));
+                    assert!(flow.vars.named().bits.contains("held"));
                     flow
                 }
             };
@@ -2578,11 +2578,11 @@ mod tests {
         assert_eq!((table.cached, table.datagrams.len(), table.deadlines.len()), (2, 0, 2));
         let (flow, _) = table.carrier(&packets[0]).unwrap();
         assert!(flow.stays_cached());
-        flow.vars.bits.insert("active".into());
+        flow.vars.named_mut().bits.insert("active".into());
         assert!(!flow.stays_cached());
         table.carrier(&packets[1]).unwrap();
         assert_eq!(table.cached, 1);
-        assert!(table.carrier(&packets[0]).unwrap().0.vars.bits.contains("active"));
+        assert!(table.carrier(&packets[0]).unwrap().0.vars.named().bits.contains("active"));
         let later = time + TimeDelta::seconds(600);
         for _ in 0..2 {
             let expired = table.expire(later).unwrap();

@@ -234,15 +234,15 @@ impl Flow {
         for &(name, value) in self.vars.entropy.borrow().iter() {
             event["metadata"]["entropy"][name] = json!(value);
         }
-        if !self.vars.strings.is_empty() {
-            event["metadata"]["flowvars"] = json!(self.vars.strings.iter().map(|(name, value)|
+        if !self.vars.named().strings.is_empty() {
+            event["metadata"]["flowvars"] = json!(self.vars.named().strings.iter().map(|(name, value)|
                 json!({(name): String::from_utf8_lossy(value)})).collect::<Vec<_>>());
         }
-        if !self.vars.bits.is_empty() || self.vars.unnamed_bit {
+        if !self.vars.named().bits.is_empty() || self.vars.unnamed_bit {
             let mut bits = Vec::new();
             let mut ids = Vec::new();
             let mut labels = Vec::new();
-            for name in &self.vars.bits {
+            for name in &self.vars.named().bits {
                 if let Some(id) = name.strip_prefix("traffic/id/") { ids.push(id); }
                 else if let Some(label) = name.strip_prefix("traffic/label/") { labels.push(label); }
                 else { bits.push(name.as_ref()); }
@@ -252,8 +252,8 @@ impl Flow {
             if !ids.is_empty() { event["traffic"]["id"] = json!(ids); }
             if !labels.is_empty() { event["traffic"]["label"] = json!(labels); }
         }
-        if !self.vars.integers.is_empty() {
-            for (name, value) in &self.vars.integers {
+        if !self.vars.named().integers.is_empty() {
+            for (name, value) in &self.vars.named().integers {
                 event["metadata"]["flowints"][name.as_ref()] = json!(value);
             }
         }

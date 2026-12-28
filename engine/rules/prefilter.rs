@@ -954,10 +954,10 @@ mod tests {
         let tx = Rule::parse(r#"alert dns any any -> any any (dns.query; content:"x"; flowbits:isset,mark; sid:2;)"#).unwrap();
         assert!(frame.matches_variables(&flow));
         assert!(!frame.frame_header(&flow));
-        flow.vars.integers.insert("other".into(), 1);
+        flow.vars.named_mut().integers.insert("other".into(), 1);
         assert!(frame.frame_header(&flow));
         assert!(!tx.matches_variables(&flow));
-        flow.vars.bits.insert("mark".into());
+        flow.vars.named_mut().bits.insert("mark".into());
         assert!(tx.matches_variables(&flow));
     }
 

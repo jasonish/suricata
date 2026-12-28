@@ -1218,8 +1218,7 @@ impl State {
                 self.body_inspected.remove(&id);
                 self.file_types.remove(&id);
                 self.ranged.remove(&id);
-                flow.firewall.http_accepted.remove(&id);
-                flow.firewall.http_bits.remove(&id);
+                flow.firewall.forget_http(id);
                 while self.matched.first_key_value().is_some_and(|(&(tx, _, _), _)| tx <= id) {
                     self.matched.pop_first();
                 }

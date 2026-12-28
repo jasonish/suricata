@@ -460,10 +460,10 @@ impl UserData for Variable {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("value", |lua, var, ()| {
             if var.integer {
-                let value = read_variables(lua, |v| v.integers.get(var.name.as_str()).copied())?;
+                let value = read_variables(lua, |v| v.named().integers.get(var.name.as_str()).copied())?;
                 Ok(value.map_or(Value::Nil, |n| Value::Integer(i64::from(n))))
             } else {
-                let bytes = read_variables(lua, |v| v.strings.get(&var.name).cloned())?;
+                let bytes = read_variables(lua, |v| v.named().strings.get(&var.name).cloned())?;
                 Ok(match bytes { Some(b) => Value::String(lua.create_string(b)?), None => Value::Nil })
             }
         });
@@ -473,8 +473,8 @@ impl UserData for Variable {
                     return Err(mlua::Error::runtime("flowint value out of range"))
                 };
                 variables(lua, |v| {
-                    if v.integers.len() >= 64 && !v.integers.contains_key(var.name.as_str()) { return false }
-                    v.integers.insert(var.name.as_str().into(), n);
+                    if v.named().integers.len() >= 64 && !v.named().integers.contains_key(var.name.as_str()) { return false }
+                    v.named_mut().integers.insert(var.name.as_str().into(), n);
                     true
                 })?;
             } else {
@@ -484,8 +484,8 @@ impl UserData for Variable {
                 let bytes = u16::try_from(n).ok().and_then(|n| data.get(..usize::from(n)))
                     .ok_or_else(|| mlua::Error::runtime("length out of range"))?;
                 variables(lua, |v| {
-                    if v.strings.len() < 64 || v.strings.contains_key(&var.name) {
-                        v.strings.insert(var.name.clone(), bytes.to_vec());
+                    if v.named().strings.len() < 64 || v.named().strings.contains_key(&var.name) {
+                        v.named_mut().strings.insert(var.name.clone(), bytes.to_vec());
                     }
                 })?;
             }
@@ -495,8 +495,8 @@ impl UserData for Variable {
             m.add_method(method, move |lua, var, ()| {
                 if !var.integer { return Err(mlua::Error::runtime("expected flowint")) }
                 variables(lua, |v| {
-                    if v.integers.len() >= 64 && !v.integers.contains_key(var.name.as_str()) { return None }
-                    let n = v.integers.entry(var.name.as_str().into()).or_default();
+                    if v.named().integers.len() >= 64 && !v.named().integers.contains_key(var.name.as_str()) { return None }
+                    let n = v.named_mut().integers.entry(var.name.as_str().into()).or_default();
                     *n = if increment { n.saturating_add(1) } else { n.saturating_sub(1) };
                     Some(*n)
                 })

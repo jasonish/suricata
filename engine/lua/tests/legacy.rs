@@ -31,9 +31,9 @@ fn counter(name: &str, source: &str, signature: &str, integer: Option<u32>) {
         assert_eq!(script.matches(&rule, Some(&mut flow), event), i == 1);
     }
     if let Some(value) = integer {
-        assert_eq!(flow.vars.integers.get("cnt"), Some(&value));
+        assert_eq!(flow.vars.named().integers.get("cnt"), Some(&value));
     } else {
-        assert_eq!(flow.vars.strings.get("cnt").unwrap(), b"2");
+        assert_eq!(flow.vars.named().strings.get("cnt").unwrap(), b"2");
     }
 }
 

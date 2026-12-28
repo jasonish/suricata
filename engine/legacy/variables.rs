@@ -108,11 +108,11 @@ fn check_bit(count: usize, key: &str, remove: bool) {
     let mut state = Variables::default();
     for index in 0..count { bits("set", &index.to_string()).apply(&mut state); }
     assert!(bits("isset", key).matches(&state));
-    assert_eq!(state.bits.len(), count);
+    assert_eq!(state.named().bits.len(), count);
     if remove {
         bits("unset", key).apply(&mut state);
         assert!(bits("isnotset", key).matches(&state));
-        assert_eq!(state.bits.len(), count - 1);
+        assert_eq!(state.named().bits.len(), count - 1);
     }
     for index in 0..count {
         let name = index.to_string();
