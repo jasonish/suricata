@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at c027c5219c. The clean 4ee247d201 build passed 5,206 unit tests and 3,375 schema-validated SV cases with 96 skips. Of 176 strict record differences, 59 remain after projection. All 59 cases also vary across C runs. Four of 2,399 application counter trees differed on repeated SIP replays. See engine/ACCEPTANCE.md for the repeat survey, deployment checks and remaining differences. |
+| Last result | Both builds passed 3,073 paired SV cases at 4416408a05. Clean 70e0af92e6 passed 5,220 tests and 3,375 stock SV cases with 96 skips. The full event comparison flagged 172 cases, 62 after projection. All 62 also varied across C runs. Keep the differences open. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for survey, deployment and performance evidence. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,25 @@ complete comparison used `~/scratch/p3037.mLKzab/s/r/target/compare.VhcBI3aQ/`.
 See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-28 · SMTP configuration and transaction admission
+
+- `a3df0d5f84`, `63b4ec0a02` and `55f5163ec5` restore MIME section
+  defaults, scheme order, base-zero header limits and size diagnostics.
+  A zero limit defers the parser error until the first client command.
+  The v3196 run passed 5,222 tests, 17 SMTP startups and 38 configuration
+  comparisons. Repeat these with check_smtp_mime.py.
+
+### 2026-12-28 · Combined TCP, frame and TLS logging through CONNECT
+
+- `cfaa640b7a` through `70e0af92e6` cover depth retirement, partial
+  gap ACKs, reset delivery, inline and passive protocol changes and
+  failure diagnostics. Compare all 72 CONNECT profiles with frame
+  and TCP stream logging active together. The optimized v3188 run
+  matched 4,512 encryption profiles including 1,590,474 combined
+  CONNECT records. Keep the separate frame-only and protocol runs.
+- Clean v3189 tested `70e0af92e6` without the retired C engine. See
+  engine/COMPATIBILITY.md for the package, survey and installed swaps.
 
 ### 2026-12-28 · NFS file delivery and sparse stream diagnostics
 

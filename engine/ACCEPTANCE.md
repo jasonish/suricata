@@ -6464,3 +6464,62 @@ tcp_pickup,stream_logging}.log.
 - v3167 had 5,215 passing Rust tests including 4,429 engine tests.
   All-target Clippy passed with warnings denied. These are focused
   worktree results pending a clean checkout.
+
+### Combined TCP, frame and TLS logging through CONNECT · 2026-12-28
+
+- v3188, Linux release reference and SV revisions above. Reproduce
+  with check_encryption_modes.py. The 72 CONNECT-stream profiles
+  on bug-2482-01 span passive and simulated IPS, disabled detection,
+  protocol and packet rules, stream content, default handling, disabled
+  TLS and ten depth limits. Check complete stream records, synthetic
+  delivery order per flow, frame and application records and final
+  counters. Results in target/rel3188-encryption_modes.log matched
+  1,590,474 combined CONNECT records, 126,239 without frames and
+  401,786 with frames. The full run matched 4,512 profiles and
+  2,212,615 records.
+- target/rel3188-application_shutdown.log matched 2,112 comparisons
+  and 1,032,768 counters. target/rel3188-stream_logging.log matched
+  588 pairs, 4,674 files and 65,412,900 bytes. target/pool3188-segment_pool.log
+  matched 201 startup and delivery checks plus 2,542 application
+  window pairs and 1,314,520 records. target/regroup3188.log passed
+  1,646 selections, including overlapping SV groups.
+- Clean v3189 at 70e0af92e6 passed 5,220 tests, including 4,434
+  in the engine. The source audit found 187,187 Rust lines and
+  298 C and header lines including tests. The private package passed
+  CLI and migrated C, C++ and static client checks. See target/clean3189.log
+  and target/release3189.log.
+- target/stock3189rust.log passed 3,375 and skipped 96. Compare
+  survey.6aphcpm3 to survey.rtvrs3j9 with audit_records.py and
+  audit_variation.py. target/varstock3189.json retains 172 strict
+  flags and 62 after projection. All 62 cases also varied across
+  reference runs. Repeating with --single still flagged 48 cases,
+  including 32 flow retirement reasons and one SIP application
+  counter difference. See target/reps3189out.json and the seven
+  further four-case repeats in target/three3189.json. In the latter
+  set, single mode removed the detection filter difference and
+  left only retirement reasons on the other three. Keep these flags
+  open independently of observed variation.
+- All ten installed swaps delivered every packet. The one-rule,
+  10,000-flow UDP case was 14.2% slower than C during the paired
+  suite. See the table and conditions in COMPATIBILITY.md.
+
+### SMTP configuration and transaction admission · 2026-12-28
+
+- Linux v3196 at 55f5163ec5. target/mc3196-smtp_mime.log matched 17
+  startup settings including configuration errors with detection-only
+  enabled. Strip only the diagnostic's trailing code location. Compare
+  exit status and warning/error text in order per output stream.
+  The same checker matched 38 configuration pairs and 1,258 records
+  across passive and simulated inline. Both messages use the same
+  content, with the second split inside the first URL. This includes
+  the malformed size case where the release warning mentions the default
+  while the assigned maximum is zero. Both engines still count the
+  SMTP flow. Neither engine creates the rejected transaction.
+- The transfer matrix matched 216 messages, 16 comparisons, 15,452
+  records and 2,664 files. target/mc3196-*.log also matched 2,320
+  windows on 58 captures, 3,584 shutdown flows, 30 recipient limit
+  replays and 160 rule declarations with 1,424 alerts and 12 files.
+  The 124 configuration, SMTP, appproto and app selections in
+  target/gconfig3196.log used the paired v3176 reference. The auxiliary
+  runner uses compare_config for config, since three startup cases
+  have no EVE log. v3196 passed 5,222 unit tests and strict Clippy.

@@ -940,7 +940,15 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   file. Disabling MIME omits email metadata and permits raw extraction.
   With both modes enabled the parser diagnoses the conflict and uses MIME.
   URL extraction joins decoded fragments until a newline or the 8 KiB
-  processing limit. Some settings and transfer encodings remain unsupported.
+  processing limit. Omitting the MIME section installs no URL schemes.
+  An empty section defaults to HTTP and an empty scheme list disables
+  extraction. A scheme ending in a slash is preserved. Other entries
+  receive the `://` suffix. Configuration order controls the search.
+  A zero transaction limit still allows the greeting and probe. The
+  first client command then invokes the parser error policy. A failed
+  size conversion of max-tx warns and leaves that limit at zero.
+  Run check_smtp_mime.py for settings, packet effects and diagnostics.
+  Transfer decoding beyond base64 and quoted-printable remains unverified.
   SMTP supports selected envelope buffers, transaction xbits set and
   isset, and command, reply, stream and DATA frames.
   Each frame retains up to 64 KiB with a 2500-byte sliding inspection window.
@@ -3259,6 +3267,12 @@ comparisons. The stream trace batch compares ordered TCP packet and
 session fields on twelve SSH and TLS captures in default, track-only,
 full and bypass modes. It disables transaction logging and checksum
 validation and keeps flows alive for one day.
+The 72 CONNECT-stream profiles combine packet, frame, TLS and TCP
+stream logging. Keep the tests with these loggers disabled individually
+as well. Worker timeouts follow pending frames, transaction inspection
+and raw progress independently. A dropped sparse stream reports the
+contiguous prefix, even when its descriptors have been returned.
+
 The TLS depth and CONNECT batches retain original checksums
 and set the TCP, UDP, ICMP and default flow timeouts to one day. They
 retain the normal EVE comparison, including flow ownership, packet
