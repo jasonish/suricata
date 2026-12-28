@@ -110,6 +110,8 @@ def profiles(names):
         ("udp", "dns.malformed_data; flow:to_server; app-layer-event:dns.not_request"),
         ("tcp", "smtp.invalid_reply; app-layer-event:dns.malformed_data"),
         ("tcp", "dns.malformed_data; app-layer-event:applayer_no_tls_after_starttls"),
+        ("smb", "smb.file_overlap; app-layer-event:smb.truncated_file_data"),
+        ("ip", "smb.malformed_data; app-layer-event:smb.malformed_data"),
         ("ip", ".."), ("ip", "."), ("udp", "dns."),
     ]
     yield "packet", more, []

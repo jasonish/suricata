@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Associate SMB events with live transactions
+
+- v2834 matches all required SMB events on the same transaction.
+  Keep a single SMB1 negotiation across repeated offers. Evaluate
+  SMB2 read and write limits independently of request offset caching.
+  Carry state events through delayed inspection, READ EOF and CLOSE.
+- check_smb_events.py matched 183,727 complete records and counters
+  in 250 pairs, including active, unrelated and disabled rule groups.
+  Keep test replay timeouts distinct from deployment settings.
+
 ### 2026-12-28 · Resolve application events against enabled transports
 
 - v2826 selects the packet or parser registry before inferring the

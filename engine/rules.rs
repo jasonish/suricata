@@ -547,7 +547,7 @@ pub struct Rule {
     protocol_prefilter: bool,
     stream_prefilter: bool,
     smb_version: Option<u8>,
-    smb_event: Option<String>,
+    smb_event: Option<crate::smb::events::Set>,
     pub mark: crate::verdict::Mark,
     replaces: bool,
     pub config_action: bool,
@@ -3184,6 +3184,8 @@ impl Rule {
             })
     }
 
+    pub(crate) fn smb_event_rule(&self) -> bool { self.smb_event.is_some() }
+
     pub fn smb_file(&self) -> bool {
         self.generic_magic() || self.generic_file() || (self.header.smb && (self.magic_file.is_some() || self.filestore ||
             self.conditions.iter().any(|c| matches!(c,
@@ -3191,8 +3193,14 @@ impl Rule {
     }
 
     pub fn matches_smb_data(&self, flow: &crate::flow::Flow, reverse: bool, version: u8,
-                            tx: &serde_json::Value, file: Option<crate::smb::FileView>, event: Option<&str>) -> bool {
-        if self.smb_event.as_deref() != event || (!self.smb_file() && event.is_none()) ||
+                            tx: &serde_json::Value, file: Option<crate::smb::FileView>,
+                            event: Option<crate::smb::events::Update>) -> bool {
+        let selected = match (self.smb_event, event) {
+            (Some(required), Some(update)) => required.matches(update),
+            (None, None) => self.smb_file(),
+            _ => false,
+        };
+        if !selected ||
             self.header.dcerpc || !self.header.flow_matches(flow, reverse) || !self.matches_variables(flow) ||
             self.smb_version.is_some_and(|v| v != version) { return false }
         self.conditions.iter().all(|c| match c {

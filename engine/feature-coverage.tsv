@@ -5,7 +5,7 @@ parser	smtp	smtp.rs,mail_part.rs	rust/src/mime/limits.rs,rust/src/utils/base64.r
 parser	tls	tls.rs,tls/frames.rs	tls-parser,rust/src/x509/timestamp.rs,rust/src/ja4/native.rs	-	tls,tls-action	protocol,transaction_actions,frames,connect,record_lists,paired_transactions	Handshake fragmentation, certificate chains, bypass and frame delivery
 parser	ssh	ssh.rs,ssh/frames.rs	rust/src/ssh/parser.rs	-	ssh	frames,hooks,sticky_buffers,record_lists,paired_transactions,probe_ports	Version exchange, key exchange records and encrypted transition
 parser	imap	imap.rs	rust/src/imap/parser.rs,rust/src/imap/state.rs	-	imap	protocol,frames,sticky_buffers,record_lists,paired_transactions,probe_ports	Literal continuations, redaction and STARTTLS
-parser	smb	smb.rs	rust/src/smb/wire.rs,rust/src/smb/smb2_records.rs	-	smb	smb_transactions,protocol_events,sticky_buffers,record_lists	Compound requests, file completion and named pipe RPC
+parser	smb	smb.rs,smb/events.rs,smb/files.rs	rust/src/smb/wire.rs,rust/src/smb/smb2_records.rs	-	smb	smb_transactions,smb_events,protocol_events,sticky_buffers,record_lists	Compound requests, file completion and named pipe RPC
 parser	dcerpc	dcerpc.rs	rust/src/dcerpc/parser.rs,rust/src/dcerpc/conditions.rs	-	dcerpc	frames,hooks	RPC fragments and interface state over UDP, TCP and SMB
 parser	dns	dns.rs,dns_detect.rs,dns_eve.rs	rust/src/dns/parser.rs,rust/src/dns/probe.rs	-	dns,dnserr,dnstx,dnsv2	frames,protocol_events,dns_logging,record_lists,paired_transactions,probe_ports	TCP message boundaries, UDP retransmissions and per-version EVE
 parser	modbus	modbus.rs	sawp-modbus,rust/src/modbus/state.rs	-	modbus	hooks,protocol_events,probe_ports	Outstanding request limits and asynchronous timeout hooks

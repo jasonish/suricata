@@ -2,6 +2,7 @@
 use super::{chunks::Chunks, guid, smb1_records::*, smb2_records::*, Budget, Event, Flow, Record,
     Selection, Settings, Sink, Stats};
 use super::cache::Cache;
+use super::events::{History, Origin, Update};
 use crate::filetracker::Chunk;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -33,6 +34,7 @@ pub(super) struct Inspection<'a, S> {
     // SMBState::set_event targets the newest live transaction, which
     // may be an ordinary outstanding request on this connection.
     pub state_event: Option<&'static str>,
+    pub history: History,
     pub reverse: bool,
     pub hooks: Option<&'a mut super::hooks::Hooks>,
 }
@@ -43,15 +45,38 @@ impl<S: Sink> Inspection<'_, S> {
     }
 
     pub fn anomaly(&mut self, version: u8, tx: &Value, name: &'static str) -> io::Result<()> {
+        self.events(version, tx, &[name], true).map(|_| ())
+    }
+
+    pub fn events(&mut self, version: u8, tx: &Value, names: &[&str], inspect: bool) -> io::Result<Update> {
+        let update = self.history.report(tx, names);
+        if inspect { self.inspect_events(version, tx, update, None)?; }
+        for name in names {
+            self.output.anomaly(self.flow, self.number, self.reverse, "smb", name,
+                tx["id"].as_u64().unwrap_or(1).saturating_sub(1) as usize)?;
+        }
+        Ok(update)
+    }
+
+    pub fn schedule(&mut self, version: u8, tx: &Value, names: &[&str], origin: Origin) -> io::Result<()> {
+        if names.is_empty() { return Ok(()) }
+        self.events(version, tx, names, false)?;
+        if self.rules.smb().any(|(_, rule)| rule.smb_event_rule()) {
+            self.history.schedule(version, tx, origin);
+        }
+        Ok(())
+    }
+
+    pub fn inspect_events(&mut self, version: u8, tx: &Value, update: Update,
+            file: Option<&Value>) -> io::Result<()> {
         for (_, rule) in self.rules.smb() {
-            if rule.matches_smb_data(self.flow, self.reverse, version, tx, None, Some(name)) &&
+            if rule.matches_smb_data(self.flow, self.reverse, version, tx, None, Some(update)) &&
                     rule.transaction_alert(self.flow, self.reverse, self.counts, (tx["id"].as_u64().unwrap() - 1) as usize) {
                 self.output.smb(Event { flow: self.flow, number: self.number, reverse: self.reverse,
-                    tx, rule: Some(rule), file: None })?;
+                    tx, rule: Some(rule), file })?;
             }
         }
-        self.output.anomaly(self.flow, self.number, self.reverse, "smb", name,
-            tx["id"].as_u64().unwrap_or(1).saturating_sub(1) as usize)
+        Ok(())
     }
 }
 
@@ -122,11 +147,13 @@ struct Transfer {
     tx: Value,
     chunks: Chunks,
     closed: bool,
+    active: [bool; 2],
     logged: bool,
     matched: BTreeSet<(u32, u32)>,
     sids: Vec<u32>,
-    event: Option<&'static str>,
+    event: Option<Update>,
     event_count: u8,
+    limits: Vec<&'static str>,
     inspected: usize,
     magic: Option<String>,
     reserved: Option<u64>,
@@ -139,17 +166,30 @@ impl Transfer {
         // The legacy transaction event list uses a one-byte count.
         if self.event_count < u8::MAX {
             self.event_count += 1;
-            packet.anomaly(self.version, &self.tx, event)?;
+            let event = packet.events(self.version, &self.tx, &[event], true)?;
             if packet.reverse != self.read { self.event = Some(event); }
         }
         Ok(())
     }
 
-    fn observe(&self, packet: &mut Inspection<'_, impl Sink>) {
+    fn flush_limits(&mut self, packet: &mut Inspection<'_, impl Sink>) -> io::Result<()> {
+        if !self.limits.is_empty() {
+            let info = self.describe(if self.closed { "CLOSED" } else { "UNKNOWN" }, self.magic.as_deref());
+            packet.schedule(self.version, &self.tx, &self.limits,
+                Origin::File { read: self.read, info, active: self.active })?;
+            self.limits.clear();
+        }
+        Ok(())
+    }
+
+    fn observe(&mut self, packet: &mut Inspection<'_, impl Sink>) -> io::Result<()> {
+        self.active = [true; 2];
+        self.flush_limits(packet)?;
         if let Some(hooks) = packet.hooks.as_mut() {
             let file = self.describe(if self.closed { "CLOSED" } else { "UNKNOWN" }, None);
             hooks.update(self.version, &self.tx, Some((self.read, file)));
         }
+        Ok(())
     }
 
     fn describe(&self, state: &str, magic: Option<&str>) -> Value {
@@ -262,6 +302,10 @@ impl Files {
 
     pub fn unfinished(&self) -> bool {
         self.open_at_close || self.transfers.values().any(|file| !file.closed)
+    }
+
+    pub fn transactions(&self) -> impl Iterator<Item = &Value> {
+        self.transfers.values().chain(&self.completed).map(|file| &file.tx)
     }
 
     pub fn active(&self) -> usize {
@@ -429,7 +473,8 @@ impl Files {
             file.tx["status"] = json!("STATUS_SUCCESS");
             file.tx["status_code"] = json!("0x0");
         }
-        file.observe(packet);
+        packet.history.response(&file.tx);
+        file.observe(packet)?;
         packet.output.smb(Event { flow: packet.flow, number: packet.number, reverse: read,
             tx: &file.tx, rule: None, file: None })?;
         self.completed.push(file);
@@ -466,9 +511,9 @@ impl Files {
                 "share":if read || v1 { share.map_or("", |(name, _)| name.as_str()) } else { "" },
                 "fuid":handle.display(r.version), "dialect":dialect.unwrap_or("unknown"),
                 "request_done":true, "response_done":false});
-            self.transfers.insert(key, Transfer { tx, version: r.version, read, closed: false, logged: false,
+            self.transfers.insert(key, Transfer { tx, version: r.version, read, closed: false, active: [true; 2], logged: false,
                 chunks: Chunks::new(self.budget.clone()), matched: BTreeSet::new(),
-                sids: Vec::new(), event: None, event_count: 0, inspected: 0, magic: None, reserved: None, closed_read: None, queue_full: false });
+                sids: Vec::new(), event: None, event_count: 0, limits: Vec::new(), inspected: 0, magic: None, reserved: None, closed_read: None, queue_full: false });
         }
         let file = self.transfers.get_mut(&key).unwrap();
         let dir = usize::from(read);
@@ -515,12 +560,12 @@ impl Files {
                 file.tx["response_done"] = json!(true);
                 packet.output.smb(Event { flow: packet.flow, number: packet.number, reverse: read, tx: &file.tx,
                     rule: None, file: None })?;
-                file.observe(packet);
+                file.observe(packet)?;
                 self.transfers.remove(&key);
                 return Ok(())
             }
         }
-        file.observe(packet);
+        file.observe(packet)?;
         Ok(())
     }
 
@@ -542,10 +587,32 @@ impl Files {
         let other = other.max_by_key(|tx| id(tx));
         if let Some(file) = self.transfers.values_mut().max_by_key(|file| id(&file.tx)) {
             if other.is_none_or(|tx| id(tx) < id(&file.tx)) {
+                if matches!(name, "read_response_too_large" | "write_request_too_large") {
+                    if file.logged {
+                        // READ EOF finished the file and the request.
+                        // The handle can still wait for a later CLOSE.
+                        return packet.schedule(file.version, &file.tx, &[name],
+                            Origin::ReadEof { request_pending: file.active[0] })
+                    }
+                    // A size rejection does not update the open file.
+                    // Its next progress change delivers these events.
+                    if file.event_count < u8::MAX {
+                        file.limits.push(name);
+                        file.event_count += 1;
+                        if file.active.contains(&true) { file.flush_limits(packet)?; }
+                    }
+                    return Ok(())
+                }
                 return file.report(packet, name)
             }
         }
-        if let Some(tx) = other { packet.anomaly(version, tx, name)?; }
+        if let Some(tx) = other {
+            if matches!(name, "read_response_too_large" | "write_request_too_large") {
+                packet.schedule(version, tx, &[name], Origin::State)?;
+            } else {
+                packet.anomaly(version, tx, name)?;
+            }
+        }
         Ok(())
     }
 
@@ -584,15 +651,16 @@ impl Files {
         Ok(())
     }
 
-    pub fn negotiated(&self, tx: &Value, packet: &mut Inspection<'_, impl Sink>) -> io::Result<()> {
-        for (dir, key, event) in [(0, "max_write_size", "negotiate_max_write_size_too_large"),
-                                  (1, "max_read_size", "negotiate_max_read_size_too_large")] {
+    pub fn negotiated(&self, tx: &Value) -> Vec<&'static str> {
+        let mut events = Vec::new();
+        for (dir, key, event) in [(1, "max_read_size", "negotiate_max_read_size_too_large"),
+                                  (0, "max_write_size", "negotiate_max_write_size_too_large")] {
             let limit = self.settings.limits[dir].size;
             if limit != 0 && tx[key].as_u64().is_some_and(|size| size > limit as u64) {
-                packet.anomaly(2, tx, event)?;
+                events.push(event);
             }
         }
-        Ok(())
+        events
     }
 
     fn exceeds(&self, r: &Record, read: bool, size: u32, negotiated: Option<(u32, u32)>) -> bool {
@@ -631,6 +699,13 @@ impl Files {
             }
             (2, 8, Some(0)) => {
                 let Ok((_, c)) = parse_smb2_response_read(r.data) else { return Ok(None) };
+                // Apply the wire limit even if the request was
+                // rejected and has no entry in the offset cache.
+                if self.exceeds(r, true, c.len, negotiated) || c.len as usize > c.data.len() + remaining {
+                    packet.state_event = Some("read_response_too_large");
+                    self.rejected[dir] = Some(id);
+                    return Ok(None)
+                }
                 let Some(&(h, off)) = self.reads.get(&key) else {
                     // The request can be missing from the capture or
                     // evicted from the read-offset cache. Skip this
@@ -746,25 +821,29 @@ impl Files {
                     parse_smb2_request_read(r.data).ok().map(|(_, c)| (c.guid, c.rd_offset, c.rd_len))
                 };
                 if let Some((id, offset, len)) = req {
-                    if self.exceeds(r, true, len, negotiated) {
-                        packet.state_event = Some("read_request_too_large");
-                    } else if let Some(handle) = Handle::from_id(r.session, id) {
-                        self.reads.insert(key, (handle, offset));
+                    // SMB2 READ creates no generic request transaction.
+                    // A rejected request leaves no offset for its reply.
+                    if !self.exceeds(r, true, len, negotiated) {
+                        if let Some(handle) = Handle::from_id(r.session, id) {
+                            self.reads.insert(key, (handle, offset));
+                        }
                     }
                 }
             }
             (1, 0x2e, Some(status)) | (2, 8, Some(status)) => {
                 if status == super::smb_status::SMB_NTSTATUS_PENDING { return Ok(true) }
-                let Some((handle, offset)) = self.reads.remove(&key) else { return Ok(true) };
+                let request = self.reads.remove(&key);
                 if r.version == 2 && status == super::smb_status::SMB_NTSTATUS_END_OF_FILE {
-                    if let Some(file) = self.transfers.get_mut(&(handle, true)) {
+                    if let Some(file) = request.and_then(|(handle, _)| self.transfers.get_mut(&(handle, true))) {
                         file.closed = true;
                         file.tx["status"] = json!("STATUS_END_OF_FILE");
                         file.tx["status_code"] = json!(format!("0x{status:x}"));
-                        file.observe(packet);
+                        file.observe(packet)?;
                     }
                 }
-                if status != 0 { return Ok(true) }
+                if status != 0 && !(r.version == 2 && status == super::smb_status::SMB_NTSTATUS_BUFFER_OVERFLOW) {
+                    return Ok(true)
+                }
                 let res = if r.version == 1 {
                     parse_smb_read_andx_response_record(r.data).ok().map(|(_, c)| (c.data, c.len))
                 } else {
@@ -773,7 +852,7 @@ impl Files {
                 if let Some((bytes, len)) = res {
                     if self.exceeds(r, true, len, negotiated) || len as usize > bytes.len() {
                         packet.state_event = Some("read_response_too_large");
-                    } else {
+                    } else if let Some((handle, offset)) = request {
                         self.data(r, packet, dialect, handle, (offset, len as usize), bytes)?;
                     }
                 }
@@ -803,6 +882,17 @@ impl Files {
         Ok(!(r.version == 1 && matches!(r.command, 0x0b | 0x2c)))
     }
 
+    // File logging on the first timeout packet precedes alerts on
+    // the peer. Leave the SMB transaction for the final logger pass.
+    pub fn finish_writes(&mut self, packet: &mut Inspection<'_, impl Sink>) -> io::Result<()> {
+        self.check_queue(false, packet)?;
+        for file in self.completed.iter_mut().chain(self.transfers.values_mut()).filter(|f| !f.read) {
+            file.flush_limits(packet)?;
+            file.inspect(packet, true)?;
+        }
+        Ok(())
+    }
+
     pub fn inspect(&mut self, packet: &mut Inspection<'_, impl Sink>) -> io::Result<()> {
         // The final ACK after both FINs flushes pending file transactions
         // even when no SMB CLOSE made it into the capture. If a
@@ -827,7 +917,11 @@ impl Files {
         }
         self.completed = pending;
         for transfer in self.transfers.values_mut() {
+            // A passive ACK can inspect a file without adding bytes.
+            // A pure inline ACK does not enter file inspection.
+            transfer.active[usize::from(packet.reverse)] = false;
             if finish || transfer.read == packet.reverse {
+                if finish { transfer.flush_limits(packet)?; }
                 transfer.inspect(packet, finish)?;
                 if finish {
                     packet.output.smb(Event { flow: packet.flow, number: packet.number, reverse: transfer.read,
@@ -866,7 +960,7 @@ mod tests {
     #[test]
     fn test_smb1_pipe_records_arm_no_promise() {
         let mut files = Files::new(Settings::load(&BTreeMap::new()).unwrap(), Budget::default());
-        let mut packet = Inspection { state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(), counts: &mut Stats::default(),
+        let mut packet = Inspection { history: Default::default(), state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(), counts: &mut Stats::default(),
             output: &mut Alerts::default(), number: None, reverse: false };
         let body = hex::decode(WRITE_ANDX_BLOB).unwrap();
         let (_, w) = parse_smb1_write_andx_request_record(&body, SMB1_HEADER_SIZE).unwrap();
@@ -894,7 +988,7 @@ mod tests {
     #[test]
     fn split_write_stops_before_the_next_header() {
         let mut files = Files::new(Settings::load(&BTreeMap::new()).unwrap(), Budget::default());
-        let mut packet = Inspection { state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(),
+        let mut packet = Inspection { history: Default::default(), state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(),
             counts: &mut Stats::default(), output: &mut Alerts::default(), number: None, reverse: false };
         let guid = [1; 16];
         let handle = Handle::from_id(1, &guid).unwrap();
@@ -915,7 +1009,7 @@ mod tests {
             let mut files = Files::new(Settings::load(&BTreeMap::new()).unwrap(), Budget::default());
             files.settings.limits[1].queue.bytes = max_bytes;
             files.settings.limits[1].queue.chunks = 1;
-            let mut packet = Inspection { state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(),
+            let mut packet = Inspection { history: Default::default(), state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(),
                 counts: &mut Stats::default(), output: &mut Alerts::default(), number: Some(3), reverse: false };
             let handle = Handle::from_id(1, &[1, 0]).unwrap();
             let mut body = vec![0; 27];
@@ -933,7 +1027,9 @@ mod tests {
                 assert!(tail.is_none());
                 assert!(files.progress[1].is_none());
                 let file = &files.transfers[&(handle, true)];
-                assert_eq!(file.event, Some("read_queue_size_exceeded"));
+                let mut expected = crate::smb::events::Set::default();
+                expected.insert("read_queue_size_exceeded").unwrap();
+                assert!(expected.matches(file.event.unwrap()));
                 assert!(!file.chunks.incomplete());
                 continue
             }
@@ -956,7 +1052,7 @@ mod tests {
     #[test]
     fn missing_read_request_skips_only_the_declared_tail() {
         let mut files = Files::new(Settings::load(&BTreeMap::new()).unwrap(), Budget::default());
-        let mut packet = Inspection { state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(),
+        let mut packet = Inspection { history: Default::default(), state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(),
             counts: &mut Stats::default(), output: &mut Alerts::default(), number: None, reverse: true };
         let mut body = vec![0; 16];
         body[4..8].copy_from_slice(&10u32.to_le_bytes());
@@ -976,7 +1072,7 @@ mod tests {
     fn interrupted_read_keeps_only_the_declared_gap() {
         for closed in [false, true] {
             let mut files = Files::new(Settings::load(&BTreeMap::new()).unwrap(), Budget::default());
-            let mut packet = Inspection { state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(),
+            let mut packet = Inspection { history: Default::default(), state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(),
                 counts: &mut Stats::default(), output: &mut Alerts::default(), number: None, reverse: false };
             let handle = Handle::from_id(1, &[1; 16]).unwrap();
             let mut body = vec![0; 16];
@@ -1002,7 +1098,7 @@ mod tests {
     #[test]
     fn test_smb2_write_rejected_partial_arms_no_promise() {
         let mut files = Files::new(Settings::load(&BTreeMap::new()).unwrap(), Budget::default());
-        let mut packet = Inspection { state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(), counts: &mut Stats::default(),
+        let mut packet = Inspection { history: Default::default(), state_event: None, hooks: None, flow: &mut tcp_flow(445), rules: Default::default(), counts: &mut Stats::default(),
             output: &mut Alerts::default(), number: None, reverse: false };
         let mut guid = [0; 16];
         guid[..4].copy_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd]);

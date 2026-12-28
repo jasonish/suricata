@@ -5717,3 +5717,21 @@ separately on a clean build.
   also passed 878 SV checks across 34 groups before the additional
   unknown packet event diagnostics. Use the dedicated checks for
   analysis, requires, event-rules and anomaly. See target/regroup2825.log.
+
+### Associate SMB events with live transactions · 2026-12-28
+
+- The optimized Linux tree v2834 on 1699232e2e paired with the C
+  release reference and SV 4419875ec matched 250 checks. Forty
+  synthetic SMB1 connections vary MID, batch boundaries, ACKs and
+  orderly or incomplete close. Three existing SMB2 captures use
+  eight independent read/write limits and five rule configurations
+  in passive and simulated IPS modes. The one-day idle timeouts keep
+  background traffic until shutdown. The comparator preserves flow
+  reasons, timestamps, transaction IDs, anomaly order, per-direction
+  alerts, file details and the application and worker counters.
+- 49 SMB SV cases passed. The 27 transaction and 12 chained SMB1
+  pairs matched including 37,379 SMB records and 751 file records.
+  The full-record application check matched 49,070 records in 260
+  pairs with two variable flow retirements. Event declarations now
+  cover 3,820 cases. All 5,176 tests including 4,390 engine tests
+  and all-target Clippy passed. See target/smbwide2834-*.log.

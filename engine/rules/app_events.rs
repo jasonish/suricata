@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, VecDeque};
 pub(super) struct Events {
     pub first: Option<usize>,
     pub tests: VecDeque<(usize, Option<Condition>)>,
-    pub smb: Option<String>,
+    pub smb: Option<crate::smb::events::Set>,
 }
 
 fn invalid(message: impl Into<String>) -> anyhow::Error {
@@ -93,9 +93,7 @@ pub(super) fn resolve(parsed: &mut Header, header: &str, name: &str, options: &s
             format!("app-layer-event keyword's protocol \"{prefix}\" doesn't have event \"{suffix}\" registered"));
         if protocol != "file" && modes[usize::from(tcp)] != ParserMode::Parse { return Err(missing()) }
         let test = if protocol == "smb" {
-            if !smb_event(suffix) { return Err(missing()) }
-            ensure!(events.smb.is_none(), "multiple SMB events");
-            events.smb = Some(suffix.to_owned());
+            events.smb.get_or_insert_default().insert(suffix).ok_or_else(missing)?;
             None
         } else if protocol == "file" && file_event(suffix) {
             return Err(content::invalid("detect-parse", "invalid alproto 0"))
@@ -137,17 +135,6 @@ fn file_event(name: &str) -> bool {
         "Z_UNKNOWN_ERROR" | "LZMA_IO_ERROR" | "LZMA_HEADER_TOO_SHORT_ERROR" |
         "LZMA_DECODER_ERROR" | "LZMA_MEMLIMIT_ERROR" | "LZMA_XZ_ERROR" |
         "LZMA_UNKNOWN_ERROR" | "TOO_MANY_BUFFERS" | "POST_MATCH_QUEUE_FAILED")
-}
-
-fn smb_event(name: &str) -> bool {
-    matches!(name, "file_overlap" | "truncated_file_data" | "record_overflow" |
-        "write_queue_cnt_exceeded" | "write_queue_size_exceeded" | "read_queue_cnt_exceeded" |
-        "read_queue_size_exceeded" | "write_request_too_large" | "read_request_too_large" |
-        "read_response_too_large" | "too_many_transactions" | "unusual_ntlmssp_order" |
-        "negotiate_max_read_size_too_large" | "negotiate_max_write_size_too_large" |
-        "internal_error" | "malformed_data" | "malformed_ntlmssp_request" |
-        "malformed_ntlmssp_response" | "duplicate_negotiate" |
-        "negotiate_malformed_dialects" | "response_to_server" | "request_to_client")
 }
 
 fn smtp_event(name: &str) -> Option<Condition> {

@@ -6,6 +6,7 @@ mod cache;
 #[path = "../rust/src/smb/dcerpc_records.rs"]
 mod dcerpc_records;
 pub use chunks::{Budget, Settings};
+pub(crate) mod events;
 mod files;
 mod hooks;
 mod pipes;
@@ -128,6 +129,7 @@ struct Gap {
 
 pub struct State {
     max_tx: usize,
+    history: events::History,
     hooks: Option<Box<hooks::Hooks>>,
     pub(crate) stopped: bool,
     expired_request: bool,
@@ -152,11 +154,12 @@ pub struct State {
     // A DCE/RPC pipe response parsed on the client's ACK remains
     // eligible for events through the server's next inspection pass.
     completed_pipe: Option<Value>,
-    // Hold the last reply through packet inspection only when the
-    // optional packet logger can still reference the transaction.
+    // The latest reply can receive a state event through the next
+    // peer inspection. Packet guessing uses it only when enabled.
     guess_tx: bool,
     completed: Option<Value>,
     reply_pending: bool,
+    updated: [bool; 2],
     delivered_reply: bool,
     final_inspection: crate::rules::FinalInspection,
     pending: BTreeMap<(u64, u16), (u8, Value)>,
@@ -500,7 +503,7 @@ impl Record<'_> {
 impl State {
     pub(crate) fn guess(&self) -> Option<&Value> {
         let mut pending = self.pending.values().map(|(_, tx)| tx).chain(&self.outstanding);
-        let tx = pending.next().or(self.completed.as_ref())?;
+        let tx = pending.next().or(self.completed.as_ref().filter(|_| self.guess_tx))?;
         pending.next().is_none().then_some(tx)
     }
 
@@ -515,7 +518,7 @@ impl State {
     }
 
     pub(crate) fn unfinished(&self, dir: usize) -> bool {
-        if self.files.unfinished() || self.final_inspection.pending(dir) { return true }
+        if self.files.unfinished() || self.final_inspection.pending(dir) || self.history.pending(dir) { return true }
         // Outstanding requests (including named pipe calls) can wait
         // for a response after their request cursor advanced.
         if dir == 0 && self.inspect_request {
@@ -527,6 +530,7 @@ impl State {
 
     fn new(settings: Settings, budget: Budget, log_frames: bool, inline: bool, rules: Selection<'_>) -> Self {
         Self {
+            history: Default::default(),
             max_tx: settings.max_tx, stopped: false, expired_request: false,
             hooks: hooks::Hooks::new(rules, settings.max_tx),
             frames: frames::Frames::new(log_frames, inline, rules), gaps: Default::default(), last_ack: [None; 2],
@@ -534,7 +538,7 @@ impl State {
             file_tail: [None, None], last_version: 0,
             files: files::Files::new(settings, budget),
             inspected: Default::default(), pipes: pipes::Pipes::new(settings), negotiated: None,
-            outstanding: Vec::new(), completed_pipe: None, inspect_request: false, guess_tx: false, completed: None, reply_pending: false, delivered_reply: false, final_inspection: Default::default(), pending: Default::default(), dialect: None,
+            outstanding: Vec::new(), completed_pipe: None, inspect_request: false, guess_tx: false, completed: None, reply_pending: false, updated: [false; 2], delivered_reply: false, final_inspection: Default::default(), pending: Default::default(), dialect: None,
         }
     }
 
@@ -632,7 +636,7 @@ impl State {
 
     fn report_event(&mut self, packet: &mut files::Inspection<'_, impl Sink>, version: u8) -> io::Result<()> {
         self.files.report(packet, version, self.pending.values().map(|(_, tx)| tx)
-            .chain(&self.outstanding).chain(self.pipes.transactions()).chain(&self.completed_pipe))
+            .chain(&self.outstanding).chain(self.pipes.transactions()).chain(&self.completed_pipe).chain(&self.completed))
     }
 
     // A fatal record ends both parsers. Release the unfinished
@@ -683,6 +687,14 @@ impl State {
         Ok(false)
     }
 
+    fn deliver_events(&mut self, packet: &mut files::Inspection<'_, impl Sink>) -> io::Result<()> {
+        let dir = usize::from(packet.reverse);
+        for item in self.history.collect(dir, packet.flow.transactions, packet.number.is_none()) {
+            packet.inspect_events(item.version, &item.tx, item.update, item.file.as_ref())?;
+        }
+        Ok(())
+    }
+
     fn transaction(&mut self, dir: usize, r: &Record, packet: &mut files::Inspection<'_, impl Sink>) -> io::Result<()> {
         if self.inspect_pipe(r, packet)? { return Ok(()) }
         let handled = self.files.record(r, packet, self.dialect.as_deref(), self.negotiated)?;
@@ -709,10 +721,18 @@ impl State {
             }
             return Ok(())
         }
+        if (r.version, r.command, r.status) == (1, 0x72, None) {
+            // SMB1 allows a single live negotiate transaction per
+            // connection, even if a second request uses a new MID.
+            if let Some((_, (_, tx))) = self.pending.iter().find(|((_, command), _)| *command == 0x72) {
+                return packet.schedule(1, tx, &["duplicate_negotiate"], events::Origin::Transaction)
+            }
+        }
         let repeated = self.pending.get(&(r.message, r.command)).is_some_and(|(_, tx)| tx.get("status").is_some());
         let Some((version, tx)) = self.update(r, packet.flow) else { return Ok(()) };
         if r.version == 2 && r.command == 0 && r.status == Some(0) {
-            self.files.negotiated(&tx, packet)?;
+            let names = self.files.negotiated(&tx);
+            packet.schedule(2, &tx, &names, events::Origin::Transaction)?;
         }
         if (dir == 1) != r.status.is_some() {
             let event = if dir == 1 { "request_to_client" } else { "response_to_server" };
@@ -730,6 +750,7 @@ impl State {
             packet.anomaly(version, &tx, "unusual_ntlmssp_order")?;
         }
         let id = tx["id"].as_u64().unwrap();
+        if r.status.is_some() { packet.history.response(&tx); }
         packet.observe(version, &tx);
         for (_, rule) in packet.rules.smb() {
             if rule.hook().is_some() || self.inspected.remove(&(id, rule.gid, rule.sid)) || repeated ||
@@ -743,7 +764,7 @@ impl State {
             packet.output.smb(Event { file: None, flow: packet.flow, number: packet.number,
                 reverse: packet.reverse, tx: &tx, rule: None })?;
             if r.status.is_some() && packet.number.is_some() { self.delivered_reply = true; }
-            if self.guess_tx { self.completed = Some(tx); }
+            self.completed = Some(tx);
         } else if r.status.is_none() && self.pending.contains_key(&(r.message, r.command)) {
             self.outstanding.push(tx);
         } else {
@@ -966,7 +987,8 @@ impl State {
         let shared = flow.raw.take_if(|raw| stream.inline_source(Some(raw), dir).is_some());
         let source = stream.inline_source(shared.as_deref(), dir);
         let mut hooks = self.hooks.take();
-        let mut packet = files::Inspection { state_event: None, flow, rules, counts, output, number, reverse, hooks: hooks.as_deref_mut() };
+        let mut packet = files::Inspection { history: std::mem::take(&mut self.history), state_event: None,
+            flow, rules, counts, output, number, reverse, hooks: hooks.as_deref_mut() };
         loop {
             let offset = stream.consumed;
             let mut result = Ok(());
@@ -1047,6 +1069,7 @@ impl State {
         }
         if shared.is_some() { packet.flow.raw = shared; }
         packet.flow.streams[dir] = Some(stream);
+        self.history = packet.history;
         self.hooks = hooks;
         Ok(())
     }
@@ -1085,7 +1108,7 @@ pub fn inspect_pending(flow: &mut Flow, reverse: bool, rules: Selection<'_>, cou
         output: &mut impl Sink) -> io::Result<()> {
     let Some(mut state) = flow.smb.take() else { return Ok(()) };
     let number = Some(counts.packets);
-    let result = state.inspect_pending(&mut files::Inspection { state_event: None, flow, rules, counts,
+    let result = state.inspect_pending(&mut files::Inspection { history: Default::default(), state_event: None, flow, rules, counts,
         output, number, reverse, hooks: None }, false);
     flow.smb = Some(state);
     result
@@ -1145,6 +1168,8 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
         frames.extend_previews(dir, stream.consumed, stream.pending());
     }
     let number = Some(counts.packets);
+    let cleanup = std::mem::take(&mut state.updated[dir]);
+    let before = state.delivered;
     // An accepted reset delivers the sender's remaining bytes.
     // Its ACK does not release a new response on the opposite side.
     if replay.inline || flow.session.asynchronous || p.header[13] & 4 != 0 {
@@ -1182,17 +1207,29 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
     }
     state.pipes.inspect_pending(flow, reverse, rules.rules, counts, output)?;
     let closed = p.header[13] & 4 != 0 || (flow.state() == "closed" && p.header[13] & 0x17 == 0x10);
-    let mut packet = files::Inspection { state_event: None, flow, rules, counts, output, number, reverse, hooks: None };
+    let mut packet = files::Inspection { history: Default::default(), state_event: None, flow, rules, counts, output, number, reverse, hooks: None };
+    if !replay.inline || !p.payload.is_empty() {
+        state.deliver_events(&mut packet)?;
+    }
     state.inspect_pending(&mut packet, closed)?;
     // A pure inline ACK does not deliver an app update. A READ
     // closed by a client request still awaits a server inspection.
     if !replay.inline || !p.payload.is_empty() || packet.flow.parser_failed {
+        packet.history = std::mem::take(&mut state.history);
         state.files.inspect(&mut packet)?;
+        state.history = packet.history;
     }
     if reverse { state.completed_pipe = None; }
+    state.history.retain(state.pending.values().map(|(_, tx)| tx).chain(&state.outstanding)
+        .chain(state.pipes.transactions()).chain(&state.completed_pipe).chain(state.files.transactions()));
     // A passive ACK can complete a reply before the next packet
     // to the client. Keep its metadata for the response inspection.
-    state.reply_pending = !replay.inline && !reverse && state.completed.is_some();
+    // Opposing ACK delivery schedules cleanup on the next packet
+    // in each direction. Until cleanup a state event can still refer
+    // to the last response, even without a peer signature group.
+    if !replay.inline && before != state.delivered { state.updated = [true; 2]; }
+    state.reply_pending = !replay.inline && !reverse && state.completed.is_some() &&
+        (!cleanup || rules.tcp_group(packet.flow.ports[1], true));
     // Keep the inspection cursor even when no alerts requested a
     // copy of the completed transaction for metadata.
     if !replay.inline && !reverse && state.delivered_reply {
@@ -1210,18 +1247,25 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
     }
     for dir in 0..2 {
         state.inspect(flow, (dir, None), rules, counts, output, None)?;
-        if let Some(hooks) = &mut state.hooks {
-            hooks.inspect(&mut files::Inspection { state_event: None, flow, rules, counts, output,
-                number: None, reverse: dir == 1, hooks: None })?;
+        let mut packet = files::Inspection { history: Default::default(), state_event: None, flow, rules, counts,
+            output, number: None, reverse: dir == 1, hooks: None };
+        state.deliver_events(&mut packet)?;
+        if let Some(hooks) = &mut state.hooks { hooks.inspect(&mut packet)?; }
+        if dir == 0 {
+            packet.history = std::mem::take(&mut state.history);
+            state.files.finish_writes(&mut packet)?;
+            state.history = packet.history;
+            output.complete_packet()?;
         }
     }
     state.pipes.inspect_responses(flow, None, rules.rules, counts, output)?;
-    let mut packet = files::Inspection { state_event: None, flow, rules, counts, output, number: None, reverse: false, hooks: None };
+    let mut packet = files::Inspection { history: Default::default(), state_event: None, flow, rules, counts, output, number: None, reverse: false, hooks: None };
     if let Some(frames) = &mut state.frames {
         frames.flush(0, &mut packet, true, state.stopped)?;
         packet.output.complete_packet()?;
         frames.flush(1, &mut packet, true, state.stopped)?;
     }
+    packet.history = std::mem::take(&mut state.history);
     state.files.inspect(&mut packet)?;
     state.outstanding.extend(std::mem::take(&mut state.pending).into_values().map(|(_, tx)| tx));
     state.pipes.finish(&mut state.outstanding);

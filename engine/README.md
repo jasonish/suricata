@@ -2496,6 +2496,21 @@ on synthetic timeout records. Replays with the TCP timeout set to one day
 compare both fields exactly. The existing SMB comparator also reads stored
 object bytes and checks their digests.
 
+SMB event conditions on one rule all refer to the same transaction.
+Repeated SMB1 negotiations update the live negotiation even if the
+multiplex ID changes. SMB2 READ requests that exceed a size limit leave
+no offset entry. A later response is checked against the limit before
+offset lookup. A state event belongs to the newest live transaction
+and can reach inspection on a later update or in the peer direction.
+File details accompany the alert only in the transfer direction.
+
+check_smb_events.py exercises duplicate negotiations in 40 flows and
+eight read/write limit combinations on three SV captures. Compare
+complete records, including per-flow order and file and transaction
+associations, and the same counters as check_application_records.py.
+Use one-day idle timeouts for the focused runs. Background ICMP traffic
+in the SMB2 capture can otherwise expire during replay.
+
 ### Flow scheduling, packet candidates and EVE allocation
 
 On the usual path a flow with sufficient spare capacity needs only the

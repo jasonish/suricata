@@ -20,7 +20,7 @@ fn transaction_cleanup() {
         for &id in ids {
             bytes[28] = id;
             counts.packets += 1;
-            let mut packet = files::Inspection { state_event: None, hooks: None, flow: &mut flow, rules: Default::default(), output: &mut output,
+            let mut packet = files::Inspection { history: Default::default(), state_event: None, hooks: None, flow: &mut flow, rules: Default::default(), output: &mut output,
                 number: Some(counts.packets), counts: &mut counts, reverse: dir == 1 };
             let consumed = state.consume(dir, offsets[dir], &bytes, &mut packet).unwrap();
             assert_eq!(consumed, bytes.len());
@@ -45,7 +45,7 @@ fn response_gap_retires_only_older_requests() {
     let mut flow = crate::legacy::established_tcp(445);
     let mut state = State::new(Settings::load(&Default::default()).unwrap(), Budget::default(), false, false, Default::default());
     let mut output = crate::legacy::Alerts::default();
-    let mut packet = files::Inspection { state_event: None, hooks: None, flow: &mut flow, rules: Default::default(),
+    let mut packet = files::Inspection { history: Default::default(), state_event: None, hooks: None, flow: &mut flow, rules: Default::default(),
         output: &mut output, number: None, counts: &mut Stats::default(), reverse: false };
     let mut offset = 0;
     let mut bytes = hex::decode(REQUEST).unwrap();
