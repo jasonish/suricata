@@ -199,6 +199,7 @@ pub struct State {
     retired: Option<(usize, Box<Transaction>)>,
     next: u64,
     logged: u64,
+    deferred: Option<(usize, bool)>,
     frame_kinds: [bool; 3],
     log_frames: bool,
     reserve_stream: bool,
@@ -212,7 +213,7 @@ impl State {
         Self { settings, sides: Default::default(), pending: Default::default(), next: 0, logged: 0,
             frame_kinds: [true; 3], log_frames: false, reserve_stream: false,
             pending_inspection: [false; 2], seen: [false; 2],
-            stopped: settings.detect_only, previous, http_count: 0, retired: None }
+            stopped: settings.detect_only, previous, http_count: 0, retired: None, deferred: None }
     }
 
     pub(crate) fn guess(&self, id: u64) -> Option<(usize, &Transaction)> {
@@ -337,8 +338,21 @@ impl State {
             }
             if delivery.is_none() && dir == 0 { output.complete_packet()?; }
         }
+        // A raw stream match on this packet may still disable logging
+        // for the first message. Keep the whole batch in parser order.
+        if let Some((dir, ..)) = delivery {
+            if old == 0 && self.next != 0 && rules.iter().any(|r| r.disables_tx_log() && r.stream_width().is_some()) {
+                self.deferred = Some((dir, guess));
+                return Ok(())
+            }
+        }
+        self.log_transactions(flow, number, delivery.map(|(dir, ..)| dir), old, guess, output)
+    }
+
+    fn log_transactions(&mut self, flow: &Flow, number: Option<u64>, side: Option<usize>, old: u64,
+                        guess: bool, output: &mut impl Sink) -> io::Result<()> {
         for (dir, pending) in self.pending.iter_mut().enumerate() {
-            let reverse = delivery.map_or(dir == 1, |(d, ..)| d == 1);
+            let reverse = side.unwrap_or(dir) == 1;
             for tx in pending.iter().filter(|tx| tx.id >= old) {
                 for event in &tx.events {
                     output.anomaly(flow, number, reverse, "websocket", event, tx.id as usize)?;
@@ -347,7 +361,7 @@ impl State {
                     output.websocket(Event { flow, number, reverse, tx: Some(tx), frame: None, rule: None })?;
                 }
             }
-            if delivery.is_none_or(|(d, ..)| d == dir) {
+            if side.is_none_or(|d| d == dir) {
                 if guess { self.retired = pending.pop().map(|tx| (dir, Box::new(tx))); }
                 pending.clear();
             }
@@ -412,6 +426,14 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, replay: &Replay,
         flow.websocket = Some(state);
     }
     Ok(blocked)
+}
+
+pub(crate) fn flush(flow: &mut Flow, number: u64, output: &mut impl Sink) -> io::Result<()> {
+    let Some((dir, guess)) = flow.websocket.as_mut().and_then(|s| s.deferred.take()) else { return Ok(()) };
+    let mut state = flow.websocket.take().unwrap();
+    state.log_transactions(flow, Some(number), Some(dir), 0, guess, output)?;
+    flow.websocket = Some(state);
+    Ok(())
 }
 
 pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {

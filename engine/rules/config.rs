@@ -44,7 +44,7 @@ impl PostMatch {
 
 #[derive(Default)]
 pub(crate) struct Policy {
-    pending: Vec<App>,
+    pub(crate) pending: Vec<App>,
     disabled: Option<App>,
 }
 
@@ -52,12 +52,17 @@ impl Rule {
     pub(crate) fn disables_tx_log(&self) -> bool { self.config == PostMatch::DisableLog }
 
     pub(super) fn preview_log_policy(&self) -> bool {
-        self.disables_tx_log() && self.script.is_none() && self.hosts.is_empty() && self.stream_events.empty() &&
+        self.disables_tx_log() && !self.stream_only() && self.script.is_none() && self.hosts.is_empty() && self.stream_events.empty() &&
             !self.conditions.iter().any(|c| matches!(c, super::Condition::Dataset(_, test) if test.mutable()))
     }
 
     fn log_protocol(&self) -> App {
         if self.header.tls { return App::Tls }
+        if self.header.ftp { return App::Ftp }
+        if self.header.transfer { return App::FtpData }
+        if self.header.ssh { return App::Ssh }
+        if self.header.smtp { return App::Smtp }
+        if self.header.smb { return App::Smb }
         if self.header.http {
             return match self.header.http_version {
                 Some(1) => App::Http,
@@ -88,8 +93,22 @@ impl Flow {
         }
     }
 
+    pub(crate) fn configure_http_flush(&mut self, rules: Selection<'_>) {
+        // The switching packet triggers a detect/log pair with no wire
+        // payload. Its eligible protocol postmatches run on the old parser.
+        for rule in rules.packet_config().filter(|rule| rule.protocol_flush()) {
+            if [false, true].into_iter().any(|side| rule.matches(&self.endpoint_packet(side), Some((self, side)), None)) {
+                self.confirm_config(None);
+                break
+            }
+        }
+    }
+
     pub(crate) fn confirm_config(&mut self, eof: Option<bool>) {
         let app = match self.detection.current() {
+            // The upgrade transaction still belongs to HTTP/1 while
+            // the HTTP/2 preface is pending.
+            App::Http2 if self.http2.as_ref().is_some_and(|h| h.upgrade_pending) => App::Http,
             App::Unknown if eof == Some(true) && self.http.as_ref().is_some_and(|h| h.detected()) => App::Http,
             app => app,
         };

@@ -284,6 +284,10 @@ impl Detection {
         self.current == App::Http && self.expected == App::Websocket
     }
 
+    pub(crate) fn replace_expected(&mut self, next: App) -> App {
+        std::mem::replace(&mut self.expected, next)
+    }
+
     pub(crate) fn expect_websocket(&mut self) {
         if self.current == App::Http { self.expected = App::Websocket; }
     }

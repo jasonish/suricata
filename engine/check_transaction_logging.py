@@ -42,6 +42,21 @@ def profiles(proto, hooks):
         yield label, (f"{action} {header} any any -> any any ({condition}"
                       "config: logging disable, type tx, scope tx; sid:1;)\n")
 
+    # Passive ACKs and protocol changes can complete a transaction
+    # before the packet which carries a rule match reaches the logger.
+    for label, header, condition in (
+        ("ts", "tcp", "flow:to_server; dsize:>0;"),
+        ("tc", "tcp", "flow:to_client; dsize:>0;"),
+        ("wire", "tcp-pkt", 'content:"GET ";'),
+        ("raw", "tcp-stream", 'content:"GET ";'),
+        ("http", "http", 'content:"GET ";'),
+        ("select", "ip", "flow:to_server;"),
+        ("udp", "udp", "dsize:>0;"),
+        ("app", proto, "flow:to_server;"),
+    ):
+        yield "payload-" + label, (f"alert {header} any any -> any any ({condition}"
+                                   "config: logging disable, type tx, scope tx; sid:1;)\n")
+
     yield "baseline", ""
     for name in ("alert", "config", "both", "request", "response", "start"):
         selected = hooks

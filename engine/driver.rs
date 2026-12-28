@@ -825,6 +825,7 @@ impl AlertQueue {
     fn emit_app_logs(&mut self, flow: &mut Flow, rules: &[Rule], output: &mut impl Sink, counts: &mut Stats) -> io::Result<()> {
         crate::smb::flush(flow, counts.packets, rules, output)?;
         crate::imap::flush(flow, counts.packets, output)?;
+        crate::websocket::flush(flow, counts.packets, output)?;
         crate::smtp::flush(flow, output)?;
         if let Some(state) = &mut flow.ftp { state.finish_packet(); }
         if std::mem::take(&mut self.log_tls) {
@@ -1166,6 +1167,7 @@ fn drain_timeouts(mut next: impl FnMut() -> io::Result<Option<Flow>>, cursor: Op
 
 #[allow(clippy::too_many_arguments)]
 fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option<&crate::firewall::Firewall>, hosts: &mut crate::hostbits::Table, compiled: &crate::rules::Compiled, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    flow.clear_config();
     counts.retired.start(&flow, counts.ips);
     if let Some(history) = &mut flow.payloads { history.retire(); }
     flow.app_alerts = Default::default();
@@ -1205,11 +1207,11 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         flow.http.as_ref().is_some_and(|http| !http.detected());
     let stopped = flow.action == Some(Action::Drop) || flow.firewall.blocked || flow.bypassed;
     // A reset before the first command or RPC fragment is parsed
-    // leaves the peer unresolved. A pending raw SMTP request gets
-    // another delivery at EOF and can complete detection there.
-    let reset_smtp = flow.smtp.is_some() && !flow.raw.as_ref().is_some_and(|s| s.pending(0));
+    // leaves the peer unresolved. A pending raw request gets another
+    // delivery at EOF and can complete FTP or SMTP detection there.
+    let pending_request = flow.raw.as_ref().is_some_and(|s| s.pending(0));
     let reset_command = flow.transactions == 0 &&
-        ((flow.ftp.is_some() || reset_smtp) && flow.flags[1] & 4 != 0 ||
+        ((flow.ftp.is_some() || flow.smtp.is_some()) && !pending_request && flow.flags[1] & 4 != 0 ||
          flow.dcerpc.as_ref().is_some_and(|s| s.partial_first_request()) &&
             flow.flags[0] & 4 != 0 && !flow.detection.side_complete(1));
     let mut timeout_packets = [false; 2];

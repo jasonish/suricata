@@ -2270,6 +2270,19 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             if replay.log_frames && (websocket.is_some() || upgraded.is_some()) {
                 state.upgrade_frames(flow, output)?;
             }
+            flow.configure_http_flush(rules);
+            if flow.raw.is_some() && rules.rules.iter().any(|r| r.disables_tx_log() && r.stream_width().is_some()) {
+                // Acknowledged request bytes can select a logging policy
+                // on the retiring HTTP transaction. Preserve the expected
+                // protocol on any stream alerts from that inspection.
+                let next = if websocket.is_some() { App::Websocket }
+                    else if upgraded.is_some() { App::Http2 } else { App::Unknown };
+                let expected = flow.detection.replace_expected(next);
+                let flush = [false, true].into_iter().try_for_each(|dir|
+                    crate::stream::protocol_flush(flow, dir, rules, counts, output));
+                flow.detection.replace_expected(expected);
+                flush?;
+            }
             flow.protocol_switching = connected || upgraded.is_some();
             if connected && !final_connect { state.deliver_frames(flow, 0, None, rules, counts, output)?; }
             state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;

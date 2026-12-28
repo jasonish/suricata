@@ -118,6 +118,7 @@ pub(crate) struct State {
     log_frames: bool,
     pub history: [Vec<u8>; 2],
     pub retained: [usize; 2],
+    first_query: Option<u16>,
     config: Option<Box<LogConfig>>,
 }
 
@@ -324,12 +325,21 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
             }
         }
     }
+    // A response packet may match before passive reassembly delivers
+    // its bytes on the peer ACK. Keep the wire ID of transaction zero
+    // until its response has arrived, without retaining the message.
     for (id, message) in &messages {
-        if !flow.log_tx(crate::app_proto::App::dns(kind), *id) {
-            disabled.insert(*id);
-            if kind == Kind::Dns && message.header.flags & 0x8000 == 0 {
-                state.config.get_or_insert_with(Default::default).add(message.header.tx_id);
-            }
+        if kind != Kind::Dns { continue }
+        if *id == 0 && message.header.flags & 0x8000 == 0 {
+            state.first_query = Some(message.header.tx_id);
+        } else if message.header.flags & 0x8000 != 0 && state.first_query == Some(message.header.tx_id) {
+            state.first_query = None;
+        }
+    }
+    if !flow.log_tx(app, 0) {
+        disabled.insert(0);
+        if let Some(id) = state.first_query.take() {
+            state.config.get_or_insert_with(Default::default).add(id);
         }
     }
     let ready = if passive { &mut inspect } else { &mut messages };

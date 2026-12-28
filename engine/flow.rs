@@ -568,7 +568,13 @@ impl Flow {
         let alerts = std::mem::take(&mut self.app_alerts);
         let action = self.packet_action.take();
         let switching = std::mem::replace(&mut self.protocol_switching, true);
+        // The synthetic packets run before the current wire signature.
+        // Preserve confirmed postmatches but isolate wire predicates.
+        let pending = self.packet_policy.as_mut().map(|p| std::mem::take(&mut p.pending));
         let result = inspect(self);
+        if let (Some(policy), Some(saved)) = (&mut self.packet_policy, pending) {
+            policy.pending = saved;
+        }
         self.protocol_switching = switching;
         self.packet_action = action;
         self.app_alerts = alerts;

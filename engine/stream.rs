@@ -1041,6 +1041,9 @@ impl RawView<'_> {
                 if rule.script.as_ref().is_some_and(|s| !s.matches_with_bytes(rule, Some(flow), crate::lua::Event::Stream, Some(&values))) { continue }
                 // Extract from the block that actually matched. A later
                 // ACK may carry no packet payload of its own.
+                if rule.disables_tx_log() {
+                    flow.confirm_config(trigger.is_none().then_some(dir == 1));
+                }
                 rule.capture_packet(Some(&mut flow.vars), bytes, &mut packet);
                 matched.push(index);
                 // Raw stream matches can be exposed by a later ACK.
