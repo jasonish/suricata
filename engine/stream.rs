@@ -1242,6 +1242,7 @@ pub struct Inspection {
     wire_ready: bool,
     raw_group: [bool; 2],
     mask_done: [bool; 2],
+    pending_at_depth: [bool; 2],
     pub(crate) size_visible: bool,
     sides: [Window; 2],
     syn: [Option<u32>; 2],
@@ -1260,6 +1261,7 @@ impl Inspection {
         self.triggered.swap(0, 1);
         self.raw_group.swap(0, 1);
         self.mask_done.swap(0, 1);
+        self.pending_at_depth.swap(0, 1);
     }
 
     pub(crate) fn inspected(&self, dir: usize) -> usize {
@@ -1275,9 +1277,13 @@ impl Inspection {
     pub(crate) fn awaiting_edge(&self, flow: &Flow, dir: usize) -> bool {
         self.raw_group[dir] && flow.progress[dir].isn().is_some_and(|n| n != u32::MAX) &&
             (flow.progress[dir].stored_end.is_none() || flow.tcp_state == "syn_sent" ||
-                !self.inline && flow.progress[dir].at_depth() &&
-                    flow.progress[dir].stored_end.zip(flow.progress[dir].isn()).is_some_and(|(end, base)|
-                        end.wrapping_sub(base.wrapping_add(1)) as usize > self.inspected(dir)))
+                self.pending_at_depth[dir])
+    }
+
+    // A later ACK cannot inspect bytes released on reaching depth.
+    // Preserve the outstanding work for the final worker delivery.
+    fn retire_depth(&mut self, dir: usize) {
+        self.pending_at_depth[dir] |= self.pending(dir);
     }
 
     pub fn pending(&self, dir: usize) -> bool {
@@ -1350,6 +1356,7 @@ impl Inspection {
             wire_ready: false,
             raw_group: [false; 2],
             mask_done: [false; 2],
+            pending_at_depth: [false; 2],
             size_visible: false,
             matched: Vec::new(),
             delivered: false,
@@ -1750,6 +1757,28 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn depth_retirement_preserves_only_uninspected_bytes() {
+        let budget = Budget::new(4, 64);
+        let mut flow = crate::legacy::established_tcp(8080);
+        let start = flow.progress[0].isn().unwrap().wrapping_add(1);
+        flow.progress[0].retained(start, 3);
+        let next = start.wrapping_add(3);
+        assert!(flow.progress[0].crosses_depth(next, 2, 4));
+        flow.progress[0].retained(next, 2);
+        assert_eq!(flow.progress[0].stored_end, Some(next));
+        for scanned in [0, 3] {
+            let mut raw = Inspection::new(&budget, false, [4; 2]);
+            raw.raw_group[0] = true;
+            raw.sides[0].stream.push(start, b"abc");
+            raw.sides[0].scanned = scanned;
+            raw.retire_depth(0);
+            raw.sides[0].stream.stop();
+            raw.retire_depth(0);
+            assert_eq!(raw.awaiting_edge(&flow, 0), scanned == 0);
+        }
+    }
 
     #[test]
     fn shared_inline_prefix_survives_retransmission_and_partial_consumption() {

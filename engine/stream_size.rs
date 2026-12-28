@@ -333,6 +333,7 @@ impl Progress {
     }
 
     pub(crate) fn retained(&mut self, seq: u32, len: usize) {
+        if self.reached { return }
         let end = seq.wrapping_add(len as u32);
         if len != 0 && self.stored_end.is_none_or(|prev| end.wrapping_sub(prev) as i32 > 0) {
             self.stored_end = Some(end);

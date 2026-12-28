@@ -632,6 +632,9 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     if discarded || ended {
         if let Some(stream) = &mut flow.streams[dir] { stream.stop(); }
     }
+    if flow.progress[dir].at_depth() && !raw_done {
+        if let Some(raw) = flow.raw.as_mut() { raw.retire_depth(dir); }
+    }
     if flow.session.segments.is_none() || flow.payloads.as_ref().is_some_and(|h| h.holds_reply(dir)) { return }
     // The dropped flow can give back its descriptors on the next
     // packet. Its streaming buffer remains charged until cleanup.

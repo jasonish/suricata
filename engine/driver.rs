@@ -3137,17 +3137,19 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 flow.streams[dir] = Some(stream);
                             }
                         }
-                        flow.progress[dir].retained(seq, packet.payload.len());
-                    }
-                    // Without the peer handshake a non-SYN segment
-                    // in SYN_SENT cannot advance reassembly depth.
-                    if flags & 4 == 0 && (flow.tcp_state != "syn_sent" || flags & 2 != 0) &&
-                            flow.progress[sender].crosses_depth(seq, packet.payload.len(), limit) {
-                        if !inner {
-                            if let Some(log) = output.pcap_log() { log.depth_reached(); }
+                        // Without the peer handshake a non-SYN segment
+                        // in SYN_SENT cannot advance reassembly depth.
+                        if (flow.tcp_state != "syn_sent" || flags & 2 != 0) &&
+                                flow.progress[sender].crosses_depth(seq, packet.payload.len(), limit) {
+                            if !inner {
+                                if let Some(log) = output.pcap_log() { log.depth_reached(); }
+                            }
+                            stream_events.insert(StreamEvents::REASSEMBLY_DEPTH_REACHED);
+                            counts.stream_depth += 1;
                         }
-                        stream_events.insert(StreamEvents::REASSEMBLY_DEPTH_REACHED);
-                        counts.stream_depth += 1;
+                        // Check depth first. A segment crossing the limit
+                        // never enters reassembly, even its leading bytes.
+                        flow.progress[sender].retained(seq, packet.payload.len());
                     }
                 }
                 // Keep EVE up to date before any parser can flush an
