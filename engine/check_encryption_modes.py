@@ -90,6 +90,22 @@ def connect_profiles():
         yield "tls", "bug-2482-01", None, ips, signatures, options
 
 
+def connect_traces():
+    # One input covers protocol handoff, an unresolved response at
+    # shutdown and ACKs inside gaps. Compare packet, frame and stream
+    # logger order with stream rules and with raw inspection disabled.
+    for profile in connect_profiles():
+        _, _, _, inline, signatures, settings = profile
+        if inline:
+            continue
+        if signatures is None and settings == ("stream.reassembly.depth=256",):
+            yield profile
+        if signatures == STREAM and settings in ((), ("app-layer.protocols.tls.enabled=no",),
+                ("stream.reassembly.depth=39",), ("stream.reassembly.depth=256",),
+                ("stream.reassembly.depth=4096",), ("stream.reassembly.depth=8192",)):
+            yield profile
+
+
 def http_profiles(*, rules=False):
     # Probe the same prefixes before and after an HTTP CONNECT. Some
     # handshakes need checksum validation disabled to reach the parser.
@@ -120,6 +136,7 @@ def check(programs):
     batch(programs, root / "CONNECT", connect_profiles(), validate=True)
     batch(programs, root / "CONNECT-frames", connect_profiles(), validate=True,
           frames=True)
+    batch(programs, root / "CONNECT-stream", connect_traces(), validate=True, frames=True, trace=True)
     batch(programs, root / "HTTP-depth", http_profiles(), http=True, validate=True, frames=True)
     batch(programs, root / "HTTP-depth-unchecked", http_profiles(), http=True, frames=True)
     batch(programs, root / "HTTP-frame-rules", http_profiles(rules=True), http=True, frames=True)

@@ -22,7 +22,10 @@ def batch(programs, root, cases, *, validate=False, frames=False, http=False, tr
     settings = CONFIG.replace("ssh, tls]", "ssh, tls, frame]") if frames else CONFIG
     if http:
         settings = settings.replace("ssh, tls", "http, tls")
-    if trace:
+    if trace and frames:
+        # Check the packet loggers together in configuration order.
+        settings = settings.replace("tls, frame]", "tls, frame, {stream: {all: yes}}]")
+    elif trace:
         # Leave application loggers off so they cannot extend the life
         # of an unfinished transaction or alter the TCP timeout trace.
         settings = settings.replace("anomaly, ssh, tls", "{stream: {all: yes}}")
