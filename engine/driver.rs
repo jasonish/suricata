@@ -2475,12 +2475,17 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if flow.bypassed {
                     pending.bypass = true;
-                    if firewall.is_some_and(|fw| fw.has_pre_flow || packet.context.gre.is_some()) {
+                    if flow.firewall.blocked {
+                        counts.firewall.start(counts.packets);
+                        counts.firewall.block("flow_drop");
+                        counts.accepted_bypass += 1;
+                        blocked_frame = true;
+                    } else if firewall.is_some_and(|fw| fw.has_pre_flow || packet.context.gre.is_some()) {
                         counts.firewall.start(counts.packets);
                         counts.accepted_bypass += 1;
                     } else if flow.session.slot.policy == Some(ParserPolicy::Bypass) ||
                             flow.reassembly_error == Some(ParserPolicy::Bypass) ||
-                            flow.app_error == Some(ParserPolicy::Bypass) ||
+                            firewall.is_none() && flow.app_error == Some(ParserPolicy::Bypass) ||
                             flow.midstream == Some(crate::midstream::Policy::Bypass) {
                         counts.accepted_bypass += 1;
                     }
@@ -2677,9 +2682,17 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 match flow.action {
                     // Region and parser failures can stop delivery.
                     // A pass alone still allows transaction logging.
-                    Some(Action::Pass) if (flow.reassembly_error == Some(ParserPolicy::PassFlow) && flow.skip_payload)
-                            || (packet.proto == Protocol::Tcp &&
-                                flow.app_error == Some(ParserPolicy::PassFlow)) => continue,
+                    Some(Action::Pass) if packet.proto == Protocol::Tcp &&
+                            flow.app_error == Some(ParserPolicy::PassFlow) => {
+                        // Pass-flow ends application delivery. The packet
+                        // table is still evaluated on subsequent packets.
+                        if let Some(fw) = firewall {
+                            blocked_frame |= fw.packet(flow, &packet, *reverse, Some(&wire), &mut counts, output)?;
+                            finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
+                        }
+                        continue
+                    }
+                    Some(Action::Pass) if flow.reassembly_error == Some(ParserPolicy::PassFlow) && flow.skip_payload => continue,
                     Some(Action::Drop) if flow.firewall.app_error => {
                         inherited_drop |= child;
                         counts.tunnel_exception_drops += u64::from(child);
@@ -3435,6 +3448,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         // on the very packet which stopped inspection.
                         crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
                         if packet.proto == Protocol::Tcp { flow.detection.account_tcp(&mut counts); }
+                        // Only an exception that drops the flow skips
+                        // firewall inspection of this parser update.
+                        if let Some(fw) = firewall.filter(|_| !flow.firewall.app_error) {
+                            blocked_frame |= (flow.firewall.filter == crate::firewall::Filter::Pending &&
+                                fw.packet(flow, &captured, *reverse, Some(&wire), &mut counts, output)?) ||
+                                fw.application(flow, &captured, *reverse, &mut counts, output)?;
+                        }
                         // The policy can end inspection before detection,
                         // but the parser's completed logs still belong to
                         // this packet, after the verdict.
@@ -3445,11 +3465,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             crate::smtp::inspect_transactions(flow, *reverse, Default::default(), &mut counts, output)?;
                         }
                         alerts.emit_app_logs(flow, &[], output, &mut counts)?;
+                        // A firewall alert can still reference the
+                        // segment that triggered an exception.
+                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         if packet.proto == Protocol::Tcp {
                             crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
                         }
                         blocked_frame |= blocked;
-                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         continue;
                     }
                 }

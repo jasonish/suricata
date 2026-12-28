@@ -3442,7 +3442,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             if let Some(proto) = alert.protocol { event["app_proto"] = json!(proto); }
             if alert.rule.tests_protocol() { alert.flow.detection.metadata(&mut event); }
         }
-        if alert.flow.detection.failed_response() ||
+        if alert.flow.detection.failed_response() || alert.flow.detection.smtp_mismatch() ||
                 alert.flow.smtp.is_some() && alert.flow.detection.failed_request() {
             alert.flow.detection.metadata(&mut event);
         }
@@ -3825,8 +3825,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if flow.reason == "forced" { fields["emergency"] = json!(true); }
         fields["reason"] = json!(flow.reason);
         fields["alerted"] = json!(flow.alerted);
-        if flow.firewall.accepted { fields["action"] = json!("accept"); }
-        if let Some(action) = flow.action { fields["action"] = json!(action.name()); }
+        if flow.firewall.accepted && flow.action != Some(crate::rules::Action::Drop) {
+            fields["action"] = json!("accept");
+        } else if let Some(action) = flow.action { fields["action"] = json!(action.name()); }
         else if flow.passive_drop || flow.http2.as_ref().is_some_and(|s| s.passive_drop) { fields["action"] = json!("drop"); }
         if self.ethernet && flow.macs().is_some() {
             event["ether"] = flow_macs(flow, 0);

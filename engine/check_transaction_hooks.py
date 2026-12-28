@@ -417,10 +417,37 @@ def smtp(programs, root):
     progress_policies(programs, root, "smtp", samples, states)
 
 
+def parser_errors(programs, root):
+    # One packet can carry both a parser exception and a firewall
+    # verdict. Compare the flow action and the two sets of counters.
+    samples = (
+        ("smtp-tls-protodetect/input.pcap", "tls:server_started"),
+        ("dcerpc/dce-gap-handling/input.pcap", "dcerpc:request_started"),
+    )
+    header = "accept:hook ip:all any any -> any any (alert; sid:100;)\n"
+    default = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook"]\n'
+
+    def cases():
+        for sample, hook in samples:
+            yield sample, (header, default)
+            yield sample, (header, default.replace('hook"]', 'hook", "alert"]'))
+            for action in ("accept:hook", "accept:flow", "drop:flow"):
+                yield sample, (header + f"{action} {hook} any any -> any any (alert; sid:101;)\n", default)
+            if hook.startswith("dcerpc:"):
+                yield sample, (header + f"drop:packet {hook} any any -> any any (alert; sid:101;)\n", default)
+
+    for policy in ("ignore", "drop-flow", "pass-flow", "bypass", "drop-packet", "pass-packet"):
+        directory = root / f"exception-{policy}"
+        directory.mkdir()
+        options = ("--set", f"app-layer.error-policy={policy}")
+        check_profiles(programs, directory, cases(), f"{policy} exception", options=options)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    parser_errors(programs, root)
     smtp(programs, root)
     imap(programs, root)
     starttls(programs, root)

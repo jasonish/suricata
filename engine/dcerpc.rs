@@ -346,7 +346,8 @@ impl State {
     pub(crate) fn unfinished(&self, dir: usize) -> bool {
         let pending = |side: usize| self.incomplete_at_close[side] ||
             self.calls.iter().any(|tx| !tx.complete[side] || !tx.stub_inspected[side]);
-        self.pending_inspection || self.final_inspection.pending(dir) || pending(dir) || !self.inspect_independently[dir] && pending(1 - dir)
+        self.pending_inspection || self.final_inspection.pending(dir) || pending(dir) ||
+            !self.inspect_independently[dir] && !(self.firewall && self.stopped) && pending(1 - dir)
     }
 
     pub fn pending(&self, id: u32) -> Option<&Call> {
@@ -629,6 +630,13 @@ impl State {
         Ok(())
     }
 
+    fn report_errors(&mut self, flow: &mut Flow, counts: &mut Stats) {
+        if self.errors == 0 { return }
+        let tcp = flow.proto == Protocol::Tcp;
+        flow.parser_failure(counts, if tcp { "dcerpc_tcp" } else { "dcerpc_udp" });
+        counts.dcerpc_errors[usize::from(tcp)] += std::mem::take(&mut self.errors);
+    }
+
     fn inspect(&mut self, flow: &mut Flow, delivery: (Option<u64>, bool), finish: bool,
                rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         let (number, sender) = delivery;
@@ -637,8 +645,7 @@ impl State {
         // has already visited its own transaction hooks.
         let packet = (!finish).then_some(delivery);
         let protocol = usize::from(flow.proto == Protocol::Tcp);
-        if self.errors != 0 { flow.parser_failure(counts, if protocol == 1 { "dcerpc_tcp" } else { "dcerpc_udp" }); }
-        counts.dcerpc_errors[protocol] += std::mem::take(&mut self.errors);
+        self.report_errors(flow, counts);
         counts.dcerpc_tx[protocol] += self.next.saturating_sub(flow.transactions);
         flow.transactions = self.next;
         let parsed = self.parsed.take();
@@ -840,13 +847,23 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
     let mut updates = state.updates;
     let delivery = updates.packet(dir, state.parsed);
     let reset = tcp && packet.header[13] & 4 != 0;
+    // A confirmed gap can close a response-only call before the
+    // request parser ever sees the matching fragment. Its started
+    // hook is still eligible unless the exception drops the flow.
+    use crate::flow::ParserPolicy;
+    let gap = tcp && state.stopped && flow.gap[dir] && !matches!(counts.app_error_policy,
+        Some(ParserPolicy::DropFlow | ParserPolicy::Reject | ParserPolicy::RejectBoth));
     let ready = |tx: &Call| {
         if !tcp { return tx.dirty[dir] }
         let mut seen = tx.hooks;
         seen.visit(dir, tx.complete[dir], Some(delivery)) ||
-            reset && !tx.complete[dir] && tx.command[dir].is_some()
+            !tx.complete[dir] && (gap || reset && tx.command[dir].is_some())
     };
     if input.firewall.is_some() && state.calls.iter().any(ready) {
+        if gap {
+            state.report_errors(flow, counts);
+            if counts.app_error_policy == Some(ParserPolicy::Bypass) { flow.bypassed = true; }
+        }
         let mut calls = std::mem::take(&mut state.calls);
         for tx in calls.iter_mut().filter(|tx| ready(tx)) {
             tx.resolve_interfaces(&state.contexts);

@@ -489,6 +489,9 @@ impl Flow {
     // to packets which actually failed parser delivery.
     pub(crate) fn parser_failure(&mut self, counts: &mut crate::driver::Stats, proto: &'static str) {
         self.app_error = Some(counts.app_error_policy.unwrap_or(ParserPolicy::Ignore));
+        if counts.ips && self.app_error == Some(ParserPolicy::DropPacket) {
+            counts.firewall.parser_error(counts.packets);
+        }
         if !self.parser_failed && counts.app_error_policy.is_some() {
             *counts.app_errors.entry(proto).or_default() += 1;
         }

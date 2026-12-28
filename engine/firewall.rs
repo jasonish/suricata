@@ -707,7 +707,9 @@ impl Decision<'_> {
                 // EOF decisions apply to the flow summary after pending
                 // transactions have been delivered to the loggers.
                 if !flow.firewall.timeout { flow.action = Some(Action::Drop); }
-            } else { flow.firewall.accepted = true; }
+            } else if !counts.firewall.parser_drop(counts.packets) {
+                flow.firewall.accepted = true;
+            }
         }
         if self.policy.bypass && !packet.is_error() {
             flow.bypassed = true;
@@ -754,6 +756,17 @@ impl Counters {
     // owns the IPS verdict. Do not also charge it as a firewall drop.
     pub fn stream_error(&mut self) {
         self.mark_blocked("stream_error");
+    }
+
+    // Parser and firewall actions share the same wire verdict.
+    // An application error can drop a packet before a later hook
+    // accepts or blocks the flow.
+    pub(crate) fn parser_error(&mut self, number: u64) {
+        if self.frame == Some((number, None)) { self.mark_blocked("app_error"); }
+    }
+
+    fn parser_drop(&self, number: u64) -> bool {
+        self.frame == Some((number, Some("app_error")))
     }
 
     pub fn pre_flow_drop(&self, number: u64) -> bool {
@@ -1629,6 +1642,7 @@ impl Firewall {
             }
             let closed = flow.state() == "closed";
             let state = flow.tls.as_mut().unwrap();
+            if state.smtp_reply && flow.app_error.is_some() && !flow.parser_failed { return Ok(false) }
             // Only the current direction has received EOF. The peer can
             // still be in its data hook until its timeout packet arrives.
             if closed { state.sides[dir].finish(); }

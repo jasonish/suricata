@@ -2,6 +2,7 @@
 //! parser callbacks, then borrow the final packet and flow for the dump.
 use super::{Action, Alert, Flow, Log, Protocol, Rule};
 use crate::app_proto::App;
+use crate::flow::ParserPolicy;
 use crate::decode::Packet;
 use crate::decoder_events::{Event, Wire};
 use crate::variables::PacketVars;
@@ -113,7 +114,10 @@ impl Dump {
             (flow.app_error.is_some() || flow.detection.failed());
         // Inspection uses the mask on the next packet. The debug
         // logger already sees the new flow flags on this packet.
-        let skipped = compressed || encrypted || flow.skip_payload || flow.quic.as_ref().is_some_and(|q| q.skip_payload) ||
+        // A pass or bypass exception stops parser delivery without
+        // setting the payload inspection flag on the flow.
+        let stopped = flow.skip_payload && !matches!(flow.app_error, Some(ParserPolicy::PassFlow | ParserPolicy::Bypass));
+        let skipped = compressed || encrypted || stopped || flow.quic.as_ref().is_some_and(|q| q.skip_payload) ||
             flow.tls.as_ref().is_some_and(|s| s.mask_payload(inspect_encrypted));
         writeln!(self, "FLOW PAYLOAD: {}, APP_LAYER: {}", yes(skipped), yes(disabled))?;
         let id = protocol(match flow.detection.current() {
