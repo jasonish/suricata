@@ -824,7 +824,7 @@ impl Stream {
     pub fn resume_gap(&mut self, ack: u32) -> Option<usize> {
         if !self.bytes.is_empty() || !self.acknowledged_gap(ack) { return None }
         let start = self.consumed;
-        self.promote_after_gap(ack);
+        self.advance_gap(ack);
         let gap = self.consumed - start;
         (gap != 0).then_some(gap as usize)
     }
@@ -850,12 +850,18 @@ impl Stream {
         Some(n as usize)
     }
 
-    fn promote_after_gap(&mut self, ack: u32) {
-        let Some(next) = self.next else { return };
-        let Some((seq, _)) = self.queued.front() else { return };
-        let distance = seq.wrapping_sub(next);
-        if (ack.wrapping_sub(next) as i32) < distance as i32 { return }
-        self.advance_to(self.consumed + self.bytes.len() as u64 + u64::from(distance));
+    // Advance at most to the next queued run. A cumulative ACK may
+    // end inside the gap. Raw inspection releases that prefix while
+    // a parser can require the full gap before calling this method.
+    fn advance_gap(&mut self, ack: u32) -> bool {
+        let Some(next) = self.next else { return false };
+        let Some((seq, _)) = self.queued.front() else { return false };
+        let distance = ack.wrapping_sub(next) as i32;
+        let gap = seq.wrapping_sub(next) as i32;
+        let step = distance.min(gap);
+        if step <= 0 { return false }
+        self.advance_to(self.consumed + self.bytes.len() as u64 + step as u64);
+        true
     }
 
     // Slide across captured data and confirmed gaps using one absolute
@@ -1407,8 +1413,7 @@ impl Inspection {
             let ack = side.ack.unwrap_or_else(|| next.wrapping_add(i32::MAX as u32));
             // An ACK across a hole makes the next run available. Start a
             // new search so no match can cross the missing bytes.
-            if !side.stream.acknowledged_gap(ack) { break }
-            side.stream.promote_after_gap(ack);
+            if !side.stream.advance_gap(ack) { break }
             side.base = side.stream.consumed as usize;
             side.scanned = 0;
             if output.streaming(false) { side.log(flow, dir == 1, false, output)?; }
@@ -2278,6 +2283,26 @@ mod tests {
         assert!(stream.acknowledged_gap(3));
         assert!(!stream.acknowledged_data_after_gap(3));
         assert!(stream.acknowledged_data_after_gap(4));
+    }
+
+    #[test]
+    fn raw_progress_can_stop_inside_a_confirmed_gap() {
+        let mut stream = Budget::default().stream();
+        stream.push(u32::MAX - 5, b"abc");
+        stream.push(4, b"def");
+        assert!(!stream.advance_gap(u32::MAX - 2));
+        assert!(stream.advance_gap(1));
+        assert_eq!(stream.base_seq(), Some(1));
+        assert_eq!(stream.consumed, 7);
+        assert!(stream.pending().is_empty());
+        assert!(!stream.advance_gap(0));
+        assert_eq!(stream.resume_gap(3), None);
+        assert_eq!(stream.queued_end(), Some(7));
+        assert!(stream.advance_gap(6));
+        assert_eq!(stream.consumed, 10);
+        assert_eq!(stream.pending(), b"def");
+        assert_eq!(stream.available(Some(6)), 2);
+        assert!(!stream.advance_gap(20));
     }
 
     #[test]
