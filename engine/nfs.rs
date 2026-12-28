@@ -517,6 +517,9 @@ pub struct State {
     // A partial WRITE tracks file offsets separately from the bytes
     // consumed on the TCP stream, which include RPC and XDR headers.
     partial_write_data: usize,
+    // One inspection request per completed WRITE direction. A file
+    // transaction may stay open long after an individual RPC ends.
+    write_raw: [bool; 2],
     deliveries: [u32; 2],
     pub detected: bool,
     id: u64,
@@ -718,6 +721,7 @@ impl State {
                     if !continuing && file.xid != req.hdr.xid { file.chunks += 1; }
                     if !continuing || add != 0 { file.hooks.update(); }
                     if ahead && write.stable == 2 && file.xid != req.hdr.xid {
+                        self.write_raw[1] |= !file.write_response;
                         file.write_response = true;
                         file.partial_terminal = true;
                         file.last_xid = Some(req.hdr.xid);
@@ -789,6 +793,13 @@ impl State {
                         file.chunks += if split { self.deliveries[0].max(1) } else { 1 };
                         if tx.last {
                             file.last = true;
+                            // NFSv3 signals the request when the final
+                            // continuation arrives. A complete file
+                            // extension signals the reply immediately.
+                            if tx.version == 3 {
+                                if split { self.write_raw[0] = true; }
+                                else { self.write_raw[1] = true; }
+                            }
                             file.write_response |= !split;
                             file.last_xid = Some(tx.xid);
                             file.truncated |= covered || !file.queued.is_empty();
@@ -809,6 +820,7 @@ impl State {
                     tx.truncated = true;
                 }
             }
+            self.write_raw[0] |= tx.version == 3 && tx.last;
             tx.truncated |= tx.last && !tx.queued.is_empty();
         }
         if tx.is_read() && (tx.version != 3 || self.pending.iter().any(|p| p.is_read() &&
@@ -1272,6 +1284,9 @@ impl State {
         };
         let number = wire.map(|w| w.number);
         let tcp = flow.proto == Protocol::Tcp;
+        for (dir, pending) in std::mem::take(&mut self.write_raw).into_iter().enumerate() {
+            if tcp && pending { flow.trigger_raw(dir); }
+        }
         if std::mem::take(&mut self.parser_error) {
             counts.nfs_errors[usize::from(tcp)] += 1;
             flow.parser_failure(counts, if tcp { "nfs_tcp" } else { "nfs_udp" });
@@ -1427,13 +1442,8 @@ impl State {
             }
             let wait_for_file = (tx.read_file_pending && !self.release_reads &&
                 !reverse && number.is_some()) || tx.write_file_pending;
-            // A WRITE uses the file transaction. Intermediate RPC
-            // replies do not close it or trigger response inspection.
-            if self.passive && tx.write() && tx.last && !tx.logged {
-                flow.trigger_raw(0);
-                if !tx.partial_terminal { flow.trigger_raw(1); }
-            }
-            if self.passive && !tx.write() && tx.replied && !tx.logged && (!tx.is_read() || tx.last) {
+            // An intermediate RPC reply cannot close a WRITE file.
+            if tcp && !tx.write() && tx.replied && !tx.logged && (!tx.is_read() || tx.last) {
                 if tx.is_read() && tx.last { flow.trigger_raw(0); }
                 flow.trigger_raw(1);
             }
@@ -2063,6 +2073,27 @@ mod tests {
         assert_eq!(state.pending.len(), 1);
         assert_eq!(state.pending[0].packet_file(), Some([].as_slice()));
         assert!(state.unfinished(0));
+    }
+
+    #[test]
+    fn file_sync_signals_each_raw_direction_once() {
+        let settings = Settings::load(&BTreeMap::new()).unwrap().unwrap();
+        let mut state = State::default();
+        let start = record(&[1, 0, 2, 100003, 3, 7, 0, 0, 0, 0, 4, 42, 0, 0, 4, 0, 4, 99]);
+        assert_eq!(state.feed(0, &start, settings), start.len());
+        assert_eq!(state.write_raw, [false; 2]);
+
+        // The next WRITE extends the open file beyond a gap. Its FILE_SYNC
+        // header ends the response before the request data is complete.
+        let mut words = vec![2, 0, 2, 100003, 3, 7, 0, 0, 0, 0, 4, 42, 0, 512, 512, 2, 512];
+        words.extend([42; 128]);
+        let write = record(&words);
+        assert_eq!(state.feed(0, &write[..100], settings), 0);
+        assert_eq!(std::mem::take(&mut state.write_raw), [false, true]);
+        assert_eq!(state.feed(0, &write[..180], settings), 0);
+        assert_eq!(state.write_raw, [false; 2]);
+        assert_eq!(state.feed(0, &write, settings), write.len());
+        assert_eq!(state.write_raw, [true, false]);
     }
 
     #[test]
