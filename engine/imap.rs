@@ -590,7 +590,8 @@ pub(crate) fn acknowledge_compress(flow: &mut Flow, packet: &Packet, replay: &Re
 
 #[allow(clippy::too_many_arguments)]
 pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Settings, replay: &Replay,
-              rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+              selected: crate::rules::Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let rules = selected.rules;
     if flow.imap.as_ref().is_some_and(|s| s.compressed()) { return Ok(()) }
     let mut state = flow.imap.take().unwrap_or_else(|| {
         flow.detection.defer_counter(crate::app_proto::App::Imap);
@@ -615,7 +616,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
     let frames = replay.log_frames || replay.firewall || rules.iter().any(Rule::imap_frame);
     state.state_data.inline = replay.inline;
     state.state_data.inspect_transactions = [false, true].map(|reverse| replay.firewall ||
-        replay.detection_enabled && rules.iter().any(|r| r.tcp_group(flow.ports[1], reverse)));
+        replay.detection_enabled && selected.tcp_group(flow.ports[1], reverse));
     state.state_data.first_frame = state.state_data.pdus[dir].next_id(state.state_data.reserve_stream);
     // A passive reset carries no new application ACK. A pending
     // request can still be completed while draining its reply below.

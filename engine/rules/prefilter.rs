@@ -210,6 +210,7 @@ pub(crate) enum PacketInspection {
 }
 
 struct Scopes {
+    tcp: super::groups::TcpGroups,
     packet: Vec<u64>,
     headers_only: Vec<u64>,
     after_stream: [Vec<u64>; 2],
@@ -235,7 +236,7 @@ struct Scopes {
 impl Scopes {
     fn build(rules: &[Rule]) -> Self {
         let mask = || vec![0u64; rules.len().div_ceil(64)];
-        let mut scopes = Self { packet: mask(), headers_only: mask(), after_stream: [mask(), mask()],
+        let mut scopes = Self { tcp: Default::default(), packet: mask(), headers_only: mask(), after_stream: [mask(), mask()],
             packet_apps: Default::default(), stream: [mask(), mask()], timeout: Vec::new(), ip_hosts: Vec::new(),
             dns: dns::Index::build(rules),
             http: http::Index::build(rules), http_frames: Vec::new(),
@@ -255,8 +256,10 @@ impl Scopes {
                 }
             }
             if let Some(app) = rule.packet_protocol() { scopes.packet_apps.insert(app); }
-            for (inline, stream) in scopes.stream.iter_mut().enumerate() {
-                if rule.inspection_width(inline == 0).is_some() { stream[word] |= flag; }
+            let raw = [true, false].map(|passive| rule.inspection_width(passive).is_some());
+            scopes.tcp.add(rule, raw);
+            for (enabled, stream) in raw.into_iter().zip(&mut scopes.stream) {
+                if enabled { stream[word] |= flag; }
             }
             if rule.protocol_timeout() { scopes.timeout.push(rank); }
             if rule.early_hosts() { scopes.ip_hosts.push(rank); }
@@ -628,7 +631,8 @@ impl<'a> Selection<'a> {
     }
 
     pub(crate) fn tcp_group(self, server: u16, reverse: bool) -> bool {
-        self.rules.iter().any(|r| r.tcp_group(server, reverse))
+        self.lookup.map_or_else(|| self.rules.iter().any(|r| r.tcp_group(server, reverse)),
+            |i| i.scopes.tcp.inspect(server, reverse))
     }
 
     pub(crate) fn has_stream(self, ips: bool) -> bool {
@@ -639,9 +643,8 @@ impl<'a> Selection<'a> {
     }
 
     pub(crate) fn raw_group(self, server: u16, reverse: bool, ips: bool) -> bool {
-        let scope = self.lookup.map(|i| i.scopes.stream[usize::from(ips)].as_slice());
-        self.matching(scope).any(|(_, rule)| (scope.is_some() || rule.inspection_width(!ips).is_some()) &&
-            rule.tcp_group(server, reverse))
+        if let Some(index) = self.lookup { return index.scopes.tcp.raw(server, reverse, ips) }
+        self.rules.iter().any(|rule| rule.inspection_width(!ips).is_some() && rule.tcp_group(server, reverse))
     }
 
     pub(crate) fn inspects_stream(self, index: usize, ips: bool) -> bool {
@@ -930,6 +933,47 @@ mod tests {
             rule.tenant = tenant;
             rule
         }).collect()
+    }
+
+    #[test]
+    fn tcp_inspection_groups_match_scalar_rules_on_every_port() {
+        let mut rules = Vec::new();
+        for (i, (header, conditions)) in [
+            ("tcp any 63 <> any [0,127,65535]", r#"content:"first";"#),
+            ("tcp any 64:130 -> any 80", r#"flow:to_client; content:"second";"#),
+            ("tcp any any -> any [62:67,135:400]", "flow:to_server; dsize:>0;"),
+            ("tcp any 511 -> any 512", r#"flow:no_stream; content:"third";"#),
+            ("http any any -> any 8080", r#"http.uri; content:"/";"#),
+            ("tcp any 65530:65535 -> any 1234", "dsize:0;"),
+            ("udp any any -> any any", r#"content:"udp";"#),
+            ("ip any any -> any any", ""),
+        ].into_iter().enumerate() {
+            rules.push(Rule::parse(&format!("alert {header} ({conditions} sid:{};)", i + 1)).unwrap());
+        }
+        rules.extend(group(Some(11), &[r#"content:"any";"#; MIN_PATTERNS]));
+        rules.extend(group(Some(12), &["flow:to_server; dsize:0;"; MIN_PATTERNS]));
+        let compiled = Compiled::new(rules);
+        let selected = compiled.select(None);
+        assert!(selected.lookup.is_some());
+        let scalar = Selection::from(selected.rules);
+        for reverse in [false, true] {
+            for port in 0..=u16::MAX {
+                assert_eq!(selected.tcp_group(port, reverse), scalar.tcp_group(port, reverse),
+                    "TCP port {port}, reverse {reverse}");
+                for ips in [false, true] {
+                    assert_eq!(selected.raw_group(port, reverse, ips), scalar.raw_group(port, reverse, ips),
+                        "raw port {port}, reverse {reverse}, ips {ips}");
+                }
+            }
+        }
+        let all = compiled.select(Some(11));
+        let headers = compiled.select(Some(12));
+        for port in [0, 63, 64, 32768, 65535] {
+            assert!(all.raw_group(port, true, false));
+            assert!(headers.tcp_group(port, false));
+            assert!(!headers.tcp_group(port, true));
+            assert!(!headers.raw_group(port, false, true));
+        }
     }
 
     #[test]

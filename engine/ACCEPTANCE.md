@@ -5577,3 +5577,28 @@ sidecars, 22,507 boundary alerts, 1,280 FTP probe flows and the TCP
 counter suite. 1,729 focused SV cases, 5,160 Rust tests and strict
 Clippy passed. The permanent shutdown check now includes HTTP file
 logging with and without a corresponding transaction logger.
+
+### Exact TCP group membership for transaction cleanup · 2026-12-28
+
+Compiled the TCP inspection and IDS and IPS raw groups per tenant.
+One test checks all 65,536 ports, both directions and both raw modes
+against direct evaluation, including endpoints on either side of a
+word boundary, wildcard groups and tenant isolation. The same range
+operations populate the UDP probe mask from resolved endpoints.
+
+Using the Linux C 1699232e2e and SV 4419875ec reference, v2783
+matched 1,032,768 values in 2,112 shutdown comparisons on 133 inputs,
+plus the 272 TCP pickup comparisons, 49 paired rule forms across eight
+protocols, 76 stream settings, 94 TCP content and eight HTTP body
+trigger runs and 454 boundary replays. See target/shut2783-* and
+target/txn2783-*. The payload run used check_protocol_payloads.py
+in target/packet2783-*, matching 54,886 records across 1,872 pairs.
+
+The 29 SV groups in target/regroup2783.log passed 1,763 tests with
+zero failures and skips. The standalone statistics check cannot run
+on event-rules alone. Substituting all 29 results in the v2691 paired
+set passed compare.py --extended, including event-rules output and
+2,208 application counter logs. See target/combined2783.log. All
+5,161 Rust tests including 4,375 in the engine and strict Clippy passed.
+These results establish functional comparisons. Measure throughput
+separately on a clean build.

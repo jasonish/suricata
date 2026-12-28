@@ -751,7 +751,8 @@ pub fn probe(packet: &Packet) -> bool {
 }
 
 pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
-              rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+              selected: crate::rules::Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let rules = selected.rules;
     let mut state = flow.dcerpc.take().unwrap_or_else(|| {
         let tcp = packet.proto == Protocol::Tcp;
         let mode = replay.dcerpc[usize::from(tcp)];
@@ -762,7 +763,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         }
         let stream_frames = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("dcerpc"));
         let inspect_independently = [false, true].map(|rev| tcp && !output.transaction_logs().dcerpc &&
-            rules.iter().any(|rule| rule.tcp_group(flow.ports[1], rev)));
+            selected.tcp_group(flow.ports[1], rev));
         Box::new(State { inspect_independently, settings: replay.dcerpc_settings, stopped: mode == crate::config::ParserMode::Detect,
             log_frames: replay.log_frames, inline: replay.inline, guess_tx: replay.guess_tx,
             stream_frames, frame_id: [u64::from(stream_frames); 2],

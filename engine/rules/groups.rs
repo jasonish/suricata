@@ -86,11 +86,80 @@ impl Rule {
     // when it has a signature group. This is a group membership test,
     // before address, data and other per-packet predicates are applied.
     pub(crate) fn tcp_group(&self, server: u16, reverse: bool) -> bool {
+        self.tcp_inspection() && self.group_direction(reverse) && self.header.server_port_group(server, reverse)
+    }
+
+    fn tcp_inspection(&self) -> bool {
         matches!(self.header.group_protocol(), None | Some(Protocol::Tcp)) &&
             !self.header.arp && !self.header.ether &&
             self.header.ip_protocols.as_ref().is_none_or(|set| set.contains(Protocol::Tcp.number())) &&
-            !self.once_per_direction(Protocol::Tcp) && self.group_direction(reverse) &&
-            self.header.server_port_group(server, reverse)
+            !self.once_per_direction(Protocol::Tcp)
+    }
+}
+
+// Unlike packet candidate masks, transaction cleanup needs an exact
+// answer even when several small packet groups share a fallback mask.
+// Most rulesets have a wildcard in each direction. Allocate 8 KiB
+// only for a union of specific ports and release it on a wildcard.
+#[derive(Default)]
+enum Coverage {
+    #[default]
+    Empty,
+    All,
+    Ports(crate::header::PortMask),
+}
+
+impl Coverage {
+    fn include(&mut self, endpoint: &crate::header::Endpoint) {
+        if matches!(self, Self::All) { return }
+        if endpoint.port_ranges() == [(0, u16::MAX)] {
+            *self = Self::All;
+            return
+        }
+        if matches!(self, Self::Empty) {
+            *self = Self::Ports(crate::header::PortMask::new());
+        }
+        if let Self::Ports(ports) = self { ports.include(endpoint); }
+    }
+
+    fn contains(&self, port: u16) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::All => true,
+            Self::Ports(mask) => mask.contains(port),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TcpGroups {
+    inspection: [Coverage; 2],
+    stream: [[Coverage; 2]; 2],
+}
+
+impl TcpGroups {
+    pub(super) fn add(&mut self, rule: &Rule, stream: [bool; 2]) {
+        if !rule.tcp_inspection() { return }
+        let (src, dst, both) = rule.header.endpoints();
+        for (dir, reverse) in [false, true].into_iter().enumerate() {
+            if !rule.group_direction(reverse) { continue }
+            let include = |ports: &mut Coverage| {
+                if reverse || both { ports.include(src); }
+                if !reverse || both { ports.include(dst); }
+            };
+            include(&mut self.inspection[dir]);
+            for (enabled, group) in stream.into_iter().zip(&mut self.stream[dir]) {
+                if enabled { include(group); }
+            }
+        }
+    }
+
+    pub(super) fn inspect(&self, server: u16, reverse: bool) -> bool {
+        self.inspection[usize::from(reverse)].contains(server)
+    }
+
+    pub(super) fn raw(&self, server: u16, reverse: bool, ips: bool) -> bool {
+        self.stream[usize::from(reverse)][usize::from(ips)].contains(server)
     }
 }
 

@@ -2600,7 +2600,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // through the same stream and application path so parsers
                 // can log transactions and release their bounded state.
                 let passed = flow.action == Some(Action::Pass) || flow.passive_drop;
-                let groups = selected.rules;
+                let groups = selected;
                 let selected = if passed { crate::rules::Selection::from(&[][..]) } else { selected };
                 let rules = selected.rules;
                 let firewall = firewall.filter(|_| !passed);
@@ -2970,7 +2970,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if dcerpc && udp &&
                         (flow.dcerpc.is_some() || crate::dcerpc::probe(&packet)) {
-                    crate::dcerpc::packet(flow, &packet, *reverse, &replay, rules, &mut counts, output)?;
+                    crate::dcerpc::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output)?;
                 } else if udp && !*reverse && probe && tftp.accepts(flow) {
                     if let Some(tx) = crate::tftp::parse_tftp_request(packet.payload).filter(|_|
                             !replay.detect_only.identify(flow, crate::app_proto::App::Tftp, &mut counts)) {
@@ -3075,7 +3075,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if dcerpc && (flow.dcerpc.is_some() ||
                             (flow.transactions == 0 && flow.smb.is_none() && flow.http.is_none() &&
                              flow.tls.is_none() && crate::dcerpc::tcp_probe(prefix))) {
-                        crate::dcerpc::packet(flow.parser_input(), &packet, *reverse, &replay, rules, &mut counts, output)?;
+                        crate::dcerpc::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = pgsql.filter(|_| !flow.pgsql_tls && (flow.pgsql.is_some() ||
                             (!prefix.is_empty() && replay.probes.pgsql.accepts(flow)))) {
                         crate::pgsql::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)?;
@@ -3133,7 +3133,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::pop3::packet(flow.parser_input(), &packet, *reverse, &pop3, &replay, rules, &mut counts, output)?;
                     } else if imap.enabled && crate::imap::detect(flow, prefix, *reverse,
                             replay.probes.imap.accepts_midstream(flow, pickup)) {
-                        crate::imap::packet(flow.parser_input(), &packet, *reverse, imap, &replay, rules, &mut counts, output)?;
+                        crate::imap::packet(flow.parser_input(), &packet, *reverse, imap, &replay, selected, &mut counts, output)?;
                     } else if smb && (flow.smb.is_some() || (flow.http.is_none() && flow.tls.is_none() &&
                             flow.transactions == 0 && crate::smb::detect(prefix, replay.probes.smb.accepts(flow)))) {
                         crate::smb::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;

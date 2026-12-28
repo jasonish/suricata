@@ -1184,7 +1184,7 @@ impl State {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
-              rules: Selection<'_>, groups: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+              rules: Selection<'_>, groups: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     if replay.detect_only.identify(flow, crate::app_proto::App::Http2, counts) { return Ok(()) }
     if flow.http2.is_none() {
         // CONNECT has already consumed the HTTP/1 stream frames.
@@ -1220,7 +1220,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     // The pass can precede protocol detection, e.g. on the preface.
     if state.count == 0 || flow.action != Some(crate::rules::Action::Pass) {
         state.inspect_direction = [false, true].map(|reverse| replay.detection_enabled &&
-            (flow.passive_drop || groups.iter().any(|r| r.tcp_group(flow.ports[1], reverse))));
+            (flow.passive_drop || groups.tcp_group(flow.ports[1], reverse)));
     }
     let rules = if state.passive_drop { Selection::default() } else { rules };
     let dir = usize::from(reverse);

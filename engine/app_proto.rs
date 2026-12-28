@@ -23,29 +23,25 @@ pub struct Probe {
 /// Union of registered UDP probe ports. A miss on both endpoints
 /// excludes even midstream and inverse probes. Leave established
 /// sessions, payload signatures and direction checks to their parsers.
-pub(crate) struct UdpPorts(Box<[u64]>);
+pub(crate) struct UdpPorts(crate::header::PortMask);
 
 impl UdpPorts {
     pub fn new(policy: &crate::flow::Policy) -> Self {
-        let mut words = vec![0; 1024].into_boxed_slice();
+        let mut ports = crate::header::PortMask::new();
         let probes = [&policy.dns[0], &policy.llmnr[0], &policy.mdns,
             &policy.datagram.ntp, &policy.datagram.snmp, &policy.ldap.ports[0],
             &policy.ike, &policy.krb[0], &policy.tftp, &policy.quic.probe];
         for probe in probes.into_iter().chain(policy.nfs[0].as_ref().map(|n| &n.ports))
                 .chain(policy.enip[0].as_ref().map(|e| &e.ports)) {
             for endpoint in probe.destination.iter().chain(&probe.source) {
-                for &(lo, hi) in endpoint.probe_ranges() {
-                    for port in lo..=hi {
-                        words[usize::from(port / 64)] |= 1 << (port % 64);
-                    }
-                }
+                ports.include(endpoint);
             }
         }
-        Self(words)
+        Self(ports)
     }
 
     pub fn possible(&self, ports: [u16; 2]) -> bool {
-        ports.into_iter().any(|p| self.0[usize::from(p / 64)] & (1 << (p % 64)) != 0)
+        ports.into_iter().any(|p| self.0.contains(p))
     }
 }
 

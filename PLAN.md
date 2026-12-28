@@ -247,6 +247,18 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Exact TCP group membership for transaction cleanup
+
+- Compile the server port sets used by directional inspection and raw
+  stream consumers. Avoid per-packet scans of the complete ruleset.
+  Candidate masks can spill into shared fallback groups, so the
+  transaction and raw lookups use exact sets.
+- v2783 matched scalar results on every TCP port in both directions
+  and both modes. Passed 5,161 Rust tests, strict Clippy, 1,763 selected
+  SV cases in 29 groups and all 2,112 permanent shutdown comparisons.
+  Next repeat clean distribution, installed, performance and stock
+  comparisons. ASAN remains deferred.
+
 ### 2026-12-28 · Final HTTP request inspection and trailer files
 
 - A request inspection pass can be outstanding after another direction

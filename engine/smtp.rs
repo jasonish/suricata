@@ -1251,7 +1251,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         // next inspection in that direction. A following QUIT does not
         // allocate a new transaction and can still refer to the old one.
         frames.reply_group = (settings.frames || settings.commands) && !replay.inline &&
-            rules.rules.iter().any(|r| r.tcp_group(flow.ports[1], true));
+            rules.tcp_group(flow.ports[1], true);
         let client_first = reverse && flow.streams[0].as_ref().is_some_and(|s| !s.pending().is_empty());
         let hooks = rules.smtp().any(|r| r.header.smtp && r.plain_hook());
         Box::new(State { hooks, frames, client_first, stopped: settings.max_tx == Some(0), settings,

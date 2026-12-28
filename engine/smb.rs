@@ -698,7 +698,7 @@ impl State {
                     // until the opposite direction's group inspects it.
                     // Inline and ACK delivery run on opposite packets.
                     packet.observe(r.version, &tx);
-                    let inspect = packet.rules.rules.iter().any(|r| r.tcp_group(packet.flow.ports[1], !packet.reverse));
+                    let inspect = packet.rules.tcp_group(packet.flow.ports[1], !packet.reverse);
                     match self.pending.entry((r.message, u16::from(command))) {
                         std::collections::btree_map::Entry::Vacant(entry) if !inspect => {
                             entry.insert((r.version, tx));

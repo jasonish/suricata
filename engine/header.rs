@@ -17,6 +17,35 @@ pub(crate) fn validate_groups(vars: &Variables) -> Result<()> {
 
 type Variables = BTreeMap<String, String>;
 
+// Exact union of inclusive endpoint port intervals. Protocol probes
+// and signature groups have different rules for parsing port zero,
+// so populate the mask only after resolving the endpoint.
+pub(crate) struct PortMask(Box<[u64]>);
+
+impl PortMask {
+    pub(crate) fn new() -> Self { Self(vec![0; 1024].into_boxed_slice()) }
+
+    pub(crate) fn include(&mut self, endpoint: &Endpoint) {
+        for &(lo, hi) in endpoint.port_ranges() {
+            let first = usize::from(lo / 64);
+            let last = usize::from(hi / 64);
+            let left = u64::MAX << (lo % 64);
+            let right = u64::MAX >> (63 - hi % 64);
+            if first == last {
+                self.0[first] |= left & right;
+            } else {
+                self.0[first] |= left;
+                self.0[first + 1..last].fill(u64::MAX);
+                self.0[last] |= right;
+            }
+        }
+    }
+
+    pub(crate) fn contains(&self, port: u16) -> bool {
+        self.0[usize::from(port / 64)] & (1 << (port % 64)) != 0
+    }
+}
+
 #[derive(Eq, PartialEq, Hash)]
 pub(crate) struct Endpoint {
     addresses: Option<Box<ranges::Networks>>,
@@ -50,7 +79,7 @@ impl Endpoint {
         Ok(endpoint)
     }
 
-    pub(crate) fn probe_ranges(&self) -> &[(u16, u16)] {
+    pub(crate) fn port_ranges(&self) -> &[(u16, u16)] {
         self.ports.as_deref().unwrap_or(&[(0, u16::MAX)])
     }
 
