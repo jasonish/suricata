@@ -1274,7 +1274,10 @@ impl Inspection {
     // for that direction, including a lone SYN and an empty reset side.
     pub(crate) fn awaiting_edge(&self, flow: &Flow, dir: usize) -> bool {
         self.raw_group[dir] && flow.progress[dir].isn().is_some_and(|n| n != u32::MAX) &&
-            (flow.progress[dir].stored_end.is_none() || flow.tcp_state == "syn_sent")
+            (flow.progress[dir].stored_end.is_none() || flow.tcp_state == "syn_sent" ||
+                !self.inline && flow.progress[dir].at_depth() &&
+                    flow.progress[dir].stored_end.zip(flow.progress[dir].isn()).is_some_and(|(end, base)|
+                        end.wrapping_sub(base.wrapping_add(1)) as usize > self.inspected(dir)))
     }
 
     pub fn pending(&self, dir: usize) -> bool {
@@ -1491,7 +1494,8 @@ pub(crate) fn payload_mask(flow: &mut Flow, reverse: bool, packet: &Packet, insp
 // detection on the wire packet that caused the transition.
 pub(crate) fn deliver(flow: &mut Flow, reverse: bool, trigger: Trigger<'_>, rules: Selection<'_>,
                      counts: &mut Stats, output: &mut impl Sink, alerts: &mut AlertQueue) -> io::Result<()> {
-    if flow.raw.as_ref().is_some_and(|raw| raw.wire_ready) {
+    if flow.raw.as_ref().is_some_and(|raw| raw.wire_ready ||
+            flow.app_error.is_some() && raw.triggered(usize::from(reverse))) {
         let mut raw = flow.raw.take().unwrap();
         raw.wire_ready = false;
         raw.inspect(flow, usize::from(reverse), Some(trigger), rules, counts, output, Some(alerts))?;
@@ -1554,6 +1558,14 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
     // inspection, including ordinary TCP content. A new session leaves
     // CLOSED before reaching this point.
     if flow.session.previous == Some("closed") && flow.tcp_state == "closed" {
+        // An additional ACK can still run detection on the existing
+        // window if the final ACK exposed peer data after the last FIN.
+        let dir = usize::from(reverse);
+        if flags & 0x17 == 0x10 && packet.payload.is_empty() && !flow.session.disable_raw {
+            if let Some(raw) = &mut flow.raw {
+                raw.wire_ready = raw.raw_group[dir] && raw.pending(dir);
+            }
+        }
         return Ok(false)
     }
     if flow.raw.is_none() {
