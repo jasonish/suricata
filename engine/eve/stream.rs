@@ -120,7 +120,8 @@ fn side(t: Trace, dir: usize) -> Value {
     } else { flow.detection.side_complete(dir) ||
         flow.tls.is_some() && raw.is_none_or(|r| !r.inline()) && flow.tcp_state == "closed" &&
             flow.flags.iter().all(|f| f & 1 != 0) };
-    if completed || disabled || bypassed || timeout && eof && flow.tls.is_some() {
+    if completed || disabled || bypassed || flow.failed_tls_gap(dir) ||
+            timeout && eof && flow.tls.is_some() {
         flags.push("appproto_detection_completed");
     }
     if disabled || encrypted || bypassed { flags.push("new_raw_disabled"); }

@@ -1098,6 +1098,14 @@ struct Window {
 }
 
 impl Window {
+    // An ACK can cover a hole, including a range beyond the last stored
+    // byte. It can make the chunk due, but the search itself is still
+    // bounded by the data retained in each contiguous run.
+    fn acknowledged_len(&self) -> usize {
+        self.ack.zip(self.stream.base_seq()).map_or(0, |(ack, start)|
+            ((ack.wrapping_sub(start) as i32).max(0) as usize).saturating_sub(self.scanned))
+    }
+
     // With raw detection disabled the inline window is still used to
     // normalize retransmissions. An incomplete application message can
     // hold the same bytes. Keep just one copy of the acknowledged prefix.
@@ -1327,6 +1335,17 @@ impl Inspection {
     pub(crate) fn trigger(&mut self, dir: usize) { self.triggered[dir] = true; }
 
     pub(crate) fn triggered(&self, dir: usize) -> bool { self.triggered[dir] }
+    pub(crate) fn acknowledge(&mut self, dir: usize, packet: &Packet) {
+        if self.inline || packet.header[13] & 16 == 0 { return }
+        let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+        // An older ACK may follow a cumulative ACK in the capture.
+        // Never move the peer's raw inspection boundary backwards.
+        let peer = &mut self.sides[1 - dir];
+        if peer.ack.is_none_or(|old| ack.wrapping_sub(old) as i32 > 0) {
+            peer.ack = Some(ack);
+        }
+    }
+
     pub(crate) fn flush_ready(&self, dir: usize) -> bool {
         let side = &self.sides[dir];
         !self.inline && side.ack.is_some() && side.stream.available(side.ack) > side.scanned
@@ -1527,11 +1546,11 @@ pub(crate) fn payload_mask(flow: &mut Flow, reverse: bool, packet: &Packet, insp
     raw.mask_done[dir] = stop && ready;
 }
 
-// An additional ACK after FIN or reset can run detection on the
-// existing window. No bytes from this packet enter reassembly.
+// An additional ACK, including FIN/ACK, after a close can run detection
+// on the existing window. No bytes from this packet enter reassembly.
 pub(crate) fn late_ack(flow: &mut Flow, packet: &Packet, dir: usize) -> bool {
     if flow.session.previous != Some("closed") || flow.tcp_state != "closed" ||
-            flow.session.disable_raw || packet.header[13] & 0x17 != 0x10 || !packet.payload.is_empty() {
+            flow.session.disable_raw || packet.header[13] & 0x16 != 0x10 || !packet.payload.is_empty() {
         return false
     }
     if let Some(raw) = &mut flow.raw {
@@ -1685,15 +1704,7 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
         let suffix = side.stream.next.unwrap().wrapping_sub(end) as usize;
         side.inline_end = side.stream.bytes.len().checked_sub(suffix);
     }
-    if !replay.inline && flags & 16 != 0 {
-        let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
-        // An older ACK may follow a cumulative ACK in the capture.
-        // Never move the peer's raw inspection boundary backwards.
-        let peer = &mut raw.sides[1 - dir];
-        if peer.ack.is_none_or(|old| ack.wrapping_sub(old) as i32 > 0) {
-            peer.ack = Some(ack);
-        }
-    }
+    raw.acknowledge(dir, packet);
     let asynchronous = flow.session.asynchronous;
     if asynchronous && !replay.inline && flags & 4 == 0 {
         // In one-sided capture next_seq acts as the ACK boundary.
@@ -1727,7 +1738,7 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
                 side.raw_progress = run.progress(side.raw_progress, Some(side.base + ack));
             }
         }
-        let ready = side.stream.available(side.ack).saturating_sub(side.scanned);
+        let ready = side.acknowledged_len();
         // Chunk scheduling uses acknowledged wire sequence space. Urgent
         // octets have been removed from the application buffer, but the
         // ACK can still advance by a full chunk without any in-band data.
@@ -1769,6 +1780,46 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_chunk_uses_wire_ack_across_missing_and_wrapped_bytes() {
+        let budget = Budget::new(0, 1024);
+        let mut raw = Inspection::new(&budget, false, [16; 2]);
+        let start = u32::MAX - 7;
+        raw.sides[0].stream.push(start, b"abc");
+        raw.sides[0].scanned = 1;
+        let flow = crate::legacy::established_tcp(8080);
+        for (distance, ready) in [(0u32, 0), (1, 0), (3, 2), (17, 16), (4, 16)] {
+            let mut header = [0; 20];
+            header[13] = 0x10;
+            header[8..12].copy_from_slice(&start.wrapping_add(distance).to_be_bytes());
+            let mut p = flow.endpoint_packet(true);
+            p.header = &header;
+            raw.acknowledge(1, &p);
+            assert_eq!(raw.sides[0].acknowledged_len(), ready);
+            assert_eq!(raw.sides[1].acknowledged_len(), 0);
+        }
+        assert_eq!(raw.sides[0].stream.available(raw.sides[0].ack), 3);
+    }
+
+    #[test]
+    fn late_fin_ack_can_release_pending_raw_bytes() {
+        let budget = Budget::new(0, 1024);
+        let mut flow = crate::legacy::established_tcp(8080);
+        let mut raw = Inspection::new(&budget, false, [16; 2]);
+        raw.raw_group[0] = true;
+        raw.sides[0].stream.push(1, b"abc");
+        flow.raw = Some(Box::new(raw));
+        flow.tcp_state = "closed";
+        flow.session.previous = Some("closed");
+        for (flags, ready) in [(0x11, true), (0x10, true), (0x14, false), (0x01, false)] {
+            let mut header = [0; 20];
+            header[13] = flags;
+            let mut p = flow.endpoint_packet(false);
+            p.header = &header;
+            assert_eq!(late_ack(&mut flow, &p, 0), ready);
+        }
+    }
 
     #[test]
     fn http_upgrade_retains_history_and_checks_the_peer_ack() {

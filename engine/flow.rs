@@ -254,7 +254,7 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     let side = flow.streams[dir].as_ref();
     // Retained frames belong to the worker even when the parser and
     // raw stream have both reached the final ACK.
-    if side.is_some_and(|s| s.pending_preview()) { return true }
+    if side.is_some_and(|s| s.pending_preview()) || dir == 1 && flow.detection.response_eof { return true }
     // A reset may itself carry data. Only outstanding bytes from
     // before the reset belong to application reassembly.
     // A failed parser leaves its last input behind if raw inspection
@@ -401,6 +401,10 @@ impl Flow {
         else if self.detection.started_as_ftp() || self.ftp.as_ref().is_some_and(|s| s.starttls) { Some(App::Ftp) }
         else if self.detection.started_as_smtp() || self.smtp.as_ref().is_some_and(|state| state.upgrading()) { Some(App::Smtp) }
         else { None }
+    }
+
+    pub(crate) fn failed_tls_gap(&self, dir: usize) -> bool {
+        self.gap[dir] && self.tls.is_some() && self.app_error.is_some()
     }
 
     pub(crate) fn changing_from_http(&self) -> bool {

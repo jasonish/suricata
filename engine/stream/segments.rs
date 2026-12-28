@@ -421,9 +421,16 @@ impl Window {
     pub(crate) fn diagnostics(&self, dir: usize, release: Option<u32>) -> Option<(u32, super::Diagnostics)> {
         let side = &self.sides[dir];
         let base = side.base?;
-        if side.sparse() || side.extra.as_ref().is_some_and(|e| e.deferred != 0) { return None }
-        let consecutive = side.spans.last().map_or(self.dropped[dir] as usize,
-            |&(_, end)| end.saturating_sub(side.offset) as usize);
+        // A parser can already have dropped the bytes after a gap.
+        // Only the run starting at the current base is contiguous.
+        // The tracked length includes every disjoint run.
+        let extra = side.extra.as_deref();
+        let consecutive = if let Some(sparse) = extra.filter(|e| !e.blocks.is_empty()) {
+            sparse.blocks.get(&side.offset).map_or(0, |end| (end - side.offset) as usize)
+        } else {
+            side.spans.last().map_or(self.dropped[dir] as usize,
+                |&(_, end)| end.saturating_sub(side.offset) as usize)
+        };
         // The second timeout sees the first direction after pruning.
         // Project the slide without changing descriptors or pool usage.
         let slide = release.map_or(0, |ack| (ack.wrapping_sub(base) as i32).max(0) as usize).min(consecutive);
@@ -431,7 +438,8 @@ impl Window {
             else { side.spans.iter().filter(|(_, end)| *end > side.offset + slide as u64).count() };
         Some((base.wrapping_add(slide as u32), super::Diagnostics {
             count, capacity: side.capacity, consecutive: consecutive - slide,
-            ..Default::default()
+            deferred: extra.map_or(0, |e| e.deferred),
+            tracked: extra.map_or(0, |e| (e.live as usize).saturating_sub(slide)),
         }))
     }
 
@@ -664,7 +672,8 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // detection still awaits the peer to confirm its direction.
     let consumed = flow.session.asynchronous &&
         flow.streams[dir].as_ref().is_some_and(|s| s.consumed != 0);
-    if !greeting && !switched && !settings && !consumed && !flow.detection.side_complete(dir) { return }
+    if !greeting && !switched && !settings && !consumed && !flow.failed_tls_gap(dir) &&
+            !flow.detection.side_complete(dir) { return }
     if flow.http2.as_ref().is_some_and(|s| s.skipped_probe(dir)) { return }
     if dir == 1 && flow.tcp_state != "closed" && flow.smtp.as_ref().is_some_and(|s| s.hold_reply()) {
         return
@@ -865,6 +874,10 @@ mod tests {
             assert_eq!(window.insert(0, 1, seq, len, b.2).failure, None);
         }
         assert_eq!(b.0.get(), 2 * SLOT + 2 * BLOCK + 6 * PAGE);
+        let (base, d) = window.diagnostics(0, None).unwrap();
+        assert_eq!((base, d.count, d.consecutive, d.tracked), (1, 2, 2048, 8192));
+        let (base, d) = window.diagnostics(0, Some(4097)).unwrap();
+        assert_eq!((base, d.count, d.consecutive, d.tracked), (2049, 1, 0, 6144));
         // Filling the hole needs a transient block before the three
         // nodes can be consolidated into one.
         b.acquire(&mut counts).unwrap();
@@ -878,6 +891,10 @@ mod tests {
         side.slide(2049, 0, &b.0);
         assert_eq!(side.capacity, 6 * PAGE);
         assert_eq!(side.extra.as_ref().unwrap().live, 8192);
+        let (base, d) = window.diagnostics(0, None).unwrap();
+        assert_eq!((base, d.count, d.consecutive, d.tracked, d.deferred),
+            (2049, 2, 8192, 8192, 2048));
+        let side = &mut window.sides[0];
         side.slide(8193, 0, &b.0);
         assert_eq!(side.capacity, 2 * PAGE);
         assert_eq!(side.extra.as_ref().unwrap().live, 2048);

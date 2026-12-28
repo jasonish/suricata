@@ -3497,13 +3497,17 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             (!flushed && flow.inspection_finished());
                     let http_switch = flushing && flow.changing_from_http();
                     if http_switch {
+                        // The frame logger delays wire inspection, but the
+                        // upgrade pair already sees this packet's ACK.
+                        if after_frames.is_some() {
+                            if let Some(raw) = flow.raw.as_mut() { raw.acknowledge(dir, &packet); }
+                        }
                         for dir in 0..2 { flow.trigger_raw(dir); }
                     }
                     // The ACK for the first undetected tunnel data
                     // releases the old protocol's raw inspection window
                     // before the peer can select a different protocol.
-                    if tunneled && !inline && flow.http.is_none() && flow.tls.is_none() &&
-                            flow.http2.is_none() && flow.websocket.is_none() && flow.ssh.is_none() &&
+                    if tunneled && !inline && flow.unidentified_tunnel() && flow.session.change_at.is_some() &&
                             packet.header[13] & 0x10 != 0 && flow.streams[1 - dir].as_ref()
                             .is_some_and(|s| !s.pending().is_empty()) {
                         if let Some(mut raw) = flow.raw.take() {

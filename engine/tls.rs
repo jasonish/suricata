@@ -1678,6 +1678,7 @@ fn check_gap(state: &mut State, flow: &mut Flow, dir: usize, ack: Option<u32>, c
             state.frame_gap = Some(flow.last_packet);
         }
         flow.gap[dir] = true;
+        flow.trigger_raw(dir);
         counts.tls_gaps += 1;
         // A leading gap retires the peer probe. A previously
         // identified stream can now account for the TLS flow.

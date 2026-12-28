@@ -142,9 +142,9 @@ pub(crate) fn upgrade_complete(flow: &Flow, dir: usize) -> Option<bool> {
     };
     let seen = visible(dir)?;
     if !seen && !visible(1 - dir)? { return Some(true) }
-    if flow.unidentified_tunnel() || flow.http.as_ref().is_some_and(|s| !s.detected()) {
-        return Some(false)
-    }
+    // Exhausting either probe after CONNECT retires both directions.
+    if flow.unidentified_tunnel() { return Some(flow.detection.failed()) }
+    if flow.http.as_ref().is_some_and(|s| !s.detected()) { return Some(false) }
     Some(seen && flow.detection.side_complete(dir))
 }
 
