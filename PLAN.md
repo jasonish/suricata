@@ -248,6 +248,21 @@ See `target/paired2946.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Compare HTTP/2 buffers and state across firewall hooks
+
+- `4525a81641`, `96f4ce7b4f` and `8c9230dac2` bind the HTTP/2 and
+  DoH2 conditions to parser stages, honor inner and outer verdicts and
+  coordinate the file inspection cursor with segmented request bodies.
+  v3012 passed 2,128 declarations, 1,182 policies, 48 detection profiles
+  and 1,248 selected SV cases.
+- `d494f1ed92` shares host state and preserves packet and stream order.
+  v3019 passed 195 declarations, 532 state policies, 549 selected cases,
+  5,187 unit tests and strict Clippy. The eight cross-table checks are
+  Rust-only. The unsanitized reference aborted during a combined UDP
+  host policy and detection replay. Keep that comparison open.
+- Continue with independent release comparisons and the high-flow
+  throughput gap. See engine/ACCEPTANCE.md for the run locations.
+
 ### 2026-12-28 · Replay HTTP/2 policies and refresh the stock comparison
 
 - Clean v2985 at `bbd42e3967` passed both bare Cargo commands, 5,186

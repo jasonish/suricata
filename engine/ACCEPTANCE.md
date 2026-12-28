@@ -6184,3 +6184,24 @@ when the filter was combined with default application policies.
   protocol-switch profiles matched on those last two builds. See
   target/regroup3001.log, target/regroup3002.log and the alt3002
   unit and strict Clippy logs in the scratch tree.
+
+### Compare HTTP/2 buffers and state across firewall hooks · 2026-12-28
+
+- The two rule loaders each evaluated 1,064 HTTP/2 and DoH2
+  declarations, including rejection diagnostics. v3012 passed 1,182
+  transaction policies, 170,386 EVE records and 1,962,385,803 text bytes,
+  plus 48 detection profiles, 5,433 records and 33,318,830 bytes.
+  See ~/scratch/rust-port.vNuKn9SC/check-tx3012.6btlvz57 and
+  target/regroup3012all.log for the 1,248 selected SV cases.
+- v3019 matched 195 declarations including 15 rejections, 268 packet
+  and 264 transaction policies, 20,001 EVE records, counters and
+  69,578,642 bytes of text logs. The fixtures cover host, pair and
+  flow bits, pre-flow decisions, first packets by direction, stream
+  stops and sibling defaults. See target/hosts3019-*.log and
+  target/hpolicy3019-*.log, including 750 HTTP and 682 message profiles.
+  The 549 selected SV cases are in target/regroup3019.log. The unit and
+  strict Clippy logs are alt3019-{unit,lint} in the scratch tree.
+- The release C build terminated with SIGABRT in a separate combined
+  UDP host policy and detection series (scratch fw3018.kwrf8m9_).
+  Excluded it from C replay. Eight IPv4 and IPv6 exchanges check shared
+  state on Rust alone. Do not infer paired coverage for those exchanges.

@@ -1125,9 +1125,15 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   tracks its inspected prefix and any partial auto-accept matches.
   A completed stream can retire ahead of an earlier open stream.
   Inspect DoH2 rules before outer HTTP/2 rules on the same transaction.
-  A DNS condition sees the message in its own direction. Check
-  multiplexing, duplicate hooks, queue limits, GET and POST in
-  `check_transaction_hooks.py`.
+  A DNS condition sees the message in its own direction. Register
+  HTTP/2 and DoH2 fields against their directional parser stages.
+  The global and stream lists share progress numbers. An early accept
+  can still leave the packet default pending on a later candidate.
+  Request bodies and file data share the file inspection cursor.
+  A request prefilter takes priority over a file prefilter. For scalar
+  rules the first compiled match list gets the available data. Check
+  startup diagnostics, multiplexing, duplicate hooks, queue limits,
+  GET, POST and segmented bodies in `check_transaction_hooks.py`.
   DNP3 transactions can receive a default verdict without completing
   inspection. Count them against `max-tx` after releasing the logged
   bodies. Report parser events on the fragment where they occurred.
@@ -1150,10 +1156,16 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   carrying a bare ARP message has no inner Ethernet header. Compare the
   child and carrier alerts, drop reasons, IPS and firewall counts with
   `check_link_firewall.py`.
+  The pre-flow decision survives changes to host state during dispatch.
+  Firewall and detection rules share host and IP-pair bits across workers.
+  Flow-bit predicates require a flow. Visit flow_start in each direction.
   Pre-stream drops leave TCP state untouched. HTTP/1 detection can apply
-  hostbit operations up to a bypassed transaction in a pipeline. Packet
-  detection order, policy inheritance and multi-transaction scheduling
-  remain incomplete.
+  hostbit operations up to a bypassed transaction in a pipeline.
+  `check_firewall_state.py` compares declarations, packet hooks and
+  transaction policies. Its eight combined firewall and detection
+  exchanges run on Rust only. The C reference aborted on the UDP case.
+  Packet detection order, policy inheritance and multi-transaction
+  scheduling remain incomplete.
 - `ssh.rs` reuses the SSH wire parser for banners and handshake metadata.
   It supports selected SSH buffers, HASSH, error fields and pending logging
   at drop. SSH firewall simulation visits banner, key exchange and
