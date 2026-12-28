@@ -1243,6 +1243,7 @@ pub struct Inspection {
     raw_group: [bool; 2],
     mask_done: [bool; 2],
     pending_at_depth: [bool; 2],
+    pub(crate) http_history: [usize; 2],
     pub(crate) size_visible: bool,
     sides: [Window; 2],
     syn: [Option<u32>; 2],
@@ -1262,6 +1263,7 @@ impl Inspection {
         self.raw_group.swap(0, 1);
         self.mask_done.swap(0, 1);
         self.pending_at_depth.swap(0, 1);
+        self.http_history.swap(0, 1);
     }
 
     pub(crate) fn inspected(&self, dir: usize) -> usize {
@@ -1325,22 +1327,31 @@ impl Inspection {
     pub(crate) fn trigger(&mut self, dir: usize) { self.triggered[dir] = true; }
 
     pub(crate) fn triggered(&self, dir: usize) -> bool { self.triggered[dir] }
+    pub(crate) fn flush_ready(&self, dir: usize) -> bool {
+        let side = &self.sides[dir];
+        !self.inline && side.ack.is_some() && side.stream.available(side.ack) > side.scanned
+    }
 
     pub(crate) fn raw_group(&self, dir: usize) -> bool { self.raw_group[dir] }
     pub(crate) fn inline(&self) -> bool { self.inline }
     pub(crate) fn masked(&self, dir: usize) -> bool { self.mask_done[dir] }
 
+    // The TCP history requirement can outlive the parser which set it.
+    fn history(&self, flow: &Flow, dir: usize) -> usize {
+        if flow.tcp_state == "closed" || flow.app_error.is_some() { 0 }
+        else if let Some(http) = &flow.http { http.raw_depth(dir) }
+        else if let Some(smtp) = &flow.smtp { smtp.raw_depth(dir) }
+        else if flow.detection.failed() { 0 }
+        else { self.http_history[dir] }
+    }
+
     // Project the request cursor after its timeout packet. EOF makes
     // all stored data available for inspection, still bounded by the
     // peer ACK, the inline chunk and any active file window.
     pub(crate) fn timeout_edge(&self, flow: &Flow, ack: u32) -> Option<u32> {
-        let history = if let Some(smtp) = &flow.smtp { smtp.raw_depth(0) }
-            else if let Some(http) = &flow.http { http.raw_depth(0) }
-            else { 0 };
         let stream = &flow.progress[0];
         let base = stream.isn()?.wrapping_add(1);
-        let depth = if flow.tcp_state == "closed" || flow.app_error.is_some() { 0 }
-            else { history };
+        let depth = self.history(flow, 0);
         let chunk = if self.inline { self.sides[0].chunk } else { 0 };
         let offset = stream.stored_end?.wrapping_sub(base).saturating_sub(chunk as u32)
             .saturating_sub(depth as u32);
@@ -1357,6 +1368,7 @@ impl Inspection {
             raw_group: [false; 2],
             mask_done: [false; 2],
             pending_at_depth: [false; 2],
+            http_history: [0; 2],
             size_visible: false,
             matched: Vec::new(),
             delivered: false,
@@ -1757,6 +1769,29 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_upgrade_retains_history_and_checks_the_peer_ack() {
+        let budget = Budget::new(0, 1024);
+        let mut raw = Inspection::new(&budget, false, [16; 2]);
+        let mut flow = crate::legacy::established_tcp(8080);
+        flow.tunnel = true;
+        raw.http_history = [32, 16];
+        assert_eq!(raw.history(&flow, 0), 32);
+        let start = flow.progress[0].isn().unwrap().wrapping_add(1);
+        raw.sides[0].stream.push(start, b"abc");
+        raw.sides[0].ack = Some(start);
+        assert!(raw.pending(0));
+        assert!(!raw.flush_ready(0));
+        raw.sides[0].ack = Some(start.wrapping_add(2));
+        assert!(raw.flush_ready(0));
+        raw.sides[0].scanned = 2;
+        assert!(!raw.flush_ready(0));
+        raw.reverse();
+        assert_eq!(raw.history(&flow, 1), 32);
+        flow.tcp_state = "closed";
+        assert_eq!(raw.history(&flow, 1), 0);
+    }
 
     #[test]
     fn depth_retirement_preserves_only_uninspected_bytes() {

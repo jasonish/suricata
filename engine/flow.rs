@@ -403,6 +403,10 @@ impl Flow {
         else { None }
     }
 
+    pub(crate) fn changing_from_http(&self) -> bool {
+        self.connect_pending || self.tunnel && self.session.change_at.is_some()
+    }
+
     pub(crate) fn protocol_change(&self) -> bool {
         self.connect_pending || self.tunnel || self.imap_tls || self.ldap_tls ||
             self.pgsql_tls || self.pop3_tls || self.detection.upgrading()

@@ -3471,20 +3471,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         flow.accept_probe(&replay, dir, &packet);
                     }
                     crate::stream::message_boundary(flow, delivery_dir, before_delivery);
-                    // The ACK for the first undetected tunnel data
-                    // releases the old protocol's raw inspection window
-                    // before the peer can select a different protocol.
-                    if tunneled && !inline && flow.http.is_none() && flow.tls.is_none() &&
-                            flow.http2.is_none() && flow.websocket.is_none() && flow.ssh.is_none() &&
-                            packet.header[13] & 0x10 != 0 && flow.streams[1 - dir].as_ref()
-                            .is_some_and(|s| !s.pending().is_empty()) {
-                        if let Some(mut raw) = flow.raw.take() {
-                            flow.protocol_switching = true;
-                            raw.inspect(flow, 1 - dir, None, selected, &mut counts, output, None)?;
-                            flow.protocol_switching = false;
-                            flow.raw = Some(raw);
-                        }
-                    }
                     let changed = !upgrading && flow.protocol_change();
                     if changed || flow.session.change_at.is_some() {
                         let visible = std::array::from_fn(|i|
@@ -3507,8 +3493,27 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                     // A pending protocol change and the first packet to
                     // stop inspection both flush once per direction.
-                    if flow.session.change_at.is_some() && (flow.tcp_state != "closed" || flow.connect_at_depth(inline)) ||
-                            (!flushed && flow.inspection_finished()) {
+                    let flushing = flow.session.change_at.is_some() && (flow.tcp_state != "closed" || flow.connect_at_depth(inline)) ||
+                            (!flushed && flow.inspection_finished());
+                    let http_switch = flushing && flow.changing_from_http();
+                    if http_switch {
+                        for dir in 0..2 { flow.trigger_raw(dir); }
+                    }
+                    // The ACK for the first undetected tunnel data
+                    // releases the old protocol's raw inspection window
+                    // before the peer can select a different protocol.
+                    if tunneled && !inline && flow.http.is_none() && flow.tls.is_none() &&
+                            flow.http2.is_none() && flow.websocket.is_none() && flow.ssh.is_none() &&
+                            packet.header[13] & 0x10 != 0 && flow.streams[1 - dir].as_ref()
+                            .is_some_and(|s| !s.pending().is_empty()) {
+                        if let Some(mut raw) = flow.raw.take() {
+                            flow.protocol_switching = true;
+                            raw.inspect(flow, 1 - dir, None, selected, &mut counts, output, None)?;
+                            flow.protocol_switching = false;
+                            flow.raw = Some(raw);
+                        }
+                    }
+                    if flushing {
                         let tls_bypass = !flushed && flow.bypassed && flow.tls.is_some();
                         // TLS bypass emitted both flushes before draining
                         // its pending packet and transaction loggers.
@@ -3525,7 +3530,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             }
                             Inspection::finish(&mut control.hosts).flush_pair(flow, *reverse ^ inline,
                                 selected, replay.guess_tx, &mut counts, output)?;
-                            if flow.websocket.is_some() || flow.connect_pending || flow.pending_starttls().is_some() {
+                            if http_switch {
+                                // Both synthetic packets have finished logging
+                                // before the triggering wire packet is logged.
+                                for dir in 0..2 { crate::stream::segments::prune(flow, dir, &replay); }
+                            } else if flow.pending_starttls().is_some() {
                                 // The upgrade also delivered a synthetic
                                 // packet in the opposite direction.
                                 crate::stream::segments::prune(flow, usize::from(!*reverse), &replay);

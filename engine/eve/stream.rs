@@ -65,6 +65,7 @@ fn side(t: Trace, dir: usize) -> Value {
     let ssh_end = flow.ssh.as_ref().is_some_and(|s| s.detect_end);
     let previous = t.after_first && usize::from(t.reverse) != dir;
     let flushing = t.flush_time.is_some();
+    let http_switch = flow.changing_from_http();
     let bypass = trace.and_then(|s| s.bypass.as_ref());
     let bypassed = bypass.is_some() || ssh_end && (flow.bypassed || flow.bypass_pending);
     let active = bypass.map_or(raw.is_some(), |s| s.raw);
@@ -88,9 +89,11 @@ fn side(t: Trace, dir: usize) -> Value {
     } else if let Some(raw) = raw {
         if masked {
             trace.is_some_and(|s| s.raw_trigger(eof))
+        } else if flushing && http_switch {
+            !inspected || raw.triggered(dir) && !raw.flush_ready(dir)
         } else if flushing && ssh_end {
             raw.inline() || !previous && usize::from(t.reverse) != dir
-        } else { raw.triggered(dir) && !eof }
+        } else { raw.triggered(dir) && (!eof || flow.tunnel && !raw.pending(dir)) }
     } else {
         flow.session.raw_requested[dir]
     };
@@ -100,7 +103,9 @@ fn side(t: Trace, dir: usize) -> Value {
     if flow.timestamps[dir].is_some() && (dir == 0 || flow.session.simultaneous) { flags.push("timestamp"); }
     if flow.timestamps[dir] == Some(0) { flags.push("zero_timestamp"); }
     let disabled = flow.skip_payload && flow.reassembly_error.is_some();
-    let completed = if let Some(side) = trace.filter(|_| raw.is_none()) {
+    let completed = if let Some(done) = crate::stream::trace::upgrade_complete(flow, dir) {
+        done || eof
+    } else if let Some(side) = trace.filter(|_| raw.is_none()) {
         side.detected
     } else if flow.firewall.blocked {
         flow.firewall.hook_drop_reason.is_none() || flow.detection.side_complete(dir)
@@ -142,7 +147,8 @@ fn side(t: Trace, dir: usize) -> Value {
         _ => stream.map(|s| (s.consumed as u32, s.diagnostics())).unwrap_or_default(),
     };
     let base = current.isn().map_or(0, |n| n.wrapping_add(1));
-    let release = if flushing && previous && ssh_end && raw.is_some_and(|r| !r.inline()) {
+    let release = if flushing && previous && (http_switch && raw.is_none() && completed ||
+            ssh_end && raw.is_some_and(|r| !r.inline())) {
         peer.last_ack()
     } else if timeout && previous && completed {
         peer.last_ack().and_then(|ack| match raw {

@@ -720,7 +720,8 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     if replay.raw_enabled && !flow.session.disable_raw && (!final_reset || replay.inline) {
         // Stream signatures can be enabled in just one direction.
         // The other side is released at the application cursor.
-        if let Some(raw) = flow.raw.as_ref().filter(|r| r.raw_group[dir] && !r.mask_done[dir]).map(|r| &r.sides[dir]) {
+        if let Some(inspection) = flow.raw.as_ref().filter(|r| r.raw_group[dir] && !r.mask_done[dir]) {
+            let raw = &inspection.sides[dir];
             if let Some(base) = raw.stream.base_seq() {
                 let progress = if replay.inline { raw.raw_progress.saturating_sub(raw.chunk) }
                     // SMTP retains search overlap across application
@@ -728,10 +729,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
                     else if flow.smtp.is_some() { raw.base + raw.scanned }
                     else if ssh_done { raw.base.max(raw.raw_progress) }
                     else { raw.base };
-                let keep = if flow.tcp_state == "closed" || flow.app_error.is_some() { 0 }
-                    else if let Some(http) = &flow.http { http.raw_depth(dir) }
-                    else if let Some(smtp) = &flow.smtp { smtp.raw_depth(dir) }
-                    else { 0 };
+                let keep = inspection.history(flow, dir);
                 let cursor = base.wrapping_sub(raw.base as u32).wrapping_add(progress.saturating_sub(keep) as u32);
                 if (cursor.wrapping_sub(edge) as i32) < 0 { edge = cursor; }
             }

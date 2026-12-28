@@ -20,6 +20,7 @@ pub(crate) struct Side {
     gap: Option<Gap>,
     pub(crate) trigger: bool,
     pub(crate) detected: bool,
+    upgrade: Option<(u32, bool)>,
     pub(crate) encrypted: bool,
     records: Option<Box<Records>>,
     pub(crate) bypass: Option<Bypass>,
@@ -120,6 +121,31 @@ pub(crate) fn bypass_tls(flow: &mut Flow, inline: bool) {
             .map(|(base, view)| (base, flow.progress[dir].stored_end.unwrap_or(0), view));
         side.bypass = Some(Bypass { inline, raw, window });
     }
+}
+
+// TCP restarts both directional probes when the first bytes after a
+// protocol change become visible. The application may already have
+// negotiated the new protocol for both directions.
+pub(crate) fn upgrade_http(flow: &mut Flow, inline: bool) {
+    let trace = flow.session.trace_log.get_or_insert_with(Box::default);
+    for (dir, side) in trace.iter_mut().enumerate() {
+        let prefix = flow.streams[dir].as_ref().map_or(0, |s| s.consumed as u32);
+        *side = Side { upgrade: Some((prefix, inline)), ..Side::default() };
+    }
+}
+
+pub(crate) fn upgrade_complete(flow: &Flow, dir: usize) -> Option<bool> {
+    let trace = flow.session.trace_log.as_ref()?;
+    let visible = |d: usize| {
+        let (start, inline) = trace[d].upgrade?;
+        Some(flow.progress[d].detection_bytes(&flow.progress[1 - d], inline) > start)
+    };
+    let seen = visible(dir)?;
+    if !seen && !visible(1 - dir)? { return Some(true) }
+    if flow.unidentified_tunnel() || flow.http.as_ref().is_some_and(|s| !s.detected()) {
+        return Some(false)
+    }
+    Some(seen && flow.detection.side_complete(dir))
 }
 
 pub(crate) fn observe_http(flow: &mut Flow, dir: usize, packet: &Packet) {
@@ -238,6 +264,22 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_restarts_probes_only_after_new_data_is_visible() {
+        let mut flow = crate::legacy::established_tcp(8080);
+        flow.tunnel = true;
+        let start = flow.progress[0].isn().unwrap().wrapping_add(1);
+        upgrade_http(&mut flow, true);
+        assert_eq!(upgrade_complete(&flow, 0), Some(true));
+        assert_eq!(upgrade_complete(&flow, 1), Some(true));
+        flow.progress[0].observe(start, false, 2);
+        assert_eq!(upgrade_complete(&flow, 0), Some(false));
+        assert_eq!(upgrade_complete(&flow, 1), Some(false));
+        // The same two bytes are unacknowledged on a passive stream.
+        upgrade_http(&mut flow, false);
+        assert_eq!(upgrade_complete(&flow, 0), Some(true));
+    }
 
     #[test]
     fn masked_records_wait_for_the_end_of_a_split_record() {

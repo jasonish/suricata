@@ -2286,6 +2286,13 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
                 }
             }
         }
+        // HTTP has finished consuming the handshake. Its minimum raw
+        // inspection window still belongs to the TCP stream, even if
+        // the upgraded protocol never selects a new minimum.
+        if let Some(raw) = flow.raw.as_mut() {
+            raw.http_history = [state.raw_depth(0), state.raw_depth(1)];
+        }
+        if output.tcp_trace_enabled() { crate::stream::trace::upgrade_http(flow, replay.inline); }
         if websocket.is_some() || upgraded.is_some() {
             let protocol = if websocket.is_some() { "websocket" } else { "http2" };
             for stream in flow.streams.iter_mut().flatten() {
