@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 
-def fixture(path, tcp=False, batches=1):
+def fixture(path, tcp=False, batches=1, hosts=200):
     # Interleave both directions of enough UDP conversations to fill the queues.
     with path.open("wb") as stream:
         stream.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 64, 101))
@@ -19,7 +19,7 @@ def fixture(path, tcp=False, batches=1):
             # A clock jump and fresh ports distinguish idle expiration
             # from an expired entry encountered during a packet lookup.
             offset = 1000 * batch
-            for host in range(1, 201):
+            for host in range(1, hosts + 1):
                 a, b = (0xC0000200 + host, 10000 + offset + host), (0xC6336401, 9000)
                 if seq % 2:
                     a, b = b, a

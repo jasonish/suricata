@@ -182,6 +182,27 @@ def maintenance(binary, root, capture):
     return [total["mgr"]["rows_per_sec"], total["memuse"], total["wrk"]]
 
 
+def shutdown_queues(binary, root):
+    # The reference publishes whole rows after collecting at least 25
+    # flows. Multiple batches can share one wakeup on a busy host.
+    cfg = root / "shutdown.yaml"
+    cfg.write_text("%YAML 1.1\n---\noutputs:\n  - eve-log:\n      enabled: yes\n      types: [flow, stats]\n")
+    for n in (1, 2, 24, 25, 26, 50, 51):
+        out = root / f"shutdown-{n}"
+        out.mkdir()
+        capture = out / "input.pcap"
+        fixture(capture, hosts=n)
+        args = [binary, "-c", cfg, "-l", out, "-r", capture, "-k", "none",
+                "--runmode", "single", "--no-random", "--disable-detection"]
+        subprocess.run(args, check=True, capture_output=True, timeout=30)
+        rows = list(map(json.loads, (out / "eve.json").read_text().splitlines()))
+        assert [row["event_type"] for row in rows] == ["flow"] * n + ["stats"], out
+        assert len({row["flow_id"] for row in rows[:-1]}) == n, out
+        queue = rows[-1]["stats"]["flow"]["recycler"]
+        assert queue["recycled"] == n and min(n, 25) <= queue["queue_max"] <= n, (out, queue)
+        assert 0 <= queue["queue_avg"] <= queue["queue_max"], (out, queue)
+
+
 def main():
     root = Path(tempfile.mkdtemp(prefix="stats.", dir="target")).resolve()
     print(root, flush=True)
@@ -211,11 +232,12 @@ def main():
         for profile, settings, global_stats, text, eve, failure in cases:
             for mode in ("single", "autofp") if settings.get("threads") == "yes" else ("single",):
                 run(binary, out, capture, profile, mode, settings, global_stats, text, eve, failure)
+        shutdown_queues(binary, out)
         transfers.append(maintenance(binary, out, capture))
         counts.append(worker_counts(binary, out, capture))
         print(label, "passed stats.log, EVE stats, worker counters and validation")
     assert transfers[0] == transfers[1], transfers
-    print("Matched worker spare reservations, two manager ranges and three recycler queues")
+    print("Matched seven shutdown batch sizes, worker spare reservations, two manager ranges and three recycler queues")
     assert counts[0] == counts[1], counts
     print(f"Matched {len(counts[0])} offline worker and reader configurations")
 

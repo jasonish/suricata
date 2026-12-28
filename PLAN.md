@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Shutdown recycler batches
+
+- v2669 groups up to 25 flows for the same recycler. During capture
+  expirations still dispatch immediately. Borrowed plugins stay on the
+  owner thread. Check queue bounds, totals, short final batches and errors.
+- All 5,134 tests, Clippy, worker and stats comparisons passed. Regular
+  queue maximum differences fell from 233 per mode to 21 passive and 19
+  inline on v2668. Review the forced admission counters next.
+
 ### 2026-12-27 · HTTP warnings on the request-side timeout
 
 - v2667 closes a pending request line on its own EOF packet when no

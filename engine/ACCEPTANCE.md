@@ -5053,3 +5053,32 @@ The v2664 standard hash map and v2665 forced inlining trials on the
 synthetic installed workloads showed no consistent wall time improvement
 over v2663 in six alternating rounds on CPU 3. Neither change was kept.
 See target/variants2665.json.
+
+### Shutdown recycler batches · 2026-12-27
+
+The C shutdown walk publishes a list after a row grows it to 25 flows
+or more. v2668 submits up to 25 sets of owned records and bounds the
+number of queued jobs per thread. On the regular 1,829-input replays,
+flow.recycler.queue_max differed on 21 passive and 19 inline inputs,
+down from 233 each in v2659. The corresponding average flags were 11
+and 10, down from 18 in each. The worker samples at submission. The
+reference counts idle polls and may extract many batches together.
+Large populations can therefore still have very different maxima. See
+the queue definitions in README.md. HTTP flow counters matched across
+both profiles.
+
+On v2669, check_stats.py passed seven shutdown populations, three
+recyclers, two managers and 12 worker configurations. check_workers.py,
+45 flow maintenance settings, 155 startup reports and the flow memory
+checks passed. The v2668 comparison also matched all 504 shutdown pairs.
+5,134 Cargo tests and strict Clippy passed on v2669. The new Rust test
+checks FIFO delivery, empty records, the last partial job and cleanup on
+an early return. The failure test includes a partial batch.
+
+Ten alternating rounds on logical CPU 3 with the installed synthetic
+fixtures gave the following median elapsed times in milliseconds from
+v2667 to v2668. UDP with 200 flows went from 230.57 to 233.72. At 10,000
+flows UDP went from 295.77 to 289.76, mixed passive from 551.78 to 538.38
+and mixed inline from 558.25 to 543.89. See target/variants2668.json.
+These are local development comparisons, separate from the matched binary
+swap and its event checks.

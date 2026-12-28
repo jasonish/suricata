@@ -156,7 +156,10 @@ impl Retired {
             self.ensure_recyclers(job.thread + 1);
             let queue = &mut self.queues[job.thread];
             queue.end.record(flow);
-            queue.sum += job.depth;
+            // Sample already published work at each submission.
+            // Add each new flow once, even if the batch is still
+            // private. The high water mark includes the entire batch.
+            queue.sum += job.waiting + 1;
             queue.high = queue.high.max(job.depth);
         }
     }

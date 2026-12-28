@@ -2569,12 +2569,24 @@ before retiring completed commands. A rejected MQTT delivery retains
 the anomaly for the logger and stops both streams. The SMB file
 tracker continues a split file transfer for the remaining declared
 file length, including when the enclosing frame advertises more.
- For connections
-left in the hash it prepares owned flow and netflow records. FR threads
-serialize and deliver those records over bounded queues. Stream storage
-and parser state stay on the worker. Borrowed plugins continue to run
-synchronously. The counters writer, packet workers and recyclers can own
-different numbered EVE files. Associate records by flow ID and tuple.
+
+For connections left in the hash the worker prepares owned flow and
+netflow records. FR threads serialize and deliver those records over
+bounded queues. Stream storage and parser state stay on the worker.
+Borrowed plugins run synchronously. At shutdown each group of up to 25
+flows goes to one recycler, including flows without an enabled logger.
+A final partial group drains before the final statistics. During capture
+an expired flow goes to its recycler immediately. The counters writer,
+packet workers and recyclers can own different numbered EVE files.
+Associate records by flow ID and tuple.
+
+The maximum recycler queue depth includes staged flows and previously
+submitted work still waiting on that thread. The average samples the
+published backlog at each submission and counts each new flow once.
+C samples when extracting a list, including idle polls, and can append
+more than 25 entries at a hash row boundary. Scheduling and queue bounds
+affect both metrics. Compare the recycled totals and per-thread sums
+separately. check_stats.py tests 1, 2, 24, 25, 26, 50 and 51 flows.
 
 A regular capture must contain an accepted packet to initialize its
 reader. The BPF path retains the first matching frame until delivery.

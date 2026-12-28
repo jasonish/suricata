@@ -12,7 +12,19 @@ use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicU64, Ordering}};
 
 type Records = Vec<(usize, Vec<FlowRecord>)>;
 
+// FlowCleanupHash publishes a private queue every 25 flows. Keep
+// only owned output records here, never a flow or a plugin callback.
+const SHUTDOWN_BATCH: usize = 25;
+
+struct Batch {
+    thread: usize,
+    flows: u64,
+    records: Records,
+}
+
 pub(super) struct Recyclers {
+    sinks: SharedSinks,
+    batch: Mutex<Option<Batch>>,
     pool: Arc<Pool>,
     state: Arc<State>,
 }
@@ -44,28 +56,48 @@ fn deliver(sinks: &SharedSinks, records: Records) -> io::Result<()> {
 impl Recyclers {
     pub(super) fn len(&self) -> usize { self.pool.len() }
 
-    fn enqueue(&self, sinks: &SharedSinks, records: Records) -> io::Result<Delivery> {
+    fn enqueue(&self, records: Records, shutdown: bool) -> io::Result<Delivery> {
         self.state.check()?;
-        let index = self.pool.next();
+        if !shutdown {
+            // Expiry during capture must not wait for another flow.
+            return self.submit(Batch { thread: self.pool.next(), flows: 1, records })
+        }
+        let mut local = self.batch.lock().unwrap();
+        let batch = local.get_or_insert_with(|| Batch {
+            thread: self.pool.next(), flows: 0, records: Vec::new(),
+        });
+        batch.records.extend(records);
+        batch.flows += 1;
+        if batch.flows == SHUTDOWN_BATCH as u64 {
+            return self.submit(local.take().unwrap())
+        }
+        let thread = batch.thread;
+        let waiting = self.state.pending[thread].load(Ordering::Relaxed);
+        Ok(Delivery { thread, depth: waiting + batch.flows, waiting })
+    }
+
+    fn submit(&self, batch: Batch) -> io::Result<Delivery> {
+        let Batch { thread, flows, records } = batch;
         let state = self.state.clone();
-        let sinks = sinks.clone();
+        let sinks = self.sinks.clone();
         // Do not retain the pool or hold the writers' lock while waiting
         // for space. On early exit the last pool owner joins every thread.
-        let depth = state.pending[index].fetch_add(1, Ordering::Relaxed) + 1;
-        if let Err(e) = self.pool.submit(index, move || {
-            state.pending[index].fetch_sub(1, Ordering::Relaxed);
+        let waiting = state.pending[thread].fetch_add(flows, Ordering::Relaxed);
+        if let Err(e) = self.pool.submit(thread, move || {
+            state.pending[thread].fetch_sub(flows, Ordering::Relaxed);
             match deliver(&sinks, records) {
-                Ok(()) => { state.processed[index].fetch_add(1, Ordering::Relaxed); }
+                Ok(()) => { state.processed[thread].fetch_add(flows, Ordering::Relaxed); }
                 Err(e) => { state.error.lock().unwrap().get_or_insert(e); }
             }
         }) {
-            self.state.pending[index].fetch_sub(1, Ordering::Relaxed);
+            self.state.pending[thread].fetch_sub(flows, Ordering::Relaxed);
             return Err(e)
         }
-        Ok(Delivery { thread: index, depth })
+        Ok(Delivery { thread, depth: waiting + flows, waiting })
     }
 
     fn wait(&self) -> io::Result<()> {
+        if let Some(batch) = self.batch.lock().unwrap().take() { self.submit(batch)?; }
         let (tx, rx) = mpsc::channel();
         for i in 0..self.pool.len() {
             let tx = tx.clone();
@@ -76,6 +108,16 @@ impl Recyclers {
             return Err(io::Error::other("flow recycler stopped before flushing"));
         }
         self.state.check()
+    }
+}
+
+impl Drop for Recyclers {
+    fn drop(&mut self) {
+        // Normal flushes wait and propagate errors. A later parser
+        // or plugin error can also end a run partway through a batch.
+        if let Ok(local) = self.batch.get_mut() {
+            if let Some(batch) = local.take() { let _ = self.submit(batch); }
+        }
     }
 }
 
@@ -115,7 +157,7 @@ impl Files {
             if !events.is_empty() { records.push((index, events)); }
         }
         drop(sinks);
-        recyclers.enqueue(&self.sinks, records)
+        recyclers.enqueue(records, flow.reason == "shutdown")
     }
 }
 
@@ -135,7 +177,7 @@ impl Maintenance {
         let manager_pool = Arc::new(Pool::start("FM", managers, 1, placement)?);
         crate::logging::write(config, &format!("Config: flow-manager: using {managers} flow manager threads"))?;
         let n = count(config, "flow.recyclers")?;
-        let recyclers = Arc::new(Pool::start("FR", n, (256 / n).max(1), placement)?);
+        let recyclers = Arc::new(Pool::start("FR", n, (256 / n / SHUTDOWN_BATCH).max(1), placement)?);
         crate::logging::write(config, &format!("Config: flow-manager: using {n} flow recycler threads"))?;
         let counters = if counters && crate::stats::summary_enabled(config) {
             Some(Arc::new(Pool::start("CW", 1, 1, placement)?))
@@ -159,6 +201,7 @@ impl Outputs<'_> {
         let n = pool.len();
         let processed = (0..n).map(|_| AtomicU64::new(0)).collect();
         self.files.recyclers = Some(Arc::new(Recyclers {
+            sinks: self.files.sinks.clone(), batch: Mutex::new(None),
             pool, state: Arc::new(State { processed, pending: (0..n).map(|_| AtomicU64::new(0)).collect(),
                 error: Mutex::new(None) }),
         }));
@@ -221,24 +264,56 @@ mod tests {
         }
     }
 
-    #[test]
-    fn queued_records_drain_in_order_and_preserve_write_failures() {
+    fn recorder() -> (Recyclers, mpsc::Receiver<(String, u64)>) {
         let (tx, rx) = mpsc::channel();
         let sinks: SharedSinks = Arc::new(Mutex::new(vec![Box::new(Recorder(tx))]));
         let recyclers = Recyclers {
+            sinks, batch: Mutex::new(None),
             pool: Arc::new(Pool::start("FR", 2, 1, &mut Settings::default()).unwrap()),
             state: Arc::new(State {
                 pending: vec![AtomicU64::new(0), AtomicU64::new(0)],
                 processed: vec![AtomicU64::new(0), AtomicU64::new(0)], error: Mutex::new(None),
             }),
         };
+        (recyclers, rx)
+    }
+
+    #[test]
+    fn shutdown_dispatches_full_batches_and_drains_the_tail() {
+        let (recyclers, rx) = recorder();
+        let record = |n: u8| vec![(0, vec![FlowRecord::Encoded(vec![n])])];
+        for index in 0..25 {
+            let job = recyclers.enqueue(record(index), true).unwrap();
+            assert_eq!((job.thread, job.depth, job.waiting), (0, u64::from(index) + 1, 0));
+        }
+        for n in 0..25 {
+            assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), ("FR#01".into(), n));
+        }
+        // Even a flow with no configured logger occupies one slot.
+        let job = recyclers.enqueue(Vec::new(), true).unwrap();
+        assert_eq!((job.thread, job.depth), (1, 1));
+        assert_eq!(recyclers.enqueue(record(26), true).unwrap().depth, 2);
+        assert!(rx.try_recv().is_err());
+        recyclers.wait().unwrap();
+        assert_eq!(rx.try_recv().unwrap(), ("FR#02".into(), 26));
+        assert_eq!(recyclers.state.processed[0].load(Ordering::Relaxed), 25);
+        assert_eq!(recyclers.state.processed[1].load(Ordering::Relaxed), 2);
+
+        recyclers.enqueue(record(27), true).unwrap();
+        drop(recyclers);
+        assert_eq!(rx.try_recv().unwrap(), ("FR#01".into(), 27));
+    }
+
+    #[test]
+    fn queued_records_drain_in_order_and_preserve_write_failures() {
+        let (recyclers, rx) = recorder();
         for index in 0u8..32 {
             let record = if index % 4 < 2 {
                 FlowRecord::Fields(index.into())
             } else {
                 FlowRecord::Encoded(vec![index])
             };
-            let job = recyclers.enqueue(&sinks, vec![(0, vec![record])]).unwrap();
+            let job = recyclers.enqueue(vec![(0, vec![record])], false).unwrap();
             assert_eq!(job.thread, index as usize % 2);
             assert!(job.depth > 0);
         }
@@ -251,8 +326,8 @@ mod tests {
             let values: Vec<u64> = delivered.iter().filter_map(|(thread, v)| (thread == name).then_some(*v)).collect();
             assert_eq!(values, (i as u64..32).step_by(2).collect::<Vec<_>>());
         }
-        recyclers.enqueue(&sinks, vec![(0, vec![FlowRecord::Encoded(Vec::new())])]).unwrap();
+        recyclers.enqueue(vec![(0, vec![FlowRecord::Encoded(Vec::new())])], true).unwrap();
         assert_eq!(recyclers.wait().unwrap_err().to_string(), "failed write");
-        assert!(recyclers.enqueue(&sinks, vec![]).is_err());
+        assert!(recyclers.enqueue(vec![], false).is_err());
     }
 }

@@ -364,11 +364,13 @@ pub enum LogThread {
     Recycler,
 }
 
-/// Assignment made by the output owner, including the number of flows
-/// waiting on that recycler when this flow was submitted.
+/// The owner selects one recycler for the whole shutdown batch.
 pub struct Delivery {
     pub thread: usize,
+    /// Outstanding flows, including those still in the private batch.
     pub depth: u64,
+    /// Previously published flows still waiting on this thread.
+    pub waiting: u64,
 }
 
 // Recycler workers own the entire record. Enrichment still runs on
