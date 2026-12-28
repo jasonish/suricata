@@ -1,6 +1,8 @@
 """Compare registered decoder and stream event spellings and packet selection."""
+import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -82,6 +84,41 @@ def declarations(programs, work):
         count += 1
         total += len(cases)
     print(f"Matched {total} declarations over {count} profiles and {len(names)} registered packet events", flush=True)
+    return names
+
+
+def analysis(programs, work, names):
+    keys = ["decode-event:ipv4.trunc_pkt", "engine-event:decoder.ipv4.trunc_pkt",
+            "stream-event:pkt_invalid_timestamp", "engine-event:stream.pkt_invalid_timestamp"]
+    headers = HEADERS + ("tls", "smtp", "smb", "ssh", "ftp", "pgsql", "ntp", "ike", "quic")
+    cases = [(h, k) for h in headers for k in keys if h != "pkthdr" or k == keys[0]]
+    second = keys + ["dsize:0", "ttl:42", "flow:to_server", 'content:"a"',
+                     "threshold:type limit,track by_rule,count 1,seconds 1"]
+    cases += [("ip", a + "; " + b) for a in keys for b in second]
+    cases += [("ip", k) for name in names for k in (short(name), "engine-event:" + name)]
+    rules = work / "analysis.rules"
+    rules.write_text("".join(f"alert {header} any any -> any any ({option}; sid:{i};)\n"
+                             for i, (header, option) in enumerate(cases, 1)))
+    reports = []
+    for side, prog in enumerate(programs):
+        out = work / f"analysis-{side}"
+        out.mkdir()
+        run = subprocess.run([prog, "--engine-analysis", "-v", "-l", out, "-c", BASE, "-S", rules,
+                              "--set", "engine-analysis.rules=yes", "--set", "app-layer.protocols.pgsql.enabled=yes"],
+                             cwd=out, text=True,
+                             capture_output=True, check=True, timeout=60)
+        summary = [line.split(" [", 1)[0] for line in (run.stdout + run.stderr).splitlines()
+                   if "signatures processed" in line]
+        rows = [json.loads(line) for line in (out / "rules.json").read_text().splitlines()]
+        assert len(rows) == len(cases) and len(summary) == 1, (side, len(rows), summary)
+        reports.append((summary, rows))
+    (ref, a), (native, b) = reports
+    assert ref == native, (ref, native)
+    for x, y in zip(a, b):
+        if x != y:
+            raise AssertionError((x["id"], {k: (x.get(k), y.get(k)) for k in x.keys() | y.keys()
+                                            if x.get(k) != y.get(k)}))
+    print(f"Matched engine analysis and {len(cases)} packet event rules.json records", flush=True)
 
 
 def packet_rules(name):
@@ -137,5 +174,6 @@ if __name__ == "__main__":
     assert len(binaries) == 2
     work = Path(tempfile.mkdtemp(prefix="engine-events.", dir="target")).resolve()
     print(work, flush=True)
-    declarations(binaries, work)
+    registered = declarations(binaries, work)
+    analysis(binaries, work, registered)
     packets(binaries, work)

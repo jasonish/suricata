@@ -5754,3 +5754,20 @@ link events, tunnel errors and rule loading. The 5,180 unit tests included
 4,394 engine tests. Clippy passed across all targets with warnings denied.
 The 29-rule engine-analysis probe still classified 21 rules as decoder
 only where C reported five. Runtime packet behavior is checked separately.
+
+### Report packet events in declaration order · 2026-12-28
+
+The v2840 optimized comparison adds all registered packet events in
+both spellings to a matrix of protocol headers and combined conditions.
+It enables PostgreSQL on both builds. All 579 complete rules.json
+records and the verbose startup summary matched. It also reproduced the
+4,264 declarations and the 405 EVE records and counters from v2838.
+
+The independent checks matched 87 startup reports, 1,884 inspection
+declarations and 1,490 rule reports, 1,517 ordered JSON reports, 109
+pattern lists, seven file sets and 36 CLI and YAML rule-loading checks.
+All 350 selected SV cases passed. Three metadata cases initially skipped
+in the scratch directory because their prerequisite checks
+`src/output-json-alert.c`. With that reference file linked, the full
+14-case metadata group and paired application counters passed. All 5,180
+tests and Clippy with warnings denied passed.

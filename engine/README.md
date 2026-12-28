@@ -1901,6 +1901,16 @@ options, IPv6 extension chains and encapsulated lengths before selecting
 inner traffic. Some historical names have no active producer in the
 reference. Registration alone does not verify every malformed input.
 
+`rules/engine_events.rs` handles the short `decode-event` and
+`stream-event` forms and the qualified `engine-event` names. A rule
+can require several events on the same packet. Before transport decode
+the decoder checks the available IP tuple and applies `packet-alert-max`.
+On a complete packet the event tests run alongside other conditions in
+the packet inspection queue. Analysis records retain the original
+keyword order and distinguish decoder-only signatures from packet rules.
+Run `check_engine_events.py` with the reference and replacement binaries
+to compare the registry, strict diagnostics, analysis JSON and replays.
+
 `stream_events.rs` uses one packet-local bit set for stream-event rules,
 engine events, counters and stream logging. The two legacy
 `different_ack` spellings select the canonical `diff_ack` events.

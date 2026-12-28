@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Report packet events in declaration order
+
+- v2840 preserves the author’s keyword choices and repetitions for
+  engine analysis. Classify signatures with the same precedence as the
+  reference in the startup summary and rules.json.
+- Matched 579 event reports, 87 startup reports, 1,490 inspection
+  reports, 1,517 ordered JSON reports and 350 selected SV cases.
+  All 5,180 unit tests and Clippy passed.
+
 ### 2026-12-28 · Match packet events against decoded headers
 
 - v2838 resolves decode-event, stream-event and engine-event against the

@@ -14,6 +14,10 @@ pub(crate) struct PacketContext<'a> {
 }
 
 impl Condition {
+    pub(super) fn packet_event(&self) -> bool {
+        self.decoder_name().is_some() || matches!(self, Self::AnalysisTest("stream-event" | "engine-event"))
+    }
+
     pub(super) fn decoder_name(&self) -> Option<&str> {
         match self {
             Self::DecodeEvent(name) | Self::EngineEvent(name) => Some(name),
@@ -23,6 +27,13 @@ impl Condition {
 }
 
 impl Rule {
+    fn add_stream_event(&mut self, flag: StreamEvents, key: &'static str) {
+        self.stream_events.insert(flag);
+        // A bitset cannot preserve duplicates, declaration order or the
+        // spelling requested in rules.json. Keep these in analysis mode.
+        if self.source.is_some() { self.conditions.push(Condition::AnalysisTest(key)); }
+    }
+
     pub(super) fn add_event(&mut self, key: &str, value: &str, catalog: &mut Catalog) -> Result<()> {
         // The two short forms expand into a 64-byte C buffer. The
         // compatibility aliases are literal, before case folding.
@@ -30,7 +41,7 @@ impl Rule {
             "decode-event" => format!("decoder.{value}"),
             "stream-event" => {
                 if let Some(flag) = StreamEvents::parse(value) {
-                    self.stream_events.insert(flag);
+                    self.add_stream_event(flag, "stream-event");
                     return Ok(())
                 }
                 format!("stream.{value}")
@@ -62,19 +73,24 @@ impl Rule {
             self.conditions.push(if key == "decode-event" { Condition::DecodeEvent(event.into()) }
                 else { Condition::EngineEvent(event.into()) });
         } else if let Some(flag) = name.strip_prefix("stream.").and_then(StreamEvents::registered) {
-            self.stream_events.insert(flag);
+            self.add_stream_event(flag, if key == "stream-event" { "stream-event" } else { "engine-event" });
         } else {
             return Err(content::invalid("detect", format!("unknown decode event \"{}\"", found.as_str())))
         }
         Ok(())
     }
 
-    pub(super) fn classify_events(&mut self) -> Result<()> {
-        let decoder = self.conditions.iter().any(|c| matches!(c, Condition::DecodeEvent(_)));
-        let only = decoder && self.stream_events.empty() && self.script.is_none() &&
+    pub(super) fn decoder_only(&self) -> bool {
+        !self.header.ether && !self.header.arp && !self.pre_stream &&
+            self.conditions.iter().any(|c| matches!(c, Condition::DecodeEvent(_))) &&
+            self.stream_events.empty() && self.script.is_none() &&
             !self.app_protocol() && !self.header.smb && self.header.protocols.is_empty() &&
             self.hosts.is_empty() && self.header.ip_protocols.is_none() &&
-            self.conditions.iter().all(|c| matches!(c, Condition::DecodeEvent(_) | Condition::Reverse(_)));
+            self.conditions.iter().all(|c| matches!(c, Condition::DecodeEvent(_) | Condition::Reverse(_)))
+    }
+
+    pub(super) fn classify_events(&mut self) -> Result<()> {
+        let only = self.decoder_only();
         if self.header.pkthdr && !only {
             return Err(content::invalid("detect-parse", "protocol 'pkthdr' is for decoder-events only"))
         }
@@ -90,7 +106,7 @@ impl Rule {
 
     fn packet_events_only(&self) -> bool {
         (!self.conditions.is_empty() || !self.stream_events.empty()) &&
-            self.conditions.iter().all(|c| c.decoder_name().is_some())
+            self.conditions.iter().all(Condition::packet_event)
     }
 
     pub(crate) fn needs_decoder_events(&self) -> bool {

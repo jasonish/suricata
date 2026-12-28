@@ -648,7 +648,7 @@ impl Condition {
         matches!(self, Self::Reverse(_) | Self::Established(_) | Self::Size(_) |
             Self::Flags(_) | Self::Ttl(_) | Self::Ip(_) | Self::IpOption(_) |
             Self::Seq(_) | Self::Ack(_) | Self::Mss(_) | Self::Window(_) | Self::WindowScale(_) |
-            Self::AnalysisTest("flow") | Self::EngineEvent(_) | Self::DecodeEvent(_) |
+            Self::AnalysisTest("flow" | "engine-event" | "stream-event") | Self::EngineEvent(_) | Self::DecodeEvent(_) |
             Self::Vlan(..) | Self::VlanCount(_) | Self::FlowAge(_) | Self::FlowCount { .. } |
             Self::Content(Content { buffer: Buffer::Address(_) | Buffer::Header(_) |
                 Buffer::IpHeader(_), .. }) | Self::Dataset(Buffer::Address(_), _))
@@ -2484,7 +2484,7 @@ impl Rule {
         }
         if rule.header.ether || rule.header.arp {
             ensure!(action == Action::Alert && rule.header.wildcards() == [true; 4] &&
-                rule.conditions.iter().all(|c| c.decoder_name().is_some() || (rule.header.ether &&
+                rule.conditions.iter().all(|c| c.packet_event() || (rule.header.ether &&
                     matches!(c, Condition::Content(Content { buffer: Buffer::Header(_), .. })))) &&
                 rule.vars.empty() && rule.hosts.is_empty() &&
                 rule.threshold.is_none(), "unsupported link-layer rule");
