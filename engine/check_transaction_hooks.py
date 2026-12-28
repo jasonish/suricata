@@ -221,10 +221,20 @@ def rdp(programs, root):
     exercise(programs, root, "rdp", fields, samples, tests, packet=False, isolated=True)
 
 
+def telnet(programs, root):
+    # Telnet exposes hook names but emits frames only. Application
+    # policies must not manufacture transactions or transaction alerts.
+    fields = ["flow:established", "flow:not_established"]
+    samples = ["telnet/telnet-01/telnet.pcap"]
+    tests = [{0: "flow:to_server", 2: "flow:to_client"}, {0: fields[0], 2: fields[0]}]
+    exercise(programs, root, "telnet", fields, samples, tests, packet=False, isolated=True)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    telnet(programs, root)
     rdp(programs, root)
     pgsql(programs, root)
     modbus(programs, root)

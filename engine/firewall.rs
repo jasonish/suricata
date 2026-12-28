@@ -93,6 +93,8 @@ impl Protocol {
         Self::Message(App::Nfs), Self::Message(App::Modbus),
         Self::Message(App::Pgsql),
         Self::Message(App::Rdp),
+        // The Telnet parser registers transaction hooks but only produces frames.
+        Self::Message(App::Telnet),
         Self::Message(App::Template), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
@@ -101,7 +103,7 @@ impl Protocol {
     // TCP packet that triggered a packet rule.
     fn tcp_message(app: App) -> bool {
         matches!(app, App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc |
-            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Template)
+            App::Smb | App::Nfs | App::Modbus | App::Pgsql | App::Rdp | App::Telnet | App::Template)
     }
 
     fn parse(name: &str) -> Result<Self> {
@@ -1050,13 +1052,28 @@ impl Firewall {
         Ok(Some(true))
     }
 
+    fn link_pre_flow(&self, item: crate::driver::LinkEvent, events: &[&str]) -> Option<&Entry> {
+        self.entries.iter().find(|e| matches!(e.hook, Hook::PreFlow) && (e.rule.wildcard_pre_flow() ||
+            item.context.gre.is_none() && e.rule.link_matches(item.wire, item.arp.is_some(), events)))
+    }
+
+    pub fn pre_flow_drop_link(&self, item: crate::driver::LinkEvent, events: &[&str],
+                          counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+        let pre = self.link_pre_flow(item, events);
+        if !pre.is_some_and(|e| e.policy.block) { return Ok(false) }
+        self.inspect_link(item, events, pre, counts, output).map(|(blocked, _)| blocked)
+    }
+
     pub fn link(&self, item: crate::driver::LinkEvent, events: &[&str],
                 counts: &mut Stats, output: &mut impl Sink) -> io::Result<(bool, bool)> {
+        self.inspect_link(item, events, self.link_pre_flow(item, events), counts, output)
+    }
+
+    fn inspect_link(&self, item: crate::driver::LinkEvent, events: &[&str], pre: Option<&Entry>,
+                    counts: &mut Stats, output: &mut impl Sink) -> io::Result<(bool, bool)> {
         counts.firewall.start(counts.packets);
         // GRE supplies an ARP body without an inner Ethernet header.
         let matching = |entry: &Entry| item.context.gre.is_none() && entry.rule.link_matches(item.wire, item.arp.is_some(), events);
-        let pre = self.entries.iter().find(|e| matches!(e.hook, Hook::PreFlow) &&
-            (matching(e) || e.rule.wildcard_pre_flow()));
         // Non-IP rules also participate in the regular Ethernet group.
         // A pre-flow alert remains queued for the second accounting pass.
         let filter = self.entries.iter().find(|e| matches!(e.hook, Hook::PreFlow | Hook::Packet { first: false })

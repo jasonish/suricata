@@ -2066,6 +2066,19 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         "mpls.bad_label_implicit_null" | "mpls.bad_label_reserved") {
                     counts.invalid += 1;
                 }
+                // A short IP datagram still reaches the pre-flow hook before
+                // decoder events are delivered, even without a usable tuple.
+                if matches!(event, "ipv4.trunc_pkt" | "ipv6.trunc_pkt" | "ipv4.pkt_too_small" | "ipv6.pkt_too_small") {
+                    if let Some(fw) = control.firewall.as_ref().filter(|fw| fw.has_pre_flow) {
+                        let context = crate::decode::link_layer(link, frame).map(|t| t.0).unwrap_or_default();
+                        let item = LinkEvent { wire, context, arp: None, rule: None, firewall_drop: None };
+                        if fw.pre_flow_drop_link(item, &[event], &mut counts, output)? {
+                            blocked_frame = true;
+                            clock.current = before_pre_flow;
+                            continue;
+                        }
+                    }
+                }
                 counts.events.increment(event);
                 if decode_rules || matches!(event, "unsupported.ethertype" | "unsupported.protocol" |
                         "defrag.invalid" | "icmpv6.pkt_too_small") || event.starts_with("ipv6.") ||
