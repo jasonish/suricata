@@ -248,6 +248,23 @@ See `target/paired2946.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Restore TCP accounting through SSH and TLS transitions
+
+- The clean v2994 pair passed all 3,073 SV cases per engine. The
+  extended checks found a variable ENIP retirement reason. Both
+  binaries agreed in 15 more runs each and the remaining checks passed
+  when repeated from the failed check. Retain the initial difference.
+- The v3020 clean release passed 5,187 tests and the install, package
+  and embedding checks. v3024 restores compact flow tuples directly into
+  the worker slot. Keep the throughput comparisons host-specific.
+- v3029 and v3035 apply encryption handling across TCP ACK delivery,
+  stream retirement, both bypass packets and the triggering wire packet.
+  The permanent check matches 1,016 profiles and 15,024 EVE records.
+  In the 119-case counter survey, SSH and TLS no longer disagree on
+  segment totals. Two cases using the same CONNECT capture still
+  disagree by two allocations when validating checksums. Compare
+  failed detection, small stream depths and disabled TLS there.
+
 ### 2026-12-28 · Compare HTTP/2 buffers and state across firewall hooks
 
 - `4525a81641`, `96f4ce7b4f` and `8c9230dac2` bind the HTTP/2 and

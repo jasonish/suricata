@@ -1173,8 +1173,11 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   while earlier defaults repeat on new records. The transition to
   encrypted traffic delivers two synthetic packets with no capture
   number. Timeout packets use the final sender positions and resume
-  from the last completed prefilter. Bypass and protocol detection
-  are partial.
+  from the last completed prefilter. In full mode delivery continues
+  through directional EOF. Track-only keeps TCP segment accounting
+  after NEWKEYS. Bypass stops reassembly when the ACK delivers the
+  transition, before allocating a descriptor for its own data.
+  Protocol detection is partial.
 - `survey.py` inventories offline Verify results in a temporary copy of the
   fixtures. Unreviewed hooks, external harnesses and unavailable build
   features have distinct dispositions in the TSV.
@@ -1184,8 +1187,12 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   `ssl_state` distinct from transaction progress. Compare version lists
   only against known SSL/TLS versions. Limit certificate names to 4,096.
   The `tls-store` output pairs PEM chains and metadata, skipping occupied
-  paths to preserve existing files on replay. Bypass flushes pending
-  inspection before skipping payload. The state keyword uses a minimum progress
+  paths to preserve existing files on replay. Completed records can
+  release the acknowledged raw window. Bypass flushes both directions
+  with packet rules, then finishes inspection of the triggering wire
+  packet before counting subsequent packets as bypassed. Compare
+  disabled detection, empty and active rule sets for each encryption
+  mode with `check_encryption_modes.py`. The state keyword uses a minimum progress
   for a bare TLS state and strict comparisons for angle brackets.
   Reassembly retains incomplete records in the
   stream budget. Certificate and fingerprint allocations need a separate

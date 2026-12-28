@@ -6205,3 +6205,48 @@ when the filter was combined with default application policies.
   UDP host policy and detection series (scratch fw3018.kwrf8m9_).
   Excluded it from C replay. Eight IPv4 and IPv6 exchanges check shared
   state on Rust alone. Do not infer paired coverage for those exchanges.
+
+### Restore TCP accounting through SSH and TLS transitions · 2026-12-28
+
+- On Linux x86-64 with C 1699232e2e and SV 4419875ec, the v2994
+  pair from 30311ce076 passed all 3,073 SV cases in each engine.
+  In the extended checks, enip-keywords-ids-250-guess reported
+  timeout in C and shutdown in Rust. Fifteen additional replays per
+  binary all reported shutdown. See target/paired2994.log, the rerun
+  from protocol packet checks in target/paired2994-tail.log and
+  ~/scratch/rust-port.vNuKn9SC/enip-flow-reasons.wl6u5r1b. v3019
+  repeated the 750 HTTP, 682 message and full transaction policy
+  comparisons in target/hpolicy3019-*.log.
+- v3020 built d494f1ed92 in ~/scratch/dist3020.RoJPfF/s/r/target,
+  source.KukyY9yC and release.kk4zceoe. Bare Cargo built the four
+  executables and ran 4,401 engine and 786 other tests. The inventory
+  reconciled 2,834 native registrations and 142 moved Rust tests.
+  There were 464 local inputs, 185,057 Rust lines, 241 C or header
+  lines and 57 C test lines. Installation, package and library checks
+  passed. See target/clean3020.log and target/release3020.log.
+- The five-sample pinned v3020 series had no packet loss. All ten
+  series had lower startup, first alert and peak RSS in Rust. Eight
+  improved throughput, two took about 1.1% longer during concurrent
+  build activity. For v3024, 13 alternating samples against v3020
+  matched packet bytes and alert counts. Median elapsed time on the
+  10,000 packet UDP capture dropped from 284.87 to 278.49 ms with
+  one rule and 283.20 to 275.41 ms with 1,024 rules. See
+  target/variants3024.json, target/regroup3024.log (1,460 passed)
+  and target/frelease3024-*.log.
+- v3029 matched 350 SSH profiles, 7,195 EVE records and the selected
+  TCP, detection and application counters. It also passed 601 SV
+  checks and 330 SSH policies, including both session and timeout
+  replays. See target/enc3029-*.log, target/budget3029-*.log,
+  target/regroup3029.log and the txsel3029.w8rznewl policy run
+  under ~/scratch/rust-port.vNuKn9SC.
+- v3034 matched 324 TLS and 300 upgrade policies in txsel3034.vzxh1yfj.
+  v3035 matched the 350 SSH and 666 TLS configurations in
+  target/tls3035-encryption_modes.log and passed the 858 SV checks
+  in target/regroup3035.log. The unit and strict Clippy runs passed
+  in alt3035-unit and alt3035-lint. Both single and default runs
+  passed the 119 cases selected from v2985. Compare against the v3020
+  C controls with target/fields3035scsr.json and target/fields3035cr.json.
+  Pool and cache counts vary, so check the sums separately. Only
+  pcap-log-uncompressed-03-multi-bpf and threshold-rule-flow-backoff
+  still differ on total segment allocations. Both reference the
+  same proxyCONNECT_443.pcap with normal checksum handling.
