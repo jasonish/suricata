@@ -1097,6 +1097,17 @@ fn trace_drop(output: &mut impl Sink, flow: &Flow, packet: &Packet, number: u64,
     Ok(())
 }
 
+fn trace_timeout(flow: &mut Flow, dir: usize, after_request: bool, output: &mut impl Sink) -> io::Result<()> {
+    if let Some(trace) = flow.session.trace_log.as_mut() { trace[dir].detected = true; }
+    output.tcp_trace(crate::stream_events::Trace {
+        flush_time: None, after_request,
+        flow, packet: None, number: None, reverse: dir != 0,
+        events: Default::default(), reason: None,
+    })?;
+    crate::stream::trace::prune(flow, dir);
+    Ok(())
+}
+
 // Protocol changes and encrypted streams flush detection and logging
 // in both directions, before the packet that caused the transition.
 pub(crate) fn detect_flush(flow: &Flow, first: bool, time: DateTime<Utc>,
@@ -1186,6 +1197,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
          flow.dcerpc.as_ref().is_some_and(|s| s.partial_first_request()) &&
             flow.flags[0] & 4 != 0 && !flow.detection.side_complete(1));
     let mut timeout_packets = [false; 2];
+    let mut smtp_reply_trace = None;
     let was_alerted = flow.alerted;
     let http = flow.http.is_some() || flow.http2.is_some();
     if flow.proto == Protocol::Tcp && !stopped && flow.nfs.is_some() &&
@@ -1239,14 +1251,15 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             if crate::flow::needs_timeout(&flow, dir, http && protocol_packets) {
                 *timeout = true;
                 if !output.tcp_trace_enabled() { continue }
-                if let Some(trace) = flow.session.trace_log.as_mut() { trace[dir].detected = true; }
-                output.tcp_trace(crate::stream_events::Trace {
-                    flush_time: None, after_request,
-                    flow: &flow, packet: None, number: None, reverse: dir != 0,
-                    events: Default::default(), reason: None,
-                })?;
+                // SMTP frame inspection closes the request group
+                // before logging reply alerts, even if only the
+                // response stream needs a timeout.
+                if dir == 1 && flow.smtp.as_ref().is_some_and(|s| s.separate_frame_timeouts()) {
+                    smtp_reply_trace = Some(after_request);
+                    continue
+                }
+                trace_timeout(&mut flow, dir, after_request, output)?;
                 after_request = true;
-                crate::stream::trace::prune(&mut flow, dir);
             }
         }
     }
@@ -1381,6 +1394,9 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     }
     if flow.ftp.is_some() || flow.detection.started_as_ftp() { replay.expectations.clean(&flow); }
     crate::smtp::finish(&mut flow, selected, counts, output)?;
+    if let Some(after_request) = smtp_reply_trace {
+        trace_timeout(&mut flow, 1, after_request, output)?;
+    }
     if flow.smtp.is_some() { counts.smtp_tx += flow.transactions; }
     if replay.firewall && !flow.firewall.blocked && flow.websocket.as_ref().is_some_and(|s| !s.both_sides()) {
         counts.websocket_flows += 1;

@@ -802,6 +802,10 @@ impl State {
         self.request_probe.is_some() || probe && self.greeted && !self.wait_client
     }
 
+    pub(crate) fn separate_frame_timeouts(&self) -> bool {
+        self.settings.tracks_frames() && !self.frames.disabled && !self.starttls
+    }
+
     pub(crate) fn pending_request(&self, dir: usize) -> bool {
         self.final_inspection.pending(dir) || self.frames.pending_stream(dir)
     }

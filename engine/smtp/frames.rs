@@ -352,11 +352,11 @@ impl State {
             // The logger publishes a single prefix after 2500 bytes
             // or EOF. Inline detection can inspect shorter slices before
             // then, and uses a separate sliding window for later matches.
+            let end = number.is_none() || self.frames.final_ack || self.frames.reset || self.stopped;
+            // Stream rules retain their window through the final
+            // delivery even when there is no separate frame logger.
+            self.frames.stream_closed[dir] |= end;
             if self.settings.log_frames {
-                let end = number.is_none() || self.frames.final_ack || self.frames.reset || self.stopped;
-                // The early preview of a long stream leaves its frame
-                // active until the delivery closing this direction.
-                self.frames.stream_closed[dir] |= end;
                 if !self.frames.stream_logged[dir] && (stream.length > 0 || abandoned && dir == 0) && (end ||
                         self.frames.offset[dir] >= WINDOW || dir == 0 && self.in_data && stream.length >= WINDOW) {
                     let complete = stream.complete;
