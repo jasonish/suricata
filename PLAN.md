@@ -250,6 +250,17 @@ See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Packet delivery and transaction log policy
+
+- d16894563f processes the carrier before its saved packet layers. The
+  optimized single-core UDP comparison held all 20,000 alerts constant.
+  Median elapsed time fell from 285 to 281 ms for one rule and from 283 to
+  276 ms for 1,024 rules. This compares two Rust revisions on one host.
+- 408f455b28 applies logging disable at the matching application hook.
+  The paired check covers all 192 hooks on 36 protocols, including silent
+  actions, alerting actions, sibling transactions, file logs and flows.
+  Packet rule configuration is tracked separately.
+
 ### 2026-12-28 · SMTP configuration and transaction admission
 
 - `a3df0d5f84`, `63b4ec0a02` and `55f5163ec5` restore MIME section

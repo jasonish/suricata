@@ -1037,9 +1037,11 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   Expiration uses the flow clock. MQTT session-present matches server
   transactions. File list rules support MD5, SHA-1 and SHA-256 and
   optional negation. Incomplete data cannot satisfy a negated list.
-- Transaction logging can be disabled on matching DNS and HTTP
-  transactions. DNS carries a request setting to its response by wire
-  ID with a 500-entry history. Other configuration scopes are partial.
+- Application hook rules can disable logging on the matched transaction
+  with `config: logging disable, type tx, scope tx;`. Alerting, file
+  output and logging of sibling transactions remain independent. DNS
+  carries a request setting to its response by wire ID with a 500-entry
+  history. Other configuration scopes are partial.
   HTTP/2 frame, priority, error and window tests use the transaction
   completion hook. The reference registers http2.size_update on a header
   name content list that does not invoke numeric callbacks. The matcher

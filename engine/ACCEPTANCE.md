@@ -6523,3 +6523,36 @@ tcp_pickup,stream_logging}.log.
   target/gconfig3196.log used the paired v3176 reference. The auxiliary
   runner uses compare_config for config, since three startup cases
   have no EVE log. v3196 passed 5,222 unit tests and strict Clippy.
+
+### Packet delivery and transaction log policy · 2026-12-28
+
+- On the release host, compare the Rust build before d16894563f with
+  that change using the same 160,000-packet capture, 10,000 flows,
+  20,000 alerts and CPU 3. In target/variants3202.json the 12 alternating
+  samples per build give median elapsed times of 285.19 and 281.05 ms
+  with one rule, 283.20 and 276.48 ms with 1,024 rules. This is a local
+  optimization check. The paired release benchmark remains independent.
+  target/gconfig3202.log covers 909 SV tests and target/cmpag3202.log
+  checks the refreshed groups with the unchanged pairs. All 2,208
+  application counter sets matched. target/layer3202-*.log covers six
+  decoder comparisons, 52 payloads with 13 destination policies, 10
+  startup cases, 96 fragment pool replays, six timed lookups and 36
+  destination timeout comparisons.
+- 408f455b28 adds check_transaction_logging.py to the paired run. Select
+  all hooks for each protocol and the request, response and first hook
+  subsets when present. Compare unmodified traffic in IDS and simulated
+  IPS modes, with and without the config action or an alerting signature.
+  Check full normalized records in order, including unaffected alerts,
+  files, anomalies, other transactions and flow records. Compare app
+  counters, alert counts, IPS totals and synthetic stream packet counts.
+  target/txguard3214-transaction_logging.log matched 994 comparisons
+  across 192 hooks on 36 protocols with 40,613 events and 20,535 alerts.
+  The same build matched 27 SMB comparisons, 682 message policies, 2,310
+  application action comparisons and 1,872 payload comparisons in
+  target/txguard3214-* and target/txresp3214-*.
+- During development, target/txconf3211-* matched 95,404 alerts in
+  3,136 transaction bit comparisons and 1,032,768 counters in 2,112
+  shutdown comparisons. The NFS logging change required retaining the
+  direction of a split delivery. target/nf3212-nfs_delivery.log matched
+  128 debug profiles with 974,844 bytes of text output and 984 stream
+  profiles with 959,567 records.
