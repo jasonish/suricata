@@ -175,10 +175,24 @@ def template(programs, root):
               logger="template")
 
 
+def modbus(programs, root):
+    fields = ["modbus:function 3", "modbus.function:3", "modbus.unit_id:1",
+              "modbus.protocol_id:0", "modbus.transaction_id:1", "modbus.exception_code:1",
+              "modbus.subfunction:1", "app-layer-event:modbus.invalid_length",
+              "modbus.read.address:>0", "modbus.read.quantity:>0", "modbus.write.address:>0",
+              "modbus.write.quantity:>0", "modbus.write.value:>0"]
+    samples = ["modbus-keywords-write/input.pcap", "modbus-read-registers-length/input.pcap"]
+    tests = [{0: "modbus:function 3"}, *({0: key, 2: key} for key in fields[1:])]
+    exercise(programs, root, "modbus", fields, samples, tests, packet=False, logger="modbus",
+             isolated=True)
+    detection(programs, root / "modbus", "modbus", samples, fields, logger="modbus")
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    modbus(programs, root)
     template(programs, root)
     nfs(programs, root)
     smb(programs, root)

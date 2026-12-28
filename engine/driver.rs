@@ -3219,8 +3219,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if let Some(settings) = enip.filter(|s| flow.enip.is_some() || s.detect(flow, prefix)) {
                         blocked_message = crate::enip::packet(flow.parser_input(), input, settings, &replay, selected, &mut counts, output)?;
                     } else if let Some(settings) = modbus.as_ref().filter(|s| flow.modbus.is_some() || s.detect(flow, prefix)) {
-                        if !crate::modbus::packet(flow.parser_input(), &packet, *reverse, settings, &replay, rules, &mut counts, output)? {
-                            parser_error = Some("modbus");
+                        match crate::modbus::packet(flow.parser_input(), input, settings, &replay, rules, &mut counts, output)? {
+                            crate::modbus::Outcome::Blocked => blocked_message = true,
+                            crate::modbus::Outcome::Failed => parser_error = Some("modbus"),
+                            crate::modbus::Outcome::Continue => {}
                         }
                     } else if let Some(selected) = template.select(flow, prefix) {
                         blocked_message = crate::template::packet(flow.parser_input(), input, &template, selected, &replay, rules, &mut counts, output)?;

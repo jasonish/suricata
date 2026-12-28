@@ -83,7 +83,8 @@ impl Protocol {
         Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic), Self::Message(App::Sip),
         Self::Message(App::Krb), Self::Message(App::Enip),
         Self::Message(App::Mqtt), Self::Message(App::Dcerpc), Self::Message(App::Smb),
-        Self::Message(App::Nfs), Self::Message(App::Template), Self::Smtp, Self::Imap,
+        Self::Message(App::Nfs), Self::Message(App::Modbus),
+        Self::Message(App::Template), Self::Smtp, Self::Imap,
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
 
@@ -91,7 +92,7 @@ impl Protocol {
     // TCP packet that triggered a packet rule.
     fn tcp_message(app: App) -> bool {
         matches!(app, App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc |
-            App::Smb | App::Nfs | App::Template)
+            App::Smb | App::Nfs | App::Modbus | App::Template)
     }
 
     fn parse(name: &str) -> Result<Self> {
@@ -259,6 +260,10 @@ impl Entry {
                     "mqtt.type" | "mqtt.reason_code" | "mqtt.protocol_version" | "mqtt.qos" |
                     "mqtt.flags" | "mqtt.connect.flags" | "mqtt.connack.session_present" |
                     "dcerpc.opnum" | "dce_opnum" | "dcerpc.iface" | "dce_iface" |
+                    "modbus" | "modbus.function" | "modbus.subfunction" | "modbus.exception_code" |
+                    "modbus.unit_id" | "modbus.transaction_id" | "modbus.protocol_id" |
+                    "modbus.read.address" | "modbus.read.quantity" | "modbus.write.address" |
+                    "modbus.write.value" | "modbus.write.quantity" |
                     "template" | "smb.version" | "nfs_version" | "nfs.version" | "nfs_procedure" => {
                         crate::rules::log_load(config, &format!(
                             "Warning: detect-parse: keyword '{key}' has not been tested for firewall rules"))?;
@@ -466,6 +471,7 @@ pub enum Message<'a> {
     Dcerpc(&'a crate::dcerpc::Call),
     Smb(crate::smb::PolicyTransaction<'a>),
     Nfs(&'a crate::nfs::Transaction),
+    Modbus(&'a crate::modbus::Transaction),
     Template(&'a crate::template::Transaction),
 }
 
@@ -496,6 +502,7 @@ impl<'a> Message<'a> {
             Self::Dcerpc(tx) => (App::Dcerpc, tx.id, tx.complete[dir], Some(&tx.policy)),
             Self::Smb(tx) => (App::Smb, tx.id, tx.complete, Some(tx.policy)),
             Self::Nfs(tx) => (App::Nfs, tx.id - 1, tx.progress(dir), Some(&tx.policy)),
+            Self::Modbus(tx) => (App::Modbus, tx.id - 1, tx.response.is_some(), Some(&tx.policy)),
             Self::Template(tx) => (App::Template, tx.id, tx.response.is_some(), Some(&tx.policy)),
         };
         MessageInspection { protocol: Protocol::Message(app), id, complete, status }
@@ -1260,6 +1267,7 @@ impl Firewall {
                     Message::Enip(tx) => entry.rule.matches_enip(flow, tx, reverse, None),
                     Message::Mqtt(tx) => entry.rule.matches_mqtt(flow, tx),
                     Message::Dcerpc(tx) => entry.rule.matches_dcerpc(flow, tx, reverse, None),
+                    Message::Modbus(tx) => entry.rule.matches_modbus(flow, tx, reverse),
                     Message::Template(tx) => tx.matches(flow, reverse, &entry.rule),
                     Message::Nfs(tx) => {
                         exhausted |= entry.rule.nfs_file_buffer() && (tx.data.is_none() || reverse != tx.is_read());

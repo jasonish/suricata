@@ -38,6 +38,7 @@ mod modbus {
 
     pub struct ModbusTransaction {
         pub(super) bits: crate::hooks::Bits,
+        pub(crate) policy: crate::firewall::MessageStatus,
         pub id: u64,
         pub request: Option<Message>,
         pub response: Option<Message>,
@@ -50,7 +51,7 @@ mod modbus {
 
     impl ModbusTransaction {
         fn new(id: u64) -> Self {
-            Self { id, bits: Default::default(), request: None, response: None, events: Vec::new(), updated: true, reported: 0, inspected: [false; 2], hooks: Default::default() }
+            Self { id, bits: Default::default(), policy: Default::default(), request: None, response: None, events: Vec::new(), updated: true, reported: 0, inspected: [false; 2], hooks: Default::default() }
         }
 
         fn mark_updated(&mut self) { self.updated = true; self.hooks.update(); }
@@ -165,7 +166,7 @@ mod detect {
 pub use detect::Field;
 pub use modbus::ModbusTransaction as Transaction;
 use modbus::{AppLayerResult, ModbusState};
-use crate::{decode::Packet, driver::{Replay, Sink, Stats}, flow::Flow, rules::Rule};
+use crate::{driver::{MessagePacket, Replay, Sink, Stats}, flow::Flow, rules::Rule};
 use sawp::parser::Direction;
 use std::io;
 
@@ -201,6 +202,7 @@ pub struct State {
     raw_ready: bool,
     pub(crate) identified: [bool; 2],
     stopped: bool,
+    pending_policy: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -233,7 +235,7 @@ impl State {
     }
 
     pub(crate) fn unfinished(&self) -> bool {
-        self.parser.transactions.iter().any(|tx| tx.updated)
+        self.pending_policy || self.parser.transactions.iter().any(|tx| tx.updated)
     }
 
     fn feed(&mut self, side: usize, input: &[u8]) -> usize {
@@ -274,18 +276,26 @@ impl State {
         false
     }
 
-    fn inspect(&mut self, flow: &mut Flow, reverse: bool, number: Option<u64>, rules: &[Rule],
-               counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    fn inspect(&mut self, flow: &mut Flow, reverse: bool, input: Option<(MessagePacket, bool)>,
+               rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
         let dir = usize::from(reverse);
+        let number = input.map(|_| counts.packets);
+        let mut blocked = input.is_some_and(|(_, blocked)| blocked);
         let delivery = number.map(|_| self.updates.packet(dir, self.parsed.take()));
         self.active = delivery.is_none_or(|d| d.active);
-        let hooks = rules.iter().any(|r| r.header.modbus && r.hook().is_some());
+        let policy = input.and_then(|(p, _)| p.firewall.map(|(fw, _, _)| (fw, p.packet)));
+        let hooks = policy.is_some() || rules.iter().any(|r| r.header.modbus && r.hook().is_some());
         if hooks {
             let mut ready = Vec::new();
             for tx in self.parser.transactions.iter_mut().rev() {
                 if tx.hooks.visit(dir, tx.response.is_some(), delivery) { ready.push(&*tx); }
             }
-            for rule in rules.iter().filter(|r| r.header.modbus && r.hook().is_some()) {
+            if let Some((fw, packet)) = policy.filter(|_| !ready.is_empty()) {
+                self.pending_policy = flow.firewall.skip_app;
+                let messages = ready.iter().rev().copied().map(crate::firewall::Message::Modbus);
+                blocked = blocked || fw.messages(flow, packet, reverse, messages, counts, output)?;
+            }
+            for rule in rules.iter().filter(|r| !blocked && r.header.modbus && r.hook().is_some()) {
                 for &tx in &ready {
                     if (rule.hook() == Some(0) || tx.response.is_some()) && rule.matches_modbus(flow, tx, reverse) &&
                             rule.scoped_alert(flow, reverse, counts, (tx.id - 1) as usize, &tx.bits) {
@@ -294,6 +304,9 @@ impl State {
                 }
             }
         }
+        // Packet filtering suppresses rule actions, but parser and
+        // logger cursors still pass the completed message.
+        let rules = if blocked { &[][..] } else { rules };
         for tx in &mut self.parser.transactions {
             if tx.id > flow.transactions {
                 counts.modbus_tx += 1;
@@ -324,13 +337,16 @@ impl State {
             self.retired = self.parser.transactions.pop().map(Box::new);
         }
         self.parser.transactions.retain(|tx| !release(tx));
-        Ok(())
+        Ok(blocked)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settings, replay: &Replay,
-              rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+pub enum Outcome { Continue, Blocked, Failed }
+
+pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings, replay: &Replay,
+              rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<Outcome> {
+    let MessagePacket { packet, reverse, .. } = input;
+    let mut blocked = false;
     let mut state = flow.modbus.take().unwrap_or_else(|| {
         if settings.ports.parse {
             flow.detection.defer_counter(crate::app_proto::App::Modbus);
@@ -358,10 +374,15 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
                 state.parsed = Some(dir);
             }
         }
-        state.inspect(flow, reverse, Some(counts.packets), rules, counts, output)?;
+        if let Some((fw, _, wire)) = input.firewall {
+            flow.modbus = Some(state);
+            blocked = fw.filter_message(flow, packet, reverse, (replay, wire), counts, output)?;
+            state = flow.modbus.take().unwrap();
+        }
+        blocked = state.inspect(flow, reverse, Some((input, blocked)), rules, counts, output)?;
     }
     flow.modbus = Some(state);
-    Ok(ok)
+    Ok(if blocked { Outcome::Blocked } else if ok { Outcome::Continue } else { Outcome::Failed })
 }
 
 pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
@@ -375,6 +396,7 @@ pub(crate) fn drain(flow: &mut Flow, dir: usize, counts: &mut Stats) {
 }
 
 pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    if flow.firewall.blocked { return Ok(()) }
     if let Some(mut state) = flow.modbus.take() {
         for (dir, stream) in flow.streams.iter_mut().enumerate() {
             if let Some(stream) = stream { stream.feed(None, |data| state.feed(dir, data)); }

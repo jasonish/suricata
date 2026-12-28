@@ -4470,6 +4470,7 @@ impl Rule {
                     crate::ike::Buffer::Vendor) | Buffer::Quic(crate::quic::Field::Sni |
                     crate::quic::Field::UserAgent | crate::quic::Field::Cyu(_)), .. }) => Some(false),
                 Condition::Content(Content { buffer: Buffer::Ike(crate::ike::Buffer::Responder), .. }) => Some(true),
+                Condition::Modbus(crate::modbus::Field::Legacy(_)) => Some(false),
                 Condition::Nfs(crate::nfs::Field::Version(_) | crate::nfs::Field::Procedure(_)) => Some(false),
                 Condition::Content(Content { buffer: Buffer::Krb(_), .. }) |
                 Condition::Krb(crate::krb::Field::Ticket(_)) => Some(true),
@@ -4501,6 +4502,7 @@ impl Rule {
                 Condition::Mqtt(_) | Condition::Content(Content { buffer: Buffer::Mqtt(_), .. }) |
                 Condition::Enip(_) | Condition::Content(Content { buffer: Buffer::EnipName(_), .. }) |
                 Condition::Krb(crate::krb::Field::Malformed | crate::krb::Field::Weak) |
+                Condition::Modbus(_) |
                 Condition::TemplateLimit | Condition::Content(Content { buffer: Buffer::Template, .. }) |
                 Condition::Nfs(_) | Condition::Content(Content { buffer: Buffer::Nfs | Buffer::NfsName, .. }) |
                 Condition::QuicEvent(_) | Condition::SipEvent(_) | Condition::FrameSize(Buffer::Sip(_), _) |

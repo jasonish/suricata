@@ -126,7 +126,7 @@ impl Firewall {
         for dir in 0..2 {
             let side = ["request", "response"][dir];
             register("ssh", &format!("{side}-complete"))?;
-            for name in ["jabber", "irc", "modbus", "pgsql"] {
+            for name in ["jabber", "irc", "pgsql"] {
                 register(name, &format!("{side}-started"))?;
             }
             for name in ["rfb", "telnet", "websocket",
