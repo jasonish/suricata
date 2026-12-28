@@ -64,9 +64,13 @@ def declarations(programs, root):
     rows = [f"{name}:{state} any any -> any any ({key}; alert; sid:{i};)"
             for i, (name, state, key) in enumerate(
                 ((name, s, k) for name, keys in fields.items() for k in keys for s in STATES), 1)]
+    check_declarations(programs, root, [f"accept:hook {row}" for row in rows])
+
+
+def check_declarations(programs, root, rows):
     rules = root / "input.rules"
     rules.write_text("accept:hook ip:all any any -> any any (sid:50000;)\n" +
-                     "".join(f"accept:hook {row}\n" for row in rows))
+                     "".join(f"{row}\n" for row in rows))
     results = []
     for prog in programs:
         run = subprocess.run([prog, "-T", "-v", "-c", BASE, "-l", root, "--runmode=single", "--simulate-ips",
@@ -180,20 +184,24 @@ def check(programs):
     root = Path(tempfile.mkdtemp(prefix="message-hooks.", dir="target")).resolve()
     print(root, flush=True)
     declarations(programs, root)
+    cases = ((capture, profile) for app, capture in SAMPLES for profile in profiles(app))
+    check_profiles(programs, root, cases, "firewall")
+
+
+def check_profiles(programs, root, cases, name):
     base = BASE.read_text().replace("threaded: yes", "threaded: no")
     base = base.replace("- alert-debug:\n      enabled: no", "- alert-debug:\n      enabled: yes")
     count = total = size = 0
-    for app, capture in SAMPLES:
-        for source, settings in profiles(app):
-            rules = root / f"{count}.rules"
-            rules.write_text(source)
-            config = root / f"{count}.yaml"
-            config.write_text(base + settings)
-            records, length = replay(programs, root, config, rules, capture, count)
-            total += records
-            size += length
-            count += 1
-    print(f"Matched {count} firewall policies, {total} EVE records, counters and {size} text log bytes")
+    for capture, (source, settings) in cases:
+        rules = root / f"{count}.rules"
+        rules.write_text(source)
+        config = root / f"{count}.yaml"
+        config.write_text(base + settings)
+        records, length = replay(programs, root, config, rules, capture, count)
+        total += records
+        size += length
+        count += 1
+    print(f"Matched {count} {name} policies, {total} EVE records, counters and {size} text log bytes")
 
 
 if __name__ == "__main__":

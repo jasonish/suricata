@@ -25,7 +25,7 @@ pub(crate) const TLS: [[&str; 5]; 2] = [
 
 #[derive(Clone, Copy, PartialEq)]
 enum Protocol {
-    Ftp, Transfer, Message(App), Dnp3, Smtp, Imap, Http, Tls, Ssh,
+    Ftp, Transfer, Message(App), Dnp3, Smtp, Imap, Http, HttpAny, Tls, Ssh,
     H2Stream, H2Global, DohStream, DohGlobal,
 }
 
@@ -82,22 +82,24 @@ impl Protocol {
         Self::Message(App::Ntp), Self::Message(App::Dht), Self::Message(App::Dhcp),
         Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic), Self::Message(App::Sip),
         Self::Smtp, Self::Imap,
-        Self::Http, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
+        Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
 
     fn parse(name: &str) -> Result<Self> {
         if name == "http1" { return Ok(Self::Http) }
+        if name == "http" { return Ok(Self::HttpAny) }
         Self::ALL.iter().copied().find(|protocol| protocol.name() == name)
             .with_context(|| format!("unsupported firewall application {name}"))
     }
 
     fn names(self, dir: usize) -> &'static [&'static str] {
         match self { Self::Imap => &IMAP[dir], Self::Smtp => &SMTP[dir], Self::Http => &HTTP[dir], Self::Tls => &TLS[dir], Self::Ssh => &SSH[dir],
+            Self::HttpAny => &H2_GLOBAL[dir][..1],
             Self::H2Stream | Self::DohStream => &H2_STREAM[dir], Self::Ftp | Self::Transfer | Self::Message(_) | Self::Dnp3 | Self::H2Global | Self::DohGlobal => &H2_GLOBAL[dir] }
     }
 
     fn name(self) -> &'static str {
-        match self { Self::Ftp => "ftp", Self::Transfer => "ftp-data", Self::Message(app) => app.name(), Self::Dnp3 => "dnp3", Self::Smtp => "smtp", Self::Imap => "imap", Self::Http => "http", Self::Tls => "tls", Self::Ssh => "ssh",
+        match self { Self::Ftp => "ftp", Self::Transfer => "ftp-data", Self::Message(app) => app.name(), Self::Dnp3 => "dnp3", Self::Smtp => "smtp", Self::Imap => "imap", Self::Http => "http", Self::HttpAny => "http_any", Self::Tls => "tls", Self::Ssh => "ssh",
             Self::H2Stream => "http2:stream", Self::H2Global => "http2:global",
             Self::DohStream => "doh2:stream", Self::DohGlobal => "doh2:global" }
     }
@@ -269,10 +271,15 @@ impl Entry {
             "pre_stream" => Hook::PreStream,
             "flow_start" | "all" | "filter" => Hook::Packet { first: hook == "flow_start" },
             state => {
+                if name == "http_any" { crate::config::protocols::validate(config, name)?; }
                 let protocol = Protocol::parse(name)?;
                 let prior = state.starts_with('<');
                 let state = state.strip_prefix('<').unwrap_or(state);
                 let state = match (protocol, state) {
+                    // Generic HTTP has a single progress value. Its
+                    // signatures are distinct from HTTP/1 parser hooks.
+                    (Protocol::HttpAny, "request_complete") => "request_started",
+                    (Protocol::HttpAny, "response_complete") => "response_started",
                     (Protocol::Imap, "request_started") => "request_in_progress",
                     (Protocol::Imap, "response_started") => "response_in_progress",
                     (Protocol::Ssh, "request_started") => "request_banner",
@@ -299,7 +306,7 @@ impl Entry {
         ensure!(policy.scope != Scope::Tx || matches!(hook, Hook::App { .. }),
             "transaction scope requires an application hook");
         let name = name.split(':').next().unwrap();
-        let request = matches!(hook, Hook::App { protocol: Protocol::Http | Protocol::H2Stream | Protocol::DohStream, dir: 0, .. });
+        let request = matches!(hook, Hook::App { protocol: Protocol::Http | Protocol::HttpAny | Protocol::H2Stream | Protocol::DohStream, dir: 0, .. });
         // A Lua predicate on an explicit TLS phase must run with the
         // transaction rather than as an unrestricted packet script.
         let header = if matches!(hook, Hook::App { protocol: Protocol::Tls, .. }) &&
@@ -309,6 +316,8 @@ impl Entry {
         let mut rule = Rule::compile_hook(&format!("alert {header} {tail}"), config, dir, analysis, catalog,
             matches!(hook, Hook::App { .. }).then_some(request))?;
         if let Hook::App { protocol, dir, index, .. } = hook {
+            ensure!(policy.scope != Scope::Packet || crate::config::transports(config, name)?[0].enabled(),
+                "rule {} uses action scope \"packet\" for an non-UDP app hook", rule.sid);
             match protocol {
                 Protocol::Message(_) => rule.validate_message_hook(config, dir != 0, index)?,
                 Protocol::DohStream | Protocol::H2Stream => rule.validate_h2_hook(config, false)?,
@@ -777,6 +786,7 @@ impl Firewall {
         for &protocol in Protocol::ALL {
             let name = match protocol {
                 Protocol::Http => "http1",
+                Protocol::HttpAny => "http",
                 Protocol::DohStream | Protocol::DohGlobal => "doh2",
                 Protocol::H2Stream | Protocol::H2Global => "http2",
                 _ => protocol.name(),
@@ -785,7 +795,8 @@ impl Firewall {
                 for state in protocol.names(dir) {
                     let key = format!("{}:{state}", protocol.name());
                     let legacy = state.replace("_in_progress", "_started").replace("client_", "request_").replace("server_", "response_").replace("_finished", "_complete");
-                    let section = protocol.name().replace(':', ".");
+                    let section = if matches!(protocol, Protocol::Http | Protocol::HttpAny) { name.to_string() }
+                        else { protocol.name().replace(':', ".") };
                     let paths = [&format!("app.{section}.{}", state.replace('_', "-"))[..],
                         &format!("app.{name}.{}", state.replace('_', "-")),
                         &format!("app.{name}.{}", legacy.replace('_', "-")),

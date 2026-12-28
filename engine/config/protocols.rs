@@ -152,6 +152,7 @@ pub(crate) fn validate(config: &Config, protocol: &str) -> Result<()> {
     let registered = match protocol {
         "http" => enabled("http")? || enabled("http2")?,
         "http1" => enabled("http")?,
+        "http_any" => false,
         "ftp-data" => enabled("ftp")?,
         "ikev2" => enabled("ike")?,
         "dns" => enabled("dns")? || (enabled("http2")? && enabled("doh2")?),

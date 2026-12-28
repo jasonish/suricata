@@ -918,7 +918,8 @@ impl State {
             // A closing MIME boundary can precede the HTTP trailer.
             // A later policy drop must not discard already closed parts.
             let complete = tx.progress().0 == HtpRequestProgress::COMPLETE;
-            if tx.request_length() > 0 && tx.request_header(b"content-type")
+            if tx.request_length() == 0 || tx.upload_reported() { continue }
+            if tx.request_header(b"content-type")
                     .is_some_and(|v| v.get(..10).is_some_and(|s| s.eq_ignore_ascii_case(b"multipart/"))) {
                 if let Some(parts) = crate::multipart::parts(tx, limit) {
                     let start = self.parts.get(&id).map_or(0, |r| r.end);
@@ -926,9 +927,13 @@ impl State {
                     self.parts.insert(id, start..end);
                     if start >= end { continue }
                 } else if !complete { continue }
-                queue.files.push((id, false, self.upload_sids.remove(&id).unwrap_or_default()));
-                if complete { self.next_upload = id + 1; }
+            } else if !complete || !upload_method(tx) {
+                continue
             }
+            // The request parser closes ordinary POST and PUT files
+            // before a policy can block the packet carrying their end.
+            queue.files.push((id, false, self.upload_sids.remove(&id).unwrap_or_default()));
+            if complete { self.next_upload = id + 1; }
         }
     }
 

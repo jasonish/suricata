@@ -5876,3 +5876,19 @@ when the filter was combined with default application policies.
   and all focused checks through the 56-row feature inventory (36
   parsers, 94 lists and 134 focused checks), 401 hook declarations,
   431 keyword definitions and 61 runmode lines.
+
+### Distinguish generic HTTP policies and retain completed uploads · 2026-12-28
+
+- Linux v2867 vs 1699232e2e and SV 4419875ec. 126 declarations
+  including 106 rejections and diagnostics agree across generic HTTP,
+  HTTP/1, invalid http_any and UDP scope controls. The HTTP/1 parser
+  reads firewall.policies.app.http1. The app.http policy instead
+  describes the generic registration. A completed upload remains
+  loggable when a subsequent rule denies that packet.
+- Matched 22 HTTP policies, analysis, 350 events, counters and 230,247
+  text log bytes. The 538 message comparisons still matched, as did
+  the separate hook checks. All 1,454 selected SV cases passed with
+  zero skips, including 505 firewall tests. Dedicated policy and
+  analysis comparisons passed. See target/firelog2867-*.log and
+  target/regroup2867.log. Additional split HTTP/1 captures still
+  differ when an explicit rule shares a packet with alerting defaults.

@@ -1090,7 +1090,11 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   Hook policies load at startup. DNS-family and datagram hooks share the
   parser registry with the policy loader. Their event tests run at the
   initial hook and decoded fields at completion. Check both the hook and
-  its direction with `check_message_hooks.py`.
+  its direction with `check_message_hooks.py`. The HTTP/1 selector and
+  policy section use `http1`. The generic `http` selector has a distinct
+  registration with one progress value per direction. Compare startup
+  diagnostics, policy analysis and file records with
+  `check_http_firewall.py`.
   Pre-flow decisions precede flow lookup and the worker clock update.
   The Ethernet filter includes ARP on VLAN and VXLAN. A GRE child
   carrying a bare ARP message has no inner Ethernet header. Compare the

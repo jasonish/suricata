@@ -70,7 +70,7 @@ impl Firewall {
             Hook::PreFlow | Hook::PreStream | Hook::Packet { .. } => (0, 0, 0),
             Hook::App { protocol, dir, index, .. } => {
                 let order = match protocol {
-                    Protocol::Http => 0,
+                    Protocol::Http | Protocol::HttpAny => 0,
                     Protocol::Smtp | Protocol::Imap => 1,
                     Protocol::Tls => 2,
                     Protocol::Ftp => 0,
@@ -107,7 +107,7 @@ impl Firewall {
                             pos > 2 && words[2..pos] != words[pos + 1..]);
                         std::iter::repeat_n(source, 1 + usize::from(both))
                     }).collect();
-                    let label = if matches!(protocol, Protocol::Message(_) | Protocol::Dnp3 | Protocol::Ftp | Protocol::Transfer) { key.replace('_', "-") } else { key.clone() };
+                    let label = if matches!(protocol, Protocol::Message(_) | Protocol::Dnp3 | Protocol::HttpAny | Protocol::Ftp | Protocol::Transfer) { format!("{name}:{}", state.replace('_', "-")) } else { key.clone() };
                     tables[group][format!("app:{label}")] = table(&self.defaults[&key].text, matches, false);
                 }
             }
@@ -122,7 +122,7 @@ impl Firewall {
         for dir in 0..2 {
             let side = ["request", "response"][dir];
             register("ssh", &format!("{side}-complete"))?;
-            for name in ["jabber", "irc", "modbus", "pgsql", "template", "http_any"] {
+            for name in ["jabber", "irc", "modbus", "pgsql", "template"] {
                 register(name, &format!("{side}-started"))?;
             }
             for name in ["smb", "dcerpc", "enip", "nfs",

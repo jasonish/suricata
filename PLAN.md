@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Distinguish generic HTTP policies and retain completed uploads
+
+- v2867 keeps the generic http registration separate from http1 and
+  validates packet scope against the configured UDP parser. Preserve
+  completed POST and PUT files on a same-packet policy drop.
+- Added check_http_firewall.py. The comparison matched 126 declarations
+  with diagnostic text and 22 policy replays. 1,454 selected SV cases,
+  5,181 tests, Clippy and 538 message replays passed. Next compare
+  explicit rules with defaults across partial parser progress.
+
 ### 2026-12-28 · Inspect ARP and preserve pre-flow carrier verdicts
 
 - v2865 applies link policies to untracked ARP and retains the inner
