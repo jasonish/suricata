@@ -247,7 +247,8 @@ pub struct Event<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn packet(flow: &mut Flow, packet: &crate::decode::Packet, reverse: bool, mut rules: crate::driver::PacketRules<'_>,
               counts: &mut Stats, output: &mut impl Sink, (proto, parse): (Protocol, bool),
-              firewall: Option<&crate::firewall::Firewall>, parsed: Option<Message>) -> io::Result<bool> {
+              replay: &crate::driver::Replay, firewall: Option<&crate::firewall::Firewall>,
+              parsed: Option<Message>) -> io::Result<bool> {
     let data = packet.payload;
     let index = proto as usize;
     let mut malformed = false;
@@ -292,7 +293,8 @@ pub fn packet(flow: &mut Flow, packet: &crate::decode::Packet, reverse: bool, mu
         policy == Ignore || !counts.ips && matches!(policy, Reject | RejectBoth)
     });
     if let Some(fw) = firewall.filter(|_| inspect) {
-        if fw.message(flow, packet, reverse, crate::firewall::Message::Datagram(&tx), counts, output)? {
+        if fw.filter_message(flow, packet, reverse, replay, counts, output)? ||
+                fw.message(flow, packet, reverse, crate::firewall::Message::Datagram(&tx), counts, output)? {
             output.datagram(Event { flow, number: counts.packets, reverse, tx: &tx, rule: None })?;
             return Ok(true);
         }

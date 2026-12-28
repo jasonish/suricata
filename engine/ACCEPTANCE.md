@@ -5789,3 +5789,23 @@ It is a separate script in verify.sh. All 5,180 Cargo tests and Clippy
 passed. A separate text comparison identified missing firewall messages
 in fast.log and alert-debug.log and a packet filter ordering difference
 when the filter was combined with default application policies.
+
+### Log firewall decisions at the packet and transaction hooks · 2026-12-28
+
+- v2851 compared the local release reference with the optimized build
+  on the same nine captures. Per-policy comparisons include firewall.json,
+  packet and application decisions, EVE records, counters, fast.log and
+  alert-debug.log. Inherited application policies keep a packet location
+  and a transaction ID. The regular output checks matched 60 debug and
+  fast log pairs (2,323,908 bytes) and 70 syslog pairs (146 messages).
+- 606 selected SV cases passed, no skips. An intermediate v2847 run
+  passed 817 SV cases. An additional unordered audit of its packet group
+  flagged 11 of 134 EVE pairs. All 11 also differed in v2840, including
+  threshold selection, timeout timestamps and flow reasons. Keep these
+  differences in the wider survey. The six fragment records matched.
+- Added checks for the eight-byte ICMPv6 header, the shorter information
+  message payload, capture padding and edits covered by the original
+  checksum extent. The packet suites matched 47 ICMPv6 alerts plus 441
+  header and fingerprint declarations. All 5,181 unit tests passed.
+  All-target Clippy passed with warnings denied. Logs are under
+  target/firelog2851-*, target/pkt2851-* and target/regroup2851.log.

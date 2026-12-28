@@ -780,11 +780,11 @@ impl Lines {
 
     fn fast(&self) -> bool { matches!(&self.file, Destination::Fast(_)) }
 
-    fn start(&self, time: DateTime<Utc>, rule: &Rule, blocked: bool) -> io::Result<Vec<u8>> {
-        let action = match (rule.action, blocked) {
-            (Action::Drop, true) => "[Drop] ",
-            (Action::Drop, false) => "[wDrop] ",
-            _ => "",
+    fn start(&self, time: DateTime<Utc>, rule: &Rule, drop: Option<bool>) -> io::Result<Vec<u8>> {
+        let action = match drop {
+            Some(true) => "[Drop] ",
+            Some(false) => "[wDrop] ",
+            None => "",
         };
         fn text(s: &str) -> &str { if s.is_empty() { "(null)" } else { s } }
         let mut line = Vec::new();
@@ -803,31 +803,32 @@ impl Lines {
         self.delivery.packet_record(&mut self.file, 0, 0, Some((rule.gid, rule.sid)), &mut line)
     }
 
-    fn write(&mut self, time: DateTime<Utc>, rule: &Rule, blocked: bool, proto: &str,
+    fn write(&mut self, time: DateTime<Utc>, rule: &Rule, drop: Option<bool>, proto: &str,
              addresses: [IpAddr; 2], ports: [u16; 2]) -> io::Result<()> {
         let print = |ip| crate::eve::format_ip(ip, self.compress);
-        let mut line = self.start(time, rule, blocked)?;
+        let mut line = self.start(time, rule, drop)?;
         write!(&mut line, " {{{proto}}} {}:{} -> {}:{}",
             print(addresses[0]), ports[0], print(addresses[1]), ports[1])?;
         self.finish(rule, line)
     }
 
-    fn packet(&mut self, time: DateTime<Utc>, rule: &Rule, blocked: bool, p: &crate::decode::Packet) -> io::Result<()> {
+    fn packet(&mut self, time: DateTime<Utc>, rule: &Rule, drop: Option<bool>, p: &crate::decode::Packet) -> io::Result<()> {
         let ports = if p.proto.is_icmp() && p.header.len() >= 2 {
             [p.header[0].into(), p.header[1].into()]
         } else { p.ports };
-        self.write(time, rule, blocked, p.proto.name(), [p.src, p.dst], ports)
+        self.write(time, rule, drop, p.proto.name(), [p.src, p.dst], ports)
     }
 
     fn decoder(&mut self, event: crate::decoder_events::Event<'_>, rule: &Rule) -> io::Result<()> {
         let wire = event.wire;
+        let drop = (rule.action == Action::Drop).then_some(event.blocked);
         if let Some(packet) = event.packet {
-            return self.packet(wire.time, rule, event.blocked, packet)
+            return self.packet(wire.time, rule, drop, packet)
         }
         if let Some((src, dst, proto)) = event.endpoints() {
-            return self.write(wire.time, rule, event.blocked, &proto, [src, dst], [0; 2])
+            return self.write(wire.time, rule, drop, &proto, [src, dst], [0; 2])
         }
-        let mut line = self.start(wire.time, rule, event.blocked)?;
+        let mut line = self.start(wire.time, rule, drop)?;
         write!(line, " [**] [Raw pkt: ")?;
         // The syslog decoder uses separate 512 and 65 byte C buffers
         // with a trailing NUL in each. Fast uses one buffer throughout.
@@ -850,7 +851,7 @@ impl Lines {
         let time = if number.is_some() || flow.protocol_switching { flow.packet_time } else { flow.timeout_time };
         let blocked = self.ips && (flow.verdict() == Some(Action::Drop) ||
             flow.ssh.as_ref().is_some_and(|state| state.packet_drop));
-        self.write(time, rule, blocked, flow.proto.name(), addresses, ports)
+        self.write(time, rule, (rule.action == Action::Drop).then_some(blocked), flow.proto.name(), addresses, ports)
     }
 }
 
@@ -1114,10 +1115,35 @@ impl Sink for Text {
         Ok(())
     }
 
+    fn firewall(&mut self, item: crate::firewall::Event<'_>) -> io::Result<()> {
+        // Firewall predicates are compiled as alerts. The selected policy
+        // supplies the action, independently of the final packet verdict.
+        match self {
+            Self::Debug(writer) => {
+                // A default policy uses a synthetic packet signature
+                // even when the application hook supplies a transaction.
+                let location = match item.tx {
+                    Some(id) if item.default => Location::PacketTx(id as u64),
+                    Some(id) => Location::transaction(id as u64),
+                    None => Location::Packet,
+                };
+                writer.application(item.flow, item.rule, item.reverse, item.number, location)
+            }
+            Self::Lines(writer) => {
+                let time = if item.flow.firewall.timeout { item.flow.timeout_time } else { item.flow.packet_time };
+                writer.packet(time, item.rule, item.blocked.then_some(true), item.packet)
+            }
+        }
+    }
+
     fn alert(&mut self, item: Alert<'_>) -> io::Result<()> {
         match self {
             Self::Debug(writer) => writer.alert(item),
-            Self::Lines(writer) => writer.packet(item.time, item.rule, item.blocked, item.packet),
+            Self::Lines(writer) => {
+                let drop = if item.pre_flow.is_some() { item.blocked.then_some(true) }
+                    else { (item.rule.action == Action::Drop).then_some(item.blocked) };
+                writer.packet(item.time, item.rule, drop, item.packet)
+            }
         }
     }
 

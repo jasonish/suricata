@@ -69,6 +69,8 @@ def policy(app, actions="accept:hook", phases=range(4), options=None):
 
 
 def profiles(app):
+    for action, hook in (("accept:hook", "all"), ("drop:packet", "all"), ("drop:packet", "pre_flow")):
+        yield f"{action} ip:{hook} any any -> any any (alert; sid:100;)\n", ""
     for action in ("accept:hook", "accept:tx", "accept:packet", "accept:flow", "drop:flow", "drop:packet"):
         yield policy(app, action), ""
     for phases in ((), (0, 2), (1, 3)):
@@ -116,7 +118,12 @@ def replay(programs, root, config, rules, capture, index):
     assert records and not diff, (capture, index, diff)
     x, y = statistics(left), statistics(right)
     assert x == y, (capture, index, [(k, x.get(k), y.get(k)) for k in x.keys() | y.keys() if x.get(k) != y.get(k)][:8])
-    return records
+    size = 0
+    for log in ("fast.log", "alert-debug.log"):
+        c, rust = ((out / log).read_bytes() for out in paths)
+        assert c == rust, (capture, index, log, len(c), len(rust))
+        size += len(c)
+    return records, size
 
 
 def check(programs):
@@ -124,16 +131,19 @@ def check(programs):
     print(root, flush=True)
     declarations(programs, root)
     base = BASE.read_text().replace("threaded: yes", "threaded: no")
-    count = total = 0
+    base = base.replace("- alert-debug:\n      enabled: no", "- alert-debug:\n      enabled: yes")
+    count = total = size = 0
     for app, capture in SAMPLES:
         for source, settings in profiles(app):
             rules = root / f"{count}.rules"
             rules.write_text(source)
             config = root / f"{count}.yaml"
             config.write_text(base + settings)
-            total += replay(programs, root, config, rules, capture, count)
+            records, length = replay(programs, root, config, rules, capture, count)
+            total += records
+            size += length
             count += 1
-    print(f"Matched {count} firewall policies, {total} EVE records and counters")
+    print(f"Matched {count} firewall policies, {total} EVE records, counters and {size} text log bytes")
 
 
 if __name__ == "__main__":

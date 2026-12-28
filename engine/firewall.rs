@@ -344,6 +344,14 @@ pub struct Counters {
 }
 
 #[derive(Default, PartialEq)]
+pub(crate) enum Filter {
+    #[default]
+    Early,
+    Pending,
+    Inspected,
+}
+
+#[derive(Default, PartialEq)]
 pub struct State {
     pub app_error: bool,
     pub pass_flow: bool,
@@ -355,6 +363,7 @@ pub struct State {
     pub blocked: bool,
     pub http_td_limit: Option<usize>,
     pub(crate) skip_app: bool,
+    pub(crate) filter: Filter,
     stream_end: bool,
     pub timeout: bool,
     ssh_flushed: bool,
@@ -425,6 +434,7 @@ pub struct Event<'a> {
     pub policy: &'a str,
     pub blocked: bool,
     pub verdict_drop: bool,
+    pub default: bool,
     pub protocol: Option<&'static str>,
     pub message: Option<Message<'a>>,
     pub imap: Option<crate::imap::Inspection<'a>>,
@@ -482,9 +492,14 @@ impl Decision<'_> {
                 self.policy.scope == Scope::Packet { 2 } else { 1 };
             flow.alerted = true;
             output.firewall(Event { flow, packet, reverse, number: (!flow.firewall.stream_end).then_some(counts.packets), rule: self.rule,
-                hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
+                default: self.default, hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
                 protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
-                else if let Some(protocol) = flow.datagram { Some(protocol.name()) }
+                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() {
+                    match flow.detection.current() {
+                        crate::app_proto::App::Unknown | crate::app_proto::App::Failed => None,
+                        app => Some(app.name()),
+                    }
+                }
                 else if flow.ssh.is_some() || packet.payload.starts_with(b"SSH-") { Some("ssh") }
                 else if flow.tls.is_some() { Some("tls") }
                 else if flow.http.is_some() { Some("http") }
@@ -916,6 +931,18 @@ impl Firewall {
         }
         flow.firewall.stream_end = false;
         Ok(blocked)
+    }
+
+    // Message parsers keep their transaction on the stack. Publish the
+    // probe result and decide packet:filter before inspecting that
+    // transaction. Packets without a transaction use the driver pass.
+    pub fn filter_message(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
+                           replay: &crate::driver::Replay, counts: &mut Stats,
+                           output: &mut impl Sink) -> io::Result<bool> {
+        if flow.firewall.filter != Filter::Pending { return Ok(false) }
+        flow.firewall.filter = Filter::Inspected;
+        crate::app_proto::update(flow, packet, reverse, replay, replay.budget.reassembly_depth());
+        self.packet(flow, packet, reverse, counts, output)
     }
 
     pub fn message(&self, flow: &mut Flow, packet: &Packet, reverse: bool,

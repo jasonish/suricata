@@ -317,8 +317,14 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
     let mut hits = Vec::new();
     let mut disabled = std::collections::BTreeSet::new();
     let mut blocked = false;
+    if let Some(fw) = firewall.filter(|_| !ready.is_empty()) {
+        flow.dns = Some(state);
+        blocked = fw.filter_message(flow, &packet, reverse, replay, counts, output)?;
+        state = flow.dns.take().unwrap();
+    }
     let mut candidates = Vec::new();
     for (index, (id, message)) in ready.iter_mut().enumerate() {
+        if blocked { break }
         if let Some(fw) = firewall {
             if fw.message(flow, &packet, reverse, crate::firewall::Message::Dns(*id, message), counts, output)? {
                 blocked = true;

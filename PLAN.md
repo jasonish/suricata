@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Log firewall decisions at the packet and transaction hooks
+
+- v2851 sends packet and transaction firewall alerts to fast, debug and
+  syslog. Publish the UDP or TCP DNS probe before filtering a message.
+  Preserve default-policy packet locations, transaction IDs, drop markers
+  and the final wire context on early exits. Match ICMPv6 informational
+  payload lengths while checksumming the complete wire message.
+- Matched 187 policies, 1,997 EVE records and 1,392,459 text log bytes.
+  The release build passed 606 selected SV cases, the debug and syslog
+  comparisons and the existing hook checks. All 5,181 tests passed.
+
 ### 2026-12-28 · Inspect local DNS and DHT messages at firewall hooks
 
 - v2844 adds mDNS, LLMNR and BitTorrent DHT to the firewall message

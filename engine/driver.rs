@@ -1470,6 +1470,17 @@ impl Layers {
 
 // Wire packets without a flow (including individual IP fragments) still
 // participate in packet inspection and contribute to the inline verdict.
+// A filter can finish inspection before the regular alert queue is
+// visited. Supply the debug logger with the same wire image and final
+// flow state it would receive at normal packet completion.
+fn finish_filtered_alerts(output: &mut impl Sink, packet: &Packet, wire: crate::decoder_events::Wire,
+                          flow: &Flow, reverse: bool) -> io::Result<()> {
+    if output.alert_debug() {
+        output.alert_context(packet, wire, Some((flow, reverse)), &Default::default())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn untracked(packet: &Packet, wire: crate::decoder_events::Wire, rules: crate::rules::Selection<'_>,
                         scratch: &mut Vec<u64>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
     let mut drop = false;
@@ -2142,7 +2153,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 continue;
             }
             counts.observe_protocol(&packet);
-            let ip_events = crate::decoder_events::ip_events(&packet, reassembled, &mut counts);
             let mut tcp_events = Vec::new();
             match packet.proto {
                 Protocol::Sctp => {
@@ -2156,6 +2166,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
                 Protocol::Fragment(_) | Protocol::Gre | Protocol::Igmp | Protocol::Other(_) => {
+                    crate::decoder_events::ip_events(&packet, reassembled, &mut counts);
                     if matches!(packet.proto, Protocol::Other(_)) {
                         let event = if packet.src.is_ipv4() { "ipv4.unknown_protocol" } else { "ipv6.unknown_next_header" };
                         counts.events.increment(event);
@@ -2192,6 +2203,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     continue
                 }
             }
+            let ip_events = crate::decoder_events::ip_events(&packet, reassembled, &mut counts);
             if batch_timeouts { flows.expire_row(&packet, time); }
             let reused = flows.defer_reuse(&packet);
             let admission = flows.reserve(&packet, time);
@@ -2410,9 +2422,14 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         blocked_frame = true;
                         trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
                             flow.firewall.hook_drop_reason)?;
+                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         continue
                     }
-                    if flow.bypassed { pending.bypass = true; continue }
+                    if flow.bypassed {
+                        pending.bypass = true;
+                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
+                        continue
+                    }
                 }
                 if let Some(rule) = early_drop {
                     rule.vars.apply(&mut flow.vars);
@@ -2689,8 +2706,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             rule.stream_events.empty())
                         .find(|rule| rule.matches(&packet, Some((flow, *reverse)), None))
                         .is_some_and(|rule| rule.action == Action::Drop);
-                    let denied = !fw.after_detection && fw.packet(flow, &packet, *reverse, &mut counts, output)?;
-                    if denied || (!fw.after_detection && flow.bypassed) {
+                    use crate::firewall::Filter;
+                    let late = fw.after_detection || packet.proto == Protocol::Udp ||
+                        packet.proto == Protocol::Tcp && (dns[1].accepts_midstream(flow, pickup) ||
+                            llmnr[1].accepts_midstream(flow, pickup));
+                    flow.firewall.filter = if late { Filter::Pending } else { Filter::Early };
+                    let denied = !late && fw.packet(flow, &packet, *reverse, &mut counts, output)?;
+                    if denied || (!late && flow.bypassed) {
                         blocked_frame |= denied;
                         pending.bypass |= flow.bypassed;
                         // Filtering suppresses further detection hooks. Protocol
@@ -2736,6 +2758,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 }
                             }
                         }
+                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         continue
                     }
                 }
@@ -2951,6 +2974,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if crate::dns::packet(flow, input, *reverse, &replay, selected, &mut counts, output,
                         &mut Inspection::packet(&mut control.hosts, &mut alerts, rules))? {
                         blocked_frame = true;
+                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         continue;
                     }
                 } else if let Some(settings) = enip.filter(|s| udp &&
@@ -2997,8 +3021,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if let Some(candidate) = candidate {
                     if crate::datagram::packet(flow, &packet, *reverse, PacketRules::new(selected, &mut alerts),
-                            &mut counts, output, candidate, firewall, parsed_datagram)? {
+                            &mut counts, output, candidate, &replay, firewall, parsed_datagram)? {
                         blocked_frame = true;
+                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         continue;
                     }
                 } else if udp && dhcp &&
@@ -3101,6 +3126,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if let Some(settings) = dnp3.as_ref().filter(|s| flow.dnp3.is_some() || s.detect(flow, prefix)) {
                         if crate::dnp3::packet(flow.parser_input(), &packet, *reverse, wire, settings, &replay, firewall, rules, &mut counts, output)? {
                             blocked_frame = true;
+                            finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                             continue
                         }
                     } else if flow.telnet.is_some() || (probing && prefix.len() >= 2 && telnet.accepts_midstream(flow, pickup)
@@ -3283,6 +3309,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
                         }
                         blocked_frame |= blocked;
+                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         continue;
                     }
                 }
@@ -3441,7 +3468,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         flow.progress[sender].confirm_gap(ack);
                     }
                 }
-                crate::app_proto::update(flow, &app_packet, *reverse, &replay, depth);
+                if firewall.is_none() || flow.firewall.filter != crate::firewall::Filter::Inspected {
+                    crate::app_proto::update(flow, &app_packet, *reverse, &replay, depth);
+                }
                 // The bytes exposed on this delivery can identify the
                 // application for a raw signature on the same packet.
                 if valid_transport && !flow.skip_payload && packet.proto == Protocol::Tcp {
@@ -3497,7 +3526,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if let Some(fw) = firewall {
                     if fw.ssh_end(flow, &captured, *reverse, &mut counts, output)? ||
-                        (fw.after_detection && fw.packet(flow, &captured, *reverse, &mut counts, output)?) ||
+                        (flow.firewall.filter == crate::firewall::Filter::Pending &&
+                            fw.packet(flow, &captured, *reverse, &mut counts, output)?) ||
                         fw.application(flow, &captured, *reverse, &mut counts, output)? {
                         blocked_frame = true;
                         if flow.http2.is_some() {
@@ -3523,6 +3553,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         alerts.emit_app_logs(flow, rules, output, &mut counts)?;
                         trace_drop(output, flow, &captured, counts.packets, *reverse, stream_events,
                             flow.firewall.hook_drop_reason)?;
+                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         continue;
                     }
                     if flow.http2.is_some() {
@@ -3550,12 +3581,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
             }
-            if let Some((flow, _)) = tracked.as_mut().filter(|(flow, _)| flow.bypassed) {
+            if let Some((flow, reverse)) = tracked.as_mut().filter(|(flow, _)| flow.bypassed) {
                 pending.bypass = true;
                 // A firewall bypass discards earlier queued IPS alerts
                 // on this packet, while retaining their side effects.
                 counts.alerts -= alerts.items.len() as u64;
                 alerts.emit_app_logs(flow, rules, output, &mut counts)?;
+                finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                 continue
             }
             if let Some((flow, _)) = &mut tracked {
