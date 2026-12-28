@@ -248,6 +248,18 @@ See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · TCP trace and raw inspection checkpoints
+
+- 6caaf9ee05 records window scaling, FIN and reassembly progress in the
+  TCP packet log. bba33d54f4 sequences SMTP timeout logging with frame
+  inspection. 94767bad04 and b28764f60a account for duplicate SACKs,
+  FIN_WAIT1 progress and parser-triggered inspection. v3114 passes
+  5,201 tests and strict Clippy. 69db3ea141 includes midstream drop
+  verdicts and handshake errors in the stream trace.
+- Extend the optional TCP trace comparison across the SMTP corpus
+  and other application protocols. Check the retained bytes,
+  detection flags, raw triggers, event order and timeout packets.
+
 ### 2026-12-28 · Tunneled HTTP probes and handshake accounting
 
 - 8259dd991e, 434a8f845d and 16f41f5897 track valid TCP peers,

@@ -6336,3 +6336,20 @@ TCP segment descriptors. The larger CONNECT input still compares total
 allocations. The HTTP subset of check_frames.py independently matched
 2,488 replays, 566,211 records and 59,813 frame alerts. See also
 target/regroup3101.log and ~/scratch/rust-port.vNuKn9SC/alt3102-unit.
+
+### TCP trace and raw inspection checkpoints · 2026-12-28
+
+The optimized v3106 build passed 5,199 tests, strict Clippy and 1,377
+selected SV cases. target/diag3106-*.log records 588 stream logging
+pairs (4,674 files, 65,412,900 bytes), 272 TCP pickup pairs and 76
+stream settings checks. The reassembly checks matched 16 declarations,
+18 policy runs and 47 TCP traces. The 2,542 application window pairs
+matched 1,314,520 EVE records. target/smtp3108-*.log adds 1,392 SMTP
+window pairs and the frame and shutdown suite across 3,584 SMTP flows.
+
+v3113 passed 1,646 selected SV cases in 25 groups. See
+target/regroup3113.log and target/diag3113-*.log for the repeated
+reassembly, pickup, shutdown, stream settings, segment pool and SMTP
+window comparisons. v3114 uses fixed-size chunks for the SACK blocks
+and passed all 5,201 tests and strict Clippy. The optional stream_tcp
+logger is being tested separately at packet and timeout boundaries.
