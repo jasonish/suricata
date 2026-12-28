@@ -38,6 +38,20 @@ def profiles():
         options = tuple(f"stream.reassembly.{side}-chunk-size={size}" for side in ("toserver", "toclient"))
         yield "ssh", "ssh-hassh-reassembled", mode, ips, STREAM, options
 
+    # Exercise partial records, upgrades, close notification and a
+    # ChangeCipherSpec delivered on the ACK of the opposite direction.
+    captures = ("bypass-depth-disabled", "tls/tls-cert-issuer", "sslv2-tls-upgrade-01",
+                "tls-fragmented-9167", "tls/tls-store-02", "tls/tls-fin-close-data-01",
+                "tls-extra-alert", "tls-alpn-log-detect-02")
+    packet = 'alert tls any any -> any any (sid:7;)\n'
+    rules = (None, "", STREAM, packet, CLIENT, SERVER, SIZE, STREAM + SIZE, STREAM + packet)
+    for case, mode, ips, signatures in product(captures, MODES, (False, True), rules):
+        yield "tls", case, mode, ips, signatures, ()
+    for case, mode, ips, size in product((captures[0], captures[1], captures[-1]),
+                                         MODES[1:], (False, True), (128, 512, 1024, 4096, 16384)):
+        options = tuple(f"stream.reassembly.{side}-chunk-size={size}" for side in ("toserver", "toclient"))
+        yield "tls", case, mode, ips, STREAM, options
+
 
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="encryption-modes.", dir="target")).resolve()

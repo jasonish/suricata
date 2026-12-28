@@ -607,11 +607,14 @@ impl<'a> Inspection<'a> {
         // deliveries or affect later wire packets.
         flow.with_protocol_flush(|flow| -> io::Result<()> {
             for direction in [first, !first] {
-                if flow.pgsql_tls || flow.pop3_tls {
+                if !flow.bypassed && (flow.pgsql_tls || flow.pop3_tls) {
                     crate::frames::finish_upgrade(flow, usize::from(direction), selected.rules, counts, output)?;
                 }
                 crate::stream::protocol_flush(flow, direction, selected, counts, output)?;
                 self.protocol_flush(flow, direction, selected.rules, guess_tx, counts, output)?;
+                if flow.bypassed && flow.tls.is_some() {
+                    crate::tls::inspect_pending(flow, direction, selected, counts, output, self.hosts, None)?;
+                }
                 output.complete_packet()?;
                 if flow.passive_drop || flow.action.is_some() { break }
                 flow.packet_action = None;
@@ -2888,7 +2891,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 &mut control.hosts, &mut alerts)?;
                             crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
                             crate::tls::inspect_pending(flow, *reverse, Default::default(), &mut counts, output,
-                                &mut control.hosts, &mut alerts)?;
+                                &mut control.hosts, Some(&mut alerts))?;
                             alerts.emit_app_logs(flow, rules, output, &mut counts)?;
                         }
                         if denied {
@@ -3023,13 +3026,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         &mut Inspection::packet(&mut control.hosts, &mut alerts, rules))?;
                 }
                 let ssh_bypass = ssh_ack && flow.ssh.as_ref().is_some_and(|s| s.detect_end);
-                let tracking = tracking && !compressed && !ssh_bypass;
+                let tls_bypass = tracking && replay.bypass_tls && !replay.firewall && !replay.inline &&
+                    flow.tls.is_some() && crate::tls::acknowledge_bypass(flow, &packet, 1 - sender, selected);
+                let tracking = tracking && !compressed && !ssh_bypass && !tls_bypass;
                 let different = normalized.is_some() ||
                     stream_events.contains(StreamEvents::REASSEMBLY_OVERLAP_DIFFERENT_DATA);
                 let insert_failed = tracking && !budget.track_segment(flow, sender,
                     &packet, limit, different, &mut counts);
                 if insert_failed { flow.progress[sender].discarded(); }
-                let packet = if insert_failed || compressed || ssh_bypass {
+                let packet = if insert_failed || compressed || ssh_bypass || tls_bypass {
                     Packet { payload: &[], ..received }
                 } else { received };
                 if headers && tracking && !alerted_before && !inner && !packet.payload.is_empty() {
@@ -3434,6 +3439,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if flow.session.change_at.is_some() && flow.tcp_state != "closed" ||
                             (!flushed && flow.inspection_finished()) {
                         detect_flush(flow, *reverse ^ inline, time, &mut counts, output)?;
+                        let tls_bypass = !flushed && flow.bypassed && flow.tls.is_some();
                         if flow.pending_starttls().is_some() || flow.websocket.is_some() ||
                                 (flow.connect_pending || flow.tunnel && flow.detection.current() == Application::Http) ||
                                 flow.imap.as_ref().is_some_and(|s| s.compressed()) ||
@@ -3449,6 +3455,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 // packet in the opposite direction.
                                 crate::stream::segments::prune(flow, usize::from(!*reverse), &replay);
                             }
+                        }
+                        if tls_bypass {
+                            // The final packet is still inspected, after the
+                            // two synthetic deliveries have drained.
+                            flow.bypassed = false;
+                            flow.bypass_pending = true;
                         }
                         // A client can send the HTTP/2 preface on the ACK
                         // delivering the upgrade response. The first flush
@@ -3540,7 +3552,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if flow.tls.is_some() && firewall.is_none() &&
                             (flow.session.before_base || stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK)) {
                         crate::tls::inspect_pending(flow, *reverse, selected, &mut counts, output,
-                            &mut control.hosts, &mut alerts)?;
+                            &mut control.hosts, Some(&mut alerts))?;
                     }
                 }
                 if smtp_parsed {
@@ -3742,7 +3754,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                         if flow.tls.is_some() {
                             crate::tls::inspect_pending(flow, *reverse, Default::default(), &mut counts, output,
-                                &mut control.hosts, &mut alerts)?;
+                                &mut control.hosts, Some(&mut alerts))?;
                         }
                         if let Some(http) = flow.http.as_mut() {
                             // The response parser can finish a transaction on
@@ -3772,7 +3784,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                     if flow.tls.is_some() && !flow.firewall.td_packet_drop {
                         let td = if flow.firewall.pass_flow || flow.firewall.pass_packet { Default::default() } else { selected };
-                        crate::tls::inspect_pending(flow, *reverse, td, &mut counts, output, &mut control.hosts, &mut alerts)?;
+                        crate::tls::inspect_pending(flow, *reverse, td, &mut counts, output, &mut control.hosts, Some(&mut alerts))?;
                     }
                     let td = if flow.firewall.pass_flow || flow.firewall.pass_packet {
                         Default::default()

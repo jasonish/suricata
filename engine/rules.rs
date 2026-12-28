@@ -3401,7 +3401,7 @@ impl Rule {
         let tcp = self.header.proto == Some(Protocol::Tcp) && !self.app_protocol() &&
             (!self.conditions.is_empty() || self.vars.reads_flow()) && self.stream_events.empty() && !self.pre_stream &&
             self.header.reputation.is_empty() && self.action == Action::Alert;
-        (tcp || self.packet_app.is_some() || self.protocol_only() && self.header.http_version != Some(2)) &&
+        (tcp || self.packet_app.is_some() || self.tls_packet() || self.protocol_only() && self.header.http_version != Some(2)) &&
             (self.action == Action::Alert || !self.packet_flow_action(true)) &&
             self.header.stream != Some(false) && self.header.sizes.is_empty() &&
             self.script.is_none() && self.header.protocols.is_empty() &&

@@ -1195,7 +1195,8 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 // record is delivered to the parser in either direction.
                 event["app_proto"] = json!("http");
             }
-            if let Some(state) = flow.tls.as_ref().filter(|s| s.record_version(0) != 0 || s.record_version(1) != 0) {
+            if let Some(state) = flow.tls.as_ref().filter(|s| flow.detection.name() == Some("tls") &&
+                    (s.record_version(0) != 0 || s.record_version(1) != 0)) {
                 event["app_proto"] = json!("tls");
                 if flow.tunnel { event["app_proto_orig"] = json!("http"); }
                 self.guessed_tls(event, flow, state, reverse);

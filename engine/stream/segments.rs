@@ -645,7 +645,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     if !encrypted && replay.raw_enabled && !flow.session.disable_raw {
         // Stream signatures can be enabled in just one direction.
         // The other side is released at the application cursor.
-        if let Some(raw) = flow.raw.as_ref().filter(|r| r.raw_group[dir]).map(|r| &r.sides[dir]) {
+        if let Some(raw) = flow.raw.as_ref().filter(|r| r.raw_group[dir] && !r.mask_done[dir]).map(|r| &r.sides[dir]) {
             if let Some(base) = raw.stream.base_seq() {
                 let progress = if replay.inline { raw.raw_progress.saturating_sub(raw.chunk) }
                     else if ssh_done { raw.base.max(raw.raw_progress) }

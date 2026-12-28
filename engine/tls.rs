@@ -483,6 +483,8 @@ pub struct State {
     bits: crate::hooks::Bits,
     pub sides: [Side; 2],
     pub(crate) inline: bool,
+    early_ack: Option<u64>,
+    full: bool,
     fatal_alert: bool,
     data_at_close: bool,
     unacked_at_reset: bool,
@@ -1084,8 +1086,9 @@ impl State {
             if header[0] == 23 && self.sides[1].random.is_some() {
                 self.sides[dir].advance(Phase::Data);
                 self.sides[dir].data = true;
+                self.sides[dir].record_complete |= header.len() >= 5 + len;
                 if dir == 0 { self.decided = true; }
-                if !self.framing() {
+                if !self.framing() && !self.full {
                     self.sides[dir].stopped = true;
                     return data.len();
                 }
@@ -1187,6 +1190,28 @@ impl State {
     fn can_report_gap(&self, flow: &Flow, dir: usize) -> bool {
         (!self.sides[dir].stopped || self.sides[dir].data) &&
             !flow.gap.contains(&true) && !self.parser_failed()
+    }
+
+    fn deliver(&mut self, flow: &mut Flow, side: usize, ack: Option<u32>, rules: Selection<'_>) {
+        self.sides[side].record_complete = false;
+        if !self.sides[side].stopped {
+            if let Some(stream) = &mut flow.streams[side] {
+                let source = stream.inline_source(flow.raw.as_deref(), side);
+                stream.feed_from(source, ack, |bytes| {
+                    // On the closing ACK the peer gets a data callback
+                    // before the sender receives EOF. The first callback
+                    // cannot complete both sides of the TLS transaction.
+                    self.data_at_close |= !self.inline && flow.tcp_state == "closed";
+                    self.hooks.parsed(side);
+                    self.feed(side, bytes, rules)
+                });
+                // Every complete record can release an acknowledged raw
+                // window, including the records before a bypass transition.
+                if !self.inline && self.sides[side].record_complete {
+                    if let Some(raw) = flow.raw.as_mut() { raw.trigger(side); }
+                }
+            }
+        }
     }
 
     fn feed(&mut self, dir: usize, bytes: &[u8], rules: Selection<'_>) -> usize {
@@ -1379,6 +1404,23 @@ pub struct Event<'a> {
     pub blocked: bool,
 }
 
+// A passive ACK can deliver application data and disable reassembly
+// before TCP considers the sender's payload for this same packet.
+pub(crate) fn acknowledge_bypass(flow: &mut Flow, packet: &Packet, side: usize, rules: Selection<'_>) -> bool {
+    if packet.header[13] & 0x16 != 0x10 || packet.payload.is_empty() || flow.session.asynchronous ||
+            flow.tls.as_ref().is_none_or(|state| state.sides[side].stopped) {
+        return false
+    }
+    let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+    if flow.streams[side].as_ref().is_none_or(|s| s.available(Some(ack)) == 0) { return false }
+    let mut state = flow.tls.take().unwrap();
+    state.deliver(flow, side, Some(ack), rules);
+    state.early_ack = Some(flow.last_packet);
+    let bypass = state.sides[side].data;
+    flow.tls = Some(state);
+    bypass
+}
+
 pub fn detect(flow: &Flow, prefix: &[u8], reverse: bool, ports: &crate::app_proto::Probe, pickup: bool) -> bool {
     flow.tls.is_some() || (flow.http.is_none() && (prefix.starts_with(&[22, 3]) ||
         // The client alert probe is enabled with midstream pickup.
@@ -1400,7 +1442,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     let mut state = flow.tls.take().unwrap_or_else(|| {
         flow.detection.defer_counter(crate::app_proto::App::Tls);
         flow.transactions = 1;
-        Box::new(State { inline: replay.inline, no_logger: !output.transaction_logs().tls,
+        Box::new(State { inline: replay.inline, full: replay.inspect_encrypted, no_logger: !output.transaction_logs().tls,
             smtp_enabled: replay.smtp_enabled, disable_ja3: replay.disable_ja3,
             frames: (replay.log_frames || rules.tls_frames().next().is_some())
                 .then(|| Box::new(std::array::from_fn(|dir| {
@@ -1487,26 +1529,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     if !replay.inline && packet.header[13] & 1 != 0 && matches!(flow.tcp_state, "time_wait" | "last_ack") {
         state.data_at_close |= flow.progress[dir].unacked_at_fin(&flow.progress[1 - dir]);
     }
-    state.sides[side].record_complete = false;
-    // A reset cannot acknowledge the peer's last records for passive
-    // inspection. Drain them with the flow at shutdown.
-    if (replay.inline || packet.header[13] & 0x14 == 0x10) && !state.sides[side].stopped {
-        if let Some(stream) = &mut flow.streams[side] {
-            let source = stream.inline_source(flow.raw.as_deref(), side);
-            stream.feed_from(source, ack, |bytes| {
-                // On the closing ACK the peer gets a data callback
-                // before the sender receives EOF. The first callback
-                // cannot complete both sides of the TLS transaction.
-                state.data_at_close |= !replay.inline && flow.tcp_state == "closed";
-                state.hooks.parsed(side);
-                state.feed(side, bytes, rules)
-            });
-            // Bypass mode drains pending raw inspection at the transition
-            // below, without requesting an earlier record boundary flush.
-            if !replay.inline && !replay.bypass_tls && state.sides[side].record_complete {
-                if let Some(raw) = flow.raw.as_mut() { raw.trigger(side); }
-            }
-        }
+    // Passive bypass can already have delivered the ACK before
+    // attempting to store data from this packet.
+    if state.early_ack.take() != Some(flow.last_packet) && (replay.inline || packet.header[13] & 0x14 == 0x10) {
+        state.deliver(flow, side, ack, rules);
     }
     if replay.detection_enabled && !replay.firewall && flow.tcp_state == "closed" &&
             (flow.session.previous != Some("closed") || !replay.inline) {
@@ -1516,15 +1542,15 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         // Deliver the last stream and transaction updates while the flow
         // counters and timestamps still describe the bypass transition.
         flow.bypassed = true;
-        counts.bypass_starts += 1;
         flow.tls = Some(state);
         if let Some(mut raw) = flow.raw.take() { raw.finish(flow, rules, counts, output, false)?; }
-        state = flow.tls.take().unwrap();
-        for d in 0..2 {
-            state.inspect(flow, d, None, rules, counts, output, hosts)?;
-            output.complete_packet()?;
-        }
+        // The first delivery can retire the TLS metadata before packet
+        // rules in the second direction are evaluated.
+        crate::driver::Inspection::finish(hosts).flush_pair(flow, reverse ^ replay.inline,
+            rules, replay.guess_tx, counts, output)?;
+        flow.session.segments = None;
         flow.streams = [None, None];
+        return Ok(())
     } else if !replay.firewall {
         state.inspect(flow, dir, Some((counts.packets, alerts)), rules, counts, output, hosts)?;
     } else if state.smtp_reply && !state.sides[1].pending.is_empty() {
@@ -1551,9 +1577,9 @@ pub(crate) fn flush_deferred(flow: &mut Flow, reverse: bool, rules: Selection<'_
 
 pub fn inspect_pending(flow: &mut Flow, reverse: bool, rules: Selection<'_>, counts: &mut Stats,
                       output: &mut impl Sink, hosts: &mut crate::hostbits::Table,
-                      alerts: &mut crate::driver::AlertQueue) -> io::Result<()> {
+                      alerts: Option<&mut crate::driver::AlertQueue>) -> io::Result<()> {
     let Some(mut state) = flow.tls.take() else { return Ok(()) };
-    state.inspect(flow, usize::from(reverse), Some((counts.packets, alerts)), rules, counts, output, hosts)?;
+    state.inspect(flow, usize::from(reverse), alerts.map(|queue| (counts.packets, queue)), rules, counts, output, hosts)?;
     flow.tls = Some(state);
     Ok(())
 }
