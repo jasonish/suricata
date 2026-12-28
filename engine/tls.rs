@@ -603,7 +603,12 @@ impl State {
         // A passive closing ACK can deliver data instead of EOF. An
         // unfilled tail also keeps the transaction open. Only groups
         // inspected on the wire can advance their cursors in that case.
-        let complete = if self.incomplete_close(flow) {
+        // The sender can still have a partial record buffered when
+        // its last ACK completes the opposite stream. It has not yet
+        // delivered an empty EOF to the parser.
+        let buffered = !self.inline && (0..2).any(|dir| !self.sides[dir].stopped &&
+            flow.streams[dir].as_ref().is_some_and(|s| s.pending_len(flow.raw.as_deref(), dir) != 0));
+        let complete = if self.incomplete_close(flow) || buffered {
             [false; 2]
         } else if self.inline && self.fatal_alert && flow.flags.iter().all(|f| f & 1 != 0) {
             // A fatal alert and a clean close finish both directions.
@@ -1751,6 +1756,24 @@ mod tests {
         assert_eq!(state.records(0, &data[first..]), 6);
         assert_eq!(state.sides[0].version, 2);
         assert!(state.sides[0].pending.is_empty());
+    }
+
+    #[test]
+    fn final_ack_does_not_retire_a_partial_record() {
+        let mut flow = crate::legacy::tcp_flow(443);
+        flow.tcp_state = "closed";
+        let mut packet = flow.endpoint_packet(false);
+        packet.header = &[0; 20];
+        packet.payload = b"part";
+        let mut stream = crate::stream::Budget::default().stream();
+        stream.accept(&packet);
+        flow.streams[0] = Some(Box::new(stream));
+        let state = State { packet_eof: [true; 2], inspected_eof: [true, false], ..Default::default() };
+        let rules = [Rule::parse("alert tcp any any -> any any (flow:to_server; dsize:>0; sid:1;)").unwrap()];
+        let group = Selection::from(&rules[..]);
+        assert_eq!(state.pending_at_close(&flow, group), [false, true]);
+        flow.streams[0] = None;
+        assert_eq!(state.pending_at_close(&flow, group), [false; 2]);
     }
 
     #[test]

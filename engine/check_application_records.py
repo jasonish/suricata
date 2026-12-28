@@ -11,9 +11,13 @@ from replay_corpus import APPLICATIONS, replay
 
 ZERO_TAIL = "smb1-write-queue-cnt-write-and-close/input.pcap"
 
-CAPTURES = [
+HTTP_GAPS = [
     "http-sticky-location/http-sticky-location.pcap",
     "http-sticky-server/http-sticky-server.pcap",
+]
+
+CAPTURES = [
+    *HTTP_GAPS,
     "smb-filename/input.pcap",
     "smb2-09-trunc-file-logging/input.pcap",
     "smb2-ntlmssp-negotiateflags/input.pcap",

@@ -5626,3 +5626,26 @@ separately on a clean build.
   INVALID_GAP on packet 8,335 of http-sticky-location in simulated IPS.
   Repeated on v2783 and v2794 with 3,606 records against 3,605 for C
   and v2691. No event or field has been excluded from that check.
+
+### Retain unmatched HTTP responses through the last inspection · 2026-12-28
+
+- Compared v2807 on x86_64 Linux with the same non-ASAN release
+  1699232e2e and verify/master 4419875ec. The v2783 full paired run
+  stopped at check_application_records.py after the extra inline
+  INVALID_GAP. The earlier SV groups passed 3,073 cases per engine.
+- check_http_gaps.py replays http-sticky-location and http-sticky-server
+  with and without HTTP and file logging, in passive and simulated IPS
+  modes. Use both directions, each side separately and detection off.
+  Preserve transaction and packet identity, per-flow order, anomaly and
+  alert records, and the final application and worker counters. All
+  64 comparisons matched 81,256 records including 224 gap alerts and
+  1,776 unmatched response alerts. The check includes partial record
+  cleanup on the TLS flows in these captures.
+- The application check matched 49,070 records across 124 captures and
+  260 pairs. Three pairs used the existing flow retirement projection.
+  The shutdown matrix matched 1,032,768 counters in 2,112 comparisons.
+  The 272 pickup pairs matched 127,840 counters, 82,482 alerts and 112
+  HTTP records. All 648 selected SV cases passed. The bidirectional
+  group uses its dedicated invalid-rule log checks for the rejected
+  configuration. Root tests passed 5,166 including 4,380 engine tests.
+  Clippy passed with warnings denied.

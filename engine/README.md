@@ -2737,6 +2737,15 @@ application payloads, wire timestamps and packet numbers are retained.
 The full --applications sweep uses the default timeouts and no such
 projection.
 
+check_http_gaps.py uses the same two HTTP sticky-buffer captures with
+HTTP and file logging independently enabled or disabled. It compares
+both TCP modes with detection disabled, bidirectional event rules and
+each direction alone. A gap can still match a rule after the HTTP
+logger has advanced past an unmatched response. A pending response file
+can also keep the anomaly logger on that transaction. The check retains
+packet numbers, per-flow order, inspection directions and final worker
+counters, including the other protocols in each capture.
+
 File tracking begins as soon as the parser creates an NFS or SMB file,
 even if out-of-order data has not supplied its first byte. A zero-length
 truncated file can therefore have an EVE record. MIME line endings are

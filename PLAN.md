@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Retain unmatched HTTP responses through the last inspection
+
+- v2807 fixes the HTTP/1 regression from the v2783 paired run. Match
+  parser events once per direction, even when the response has already
+  been logged. Empty inline packets defer synthetic request inspection.
+  A pending file can hold the anomaly cursor. Also keep partial TLS
+  records pending on a passive close. All 64 new HTTP gap comparisons,
+  260 application record pairs, 2,112 shutdown pairs, 272 TCP pickup
+  pairs, 648 selected SV cases and 5,166 unit tests passed.
+
 ### 2026-12-28 · HTTP/2 frame storage and stream limits
 
 - v2794 keeps decoding DATA, files and final header blocks when

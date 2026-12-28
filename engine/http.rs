@@ -662,6 +662,11 @@ pub struct State {
     raw_complete: [usize; 2],
     raw_body: [(usize, u64); 2],
     logged: usize,
+    // Without a transaction logger the anomaly walk advances only
+    // when the flow worker can clean up the transaction.
+    updates: crate::hooks::Updates,
+    parsed: Option<usize>,
+    cleanup: usize,
     one_sided_log: bool,
     file_logging: bool,
     inspect_request: bool,
@@ -693,7 +698,7 @@ pub struct State {
     // storage only for uploads. Retain the match separately from storage.
     scope_matches: std::collections::BTreeMap<(usize, bool), Vec<u32>>,
     inline: bool,
-    matched: std::collections::BTreeMap<(usize, u32, u32), RuleMatch>,
+    matched: std::collections::BTreeMap<(usize, u32, u32, bool), RuleMatch>,
     log_disabled: std::collections::BTreeSet<usize>,
     download_sids: std::collections::BTreeMap<usize, Vec<u32>>,
     upload_sids: std::collections::BTreeMap<usize, Vec<u32>>,
@@ -796,6 +801,12 @@ impl State {
             1 + u64::from(later) + u64::from(self.counted_response_probe)
         } else if self.response_prefix.starts_with(b"HTTP/") { 1 }
         else { u64::from(flow.gap_count[1].max(1)) }
+    }
+
+    pub(crate) fn pending_unmatched_request(&self) -> bool {
+        self.inline && self.final_inspection.pending(0) && self.logged.checked_sub(1)
+            .and_then(|id| self.parser.get(id)).is_some_and(|tx| tx.method().is_none() &&
+                tx.events().contains(&HtpLogCode::UNABLE_TO_MATCH_RESPONSE_TO_REQUEST))
     }
 
     pub(crate) fn pending_request_probe(&self) -> bool {
@@ -1064,7 +1075,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
+        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1126,6 +1137,7 @@ impl State {
                     flow.gap[0] = true;
                     flow.gap_count[0] += 1;
                     self.delivered_request_gap = flow.gap_count[0];
+                    self.parsed = Some(dir);
                     self.parser.gap(false, start as usize);
                 }
             }
@@ -1133,6 +1145,7 @@ impl State {
                 let mut wait_for_peer = false;
                 stream.feed_delivery(flow.raw.as_deref(), dir, ack, |data| {
                     let (result, consumed) = self.parser.feed_stream(dir != 0, data);
+                    if consumed != 0 { self.parsed = Some(dir); }
                     if let Some(batch) = &mut self.frames { batch.sides[dir].updated |= consumed != 0; }
                     wait_for_peer = result == HtpStreamState::DATA_OTHER;
                     if dir == 1 && self.response_prefix.len() < 16 {
@@ -1167,6 +1180,7 @@ impl State {
                 flow.gap[dir] = true;
                 flow.gap_count[dir] += 1;
                 if let Some(batch) = &mut self.frames { batch.sides[dir].updated = true; }
+                self.parsed = Some(dir);
                 let state = self.parser.gap(dir != 0, length);
                 // A gap delivered at stream EOF closes the current HTTP
                 // response before the next captured run reaches HTP.
@@ -1201,7 +1215,7 @@ impl State {
         // cannot deliver the failed request again either.
         let pending_replay = self.inline && !reverse && packet.is_some_and(|(_, _, payload)| payload.is_empty()) &&
             (self.request_probe == RequestProbe::Retry || flow.tcp_state != "closed" ||
-                flow.session.previous == Some("closed"));
+                flow.session.previous == Some("closed") || self.pending_unmatched_request());
         if packet.is_some() && !pending_replay { self.final_inspection.inspect(usize::from(reverse)); }
         let mut pending = AlertQueue::new(self.alert_limit);
         let deferred = queue.is_none();
@@ -1279,7 +1293,7 @@ impl State {
                 self.file_types.remove(&id);
                 self.ranged.remove(&id);
                 flow.firewall.forget_http(id);
-                while self.matched.first_key_value().is_some_and(|(&(tx, _, _), _)| tx <= id) {
+                while self.matched.first_key_value().is_some_and(|(&(tx, ..), _)| tx <= id) {
                     self.matched.pop_first();
                 }
                 self.next = id + 1;
@@ -1302,10 +1316,13 @@ impl State {
                 for (i, code) in events.iter().enumerate().skip(*seen) {
                     if limit == Some(i) { emit("TOO_MANY_WARNINGS"); }
                     if *code == HtpLogCode::UNABLE_TO_MATCH_RESPONSE_TO_REQUEST && h2c(tx) { continue }
-                    // The transaction logger releases a bodyless
-                    // response immediately. A gap preceding the next
-                    // request cannot attach to that completed response.
-                    if *code == HtpLogCode::INVALID_GAP && id < self.logged && tx.length() == 0 &&
+                    // A gap before the first real request can still be
+                    // inspected on an unmatched response. Once its loggers
+                    // have advanced, it cannot add another anomaly record.
+                    // File-only logging can revisit a retained transaction.
+                    if *code == HtpLogCode::INVALID_GAP && id < self.logged &&
+                            (!self.file_logging || tx.length() == 0 || self.next_file > id) &&
+                            (self.tx_logging || id < self.cleanup && !rules.tcp_group(flow.ports[1], reverse)) &&
                             tx.events().contains(&HtpLogCode::UNABLE_TO_MATCH_RESPONSE_TO_REQUEST) { continue }
                     if let Some((name, _)) = EVENTS.iter().find(|(_, value)| value == code) {
                         emit(name);
@@ -1400,6 +1417,17 @@ impl State {
             }
             let ready = [request >= HtpRequestProgress::HEADERS, response >= HtpResponseProgress::HEADERS];
             for (dir, ready) in ready.into_iter().enumerate() {
+                // An already logged response can still be waiting for
+                // its file. A passive request EOF reports its late gap
+                // before the response packet runs detection and files.
+                if dir == 1 && deferred && !self.inline && !reverse &&
+                        id < self.logged && self.next_file <= id && !queue.http_anomalies.is_empty() {
+                    queue.emit_http(flow, self, Some((id, &file_sids)), rules.rules, output)?;
+                    for (txid, side, name) in queue.http_anomalies.drain(..) {
+                        output.anomaly(flow, number, side, "http", name, txid)?;
+                    }
+                    output.complete_packet()?;
+                }
                 // HTP retains progress LINE for a 100 Continue. Inspect its
                 // status now and keep the line hook open for the final reply.
                 let interim = dir == 1 && response == HtpResponseProgress::LINE && tx.status() == Some(100);
@@ -1410,6 +1438,14 @@ impl State {
                 if (self.defer_response && dir == 1) || self.bodies[dir] > id ||
                         (!ready && !interim && !has_events && !started) { continue }
                 if packet.is_some_and(|(_, reverse, _)| usize::from(reverse) != dir) { continue }
+                // An unmatched response supplies a synthetic request.
+                // Empty inline packets cannot inspect it. A response
+                // first delivered on its own EOF also comes too late
+                // for the request side, which has already drained.
+                if dir == 0 && tx.method().is_none() &&
+                        (matches!(delivery, Delivery::ResponseEof) ||
+                            self.inline && packet.is_some_and(|(_, _, data)| data.is_empty())) &&
+                        tx.events().contains(&HtpLogCode::UNABLE_TO_MATCH_RESPONSE_TO_REQUEST) { continue }
                 if dir == 0 && id == 0 {
                     // The peer may first identify HTTP at timeout,
                     // after the request inspection pass is over. Inline
@@ -1567,7 +1603,9 @@ impl State {
                     if !(ready || event_ready) || (rule.protocol_only() && (!switching ||
                             rule.action == crate::rules::Action::Alert || !rule.packet_flow_action(true))) ||
                             !rule.http_candidate(rules.rules, flow.ports[1], reverse, 1) { continue }
-                    let key = (id, rule.gid, rule.sid);
+                    // Parser events can match once in each inspection
+                    // direction. Paired signatures share a completion.
+                    let key = (id, rule.gid, rule.sid, event_ready && reverse);
                     let mut parts = files;
                     if rule.filestore && !reverse && multipart && parts.is_none_or(|p| p.is_empty()) { continue }
                     // A later file in a multipart transaction can satisfy the
@@ -1682,8 +1720,13 @@ impl State {
             } else {
                 (tx, uploads)
             };
-            if deferred {
-                queue.emit_http(flow, self, id, &file_sids, rules.rules, output)?;
+            // On the EOF packet, a pipeline of already logged replies
+            // may have one last request inspection. Sort their alerts
+            // together, flushing before the next transaction output.
+            if deferred && (self.logged <= id || self.next_file <= id ||
+                    self.next_upload <= id && (multipart || tx.request_length() > 0) ||
+                    !queue.http_anomalies.is_empty() || file_sids.iter().any(|s| !s.is_empty())) {
+                queue.emit_http(flow, self, Some((id, &file_sids)), rules.rules, output)?;
             }
             if event_only {
                 if deferred {
@@ -1748,15 +1791,6 @@ impl State {
                 }
             } else if !file_sids[0].is_empty() {
                 self.upload_sids.insert(id, std::mem::take(&mut file_sids[0]));
-            }
-            // A completed response may still be waiting for a packet
-            // on its side to log the file. During passive drain the
-            // request EOF (including a late gap) runs before that packet.
-            if deferred && packet.is_none() && !self.inline && !reverse &&
-                    id < self.logged && self.next_file <= id {
-                for (txid, side, name) in queue.http_anomalies.drain(..) {
-                    output.anomaly(flow, number, side, "http", name, txid)?;
-                }
             }
             // A callback crossing the limit just clips the chunk. A
             // subsequent body callback closes the truncated file, which
@@ -1842,6 +1876,10 @@ impl State {
             }
             if failed { self.parser.release_file(id, true); }
             if release_upload { self.parser.release_file(id, false); }
+        }
+        if deferred { queue.emit_http(flow, self, None, rules.rules, output)?; }
+        if packet.is_some() && self.updates.packet(usize::from(reverse), self.parsed.take()).cleanup {
+            self.cleanup = self.logged;
         }
         Ok(())
     }
@@ -2270,7 +2308,10 @@ pub(crate) fn reset(flow: &mut Flow, dir: usize, trigger: crate::stream::Trigger
     let sender = flow.session.received_reset(1 - dir);
     let peer = flow.session.previous == Some("closed") && flow.session.received_reset(dir);
     if sender || peer {
-        if !state.inline || flow.session.previous != Some("closed") {
+        // The reset can close a stream without delivering anything
+        // to the synthetic request. Its inspection still belongs to EOF.
+        if !state.inline || flow.session.previous != Some("closed") &&
+                (dir != 0 || !state.pending_unmatched_request()) {
             state.final_inspection.inspect(dir);
         }
         if sender || !state.inline {

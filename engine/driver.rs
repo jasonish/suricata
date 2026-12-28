@@ -818,15 +818,17 @@ impl AlertQueue {
         Ok(())
     }
 
-    pub fn emit_http(&mut self, flow: &Flow, state: &crate::http::State, id: usize, files: &[Vec<u32>; 2],
+    pub fn emit_http(&mut self, flow: &Flow, state: &crate::http::State, files: Option<(usize, &[Vec<u32>; 2])>,
                      rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
-        let tx = state.transaction(id).ok_or_else(|| io::Error::other("missing HTTP alert transaction"))?;
         self.limit -= self.items.len();
         for item in self.items.drain(..) {
-            if let AlertSource::Http(_, reverse) = item.source {
+            if let AlertSource::Http(id, reverse) = item.source {
+                let tx = state.transaction(id).ok_or_else(|| io::Error::other("missing HTTP alert transaction"))?;
+                let file_sids = files.filter(|(txid, _)| *txid == id)
+                    .map_or(&[][..], |(_, sids)| sids[usize::from(reverse)].as_slice());
                 output.http(crate::http::Event { frame: None, flow, tx, id, reverse, rule: Some(&rules[item.rank]),
                     number: None, part: None, file: false, file_expired: state.file_expired(id, None),
-                    file_sids: &files[usize::from(reverse)], stored: None, whole: state.whole(id), payload: None, wire: None })?;
+                    file_sids, stored: None, whole: state.whole(id), payload: None, wire: None })?;
             }
         }
         Ok(())
@@ -1312,7 +1314,10 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         // without any response data cannot do so.
         let paired_probe = flow.progress.iter().all(|p| p.stored_end.is_some()) &&
             (flow.detection.failed_request() || http.pending_request_probe());
-        let reset_response = (flow.session.received_reset(0) || server_close) && !paired_probe &&
+        // A final inspection of an unmatched response can still
+        // complete protocol detection on the absent request side.
+        let reset_response = (flow.session.received_reset(0) || server_close) &&
+            !paired_probe && !http.pending_unmatched_request() &&
             (!flow.detection.side_complete(0) || reset_before_parse && !reset_inspection);
         let failed_change = flow.detection.failed_change.is_some() && flow.detection.failed();
         // Either side can identify HTTP first. A reassembly drop
