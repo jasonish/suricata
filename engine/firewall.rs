@@ -258,6 +258,8 @@ impl Entry {
         }
         if hook == "pre_flow" {
             let rule = Rule::compile(&format!("alert {name} {tail}"), config)?;
+            ensure!(!rule.vars.reads_bits(),
+                r#"rule {} uses hook "pre_flow", but keyword "flowbits" doesn't support this hook"#, rule.sid);
             let scope = action.split_once(':').context("missing action scope")?.1;
             ensure!(matches!(scope, "packet" | "hook"),
                 "rule {}: action scope (\"{scope}\") is not valid for the \"pre_flow\" hook. Valid scopes: packet/hook", rule.sid);
@@ -267,7 +269,7 @@ impl Entry {
                 let key = opt.split(':').next().unwrap().trim();
                 match key {
                     "http2.frametype" | "http2.errorcode" | "http2.priority" | "http2.window" |
-                    "http2.settings" | "http2.size_update" | "filesize" |
+                    "http2.settings" | "http2.size_update" | "filesize" | "hostbits" |
                     "app-layer-event" | "app-layer-state" | "dns.rrtype" | "dns.rcode" |
                     "dhcp.leasetime" | "dhcp.renewal_time" | "dhcp.rebinding_time" |
                     "ike.exchtype" | "ike.nonce_payload_length" | "ike.key_exchange_payload_length" |
@@ -386,7 +388,6 @@ impl Entry {
         ensure!(rule.script.is_none() || matches!(hook, Hook::App { protocol: Protocol::Tls, .. }),
             "unsupported firewall lua script");
         ensure!(rule.threshold.is_none(), "unsupported firewall threshold");
-        ensure!(rule.hosts.is_empty(), "unsupported firewall hostbits");
         Ok(Self { hook, policy, rule, source: line.to_string() })
     }
 }
@@ -418,6 +419,10 @@ pub struct Counters {
     drop_reason: BTreeMap<&'static str, u64>,
     #[serde(skip)]
     frame: Option<(u64, Option<&'static str>)>,
+    #[serde(skip)]
+    pre_flow_match: Option<(u64, usize)>,
+    #[serde(skip)]
+    pub(crate) stream_alert: Option<u64>,
 }
 
 #[derive(Default, PartialEq)]
@@ -439,6 +444,7 @@ pub struct State {
     pub hook_drop_reason: Option<&'static str>,
     pub accepted: bool,
     pub blocked: bool,
+    pub(crate) stream_stopped: bool,
     pub http_td_limit: Option<usize>,
     pub(crate) skip_app: bool,
     pub(crate) filter: Filter,
@@ -647,7 +653,7 @@ impl MessageQueue<'_> {
         // later accept must not erase that verdict for an earlier tx.
         let silent_drop = self.decisions.iter().position(|(_, d)|
             d.default && d.policy.block && !d.policy.alert).map(|i| self.decisions.remove(i));
-        order_transactions(&mut self.decisions, self.end);
+        order_transactions(&mut self.decisions, self.end.filter(|_| self.fallback.is_none()));
         if let Some(drop) = silent_drop { self.decisions.push(drop); }
         if let Some(fallback) = self.fallback { self.decisions.push((usize::MAX, fallback)); }
         // A parser-change flush is detached from the wire packet.
@@ -666,6 +672,7 @@ impl Decision<'_> {
     // A pre-stream bypass skips detection after the current packet has
     // updated TCP. Subsequent packets skip both through flow.bypassed.
     pub fn stops_stream(&self) -> bool { self.policy.block }
+    pub(crate) fn alerts(&self) -> bool { self.policy.alert }
 
     pub fn apply(&self, flow: &mut Flow, packet: &Packet, reverse: bool, counts: &mut Stats,
              output: &mut impl Sink) -> io::Result<bool> {
@@ -938,7 +945,7 @@ fn check_policy_names(config: &Config, errors: &mut Vec<String>) {
 
 impl Firewall {
     pub fn load(paths: &[std::path::PathBuf], config: &Config, analysis: bool, strict: Option<&str>,
-                keywords: &crate::keywords::Extensions) -> Result<Self> {
+                keywords: &crate::keywords::Extensions, hosts: &crate::hostbits::Table) -> Result<Self> {
         let mut entries = Vec::new();
         let mut catalog = crate::rules::Catalog::load(config, strict)?;
         catalog.keywords.clone_from(keywords);
@@ -965,11 +972,13 @@ impl Firewall {
                 match Entry::parse(&pending, config, analysis, path.parent().unwrap_or(Path::new(".")), &mut catalog) {
                     Ok(mut entry) => {
                         if let Some(source) = source { entry.source = source; }
+                        entry.rule.bind_hosts(hosts);
                         entries.push(entry);
                     }
                     Err(e) => {
                         let rule = source.as_deref().unwrap_or(&pending);
                         let detail = if e.is::<crate::Reported>() { String::new() }
+                            else if crate::rules::flowbits_error(&e) { format!("Error: detect-flowbits: {e}\n") }
                             else { format!("Error: detect-parse: {e:#}\n") };
                         errors.push(format!("{detail}Error: detect: error parsing signature \"{rule}\" from file {} at line {}",
                             path.display(), index + 1));
@@ -1109,17 +1118,19 @@ impl Firewall {
         crate::rules::save_datasets(self.entries.iter().map(|e| &e.rule), no_random)
     }
 
-    fn pre_flow_entry(&self, packet: &Packet, wire: &crate::decoder_events::Wire) -> Option<&Entry> {
-        if !self.has_pre_flow { return None }
-        self.entries.iter().find(|e| matches!(e.hook, Hook::PreFlow) && (e.rule.wildcard_pre_flow() ||
-            e.rule.matches(packet, None, None) || e.rule.link_matches(*wire, false, &[])))
-    }
-
     pub fn pre_flow(&self, packet: &Packet, wire: &crate::decoder_events::Wire, reassembled: bool,
                     counts: &mut Stats, output: &mut impl Sink, rules: &[Rule]) -> io::Result<Option<bool>> {
         if !self.has_pre_flow { return Ok(None) }
         let carrier = matches!(counts.firewall.frame, Some((n, Some(_))) if n == counts.packets);
-        let entry = self.pre_flow_entry(packet, wire);
+        // Host updates are visible before the packet enters the
+        // flow table. Log the original match even if the update makes
+        // its test false by the time we know the flow metadata.
+        let index = self.entries.iter().position(|e| matches!(e.hook, Hook::PreFlow) &&
+            (e.rule.wildcard_pre_flow() || e.rule.matches(packet, None, None) ||
+                e.rule.link_matches(*wire, false, &[])) &&
+            e.rule.packet_hosts(packet, wire.time.timestamp_micros()));
+        counts.firewall.pre_flow_match = index.map(|i| (wire.number, i));
+        let entry = index.map(|i| &self.entries[i]);
         // A dropped child sets the parent action before pre-flow. The
         // carrier runs the hook but never acquires a flow.
         let blocked = entry.is_some_and(|e| e.policy.block);
@@ -1149,7 +1160,7 @@ impl Firewall {
     }
 
     fn link_pre_flow(&self, item: crate::driver::LinkEvent, events: &[&str]) -> Option<&Entry> {
-        self.entries.iter().find(|e| matches!(e.hook, Hook::PreFlow) && (e.rule.wildcard_pre_flow() ||
+        self.entries.iter().find(|e| matches!(e.hook, Hook::PreFlow) && e.rule.hosts.is_empty() && (e.rule.wildcard_pre_flow() ||
             item.context.gre.is_none() && e.rule.link_matches(item.wire, item.arp.is_some(), events)))
     }
 
@@ -1169,7 +1180,8 @@ impl Firewall {
                     counts: &mut Stats, output: &mut impl Sink) -> io::Result<(bool, bool)> {
         counts.firewall.start(counts.packets);
         // GRE supplies an ARP body without an inner Ethernet header.
-        let matching = |entry: &Entry| item.context.gre.is_none() && entry.rule.link_matches(item.wire, item.arp.is_some(), events);
+        let matching = |entry: &Entry| item.context.gre.is_none() && entry.rule.hosts.is_empty() &&
+            entry.rule.link_matches(item.wire, item.arp.is_some(), events);
         // Non-IP rules also participate in the regular Ethernet group.
         // A pre-flow alert remains queued for the second accounting pass.
         let filter = self.entries.iter().find(|e| matches!(e.hook, Hook::PreFlow | Hook::Packet { first: false })
@@ -1206,7 +1218,8 @@ impl Firewall {
                      counts: &mut Stats, output: &mut impl Sink, rules: &[Rule]) -> io::Result<bool> {
         counts.firewall.start(counts.packets);
         let selected = self.entries.iter().find(|e|
-            matches!(e.hook, Hook::Packet { first: false }) && e.rule.matches(packet, None, None));
+            matches!(e.hook, Hook::Packet { first: false }) && e.rule.matches(packet, None, None) &&
+            e.rule.packet_hosts(packet, wire.time.timestamp_micros()));
         let (policy, rule) = selected.map_or((&self.packet, &self.packet_alert), |e| (&e.policy, &e.rule));
         if policy.alert {
             counts.alerts += 1;
@@ -1227,11 +1240,14 @@ impl Firewall {
         Ok(policy.pass.is_none() && crate::driver::untracked(packet, *wire, rules.into(), &mut Vec::new(), counts, output)?)
     }
 
+    pub fn has_pre_stream(&self) -> bool { self.pre_stream.is_some() }
+
     pub fn before_stream(&self, flow: &Flow, packet: &Packet, reverse: bool) -> Option<Decision<'_>> {
+        if packet.proto != crate::decode::Protocol::Tcp { return None }
         let fallback = self.pre_stream.as_ref()?;
         if flow.firewall.accepted || flow.bypassed { return None }
         let entry = self.entries.iter().find(|e| matches!(e.hook, Hook::PreStream) &&
-            e.rule.matches(packet, Some((flow, reverse)), None));
+            e.rule.matches(packet, Some((flow, reverse)), None) && e.rule.application_hosts(flow, reverse));
         let (policy, rule) = entry.map_or((fallback, &self.packet_alert), |e| (&e.policy, &e.rule));
         if entry.is_none() && !policy.block && !policy.alert { return None }
         Some(Decision { applied: false, policy, rule, message: None, imap: None, hook: "packet:pre_stream".into(),
@@ -1239,18 +1255,22 @@ impl Firewall {
     }
 
     fn packet_entry(&self, flow: &Flow, packet: &Packet, reverse: bool,
-                    wire: Option<&crate::decoder_events::Wire>) -> Option<&Entry> {
+                    wire: Option<&crate::decoder_events::Wire>, commit: bool) -> Option<&Entry> {
         if self.missing_hooks[usize::from(reverse)].iter().any(|&i|
                 self.entries[i].rule.header.flow_matches(flow, reverse)) { return None }
         self.entries.iter().find(|entry| {
             let first = match entry.hook {
                 Hook::Packet { first } => first,
+                // Early packet signatures also participate in the
+                // regular packet group. Only TCP has a stream pass.
+                Hook::PreStream if wire.is_some() => false,
                 Hook::PreFlow if !entry.rule.config_action && wire.is_some() => false,
                 _ => return false,
             };
-            (!first || flow.packets.iter().sum::<u64>() == 1) &&
+            (!first || flow.packets[usize::from(reverse)] == 1) &&
                 (entry.rule.matches(packet, Some((flow, reverse)), None) ||
-                    !packet.proto.is_icmp() && wire.is_some_and(|w| entry.rule.link_matches(*w, false, &[])))
+                    !packet.proto.is_icmp() && wire.is_some_and(|w| entry.rule.link_matches(*w, false, &[]))) &&
+                if commit { entry.rule.application_hosts(flow, reverse) } else { entry.rule.test_hosts(flow, reverse) }
         })
     }
 
@@ -1258,12 +1278,14 @@ impl Firewall {
     // and protocol selected since the hook, including a prior flow drop.
     pub fn pre_flow_alert(&self, flow: &mut Flow, packet: &Packet, reverse: bool,
                          wire: &crate::decoder_events::Wire, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-        let Some(e) = self.pre_flow_entry(packet, wire).filter(|e| e.policy.alert && !e.rule.config_action) else {
+        let Some(e) = counts.firewall.pre_flow_match.take().filter(|(number, _)| *number == wire.number)
+                .map(|(_, i)| &self.entries[i]).filter(|e| e.policy.alert && !e.rule.config_action) else {
             return Ok(())
         };
         let alerted = flow.alerted;
         let stopped = flow.action == Some(Action::Drop);
         if !stopped { counts.alerts += 1; }
+        if self.has_pre_stream() && packet.proto == crate::decode::Protocol::Tcp { counts.alerts += 1; }
         Decision { applied: true, policy: &e.policy, rule: &e.rule, message: None, imap: None,
             hook: "packet:pre_flow".into(), tx: None, default: false }
             .log(flow, packet, reverse, counts, output, stopped)?;
@@ -1278,12 +1300,21 @@ impl Firewall {
             self.pre_flow_alert(flow, packet, reverse, wire, counts, output)?;
         }
         if flow.firewall.accepted { return Ok(false) }
-        let entry = self.packet_entry(flow, packet, reverse, wire);
+        // Pre-stream alerts remain on the packet for the normal
+        // packet table. It charges the queue once more without
+        // delivering those alerts a second time.
+        if wire.is_some_and(|w| counts.firewall.stream_alert == Some(w.number)) {
+            counts.alerts += 1;
+        }
+        let entry = self.packet_entry(flow, packet, reverse, wire, true);
         let (policy, rule) = entry.map_or((&self.packet, &self.packet_alert), |e| (&e.policy, &e.rule));
         flow.firewall.skip_app = policy.scope == Scope::Packet;
         if policy.pass.is_some() { flow.firewall.td_packet_drop = false; }
-        let hook = if entry.is_some_and(|e| matches!(e.hook, Hook::PreFlow)) { "packet:pre_flow" }
-            else { "packet:filter" };
+        let hook = match entry.map(|e| &e.hook) {
+            Some(Hook::PreFlow) => "packet:pre_flow",
+            Some(Hook::PreStream) => "packet:pre_stream",
+            _ => "packet:filter",
+        };
         Decision { applied: false, policy, rule, message: None, imap: None, hook: hook.into(), tx: None, default: entry.is_none() }
             .apply_verdict(flow, packet, reverse, counts, output, policy.block || flow.firewall.td_packet_drop)
     }
@@ -1340,7 +1371,7 @@ impl Firewall {
         // A blocked triggering packet belongs to the wire direction. Let
         // packet() apply that policy without delivering an opposite-side EOF.
         if self.after_detection &&
-                self.packet_entry(flow, packet, reverse, None).map_or(self.packet.block, |e| e.policy.block) {
+                self.packet_entry(flow, packet, reverse, None, false).map_or(self.packet.block, |e| e.policy.block) {
             return Ok(false)
         }
         flow.firewall.ssh_flushed = true;
@@ -1469,7 +1500,7 @@ impl Firewall {
                 let Hook::App { protocol: app, dir: side, index, .. } = entry.hook else { return false };
                 if app != protocol || side != dir || !entry.rule.header.flow_matches(flow, reverse) { return false }
                 deferred |= entry.hook.covers(step + 1);
-                index == step && match message {
+                index == step && (match message {
                     Message::Dns(_, msg) => entry.rule.matches(packet, Some((flow, reverse)), Some(msg)),
                     Message::Datagram(tx) => entry.rule.matches_datagram(flow, tx, reverse),
                     Message::Dhcp(tx) => entry.rule.matches_dhcp(flow, tx, reverse),
@@ -1501,7 +1532,7 @@ impl Firewall {
                         entry.rule.matches_smb_policy(flow, reverse, tx)
                     }
                     Message::Dnp3(tx) => entry.rule.matches_dnp3(flow, tx),
-                }
+                }) && entry.rule.application_hosts(flow, reverse)
             });
             if queue.fallback.is_some() {
                 if entry.is_none() { continue }
@@ -1529,6 +1560,10 @@ impl Firewall {
                 else { flow.firewall.hooks_mut().accepted_tx = Some((protocol, id as usize)); }
             }
             if policy.scope != Scope::Hook { break }
+            if entry.is_some_and(|(rank, _)| self.skips_defaults(rank, progress)) {
+                queue.fallback = Some(self.packet_default());
+                break
+            }
         }
     }
 
@@ -1550,11 +1585,12 @@ impl Firewall {
                     if side != dir || !entry.rule.header.flow_matches(flow, reverse) { return false }
                     deferred |= entry.hook.covers(index + 1);
                     if step != index { return false }
-                    if entry.rule.imap_frame() {
+                    let matched = if entry.rule.imap_frame() {
                         frame = frames.iter().copied().find(|f| f.reverse == reverse &&
                             entry.rule.matches_imap(flow, tx, reverse, Some(&f.bytes)));
                         frame.is_some()
-                    } else { tx.is_some() && entry.rule.matches_imap(flow, tx, reverse, None) }
+                    } else { tx.is_some() && entry.rule.matches_imap(flow, tx, reverse, None) };
+                    matched && entry.rule.application_hosts(flow, reverse)
                 });
                 if entry.is_none() && (deferred || tx.is_none()) { continue }
                 let hook = format!("imap:{name}");
@@ -1565,6 +1601,10 @@ impl Firewall {
                     message: None, imap: Some(crate::imap::Inspection { tx, frame }), default: entry.is_none() }));
                 if let Some(tx) = tx.filter(|_| policy.scope == Scope::Tx) { tx.policy_accepted().set(true); }
                 if policy.scope != Scope::Hook { break }
+                if entry.is_some_and(|(rank, _)| self.skips_defaults(rank, usize::from(complete))) {
+                    if id == queue.end { queue.fallback = Some(self.packet_default()); }
+                    break
+                }
             }
         }
         queue.apply(flow, packet, reverse, counts, output)
@@ -1647,10 +1687,12 @@ impl Firewall {
         if let Some(state) = &flow.ftp {
             let ids = state.pending.iter().filter(|t| t.updated).map(|t| t.id).collect::<Vec<_>>();
             let mut queue = Vec::new();
+            let mut fallback = false;
             for &tx in &ids {
-                self.transaction(flow, reverse, (Protocol::Ftp, tx), &mut queue);
+                fallback = self.transaction(flow, reverse, (Protocol::Ftp, tx), &mut queue);
             }
-            order_transactions(&mut queue, ids.last().copied());
+            order_transactions(&mut queue, ids.last().copied().filter(|_| !fallback));
+            if fallback && !flow.firewall.stream_end { queue.push((usize::MAX, self.packet_default())); }
             for (_, decision) in queue {
                 if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
                 if flow.firewall.accepted { break }
@@ -1681,7 +1723,7 @@ impl Firewall {
                     let Hook::App { protocol: Protocol::Ssh, dir: side, index, .. } = entry.hook else { continue };
                     let rule = &entry.rule;
                     if side != dir || !state.firewall_frames.contains_key(&(rule.gid, rule.sid)) ||
-                            !rule.matches_ssh(flow, dir) { continue }
+                            !rule.matches_ssh(flow, dir) || !rule.application_hosts(flow, reverse) { continue }
                     let decision = Decision { applied: false, policy: &entry.policy, rule, message: None,
                         imap: None, hook: format!("ssh:{}", SSH[dir][index]), tx: Some(0), default: false };
                     return decision.apply(flow, packet, reverse, counts, output);
@@ -1740,7 +1782,7 @@ impl Firewall {
                 self.transaction(flow, reverse, (protocol, id), &mut queue);
             }
         }
-        self.transaction(flow, reverse, (protocol, tx), &mut queue);
+        let fallback = self.transaction(flow, reverse, (protocol, tx), &mut queue);
         // A TD packet drop owns the alert and drop record. Advance the
         // parser hooks anyway, retaining an independent firewall flow drop.
         if protocol == Protocol::Tls && flow.firewall.td_packet_drop {
@@ -1757,7 +1799,8 @@ impl Firewall {
             }
             return Ok(false)
         }
-        if matches!(protocol, Protocol::Tls | Protocol::Smtp | Protocol::Transfer | Protocol::Ssh) { order_transactions(&mut queue, Some(tx)); }
+        order_transactions(&mut queue, (!fallback).then_some(tx));
+        if fallback && !flow.firewall.stream_end { queue.push((usize::MAX, self.packet_default())); }
         let verdict_drop = queue.iter().any(|(_, decision)| decision.policy.block);
         for (_, decision) in queue {
             if decision.apply_verdict(flow, packet, reverse, counts, output, verdict_drop)? { return Ok(true) }
@@ -1784,6 +1827,7 @@ impl Firewall {
         // The last transaction is defined by the entire pipeline,
         // even if this update only delivered an earlier response.
         let end = pending.end;
+        let mut fallback = false;
         // Later requests may already be queued when only the first
         // response has arrived. They cannot supply a response verdict.
         for id in pending {
@@ -1793,7 +1837,7 @@ impl Firewall {
                 let progress = if reverse { response as usize } else { request as usize };
                 if progress == 0 || packet.payload.is_empty() && progress < HTTP[dir].len() - 1 { break }
             }
-            self.transaction(flow, reverse, (Protocol::Http, id), &mut queue);
+            fallback = self.transaction(flow, reverse, (Protocol::Http, id), &mut queue) && id + 1 == end;
             // With no candidate rules a default drop terminates
             // the packet immediately, before later transactions.
             if queue.last().is_some_and(|(_, d)| d.policy.block) &&
@@ -1810,7 +1854,8 @@ impl Firewall {
         // Bypass suppresses detection from that transaction onwards
         // even if an earlier flow accept wins the final verdict.
         flow.firewall.http_td_limit = queue.iter().find(|(_, d)| d.policy.bypass).and_then(|(_, d)| d.tx);
-        order_transactions(&mut queue, end.checked_sub(1));
+        order_transactions(&mut queue, end.checked_sub(1).filter(|_| !fallback));
+        if fallback && !flow.firewall.stream_end { queue.push((usize::MAX, self.packet_default())); }
         let verdict_drop = queue.iter().any(|(_, d)| d.policy.block);
         for (_, decision) in queue {
             if decision.apply_verdict(flow, packet, reverse, counts, output, verdict_drop)? { return Ok(true) }
@@ -1829,15 +1874,38 @@ impl Firewall {
         Ok(false)
     }
 
+    fn packet_default(&self) -> Decision<'_> {
+        Decision { applied: false, policy: &self.packet, rule: &self.packet_alert, message: None,
+            imap: None, hook: "packet:filter".into(), tx: None, default: true }
+    }
+
+    // An accept skips the remaining candidates at its own hook.
+    // Only the last candidate there can run the trailing defaults.
+    // A later inspection stage can still supply a verdict itself.
+    fn skips_defaults(&self, rank: usize, progress: usize) -> bool {
+        let Hook::App { protocol, dir, index, .. } = self.entries[rank].hook else { return false };
+        if progress <= index { return false }
+        let mut sibling = false;
+        for (id, e) in self.entries.iter().enumerate() {
+            let Hook::App { protocol: p, dir: d, index: level, prior } = e.hook else { continue };
+            if p != protocol || d != dir { continue }
+            if level == index && id > rank { sibling = true; }
+            if level > index && (level <= progress || prior) { return false }
+        }
+        sibling
+    }
+
+    // Return true when the last inspection stage still needs the
+    // packet default after delivering the queued alerts.
     fn transaction<'a>(&'a self, flow: &mut Flow, reverse: bool, (protocol, tx): (Protocol, usize),
-                       queue: &mut Vec<(usize, Decision<'a>)>) {
+                       queue: &mut Vec<(usize, Decision<'a>)>) -> bool {
         let dir = usize::from(reverse);
         if flow.firewall.hooks().tx[dir] != Some((protocol, tx)) {
             flow.firewall.hooks_mut().tx[dir] = Some((protocol, tx));
             flow.firewall.hooks_mut().next[dir] = 0;
         }
         if flow.firewall.hooks().accepted_tx == Some((protocol, tx)) ||
-                (protocol == Protocol::Http && flow.firewall.hooks().http_accepted.contains(&tx)) { return }
+                (protocol == Protocol::Http && flow.firewall.hooks().http_accepted.contains(&tx)) { return false }
         let states = protocol.names(dir);
         let mut resume = flow.firewall.hooks().next[dir];
         let inspected_kex = protocol == Protocol::Ssh && flow.firewall.hooks().ssh_kex[dir];
@@ -1852,9 +1920,9 @@ impl Firewall {
                     flow.firewall.hooks_mut().ssh_resume[dir] = resume;
                     if flow.firewall.stream_end { flow.firewall.hooks_mut().next[dir] = resume; }
                 }
-                return
+                return false
             }
-            let Some(app) = Application::for_tx(flow, tx) else { return };
+            let Some(app) = Application::for_tx(flow, tx) else { return false };
             let progress = app.progress(dir, flow);
             let progress = if protocol == Protocol::Http && progress != 0 &&
                     (flow.firewall.timeout || flow.flags[dir] & 4 != 0) {
@@ -1868,7 +1936,7 @@ impl Firewall {
                 if matches!(protocol, Protocol::Http | Protocol::Smtp | Protocol::Ftp | Protocol::Transfer | Protocol::Ssh) {
                     flow.firewall.hooks_mut().next[dir] = resume;
                 }
-                return
+                return false
             }
             // The stored software match still covers the exchange
             // without emitting another alert. Once the parser advances,
@@ -1895,7 +1963,7 @@ impl Firewall {
                     pending = true;
                     continue;
                 }
-                let Some(app) = Application::for_tx(flow, tx) else { return };
+                let Some(app) = Application::for_tx(flow, tx) else { return false };
                 if let Application::Smtp(state) = &app {
                     if state.accepted.contains(&(entry.rule.gid, entry.rule.sid)) { continue }
                 }
@@ -1907,13 +1975,14 @@ impl Firewall {
                         flow.tls = Some(state);
                         if !hit { continue }
                     }
+                    if !entry.rule.application_hosts(flow, dir != 0) { continue }
                     matched = Some((rank, entry));
                     break;
                 }
                 // While DATA is open a partial LTE match defers its siblings.
                 if matches!(protocol, Protocol::Smtp | Protocol::Tls) && prior && progress == index && index + 1 < states.len() && entry.rule.has_app_test() {
                     if protocol == Protocol::Tls { flow.firewall.hooks_mut().tls_pending[dir] = true; }
-                    return;
+                    return false;
                 }
                 if protocol == Protocol::Tls {
                     // Version checks before the hello completes can still
@@ -1926,10 +1995,10 @@ impl Firewall {
                 pending |= entry.rule.has_app_test() && index + 1 < states.len() &&
                     progress == index;
             }
-            if pending && matched.is_none() { return }
+            if pending && matched.is_none() { return false }
             if inspected_kex && index == 2 && !candidate {
                 flow.firewall.hooks_mut().ssh_resume[dir] = resume;
-                return
+                return false
             }
             flow.firewall.hooks_mut().next[dir] += 1;
             if matched.is_none() && future { continue }
@@ -1986,7 +2055,11 @@ impl Firewall {
             // order. Rank zero belongs to the alerting default.
             let rank = if matches!(protocol, Protocol::Tls | Protocol::Smtp) && matched.is_some() { index + 1 } else { rank };
             queue.push((rank, Decision { applied: true, policy, rule, message: None, imap: None, hook, tx: Some(tx), default: matched.is_none() }));
-            if policy.block || policy.scope != Scope::Hook { return }
+            if policy.block || policy.scope != Scope::Hook { return false }
+            if matched.is_some_and(|(rank, _)| self.skips_defaults(rank, progress)) {
+                if protocol == Protocol::Ssh { flow.firewall.hooks_mut().ssh_resume[dir] = resume; }
+                return true
+            }
         }
     }
 }

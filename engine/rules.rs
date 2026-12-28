@@ -2999,7 +2999,16 @@ impl Rule {
         !self.frame_rule || self.vars.required_bits().next().is_none() || flow.vars.has_flowvar()
     }
 
-    fn test_hosts(&self, flow: &crate::flow::Flow, reverse: bool) -> bool {
+    pub(crate) fn bind_hosts(&mut self, hosts: &crate::hostbits::Table) {
+        if !self.hosts.is_empty() { self.host_table = Some(hosts.clone()); }
+    }
+
+    pub(crate) fn packet_hosts(&self, packet: &Packet, now: i64) -> bool {
+        self.hosts.is_empty() || self.host_table.as_ref().is_some_and(|table|
+            table.evaluate_ips(&self.hosts, packet.src, packet.dst, now))
+    }
+
+    pub(crate) fn test_hosts(&self, flow: &crate::flow::Flow, reverse: bool) -> bool {
         if self.hosts.is_empty() { return true }
         let (src, dst) = if reverse { (flow.dst, flow.src) } else { (flow.src, flow.dst) };
         self.host_table.as_ref().is_some_and(|table|
@@ -5866,6 +5875,11 @@ fn read_file(path: &Path, vars: &BTreeMap<String, String>, analysis: Option<&ana
     Ok(())
 }
 
+pub(crate) fn flowbits_error(error: &anyhow::Error) -> bool {
+    let text = error.to_string();
+    text.starts_with("invalid flowbit command combination") || text.starts_with("ERROR: flowbits action")
+}
+
 fn signature_diagnostic(path: &Path, line: usize, pending: &str, error: &anyhow::Error) -> String {
     if error.is::<sequence::SizeError>() || error.is::<content::Invalid>() ||
             error.is::<crate::config::protocols::DisabledProtocol>() {
@@ -5879,7 +5893,7 @@ fn signature_diagnostic(path: &Path, line: usize, pending: &str, error: &anyhow:
     match error.to_string().as_str() {
         "sid value 0 is invalid" =>
             format!("Error: detect-sid: {error}\nError: detect: error parsing signature \"{pending}\" from file {} at line {}", path.display(), line),
-        text if text.starts_with("invalid flowbit command combination") =>
+        _ if flowbits_error(error) =>
             format!("Error: detect-flowbits: {error}\nError: detect: error parsing signature \"{pending}\" from file {} at line {}", path.display(), line),
         text if text.contains(": too many flowbits (max ") ||
                 text.starts_with("invalid formatting or malformed option") =>

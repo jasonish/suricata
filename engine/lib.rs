@@ -863,7 +863,8 @@ where
         ensure!(args.test || args.engine_analysis || args.read.is_some() || queue.is_some(),
             "firewall hooks require offline replay or an inline queue");
         let paths = config::firewall_paths(&config, args.firewall_rules_exclusive)?;
-        firewall::Firewall::load(&paths, &config, args.engine_analysis, args.strict_rule_keywords.as_deref(), &packet_keywords)
+        firewall::Firewall::load(&paths, &config, args.engine_analysis, args.strict_rule_keywords.as_deref(),
+            &packet_keywords, &hosts)
     }).transpose()?;
     if let Some(fw) = &firewall {
         reports[0].loaded += fw.len();

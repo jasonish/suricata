@@ -111,7 +111,7 @@ impl Dump {
             flow.protocol_switching && flow.detection.current() == App::Imap && !flow.imap_tls;
         let encrypted = flow.ssh.as_ref().is_some_and(|ssh| ssh.detect_end);
         let disabled = compressed || encrypted || flow.proto == Protocol::Tcp &&
-            (flow.app_error.is_some() || flow.detection.failed());
+            (flow.firewall.stream_stopped || flow.app_error.is_some() || flow.detection.failed());
         // Inspection uses the mask on the next packet. The debug
         // logger already sees the new flow flags on this packet.
         // A pass or bypass exception stops parser delivery without

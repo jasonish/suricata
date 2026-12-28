@@ -393,7 +393,7 @@ impl Compiled {
         // All signatures, including later reloads and new tenants, use
         // the same host and IP-pair budgets as packet and socket updates.
         for rule in &mut rules {
-            if !rule.hosts.is_empty() { rule.host_table = Some(self.hosts.clone()); }
+            rule.bind_hosts(&self.hosts);
         }
         let slots = self.thresholds.bind(&mut rules);
         if !self.skip_prefilter {

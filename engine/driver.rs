@@ -2349,7 +2349,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     early_drop = rules.iter().find(|r| r.pre_stream &&
                         r.matches(&packet, Some((flow, reverse)), None));
                 }
-                valid_transport && !(ips && early_drop.is_some()) &&
+                // A pre-stream table sees an existing flow drop before
+                // TCP accounts the current packet flags.
+                let stopped = flow.firewall.blocked && packet.proto == Protocol::Tcp &&
+                    firewall.is_some_and(crate::firewall::Firewall::has_pre_stream);
+                valid_transport && !stopped && !(ips && early_drop.is_some()) &&
                     pre_stream.as_ref().is_none_or(|d| !d.stops_stream())
             }).unwrap_or_else(|event| {
                 counts.events.increment(event);
@@ -2531,6 +2535,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if firewall.is_some() { counts.firewall.start(counts.packets); }
                 if let Some(decision) = pre_stream {
+                    if let Some(fw) = firewall.filter(|fw| fw.has_pre_flow) {
+                        fw.pre_flow_alert(flow, &packet, *reverse, &wire, &mut counts, output)?;
+                    }
+                    if decision.alerts() { counts.firewall.stream_alert = Some(wire.number); }
                     if decision.apply(flow, &packet, *reverse, &mut counts, output)? {
                         blocked_frame = true;
                         trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
@@ -2712,7 +2720,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                         blocked_frame = true;
                         flow_drop(output, flow, &packet, *reverse, wire, &mut counts, stream_events)?;
-                        if firewall.is_some_and(|fw| fw.has_pre_flow) {
+                        if firewall.is_some_and(|fw| fw.has_pre_flow || fw.has_pre_stream()) {
                             finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         }
                         continue;

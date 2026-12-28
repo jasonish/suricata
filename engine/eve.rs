@@ -879,6 +879,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         // once, before serializing in the original order.
         let events = || last.into_iter().chain(pending.iter().rev());
         let metadata = events().find_map(|e| e.get("metadata")).cloned();
+        let protocol = events().find_map(|e| e.get("app_proto")).cloned();
         let verdict = events().filter_map(|e| e.get("verdict"))
             .find(|v| v.get("reject").is_some()).cloned();
         // Detection tables order packet filters, packet threat rules,
@@ -892,6 +893,12 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         });
         for mut hook in pending.drain(..) {
             if let Some(value) = &metadata { hook["metadata"] = value.clone(); }
+            if let Some(value) = &protocol {
+                if hook.get("app_proto").is_none() && hook.pointer("/firewall/hook")
+                        .is_some_and(|v| v == "packet:pre_stream" || v == "packet:pre_flow") {
+                    hook["app_proto"] = value.clone();
+                }
+            }
             if let (Some(value), Some(field)) = (&verdict, hook.get_mut("verdict")) {
                 *field = value.clone();
             }
@@ -3234,6 +3241,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 Some(tx.message.header.flags & 0x8000 != 0)
             } else { None };
             for mut event in settings.events(tx, self.compress_ipv6) {
+                tx.flow.add_vars(&mut event);
                 if let Some(name) = tx.wire.interface { event["in_iface"] = json!(name); }
                 let context = tx.packet.context;
                 if context.gre.is_some() || context.overlay.is_some() {

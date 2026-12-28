@@ -831,7 +831,8 @@ impl State {
     }
 
     pub(crate) fn unfinished(&self, flow: &Flow, dir: usize) -> bool {
-        if self.final_inspection.pending(dir) { return true }
+        if self.final_inspection.pending(dir) ||
+                flow.firewall.skip_app && self.parser.count() != 0 { return true }
         // A response EOF can finish HTP while the request inspection
         // cursor still trails a lost tail. Give that side its timeout.
         if dir == 0 && self.response_eof && !self.inline && flow.progress[0].missing_tail() { return true }

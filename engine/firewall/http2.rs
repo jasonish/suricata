@@ -178,7 +178,7 @@ impl Firewall {
                 }
                 let rule = &candidate.entry.rule;
                 if (!rule.h2_file_properties() || tx.sides[dir].file_closed()) &&
-                        rule.matches_h2(flow, tx, dir, doh2) {
+                        rule.matches_h2(flow, tx, dir, doh2) && rule.application_hosts(flow, dir != 0) {
                     let active = tx.policy_started.contains(&candidate.rank);
                     if active || rule.has_app_test() && (!candidate.auto || index == 0) &&
                             (candidate.prior || progress == index || rule.h2_pattern(tx, dir).is_none()) {
@@ -222,10 +222,12 @@ impl Firewall {
                 hook, tx: Some(tx.id), default: matched.is_none() }));
             if policy.block || policy.scope != Scope::Hook { return Outcome::Continue }
             if let Some(c) = matched.filter(|_| progress > index) {
-                // Only the final candidate at a hook can sweep later
-                // defaults. A match skips its remaining siblings.
-                if candidates.iter().any(|other| other.rank > c.rank && other.level == index) &&
-                        !candidates.iter().any(|other| other.level > index) {
+                // An inner match also skips an outer candidate at this
+                // stage. A sibling with an unmatched address is still
+                // on the same protocol's prefilter list.
+                let mixed = candidates.iter().any(|other| other.rank > c.rank && other.level == index);
+                if !candidates.iter().any(|other| other.level > index) &&
+                        (mixed || self.skips_defaults(self.h2_order[c.rank], progress)) {
                     return Outcome::PacketDefault
                 }
             }

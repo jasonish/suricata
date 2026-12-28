@@ -178,7 +178,7 @@ impl Operations {
                 self.tests.push(Test::Bits(names, cmd == "isset"));
                 return Ok(warning);
             }
-            _ => bail!("unknown flowbits command {cmd}"),
+            _ => bail!(r#"ERROR: flowbits action "{cmd}" is not supported."#),
         };
         self.writes.push((Arc::from(names), action));
         Ok(warning)
@@ -288,6 +288,8 @@ impl Operations {
         self.tests.is_empty() &&
             self.writes.iter().all(|(_, op)| matches!(op, Update::Set | Update::BitList(_, true)))
     }
+
+    pub(crate) fn reads_bits(&self) -> bool { self.tests.iter().any(|t| matches!(t, Test::Bits(..))) }
 
     pub fn reads_flow(&self) -> bool { !self.tests.is_empty() }
 

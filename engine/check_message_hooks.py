@@ -90,7 +90,7 @@ def check_declarations(programs, root, rows, *, firewall=True, options=()):
         rejected.update(int(n) - 1 for n in re.findall(r"error parsing signature at .*?input\.rules:(\d+):", log))
         assert all(1 <= sid <= len(rows) for sid in rejected), rejected
         messages = Counter(line.split(" [", 1)[0] for line in log.splitlines()
-                           if re.match(r"(Warning|Error): detect-(parse|flow):", line))
+                           if re.match(r"(Warning|Error): detect-(parse|flow|flowbits):", line))
         assert run.returncode == 1 and 0 < len(rejected) < len(rows), (prog, run.returncode, len(rejected))
         results.append((rejected, messages))
     (a, left), (b, right) = results

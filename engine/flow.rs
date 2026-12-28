@@ -1469,6 +1469,9 @@ impl Table {
                 flow.flags[dir] |= p.header[13];
             } else if p.proto == Protocol::Tcp && self.sessions.admit(flow, p, &self.policy) {
                 let flags = p.header[13];
+                // TCP marks the application parser disabled when
+                // processing a packet on an already dropped flow.
+                if flow.firewall.blocked { flow.firewall.stream_stopped = true; }
                 if flow.packets[1-dir] != 0 {
                     flow.session.asymmetric = false;
                     flow.session.asynchronous = false;

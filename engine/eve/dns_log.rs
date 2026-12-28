@@ -35,7 +35,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         // Live writers remove the packet number after decorating the
         // record, which can move the last field into that position.
         if self.origin.omit_pcap_count || self.origin.iface.is_some() ||
-                settings.v2() || self.firewall || self.hooks.needs_event() ||
+                settings.v2() || self.firewall || self.hooks.needs_event() || !tx.flow.vars.is_empty() ||
                 self.community_seed.is_some() || self.ethernet ||
                 p.context.gre.is_some() || p.context.overlay.is_some() || tx.wire.interface.is_some() {
             return Ok(false)
