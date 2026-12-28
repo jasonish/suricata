@@ -766,6 +766,7 @@ impl AlertQueue {
         crate::smb::flush(flow, counts.packets, rules, output)?;
         crate::imap::flush(flow, counts.packets, output)?;
         crate::smtp::flush(flow, output)?;
+        if let Some(state) = &mut flow.ftp { state.finish_packet(); }
         if std::mem::take(&mut self.log_tls) {
             if let Some(state) = &flow.tls {
                 output.tls(crate::tls::Event { flow, state, number: Some(counts.packets), trigger: None, alert: None, blocked: false })?;
@@ -1158,7 +1159,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     // inspection to deliver unfinished transactions to the loggers.
     let reassembly_drop = flow.action == Some(Action::Drop) && matches!(flow.reassembly_error,
         Some(ParserPolicy::DropFlow | ParserPolicy::Reject | ParserPolicy::RejectBoth));
-    let ftp_guess = !reassembly_drop && replay.guess_tx && protocol_packets && flow.ftp.is_some();
+    let ftp_guess = !reassembly_drop && replay.guess_tx && flow.ftp.is_some() &&
+        (protocol_packets || flow.raw.as_ref().is_some_and(|raw| raw.pending(0) || raw.pending(1)));
     if ftp_guess { crate::ftp::drain(&mut flow, replay.inline, selected, counts, output)?; }
     if protocol_packets {
         if replay.guess_tx { crate::smtp::drain(&mut flow, counts); }
@@ -3571,8 +3573,16 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             // A pass can be discovered after another parser has
             // finished its alert records. Apply it to those records too.
             let mut packet_pass = alerts.app_pass.filter(|_| firewall.is_none());
+            let account_pass = replay.guess_tx && packet.proto == Protocol::Tcp && firewall.is_none();
             for (index, rule) in selected.packet_candidates(&packet, reverse, inspection, &mut payload_candidates) {
-                if alerts.app_pass.is_some_and(|rank| index >= rank) { break }
+                // The reference attributes packet matches to a transaction
+                // before applying pass to the ranked alert queue. A later
+                // match can spend a slot even if the pass hides its alert.
+                let hidden = packet_pass.is_some_and(|rank| index > rank);
+                if alerts.app_pass.is_some_and(|rank| index >= rank) {
+                    if !account_pass { break }
+                    if !hidden { continue }
+                }
                 if tracked.as_ref().is_some_and(|(flow, _)| flow.http2.as_ref().is_some_and(|state| state.passive_drop)) { break }
                 if stream_drop && (rule.inspects_packet_payload() ||
                         tracked.as_ref().is_some_and(|(flow, _)| flow.action == Some(Action::Pass))) { continue }
@@ -3609,6 +3619,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
                 if !control.hosts.evaluate(&rule.hosts, &packet, time.timestamp_micros()) { continue }
+                if hidden {
+                    alerts.silent(index);
+                    continue
+                }
                 if !values.edits.is_empty() { edits.extend(values.edits); }
                 rule.capture_packet(tracked.as_mut().map(|(f, _)| &mut f.vars), packet.payload, &mut packet_vars);
                 let state = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
@@ -3671,6 +3685,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             counts.silent_pass += 1;
                         }
                     }
+                    if account_pass { continue }
                     break;
                 }
                 if !rule.noalert && decision != Decision::Silent {
@@ -3741,7 +3756,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if matches!(source, AlertSource::Packet | AlertSource::Raw | AlertSource::Silent) {
                     let guess = replay.guess_tx || packet.proto == Protocol::Udp &&
                         matches!(protocol, Some(Application::Nfs | Application::Enip));
-                    if guess && (source == AlertSource::Packet || rule.protocol_guess()) {
+                    if guess && (source != AlertSource::Raw || rule.protocol_guess()) {
                         if let Some((flow, _)) = &mut tracked { flow.record_packet_guess(); }
                     }
                     if packet.proto == Protocol::Udp && alerts.datagram.is_none() {
@@ -3755,9 +3770,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         tx.alerts = tx.alerts.saturating_add(1);
                         &*tx
                     });
-                    if source == AlertSource::Packet || rule.protocol_guess() {
+                    if source != AlertSource::Raw || rule.protocol_guess() {
                         if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.http.as_mut()) {
                             state.record_guess(None);
+                        }
+                        if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.tls.as_mut())
+                                .filter(|s| s.record_version(0) != 0 || s.record_version(1) != 0) {
+                            state.packet_alerts = state.packet_alerts.saturating_add(1);
                         }
                     }
                     if rule.protocol_guess() && drop_tx.is_none() && drop_rule.is_some_and(|r| r.rank == index) {
@@ -3786,12 +3805,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         output.raw(flow, rule, *reverse, Some(trigger))?;
                     }
                     continue
-                }
-                if source == AlertSource::Packet {
-                    if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.tls.as_mut())
-                            .filter(|s| s.record_version(0) != 0 || s.record_version(1) != 0) {
-                        state.packet_alerts = state.packet_alerts.saturating_add(1);
-                    }
                 }
                 let tracked = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
                 if let Some((flow, _)) = tracked.filter(|_| !rule.tags.is_empty()) {

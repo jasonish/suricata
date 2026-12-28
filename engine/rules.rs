@@ -3420,7 +3420,7 @@ impl Rule {
     pub(crate) fn packet_protocol(&self) -> Option<crate::app_proto::App> { self.packet_app }
 
     pub(crate) fn protocol_guess(&self) -> bool {
-        self.packet_app.is_some() || self.app_payload && self.header.http
+        self.packet_app.is_some() || self.app_payload
     }
 
     pub(crate) fn packet_protocol_matches(&self, flow: &crate::flow::Flow) -> bool {

@@ -1052,6 +1052,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             }
             return Ok(())
         }
+        if let Some(state) = flow.tls.as_deref().filter(|_| rule.app_payload) {
+            self.guessed_tls(event, flow, state, reverse);
+            return Ok(())
+        }
         let Some(tx) = flow.guessed(self.guess_limit) else { return Ok(()) };
         event["tx_id"] = json!(tx.id());
         if flow.proto == Protocol::Tcp { event["tx_guessed"] = json!(true); }
@@ -1062,6 +1066,17 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 if self.metadata {
                     event["http"] = tx.metadata();
                     self.http2_alert_files(event, flow, tx, reverse, number);
+                }
+            }
+            Transaction::FtpData(transfer) => {
+                if self.metadata {
+                    event["ftp_data"] = json!({"command":transfer.command});
+                    if let Some(name) = &transfer.filename {
+                        event["ftp_data"]["filename"] = json!(name);
+                        if reverse == transfer.reverse {
+                            event["files"] = json!([self.transfer_info(flow, transfer, name)]);
+                        }
+                    }
                 }
             }
             Transaction::Ssh(state) => {

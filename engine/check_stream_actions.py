@@ -70,7 +70,7 @@ def check(reference, native):
 
     def run(entry):
         index, (label, proto, tests) = entry
-        limits = (None, 1, 4) if proto in ("http", "http1", "http2") else (None,)
+        limits = (None,) if proto == "tcp" else (None, 1, 4)
         result = []
         for mode, rules, directives in tests:
             for limit in limits:
@@ -84,7 +84,7 @@ def check(reference, native):
     records, suppressed = map(sum, zip(*pairs))
     count = len(pairs)
     totals = count, records, suppressed
-    assert totals == (2948, 41559, 690), totals
+    assert totals == (4620, 62257, 822), totals
     print(f"Matched {count} stream action comparisons, {records} records and {suppressed} suppressed alerts")
 
 

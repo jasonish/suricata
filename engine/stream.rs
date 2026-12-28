@@ -1044,8 +1044,11 @@ impl RawView<'_> {
                     continue
                 }
                 counts.alerts += 1;
-                if rule.protocol_guess() && flow.packet_guess.is_some() {
-                    flow.record_packet_guess();
+                if rule.protocol_guess() {
+                    if flow.packet_guess.is_some() { flow.record_packet_guess(); }
+                    if let Some(state) = &mut flow.tls {
+                        state.packet_alerts = state.packet_alerts.saturating_add(1);
+                    }
                 }
                 if let Some(http) = &mut flow.http {
                     http.record_guess((!rule.protocol_guess()).then_some(dir == 1));
@@ -1395,10 +1398,10 @@ impl Inspection {
             self.sides[dir].ack = None;
             if output.streaming(false) { self.sides[dir].log(flow, dir == 1, false, output)?; }
             if !flow.skip_payload {
-                if self.pending(dir) && flow.tls.is_some() {
+                if (self.pending(dir) || guess && dir == 0 && self.pending(1)) && flow.tls.is_some() {
                     crate::tls::drain(flow, dir, rules, counts);
                 }
-                if guess && self.pending(dir) && rules.packet_app(flow.detection.current()) {
+                if guess && self.pending(dir) && (flow.ftp.is_some() || rules.packet_app(flow.detection.current())) {
                     // The final bytes can complete a message for the
                     // timeout alert even without a protocol-only rule.
                     crate::websocket::drain(flow, dir, counts);

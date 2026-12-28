@@ -247,6 +247,15 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Keep packet alert metadata through the inspection pass
+
+- v2725 compares ordinary FTP, FTP data, SSH, SMTP, SMB and TLS matches
+  with packet and rate actions. Track transaction positions across
+  silent rules and packet passes. All 4,620 stream action comparisons
+  and 907 selected SV cases passed. v2726 releases FTP replies immediately
+  when guessing is off. All 5,153 tests and Clippy passed. Next check
+  flow variables on matches hidden by packet passes.
+
 ### 2026-12-27 · Match HTTP payloads on both protocol versions
 
 - v2721 selects generic and version-specific HTTP payloads after

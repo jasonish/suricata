@@ -74,6 +74,22 @@ fn padded_request_accounting() {
 }
 
 #[test]
+fn guessed_reply_releases_its_charge_after_packet_logging() {
+    let mut state = exchange(b"NOOP\r\n", b"200 OK\r\n", settings());
+    let retained = state.retained;
+    assert!(retained > 0);
+    state.guess_tx = true;
+    release(&mut state);
+    assert_eq!(state.pending.len(), 1);
+    assert_eq!(state.retained, retained);
+    state.finish_packet();
+    assert!(state.pending.is_empty());
+    assert_eq!(state.retained, 0);
+    state.finish_packet();
+    assert_eq!(state.retained, 0);
+}
+
+#[test]
 fn padded_active_request() {
     let state = exchange(b"PORT 192,168,1,1,0,80          \r\n", b"227 OK\r\n", settings());
     assert_eq!(state.pending[0].command, Some("PORT"));

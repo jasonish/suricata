@@ -156,6 +156,7 @@ pub struct State {
     // optional packet logger can still reference the transaction.
     guess_tx: bool,
     completed: Option<Value>,
+    reply_pending: bool,
     pending: BTreeMap<(u64, u16), (u8, Value)>,
     inspected: std::collections::BTreeSet<(u64, u32, u32)>,
     dialect: Option<String>,
@@ -524,7 +525,7 @@ impl State {
             file_tail: [None, None], last_version: 0,
             files: files::Files::new(settings, budget),
             inspected: Default::default(), pipes: pipes::Pipes::new(settings), negotiated: None,
-            outstanding: Vec::new(), completed_pipe: None, guess_tx: false, completed: None, pending: Default::default(), dialect: None,
+            outstanding: Vec::new(), completed_pipe: None, guess_tx: false, completed: None, reply_pending: false, pending: Default::default(), dialect: None,
         }
     }
 
@@ -1098,7 +1099,7 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
         }
         state
     });
-    state.completed = None;
+    if !state.reply_pending { state.completed = None; }
     if reverse { state.pipes.inspect_responses(flow, Some(counts.packets), rules.rules, counts, output)?; }
     let dir = usize::from(reverse);
     if state.frames.is_some() {
@@ -1176,6 +1177,9 @@ pub fn packet(flow: &mut Flow, p: &crate::decode::Packet, reverse: bool, replay:
         state.files.inspect(&mut packet)?;
     }
     if reverse { state.completed_pipe = None; }
+    // A passive ACK can complete a reply before the next packet
+    // to the client. Keep its metadata for the response inspection.
+    state.reply_pending = !replay.inline && !reverse && state.completed.is_some();
     flow.smb = Some(state);
     Ok(())
 }

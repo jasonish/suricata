@@ -5363,3 +5363,21 @@ and their group comparisons passed with no skips (`target/regroup2721.log`).
 All 5,152 unit tests passed, including the check that an HTTP/2 file is
 available on its closing packet and absent on the next one. Clippy passed
 with warnings denied.
+
+### Keep packet alert metadata through the inspection pass · 2026-12-27
+
+On Linux x86_64 against 1699232e2e and SV 4419875ec, v2725 matched
+62,257 records and 822 suppressed alerts in 4,620 stream action comparisons
+(`target/bind2725-stream_actions.log`). Those replays include transaction
+guessing with limits of one and four on FTP commands and data, SSH, SMTP,
+SMB and TLS. The packet and protocol content checks matched 622 and 1,872
+replays respectively (`target/proto2725-*.log`). All 907 selected SV cases
+and follow-up group comparisons matched with no skips (`target/regroup2725.log`).
+
+FTP holds the last reply through packet logging only when guessing is
+enabled. v2726 restored immediate release when it is disabled after the
+legacy padded request test found the difference. The new companion
+test verifies that a deferred reply stays charged exactly until packet
+completion. All 5,153 unit tests passed including 4,368 in the engine.
+Clippy passed with warnings denied. A separate three-rule comparison
+found missing flowbit updates when a pass hides a matching signature.

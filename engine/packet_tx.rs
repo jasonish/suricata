@@ -8,6 +8,7 @@ pub(crate) enum Transaction<'a> {
     Ssh(&'a crate::ssh::State),
     Smtp(&'a crate::smtp::State),
     Ftp(&'a crate::ftp::Transaction),
+    FtpData(&'a crate::ftp::data::Transfer),
     Pgsql(&'a crate::pgsql::PgsqlTransaction),
     Mqtt(&'a crate::mqtt::Transaction),
     Dcerpc(&'a crate::dcerpc::Call),
@@ -32,7 +33,7 @@ impl Transaction<'_> {
     pub(crate) fn id(&self) -> u64 {
         match self {
             Self::Http2(tx) => tx.id as u64,
-            Self::Ssh(_) => 0,
+            Self::Ssh(_) | Self::FtpData(_) => 0,
             Self::Smtp(tx) => tx.id as u64,
             Self::Ftp(tx) => tx.id as u64,
             Self::Pgsql(tx) => tx.tx_id - 1,
@@ -176,6 +177,7 @@ impl Flow {
             }
             App::Ssh => Transaction::Ssh(self.ssh.as_deref()?),
             App::Smtp if self.transactions > 0 => Transaction::Smtp(self.smtp.as_deref()?),
+            App::FtpData => Transaction::FtpData(self.transfer.as_ref().filter(|tx| tx.size > 0)?),
             App::Ftp => {
                 let pending = &self.ftp.as_ref()?.pending;
                 if pending.len() != 1 { return None }
@@ -327,6 +329,9 @@ impl Flow {
     pub(crate) fn packet_drop_tx(&self) -> Option<crate::driver::DropTransaction> {
         if let Some(http) = self.http.as_ref().filter(|s| s.detected()) {
             return http.packet_drop_tx()
+        }
+        if let Some(tls) = self.tls.as_ref().filter(|s| s.packet_alerts > 0) {
+            return Some(crate::driver::DropTransaction::Packet { id: 0, ordinal: tls.packet_alerts })
         }
         let tx = self.guessed(u8::MAX)?;
         Some(crate::driver::DropTransaction::Packet {

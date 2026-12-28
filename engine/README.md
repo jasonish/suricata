@@ -2897,8 +2897,10 @@ implicit and explicit stream rules with a matching companion rule or
 an independent packet rule, including pass, drop, suppression, rate
 overrides and packet scope. It includes raw FTP, FTP data, SMTP, SMB,
 SSH, TLS, HTTP/1 and HTTP/2 payloads as well as packet size tests.
-HTTP uses both generic and version-specific headers. Repeat with
-transaction guessing enabled and limits of one and four. A bare ACK
+HTTP uses both generic and version-specific headers. Repeat all
+application cases with transaction guessing enabled and limits of one
+and four. Packet rules hidden by a pass can still spend a transaction
+metadata slot. FTP keeps the last reply until packet logging completes. A bare ACK
 in inline mode can see an HTTP/2 connection frame without advancing
 the inspection cursor past that frame. A guessed alert can include a
 file on the packet that logged it. An FTP expectation alone does not

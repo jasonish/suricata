@@ -66,6 +66,8 @@ pub struct State {
     active_request: Option<Option<u16>>,
     settings: Option<Settings>,
     keep_reply: bool,
+    guess_tx: bool,
+    release_after_packet: bool,
 }
 
 #[derive(Default)]
@@ -402,9 +404,21 @@ impl State {
         }
         while self.pending.front().is_some_and(|t| t.logged && t.inspected == [true, true] &&
                 (!hooks || t.hook_pending == [false; 2])) {
+            // Packet and raw stream alerts can still name the last
+            // transaction on the packet which delivered its reply.
+            if self.guess_tx && number.is_some() && self.pending.len() == 1 {
+                self.release_after_packet = true;
+                break;
+            }
             self.retained -= self.pending.pop_front().unwrap().size;
         }
         Ok(())
+    }
+
+    pub(crate) fn finish_packet(&mut self) {
+        if std::mem::take(&mut self.release_after_packet) {
+            self.retained -= self.pending.pop_front().unwrap().size;
+        }
     }
 }
 
@@ -418,6 +432,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
     let previous = flow.transactions;
     if replay.ftp.detection_only { return Ok(()) }
     let mut state = std::mem::take(state.as_mut());
+    state.guess_tx = replay.guess_tx;
     // A standalone response (including the greeting) skips request
     // inspection. Its packet alerts have now consumed the transaction.
     while state.pending.front().is_some_and(|tx| tx.logged &&
