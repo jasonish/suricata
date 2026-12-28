@@ -87,6 +87,13 @@ impl Protocol {
         Self::Http, Self::HttpAny, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
 
+    // These parsers can supply the application protocol on the same
+    // TCP packet that triggered a packet rule.
+    fn tcp_message(app: App) -> bool {
+        matches!(app, App::Sip | App::Krb | App::Enip | App::Mqtt | App::Dcerpc |
+            App::Smb | App::Nfs | App::Template)
+    }
+
     fn parse(name: &str) -> Result<Self> {
         if name == "http1" { return Ok(Self::Http) }
         if name == "http" { return Ok(Self::HttpAny) }
@@ -462,6 +469,39 @@ pub enum Message<'a> {
     Template(&'a crate::template::Transaction),
 }
 
+struct MessageInspection<'a> {
+    protocol: Protocol,
+    id: u64,
+    complete: bool,
+    status: Option<&'a MessageStatus>,
+}
+
+impl<'a> Message<'a> {
+    // Keep the zero-based ID, progress and policy state together.
+    // One-shot messages do not need storage for a later update.
+    fn inspection(self, flow: &Flow, dir: usize) -> MessageInspection<'a> {
+        let (app, id, complete, status) = match self {
+            Self::Dns(id, msg) => (App::dns(msg.kind), id, true, None),
+            Self::Dnp3(tx) => return MessageInspection { protocol: Protocol::Dnp3,
+                id: tx.tx_num - 1, complete: tx.done, status: None },
+            Self::Datagram(tx) => (App::datagram(tx.protocol), flow.transactions - 1, true, None),
+            Self::Dhcp(_) => (App::Dhcp, flow.transactions - 1, true, None),
+            Self::Tftp(_) => (App::Tftp, flow.transactions - 1, true, None),
+            Self::Ike(tx) => (App::Ike, tx.id, true, None),
+            Self::Quic(id, _) => (App::Quic, id, true, None),
+            Self::Sip(tx) => (App::Sip, tx.id, true, None),
+            Self::Krb(tx) => (App::Krb, tx.id, true, None),
+            Self::Enip(tx) => (App::Enip, tx.id, true, Some(&tx.policy)),
+            Self::Mqtt(tx) => (App::Mqtt, tx.id, tx.complete, Some(&tx.policy)),
+            Self::Dcerpc(tx) => (App::Dcerpc, tx.id, tx.complete[dir], Some(&tx.policy)),
+            Self::Smb(tx) => (App::Smb, tx.id, tx.complete, Some(tx.policy)),
+            Self::Nfs(tx) => (App::Nfs, tx.id - 1, tx.progress(dir), Some(&tx.policy)),
+            Self::Template(tx) => (App::Template, tx.id, tx.response.is_some(), Some(&tx.policy)),
+        };
+        MessageInspection { protocol: Protocol::Message(app), id, complete, status }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Event<'a> {
     pub flow: &'a Flow,
@@ -582,10 +622,8 @@ impl Decision<'_> {
             output.firewall(Event { flow, packet, reverse, number: (!flow.firewall.stream_end).then_some(counts.packets), rule: self.rule,
                 default: self.default, hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
                 protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
-                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() ||
-                        flow.krb.is_some() || flow.enip.is_some() || flow.mqtt.is_some() ||
-                        flow.dcerpc.is_some() || flow.smb.is_some() || flow.nfs.is_some() || flow.template.is_some() ||
-                        matches!(self.message, Some(Message::Smb(_) | Message::Nfs(_) | Message::Template(_))) {
+                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() ||
+                        Protocol::tcp_message(flow.detection.current()) {
                     match flow.detection.current() {
                         App::Unknown if packet.proto == crate::decode::Protocol::Udp &&
                             !flow.firewall.skipped_udp_probe => Some(App::Failed.name()),
@@ -892,9 +930,8 @@ impl Firewall {
         let after_detection = packet.alert || packet.block && packet.scope == Scope::Packet || entries.iter().any(|entry|
             (matches!(entry.hook, Hook::Packet { .. }) && (entry.policy.alert || entry.rule.tests_protocol() ||
                 entry.policy.block && entry.policy.scope == Scope::Packet)) ||
-            matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal |
-                Protocol::DohStream | Protocol::Message(App::Sip | App::Krb | App::Enip |
-                    App::Mqtt | App::Dcerpc | App::Smb | App::Nfs | App::Template), .. }));
+            matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal | Protocol::DohStream, .. }) ||
+            matches!(entry.hook, Hook::App { protocol: Protocol::Message(app), .. } if Protocol::tcp_message(app)));
         let has_pre_flow = entries.iter().any(|e| matches!(e.hook, Hook::PreFlow));
         let pre_stream = entries.iter().any(|e| matches!(e.hook, Hook::PreStream)).then(||
             Policy::load(config, &["packet.pre-stream", "packet.default-policy", "default-policy"],
@@ -1183,44 +1220,8 @@ impl Firewall {
 
     fn enqueue<'a>(&'a self, flow: &mut Flow, packet: &Packet, reverse: bool,
             message: Message<'a>, queue: &mut MessageQueue<'a>) {
-        let status = match message {
-            Message::Enip(tx) => Some(&tx.policy),
-            Message::Mqtt(tx) => Some(&tx.policy),
-            Message::Dcerpc(tx) => Some(&tx.policy),
-            Message::Smb(tx) => Some(tx.policy),
-            Message::Nfs(tx) => Some(&tx.policy),
-            Message::Template(tx) => Some(&tx.policy),
-            _ => None,
-        };
-        let (protocol, id) = match message {
-            Message::Dns(id, msg) => (Protocol::Message(App::dns(msg.kind)), id),
-            Message::Dnp3(tx) => (Protocol::Dnp3, tx.tx_num - 1),
-            Message::Datagram(tx) => (Protocol::Message(App::datagram(tx.protocol)), flow.transactions - 1),
-            Message::Dhcp(_) => (Protocol::Message(App::Dhcp), flow.transactions - 1),
-            Message::Tftp(_) => (Protocol::Message(App::Tftp), flow.transactions - 1),
-            Message::Ike(tx) => (Protocol::Message(App::Ike), tx.id),
-            Message::Quic(id, _) => (Protocol::Message(App::Quic), id),
-            Message::Sip(tx) => (Protocol::Message(App::Sip), tx.id),
-            Message::Krb(tx) => (Protocol::Message(App::Krb), tx.id),
-            Message::Enip(tx) => (Protocol::Message(App::Enip), tx.id),
-            Message::Mqtt(tx) => (Protocol::Message(App::Mqtt), tx.id),
-            Message::Dcerpc(tx) => (Protocol::Message(App::Dcerpc), tx.id),
-            Message::Smb(tx) => (Protocol::Message(App::Smb), tx.id),
-            Message::Nfs(tx) => (Protocol::Message(App::Nfs), tx.id - 1),
-            Message::Template(tx) => (Protocol::Message(App::Template), tx.id),
-        };
         let dir = usize::from(reverse);
-        // Inspect partial application data at the start hook, then wait
-        // for the parser to signal completion before the final hook.
-        let complete = match message {
-            Message::Dnp3(tx) => tx.done,
-            Message::Mqtt(tx) => tx.complete,
-            Message::Dcerpc(tx) => tx.complete[dir],
-            Message::Smb(tx) => tx.complete,
-            Message::Nfs(tx) => tx.progress(dir),
-            Message::Template(tx) => tx.response.is_some(),
-            _ => true,
-        };
+        let MessageInspection { protocol, id, complete, status } = message.inspection(flow, dir);
         queue.end = Some(id as usize);
         queue.fallback = None;
         if status.map_or_else(|| flow.firewall.hooks().accepted_tx == Some((protocol, id as usize)),
