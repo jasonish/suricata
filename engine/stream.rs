@@ -1315,6 +1315,10 @@ impl Inspection {
     // request until a packet in that direction delivers the raw bytes.
     pub(crate) fn trigger(&mut self, dir: usize) { self.triggered[dir] = true; }
 
+    pub(crate) fn triggered(&self, dir: usize) -> bool { self.triggered[dir] }
+
+    pub(crate) fn raw_group(&self, dir: usize) -> bool { self.raw_group[dir] }
+
     fn new(budget: &Budget, inline: bool, chunk: [usize; 2]) -> Self {
         Self {
             sides: std::array::from_fn(|dir| Window { chunk: chunk[dir], urgent_cursor: 0, stream: budget.stream(), ack: None, base: 0, scanned: 0, logged: 0, inline_end: None, raw_progress: 0, shared: 0 }),

@@ -1090,7 +1090,7 @@ fn trace_drop(output: &mut impl Sink, flow: &Flow, packet: &Packet, number: u64,
               reverse: bool, events: crate::rules::StreamEvents, reason: Option<&str>) -> io::Result<()> {
     if packet.proto == Protocol::Tcp && output.tcp_trace_enabled() {
         output.tcp_trace(crate::stream_events::Trace {
-            flush_time: None,
+            flush_time: None, after_request: false,
             flow, packet: Some(packet), number: Some(number), reverse, events, reason,
         })?;
     }
@@ -1105,7 +1105,7 @@ pub(crate) fn detect_flush(flow: &Flow, first: bool, time: DateTime<Utc>,
     if output.tcp_trace_enabled() {
         for reverse in [first, !first] {
             output.tcp_trace(crate::stream_events::Trace {
-                flush_time: Some(time), flow, packet: None, number: None, reverse,
+                flush_time: Some(time), after_request: false, flow, packet: None, number: None, reverse,
                 events: Default::default(), reason: None,
             })?;
         }
@@ -1234,16 +1234,18 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         selected.timeout_rules().any(|r| (http && r.protocol_only()) || r.packet_protocol_matches(&flow));
     if !flow.inspection_dropped(counts.ips) &&
             (protocol_packets || output.tcp_trace_enabled() || output.pcap_log().is_some()) {
+        let mut after_request = false;
         for (dir, timeout) in timeout_packets.iter_mut().enumerate() {
             if crate::flow::needs_timeout(&flow, dir, http && protocol_packets) {
                 *timeout = true;
                 if !output.tcp_trace_enabled() { continue }
                 if let Some(trace) = flow.session.trace_log.as_mut() { trace[dir].detected = true; }
                 output.tcp_trace(crate::stream_events::Trace {
-                    flush_time: None,
+                    flush_time: None, after_request,
                     flow: &flow, packet: None, number: None, reverse: dir != 0,
                     events: Default::default(), reason: None,
                 })?;
+                after_request = true;
                 crate::stream::trace::prune(&mut flow, dir);
             }
         }
@@ -3643,7 +3645,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         Decision::Skip => {
                             if output.tcp_trace_enabled() {
                                 output.tcp_trace(crate::stream_events::Trace {
-                                    flush_time: None,
+                                    flush_time: None, after_request: false,
                                     flow, packet: Some(&packet), number: Some(counts.packets), reverse: *reverse,
                                     events: stream_events, reason: None,
                                 })?;
@@ -3664,7 +3666,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 reason: Some("stream reassembly") })?;
                             if output.tcp_trace_enabled() {
                                 output.tcp_trace(crate::stream_events::Trace {
-                                    flush_time: None,
+                                    flush_time: None, after_request: false,
                                     flow, packet: Some(&packet), number: Some(counts.packets), reverse: *reverse,
                                     events: stream_events, reason: Some("stream reassembly"),
                                 })?;
@@ -4295,7 +4297,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                     }
                     output.tcp_trace(crate::stream_events::Trace {
-                        flush_time: None,
+                        flush_time: None, after_request: false,
                         flow, packet: Some(&packet), number: Some(counts.packets), reverse: *reverse,
                         events: stream_events,
                         reason,

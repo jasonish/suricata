@@ -774,8 +774,17 @@ impl State {
         }
     }
 
-    // An ambiguous banner can be buffered before SMTP is selected.
-    // Losing the client's first command can leave only that probe.
+    // A buffered greeting can be identified when the first client
+    // command selects SMTP, before a new reply reaches detection.
+    pub(crate) fn banner_replayed(&self) -> bool {
+        self.greeted && self.request_probe.is_some()
+    }
+
+    pub(crate) fn triggered(&self, dir: usize) -> bool {
+        if dir == 0 { self.started } else { self.replied }
+    }
+
+    // Losing the client's first command can leave only the banner probe.
     pub(crate) fn request_pending(&self) -> bool {
         self.request_probe.is_none() && !self.started
     }

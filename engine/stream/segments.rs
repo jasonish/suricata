@@ -415,6 +415,24 @@ impl Window {
         edge
     }
 
+    // Parser consumption can precede inspection and logging. The
+    // descriptor window remains authoritative until post-log pruning.
+    pub(crate) fn diagnostics(&self, dir: usize, release: Option<u32>) -> Option<(u32, super::Diagnostics)> {
+        let side = &self.sides[dir];
+        let base = side.base?;
+        if side.sparse() || side.extra.as_ref().is_some_and(|e| e.deferred != 0) { return None }
+        let consecutive = side.spans.last().map_or(0, |&(_, end)| end.saturating_sub(side.offset) as usize);
+        // The second timeout sees the first direction after pruning.
+        // Project the slide without changing descriptors or pool usage.
+        let slide = release.map_or(0, |ack| (ack.wrapping_sub(base) as i32).max(0) as usize).min(consecutive);
+        let count = if slide == 0 { side.spans.len() }
+            else { side.spans.iter().filter(|(_, end)| *end > side.offset + slide as u64).count() };
+        Some((base.wrapping_add(slide as u32), super::Diagnostics {
+            count, capacity: side.capacity, consecutive: consecutive - slide,
+            ..Default::default()
+        }))
+    }
+
     pub(crate) fn pending(&self) -> bool { self.sides.iter().any(|s| !s.spans.is_empty()) }
 
     // Convert the ordered, retained segment descriptors to offsets in
@@ -757,6 +775,10 @@ mod tests {
             assert!(window.insert(0, start, seq, 5, budget.2).failure.is_none());
         }
         assert_eq!(window.spans(0, start).collect::<Vec<_>>(), [(0, 5), (5, 10)]);
+        let (base, view) = window.diagnostics(0, Some(2)).unwrap();
+        assert_eq!((base, view.consecutive, view.count), (2, 5, 1));
+        let (base, view) = window.diagnostics(0, None).unwrap();
+        assert_eq!((base, view.consecutive, view.count), (start, 10, 2));
         window.sides[0].slide(1, 0, &budget.0);
         assert_eq!(window.spans(0, start).collect::<Vec<_>>(), [(4, 5), (5, 10)]);
         assert_eq!(window.spans(0, 2).collect::<Vec<_>>(), [(0, 0), (0, 5)]);

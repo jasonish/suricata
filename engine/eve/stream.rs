@@ -1,6 +1,5 @@
 //! EVE TCP stream diagnostics, selected per EVE output.
 use crate::decode::word;
-use crate::flow::Flow;
 use crate::stream_events::{PacketFlags, StreamEvents as E, Trace};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -49,16 +48,30 @@ fn changed(t: Trace) -> bool {
     t.packet.is_some() && t.flow.session.previous.is_some_and(|state| state != t.flow.tcp_state)
 }
 
-fn side(flow: &Flow, dir: usize) -> Value {
+fn side(t: Trace, dir: usize) -> Value {
+    let flow = t.flow;
     let current = &flow.progress[dir];
     let peer = &flow.progress[1 - dir];
     let (window, next_win, scale) = peer.window();
     let mut flags = Vec::new();
     let trace = flow.session.trace_log.as_ref().map(|log| &log[dir]);
     if flow.gap[dir] { flags.push("has_gap"); }
-    if flow.session.stopped[dir] { flags.push("noreassembly"); }
+    // The depth event still sees the final retained prefix. Post-log
+    // pruning retires the direction before the following packet.
+    let crossing = usize::from(t.reverse) == dir && t.events.contains(E::REASSEMBLY_DEPTH_REACHED);
+    let retired = current.at_depth() && !crossing;
+    let stopped = flow.session.stopped[dir] || retired;
+    if stopped { flags.push("noreassembly"); }
+    if flow.session.probes[dir].contains(PacketFlags::KEEPALIVE) { flags.push("keepalive"); }
     if current.at_depth() { flags.push("depth_reached"); }
-    if trace.is_some_and(|s| s.trigger) { flags.push("trigger_raw"); }
+    let timeout = t.packet.is_none() && t.flush_time.is_none();
+    let raw = flow.raw.as_ref().filter(|r| !flow.session.disable_raw && r.raw_group(dir));
+    let triggered = if let Some(raw) = raw {
+        raw.triggered(dir) && !(timeout && (t.after_request || usize::from(t.reverse) == dir))
+    } else {
+        flow.smtp.as_ref().is_some_and(|smtp| smtp.triggered(dir))
+    };
+    if triggered || trace.is_some_and(|s| s.trigger) { flags.push("trigger_raw"); }
     if flow.timestamps[dir].is_some() && (dir == 0 || flow.session.simultaneous) { flags.push("timestamp"); }
     if flow.timestamps[dir] == Some(0) { flags.push("zero_timestamp"); }
     let disabled = flow.skip_payload && flow.reassembly_error.is_some();
@@ -66,7 +79,14 @@ fn side(flow: &Flow, dir: usize) -> Value {
         side.detected
     } else if flow.firewall.blocked {
         flow.firewall.hook_drop_reason.is_none() || flow.detection.side_complete(dir)
-    } else { flow.detection.done };
+    } else if let Some(smtp) = &flow.smtp {
+        if dir == 0 {
+            flow.detection.side_complete(0) && (!smtp.request_pending() || flow.detection.failed_request() ||
+                flow.tcp_state == "closed")
+        } else {
+            flow.detection.side_complete(1) || smtp.banner_replayed()
+        }
+    } else { flow.detection.side_complete(dir) };
     if completed || disabled { flags.push("appproto_detection_completed"); }
     if disabled || trace.is_some_and(|s| s.encrypted) { flags.push("new_raw_disabled"); }
     if flow.session.raw_disabled_at_start ||
@@ -91,8 +111,17 @@ fn side(flow: &Flow, dir: usize) -> Value {
         _ => stream.map(|s| (s.consumed as u32, s.diagnostics())).unwrap_or_default(),
     };
     let base = current.isn().map_or(0, |n| n.wrapping_add(1));
-    let (base, edge, storage) = trace.and_then(|s| s.snapshot()).unwrap_or((
-        base.wrapping_add(consumed), current.stored_end.unwrap_or(0), storage));
+    let release = if t.after_request && dir == 0 && completed && raw.is_none() {
+        peer.last_ack()
+    } else { None };
+    let retained = flow.session.segments.as_ref().filter(|_| !flow.firewall.blocked)
+        .and_then(|w| w.diagnostics(dir, release));
+    let (base, storage) = retained.unwrap_or((base.wrapping_add(consumed), storage));
+    let edge = if crossing && retained.is_some() {
+        base.wrapping_add(storage.consecutive as u32)
+    } else { current.stored_end.unwrap_or(0) };
+    let (base, edge, storage) = if retired { Default::default() }
+        else { trace.and_then(|s| s.snapshot()).unwrap_or((base, edge, storage)) };
 
     let next = if dir == 0 && flow.session.ignored_syn_data && flow.tcp_state == "syn_recv" {
         current.isn()
@@ -104,7 +133,7 @@ fn side(flow: &Flow, dir: usize) -> Value {
         "sb_region_size": storage.capacity, "sb_region_data": storage.consecutive,
         "sb_region_defer": storage.deferred, "sb_tracked": storage.tracked,
     });
-    if !flow.session.stopped[dir] {
+    if !stopped {
         data["base_seq"] = json!(base);
         data["segs_right_edge"] = json!(edge);
     }
@@ -127,7 +156,8 @@ fn session(t: Trace) -> Value {
     if s.simultaneous { flags.push("4whs"); }
     if s.client_sack { flags.extend(["client_sackok", "sackok"]); }
     if s.confirmed { flags.push("3whs_confirmed"); }
-    if (flow.skip_payload && !s.trace_log.as_ref().is_some_and(|trace| trace[0].encrypted)) ||
+    if flow.app_error.is_some() || flow.detection.failed() ||
+            (flow.skip_payload && flow.tls.is_none()) ||
             (flow.firewall.blocked && flow.firewall.hook_drop_reason.is_none()) {
         flags.push("app_layer_disabled");
     }
@@ -135,7 +165,7 @@ fn session(t: Trace) -> Value {
     if s.fast_open { flags.push("tcp_fast_open"); }
     if s.ignored_syn_data { flags.push("tfo_data_ignored"); }
     let mut data = json!({"state":flow.tcp_state, "flags":{"flags":flags},
-        "client":side(flow, 0), "server":side(flow, 1)});
+        "client":side(t, 0), "server":side(t, 1)});
     if changed(t) { data["pstate"] = json!(s.previous); }
     data
 }
