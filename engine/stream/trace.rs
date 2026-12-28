@@ -22,6 +22,7 @@ pub(crate) struct Side {
     pub(crate) detected: bool,
     pub(crate) depth_seen: bool,
     pub(crate) connect_eof: bool,
+    pub(crate) change_traced: bool,
     pub(crate) failed_eof: bool,
     pub(crate) retired_before_mask: bool,
     upgrade: Option<(u32, bool)>,
@@ -130,11 +131,11 @@ pub(crate) fn bypass_tls(flow: &mut Flow, inline: bool) {
 // TCP restarts both directional probes when the first bytes after a
 // protocol change become visible. The application may already have
 // negotiated the new protocol for both directions.
-pub(crate) fn upgrade_http(flow: &mut Flow, inline: bool) {
+pub(crate) fn upgrade_http(flow: &mut Flow, inline: bool, traced: bool) {
     let trace = flow.session.trace_log.get_or_insert_with(Box::default);
     for (dir, side) in trace.iter_mut().enumerate() {
         let prefix = flow.streams[dir].as_ref().map_or(0, |s| s.consumed as u32);
-        *side = Side { upgrade: Some((prefix, inline)), ..Side::default() };
+        *side = Side { upgrade: Some((prefix, inline)), change_traced: traced, ..Side::default() };
     }
 }
 
@@ -314,14 +315,14 @@ mod tests {
         let mut flow = crate::legacy::established_tcp(8080);
         flow.tunnel = true;
         let start = flow.progress[0].isn().unwrap().wrapping_add(1);
-        upgrade_http(&mut flow, true);
+        upgrade_http(&mut flow, true, false);
         assert_eq!(upgrade_complete(&flow, 0), Some(true));
         assert_eq!(upgrade_complete(&flow, 1), Some(true));
         flow.progress[0].observe(start, false, 2);
         assert_eq!(upgrade_complete(&flow, 0), Some(false));
         assert_eq!(upgrade_complete(&flow, 1), Some(false));
         // The same two bytes are unacknowledged on a passive stream.
-        upgrade_http(&mut flow, false);
+        upgrade_http(&mut flow, false, false);
         assert_eq!(upgrade_complete(&flow, 0), Some(true));
     }
 

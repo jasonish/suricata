@@ -946,6 +946,8 @@ impl State {
         self.closed
     }
 
+    pub(crate) fn framing(&self) -> bool { self.frames.is_some() }
+
     pub(crate) fn pending_connect(&self) -> bool {
         self.transactions().any(|tx| tx.method() == Some(b"CONNECT"))
     }
@@ -2252,6 +2254,11 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             fw.change_packet(flow, input, true, [], counts, output)?;
             state = flow.http.take().unwrap();
         }
+        // Each synthetic packet has its own frame and TCP loggers.
+        // Finish its trace with the matching HTTP direction before
+        // the parser hands off its retained data to the tunnel.
+        let trace_connect = connected && !final_connect && flow.tcp_state != "closed" &&
+            state.frames.is_some() && !flow.protocol_change() && output.tcp_trace_enabled();
         flow.with_protocol_flush(|flow| {
             if replay.log_frames && (websocket.is_some() || upgraded.is_some()) {
                 state.upgrade_frames(flow, output)?;
@@ -2261,8 +2268,14 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
             if state.frames.is_some() {
                 if connected && !final_connect {
+                    if trace_connect {
+                        crate::driver::trace_change(flow, false, false, flow.packet_time, output)?;
+                    }
                     output.complete_packet()?;
                     state.deliver_frames(flow, 1, None, rules, counts, output)?;
+                    if trace_connect {
+                        crate::driver::trace_change(flow, true, true, flow.packet_time, output)?;
+                    }
                 }
                 for s in flow.streams.iter_mut().flatten() { s.take_frame(); }
             }
@@ -2292,7 +2305,9 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         if let Some(raw) = flow.raw.as_mut() {
             raw.http_history = [state.raw_depth(0), state.raw_depth(1)];
         }
-        if output.tcp_trace_enabled() { crate::stream::trace::upgrade_http(flow, replay.inline); }
+        if output.tcp_trace_enabled() {
+            crate::stream::trace::upgrade_http(flow, replay.inline, trace_connect);
+        }
         if websocket.is_some() || upgraded.is_some() {
             let protocol = if websocket.is_some() { "websocket" } else { "http2" };
             for stream in flow.streams.iter_mut().flatten() {
@@ -2490,6 +2505,13 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             if output.tcp_trace_enabled() && connect {
                 let log = flow.session.trace_log.get_or_insert_with(Box::default);
                 for side in log.iter_mut() { side.connect_eof = true; }
+            }
+            // The passive reply carries the successful CONNECT. Its
+            // frames belong to the first of the two synthetic packets.
+            if connect && state.frames.is_some() && !replay.inline {
+                let pending = std::mem::replace(&mut flow.connect_pending, true);
+                state.deliver_frames(flow, 1, None, rules, counts, output)?;
+                flow.connect_pending = pending;
             }
             crate::driver::detect_flush(flow, !replay.inline, flow.timeout_time, counts, output)?;
             if connect {

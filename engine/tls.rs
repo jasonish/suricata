@@ -652,7 +652,7 @@ impl State {
         // inspected close. A terminal gap ends both parser cursors.
         if !self.inline && flow.progress[dir].at_depth() &&
                 (flow.app_error.is_some() && flow.gap.contains(&true) ||
-                self.inspected_eof[dir] && self.packet_eof[dir]) {
+                self.inspected_eof[dir] && self.packet_eof[dir] && !flow.progress[1 - dir].at_depth()) {
             return false
         }
         // The active transaction is the earlier of the inspection and

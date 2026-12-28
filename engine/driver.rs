@@ -1110,19 +1110,29 @@ fn trace_timeout(flow: &mut Flow, dir: usize, after_first: bool, output: &mut im
     Ok(())
 }
 
+pub(crate) fn trace_change(flow: &Flow, reverse: bool, after_first: bool, time: DateTime<Utc>,
+                           output: &mut impl Sink) -> io::Result<()> {
+    output.tcp_trace(crate::stream_events::Trace {
+        flush_time: Some(time), after_first, flow, packet: None, number: None, reverse,
+        events: Default::default(), reason: None,
+    })
+}
+
 // Protocol changes and encrypted streams flush detection and logging
 // in both directions, before the packet that caused the transition.
 pub(crate) fn detect_flush(flow: &Flow, first: bool, time: DateTime<Utc>,
                            counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
-    counts.tcp_pseudo += 2;
     if output.tcp_trace_enabled() {
         for reverse in [first, !first] {
-            output.tcp_trace(crate::stream_events::Trace {
-                flush_time: Some(time), after_first: reverse != first, flow, packet: None, number: None, reverse,
-                events: Default::default(), reason: None,
-            })?;
+            trace_change(flow, reverse, reverse != first, time, output)?;
         }
     }
+    account_flush(flow, first, time, counts, output)
+}
+
+fn account_flush(flow: &Flow, first: bool, time: DateTime<Utc>,
+                 counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    counts.tcp_pseudo += 2;
     if let Some(log) = output.pcap_log() { log.change(flow, first, time, counts)?; }
     Ok(())
 }
@@ -1201,6 +1211,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     let mut timeout_packets = [false; 2];
     let mut smtp_reply_trace = None;
     let mut connect_reply_trace = None;
+    let mut tls_reply_trace = None;
     let was_alerted = flow.alerted;
     let http = flow.http.is_some() || flow.http2.is_some();
     if flow.proto == Protocol::Tcp && !stopped && flow.nfs.is_some() &&
@@ -1222,9 +1233,14 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         !flow.connect_pending &&
         flow.detection.current() == Application::Http && flow.tcp_state != "closed" &&
         flow.action.is_none() && !stopped;
+    let mut traced_request = false;
     if flow.connect_at_depth(replay.inline) && !stopped {
         for dir in 0..2 {
             if crate::flow::needs_timeout(&flow, dir, false) {
+                if dir == 1 && output.tcp_trace_enabled() && crate::flow::needs_timeout(&flow, 0, false) {
+                    trace_timeout(&mut flow, 0, false, output)?;
+                    traced_request = true;
+                }
                 detect_flush(&flow, dir == 1, flow.timeout_time, counts, output)?;
                 Inspection::finish(hosts).flush_pair(&mut flow, dir == 1, selected,
                     replay.guess_tx, counts, output)?;
@@ -1268,9 +1284,17 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             if crate::flow::needs_timeout(&flow, dir, http && protocol_packets) {
                 *timeout = true;
                 if !output.tcp_trace_enabled() { continue }
+                if dir == 0 && traced_request {
+                    after_first = true;
+                    continue
+                }
+                if dir == 1 && flow.tls.as_ref().is_some_and(|s| s.framing()) {
+                    tls_reply_trace = Some(after_first);
+                    continue
+                }
                 // A successful tunnel response can first arrive at EOF.
                 // Its protocol-change flush precedes this timeout record.
-                if dir == 1 && flow.http.as_ref().is_some_and(|s| s.pending_connect()) {
+                if dir == 1 && flow.http.as_ref().is_some_and(|s| s.pending_connect() || s.framing()) {
                     connect_reply_trace = Some(after_first);
                     continue
                 }
@@ -1385,7 +1409,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             flow.raw = Some(raw);
             crate::stream::segments::prune(&mut flow, 0, replay);
             flow.raw = None;
-        } else if smtp_reply_trace.is_some() || connect_reply_trace.is_some() || flow.streams.iter().enumerate().any(|(dir, s)|
+        } else if smtp_reply_trace.is_some() || connect_reply_trace.is_some() || tls_reply_trace.is_some() ||
+                flow.streams.iter().enumerate().any(|(dir, s)|
                 s.as_ref().is_some_and(|s| s.inline_source(Some(&raw), dir).is_some())) {
             // An incomplete application record still refers to the raw
             // buffer during the protocol-specific EOF delivery. A pending
@@ -1418,6 +1443,9 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         flow.transfer = None;
     }
     if flow.ftp.is_some() || flow.detection.started_as_ftp() { replay.expectations.clean(&flow); }
+    if let Some(after_first) = tls_reply_trace {
+        trace_timeout(&mut flow, 1, after_first, output)?;
+    }
     crate::smtp::finish(&mut flow, selected, counts, output)?;
     if let Some(after_first) = smtp_reply_trace {
         trace_timeout(&mut flow, 1, after_first, output)?;
@@ -3543,7 +3571,14 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         // TLS bypass emitted both flushes before draining
                         // its pending packet and transaction loggers.
                         if !tls_bypass {
-                            detect_flush(flow, *reverse ^ inline, time, &mut counts, output)?;
+                            // With HTTP frames the first CONNECT pair
+                            // has already logged its two stream traces.
+                            if http_switch && changed && flow.session.trace_log.as_ref()
+                                    .is_some_and(|trace| trace[0].change_traced) {
+                                account_flush(flow, *reverse ^ inline, time, &mut counts, output)?;
+                            } else {
+                                detect_flush(flow, *reverse ^ inline, time, &mut counts, output)?;
+                            }
                         }
                         if flow.pending_starttls().is_some() || flow.websocket.is_some() ||
                                 (flow.connect_pending || flow.tunnel && flow.detection.current() == Application::Http) ||

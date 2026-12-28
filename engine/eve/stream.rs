@@ -72,7 +72,7 @@ fn side(t: Trace, dir: usize) -> Value {
     let previous = t.after_first && usize::from(t.reverse) != dir;
     let flushing = t.flush_time.is_some();
     let connect_eof = trace.is_some_and(|s| s.connect_eof);
-    let http_switch = flow.changing_from_http() || connect_eof;
+    let http_switch = flow.changing_from_http() || connect_eof || flow.protocol_switching;
     // Both upgrade flush packets precede their wire packet. The first
     // delivery still has the pre-prune window in its own direction.
     let crossing = if http_switch && current.at_depth() {
@@ -105,12 +105,13 @@ fn side(t: Trace, dir: usize) -> Value {
         if masked {
             trace.is_some_and(|s| s.raw_trigger(eof && !stopped))
         } else if flushing && http_switch {
-            !inspected || raw.triggered(dir) && !raw.flush_ready(dir)
+            let ack = if flow.protocol_switching { peer.last_ack() } else { None };
+            !inspected || (flow.protocol_switching || raw.triggered(dir)) && !raw.flush_ready(dir, ack)
         } else if flushing && ssh_end {
             raw.inline() || !previous && usize::from(t.reverse) != dir
         } else { raw.triggered(dir) && (!eof || (flow.tunnel || flow.connect_pending || flow.nfs.is_some()) && !raw.pending(dir)) }
     } else {
-        flow.session.raw_requested[dir]
+        flow.session.raw_requested[dir] || flushing && flow.protocol_switching
     };
     let triggered = if bypassed { !active || !inspected }
         else { triggered || trace.is_some_and(|s| s.trigger && (s.depth_seen || raw.is_none())) };
@@ -126,7 +127,8 @@ fn side(t: Trace, dir: usize) -> Value {
         false
     } else if tls && flow.session.received_reset(dir) && !eof && flow.session.reset_pending[dir] {
         trace.is_some_and(|s| s.detected)
-    } else if failed_eof || connect_eof || tls && both_fin && !current.at_depth() {
+    } else if failed_eof || connect_eof || flushing && flow.protocol_switching ||
+            tls && both_fin && !current.at_depth() {
         true
     } else if let Some(done) = crate::stream::trace::upgrade_complete(flow, dir) {
         done || eof && !current.at_depth()
@@ -180,7 +182,7 @@ fn side(t: Trace, dir: usize) -> Value {
             flushing && previous && (http_switch && raw.is_none() && completed ||
                 ssh_end && raw.is_some_and(|r| !r.inline())) {
         peer.last_ack()
-    } else if timeout && previous && completed {
+    } else if timeout && previous && completed && !failed_eof {
         let edge = peer.last_ack().and_then(|ack| match raw {
             Some(raw) if !masked => raw.timeout_edge(flow, ack),
             _ => Some(ack),
@@ -205,7 +207,7 @@ fn side(t: Trace, dir: usize) -> Value {
         window.reported_edge(dir, current.stored_end).unwrap_or(0)
     } else { current.stored_end.unwrap_or(0) };
     let (base, edge, storage) = if retired { Default::default() }
-        else { trace.filter(|_| !connect_eof || release.is_none()).and_then(|s| s.snapshot())
+        else { trace.filter(|_| !http_switch || release.is_none()).and_then(|s| s.snapshot())
             .unwrap_or((base, edge, storage)) };
 
     let next = if dir == 0 && flow.session.ignored_syn_data && flow.tcp_state == "syn_recv" {
@@ -338,7 +340,20 @@ fn packet(t: Trace) -> Value {
 
 pub(super) fn record(t: Trace) -> Value {
     let mut data = json!({"packet": packet(t), "session": session(t)});
-    if !t.events.empty() { data["events"] = json!(t.events.packet_names(t.flow.session.overlap_events).collect::<Vec<_>>()); }
+    if !t.events.empty() {
+        let mut names = t.events.packet_names(t.flow.session.overlap_events).collect::<Vec<_>>();
+        // On the sending stream, insertion reaches depth before the
+        // subsequent application delivery can declare a gap. A gap on
+        // the opposing ACK is reported before insertion instead.
+        if t.flow.gap[usize::from(t.reverse)] && t.events.contains(E::REASSEMBLY_DEPTH_REACHED) &&
+                t.events.contains(E::REASSEMBLY_SEQ_GAP) {
+            if let (Some(gap), Some(depth)) = (names.iter().position(|&n| n == "stream.reassembly_seq_gap"),
+                    names.iter().position(|&n| n == "stream.reassembly_depth_reached")) {
+                names.swap(gap, depth);
+            }
+        }
+        data["events"] = json!(names);
+    }
     if let Some(reason) = t.reason { data["reason"] = json!(reason); }
     data
 }

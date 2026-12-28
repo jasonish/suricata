@@ -1353,9 +1353,10 @@ impl Inspection {
         }
     }
 
-    pub(crate) fn flush_ready(&self, dir: usize) -> bool {
+    pub(crate) fn flush_ready(&self, dir: usize, current: Option<u32>) -> bool {
         let side = &self.sides[dir];
-        !self.inline && side.ack.is_some() && side.stream.available(side.ack) > side.scanned
+        let ack = current.or(side.ack);
+        !self.inline && ack.is_some() && side.stream.available(ack) > side.scanned
     }
 
     pub(crate) fn raw_group(&self, dir: usize) -> bool { self.raw_group[dir] }
@@ -1844,11 +1845,11 @@ mod tests {
         raw.sides[0].stream.push(start, b"abc");
         raw.sides[0].ack = Some(start);
         assert!(raw.pending(0));
-        assert!(!raw.flush_ready(0));
+        assert!(!raw.flush_ready(0, None));
         raw.sides[0].ack = Some(start.wrapping_add(2));
-        assert!(raw.flush_ready(0));
+        assert!(raw.flush_ready(0, None));
         raw.sides[0].scanned = 2;
-        assert!(!raw.flush_ready(0));
+        assert!(!raw.flush_ready(0, None));
         raw.reverse();
         assert_eq!(raw.history(&flow, 1), 32);
         flow.tcp_state = "closed";
