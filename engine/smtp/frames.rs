@@ -75,6 +75,7 @@ pub(super) struct Tracker {
     pub payload: [bool; 2],
     pub acknowledged: [usize; 2],
     reply_held: bool,
+    partial_request_seen: bool,
     ids: [usize; 2],
     reserve_stream: bool,
     pending: [Vec<Frame>; 2],
@@ -198,21 +199,50 @@ impl State {
     // If the reply has not yet had a parser update of its own, an
     // ACK alone cannot release its prefix. Wait for server data.
     pub(super) fn update_reply_hold(&mut self, first: bool, reverse: bool, has_bytes: bool) {
-        if reverse && has_bytes { self.frames.reply_held = false; }
+        // A buffered greeting can be identified by an incomplete
+        // command. Its first ACK publishes the command frame before
+        // the reply list has had a chance to advance.
+        if reverse && self.settings.commands && self.request_probe.is_some() &&
+                !self.started && !self.partial.is_empty() && !self.frames.payload[1] {
+            // Passive ACK processing revisits both probes. Inline
+            // delivery still needs a packet carrying new reply bytes.
+            self.frames.reply_held = self.settings.inline || !self.frames.partial_request_seen;
+            self.frames.partial_request_seen = true;
+        } else if reverse && has_bytes {
+            self.frames.reply_held = false;
+        }
         if first && self.frames.ids[1] == 0 {
             self.frames.reply_held = self.settings.inline || !self.frames.client_known &&
                 (self.wait_client || !self.frames.server_probe);
         }
     }
 
+    // Before the response parser advances the shared frame list, the
+    // peer's current buffer base remains pinned, even for a long line.
+    pub(crate) fn hold_reply(&self) -> bool {
+        !self.frames.disabled && !self.frames.rejected &&
+            (self.frames.reply_held || !self.frames.pending[1].is_empty())
+    }
+
     pub(crate) fn oldest_frame(&self, dir: usize) -> Option<u64> {
         if self.frames.disabled || self.frames.rejected { return None }
         if self.settings.stream && self.frames.pending_stream(dir) { return Some(0) }
-        if dir == 1 && (self.frames.reply_held || !self.frames.pending[1].is_empty()) { return Some(0) }
+        // A published prefix can still belong to a response line
+        // whose delimiter has not yet arrived.
+        if dir == 1 && (self.hold_reply() || self.settings.frames && self.discard_command[1]) {
+            return Some(0)
+        }
         if dir == 0 && self.settings.data {
             return self.frames.data.iter().find(|f| !f.complete).map(|f| f.offset as u64)
         }
         None
+    }
+
+    // Until the first file inspection, each delivery at or beyond the
+    // minimum content size wakes the raw matcher on the client stream.
+    pub(super) fn file_ready(&self) -> bool {
+        !self.frames.content_inspected &&
+            self.open_file().is_some_and(|(_, size)| size >= self.settings.inspect_min)
     }
 
     pub(crate) fn raw_depth(&self, dir: usize) -> usize {
@@ -499,8 +529,10 @@ mod tests {
             assert_eq!(state.raw_left(40), 36);
             assert!(!state.frames.content_inspected);
             state.partial.push(b'x');
+            assert!(state.file_ready());
             assert_eq!(state.raw_left(40), 36usize.saturating_sub(threshold + 7));
             assert!(state.frames.content_inspected);
+            assert!(!state.file_ready());
             // Another inspection without new bytes must not advance the
             // depth. A new file chunk resets it for the following packet.
             assert_eq!(state.raw_left(60), 56 - threshold - 8);

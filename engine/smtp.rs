@@ -808,7 +808,9 @@ impl State {
     }
 
     pub(crate) fn pending_request(&self, dir: usize) -> bool {
-        self.final_inspection.pending(dir) || self.frames.pending_stream(dir)
+        self.final_inspection.pending(dir) || self.frames.pending_stream(dir) ||
+            dir == 0 && self.settings.data && !self.frames.disabled &&
+                (self.in_data && self.at_depth || self.oldest_frame(0).is_some())
     }
 
     pub(crate) fn request_retired(&self) -> bool {
@@ -1126,7 +1128,10 @@ impl State {
                 matches!(self.anomalies.last(), Some(&"MIME_INVALID_BASE64" | &"MIME_INVALID_QP")) {
                 self.anomalies[warnings..].rotate_right(1);
             }
-            if dir == 0 && body && self.files.len() != files {
+            // A MIME boundary publishes a file-close event and resets
+            // raw history. A file still open at the SMTP dot is only
+            // finalized during message cleanup.
+            if dir == 0 && body && line != b"." && self.files.len() != files {
                 self.file_end = Some((base + pos + used).saturating_sub(self.request_start));
             }
             // Stream inspection also needs the first response to
@@ -1382,6 +1387,7 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
     if reverse && packet.header[13] & 5 != 0 && flow.flags[0] & 5 == 0 {
         state.frames.server_closed_first = true;
     }
+    let [request_offset, reply_offset] = state.frames.offset;
     let had_request_frames = state.has_request_frames();
     state.frames.client_known = state.request_probe.is_some();
     let mut exhausted_response = false;
@@ -1495,6 +1501,9 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
             state.entity.inspect(partial, state.settings.inspect_min, state.settings.inspect_window);
         }
     }
+    if request_offset != state.frames.offset[0] && state.file_ready() {
+        state.request_inspection[0] = true;
+    }
     // Passive detection scans acknowledged raw bytes on commands,
     // completed replies and file boundaries, independently of MIME parsing.
     for (side, requested) in std::mem::take(&mut state.request_inspection).into_iter().enumerate() {
@@ -1512,7 +1521,11 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
             }
         }
     }
-    state.update_reply_hold(!had_request_frames && state.has_request_frames(), reverse, !packet.payload.is_empty());
+    // Overlapping inline packets can carry bytes already delivered to
+    // the response parser. They do not release the shared frame list.
+    let reply_update = if replay.inline { state.frames.offset[1] != reply_offset }
+        else { !packet.payload.is_empty() };
+    state.update_reply_hold(!had_request_frames && state.has_request_frames(), reverse, reply_update);
     state.frames.payload[dir] |= !packet.payload.is_empty();
     state.frames.active = !packet.payload.is_empty();
     state.frames.reset = packet.header[13] & 4 != 0;
@@ -2093,6 +2106,33 @@ STARTTLS
         state.logged = true;
         assert!(!state.pending_transaction(0));
         assert!(state.pending_transaction(1));
+    }
+
+    #[test]
+    fn data_frame_needs_a_timeout_even_if_the_request_is_retired() {
+        let mut state = State { at_depth: true, in_data: true, ..Default::default() };
+        state.settings.request_group = true;
+        assert!(state.request_retired());
+        assert!(!state.pending_request(0));
+        state.settings.data = true;
+        assert!(state.pending_request(0));
+        assert!(!state.pending_request(1));
+        state.frames.disabled = true;
+        assert!(!state.pending_request(0));
+    }
+
+    #[test]
+    fn file_close_updates_raw_depth_only_at_a_mime_boundary() {
+        for (end, boundary) in [(&b".\r\n"[..], false), (&b"--part--\r\n"[..], true)] {
+            let mut state = State { started: true, in_data: true, ..Default::default() };
+            state.settings.inspect_min = 32;
+            state.entity.filename = Some("sample".into());
+            if boundary { state.boundaries.push(b"--part".to_vec()); }
+            state.feed(0, b"abc\r\n");
+            state.feed(0, end);
+            assert_eq!(state.files.len(), 1);
+            assert_eq!(state.raw_depth(0), if boundary { 5 + end.len() } else { 32 });
+        }
     }
 
     #[test]

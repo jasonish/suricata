@@ -1322,6 +1322,21 @@ impl Inspection {
 
     pub(crate) fn raw_group(&self, dir: usize) -> bool { self.raw_group[dir] }
 
+    // Project the request cursor after its timeout packet. EOF makes
+    // all stored data available for inspection, still bounded by the
+    // peer ACK, the inline chunk and any active file window.
+    pub(crate) fn timeout_edge(&self, flow: &Flow, ack: u32) -> Option<u32> {
+        let smtp = flow.smtp.as_ref()?;
+        let stream = &flow.progress[0];
+        let base = stream.isn()?.wrapping_add(1);
+        let depth = if flow.tcp_state == "closed" || flow.app_error.is_some() { 0 }
+            else { smtp.raw_depth(0) };
+        let chunk = if self.inline { self.sides[0].chunk } else { 0 };
+        let offset = stream.stored_end?.wrapping_sub(base).saturating_sub(chunk as u32)
+            .saturating_sub(depth as u32);
+        Some(base.wrapping_add(offset.min(ack.wrapping_sub(base))))
+    }
+
     fn new(budget: &Budget, inline: bool, chunk: [usize; 2]) -> Self {
         Self {
             sides: std::array::from_fn(|dir| Window { chunk: chunk[dir], urgent_cursor: 0, stream: budget.stream(), ack: None, base: 0, scanned: 0, logged: 0, inline_end: None, raw_progress: 0, shared: 0 }),

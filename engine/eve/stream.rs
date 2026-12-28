@@ -119,8 +119,11 @@ fn side(t: Trace, dir: usize) -> Value {
         _ => stream.map(|s| (s.consumed as u32, s.diagnostics())).unwrap_or_default(),
     };
     let base = current.isn().map_or(0, |n| n.wrapping_add(1));
-    let release = if t.after_request && dir == 0 && completed && raw.is_none() {
-        peer.last_ack()
+    let release = if t.after_request && dir == 0 && completed {
+        peer.last_ack().and_then(|ack| match raw {
+            Some(raw) => raw.timeout_edge(flow, ack),
+            None => Some(ack),
+        })
     } else { None };
     let retained = flow.session.segments.as_ref().filter(|_| !flow.firewall.blocked)
         .and_then(|w| w.diagnostics(dir, release));

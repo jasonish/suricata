@@ -663,6 +663,9 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
         flow.streams[dir].as_ref().is_some_and(|s| s.consumed != 0);
     if !greeting && !switched && !settings && !consumed && !flow.detection.side_complete(dir) { return }
     if flow.http2.as_ref().is_some_and(|s| s.skipped_probe(dir)) { return }
+    if dir == 1 && flow.tcp_state != "closed" && flow.smtp.as_ref().is_some_and(|s| s.hold_reply()) {
+        return
+    }
     let peer = &flow.progress[1 - dir];
     // A one-sided session infers its ACK from contiguous data until
     // a packet actually arrives from the other direction.
@@ -697,7 +700,8 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
             // inside that window still overlap retained descriptors.
             let frame = stream.capture.as_ref().filter(|c| c.length != 0).map(|c| c.base)
                 .or_else(|| flow.http2.as_ref().and_then(|s| s.oldest_frame(dir)))
-                .or_else(|| flow.smtp.as_ref().and_then(|s| s.oldest_frame(dir)))
+                .or_else(|| flow.smtp.as_ref().filter(|_| flow.tcp_state != "closed")
+                    .and_then(|s| s.oldest_frame(dir)))
                 .or_else(|| flow.tls.as_ref().and_then(|s| s.oldest_frame(dir)));
             if let Some(start) = frame {
                 let available = (stream.consumed + progress as u64).saturating_sub(start);
