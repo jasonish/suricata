@@ -495,6 +495,7 @@ pub struct State {
     no_logger: bool,
     drained: [bool; 2],
     frames: Option<Box<[frames::Frames; 2]>>,
+    frame_gap: Option<u64>,
     pub cert: Option<Certificate>,
     pub chain: Vec<Vec<u8>>,
     pub client: Option<Certificate>,
@@ -1261,14 +1262,28 @@ impl State {
         consumed
     }
 
+    fn flush_frames(&mut self, flow: &mut Flow, dir: usize, number: Option<u64>,
+            rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        let Some(frames) = &mut self.frames else { return Ok(()) };
+        if let Some(packet) = self.frame_gap {
+            // A passive ACK updates the other direction. The first
+            // following application update drains its frames before
+            // both directions are removed from the disabled session.
+            let later = number != Some(packet);
+            if !self.inline && !later && !frames[dir].pending_update() { return Ok(()) }
+            frames[dir].disable(later);
+        }
+        frames[dir].flush(flow, dir == 1, number, rules, counts, output)?;
+        if self.frame_gap.is_some() { self.frames = None; }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn inspect(&mut self, flow: &mut Flow, dir: usize, mut packet: Option<(u64, &mut crate::driver::AlertQueue)>, rules: Selection<'_>,
                counts: &mut Stats, output: &mut impl Sink, hosts: &mut crate::hostbits::Table) -> io::Result<()> {
         let number = packet.as_ref().map(|(number, _)| *number);
         self.decision = None;
-        if let Some(frames) = &mut self.frames {
-            frames[dir].flush(flow, dir == 1, number, rules, counts, output)?;
-        }
+        self.flush_frames(flow, dir, number, rules, counts, output)?;
         if self.smtp_reply && !self.sides[1].pending.is_empty() {
             flow.detection.smtp_reply_to_tls();
             flow.parser_failure(counts, "tls");
@@ -1556,13 +1571,17 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     // Passive bypass can already have delivered the ACK before
     // attempting to store data from this packet.
     let depth_update = flow.progress[dir].at_depth() &&
+        state.frames.as_ref().is_some_and(|f| !f[dir].depth) &&
         flow.streams[dir].as_ref().is_some_and(|s| s.at_depth());
     let pending = depth_update && state.frames.as_ref().is_some_and(|f| f[side].pending_update());
     if state.early_ack.take() != Some(flow.last_packet) && (replay.inline || packet.header[13] & 0x14 == 0x10) {
         state.deliver(flow, side, ack, rules);
     }
     if depth_update {
-        if let Some(frames) = &mut state.frames { frames::Frames::depth_update(frames, dir, pending); }
+        if let (Some(frames), Some(stream)) = (&mut state.frames, &flow.streams[dir]) {
+            frames[dir].retain_edge(stream.retained_end());
+            frames::Frames::depth_update(frames, dir, pending);
+        }
     }
     if replay.detection_enabled && !replay.firewall && flow.tcp_state == "closed" &&
             (flow.session.previous != Some("closed") || !replay.inline) {
@@ -1598,9 +1617,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
 pub(crate) fn flush_deferred(flow: &mut Flow, reverse: bool, rules: Selection<'_>,
         counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     let Some(mut state) = flow.tls.take() else { return Ok(()) };
-    if let Some(frames) = &mut state.frames {
-        frames[usize::from(reverse)].flush(flow, reverse, Some(counts.packets), rules, counts, output)?;
-    }
+    state.flush_frames(flow, usize::from(reverse), Some(counts.packets), rules, counts, output)?;
     flow.tls = Some(state);
     Ok(())
 }
@@ -1633,6 +1650,10 @@ fn check_gap(state: &mut State, flow: &mut Flow, dir: usize, ack: Option<u32>, c
     let Some(stream) = &mut flow.streams[dir] else { return };
     let last_ack = flow.progress[1 - dir].last_ack();
     if stream.delivery_gap(flow.raw.as_deref(), dir, ack, last_ack) {
+        if let Some(frames) = &mut state.frames {
+            frames[dir].retain_edge(stream.retained_end());
+            state.frame_gap = Some(flow.last_packet);
+        }
         flow.gap[dir] = true;
         counts.tls_gaps += 1;
         // A leading gap retires the peer probe. A previously

@@ -35,6 +35,8 @@ pub(super) struct Frames {
     closed: bool,
     abandoned: bool,
     failed: bool,
+    retained_end: u64,
+    discarded: bool,
     logged: bool,
     missing_from: Option<u64>,
 }
@@ -88,6 +90,15 @@ impl Frames {
     }
 
     pub fn close(&mut self) { self.closed = true; }
+
+    pub(super) fn retain_edge(&mut self, right: u64) {
+        self.retained_end = self.retained_end.max(right);
+    }
+
+    pub(super) fn disable(&mut self, discarded: bool) {
+        self.failed = true;
+        self.discarded = discarded;
+    }
 
     pub fn fail(&mut self) {
         if self.inline { self.failed = true; }
@@ -181,14 +192,14 @@ impl Frames {
                  counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         if self.abandoned { return Ok(()) }
         let dir = usize::from(reverse);
-        let retired = flow.progress[dir].at_depth();
+        let retired = self.discarded || flow.progress[dir].at_depth();
         let peer_reset = !self.inline && !retired && number.is_some() &&
             flow.session.previous == Some("closed") && flow.session.received_reset(dir);
         if peer_reset {
             // A FIN following a reset can still leave a pending
             // record. EOF drains that tail with the previous reports.
             if flow.flags[dir] & 1 != 0 && !self.inspect_stream &&
-                    flow.streams[dir].as_ref().is_some_and(|s| !s.pending().is_empty()) {
+                    (!self.updated || flow.streams[dir].as_ref().is_some_and(|s| !s.pending().is_empty())) {
                 return Ok(())
             }
             self.logged = true;
@@ -223,8 +234,10 @@ impl Frames {
         let right = flow.streams[dir].as_ref().map_or(end, |s| {
             (s.consumed + s.pending().len() as u64).max(end)
         });
+        let record_end = right.max(self.retained_end);
         let mut preview = None;
-        if complete && retired && self.inspect_stream {
+        let discarded = self.discarded || retired && complete;
+        if discarded && self.inspect_stream {
             // The last wire update already inspected the retained
             // window. Only an unlogged open frame remains at EOF.
             self.inspect_stream = false;
@@ -246,10 +259,9 @@ impl Frames {
             // After pruning at depth the open frame has no stored
             // bytes or final length. EVE reports the unsigned distance
             // from the stream origin to the now empty buffer.
-            let empty = retired && complete;
-            let length = if empty { 0u64.wrapping_sub(self.origin) } else { right - self.origin };
+            let length = if discarded { 0u64.wrapping_sub(self.origin) } else { right - self.origin };
             let mut stream = Record::new(1, "stream", self.origin, length, false);
-            if !empty {
+            if !discarded {
                 stream.bytes = std::mem::take(&mut self.preview);
                 stream.complete = complete && !self.failed;
             }
@@ -263,14 +275,14 @@ impl Frames {
                         frame: view.frame(), rule: Some(rule) })?;
                 }
             }
-            if !updated || retired && complete || rule.tls_frame == Some("stream") { continue }
+            if !updated || discarded || rule.tls_frame == Some("stream") { continue }
             for report in &self.pending {
                 if rule.tls_frame != Some(report.kind) { continue }
                 let Some(start) = report.window(self.inline) else { continue };
                 if !rule.matches_frame_window(flow, reverse, &report.bytes[start..], start) { continue }
                 if !rule.frame_alert(flow, reverse, counts) { continue }
                 let mut marked = Vec::new();
-                let frame = report.view(self.left, right, self.missing_from, &mut marked);
+                let frame = report.view(self.left, record_end, self.missing_from, &mut marked);
                 output.application_frame(Event { flow, protocol: "tls", number, reverse, frame, rule: Some(rule) })?;
             }
         }
@@ -281,7 +293,7 @@ impl Frames {
             }
             for report in self.pending.iter().filter(|r| ready(r)) {
                 let mut marked = Vec::new();
-                let frame = report.view(self.left, right, self.missing_from, &mut marked);
+                let frame = report.view(self.left, record_end, self.missing_from, &mut marked);
                 let mut preview = Vec::new();
                 let frame = if report.kind == "stream" && self.missing_from.is_none() {
                     frame.acknowledged(flow, usize::from(reverse), &mut preview)

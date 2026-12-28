@@ -317,6 +317,17 @@ impl Stream {
         }
     }
 
+    // A frame may end beyond a confirmed hole but before the far
+    // edge of the last retained segment. The logger only needs the
+    // offset and never feeds bytes across the hole to the parser.
+    pub(crate) fn retained_end(&self) -> u64 {
+        let end = self.consumed + self.bytes.len() as u64;
+        let Some(next) = self.next else { return end };
+        self.queued.iter().map(|(seq, bytes)| {
+            end + u64::from(seq.wrapping_sub(next)) + bytes.len() as u64
+        }).max().unwrap_or(end)
+    }
+
     pub fn acknowledged_gap(&mut self, ack: u32) -> bool {
         // An ACK may arrive ahead of captured data. Wait for a segment on
         // the far side of the hole before reporting it to the parser.
@@ -2067,6 +2078,20 @@ mod tests {
         assert!(!stream.delivery_gap(None, 0, Some(40), None));
         assert!(stream.delivery_gap(None, 0, Some(41), None));
         assert_eq!(stream.consumed, 1);
+        assert!(stream.pending().is_empty());
+    }
+
+    #[test]
+    fn retained_frame_edge_includes_queued_segments_across_sequence_wrap() {
+        let mut stream = Budget::default().stream();
+        stream.push(u32::MAX - 2, b"abc");
+        assert_eq!(stream.retained_end(), 3);
+        stream.push(6, b"xyz");
+        stream.push(2, b"de");
+        assert_eq!(stream.retained_end(), 12);
+        assert_eq!(stream.pending(), b"abc");
+        stream.feed(None, |bytes| bytes.len());
+        assert_eq!(stream.retained_end(), 12);
         assert!(stream.pending().is_empty());
     }
 
