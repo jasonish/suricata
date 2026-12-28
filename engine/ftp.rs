@@ -512,7 +512,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         stream.feed(ack, |bytes| state.feed(side, bytes, replay.ftp, &mut flow.transactions));
         // Unknown commands and preliminary responses keep the raw
         // window open for the next complete exchange.
-        if std::mem::take(&mut state.raw_ready) && !replay.inline {
+        if std::mem::take(&mut state.raw_ready) {
             flow.trigger_raw(side);
         }
     }

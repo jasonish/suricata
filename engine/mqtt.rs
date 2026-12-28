@@ -300,7 +300,7 @@ fn deliver(flow: &mut Flow, dir: usize, ack: Option<u32>, counts: &mut Stats) {
             counts.mqtt_tx += flow.transactions - old;
             // Responses that complete an existing transaction leave
             // the raw stream pending until another message or EOF.
-            if ack.is_some() && flow.transactions != old {
+            if flow.transactions != old {
                 flow.trigger_raw(dir);
             }
         }

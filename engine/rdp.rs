@@ -194,7 +194,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: &Settin
                 data.len()
             } else { state.feed(data, side == 1, &mut flow.transactions, counts) }
         });
-        if !replay.inline && flow.transactions != before {
+        if flow.transactions != before {
             flow.session.trigger_raw(flow.raw.as_deref_mut(), side);
         }
     }

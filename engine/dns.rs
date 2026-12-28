@@ -240,7 +240,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
     let frame_eligible = packet.proto == Protocol::Tcp || !reverse || flow.packets[0] != 0;
     let mut messages = Vec::new();
     let mut consume = |offset: u64, bytes: &[u8]| {
-        if transport == 1 && !inline && !bytes.is_empty() {
+        if transport == 1 && !bytes.is_empty() {
             flow.session.trigger_raw(flow.raw.as_deref_mut(), usize::from(direction));
         }
         if let Some(mut message) = parse(bytes, direction) {

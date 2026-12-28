@@ -258,8 +258,8 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
         // Authentication challenges and continuation bytes do not
         // trigger raw inspection until the command or response completes.
         let response = std::mem::take(&mut state.raw_ready);
-        if !replay.inline && (response || state.next != flow.transactions) {
-            flow.trigger_raw(usize::from(!reverse));
+        if response || state.next != flow.transactions {
+            flow.trigger_raw(usize::from(if replay.inline { reverse } else { !reverse }));
         }
         state.delivery = state.updates.packet(usize::from(reverse), parsed);
         if state.stopped {

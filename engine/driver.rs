@@ -3296,8 +3296,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // Retain short method prefixes until a split request target
                     // distinguishes OPTIONS and UPDATE from their HTTP forms.
                     let request_discarded = *reverse && flow.progress[0].at_depth();
-                    let peer_offset = (!inline && flow.raw.is_some()).then(||
-                        flow.streams[1 - dir].as_ref().map_or(0, |s| s.consumed));
+                    let delivery_dir = if inline { dir } else { 1 - dir };
+                    let before_delivery = flow.streams[delivery_dir].as_ref().map_or(0, |s| s.consumed);
                     let transfer = ftp_enabled && replay.expectations.attach(flow);
                     let probing = !transfer && flow.mqtt.is_none() && flow.pop3.is_none() && flow.telnet.is_none() && flow.websocket.is_none() && flow.krb.is_none() && flow.dcerpc.is_none() && flow.pgsql.is_none() && flow.rdp.is_none() && flow.rfb.is_none() && flow.nfs.is_none() && flow.ldap.is_none() && flow.enip.is_none() && flow.modbus.is_none() && flow.dnp3.is_none() && flow.template.is_none() && flow.imap.is_none() && flow.smb.is_none() && flow.ftp.is_none() && flow.sip.is_none() && flow.http2.is_none() && flow.http.is_none() &&
                         flow.ssh.is_none() && flow.tls.is_none() && flow.smtp.is_none() &&
@@ -3468,9 +3468,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         // may identify the parser that will need these bytes.
                         flow.accept_probe(&replay, dir, &packet);
                     }
-                    if let Some(offset) = peer_offset {
-                        crate::stream::message_boundary(flow, 1 - dir, offset);
-                    }
+                    crate::stream::message_boundary(flow, delivery_dir, before_delivery);
                     // The ACK for the first undetected tunnel data
                     // releases the old protocol's raw inspection window
                     // before the peer can select a different protocol.
