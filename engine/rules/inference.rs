@@ -22,7 +22,7 @@ impl Candidates {
 /// Return the first parser-specific option for ordering checks. A shared
 /// fingerprint buffer alone never prevents a later app-layer-protocol.
 pub(super) fn infer(parsed: &mut Header, name: &str, generic_ip: bool, options: &str) -> Result<Option<usize>> {
-    use App::{Ftp, FtpData, Imap, Ldap, Quic, Sip, Ssh, Tls};
+    use App::{Ftp, FtpData, Imap, Ldap, Nfs, Quic, Sip, Ssh, Tls};
     if !generic_ip && !matches!(name, "tcp" | "tcp-stream" | "tcp-pkt" | "udp") { return Ok(None) }
     let mut selected = Candidates::default();
     let mut first = None;
@@ -43,6 +43,9 @@ pub(super) fn infer(parsed: &mut Header, name: &str, generic_ip: bool, options: 
             buffer = true;
         } else if key.starts_with("ldap.") {
             selected.restrict(&[Ldap])?;
+            buffer = true;
+        } else if ["nfs.version", "nfs_version", "nfs_procedure"].iter().any(|s| key.eq_ignore_ascii_case(s)) {
+            selected.restrict(&[Nfs])?;
             buffer = true;
         } else if key.starts_with("sip.") || key.starts_with("sdp.") {
             selected.restrict(&[Sip])?;
@@ -82,6 +85,7 @@ pub(super) fn infer(parsed: &mut Header, name: &str, generic_ip: bool, options: 
         [Ftp] => parsed.ftp = true,
         [Imap] => parsed.imap = true,
         [Ldap] => parsed.ldap = true,
+        [Nfs] => parsed.nfs = true,
         [Sip] => parsed.sip = true,
         [Ssh] => parsed.ssh = true,
         [FtpData] => parsed.transfer = true,

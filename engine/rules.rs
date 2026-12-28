@@ -832,6 +832,7 @@ impl Rule {
         let mut dynamic_prefilter = false;
         let mut flow_seen = false;
         let mut smtp_request = false;
+        let mut conflicting_hook = None;
         let mut flow_direction = phase.map(|(_, reverse, _)| reverse);
         let mut selected_at = 0;
         let mut buffer = Buffer::Payload;
@@ -2232,7 +2233,11 @@ impl Rule {
                     if let Some(reverse) = options.reverse {
                         // A previous directionless flow declaration selected both directions.
                         if !flow_direction.map_or(!flow_seen, |old| old == reverse) {
-                            return Err(content::invalid("detect-parse", "contradictory directions"))
+                            if let Some((_, hook, _)) = phase {
+                                conflicting_hook = Some(hook);
+                            } else {
+                                return Err(content::invalid("detect-parse", "contradictory directions"))
+                            }
                         }
                         if flow_direction.is_none() { rule.conditions.push(Condition::Reverse(reverse)); }
                         flow_direction = Some(reverse);
@@ -2331,6 +2336,9 @@ impl Rule {
                 rule.conditions.push(Condition::Content(source));
             }
             if transforms.decode.is_some_and(|s| s.legacy) { pending = false; }
+        }
+        if let Some(hook) = conflicting_hook {
+            return Err(content::invalid("detect-flow", rule.hook_direction_error(hook)))
         }
         content::validate_host(&rule.conditions, rule.sid)?;
         for condition in &rule.conditions {
@@ -2525,6 +2533,14 @@ impl Rule {
                 "unsupported RFB condition");
         }
         if rule.header.nfs {
+            if let Some(index) = rule.app_phase {
+                rule.validate_message_hook(vars, flow_direction == Some(true), index)
+                    .map_err(|e| content::invalid("detect-parse", e.to_string()))?;
+            } else if flow_direction == Some(true) && rule.conditions.iter().any(|c| matches!(c,
+                    Condition::Nfs(crate::nfs::Field::Version(_) | crate::nfs::Field::Procedure(_)))) {
+                return Err(content::invalid("detect-parse", format!(
+                    "rule {} mixes keywords with conflicting directions", rule.sid)))
+            }
             ensure!(rule.reject.is_none() &&
                 rule.conditions.iter().all(|c| match c {
                     Condition::Reverse(_) | Condition::Established(_) |
@@ -4380,6 +4396,11 @@ impl Rule {
             })
     }
 
+    fn hook_direction_error(&self, reverse: bool) -> String {
+        let direction = |client| if client { "to_client" } else { "to_server" };
+        format!("rule {} has flow {} but a hook {}", self.sid, direction(!reverse), direction(reverse))
+    }
+
     /// The two-stage message parsers register event tests at progress
     /// zero and decoded fields at completion. An explicit firewall hook
     /// must agree with both the progress and the buffer direction.
@@ -4388,9 +4409,7 @@ impl Rule {
         for condition in &self.conditions {
             if let Condition::Reverse(side) = condition {
                 if *side != reverse {
-                    let direction = |client| if client { "to_client" } else { "to_server" };
-                    let error = format!("rule {} has flow {} but a hook {}",
-                        self.sid, direction(*side), direction(reverse));
+                    let error = self.hook_direction_error(reverse);
                     log_load(config, &format!("Error: detect-flow: {error}"))?;
                     return Err(crate::Reported(error).into())
                 }
@@ -4400,6 +4419,7 @@ impl Rule {
                     crate::ike::Buffer::Vendor) | Buffer::Quic(crate::quic::Field::Sni |
                     crate::quic::Field::UserAgent | crate::quic::Field::Cyu(_)), .. }) => Some(false),
                 Condition::Content(Content { buffer: Buffer::Ike(crate::ike::Buffer::Responder), .. }) => Some(true),
+                Condition::Nfs(crate::nfs::Field::Version(_) | crate::nfs::Field::Procedure(_)) => Some(false),
                 Condition::Ike(test) => test.direction(),
                 _ => groups::buffer_direction(condition),
             };
@@ -4413,6 +4433,7 @@ impl Rule {
                 Condition::Dhcp(crate::dhcp::Field::Malformed | crate::dhcp::Field::Truncated) |
                 Condition::AnalysisTest("app-layer-event") => 0,
                 Condition::Ike(test) => test.progress(),
+                Condition::Nfs(_) | Condition::Content(Content { buffer: Buffer::Nfs | Buffer::NfsName, .. }) |
                 Condition::QuicEvent(_) | Condition::SipEvent(_) | Condition::FrameSize(Buffer::Sip(_), _) |
                 Condition::Content(Content { buffer: Buffer::Ike(_) | Buffer::Quic(_) | Buffer::Sip(_), .. }) => 0,
                 Condition::Dhcp(crate::dhcp::Field::Seconds(..)) => 1,
