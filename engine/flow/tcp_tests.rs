@@ -25,7 +25,8 @@ impl Conversation {
         let (flow, reverse) = self.table.track(&p, DateTime::UNIX_EPOCH, self.number, frame.len()).unwrap().unwrap();
         if !flow.invalid_fin && !flow.invalid_handshake && !flow.session.held_handshake && !flow.rejected_reset(&p) &&
                 !flow.session.keepalive_octet && !flow.session.events.contains(E::PKT_INVALID_TIMESTAMP) &&
-                !flow.session.repeated_fin(p.header[13]) && !flow.session.events.rejected_handshake() {
+                !flow.finished_close() && !flow.session.repeated_fin(p.header[13]) &&
+                !flow.session.events.rejected_handshake() {
             let established = flow.tcp_state == "established" && flow.packet_established();
             let base = crate::stream::ack_base(flow, usize::from(!reverse), false);
             crate::stream_size::window_event(&mut flow.progress, usize::from(reverse), &p, established, base, &memory);
@@ -145,6 +146,7 @@ fn one_octet_keepalive_is_not_a_new_stream_byte() {
     c.send(1, 501, 105, 16);
     let probe = c.data(0, 104, 501, 16, b"a");
     assert!(probe.session.keepalive_octet);
+    assert!(probe.session.packet_flags.contains(crate::stream_events::PacketFlags::KEEPALIVE));
     assert!(!probe.session.events.contains(E::PKT_SPURIOUS_RETRANSMISSION));
     assert_eq!(probe.progress[0].next_seq(), Some(105));
     let next = c.data(0, 105, 501, 16, b"b");
@@ -785,6 +787,27 @@ fn original_syn_owns_the_client_window_scale() {
     let flow = conn.track(&reply_packet(1, 501, 101, 16, 400, None));
     assert_eq!(flow.progress[1].window().0, 400);
     assert_eq!(flow.progress[1].window().2, 0);
+}
+
+#[test]
+fn repeated_fin_and_ack_leave_a_completed_window_closed() {
+    use crate::stream_events::PacketFlags;
+    let mut conn = Conversation::new(&[]);
+    conn.handshake(100, 500);
+    let first = conn.send(1, 501, 101, 17);
+    assert!(!first.session.confirmed);
+    assert!(!first.session.packet_flags.contains(PacketFlags::REPEAT_FIN));
+    let repeated = conn.send(1, 501, 101, 17);
+    assert!(repeated.session.packet_flags.contains(PacketFlags::REPEAT_FIN));
+    assert!(!repeated.session.events.contains(E::PKT_RETRANSMISSION));
+    conn.send(0, 101, 502, 16);
+    conn.send(0, 101, 502, 17);
+    let final_ack = conn.send(1, 502, 102, 16);
+    assert_eq!(final_ack.tcp_state, "closed");
+    let window = final_ack.progress[1].window();
+    let duplicate = conn.track(&reply_packet(1, 502, 102, 16, 9000, None));
+    assert!(duplicate.finished_close());
+    assert_eq!(duplicate.progress[1].window(), window);
 }
 
 fn replies(max: u8, seqs: &[u32], accepted: u32, inline: bool, ts: Option<u32>) -> Flow {

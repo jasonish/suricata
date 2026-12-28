@@ -168,6 +168,63 @@ pub struct Trace<'a> {
     pub reason: Option<&'a str>,
 }
 
+bitflags::bitflags! {
+    // TCP packet diagnostics are separate from stream events. They
+    // must not set event_set or affect stream-event rule matches.
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    pub(crate) struct PacketFlags: u8 {
+        const KEEPALIVE = 1;
+        const KEEPALIVE_ACK = 2;
+        const WINDOW_UPDATE = 4;
+        const DUP_ACK = 8;
+        const ZERO_PROBE = 16;
+        const ZERO_PROBE_ACK = 32;
+        const REPEAT_FIN = 64;
+    }
+}
+
+impl PacketFlags {
+    // Classify against the window in force before this packet.
+    fn observe(probes: &mut [Self; 2], flow: &Flow, dir: usize, p: &Packet, seq: u32, ack: u32) -> Self {
+        let us = &flow.progress[dir];
+        let peer = &flow.progress[1 - dir];
+        let bits = p.header[13];
+        if p.payload.len() <= 1 && bits & 7 == 0 && us.last_ack() == Some(ack) &&
+                us.wire_next() == Some(seq.wrapping_add(1)) {
+            probes[dir] = Self::KEEPALIVE;
+            return Self::KEEPALIVE
+        }
+        probes[dir].remove(Self::KEEPALIVE);
+        let zero = probes[1 - dir].contains(Self::ZERO_PROBE);
+        probes[1 - dir].remove(Self::ZERO_PROBE);
+        if bits & 0x17 == 0x11 && dir == 1 && flow.tcp_state == "fin_wait1" &&
+                us.wire_next() == Some(seq.wrapping_add(1)) && us.last_ack() == Some(ack) {
+            return Self::REPEAT_FIN
+        }
+        if bits & 7 != 0 || us.wire_next() != Some(seq) { return Self::empty() }
+        if p.payload.len() == 1 && peer.window().0 == 0 && flow.tcp_state == "established" {
+            probes[dir] = Self::ZERO_PROBE;
+            return Self::ZERO_PROBE
+        }
+        if !p.payload.is_empty() || us.last_ack() != Some(ack) { return Self::empty() }
+        let (old, _, scale) = us.window();
+        let window = u32::from(crate::decode::word(&p.header[14..]));
+        if window == 0 {
+            return if zero && bits & 16 != 0 && old == 0 { Self::ZERO_PROBE_ACK } else { Self::empty() }
+        }
+        if probes[1 - dir].contains(Self::KEEPALIVE) && (window << scale) == old {
+            probes[1 - dir].remove(Self::KEEPALIVE);
+            return Self::KEEPALIVE_ACK
+        }
+        let mut flags = Self::empty();
+        // Duplicate ACK classification uses the sender's scale in
+        // the reference. Window updates use the advertised scale.
+        flags.set(Self::DUP_ACK, bits & 16 != 0 && (window << peer.window().2) == old);
+        flags.set(Self::WINDOW_UPDATE, (window << scale) != old);
+        flags
+    }
+}
+
 #[derive(Default)]
 pub struct Session {
     pub(crate) slot: crate::flow::sessions::Slot,
@@ -196,6 +253,8 @@ pub struct Session {
     pub(crate) raw_disabled_at_start: bool,
     pub(crate) ack_unseen: bool,
     pub(crate) keepalive_octet: bool,
+    pub(crate) packet_flags: PacketFlags,
+    pub(crate) probes: [PacketFlags; 2],
     pub(crate) overlap: bool,
     pub(crate) segment_loss: bool,
     pub(crate) overlap_events: u8,
@@ -449,6 +508,9 @@ impl Session {
             }
             return
         }
+        if !matches!(state, "syn_sent" | "syn_recv") {
+            self.packet_flags = PacketFlags::observe(&mut self.probes, flow, dir, packet, seq, ack);
+        }
         let us = &flow.progress[dir];
         let peer = &flow.progress[1 - dir];
         let different_seq = us.isn().is_some_and(|n| n != seq);
@@ -629,7 +691,7 @@ impl Session {
             events.insert(event);
             return
         }
-        if state == "established" && reverse { self.confirmed = true; }
+        if state == "established" && reverse && has_ack && !fin { self.confirmed = true; }
         let size = packet.payload.len() as u32;
         if has_ack && !fin && state != "closed" && us.bad_window_update(peer, packet, seq, ack) {
             events.insert(E::PKT_BAD_WINDOW_UPDATE);

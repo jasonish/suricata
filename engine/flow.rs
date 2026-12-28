@@ -455,6 +455,7 @@ impl Flow {
         if let Some(trace) = self.session.trace_log.as_mut() { trace.swap(0, 1); }
         if let Some(window) = &mut self.session.segments { window.reverse(); }
         self.session.stopped.swap(0, 1);
+        self.session.probes.swap(0, 1);
         self.flags.swap(0, 1);
         self.timestamps.swap(0, 1);
         self.streams.swap(0, 1);
@@ -558,6 +559,13 @@ impl Flow {
         if !self.app_alerts.render(rank, reverse, self.alert_limit, counts) { return false }
         self.alerted = true;
         true
+    }
+
+    // A duplicate ACK after an orderly close cannot extend the
+    // receive window. A session reopened after a reset can still do so.
+    pub(crate) fn finished_close(&self) -> bool {
+        self.session.previous == Some("closed") && self.tcp_state == "closed" &&
+            self.flags.iter().all(|flags| flags & 1 != 0)
     }
 
     pub fn packet_established(&self) -> bool {
@@ -1494,6 +1502,7 @@ impl Table {
         flow.session.before_base = false;
         flow.session.keepalive_octet = false;
         flow.session.ack_unseen = false;
+        flow.session.packet_flags = Default::default();
         flow.session.events = Default::default();
         if !flow.bypassed && inspect(flow, reverse) && !packet.is_ipv4_error() {
             flow.seen[dir] = true;

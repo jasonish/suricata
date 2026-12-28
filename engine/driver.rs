@@ -2817,6 +2817,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // application inspection does not stop stream accounting.
                 if valid_transport && !flow.invalid_fin && !flow.invalid_handshake && packet.proto == Protocol::Tcp &&
                         !flow.session.repeated_fin(packet.header[13]) &&
+                        !flow.finished_close() &&
                         !stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) {
                     let established = !flow.session.asynchronous && flow.midstream.is_none() &&
                         flow.packet_established() && flow.tcp_state == "established";

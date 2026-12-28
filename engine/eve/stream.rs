@@ -1,7 +1,7 @@
 //! EVE TCP stream diagnostics, selected per EVE output.
 use crate::decode::word;
 use crate::flow::Flow;
-use crate::stream_events::{StreamEvents as E, Trace};
+use crate::stream_events::{PacketFlags, StreamEvents as E, Trace};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -156,12 +156,21 @@ pub(super) fn ip_fields(packet: &mut Value, ip: &[u8], ipv4: bool) {
 
 fn packet(t: Trace) -> Value {
     let mut flags = Vec::new();
-    if t.events.contains(E::PKT_RETRANSMISSION) { flags.push("retransmission"); }
+    let wire = if t.packet.is_some() { t.flow.session.packet_flags } else { PacketFlags::empty() };
+    if t.events.contains(E::PKT_RETRANSMISSION) || wire.contains(PacketFlags::REPEAT_FIN) {
+        flags.push("retransmission");
+    }
     if t.events.contains(E::PKT_SPURIOUS_RETRANSMISSION) { flags.push("spurious_retransmission"); }
+    if wire.contains(PacketFlags::KEEPALIVE) { flags.push("keepalive"); }
+    if wire.contains(PacketFlags::KEEPALIVE_ACK) { flags.push("keepalive_ack"); }
+    if wire.contains(PacketFlags::WINDOW_UPDATE) { flags.push("window_update"); }
     if !t.events.empty() { flags.push("event_set"); }
     if changed(t) { flags.push("state_update"); }
+    if wire.contains(PacketFlags::DUP_ACK) { flags.push("dup_ack"); }
     if t.packet.is_some() && t.flow.session.ack_unseen { flags.push("ack_unseen_data"); }
     if t.packet.is_some() && t.flow.session.reused { flags.push("tcp_session_reuse"); }
+    if wire.contains(PacketFlags::ZERO_PROBE) { flags.push("zero_window_probe"); }
+    if wire.contains(PacketFlags::ZERO_PROBE_ACK) { flags.push("zero_window_probe_ack"); }
     let mut packet = json!({"flags": flags});
     let (seq, ack, win, bits, reserved, urgent) = if let Some(p) = t.packet {
         let h = p.header;
