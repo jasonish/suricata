@@ -307,6 +307,14 @@ pub struct Transaction<'a> {
 }
 
 #[derive(Clone, Copy)]
+pub enum DropTransaction {
+    Matched(usize),
+    // Save the ordinal when this signature matched. Later signatures
+    // on the same packet may exhaust the logger's per-transaction limit.
+    Packet { id: u64, ordinal: u16 },
+}
+
+#[derive(Clone, Copy)]
 pub struct DropEvent<'a> {
     pub timestamp_carry: bool,
     pub reject: Option<crate::verdict::Reject>,
@@ -316,7 +324,7 @@ pub struct DropEvent<'a> {
     pub tracked: Option<(&'a Flow, bool)>,
     pub rule: Option<&'a Rule>,
     pub first: bool,
-    pub tx: Option<usize>,
+    pub tx: Option<DropTransaction>,
     pub reason: Option<&'static str>,
 }
 
@@ -502,6 +510,7 @@ pub trait Sink {
 #[derive(Clone, Copy, PartialEq)]
 enum AlertSource {
     Rendered,
+    Silent,
     Packet,
     Dns,
     Raw,
@@ -734,6 +743,7 @@ pub struct AlertQueue {
     pub(crate) datagram: Option<DatagramTx>,
     limit: usize,
     items: Vec<QueuedAlert>,
+    silent: Vec<QueuedAlert>,
     overflow: u64,
     pub one_direction_http: Option<bool>,
     pub http_anomalies: Vec<(usize, bool, &'static str)>,
@@ -749,7 +759,7 @@ pub struct AlertQueue {
 
 impl AlertQueue {
     pub fn new(limit: usize) -> Self {
-        Self { datagram: None, limit, items: Vec::new(), overflow: 0, one_direction_http: None, http_anomalies: Vec::new(), http_transactions: Vec::new(), log_tls: false, files: Vec::new(), app_drop: None, app_pass: None, passive_drop: false, dns_logs: Vec::new(), host_updates: Vec::new() }
+        Self { datagram: None, limit, items: Vec::new(), silent: Vec::new(), overflow: 0, one_direction_http: None, http_anomalies: Vec::new(), http_transactions: Vec::new(), log_tls: false, files: Vec::new(), app_drop: None, app_pass: None, passive_drop: false, dns_logs: Vec::new(), host_updates: Vec::new() }
     }
 
     fn emit_app_logs(&mut self, flow: &mut Flow, rules: &[Rule], output: &mut impl Sink, counts: &mut Stats) -> io::Result<()> {
@@ -814,6 +824,18 @@ impl AlertQueue {
 
     pub fn tls(&mut self, rank: usize, dir: usize, blocked: bool, stats: &mut Stats) {
         self.insert(QueuedAlert { rank, blocked, source: AlertSource::Tls(dir) }, stats);
+    }
+
+    pub(crate) fn silent(&mut self, rank: usize) {
+        self.silent.push(QueuedAlert { rank, blocked: false, source: AlertSource::Silent });
+    }
+
+    // A silent match can consume a transaction metadata slot. Order
+    // these after applying the alert limit, without charging the queue.
+    fn include_silent(&mut self) {
+        if self.silent.is_empty() { return }
+        self.items.append(&mut self.silent);
+        self.items.sort_by_key(|item| item.rank);
     }
 
     pub fn raw(&mut self, rank: usize, stats: &mut Stats) {
@@ -1207,7 +1229,11 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         // Apply the payload mask to the timeout packet as on the wire.
         flow.skip_payload |= !replay.inspect_encrypted &&
             flow.tls.as_ref().is_some_and(|s| s.sides.iter().any(|side| side.data));
-        let first = raw.finish(&mut flow, selected, counts, output)?;
+        let raw_guess = replay.guess_tx && !protocol_packets;
+        if raw_guess && selected.packet_app(Application::Pgsql) && (raw.pending(0) || raw.pending(1)) {
+            crate::pgsql::drain(&mut flow, counts);
+        }
+        let first = raw.finish(&mut flow, selected, counts, output, raw_guess)?;
         if first == Some(1) && timeout_packets[0] && output.pcap_log().is_some() {
             // The request timeout already ran before the response
             // raised its alert. Retire its acknowledged segments and
@@ -1292,7 +1318,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     }
     if !reassembly_drop {
         crate::mqtt::finish(&mut flow, selected, counts, output)?;
-        crate::pgsql::drain(&mut flow);
+        crate::pgsql::drain(&mut flow, counts);
         crate::rdp::finish(&mut flow, rules, counts, output)?;
         crate::rfb::finish(&mut flow, rules, counts, output)?;
         crate::dcerpc::finish(&mut flow, rules, counts, output)?;
@@ -2219,6 +2245,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             alerts.passive_drop = false;
             alerts.dns_logs.clear();
             alerts.datagram = None;
+            alerts.silent.clear();
             alerts.host_updates.clear();
             use crate::rules::StreamEvents;
             let mut script_results = Vec::new();
@@ -3233,13 +3260,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if let Some(segment) = after_frames {
                     inspected = crate::stream::inspect(flow, segment, &replay, selected, &mut counts, output, &mut alerts)?;
                 }
-                if valid_transport && !flow.skip_payload && packet.proto == Protocol::Tcp {
-                    let trigger = wire.trigger(packet.payload);
-                    crate::stream::deliver(flow, *reverse, trigger, selected, &mut counts, output, &mut alerts)?;
-                }
-                if valid_transport && packet.proto == Protocol::Tcp {
-                    crate::stream::payload_mask(flow, *reverse, &packet, replay.inspect_encrypted);
-                }
                 // Only a rejected TCP segment can trigger inspection of
                 // transactions parsed earlier in the opposite direction.
                 // An ICMP error can reference this flow without carrying
@@ -3388,6 +3408,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
                 crate::app_proto::update(flow, &app_packet, *reverse, &replay, depth);
+                // The bytes exposed on this delivery can identify the
+                // application for a raw signature on the same packet.
+                if valid_transport && !flow.skip_payload && packet.proto == Protocol::Tcp {
+                    let trigger = wire.trigger(app_packet.payload);
+                    crate::stream::deliver(flow, *reverse, trigger, selected, &mut counts, output, &mut alerts)?;
+                }
+                if valid_transport && packet.proto == Protocol::Tcp {
+                    crate::stream::payload_mask(flow, *reverse, &app_packet, replay.inspect_encrypted);
+                }
                 if replay.guess_tx && packet.proto == Protocol::Tcp ||
                         packet.proto == Protocol::Udp && (flow.nfs.is_some() && selected.packet_app(Application::Nfs) ||
                             flow.enip.is_some() && selected.packet_app(Application::Enip)) {
@@ -3645,6 +3674,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if let Some((flow, _)) = &mut tracked { flow.alerted = true; }
                     alerts.push(index, blocked, None, &mut counts);
                 }
+                if rule.noalert && rule.packet_protocol().is_some() {
+                    alerts.silent(index);
+                }
                 if blocked && drop_rule.is_none() {
                     drop_rule = Some(rule);
                     if matches!(decision, Decision::Override(_)) { reason = Some("threshold detection_filter"); }
@@ -3696,9 +3728,36 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 order
             });
+            let mut drop_tx = alerts.app_drop.and_then(|(_, id)| id).map(DropTransaction::Matched);
+            alerts.include_silent();
             for QueuedAlert { rank: index, blocked, source } in alerts.items.drain(..) {
                 if source == AlertSource::Rendered { continue }
                 let rule = &rules[index];
+                let protocol = rule.packet_protocol();
+                let mut datagram = None;
+                if matches!(source, AlertSource::Packet | AlertSource::Raw | AlertSource::Silent) {
+                    let guess = replay.guess_tx || packet.proto == Protocol::Udp &&
+                        matches!(protocol, Some(Application::Nfs | Application::Enip));
+                    if guess && (source == AlertSource::Packet || protocol.is_some()) {
+                        if let Some((flow, _)) = &mut tracked { flow.record_packet_guess(); }
+                    }
+                    if packet.proto == Protocol::Udp && alerts.datagram.is_none() {
+                        if let [(id, msg, _)] = alerts.dns_logs.as_slice() {
+                            if protocol == Some(Application::dns(msg.kind)) {
+                                alerts.datagram = Some(msg.packet_tx(*id));
+                            }
+                        }
+                    }
+                    datagram = alerts.datagram.as_mut().filter(|tx| protocol == Some(tx.app)).map(|tx| {
+                        tx.alerts = tx.alerts.saturating_add(1);
+                        &*tx
+                    });
+                    if protocol.is_some() && drop_tx.is_none() && drop_rule.is_some_and(|r| r.rank == index) {
+                        drop_tx = datagram.map(|tx| DropTransaction::Packet { id: tx.id, ordinal: tx.alerts })
+                            .or_else(|| tracked.as_ref().and_then(|(flow, _)| flow.packet_drop_tx()));
+                    }
+                    if source == AlertSource::Silent { continue }
+                }
                 if let AlertSource::Tls(dir) = source {
                     if let Some((flow, _)) = &tracked {
                         if let Some(state) = &flow.tls {
@@ -3714,15 +3773,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if let Some(http) = &mut flow.http {
                             http.record_guess(Some(*reverse));
                         }
-                        let trigger = wire.trigger(packet.payload);
+                        let mut trigger = wire.trigger(packet.payload);
+                        trigger.transaction = datagram;
                         output.raw(flow, rule, *reverse, Some(trigger))?;
                     }
                     continue
                 }
                 if source == AlertSource::Packet {
-                    if replay.guess_tx || matches!(rule.packet_protocol(), Some(Application::Nfs | Application::Enip)) && packet.proto == Protocol::Udp {
-                        if let Some((flow, _)) = &mut tracked { flow.record_packet_guess(); }
-                    }
                     if let Some(state) = tracked.as_mut().and_then(|(flow, _)| flow.http.as_mut()) {
                         state.record_guess(None);
                     }
@@ -3750,23 +3807,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // its transaction and packet matches in signature order.
                     let dns = alerts.dns_logs.first().filter(|_| source == AlertSource::Dns)
                         .map(|(id, message, _)| (*id, message));
-                    // UDP retains its message even when transaction
-                    // logging is suppressed. Build packet metadata once
-                    // on the first matching signature, sharing its count
-                    // with the other packet alerts for this transaction.
-                    let protocol = rule.packet_protocol();
-                    if packet.proto == Protocol::Udp && alerts.datagram.is_none() {
-                        if let [(id, msg, _)] = alerts.dns_logs.as_slice() {
-                            if protocol == Some(Application::dns(msg.kind)) {
-                                alerts.datagram = Some(msg.packet_tx(*id));
-                            }
-                        }
-                    }
-                    let datagram = alerts.datagram.as_mut().filter(|tx| protocol == Some(tx.app));
-                    let datagram = datagram.map(|tx| {
-                        tx.alerts = tx.alerts.saturating_add(1);
-                        &*tx
-                    });
                     output.alert(Alert { datagram, timestamp_carry: wire.ingress.timestamp_carry, reject, pre_flow: None, time, reassembled, frame, link, packet: &packet, number: counts.packets,
                         rule, tracked, dns, blocked, packet_vars: Some(&packet_vars) })?;
                 }
@@ -3848,7 +3888,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                     time, number: counts.packets, packet: &packet,
                     tracked: tracked.as_ref().map(|(f, r)| (&**f, *r)), rule: Some(rule), first: true,
-                    tx: alerts.app_drop.and_then(|(_, id)| id), reason,
+                    tx: drop_tx, reason,
                 })?;
                 if let Some((flow, _)) = &mut tracked {
                     if rule.header.ssh && rule.applies_to_flow() {
@@ -4180,6 +4220,20 @@ mod tests {
             assert!(queue.items[index + 1].source == AlertSource::Http(id, true));
         }
         assert!(queue.items[4].source == AlertSource::Packet);
+    }
+
+    #[test]
+    fn silent_metadata_positions_do_not_replace_visible_alerts() {
+        let mut queue = AlertQueue::new(1);
+        let mut stats = Stats::default();
+        queue.silent(3);
+        queue.raw(2, &mut stats);
+        queue.silent(1);
+        queue.include_silent();
+        assert_eq!(queue.items.iter().map(|item| item.rank).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(queue.items[1].source == AlertSource::Raw);
+        assert_eq!((stats.alerts, stats.overflow), (1, 0));
+        assert!(queue.silent.is_empty());
     }
 
     #[test]

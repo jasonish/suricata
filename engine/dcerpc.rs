@@ -269,6 +269,14 @@ impl Frame {
     }
 }
 
+// A passive ACK can log the call before the peer's final raw
+// inspection. Retain only what the alert logger can still use.
+pub(crate) struct Retired {
+    pub id: u64,
+    pub complete: [bool; 2],
+    pub metadata: Value,
+}
+
 #[derive(Default)]
 pub struct State {
     settings: Settings,
@@ -287,6 +295,8 @@ pub struct State {
     pub capture_payload: bool,
     pub http_response: bool,
     calls: VecDeque<Call>,
+    guess_tx: bool,
+    retired: Option<Box<Retired>>,
     incomplete_at_close: bool,
     inline: bool,
     contexts: Vec<Interface>,
@@ -297,9 +307,23 @@ pub struct State {
 }
 
 impl State {
-    pub fn guess(&self) -> Option<&Call> {
-        if self.calls.len() != 1 { return None }
-        self.calls.front()
+    pub(crate) fn guess(&self) -> Option<crate::packet_tx::Transaction<'_>> {
+        use crate::packet_tx::Transaction;
+        match self.calls.len() {
+            0 => self.retired.as_deref().map(Transaction::DcerpcRetired),
+            1 => self.calls.front().map(Transaction::Dcerpc),
+            _ => None,
+        }
+    }
+
+    fn retire(&mut self, index: usize, packet: bool) {
+        let tx = self.calls.remove(index).unwrap();
+        self.retained -= tx.retained();
+        if self.guess_tx && packet {
+            self.retired = Some(Box::new(Retired {
+                id: tx.id, complete: tx.complete, metadata: tx.metadata(),
+            }));
+        }
     }
 
     pub(crate) fn partial_first_request(&self) -> bool {
@@ -680,8 +704,7 @@ impl State {
                 if (self.stopped || flow.tcp_state == "closed") && tx.complete != [true; 2] {
                     self.incomplete_at_close = true;
                 }
-                self.retained -= tx.retained();
-                self.calls.remove(i);
+                self.retire(i, number.is_some());
             } else { i += 1; }
         }
         Ok(())
@@ -724,12 +747,13 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         }
         let stream_frames = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("dcerpc"));
         Box::new(State { settings: replay.dcerpc_settings, stopped: mode == crate::config::ParserMode::Detect,
-            log_frames: replay.log_frames, inline: replay.inline,
+            log_frames: replay.log_frames, inline: replay.inline, guess_tx: replay.guess_tx,
             stream_frames, frame_id: [u64::from(stream_frames); 2],
             enabled: ["hdr", "pdu", "data"].map(|k| replay.log_frames || rules.iter().any(|r| r.dcerpc_frame() == Some(k))),
             capture_frames: replay.log_frames || rules.iter().any(|r| r.dcerpc_frame().is_some()),
             capture_payload: rules.iter().any(Rule::dcerpc_payload), ..State::default() })
     });
+    state.retired = None;
     if state.stopped {
         flow.dcerpc = Some(state);
         return Ok(());
@@ -999,7 +1023,9 @@ mod tests {
         for data in [&first, &last] {
             assert_eq!(state.feed(0, data), data.len());
         }
-        let tx = state.guess().unwrap();
+        let Some(crate::packet_tx::Transaction::Dcerpc(tx)) = state.guess() else {
+            panic!("expected an active call");
+        };
         assert_eq!(tx.stub[0], b"abcdef");
         assert_eq!(tx.payload(0).unwrap(), [first, last].concat());
         let tx = &mut state.calls[0];
@@ -1008,6 +1034,24 @@ mod tests {
         tx.remember(0, b"suffix", &mut state.retained);
         assert!(tx.payload(0).is_none());
         assert_eq!(state.retained, 6);
+    }
+
+    #[test]
+    fn late_packet_guess_keeps_only_logged_call_metadata() {
+        let mut state = State { guess_tx: true, capture_payload: true, ..Default::default() };
+        let first = request(1, 3, b"abc");
+        assert_eq!(state.feed(0, &first), first.len());
+        let tx = &state.calls[0];
+        let expected = (tx.id, tx.complete, tx.metadata());
+        assert!(state.retained >= first.len());
+        state.retire(0, true);
+        assert_eq!(state.retained, 0);
+        let Some(crate::packet_tx::Transaction::DcerpcRetired(tx)) = state.guess() else {
+            panic!("expected a call summary");
+        };
+        assert_eq!((tx.id, tx.complete, &tx.metadata), (expected.0, expected.1, &expected.2));
+        state.retired = None;
+        assert!(state.guess().is_none());
     }
 
     #[test]

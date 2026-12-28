@@ -1489,7 +1489,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         flow.bypassed = true;
         counts.bypass_starts += 1;
         flow.tls = Some(state);
-        if let Some(mut raw) = flow.raw.take() { raw.finish(flow, rules, counts, output)?; }
+        if let Some(mut raw) = flow.raw.take() { raw.finish(flow, rules, counts, output, false)?; }
         state = flow.tls.take().unwrap();
         for d in 0..2 {
             state.inspect(flow, d, None, rules, counts, output, hosts)?;

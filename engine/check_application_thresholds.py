@@ -35,10 +35,12 @@ FILTERS = {
 }
 
 
-def compare_rules(reference, native, folder, capture, proto, text, directives):
+def compare_rules(reference, native, folder, capture, proto, text, directives, *, limit=None):
     name = folder.name
     folder.mkdir()
     settings = CONFIG.replace("VERDICT", "yes")
+    if limit is not None:
+        settings += f"detect: {{guess-applayer-tx: yes, stream-tx-log-limit: {limit}}}\n"
     if proto == "enip":
         settings = settings.replace("new: 500, closed: 500",
             "new: 410000000, established: 410000000, closed: 410000000")

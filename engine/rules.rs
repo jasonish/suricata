@@ -2571,21 +2571,24 @@ impl Rule {
             rule.conditions.iter().any(|c| matches!(c, Condition::Size(_))));
         let ssh_payload = rule.header.ssh && rule.ssh_frame.is_none() &&
             rule.frame_filter.is_none() && firewall_request.is_none();
-        rule.app_payload = (ssh_payload || rule.header.ftp || rule.header.transfer || rule.header.smtp ||
-            rule.header.smb || rule.header.tls || http_packet) && !rule.header.dcerpc &&
-            !rule.ftp_bounce && rule.ftp_command.is_none() && rule.smb_event.is_none() &&
+        let raw = !rule.ftp_bounce && rule.ftp_command.is_none() && rule.smb_event.is_none() &&
             rule.smb_version.is_none() && rule.smtp_frame.is_none() && rule.tls_frame.is_none() &&
             !rule.tls_store && !rule.filestore && rule.app_phase.is_none() && rule.script.is_none() &&
             rule.tx_required.is_empty() && rule.tx_set.is_empty() &&
             rule.conditions.iter().any(|c| matches!(c, Condition::Content(_))) &&
             rule.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_) |
                 Condition::Size(_) | Condition::Content(Content { buffer: Buffer::Payload, .. })));
+        rule.app_payload = raw && (ssh_payload || rule.header.ftp || rule.header.transfer ||
+            rule.header.smtp || rule.header.smb || rule.header.tls || http_packet) && !rule.header.dcerpc;
+        // Firewall application hooks carry the phase separately from
+        // the rule body, even for hooks with no additional predicates.
+        if firewall_request.is_none() && !rule.app_payload {
+            rule.select_packet_protocol(vars, raw);
+            rule.app_payload = raw && rule.packet_app.is_some();
+        }
         if rule.app_payload {
             ensure!(rule.reject.is_none(), "unsupported raw application action");
         }
-        // Firewall application hooks carry the phase separately from
-        // the rule body, even for hooks with no additional predicates.
-        if firewall_request.is_none() { rule.select_packet_protocol(vars); }
         if rule.header.tftp {
             ensure!(rule.reject.is_none(),
                 "unsupported TFTP action");
@@ -3030,7 +3033,7 @@ impl Rule {
     pub fn packet_flow_action(&self, stream: bool) -> bool {
         // A protocol header with wire-only predicates is still a
         // packet signature, even after detection selects its parser.
-        if self.tls_packet() || self.packet_app.is_some() || self.protocol_only() {
+        if self.tls_packet() || (self.packet_app.is_some() && !self.app_payload) || self.protocol_only() {
             return self.scope.unwrap_or_else(|| self.protocol_timeout())
         }
         // A packet/stream signature can match the SYN payload before a
@@ -3364,10 +3367,10 @@ impl Rule {
         self.header.dns.is_some() && self.app_phase.is_none()
     }
 
-    // Keep the protocol as a packet predicate instead of registering the
-    // signature with a transaction parser as well. Header endpoints and
-    // transport constraints still apply in the ordinary packet matcher.
-    fn select_packet_protocol(&mut self, vars: &BTreeMap<String, String>) {
+    // A protocol can qualify either a packet predicate or unmodified
+    // payload. Remove the transaction selector once it has become a
+    // detection predicate. Endpoint and transport checks still apply.
+    fn select_packet_protocol(&mut self, vars: &BTreeMap<String, String>, raw: bool) {
         use crate::app_proto::App;
         if self.header.paired || self.app_phase.is_some() || self.reject.is_some() ||
                 self.script.is_some() || self.frame_filter.is_some() || self.ftp_command.is_some() ||
@@ -3375,7 +3378,7 @@ impl Rule {
                 self.ssh_frame.is_some() || self.nfs_frame.is_some() || self.smtp_frame.is_some() ||
                 self.dns_frame || self.frame.is_some() || self.filestore || self.magic_file.is_some() || self.disable_tx_log ||
                 self.bypass || !self.tx_required.is_empty() || !self.tx_set.is_empty() ||
-                !self.hosts.is_empty() || !self.conditions.iter().all(Condition::packet_test) {
+                !self.hosts.is_empty() || (!raw && !self.conditions.iter().all(Condition::packet_test)) {
             return
         }
         let h = &mut self.header;
@@ -3632,6 +3635,7 @@ impl Rule {
     }
 
     fn payload_protocol_matches(&self, flow: &crate::flow::Flow) -> bool {
+        if self.packet_app.is_some() { return self.packet_protocol_matches(flow) }
         (!self.header.http || (self.header.http_version != Some(2) && flow.http.as_ref().is_some_and(|h| h.detected())) ||
             (self.header.http_version != Some(1) && flow.http2.is_some())) &&
             (!self.header.ftp || flow.ftp.is_some()) &&
@@ -3668,7 +3672,7 @@ impl Rule {
         if !self.header.sizes.is_empty() && !self.stream_only() { return None }
         if self.smtp_frame.is_some() || self.header.pgsql || self.header.dcerpc { return None }
         if self.app_payload {
-            if self.header.stream == Some(false) || self.conditions.iter().any(|c|
+            if self.header.proto == Some(Protocol::Udp) || self.header.stream == Some(false) || self.conditions.iter().any(|c|
                     matches!(c, Condition::Size(_) | Condition::Established(false))) { return None }
             let mut width = None;
             for condition in &self.conditions {

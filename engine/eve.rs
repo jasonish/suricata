@@ -1102,6 +1102,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             }
             Transaction::Mqtt(tx) => event["mqtt"] = tx.value(self.mqtt_passwords, 1024)?,
             Transaction::Dcerpc(tx) => event["dcerpc"] = tx.metadata(),
+            Transaction::DcerpcRetired(tx) => event["dcerpc"] = tx.metadata.clone(),
             Transaction::Smb(tx) => smb_metadata(event, tx),
             Transaction::Ldap(tx) => {
                 let item = crate::ldap::Event { flow, tx, reverse: false, number: None, frame: None, rule: None };
@@ -1116,6 +1117,20 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         let data = tx.bytes(crate::websocket::Part::Payload);
         if alert && self.websocket_text { event["websocket"]["payload_printable"] = json!(String::from_utf8_lossy(data)); }
         if alert && self.websocket_base64 { event["websocket"]["payload_base64"] = json!(STANDARD.encode(data)); }
+    }
+
+    // Both packet and raw stream matches can refer to a single
+    // message. A TCP association is a guess, UDP has a direct ID.
+    fn message_transaction(&self, event: &mut Value, proto: Protocol, tx: Option<&crate::driver::DatagramTx>) {
+        if let Some(tx) = tx.filter(|tx| tx.alerts <= u16::from(self.guess_limit) &&
+                (proto == Protocol::Udp || self.guess_tx)) {
+            event["tx_id"] = json!(tx.id);
+            if proto == Protocol::Tcp { event["tx_guessed"] = json!(true); }
+            if self.metadata && !tx.log.is_null() {
+                let name = if tx.app == crate::app_proto::App::Dht { "bittorrent_dht" } else { tx.app.name() };
+                event[name] = tx.log.clone();
+            }
+        }
     }
 
     // DNS comes last in the packet application fields. Keep the records
@@ -1194,15 +1209,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 flow.detection.metadata(event);
             }
         }
-        if let Some(tx) = alert.datagram.filter(|tx| tx.alerts <= u16::from(self.guess_limit) &&
-                (p.proto == Protocol::Udp || self.guess_tx)) {
-            event["tx_id"] = json!(tx.id);
-            if p.proto == Protocol::Tcp { event["tx_guessed"] = json!(true); }
-            if self.metadata && !tx.log.is_null() {
-                let name = if tx.app == crate::app_proto::App::Dht { "bittorrent_dht" } else { tx.app.name() };
-                event[name] = tx.log.clone();
-            }
-        }
+        self.message_transaction(event, p.proto, alert.datagram);
         if let Some((id, message)) = dns {
             event["app_proto"] = json!(message.kind.name());
             event["tx_id"] = json!(id);
@@ -2737,6 +2744,10 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 self.guessed_tls(&mut event, flow, state, reverse);
             }
         }
+        if number.is_some() && rule.packet_protocol().is_some() && self.guess_tx {
+            self.guessed_transaction(&mut event, flow, reverse, rule, number)?;
+            self.message_transaction(&mut event, flow.proto, trigger.and_then(|t| t.transaction));
+        }
         if number.is_none() && (rule.packet_protocol().is_some() ||
                 rule.protocol_only() && (!flow.protocol_switching || flow.websocket.is_some() ||
                     flow.http.is_some() || flow.connect_guess().is_some())) {
@@ -3522,8 +3533,17 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if let Some(rule) = drop.rule.filter(|_| self.drop_alerts) {
             event["alert"] = signature(rule, true, &event);
             rule.packet_context(p, &mut event);
-            if let Some(id) = drop.tx {
-                event["tx_id"] = json!(id);
+            if let Some(tx) = drop.tx {
+                use crate::driver::DropTransaction;
+                match tx {
+                    DropTransaction::Matched(id) => event["tx_id"] = json!(id),
+                    DropTransaction::Packet { id, ordinal } => {
+                        if ordinal <= u16::from(self.guess_limit) && (p.proto == Protocol::Udp || self.guess_tx) {
+                            event["tx_id"] = json!(id);
+                            if p.proto == Protocol::Tcp { event["tx_guessed"] = json!(true); }
+                        }
+                    }
+                }
             } else if self.guess_tx && !rule.noalert && drop.tracked.is_some_and(|(flow, _)|
                 flow.tls.as_ref().is_some_and(|state| (1..=u16::from(self.guess_limit)).contains(&state.packet_alerts))) {
                 event["tx_id"] = json!(0);

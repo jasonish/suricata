@@ -204,18 +204,27 @@ mod tests {
 
     #[test]
     fn inline_history_and_current_pdu_are_searched_separately() {
-        let rules = ["", "frame:dns.pdu;"].into_iter()
-            .flat_map(|prefix| (0..8).map(move |n| (prefix, n))).enumerate().map(|(rank, (prefix, n))|
-                Rule::parse(&format!(r#"alert dns any any -> any any ({prefix} content:"item{n}"; sid:{};)"#,
+        let rules = [("", ""), ("frame:dns.pdu;", ""), ("", "dns.query; bsize:>0;")].into_iter()
+            .flat_map(|(prefix, suffix)| (0..8).map(move |n| (prefix, suffix, n))).enumerate()
+            .map(|(rank, (prefix, suffix, n))|
+                Rule::parse(&format!(r#"alert dns any any -> any any ({prefix} content:"item{n}"; {suffix} sid:{};)"#,
                     rank + 1)).unwrap()).collect();
         let compiled = Compiled::new(rules);
         let mut msg = queries();
         msg.bytes = b"item4".to_vec();
         let mut scratch = Vec::new();
-        let mut ranks = |history: &[u8]| compiled.select(None).dns(&msg, history, &mut scratch)
-            .map(|(i, _)| i).collect::<Vec<_>>();
-        assert_eq!(ranks(&[]), [4, 12]);
-        assert_eq!(ranks(b"item3 item4"), [3, 4, 12]);
+        let selected = compiled.select(None);
+        let mut ranks = |history: &[u8]| {
+            // Raw content uses the stream prefilter. Mixed payload and
+            // DNS predicates still search the history in the DNS index.
+            let data = if history.is_empty() { &msg.bytes[..] } else { history };
+            let mut hits = selected.stream_candidates(data, 53, false, true, &mut scratch)
+                .map(|(i, _)| i).collect::<Vec<_>>();
+            hits.extend(selected.dns(&msg, history, &mut scratch).map(|(i, _)| i));
+            hits
+        };
+        assert_eq!(ranks(&[]), [4, 12, 20]);
+        assert_eq!(ranks(b"item3 item4"), [3, 4, 12, 19, 20]);
         assert_eq!(ranks(b"em4"), [12]);
     }
 

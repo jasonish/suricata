@@ -500,7 +500,7 @@ impl Decision<'_> {
             let first = self.policy.scope == Scope::Flow && !std::mem::replace(&mut flow.drop_logged[usize::from(reverse)], true);
             output.dropped(DropEvent { timestamp_carry: flow.end_carry, reject: None, time: flow.end, number: counts.packets, packet,
                 tracked: Some((flow, reverse)), rule: self.policy.alert.then_some(self.rule),
-                first: first || !self.default, tx: self.tx, reason: Some(reason) })?;
+                first: first || !self.default, tx: self.tx.map(crate::driver::DropTransaction::Matched), reason: Some(reason) })?;
         }
         Ok(blocked)
     }

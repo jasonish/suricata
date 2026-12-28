@@ -11,6 +11,7 @@ pub(crate) enum Transaction<'a> {
     Pgsql(&'a crate::pgsql::PgsqlTransaction),
     Mqtt(&'a crate::mqtt::Transaction),
     Dcerpc(&'a crate::dcerpc::Call),
+    DcerpcRetired(&'a crate::dcerpc::Retired),
     Smb(&'a serde_json::Value),
     Ldap(&'a crate::ldap::Transaction),
     Nfs(&'a crate::nfs::Transaction),
@@ -37,6 +38,7 @@ impl Transaction<'_> {
             Self::Pgsql(tx) => tx.tx_id - 1,
             Self::Mqtt(tx) => tx.id,
             Self::Dcerpc(tx) => tx.id,
+            Self::DcerpcRetired(tx) => tx.id,
             Self::Smb(tx) => tx["id"].as_u64().unwrap() - 1,
             Self::Ldap(tx) => tx.id as u64,
             Self::Nfs(tx) => tx.id - 1,
@@ -181,7 +183,7 @@ impl Flow {
             }
             App::Pgsql => Transaction::Pgsql(self.pgsql.as_ref()?.guess()?),
             App::Mqtt => Transaction::Mqtt(self.mqtt.as_ref()?.guess()?),
-            App::Dcerpc => Transaction::Dcerpc(self.dcerpc.as_ref()?.guess()?),
+            App::Dcerpc => self.dcerpc.as_ref()?.guess()?,
             App::Smb => Transaction::Smb(self.smb.as_ref()?.guess()?),
             App::Imap => Transaction::Imap(self.imap.as_ref()?.guess(self.packet_guess.as_ref()?.packet?)?),
             App::Pop3 => Transaction::Pop3(self.pop3.as_ref()?.guess(self.packet_guess.as_ref()?.packet?)?),
@@ -286,6 +288,7 @@ impl Flow {
             Some(Transaction::Pgsql(tx)) => tx.complete(dir),
             Some(Transaction::Smb(tx)) => tx[if dir == 0 { "request_done" } else { "response_done" }] == true,
             Some(Transaction::Dcerpc(tx)) => tx.complete[dir],
+            Some(Transaction::DcerpcRetired(tx)) => tx.complete[dir],
             _ => true,
         };
         let cursor = self.packet_guess.get_or_insert_with(Default::default);
@@ -315,6 +318,13 @@ impl Flow {
                     Self::directional_guess(cursor.app) && !cursor.eligible) { return }
             self.packet_guess.get_or_insert_with(Default::default).record(self.detection.current(), id);
         }
+    }
+
+    pub(crate) fn packet_drop_tx(&self) -> Option<crate::driver::DropTransaction> {
+        let tx = self.guessed(u8::MAX)?;
+        Some(crate::driver::DropTransaction::Packet {
+            id: tx.id(), ordinal: self.packet_guess.as_ref()?.used,
+        })
     }
 
     pub(crate) fn guessed(&self, limit: u8) -> Option<Transaction<'_>> {

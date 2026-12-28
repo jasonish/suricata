@@ -2901,6 +2901,16 @@ expectation alone does not authorize a match. In passive mode a later
 ACK can be the first packet to establish the application protocol.
 Both scripts run passive and simulated IPS replays.
 
+Run `engine/check_protocol_payloads.py` with the same two arguments.
+It checks 26 application fixtures with stream and packet content,
+rate overrides, packet and flow actions, and a companion rule. The
+comparison includes ordered EVE alerts, drops, transaction ownership
+and detection and IPS counters. Repeat with transaction guessing on
+and limits of 0, 1 and 4. The limit follows the transaction. A silent
+match can consume a metadata slot without displacing a visible alert
+from the packet queue. A drop record uses the slot of the rule which
+selected the verdict.
+
 ACKs advance the opposite stream in passive mode. Parsers notify raw
 inspection after a complete message, subject to protocol-specific rules
 for partial records, frame type and upgrades. A protocol transition can

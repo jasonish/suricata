@@ -921,12 +921,13 @@ impl Flow {
 #[derive(Clone, Copy)]
 pub struct Trigger<'a> {
     pub number: u64,
+    pub(crate) transaction: Option<&'a crate::driver::DatagramTx>,
     pub wire: Option<crate::decoder_events::Wire<'a>>,
     pub payload: &'a [u8],
 }
 
 impl From<u64> for Trigger<'_> {
-    fn from(number: u64) -> Self { Self { number, wire: None, payload: &[] } }
+    fn from(number: u64) -> Self { Self { number, transaction: None, wire: None, payload: &[] } }
 }
 
 // Only matches overlapping the new range can alert. Bytes on either
@@ -1027,7 +1028,12 @@ impl RawView<'_> {
                 rule.vars.apply(&mut flow.vars);
                 // Even a suppressed drop affects the packet. A pass
                 // can be silent and still stop later signatures.
-                if !rule.application_action(None, flow, counts, decision) || rule.noalert { continue }
+                let report = rule.application_action(None, flow, counts, decision);
+                if rule.noalert && rule.packet_protocol().is_some() {
+                    if let Some(queue) = alerts.as_deref_mut() { queue.silent(index); }
+                    else if flow.packet_guess.is_some() { flow.record_packet_guess(); }
+                }
+                if !report || rule.noalert { continue }
                 flow.alerted = true;
                 flow.bypass_pending |= number.is_some() && rule.bypass;
                 if number.is_some() && !rule.tags.is_empty() { flow.pending_tags.push(index); }
@@ -1038,6 +1044,9 @@ impl RawView<'_> {
                     continue
                 }
                 counts.alerts += 1;
+                if rule.packet_protocol().is_some() && flow.packet_guess.is_some() {
+                    flow.record_packet_guess();
+                }
                 if let Some(http) = &mut flow.http {
                     http.record_guess(Some(dir == 1));
                 }
@@ -1372,17 +1381,29 @@ impl Inspection {
 
     /// Return the direction of the first alert on a synthetic packet.
     pub fn finish(&mut self, flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats,
-                  output: &mut impl Sink) -> io::Result<Option<usize>> {
+                  output: &mut impl Sink, guess: bool) -> io::Result<Option<usize>> {
         if flow.midstream.is_none() && !flow.session.asynchronous &&
                 (flow.tcp_state == "syn_sent" || !self.syn.iter().all(Option::is_some)) { return Ok(None) }
         let mut first = None;
         for dir in 0..2 {
+            // Each direction has its own timeout packet. A packet-scoped
+            // pass on the first must not hide matches on the second.
+            if dir == 1 && flow.action.is_none() && !flow.passive_drop {
+                flow.packet_action = None;
+            }
             let alerted = flow.alerted;
             self.sides[dir].ack = None;
             if output.streaming(false) { self.sides[dir].log(flow, dir == 1, false, output)?; }
             if !flow.skip_payload {
                 if self.pending(dir) && flow.tls.is_some() {
                     crate::tls::drain(flow, dir, rules, counts);
+                }
+                if guess && self.pending(dir) && rules.packet_app(flow.detection.current()) {
+                    // The final bytes can complete a message for the
+                    // timeout alert even without a protocol-only rule.
+                    crate::websocket::drain(flow, dir, counts);
+                    flow.packet_guess.get_or_insert_with(Default::default);
+                    flow.prepare_packet_guess(dir, true);
                 }
                 self.inspect(flow, dir, None, rules, counts, output, None)?;
             }
@@ -1442,8 +1463,10 @@ pub struct Segment<'a> {
 // Other TCP parsers expose the consumed prefix directly on the stream.
 pub(crate) fn payload_progress(flow: &mut Flow, reverse: bool, log_frames: bool) {
     let dir = usize::from(reverse);
+    // PostgreSQL releases consumed messages on a raw flush. Keeping
+    // the whole prefix here would repeat earlier messages in EVE.
     if flow.http.is_some() || flow.smtp.is_some() ||
-            flow.raw.as_ref().is_some_and(|raw| raw.raw_group[dir]) { return }
+            flow.pgsql.is_none() && flow.raw.as_ref().is_some_and(|raw| raw.raw_group[dir]) { return }
     let Some(history) = &mut flow.payloads else { return };
     let Some(stream) = &flow.streams[dir] else { return };
     // TLS application records and SMB files can consume part of a
@@ -1498,7 +1521,7 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
             return Ok(!replay.raw_enabled && flags & 6 == 0)
         }
     }
-    let trigger = Some(Trigger { number: wire.number, wire: Some(wire), payload: packet.payload });
+    let trigger = Some(wire.trigger(packet.payload));
     let ips = counts.ips;
     let start = |flow: &Flow| {
         let mut raw = Box::new(Inspection::new(replay.budget, replay.inline, replay.chunk));
@@ -1515,7 +1538,7 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
     if flags & 2 != 0 {
         let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
         if raw.syn[dir].is_some_and(|old| old != seq) {
-            raw.finish(flow, rules, counts, output)?;
+            raw.finish(flow, rules, counts, output, false)?;
             raw = start(flow);
         }
         raw.syn[dir] = Some(seq);

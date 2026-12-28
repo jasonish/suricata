@@ -19,7 +19,7 @@ pub struct Wire<'a> {
 
 impl<'a> Wire<'a> {
     pub(crate) fn trigger(self, payload: &'a [u8]) -> crate::stream::Trigger<'a> {
-        crate::stream::Trigger { number: self.number, wire: Some(self), payload }
+        crate::stream::Trigger { number: self.number, transaction: None, wire: Some(self), payload }
     }
 }
 

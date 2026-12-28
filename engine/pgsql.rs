@@ -398,7 +398,13 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
     });
     let dir = usize::from(reverse);
     state.guess_tx = replay.guess_tx;
-    state.retired = None;
+    // A reply-side ACK can complete and log the final request. Keep
+    // that single transaction until the request side has had its own
+    // packet (possibly the timeout) to associate a raw alert with it.
+    if let Some(tx) = &mut state.retired {
+        if tx.inspected || tx.tx_id != state.tx_id { state.retired = None; }
+        else if dir == 0 { tx.inspected = true; }
+    }
     if !state.stopped && (!settings.detect_only || !state.detected) {
         let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
         stream.observe("pgsql", replay, rules);
@@ -467,12 +473,14 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, settings: Setting
     Ok(())
 }
 
-pub(crate) fn drain(flow: &mut Flow) {
+pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
     if let Some(mut state) = flow.pgsql.take().filter(|s| s.detected) {
         for dir in 0..2 {
             state.pending[dir].clear();
             state.replay(flow, dir, None, false, 0);
         }
+        counts.pgsql_tx += state.tx_id.saturating_sub(flow.transactions);
+        flow.transactions = state.tx_id;
         flow.pgsql = Some(state);
     }
 }

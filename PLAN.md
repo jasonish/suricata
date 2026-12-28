@@ -247,6 +247,14 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · Route raw protocol content through packet and stream inspection
+
+- v2714 applies packet and flow actions, rate overrides and transaction
+  metadata limits to ordinary content on identified protocols. A DCE/RPC
+  timeout can use a logged call summary after its buffers are released.
+  The new 1,872 comparisons passed, as did 1,306 selected SV cases.
+  v2715 adds a retirement unit test. All 5,151 unit tests and Clippy passed.
+
 ### 2026-12-27 · Separate SSH content from record frames
 
 - v2701 selects packet or raw stream inspection for ordinary SSH payload

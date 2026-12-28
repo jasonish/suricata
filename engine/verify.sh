@@ -126,6 +126,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_lua_settings.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_app_protocol.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_protocol_packets.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_protocol_payloads.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_sticky_buffers.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_record_lists.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_connect.py "$reference/src/suricata" target/debug/suricata

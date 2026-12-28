@@ -5325,3 +5325,22 @@ The SSH additions to check_stream_actions.py matched 228 comparisons,
 23 SSH SV cases passed, as did the application counters in 22 logs.
 Cargo passed 5,149 tests including a banner and frame routing check.
 Clippy passed with warnings denied.
+
+### Route raw protocol content through packet and stream inspection · 2026-12-27
+
+On Linux x86_64 against 1699232e2e and SV 4419875ec, the optimized
+v2714 replay matched 1,306 SV cases across 29 groups, with no failures
+or skips (`target/regroup2714.log`). The new check_protocol_payloads.py
+matched 54,886 records and 3,076 suppressed alerts in 1,872 comparisons
+(`target/act2714-protocol_payloads.log`). It covers 26 inputs, passive
+and simulated inline delivery, packet and stream selection, and limits
+on guessed transaction metadata including a silent drop. The repeated
+DCE/RPC case caught a missing association on the final timeout. Retain
+one call summary for that delivery, release the payload and count only
+the bytes still in use.
+
+The preceding v2710 checks matched 622 protocol packet replays, 454
+stream boundary replays, 588 stream logging comparisons and 1,184
+threshold comparisons (`target/reg2710-*.log`). v2715 extracted the
+retirement helper for a unit test. All 5,151 tests passed including
+4,366 in the engine. Clippy passed with warnings denied.
