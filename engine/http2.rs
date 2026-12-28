@@ -407,6 +407,7 @@ pub(crate) struct Transaction {
     pub sides: [Side; 2],
     pub origin: usize,
     pub next: [usize; 2],
+    pub policy_accepted: bool,
     pub bits: BTreeSet<String>,
     pub logged: bool,
     log_disabled: bool,
@@ -421,6 +422,11 @@ pub(crate) struct Transaction {
 }
 
 impl Transaction {
+    pub(crate) fn policy_ready(&self, dir: usize) -> bool {
+        (self.stream != 0 || self.origin == dir) &&
+            (!self.hook_seen[dir] || self.complete())
+    }
+
     pub fn dns(&self) -> Option<&crate::dns::Message> {
         self.sides[1].dns.as_deref().or(self.sides[0].dns.as_deref())
     }
@@ -495,6 +501,8 @@ pub(crate) struct State {
     log_cursor: usize,
     trailer_files: [bool; 2],
     protocol_log_pending: bool,
+    pub policy_cursor: [usize; 2],
+    policy_active: bool,
     pending: Option<Delivery>,
     flushed: [bool; 2],
     pub passive_drop: bool,
@@ -526,6 +534,20 @@ impl Event<'_> {
 }
 
 impl State {
+    // Skip the contiguous prefix of completed transactions after
+    // inspection. A later complete stream remains visible behind
+    // an open one until the earlier stream finishes.
+    pub(crate) fn advance_policy(&mut self, dir: usize) {
+        self.policy_active = true;
+        let mut id = self.policy_cursor[dir];
+        for (_, tx) in self.transactions.range(id..) {
+            id = tx.id;
+            if !tx.complete() { break }
+            id += 1;
+        }
+        self.policy_cursor[dir] = id;
+    }
+
     fn pending_trailers(&self, flow: &Flow, dir: usize) -> bool {
         if !self.trailer_files.contains(&true) { return false }
         // A trailing HEADERS closes the stream without sending an
@@ -542,6 +564,7 @@ impl State {
 
     pub(crate) fn unfinished(&self, flow: &Flow, dir: usize) -> bool {
         self.protocol_log_pending || self.pending_trailers(flow, dir) ||
+            self.policy_active && (self.policy_cursor[dir] < self.count || self.doh2 && self.tx_logging) ||
             self.transactions.values().any(|tx| !tx.complete() ||
             self.file_logging && (tx.pending_file(0) || tx.pending_file(1)) ||
             self.inline && tx.stream != 0 && crate::rules::FinalInspection::inline_close(
@@ -1340,10 +1363,21 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                 (state.inspect_direction[i] && (!s.frames.is_empty() || !s.events.is_empty() ||
                     (state.parser_error && tx.stream != 0)) && !tx.inspected[i]) ||
                 ((state.file_logging || state.inspect_direction[i]) && tx.pending_file(i))) ||
-            (tx.stream != 0 && tx.next.iter().any(|i| *i < 5) && replay.firewall) { return true }
+            replay.firewall && (if tx.stream == 0 {
+                tx.next[tx.origin] < 2
+            } else {
+                tx.next.iter().any(|i| *i < 5)
+            }) { return true }
         state.streams.remove(&tx.stream);
         false
     });
+    // Cleanup raises both inspection floors past retired streams.
+    // A completed later stream can retire first without moving those
+    // floors past a still pending transaction.
+    if state.policy_active {
+        let first = state.transactions.keys().next().copied().unwrap_or(state.count);
+        for id in &mut state.policy_cursor { *id = (*id).max(first); }
+    }
     let protocol = if state.doh2 { "doh2" } else { "http2" };
     if !state.decoders[dir].stopped {
         let share = flow.borrow_inline(replay, dir);

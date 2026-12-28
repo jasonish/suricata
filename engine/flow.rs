@@ -115,7 +115,7 @@ pub struct Flow {
     pub last_packet: u64,
     // Rule indices from stream and transaction alerts on the current packet.
     pub pending_tags: Vec<usize>,
-    alert_limit: u8,
+    pub(crate) alert_limit: u8,
     pub(crate) app_alerts: crate::hooks::Alerts,
     pub(crate) packet_guess: Option<Box<crate::packet_tx::Cursor>>,
     pub reassembled: bool,

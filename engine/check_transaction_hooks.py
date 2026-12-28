@@ -364,9 +364,9 @@ def progress_policies(programs, root, app, samples, states, options=()):
                     rule = f"{action} {app}:{states[i]} any any -> any any (alert; sid:{101 + i};)\n"
                     yield sample, (header + rule, default)
 
-    directory = root / app
+    directory = root / app.replace(":", "-")
     directory.mkdir()
-    parser = "ftp" if app == "ftp-data" else app
+    parser = "ftp" if app == "ftp-data" else app.partition(":")[0]
     check_profiles(programs, directory, cases(), app, options=(*options, "--set", f"app-layer.protocols.{parser}.enabled=yes"))
 
 
@@ -587,10 +587,67 @@ def dnp3(programs, root):
 
 
 
+def http2(programs, root):
+    samples = (
+        "http2-keywords/input.pcap", "http2-multi-headers/input.pcap",
+        "firewall/ruletype-firewall-245-lte-http2-request-body-segmented/input.pcap",
+        "http2-padded-continuation/input.pcap", "http2-push-promise-padding/control.pcap",
+        "http2-continuation/input.pcap",
+    )
+    dns = ("dns-over-http2/dns_over_https.pcap", "dns-over-http2-post/dns_over_https_POST.pcap")
+    stream = tuple(f"{side}_{state}" for side in ("request", "response")
+                   for state in ("started", "headers", "data", "closed", "complete"))
+    for sub, states in (("stream", stream), ("global", STATES)):
+        progress_policies(programs, root, f"http2:{sub}", samples, states)
+
+    # DoH2 retains the outer HTTP/2 parser and also exposes the
+    # DNS message on stream hooks, separately in each direction.
+    directory = root / "over-http2"
+    directory.mkdir()
+    for app, other in (("http2", "doh2"), ("doh2", "http2")):
+        for sub, states in (("stream", stream), ("global", STATES)):
+            progress_policies(programs, directory, f"{app}:{sub}", dns, states,
+                              options=("--set", f"app-layer.protocols.{other}.enabled=yes"))
+
+    default = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook"]\n'
+    header = "accept:hook ip:all any any -> any any (alert; sid:100;)\n"
+    hooks = [f"global:{s}" for s in STATES] + [f"stream:{s}" for s in stream]
+
+    def cases(limited):
+        # Connection and stream hooks can tie on progress. Vary
+        # declaration order and queue size on multiplexed streams.
+        for sample in samples[:2]:
+            for phases in ((0, 1), (2, 3), (0, 2), range(4), range(4, 14), range(14), ()):
+                for reverse in (False, True):
+                    source = header + "".join(
+                        f"accept:hook http2:{hooks[i]} any any -> any any (alert; sid:{101 + i};)\n"
+                        for i in sorted(phases, reverse=reverse))
+                    yield sample, (source, default.replace('hook"]', 'hook", "alert"]'))
+        if limited:
+            return
+        # Retiring later transactions must preserve any earlier
+        # pending stream, even after accepting a flow or transaction.
+        for phases in ((0,), (1,), (0, 2, 4, 9), (1, 8, 13), (1, 3, 8, 13), range(14)):
+            for scope in ("hook", "tx", "flow"):
+                source = header + "".join(
+                    f"accept:{scope} http2:{hooks[i]} any any -> any any (alert; sid:{101 + i};)\n"
+                    for i in phases)
+                yield samples[0], (source, default)
+
+    for limited in (False, True):
+        directory = root / ("http2-limit" if limited else "http2-order")
+        directory.mkdir()
+        options = ["--set", "app-layer.protocols.http2.enabled=yes"]
+        if limited:
+            options.extend(("--set", "packet-alert-max=3"))
+        check_profiles(programs, directory, cases(limited), directory.name, options=options)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    http2(programs, root)
     dnp3(programs, root)
     ssh(programs, root)
     upgrade_alerts(programs, root)

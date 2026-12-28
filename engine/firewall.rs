@@ -402,6 +402,8 @@ pub struct Counters {
     rejected: u64,
     discarded_alerts: u64,
     #[serde(skip)]
+    logged: u8,
+    #[serde(skip)]
     preempted: u64,
     drop_reason: BTreeMap<&'static str, u64>,
     #[serde(skip)]
@@ -664,6 +666,13 @@ impl Decision<'_> {
            output: &mut impl Sink, verdict_drop: bool) -> io::Result<()> {
         let blocked = self.policy.block;
         if self.policy.alert {
+            if !flow.firewall.stream_end {
+                if counts.firewall.logged >= flow.alert_limit {
+                    counts.firewall.discarded_alerts += 1;
+                    return Ok(())
+                }
+                counts.firewall.logged += 1;
+            }
             // A pre-stream packet drop leaves the alert on the packet
             // for the regular firewall detection pass. Both passes
             // account the queue, but the output stage runs once.
@@ -687,6 +696,7 @@ impl Decision<'_> {
                 }
                 else if flow.ssh.is_some() || packet.payload.starts_with(b"SSH-") { Some("ssh") }
                 else if flow.tls.is_some() { Some("tls") }
+                else if flow.http2.is_some() { Some("http2") }
                 else if flow.http.is_some() || flow.detection.expecting_websocket() { Some("http") }
                 else if !blocked && packet.proto == crate::decode::Protocol::Tcp {
                     if packet.payload.starts_with(&[22, 3]) { Some("tls") }
@@ -799,6 +809,7 @@ impl Counters {
         // statistics have one final verdict per wire packet.
         if self.frame.is_some_and(|(previous, _)| previous == number) { return }
         self.frame = Some((number, None));
+        self.logged = 0;
         if self.drop_reason.is_empty() {
             for name in ["rules", "flow_drop", "pre_stream_hook", "pre_flow_hook", "default_packet_policy", "default_app_policy"] {
                 self.drop_reason.insert(name, 0);
@@ -1595,7 +1606,7 @@ impl Firewall {
     pub fn application(&self, flow: &mut Flow, packet: &Packet, reverse: bool, counts: &mut Stats,
                        output: &mut impl Sink) -> io::Result<bool> {
         flow.firewall.http_td_limit = None;
-        if flow.firewall.accepted || flow.firewall.skip_app { return Ok(false) }
+        if (flow.firewall.accepted && flow.http2.is_none()) || flow.firewall.skip_app { return Ok(false) }
         if packet.payload.is_empty() && flow.state() != "closed" && !flow.firewall.timeout && !flow.protocol_switching { return Ok(false) }
         let dir = usize::from(reverse);
         // The wire packet still belongs to the HTTP response even
@@ -1627,29 +1638,51 @@ impl Firewall {
             }
             return Ok(false)
         }
-        if let Some(state) = &flow.http2 {
-            let ids = state.transactions.values().filter(|tx| tx.stream != 0 || tx.origin == dir)
+        if flow.http2.is_some() {
+            let eof = flow.state() == "closed" && packet.header.get(13).is_some_and(|flags| flags & 0x11 == 0x10);
+            if packet.payload.is_empty() && !eof { return Ok(false) }
+            let state = flow.http2.as_mut().unwrap();
+            let last = state.transactions.keys().next_back().copied();
+            let ids = state.transactions.range(state.policy_cursor[dir]..)
+                .map(|(_, tx)| tx).filter(|tx| tx.policy_ready(dir))
                 .map(|tx| (match (state.doh2, tx.stream == 0) {
                     (false, true) => Protocol::H2Global, (true, true) => Protocol::DohGlobal,
                     (false, false) => Protocol::H2Stream, (true, false) => Protocol::DohStream,
                 }, tx.id))
                 .collect::<Vec<_>>();
+            state.advance_policy(dir);
             // Drops take effect immediately. Accepted transactions compete in
             // rule order, with the newest tx winning ties for the same rule.
             let mut queue = Vec::new();
-            for target in ids {
-                self.transaction(flow, reverse, target, &mut queue);
-                if let Some(drop) = queue.last().filter(|d| d.1.policy.block) {
+            for (protocol, id) in ids {
+                let tx = &flow.http2.as_ref().unwrap().transactions[&id];
+                if flow.firewall.accepted || tx.policy_accepted {
+                    // Accepted traffic still runs the transaction
+                    // prefilter. A candidate can finish inspection
+                    // without applying its action a second time.
+                    let progress = tx.sides[dir].progress;
+                    let mut next = tx.next[dir];
+                    for entry in &self.entries {
+                        let Hook::App { protocol: proto, dir: side, index, .. } = entry.hook else { continue };
+                        if proto == protocol && dir == side && index >= next && index <= progress &&
+                                entry.rule.header.flow_matches(flow, reverse) {
+                            if progress + 1 == protocol.names(dir).len() { next = progress + 1; }
+                            else if index < progress { next = index + 1; }
+                        }
+                    }
+                    flow.http2.as_mut().unwrap().transactions.get_mut(&id).unwrap().next[dir] = next;
+                    continue
+                }
+                self.transaction(flow, reverse, (protocol, id), &mut queue);
+                if let Some(drop) = queue.last().filter(|d| d.1.default && d.1.policy.block) {
                     return drop.1.apply(flow, packet, reverse, counts, output);
                 }
             }
-            // Defaults reached on global transactions participate before
-            // stateful stream matches on the same packet.
-            if let Some((_, selected)) = queue.iter().min_by_key(|(rank, d)|
-                    (!(d.default && d.hook.starts_with("doh2:global:")), *rank, std::cmp::Reverse(d.tx))) {
-                for (_, decision) in queue.iter().filter(|(_, d)| d.tx == selected.tx) {
-                    if decision.apply(flow, packet, reverse, counts, output)? { return Ok(true) }
-                }
+            order_transactions(&mut queue, last);
+            let drop = queue.iter().any(|(_, d)| d.policy.block);
+            for (_, decision) in queue {
+                if decision.apply_verdict(flow, packet, reverse, counts, output, drop)? { return Ok(true) }
+                if flow.firewall.accepted || decision.policy.scope == Scope::Tx { break }
             }
             return Ok(false);
         }
@@ -1832,7 +1865,10 @@ impl Firewall {
         if flow.firewall.hooks().accepted_tx == Some((protocol, tx)) ||
                 (protocol == Protocol::Http && flow.firewall.hooks().http_accepted.contains(&tx)) { return }
         let states = protocol.names(dir);
-        let mut resume = flow.firewall.hooks().next[dir];
+        let mut resume = flow.http2.as_ref().map_or_else(|| flow.firewall.hooks().next[dir],
+            |state| state.transactions[&tx].next[dir]);
+        let mut has_candidate = false;
+        let mut default_protocol = protocol;
         let inspected_kex = protocol == Protocol::Ssh && flow.firewall.hooks().ssh_kex[dir];
         let mut skip_to = None;
         loop {
@@ -1840,6 +1876,15 @@ impl Firewall {
                 state.transactions[&tx].next[dir]
             } else { flow.firewall.hooks().next[dir] };
             if index >= states.len() {
+                if let Some(state) = &mut flow.http2 {
+                    // An alerting or silent default can finish the last
+                    // transaction without marking it inspected. Revisit
+                    // it until a later transaction owns the verdict.
+                    if !has_candidate && index == states.len() &&
+                            state.transactions.keys().next_back() == Some(&tx) {
+                        state.transactions.get_mut(&tx).unwrap().next[dir] = resume;
+                    }
+                }
                 // NewKeys triggers a final synthetic pass before
                 // processing the wire record. Only lower prefilters
                 // encountered there have advanced for that record.
@@ -1856,6 +1901,9 @@ impl Firewall {
                 states.len() - 1
             } else { progress };
             if index > progress {
+                if let Some(state) = &mut flow.http2 {
+                    state.transactions.get_mut(&tx).unwrap().next[dir] = resume;
+                }
                 if protocol == Protocol::Ssh { flow.firewall.hooks_mut().ssh_resume[dir] = resume; }
                 // The current hook is still open. Only candidates below
                 // it advanced the prefilter. Default actions do not move
@@ -1874,6 +1922,7 @@ impl Firewall {
                 continue
             }
             let mut candidate = false;
+            let mut outer_candidate = false;
             let mut pending = false;
             let mut matched = None;
             let mut future = false;
@@ -1883,10 +1932,15 @@ impl Firewall {
                 let outer = matches!((protocol, proto), (Protocol::DohStream, Protocol::H2Stream) |
                     (Protocol::DohGlobal, Protocol::H2Global));
                 if (proto != protocol && !outer) || direction != dir || level < index { continue }
-                if proto == Protocol::DohGlobal { continue }
+                // A DoH2 hook sees the DNS message in the current
+                // direction. HTTP/2 hooks still see the outer stream.
+                if proto == Protocol::DohGlobal || proto == Protocol::DohStream &&
+                        flow.http2.as_ref().unwrap().transactions[&tx].sides[dir].dns.is_none() { continue }
                 if prior { first = Some(first.map_or(level, |n: usize| n.min(level))); }
                 if !entry.rule.header.flow_matches(flow, reverse) { continue }
+                if outer && level <= progress { default_protocol = proto; }
                 if level > index { future |= entry.hook.covers(index); continue }
+                outer_candidate |= outer;
                 candidate = true;
                 if protocol == Protocol::Http && !entry.rule.http_bits_match(flow, tx) { continue }
                 if protocol == Protocol::Http && progress < entry.rule.http_ready() {
@@ -1931,6 +1985,12 @@ impl Firewall {
                 return
             }
             if let Some(state) = &mut flow.http2 {
+                has_candidate |= candidate;
+                // An inner DNS prefilter cannot advance inspection
+                // of the containing HTTP/2 stream.
+                if candidate && index < progress && (outer_candidate || protocol != Protocol::DohStream) {
+                    resume = index + 1;
+                }
                 state.transactions.get_mut(&tx).unwrap().next[dir] += 1;
             } else {
                 flow.firewall.hooks_mut().next[dir] += 1;
@@ -1938,7 +1998,7 @@ impl Firewall {
             if matched.is_none() && future { continue }
             let selected = matched.and_then(|(_, entry)| match entry.hook {
                 Hook::App { protocol, .. } => Some(protocol), _ => None,
-            }).unwrap_or(protocol);
+            }).unwrap_or(default_protocol);
             let hook = format!("{}:{}", selected.name(), states[first.unwrap_or(index).min(states.len() - 1)]);
             let (rank, policy, rule) = matched.map_or((usize::MAX, &self.defaults[&hook], &self.app_alert),
                 |(rank, e)| (rank, &e.policy, &e.rule));
@@ -1970,10 +2030,16 @@ impl Firewall {
                     flow.firewall.hooks_mut().next[dir] = next;
                 }
             }
-            if policy.scope == Scope::Tx {
-                if let Some(state) = &mut flow.http2 {
-                    state.transactions.get_mut(&tx).unwrap().next = [H2_STREAM[0].len(); 2];
-                } else if protocol == Protocol::Http {
+            if let Some(state) = &mut flow.http2 {
+                if policy.scope != Scope::Hook {
+                    let transaction = state.transactions.get_mut(&tx).unwrap();
+                    transaction.policy_accepted = policy.scope == Scope::Tx;
+                    transaction.next[dir] = if candidate && progress + 1 == states.len() {
+                        states.len()
+                    } else { resume };
+                }
+            } else if policy.scope == Scope::Tx {
+                if protocol == Protocol::Http {
                     flow.firewall.hooks_mut().http_accepted.insert(tx);
                 } else {
                     flow.firewall.hooks_mut().accepted_tx = Some((protocol, tx));
@@ -1990,9 +2056,22 @@ impl Firewall {
                 state.bits.extend(rule.tx_set.iter().cloned());
                 if rule.has_app_test() && matched.is_some() { state.accepted.insert((rule.gid, rule.sid)); }
             }
-            // TLS and SMTP use parser order ahead of rule declaration
-            // order. Rank zero belongs to the alerting default.
-            let rank = if matches!(protocol, Protocol::Tls | Protocol::Smtp) && matched.is_some() { index + 1 } else { rank };
+            // Application signatures sort by parser progress, then
+            // declaration order. Stream and global hooks can share a
+            // progress value. Rank zero belongs to the alerting default.
+            let rank = match protocol {
+                _ if matched.is_none() => rank,
+                Protocol::H2Stream | Protocol::H2Global | Protocol::DohStream | Protocol::DohGlobal => {
+                    // DoH2 signatures have a lower protocol ID than
+                    // HTTP/2, including on a shared connection.
+                    let base = if matches!(selected, Protocol::DohStream | Protocol::DohGlobal) {
+                        0
+                    } else { H2_STREAM[dir].len() };
+                    (base + index) * self.entries.len() + rank + 1
+                },
+                Protocol::Tls | Protocol::Smtp => index + 1,
+                _ => rank,
+            };
             queue.push((rank, Decision { applied: true, policy, rule, message: None, imap: None, hook, tx: Some(tx), default: matched.is_none() }));
             if policy.block || policy.scope != Scope::Hook { return }
         }
