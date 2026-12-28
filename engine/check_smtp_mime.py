@@ -3,7 +3,9 @@ from collections import Counter
 from itertools import product
 import json
 from pathlib import Path
+import re
 import struct
+import subprocess
 import sys
 import tempfile
 
@@ -111,6 +113,45 @@ def pair(reference, rust, directory, settings, capture, rules, inline):
     return count, logs[0]
 
 
+def startup(reference, rust, root):
+    rules = root / "startup.rules"
+    rules.write_text("alert tcp any any -> any any (sid:101;)\n")
+    cfg = root / "startup.yaml"
+    base = profile("default") + "\napp-layer:\n  protocols:\n    smtp:\n      "
+    invalid = "mime: {header-value-depth: -1}"
+    options = [
+        ("", 0), ("enabled: no\n      " + invalid, 0),
+        ("enabled: detection-only\n      " + invalid, 1),
+        (invalid, 1), ("mime: {header-value-depth: 4294967296}", 1),
+        ("mime: {header-value-depth: 4294967295}", 0),
+        ("mime: {header-value-depth: 999999999999999999999}", 0),
+        ("mime: {header-value-depth: invalid}", 0), ("mime: {header-value-depth: 0x80}", 0),
+        ("mime: {extract-urls-schemes: [" + "a" * 252 + "]}", 0),
+        ("mime: {extract-urls-schemes: [" + "a" * 253 + "]}", 1),
+        ("mime: {body-md5: auto}", 0), ("mime: {body-md5: none}", 0),
+        ("inspected-tracker: {content-limit: one, content-inspect-window: 2tb, "
+         "content-inspect-min-size: bad}", 0),
+        ("inspected-tracker: {Content-Limit: invalid}", 0),
+        ("max-tx: test", 0), ("max-rcpt-size: test", 0),
+    ]
+    # Keep severity, module, wording and stream order. Only the source
+    # location suffix of each diagnostic depends on the implementation.
+    def diagnostics(text):
+        return [re.sub(r" \[[^\]]+\.(?:c|rs):\d+\]$", "", line)
+                for line in text.splitlines() if line.startswith(("Warning:", "Error:"))]
+
+    for option, expected in options:
+        cfg.write_text(base + option + "\n")
+        pair = []
+        for binary in (reference, rust):
+            cmd = [binary, "-c", cfg, "-l", root, "-T", "--init-errors-fatal", "-S", rules]
+            result = subprocess.run(cmd, text=True, capture_output=True, timeout=30)
+            assert result.returncode == expected, (cmd, option, result)
+            pair.append((diagnostics(result.stdout), diagnostics(result.stderr)))
+        assert pair[0] == pair[1], (option, pair)
+    print(f"Matched {len(options)} SMTP startup statuses, warnings and errors")
+
+
 def configuration(reference, rust, root):
     capture = root / "config.pcap"
     body = (b"From: Sender <sender@example.test>\r\nSubject: meeting notes for Tuesday\r\n"
@@ -151,6 +192,7 @@ def configuration(reference, rust, root):
 def check(reference, rust):
     root = Path(tempfile.mkdtemp(prefix="smtp-mime.", dir="target")).resolve()
     print(root, flush=True)
+    startup(reference, rust, root)
     configuration(reference, rust, root)
     rules = root / "check.rules"
     rules.write_text(RULES)

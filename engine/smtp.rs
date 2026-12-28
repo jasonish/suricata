@@ -41,6 +41,24 @@ pub(crate) struct Settings {
 }
 
 const SCHEMES: &str = "app-layer.protocols.smtp.mime.extract-urls-schemes";
+const TRACKER: &str = "app-layer.protocols.smtp.inspected-tracker.";
+
+pub(crate) fn tracker_name(path: &str) -> Option<&'static str> {
+    let name = path.strip_prefix(TRACKER)?;
+    ["content-limit", "content-inspect-min-size", "content-inspect-window"]
+        .into_iter().find(|s| name.eq_ignore_ascii_case(s))
+}
+
+// Retain the order of invalid entries before flattening into the
+// worker map. Diagnostics must wait for logging and protocol selection.
+pub(crate) fn tracker_errors(values: &indexmap::IndexMap<String, Option<String>>)
+        -> Vec<(&'static str, String)> {
+    values.iter().filter_map(|(path, value)| {
+        let key = tracker_name(path)?;
+        let value = value.as_ref()?;
+        crate::config::size::size_u32(value).is_err().then(|| (key, value.clone()))
+    }).collect()
+}
 
 impl Settings {
     fn tracks_frames(&self) -> bool {
@@ -48,7 +66,31 @@ impl Settings {
     }
     // Diagnose invalid limits once during startup, before creating
     // policies for the individual replay and live capture workers.
-    pub fn diagnostics(config: &BTreeMap<String, String>) -> anyhow::Result<()> {
+    pub fn diagnostics(config: &BTreeMap<String, String>, tracker: &[(&str, String)]) -> anyhow::Result<()> {
+        let fatal = |message: String| -> anyhow::Result<()> {
+            crate::config::diagnostic(config, &format!("Error: app-layer-smtp: {message}"))?;
+            Err(crate::Reported(message).into())
+        };
+        let depth = crate::config::child_integer(config, "app-layer.protocols.smtp.",
+            Some("mime"), None, "header-value-depth")?;
+        if depth.is_some_and(|n| u32::try_from(n).is_err()) {
+            return fatal("Invalid value for header-value-depth".into())
+        }
+        for (key, value) in config {
+            if key.strip_prefix(SCHEMES).is_some_and(|tail| tail.starts_with('.')) &&
+                    value.len() > u8::MAX as usize - b"://".len() {
+                return fatal(format!("extract-urls-schemes entry '{value}' is too long"))
+            }
+        }
+        if let Some(value) = config.get("app-layer.protocols.smtp.mime.body-md5") {
+            if value != "auto" && crate::config::boolean(value).is_none() {
+                crate::config::diagnostic(config, &format!("Warning: app-layer-smtp: Unknown value for body-md5: {value}"))?;
+            }
+        }
+        for (key, value) in tracker {
+            crate::config::size::diagnose(config, value)?;
+            crate::config::diagnostic(config, &format!("Warning: app-layer-smtp: parsing {key} {value} failed"))?;
+        }
         if crate::config::flag(config, "app-layer.protocols.smtp.raw-extraction", false) &&
                 crate::config::flag(config, "app-layer.protocols.smtp.mime.decode-mime", true) {
             crate::config::diagnostic(config, "Error: app-layer-smtp: \"decode-mime\" and \"raw-extraction\" options can't be enabled at the same time, disabling raw extraction")?;
@@ -61,6 +103,7 @@ impl Settings {
                 ("max-rcpt", settings.max_rcpt.is_some())] {
             if !valid {
                 if let Some(value) = config.get(&format!("app-layer.protocols.smtp.{key}")) {
+                    if key != "max-rcpt" { crate::config::size::diagnose(config, value)?; }
                     crate::config::diagnostic(config, &format!("Warning: app-layer-smtp: {key} value cannot be deduced: {value}, keeping default"))?;
                 }
             }
@@ -95,8 +138,8 @@ impl Settings {
         let frames = config.iter().any(|(k, v)| (k.ends_with(".frame.enabled") &&
             matches!(v.as_str(), "yes" | "true")) ||
             (v == "frame" && !config.contains_key(&format!("{k}.frame.enabled"))));
-        let tracker = |name, default| config.get(&format!("app-layer.protocols.smtp.inspected-tracker.{name}"))
-            .and_then(|s| crate::flow::byte_size(s).ok()).filter(|&n| u32::try_from(n).is_ok()).unwrap_or(default);
+        let tracker = |name, default| config.get(&format!("{TRACKER}{name}"))
+            .and_then(|s| crate::config::size::size_u32(s).ok()).map(|n| n as usize).unwrap_or(default);
         let limit = tracker("content-limit", 100000);
         let minimum = tracker("content-inspect-min-size", 32768);
         let inspect_min = if limit == 0 { minimum } else { minimum.min(limit) };

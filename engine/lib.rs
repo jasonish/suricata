@@ -565,6 +565,7 @@ where
     #[cfg(all(unix, not(any(target_os = "redox", target_os = "fuchsia", target_os = "solaris", target_os = "haiku"))))]
     let core_null = values.get("coredump.max-dump").is_some_and(Option::is_none);
     let has_analysis = values.contains_key("engine-analysis");
+    let smtp_tracker = smtp::tracker_errors(&values);
     let mut config = config::settings(values);
     // A later --set can override the capture. Preserve the original OS
     // path when it was only converted to text for the configuration dump.
@@ -668,7 +669,7 @@ where
     let mut signals = control::Signals::default();
     config::outputs::select(&mut config, &mut output_types);
     signals.eve_types = output_types;
-    config::startup(&mut config, args.verbosity)?;
+    config::startup(&mut config, args.verbosity, &smtp_tracker)?;
     #[cfg(all(unix, not(any(target_os = "redox", target_os = "fuchsia", target_os = "solaris", target_os = "haiku"))))]
     if standalone && !args.dump_features && !args.dump_config { coredump::configure(&config, core_null)?; }
     if args.disable_hashing {

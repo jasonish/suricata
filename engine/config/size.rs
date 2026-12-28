@@ -4,12 +4,24 @@ use anyhow::{ensure, Context, Result};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+// Mirror util-misc.c. Its separator matches any single character,
+// and strtod reads the numeric prefix of that capture.
+static SIZE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?-u)^\s*([0-9]+(?:[\x00-\x09\x0b-\x7f][0-9]+)?)\s*([a-zA-Z]{2,3})?\s*$").unwrap()
+});
+
+/// Bad syntax raises a parser error before the setting's own warning.
+/// An unknown unit or an oversized result only raises the latter.
+pub(crate) fn diagnose(config: &BTreeMap<String, String>, value: &str) -> Result<()> {
+    match SIZE.captures(value) {
+        None => super::diagnostic(config, &format!("Error: misc: invalid size argument: '{value}'. Valid input is <number><unit>. Unit can be kb/KiB, mb/MiB or gb/GiB")),
+        Some(fields) if fields[1].len() >= 128 =>
+            super::diagnostic(config, "Error: misc: pcre2_substring_copy_bynumber failed"),
+        _ => Ok(()),
+    }
+}
+
 fn parse_size(value: &str) -> Result<f64> {
-    // Mirror util-misc.c. Its separator matches any single character,
-    // and strtod reads the numeric prefix of that capture.
-    static SIZE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?-u)^\s*([0-9]+(?:[\x00-\x09\x0b-\x7f][0-9]+)?)\s*([a-zA-Z]{2,3})?\s*$").unwrap()
-    });
     let fields = SIZE.captures(value).context("invalid size argument")?;
     let digits = &fields[1];
     ensure!(digits.len() < 128, "size argument too long");

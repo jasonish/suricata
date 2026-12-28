@@ -65,7 +65,7 @@ pub(crate) fn child_integer(config: &BTreeMap<String, String>, prefix: &str,
         let error = match parse_integer(value) {
             Ok(n) => return Ok(Some(n)),
             Err(IntErrorKind::PosOverflow | IntErrorKind::NegOverflow) =>
-                format!("integer value for {key} with base {index} out of range: '{value}'"),
+                format!("integer value for {key} with  base {index} out of range: '{value}'"),
             Err(_) => format!("malformed integer value for {key} with base {index}: '{value}'"),
         };
         diagnostic(config, &format!("Error: conf: {error}"))?;
@@ -370,7 +370,13 @@ pub fn diagnostic(config: &BTreeMap<String, String>, message: &str) -> Result<()
 }
 
 pub(crate) fn settings(values: IndexMap<String, Option<String>>) -> BTreeMap<String, String> {
-    values.into_iter().filter_map(|(key, value)| {
+    values.into_iter().filter_map(|(mut key, value)| {
+        // SMTP checks the names inside inspected-tracker without
+        // regard to case. The original spelling stays in the dump.
+        if let Some(setting) = crate::smtp::tracker_name(&key) {
+            let offset = key.len() - setting.len();
+            key[offset..].make_ascii_lowercase();
+        }
         // Preserve missing or YAML sequence values for startup validation.
         if key == "action-order" || key.starts_with("action-order.") || key == "reputation-files" ||
                 key == "app-layer.protocols.tls.no-reassemble" ||
@@ -408,7 +414,7 @@ pub(crate) fn host_mode(config: &BTreeMap<String, String>, ips: bool, preset: bo
     }
 }
 
-pub fn startup(config: &mut BTreeMap<String, String>, verbosity: u8) -> Result<()> {
+pub fn startup(config: &mut BTreeMap<String, String>, verbosity: u8, smtp_tracker: &[(&str, String)]) -> Result<()> {
     crate::rules::dataset::limits(config)?;
     if config.get("mpm-algo").is_some_and(|s| s == "ac-bs") {
         // Registration and initialization each select a matcher.
@@ -426,8 +432,9 @@ pub fn startup(config: &mut BTreeMap<String, String>, verbosity: u8) -> Result<(
         diagnostic(config, "Warning: decode-erspan: ERSPAN Type I is no longer configurable and it is always enabled; ignoring configuration setting.")?;
     }
     protocols::startup(config)?;
-    if protocols::transports(config, "smtp")?[1] == ParserMode::Parse {
-        crate::smtp::Settings::diagnostics(config)?;
+    // SMTPConfigure also runs with protocol detection alone.
+    if protocols::transports(config, "smtp")?[1].enabled() {
+        crate::smtp::Settings::diagnostics(config, smtp_tracker)?;
     }
     for (key, value) in config.iter_mut() {
         if key.starts_with("outputs.") && (key.contains(".files.force-hash.") || key.contains(".file-store.force-hash.")) {
@@ -540,7 +547,7 @@ mod tests {
         let mut vars = BTreeMap::new();
         let key = "outputs.0.eve-log.types.3.files.force-hash.0";
         vars.insert(key.into(), "SHA256".into());
-        startup(&mut vars, 0).unwrap();
+        startup(&mut vars, 0, &[]).unwrap();
         assert_eq!(vars[key], "sha256");
         validate_hash(&vars[key]).unwrap();
         assert!(validate_hash("unknown").is_err());
