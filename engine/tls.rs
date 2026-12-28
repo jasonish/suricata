@@ -648,6 +648,19 @@ impl State {
         // Accepting the entire flow still advances the sender's cursor.
         if flow.firewall.skip_app && !flow.firewall.accepted { return true }
         if self.frames.as_ref().is_some_and(|frames| frames[dir].pending_stream()) { return true }
+        // A truncated server handshake can leave the transaction
+        // logger active on both sides even after inspection reaches
+        // EOF. A certificate log alone does not finish that track.
+        if flow.progress[1].at_depth() && !self.no_logger {
+            let inspected = self.inspected_eof != [false; 2];
+            if self.sides[1].phase < Phase::Data && !self.fatal_alert &&
+                    (flow.app_error.is_none() || !inspected) {
+                return true
+            }
+            // Without detection the completed logger is the last
+            // consumer once any open frames have been handled above.
+            if !inspected && self.logged && self.sides[1].phase >= Phase::Data { return false }
+        }
         // A retired direction needs no additional EOF after an
         // inspected close. A terminal gap ends both parser cursors.
         if !self.inline && flow.progress[dir].at_depth() &&
@@ -1922,6 +1935,26 @@ mod tests {
         assert_eq!(state.pending_at_close(&flow, group), [false, true]);
         flow.streams[0] = None;
         assert_eq!(state.pending_at_close(&flow, group), [false; 2]);
+    }
+
+    #[test]
+    fn server_depth_distinguishes_a_certificate_log_from_a_finished_track() {
+        let mut flow = crate::legacy::established_tcp(443);
+        flow.tcp_state = "closed";
+        let start = flow.progress[1].isn().unwrap().wrapping_add(1);
+        assert!(flow.progress[1].crosses_depth(start, 6, 5));
+        let work = |s: &State| [0, 1].map(|dir| s.needs_eof(&flow, dir));
+        let mut state = State { logged: true, ..Default::default() };
+        state.sides[0].phase = Phase::Data;
+        state.sides[0].data = true;
+        state.sides[1].phase = Phase::Certificate;
+        assert_eq!(work(&state), [true, true]);
+        state.sides[1].phase = Phase::Data;
+        assert_eq!(work(&state), [false, false]);
+        state.inline = true;
+        assert_eq!(work(&state), [false, false]);
+        state.inspected_eof[1] = true;
+        assert_eq!(work(&state), [true, false]);
     }
 
     #[test]
