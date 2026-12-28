@@ -247,6 +247,16 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Apply SIP firewall policies on UDP and TCP
+
+- v2859 hands complete SIP messages to the firewall before ordinary
+  inspection and transaction logging. A TCP decision can close inspection
+  after both probes have resolved. Count the protocol at that point.
+  On split HTTP requests revisit inherited policies when there were no
+  explicit candidates in the direction being inspected.
+- Matched 304 declarations and the 84 additional SIP policy profiles.
+  Passed 791 selected SV cases and the policy table comparisons.
+
 ### 2026-12-28 · Inspect IKE and QUIC message policies
 
 - v2856 routes IKE and QUIC parser metadata through the message firewall.

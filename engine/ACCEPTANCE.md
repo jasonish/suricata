@@ -5837,3 +5837,17 @@ when the filter was combined with default application policies.
   unit tests passed including the adapted IKE transaction retirement
   test. Clippy passed with warnings denied. See target/regroup2856.log,
   target/firelog2856-message_hooks.log and target/txt2855-message_hooks.log.
+
+### Apply SIP firewall policies on UDP and TCP · 2026-12-28
+
+- v2859 tests SIP field directions, events, SDP metadata, partial TCP
+  headers, UDP messages, and the policy defaults for HTTP traffic in a
+  mixed SIP capture. Focused comparison matched 84 policies, 16,113 EVE
+  records and 24,930,937 text log bytes. The complete loader check now
+  covers 304 declarations and 191 rejections.
+- The optimized build passed 791 selected SV cases and the separate
+  policy analysis comparison, including default dispatch and HTTP/2
+  state tables. All 5,181 tests and Clippy passed. See
+  target/focus2859-message_hooks.log and target/regroup2859.log.
+  A wider sip-method capture also exposed missing ARP default packet
+  verdicts. Handle link-layer policies and tunnel counters separately.

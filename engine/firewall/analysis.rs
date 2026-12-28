@@ -126,7 +126,7 @@ impl Firewall {
                 register(name, &format!("{side}-started"))?;
             }
             for name in ["smb", "dcerpc", "enip", "nfs",
-                         "krb5", "sip", "rfb", "mqtt", "telnet", "websocket",
+                         "krb5", "rfb", "mqtt", "telnet", "websocket",
                          "ldap", "rdp", "pop3"] {
                 register(name, &format!("{side}-started"))?;
                 if name != "enip" || !matches!(config.get("app-layer.protocols.enip.enabled").map(String::as_str), Some("no" | "false")) {

@@ -713,7 +713,7 @@ impl<'a> Inspection<'a> {
     }
 }
 
-/// Datagram parsers hand off each transaction while its fields are
+/// Message parsers hand off each transaction while its fields are
 /// available. The packet filter runs once, before the first handoff.
 #[derive(Clone, Copy)]
 pub(crate) struct MessagePacket<'a> {
@@ -3055,8 +3055,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             flow.tls.is_none() && flow.smtp.is_none() &&
                             patterns::sip_datagram(packet.payload, *reverse))) {
                     let tx = (guess_tx || selected.packet_app(Application::Sip)).then_some(&mut alerts);
-                    if !crate::sip::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, tx)? {
-                        parser_error = Some("sip_udp");
+                    match crate::sip::packet(flow, input, &replay, selected, &mut counts, output, tx)? {
+                        crate::sip::Outcome::Invalid => parser_error = Some("sip_udp"),
+                        crate::sip::Outcome::Blocked => blocked_message = true,
+                        crate::sip::Outcome::Inspected => {}
                     }
                 // A rejected inline segment cannot release an older
                 // queued run. In passive mode its ACK can still deliver
@@ -3203,7 +3205,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if sip && (flow.sip.is_some() || (flow.http.is_none() && flow.http2.is_none() &&
                             flow.ssh.is_none() && flow.tls.is_none() && flow.smtp.is_none() &&
                             text == ProbeResult::Match(Application::Sip))) {
-                        crate::sip::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, None)?;
+                        blocked_message = matches!(crate::sip::packet(flow.parser_input(), input, &replay,
+                            selected, &mut counts, output, None)?, crate::sip::Outcome::Blocked);
                     } else if probing && text == ProbeResult::Pending {
                         // Await the rest of the method or URI scheme.
                         if flow.streams[dir].is_none() && !packet.payload.is_empty() && !flow.progress[dir].at_depth() {

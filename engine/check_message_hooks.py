@@ -14,6 +14,10 @@ from check_shipped_rules import BASE, TESTS
 
 STATES = ("request_started", "request_complete", "response_started", "response_complete")
 SAMPLES = [
+    ("sip", "sip-body-frames/public-cloudshark-sip-s0.pcap"),
+    ("sip", "sip-tcp-method/sip-tcp.pcap"),
+    ("sip", "sip-tcp-options-update/input.pcap"),
+    ("sip", "sip-tcp-trickled-headers/input.pcap"),
     ("ike", "ikev1-rules/ikev1-isakmp-main-mode.pcap"),
     *(("quic", f"quic-{name}/input.pcap") for name in ("v2", "cyu", "ack3", "alerts", "frag-unordered")),
     *(("dhcp", f"dhcp-{name}/input.pcap") for name in (
@@ -30,6 +34,11 @@ SAMPLES = [
 
 def declarations(programs, root):
     fields = {
+        "sip": [*(f"sip.{field}; bsize:>0" for field in (
+            "method", "uri", "protocol", "request_line", "response_line", "stat_code", "stat_msg",
+            "to", "from", "user_agent", "via", "content_length", "content_type")),
+            "sdp.media.media; bsize:>0", "app-layer-event:sip.invalid_data", "flow:to_server",
+            "app-layer-state:request_started"],
         "ike": ["ike.exchtype:2", "ike.vendor; bsize:>0", "app-layer-event:ike.malformed_data",
                 "flow:to_server", "app-layer-state:request_started"],
         "quic": [*(f"quic.{field}; bsize:>0" for field in ("version", "ua", "sni", "cyu.hash", "cyu.string")),
@@ -95,7 +104,12 @@ def profiles(app):
         yield policy(app, actions), ""
     yield policy(app, phases=(1, 3)).replace(":request_complete", ":<request_complete").replace(
         ":response_complete", ":<response_complete"), ""
-    if app == "ike":
+    if app == "sip":
+        for request, response in (("sip.method; bsize:>0", "sip.stat_code; bsize:>0"),
+                                  ('sip.method; content:"OPTIONS"', "sip.stat_msg; bsize:>0"),
+                                  ("sip.uri; bsize:>0", "sdp.media.media; bsize:>0")):
+            yield policy(app, options={0: request, 2: response}), ""
+    elif app == "ike":
         yield policy(app, options={0: "ike.vendor; bsize:>0"}), ""
         yield policy(app, options={1: "ike.exchtype:2", 3: "ike.exchtype:2"}), ""
     elif app == "quic":

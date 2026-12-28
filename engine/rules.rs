@@ -4405,8 +4405,8 @@ impl Rule {
                 Condition::Dhcp(crate::dhcp::Field::Malformed | crate::dhcp::Field::Truncated) |
                 Condition::AnalysisTest("app-layer-event") => 0,
                 Condition::Ike(test) => test.progress(),
-                Condition::QuicEvent(_) |
-                Condition::Content(Content { buffer: Buffer::Ike(_) | Buffer::Quic(_), .. }) => 0,
+                Condition::QuicEvent(_) | Condition::SipEvent(_) | Condition::FrameSize(Buffer::Sip(_), _) |
+                Condition::Content(Content { buffer: Buffer::Ike(_) | Buffer::Quic(_) | Buffer::Sip(_), .. }) => 0,
                 Condition::Dhcp(crate::dhcp::Field::Seconds(..)) => 1,
                 Condition::Dns(_) | Condition::Datagram(_) | Condition::DnsAbsent(_) |
                 Condition::DatagramAbsent(_) | Condition::Content(Content {

@@ -2,8 +2,8 @@
 #[path = "../rust/src/sip/parser.rs"]
 pub mod parser;
 
-use crate::decode::{Packet, Protocol};
-use crate::driver::{Replay, Sink, Stats};
+use crate::decode::Protocol;
+use crate::driver::{MessagePacket, Replay, Sink, Stats};
 use crate::flow::Flow;
 use crate::rules::{Rule, Selection};
 use crate::frames::{End, Event as FrameEvent, Frame, StreamInspection};
@@ -272,7 +272,7 @@ fn log(flow: &Flow, tx: &Message, number: Option<u64>, reverse: bool, output: &m
 }
 
 fn flush(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_>,
-         counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+         counts: &mut Stats, output: &mut impl Sink, input: Option<MessagePacket>) -> io::Result<bool> {
     let state = flow.sip.as_mut().unwrap();
     let messages = std::mem::take(&mut state.pending[dir]);
     state.retained[dir] = 0;
@@ -284,6 +284,16 @@ fn flush(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_>,
         Some(_) => None,
         None => Some(End::Timeout),
     };
+    let mut blocked = false;
+    if let Some(input) = input.filter(|i| i.firewall.is_some()) {
+        for tx in &messages {
+            if input.blocked(flow, crate::firewall::Message::Sip(tx), counts, output)? {
+                blocked = true;
+                break;
+            }
+        }
+    }
+    let rules = if blocked { Selection::default() } else { rules };
     let stream = if updated && flow.transactions != 0 || end.is_some() {
         crate::frames::inspect_stream_end(flow, dir, "sip", end, rules.ranked_sip())
     } else { None };
@@ -301,7 +311,7 @@ fn flush(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_>,
         if tx.unlogged { log(flow, &tx, number, dir != 0, output)?; }
         flow.sip.as_mut().unwrap().retire(dir, tx);
     }
-    Ok(())
+    Ok(blocked)
 }
 
 // The header delimiter gates parsing. Content-Length can describe
@@ -339,8 +349,7 @@ struct Slice<'a> {
 }
 
 fn consume(flow: &mut Flow, input: Slice<'_>, delivery: &Delivery, rules: Selection<'_>,
-           counts: &mut Stats, output: &mut impl Sink,
-           datagram: Option<&mut crate::driver::AlertQueue>) -> io::Result<(usize, bool)> {
+           counts: &mut Stats, output: &mut impl Sink) -> io::Result<(usize, Option<Message>)> {
     let Delivery { dir, ack, number } = *delivery;
     let tcp = flow.proto == Protocol::Tcp;
     let data = &input.data[input.start..];
@@ -363,7 +372,7 @@ fn consume(flow: &mut Flow, input: Slice<'_>, delivery: &Delivery, rules: Select
         // even when a passive ACK would deliver it all at once.
         match length(data, &mut state.scanned[dir]) {
             Ok(Some(_)) => data.len(),
-            Ok(None) => return Ok((0, true)),
+            Ok(None) => return Ok((0, None)),
             Err(error) => { failure = Some(error); data.len() }
         }
     } else { data.len() };
@@ -399,7 +408,7 @@ fn consume(flow: &mut Flow, input: Slice<'_>, delivery: &Delivery, rules: Select
             let selected = if counts.app_error_policy.is_some() { Selection::default() } else { rules };
             inspect(flow, &[tx], dir, number, None, selected, counts, output)?;
         }
-        return Ok((size, false))
+        return Ok((size, None))
     };
     // The frame may describe the full declared body while the SDP
     // parser consumed only a prefix. The remaining bytes stay in TCP
@@ -426,7 +435,7 @@ fn consume(flow: &mut Flow, input: Slice<'_>, delivery: &Delivery, rules: Select
             }
         }
         if ack.is_some() {
-            flush(flow, 1-dir, number, rules, counts, output)?;
+            flush(flow, 1-dir, number, rules, counts, output, None)?;
             log(flow, &tx, number, dir == 0, output)?;
         } else {
             // Defer inline inspection until TCP has restored the
@@ -444,14 +453,10 @@ fn consume(flow: &mut Flow, input: Slice<'_>, delivery: &Delivery, rules: Select
             if tx.unlogged { log(flow, &tx, number, dir != 0, output)?; }
             flow.sip.as_mut().unwrap().retire(dir, tx);
         }
+        Ok((consumed, None))
     } else {
-        inspect(flow, std::slice::from_ref(&tx), dir, number, None, rules, counts, output)?;
-        log(flow, &tx, number, dir != 0, output)?;
-        if let Some(slot) = datagram {
-            slot.datagram = Some(crate::driver::DatagramTx::new(crate::app_proto::App::Sip, tx.id, tx.log));
-        }
+        Ok((consumed, Some(tx)))
     }
-    Ok((consumed, true))
 }
 
 fn deliver(flow: &mut Flow, d: Delivery, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
@@ -465,7 +470,7 @@ fn deliver(flow: &mut Flow, d: Delivery, rules: Selection<'_>, counts: &mut Stat
             let wire = std::cell::OnceCell::new();
             while pos < bytes.len() {
                 let input = Slice { data: bytes, wire: &wire, start: pos };
-                match consume(flow, input, &d, rules, counts, output, None) {
+                match consume(flow, input, &d, rules, counts, output) {
                     Ok((0, _)) => break,
                     Ok((n, _)) => pos += n,
                     Err(e) => { result = Err(e); break }
@@ -480,10 +485,12 @@ fn deliver(flow: &mut Flow, d: Delivery, rules: Selection<'_>, counts: &mut Stat
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
+pub enum Outcome { Invalid, Blocked, Inspected }
+
+pub fn packet(flow: &mut Flow, input: MessagePacket, replay: &Replay,
               rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink,
-              datagram: Option<&mut crate::driver::AlertQueue>) -> io::Result<bool> {
+              datagram: Option<&mut crate::driver::AlertQueue>) -> io::Result<Outcome> {
+    let MessagePacket { packet, reverse, .. } = input;
     let dir = usize::from(reverse);
     let number = Some(counts.packets);
     if flow.sip.is_none() {
@@ -501,13 +508,22 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             detect_only: mode == crate::config::ParserMode::Detect,
             guess_tx: flow.proto == Protocol::Tcp && replay.guess_tx, ..State::default() }));
     }
-    if flow.sip.as_ref().is_some_and(|s| s.detect_only) { return Ok(true) }
+    if flow.sip.as_ref().is_some_and(|s| s.detect_only) { return Ok(Outcome::Inspected) }
     if flow.proto == Protocol::Udp {
         let wire = std::cell::OnceCell::new();
-        let input = Slice { data: packet.payload, wire: &wire, start: 0 };
-        let (_, valid) = consume(flow, input, &Delivery { dir, ack: None, number },
-            rules, counts, output, datagram)?;
-        return Ok(valid)
+        let bytes = Slice { data: packet.payload, wire: &wire, start: 0 };
+        let (_, tx) = consume(flow, bytes, &Delivery { dir, ack: None, number }, rules, counts, output)?;
+        let Some(tx) = tx else { return Ok(Outcome::Invalid) };
+        let blocked = input.blocked(flow, crate::firewall::Message::Sip(&tx), counts, output)?;
+        if !blocked {
+            inspect(flow, std::slice::from_ref(&tx), dir, number, None, rules, counts, output)?;
+        }
+        log(flow, &tx, number, reverse, output)?;
+        if blocked { return Ok(Outcome::Blocked) }
+        if let Some(slot) = datagram {
+            slot.datagram = Some(crate::driver::DatagramTx::new(crate::app_proto::App::Sip, tx.id, tx.log));
+        }
+        return Ok(Outcome::Inspected)
     }
     flow.sip.as_mut().unwrap().closing = crate::frames::closes(flow, packet);
     let share = flow.borrow_inline(replay, dir) && !flow.sip.as_ref().unwrap().capture;
@@ -520,15 +536,15 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         let ack = Some(u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
         deliver(flow, Delivery { dir: 1-dir, ack, number }, rules, counts, output)?;
     }
-    flush(flow, dir, number, rules, counts, output)?;
-    Ok(true)
+    let blocked = flush(flow, dir, number, rules, counts, output, Some(input))?;
+    Ok(if blocked { Outcome::Blocked } else { Outcome::Inspected })
 }
 
 pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     if flow.sip.as_ref().is_some_and(|s| !s.detect_only) {
         for dir in 0..2 {
             deliver(flow, Delivery { dir, ack: None, number: None }, rules, counts, output)?;
-            flush(flow, dir, None, rules, counts, output)?;
+            flush(flow, dir, None, rules, counts, output, None)?;
             output.complete_packet()?;
         }
     }

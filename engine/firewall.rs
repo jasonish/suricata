@@ -80,7 +80,7 @@ impl Protocol {
         Self::Ftp, Self::Transfer, Self::Message(App::Dns), Self::Message(App::Mdns),
         Self::Message(App::Llmnr), Self::Dnp3, Self::Message(App::Snmp),
         Self::Message(App::Ntp), Self::Message(App::Dht), Self::Message(App::Dhcp),
-        Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic),
+        Self::Message(App::Tftp), Self::Message(App::Ike), Self::Message(App::Quic), Self::Message(App::Sip),
         Self::Smtp, Self::Imap,
         Self::Http, Self::Tls, Self::Ssh, Self::H2Stream, Self::H2Global, Self::DohStream, Self::DohGlobal,
     ];
@@ -429,6 +429,7 @@ pub enum Message<'a> {
     Tftp(&'a crate::tftp::Request),
     Ike(&'a crate::ike::Transaction),
     Quic(u64, &'a crate::quic::Transaction),
+    Sip(&'a crate::sip::Message),
 }
 
 #[derive(Clone, Copy)]
@@ -502,7 +503,7 @@ impl Decision<'_> {
             output.firewall(Event { flow, packet, reverse, number: (!flow.firewall.stream_end).then_some(counts.packets), rule: self.rule,
                 default: self.default, hook: &self.hook, message: self.message, imap: self.imap, policy: &self.policy.text, blocked, verdict_drop, tx: self.tx,
                 protocol: if self.imap.is_some() || flow.imap.is_some() { Some("imap") }
-                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() {
+                else if packet.proto == crate::decode::Protocol::Udp || flow.dns.is_some() || flow.sip.is_some() {
                     match flow.detection.current() {
                         App::Unknown if packet.proto == crate::decode::Protocol::Udp => Some(App::Failed.name()),
                         App::Unknown => None,
@@ -767,10 +768,11 @@ impl Firewall {
         }
         let default_rule = |name, sid| Rule::compile(&format!(
             "alert ip any any -> any any (msg:\"SURICATA FW default {name} policy\"; sid:{sid}; rev:1;)"), config);
-        let after_detection = entries.iter().any(|entry|
-            (matches!(entry.hook, Hook::Packet { .. }) && (entry.rule.tests_protocol() ||
+        let after_detection = packet.alert || entries.iter().any(|entry|
+            (matches!(entry.hook, Hook::Packet { .. }) && (entry.policy.alert || entry.rule.tests_protocol() ||
                 entry.policy.block && entry.policy.scope == Scope::Packet)) ||
-            matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal | Protocol::DohStream, .. }));
+            matches!(entry.hook, Hook::App { protocol: Protocol::Ssh | Protocol::DohGlobal |
+                Protocol::DohStream | Protocol::Message(App::Sip), .. }));
         let has_pre_flow = entries.iter().any(|e| matches!(e.hook, Hook::PreFlow));
         let pre_stream = entries.iter().any(|e| matches!(e.hook, Hook::PreStream)).then(||
             Policy::load(config, &["packet.pre-stream", "packet.default-policy", "default-policy"],
@@ -951,6 +953,9 @@ impl Firewall {
         if flow.firewall.filter != Filter::Pending { return Ok(false) }
         flow.firewall.filter = Filter::Inspected;
         crate::app_proto::update(flow, packet, reverse, replay, replay.budget.reassembly_depth());
+        // A verdict can end processing before the regular TCP accounting
+        // pass. Both directional probes may already have completed.
+        if packet.proto == crate::decode::Protocol::Tcp { flow.detection.account_tcp(counts); }
         self.packet(flow, packet, reverse, counts, output)
     }
 
@@ -965,6 +970,7 @@ impl Firewall {
             Message::Tftp(_) => (Protocol::Message(App::Tftp), flow.transactions - 1),
             Message::Ike(tx) => (Protocol::Message(App::Ike), tx.id),
             Message::Quic(id, _) => (Protocol::Message(App::Quic), id),
+            Message::Sip(tx) => (Protocol::Message(App::Sip), tx.id),
         };
         let dir = usize::from(reverse);
         // DNP3 can hand off a partial application fragment. Inspect the
@@ -985,6 +991,7 @@ impl Firewall {
                     Message::Tftp(_) => entry.rule.matches(packet, Some((flow, reverse)), None),
                     Message::Ike(tx) => entry.rule.matches_ike(flow, tx, reverse),
                     Message::Quic(_, tx) => entry.rule.matches_quic(flow, tx, &[]),
+                    Message::Sip(tx) => entry.rule.matches_sip(flow, tx, reverse),
                     Message::Dnp3(tx) => entry.rule.matches_dnp3(flow, tx),
                 }
             });
@@ -1263,6 +1270,14 @@ impl Firewall {
         if flow.firewall.hooks().accepted_tx == Some((protocol, tx)) ||
                 (protocol == Protocol::Http && flow.firewall.hooks().http_accepted.contains(&tx)) { return }
         let states = protocol.names(dir);
+        // Default policies do not advance the HTTP rule prefilter. With
+        // no candidates the next parser update sweeps the defaults again,
+        // including hooks already available on the partial request.
+        if protocol == Protocol::Http && (1..states.len()).contains(&flow.firewall.hooks().next[dir]) &&
+                !self.entries.iter().any(|e| matches!(e.hook,
+                    Hook::App { protocol: Protocol::Http, dir: d, .. } if d == dir)) {
+            flow.firewall.hooks_mut().next[dir] = 0;
+        }
         loop {
             let index = if let Some(state) = &flow.http2 {
                 state.transactions[&tx].next[dir]
