@@ -65,7 +65,8 @@ def pair(job, binaries, root, rules):
         result["counters"] = {
             key: [left.get(key), right.get(key)]
             for key in sorted(left.keys() | right.keys())
-            if key.startswith(("tcp.", "app_layer.", "exception_policy.", "ips.", "flow.wrk.flows_injected"))
+            if key.startswith(("tcp.", "app_layer.", "exception_policy.", "ips.",
+                               "flow.wrk.flows_injected", "flow.end.tcp_liberal"))
             and left.get(key) != right.get(key)
         }
         result["changes"], a, b = compare(*logs)

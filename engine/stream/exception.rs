@@ -11,6 +11,12 @@ pub(crate) enum Decision {
 }
 
 pub(crate) fn apply(flow: &mut Flow, policy: ParserPolicy, ips: bool, why: super::Failure) -> Decision {
+    // Only failure to acquire a segment or an explicit out-of-memory
+    // result relaxes TCP validation. A failed buffer insertion still
+    // invokes the exception policy, independently of that session flag.
+    if matches!(why, super::Failure::NoSegment | super::Failure::Memory) {
+        flow.session.segment_loss = true;
+    }
     // A real allocation failure tags the flow even when the selected
     // action is "ignore". A configured region limit only tags actions.
     if policy != ParserPolicy::Ignore || why != super::Failure::Regions {

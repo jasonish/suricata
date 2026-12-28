@@ -287,7 +287,7 @@ impl Flow {
     }
 
     pub(crate) fn lossy(&self) -> bool {
-        self.reassembly_error.is_some() || self.gap.contains(&true) || self.gap_count.iter().any(|&n| n > 0)
+        self.session.segment_loss || self.gap.contains(&true) || self.gap_count.iter().any(|&n| n > 0)
     }
 
     pub(crate) fn reset_inspection(&self) -> bool {
@@ -1803,6 +1803,23 @@ mod tests {
         assert_eq!(result.iter().map(|f| f.0).collect::<Vec<_>>(), [1, 4, 3, 2]);
         assert_eq!(result[0].1, result[3].1);
         assert_eq!(result[1].1, result[2].1);
+    }
+
+    #[test]
+    fn reassembly_policy_and_tcp_loss_are_independent() {
+        use crate::stream::{exception, Failure};
+        let mut table = Table::new(Policy::from_config(&Default::default()).unwrap());
+        let mut p = packet();
+        p.proto = Protocol::Tcp;
+        p.header = &[0; 20];
+        let (flow, _) = table.track(&p, DateTime::UNIX_EPOCH, 1, 40).unwrap().unwrap();
+        exception::apply(flow, ParserPolicy::Ignore, false, Failure::Buffer);
+        assert_eq!(flow.reassembly_error, Some(ParserPolicy::Ignore));
+        assert!(!flow.lossy());
+        exception::apply(flow, ParserPolicy::Ignore, false, Failure::NoSegment);
+        assert!(flow.lossy());
+        exception::apply(flow, ParserPolicy::Ignore, false, Failure::Buffer);
+        assert!(flow.lossy());
     }
 
     #[test]

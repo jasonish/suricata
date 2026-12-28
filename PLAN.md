@@ -247,6 +247,19 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-27 · TCP validation on failed buffer insertion
+
+- v2621–2626. Separate segment allocation loss from the exception
+  action on a buffer insertion failure. Include flow.end.tcp_liberal
+  in both pressure checks. Keep repeated FIN payloads out of parsers.
+  Preserve missing HTTP request inspection on a final response ACK
+  and suppress the EOF probe counter at response depth.
+- Passed 5,119 tests and strict Clippy. v2625 matched 2,376 paired
+  application windows. v2626 matched the additional repeated FIN
+  case. Ordinary profiles now show 28 passive and 26 inline record
+  differences on 1,829 inputs. Follow up on passive NFS transfers
+  split by missing records.
+
 ### 2026-12-27 · PCAP fractions on timeout events
 
 - v2619–2620. Keep the original microsecond carry with the minimum

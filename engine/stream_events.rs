@@ -191,6 +191,7 @@ pub struct Session {
     pub(crate) ack_unseen: bool,
     pub(crate) keepalive_octet: bool,
     pub(crate) overlap: bool,
+    pub(crate) segment_loss: bool,
     pub(crate) overlap_events: u8,
     pub(crate) before_base: bool,
     // Bytes visible to detection at the switch. A protocol change

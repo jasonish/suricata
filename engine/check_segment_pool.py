@@ -192,7 +192,7 @@ def application_windows(reference, rust, root):
             stats = next(row["stats"] for row in map(json.loads, f) if row["event_type"] == "stats")
         return {k: v for k, v in flatten(stats)
                 if k.startswith(("app_layer.", "tcp.", "exception_policy.", "ips.")) or
-                k == "flow.wrk.flows_injected"}
+                k in ("flow.wrk.flows_injected", "flow.end.tcp_liberal")}
 
     def pair(args):
         case, config, inline, rules = args
@@ -272,9 +272,16 @@ def application_windows(reference, rust, root):
         # The expired flow also uses a raw PCAP fraction above 999999.
         reopened = product(("transform-base64-7296",),
                            (root / "app-4kb.yaml", root / "app-8kb.yaml"), (False, True), (None, empty))
+        # A failed insert alone does not change reset validation. An
+        # incomplete upload can still require inspection after a final ACK.
+        losses = product(("bug-5392", "http-sticky-start", "http-sha256-drop-02",
+                          "decode-sll2-02", "http-mime-truncated"),
+                         (root / "app-4kb.yaml",), (False,), (None, empty))
+        lost_request = product(("detect-bidir-toclient-filedata-refetch", "http-sha256-drop-02"),
+                               (root / "app-8kb.yaml",), (False,), (None, empty))
         matrix = chain(regular, limited, files, inline, grow, large, split, probes, channels, commands, replies,
                        final, proxy, icmp, h2, gaps, sparse, doh2, queued, resume, pending, resets, pipes, rpc,
-                       tails, clipped, missing, reopened)
+                       tails, clipped, missing, reopened, losses, lost_request)
         totals = list(workers.map(pair, matrix))
     print(f"Matched {len(totals)} TCP application window pairs and {sum(totals)} records")
 

@@ -4856,3 +4856,19 @@ the four-worker PCAP checks, 632 conditional PCAP pairs (7,021 records),
 155 startup reports and 123 tcp.session declarations (1,078 alerts).
 This check does not eliminate clock differences from flow expiration
 or timing variance on repeated replays.
+
+### TCP validation on failed buffer insertion · 2026-12-27
+
+The v2621 survey added flow.end.tcp_liberal to the existing TCP,
+application, exception and worker counters. All 20,566 pressure pairs
+agreed on accepted and blocked totals. There were 136 counter and 242
+record differences. v2625 matched 201 allocation and startup checks and
+2,376 application pairs (1,304,782 records). v2626 additionally prevents
+late FIN retransmissions from delivering data after TIME_WAIT. The
+workspace passed 5,119 tests and strict Clippy.
+
+Of 1,829 ordinary application replays per mode, 28 passive and 26 inline
+still had record differences. The timestamp difference on
+transform-base64-7296 was resolved in both. The only other change from
+the v2609 comparison was the ordering of IKE payload names on an inline
+replay. The broader pressure survey is running separately.

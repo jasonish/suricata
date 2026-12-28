@@ -1273,9 +1273,12 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         // prevents an unresolved peer probe from reaching EOF.
         let detected = flow.detection.side_complete(1) &&
             (!reassembly_drop || flow.detection.side_complete(0));
+        // Hitting stream depth ends reassembly before an unresolved
+        // response probe can reach the protocol counter on EOF.
+        let lost_response = !flow.detection.side_complete(1) && flow.progress[1].at_depth();
         if http.alloc_error {
             counts.http_alloc += 1;
-        } else if !failed_change && !late_response && !reset_response &&
+        } else if !failed_change && !late_response && !reset_response && !lost_response &&
                 (detected || !(stopped || http.parser_error)) {
             counts.http_flows += http.flow_count(&flow);
         }
@@ -2315,9 +2318,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if rule.action == Action::Pass { break }
                     }
                 }
-                // A one-octet TCP keepalive still reaches packet rules
-                // but does not enter reassembly or an application parser.
-                if flow.session.keepalive_octet || stream_events.contains(StreamEvents::PKT_INVALID_TIMESTAMP) ||
+                // A one-octet keepalive or payload on a repeated FIN
+                // can reach packet rules, but cannot enter reassembly
+                // or bypass the segment pool through a parser buffer.
+                let repeated_fin_data = packet.proto == Protocol::Tcp && !packet.payload.is_empty() &&
+                    flow.session.repeated_fin(packet.header[13]);
+                if repeated_fin_data || flow.session.keepalive_octet || stream_events.contains(StreamEvents::PKT_INVALID_TIMESTAMP) ||
                         flow.session.held_handshake || flow.session.before_base || flow.rejected_reset(&packet) || flow.early_peer_ack(&packet, *reverse) ||
                         (flow.session.previous == Some("closed") && flow.tcp_state == "closed" &&
                             flow.session.received_reset(usize::from(*reverse))) ||

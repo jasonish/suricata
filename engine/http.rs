@@ -819,6 +819,9 @@ impl State {
 
     pub(crate) fn unfinished(&self, flow: &Flow, dir: usize) -> bool {
         if self.final_inspection.pending(dir) { return true }
+        // A response EOF can finish HTP while the request inspection
+        // cursor still trails a lost tail. Give that side its timeout.
+        if dir == 0 && self.response_eof && !self.inline && flow.progress[0].missing_tail() { return true }
         // A passive ACK can complete the transaction before the
         // corresponding file has reached its directional logger.
         if self.file_logging && ((self.next_file..self.parser.count()).any(|id|
@@ -1936,7 +1939,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
             // data to deliver. Closing both HTP sides here would
             // misinterpret the remaining request headers as a new tx.
             if !reverse { state.parser.finish_request(); }
-            else if !state.response_prefix.is_empty() {
+            else if !state.response_prefix.is_empty() && (replay.inline || !flow.progress[1].missing_tail()) {
                 state.parser.finish();
                 state.response_eof = true;
                 // A server reset terminates a pending retry once the
@@ -1966,10 +1969,12 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         }
     }
     // With both FINs seen, the final ACK drains any EOF-delimited response.
-    // A FIN beyond the last stored byte can close TCP while the
-    // application still needs a synthetic stream-end delivery.
+    // A missing tail can defer delivery to worker timeout. A passive
+    // client ACK still delivers the response EOF when only the request
+    // tail is missing. HTP closes both directions on response EOF.
     let final_ack = !state.closed && flow.state() == "closed" && packet.header[13] & 0x17 == 0x10 &&
-        !flow.progress.iter().any(|side| side.missing_tail());
+        !flow.progress[1].missing_tail() &&
+        (!flow.progress[0].missing_tail() || !replay.inline && !reverse);
     if final_ack && state.request_probe == RequestProbe::Retry && (reverse || !replay.inline) {
         // An EOF-delimited response can finish on the final ACK while
         // the request is still awaiting protocol detection. A passive
@@ -2007,7 +2012,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
             // would release buffered bytes on a resumed connection and
             // incorrectly complete a partial file.
             if !state.response_eof { state.parser.finish(); }
-            state.closed = true;
+            state.response_eof = true;
+            // HTP may complete a header block here, but an upload
+            // missing its tail still needs the request-side logger.
+            state.closed = !flow.progress[0].missing_tail();
         }
     }
     if state.request_probe.replay() && !state.response_pending() {
