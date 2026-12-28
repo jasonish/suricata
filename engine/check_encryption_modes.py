@@ -65,6 +65,18 @@ def trace_profiles():
         if not options and signatures in (None, "", STREAM, SIZE):
             yield profile
 
+    # Compare both synthetic packets during HTTP upgrades and the
+    # direction of the first probe afterwards. Keep ordinary parser
+    # deliveries as controls for raw inspection, pruning and EOF.
+    captures = ("websocket-compressed", "websocket-ping", "http-connect/http-connect-fragmented",
+                "http2-range", "imap", "nfs3-inorder-partial-completion", "rdp-protocol",
+                "ssh-banner-only", "ssh-frames", "pop3", "modbus", "dns/dns-tcp-www-google-com",
+                "dns/dns-tcp-multirequest-buffer", "http-request-line", "alert-distance-within-1",
+                "detect-ftp/ftp-active-dynamic_port-01", "smb-version-keyword", "mqtt-binary-message",
+                "dnp3/dnp3-del-measure", "detect-ldap-attribute")
+    for case, ips, signatures in product(captures, (False, True), (None, "", STREAM, SIZE)):
+        yield "tcp", case, None, ips, signatures, ()
+
 
 def depth_profiles(*, rules=False):
     # Exercise records that end immediately before or after the
