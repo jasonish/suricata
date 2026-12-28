@@ -643,10 +643,54 @@ def http2(programs, root):
         check_profiles(programs, directory, cases(limited), directory.name, options=options)
 
 
+def http2_early(programs, root):
+    # Auto-accept rules can begin at earlier stages. A partial match
+    # on a segmented body can survive several subsequent deliveries.
+    path = root / "http2-early"
+    path.mkdir()
+    stream = tuple(f"{side}_{state}" for side in ("request", "response")
+                   for state in ("started", "headers", "data", "closed", "complete"))
+    dns = ("dns-over-http2/dns_over_https.pcap", "dns-over-http2-post/dns_over_https_POST.pcap")
+    default = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook", "alert"]\n'
+    header = "accept:hook ip:all any any -> any any (alert; sid:100;)\n"
+
+    def cases():
+        samples = ("http2-keywords/input.pcap",
+                   "firewall/ruletype-firewall-245-lte-http2-request-body-segmented/input.pcap", *dns)
+        for sample in samples:
+            groups = [("http2",)]
+            if sample in dns:
+                groups.extend([("doh2",), ("http2", "doh2")])
+            for apps in groups:
+                for phases in ((1,), (2,), (3,), (6,), (7,), (3, 4, 8, 9), (1, 2, 3, 4, 6, 7, 8, 9)):
+                    source = header + "".join(
+                        f"accept:hook {app}:stream:<{stream[i]} any any -> any any (alert; sid:{101 + j * 10 + i};)\n"
+                        for j, app in enumerate(apps) for i in phases)
+                    yield sample, (source, default)
+
+        # The SV rules include two response_started rules at the
+        # same global hook. Only the final candidate can invoke a
+        # later default. Check packet fallback and both input orders.
+        base = TESTS / "firewall/ruletype-firewall-128-doh2"
+        settings = "\nfirewall:" + (base / "suricata.yaml").read_text().split("\nfirewall:", 1)[1]
+        rules = [row for row in (base / "firewall.rules").read_text().splitlines() if row.startswith("accept:")]
+        for sample in dns:
+            for scope in ("tx", "hook", "flow"):
+                for app_rules in (rules[1:], rules[:0:-1]):
+                    source = "\n".join([rules[0], *app_rules]) + "\n"
+                    source = source.replace("accept:tx", f"accept:{scope}")
+                    for variant in (source, source.replace("<", "")):
+                        yield sample, (variant, settings)
+
+    options = ("--set", "app-layer.protocols.http2.enabled=yes", "--set", "app-layer.protocols.doh2.enabled=yes")
+    check_profiles(programs, path, cases(), "HTTP/2 early and mixed DoH2", options=options)
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="transaction-hooks.", dir="target")).resolve()
     print(root, flush=True)
     prepare(root)
+    http2_early(programs, root)
     http2(programs, root)
     dnp3(programs, root)
     ssh(programs, root)
