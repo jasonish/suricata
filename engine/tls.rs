@@ -682,6 +682,10 @@ impl State {
 
     pub fn framing(&self) -> bool { self.frames.is_some() }
 
+    pub(crate) fn oldest_frame(&self, dir: usize) -> Option<u64> {
+        self.frames.as_ref()?[dir].oldest_frame()
+    }
+
     pub(crate) fn payload_progress(&self, dir: usize) -> Option<(u64, Option<u64>)> {
         self.frames.as_ref().map(|frames| frames[dir].payload_progress())
     }
@@ -1130,9 +1134,14 @@ impl State {
                     23 => {
                         self.sides[dir].advance(Phase::Data);
                         self.sides[dir].data = true;
-                        self.sides[dir].stopped = true;
                         if dir == 0 { self.decided = true; }
-                        return data.len();
+                        // The opposite direction may already have hit
+                        // depth. Frame consumers still need the next
+                        // record even if we saw no server handshake.
+                        if !self.framing() && !self.full {
+                            self.sides[dir].stopped = true;
+                            return data.len();
+                        }
                     }
                     _ => {}
                 }
@@ -1450,7 +1459,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             frames: (replay.log_frames || rules.tls_frames().next().is_some())
                 .then(|| Box::new(std::array::from_fn(|dir| {
                     let origin = flow.streams[dir].as_ref().map_or(0, |s| s.consumed);
-                    frames::Frames::new(replay.log_frames, rules, origin, replay.inline)
+                    let mut frames = frames::Frames::new(replay.log_frames, rules, origin, replay.inline);
+                    frames.depth = flow.progress[dir].at_depth();
+                    frames
                 }))),
             log_ja3: replay.firewall_ja3 || rules.tls_ja3(), ..Default::default() })
     });
@@ -1544,8 +1555,14 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     }
     // Passive bypass can already have delivered the ACK before
     // attempting to store data from this packet.
+    let depth_update = flow.progress[dir].at_depth() &&
+        flow.streams[dir].as_ref().is_some_and(|s| s.at_depth());
+    let pending = depth_update && state.frames.as_ref().is_some_and(|f| f[side].pending_update());
     if state.early_ack.take() != Some(flow.last_packet) && (replay.inline || packet.header[13] & 0x14 == 0x10) {
         state.deliver(flow, side, ack, rules);
+    }
+    if depth_update {
+        if let Some(frames) = &mut state.frames { frames::Frames::depth_update(frames, dir, pending); }
     }
     if replay.detection_enabled && !replay.firewall && flow.tcp_state == "closed" &&
             (flow.session.previous != Some("closed") || !replay.inline) {

@@ -633,7 +633,8 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // still be waiting for a complete record before advancing.
     // A tail tracker consumes contiguous data immediately, but an
     // ACK on its own cannot advance it across uncaptured bytes.
-    let tail = !replay.inline && (encrypted || flow.rdp.is_some() || flow.rfb.is_some());
+    let tail = !replay.inline && (encrypted || flow.rdp.is_some() || flow.rfb.is_some()) ||
+        encrypted && flow.tls.as_ref().is_some_and(|s| s.framing());
     let app_disabled = flow.app_error.is_some();
     if let Some(stream) = flow.streams[dir].as_ref()
         .filter(|s| !app_disabled && !ssh_done && !s.stopped && !s.reached && (tail || !s.tail_only && !encrypted)) {
@@ -652,7 +653,8 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
             // inside that window still overlap retained descriptors.
             let frame = stream.capture.as_ref().filter(|c| c.length != 0).map(|c| c.base)
                 .or_else(|| flow.http2.as_ref().and_then(|s| s.oldest_frame(dir)))
-                .or_else(|| flow.smtp.as_ref().and_then(|s| s.oldest_frame(dir)));
+                .or_else(|| flow.smtp.as_ref().and_then(|s| s.oldest_frame(dir)))
+                .or_else(|| flow.tls.as_ref().and_then(|s| s.oldest_frame(dir)));
             if let Some(start) = frame {
                 let available = (stream.consumed + progress as u64).saturating_sub(start);
                 cursor = cursor.wrapping_sub(available.min(super::frame::WINDOW) as u32);

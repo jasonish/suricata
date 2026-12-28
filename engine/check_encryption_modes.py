@@ -59,12 +59,16 @@ def profiles():
         yield "tls", case, mode, ips, STREAM, options
 
 
-def depth_profiles():
+def depth_profiles(*, rules=False):
     # Exercise records that end immediately before or after the
     # threshold. Acknowledgements govern passive parser delivery.
     sizes = (32, 64, 128, 256, 512, 1024, 2048, 4096, 8192)
-    for case, ips, size in product(TLS_CAPTURES, (False, True), sizes):
-        yield "tls", case, None, ips, DETECTION, (f"stream.reassembly.depth={size}",)
+    record = ('alert tls any any -> any any (frame:tls.pdu; content:"|03|"; sid:61;)\n'
+              'alert tls any any -> any any (frame:tls.hdr; content:"|03|"; sid:62;)\n')
+    stream = 'alert tcp any any -> any any (frame:tls.stream; content:"|03|"; sid:63;)\n'
+    signatures = (record, stream, record + stream) if rules else (DETECTION,)
+    for rule, case, ips, size in product(signatures, TLS_CAPTURES, (False, True), sizes):
+        yield "tls", case, None, ips, rule, (f"stream.reassembly.depth={size}",)
 
 
 def connect_profiles():
@@ -77,10 +81,10 @@ def connect_profiles():
         yield "tls", "bug-2482-01", None, ips, signatures, options
 
 
-def batch(programs, root, cases, *, validate=False, sum_segments=False):
+def batch(programs, root, cases, *, validate=False, sum_segments=False, frames=False):
     root.mkdir()
     config = root / "config.yaml"
-    settings = CONFIG
+    settings = CONFIG.replace("ssh, tls]", "ssh, tls, frame]") if frames else CONFIG
     if validate:
         # Keep all flows through shutdown so the clocks, retirement
         # reasons and flow identities can be compared without projection.
@@ -145,6 +149,12 @@ def check(programs):
     print(root, flush=True)
     batch(programs, root / "encryption", profiles())
     batch(programs, root / "TLS-depth", depth_profiles(), validate=True)
+    # Frame consumers retain a sliding window across ACKs and protocol
+    # changes, including when a packet reaches depth on its own side.
+    batch(programs, root / "TLS-frame-depth", depth_profiles(), validate=True, frames=True)
+    for log in (False, True):
+        batch(programs, root / ("TLS-frame-rules" + ("-log" if log else "")),
+              depth_profiles(rules=True), validate=True, frames=log)
     batch(programs, root / "CONNECT", connect_profiles(), validate=True, sum_segments=True)
 
 

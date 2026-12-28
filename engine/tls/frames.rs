@@ -18,6 +18,8 @@ pub(super) struct Frames {
     pub(super) observe_stream: bool,
     inspect_stream: bool,
     updated: bool,
+    pub(super) depth: bool,
+    deferred: bool,
     next: u64,
     pending: Vec<Record>,
     retained: usize,
@@ -62,6 +64,27 @@ impl Frames {
 
     pub(super) fn pending_stream(&self) -> bool {
         self.stream && !self.closed && !self.failed && self.end != 0
+    }
+
+    pub(super) fn oldest_frame(&self) -> Option<u64> {
+        if self.closed || self.failed { return None }
+        self.payload_progress().1
+    }
+
+    pub(super) fn pending_update(&self) -> bool { self.updated && !self.deferred }
+
+    // The depth event requests an update in the packet direction.
+    // This supersedes the update requested by the passive ACK on
+    // the same packet. The peer's records remain pending until its
+    // next application update, a depth event of its own, or EOF.
+    pub(super) fn depth_update(frames: &mut [Self; 2], dir: usize, pending: bool) {
+        if frames[dir].depth { return }
+        frames[dir].depth = true;
+        frames[dir].updated = true;
+        frames[dir].deferred = false;
+        if !frames[dir].inline && !pending && frames[1 - dir].updated {
+            frames[1 - dir].deferred = true;
+        }
     }
 
     pub fn close(&mut self) { self.closed = true; }
@@ -143,6 +166,7 @@ impl Frames {
         }
         if self.end <= before { return }
         self.updated = true;
+        self.deferred = false;
         let first = before.saturating_sub(base) as usize;
         let new = &data[first..(self.end - base) as usize];
         if !self.selective && !self.inspect_stream && !self.logged {
@@ -157,7 +181,8 @@ impl Frames {
                  counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         if self.abandoned { return Ok(()) }
         let dir = usize::from(reverse);
-        let peer_reset = !self.inline && number.is_some() &&
+        let retired = flow.progress[dir].at_depth();
+        let peer_reset = !self.inline && !retired && number.is_some() &&
             flow.session.previous == Some("closed") && flow.session.received_reset(dir);
         if peer_reset {
             // A FIN following a reset can still leave a pending
@@ -169,12 +194,13 @@ impl Frames {
             self.logged = true;
             self.preview.clear();
         }
-        let complete = number.is_none() || self.closed;
+        let complete = number.is_none() || self.closed && !retired;
+        if self.deferred && !complete && !peer_reset { return Ok(()) }
         if let Some(stream) = flow.streams[dir].as_ref().filter(|_| complete) {
             if stream.at_depth() {
                 // Reassembly has discarded the partial region at the
                 // depth limit before the final frame logger runs.
-                self.left = stream.consumed + stream.pending().len() as u64;
+                self.left = (stream.consumed + stream.pending().len() as u64).max(self.origin + self.end);
             } else if self.consumed + stream.pending().len() as u64 > self.end && !self.failed {
                 // A split handshake still waiting for its declared
                 // length has no further parser callback at EOF.
@@ -198,6 +224,14 @@ impl Frames {
             (s.consumed + s.pending().len() as u64).max(end)
         });
         let mut preview = None;
+        if complete && retired && self.inspect_stream {
+            // The last wire update already inspected the retained
+            // window. Only an unlogged open frame remains at EOF.
+            self.inspect_stream = false;
+            if let Some(frame) = flow.streams[dir].as_mut().and_then(|s| s.take_frame()) {
+                self.logged = !frame.log;
+            }
+        }
         if self.inspect_stream {
             if updated {
                 let end = if self.failed { number.map(crate::frames::End::ParserError) }
@@ -209,10 +243,16 @@ impl Frames {
             }
         } else if self.stream && self.end > 0 && !self.logged && (progress - self.origin >= WINDOW || complete || self.failed) {
             self.logged = true;
-            let length = right - self.origin;
+            // After pruning at depth the open frame has no stored
+            // bytes or final length. EVE reports the unsigned distance
+            // from the stream origin to the now empty buffer.
+            let empty = retired && complete;
+            let length = if empty { 0u64.wrapping_sub(self.origin) } else { right - self.origin };
             let mut stream = Record::new(1, "stream", self.origin, length, false);
-            stream.bytes = std::mem::take(&mut self.preview);
-            stream.complete = complete && !self.failed;
+            if !empty {
+                stream.bytes = std::mem::take(&mut self.preview);
+                stream.complete = complete && !self.failed;
+            }
             self.pending.insert(0, stream);
         }
         // Alert priority precedes frame order for records in one delivery.
@@ -223,7 +263,7 @@ impl Frames {
                         frame: view.frame(), rule: Some(rule) })?;
                 }
             }
-            if !updated || rule.tls_frame == Some("stream") { continue }
+            if !updated || retired && complete || rule.tls_frame == Some("stream") { continue }
             for report in &self.pending {
                 if rule.tls_frame != Some(report.kind) { continue }
                 let Some(start) = report.window(self.inline) else { continue };
@@ -259,6 +299,23 @@ impl Frames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn depth_overrides_only_the_current_packets_ack_update() {
+        let record = [23, 3, 3, 0, 1, 1];
+        for queued in [false, true] {
+            let mut sides = std::array::from_fn(|_| Frames::new(true, Default::default(), 0, false));
+            sides[1].records(&record, record.len(), Default::default());
+            Frames::depth_update(&mut sides, 0, queued);
+            assert!(sides[0].pending_update());
+            assert_eq!(sides[1].pending_update(), queued);
+            sides[1].records(&record, record.len(), Default::default());
+            assert!(sides[1].pending_update());
+            assert_eq!(sides[1].oldest_frame(), Some(0));
+            sides[1].close();
+            assert_eq!(sides[1].oldest_frame(), None);
+        }
+    }
 
     #[test]
     fn partial_handshake_reuses_the_header_and_its_wire_offset() {

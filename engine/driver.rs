@@ -3123,10 +3123,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if replay.payload_limit > 0 && tracking {
                     crate::stream::record_payload(flow, &packet, *reverse, &replay);
                 }
-                if valid_transport && flow.skip_payload && packet.proto == Protocol::Tcp &&
-                        flow.tls.as_ref().is_some_and(|s| s.framing()) {
-                    crate::tls::packet(flow, &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
-                }
                 if valid_transport && !flow.skip_payload && packet.proto == Protocol::Tcp {
                     if !replay.inline && !flow.session.ignored_syn_data &&
                             flow.session.acknowledges_response(&packet, *reverse, flow.syn_ack) {
@@ -3592,7 +3588,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::smb::inspect_pending(flow, *reverse, selected, &mut counts, output)?;
                     }
                     if firewall.is_none() && flow.tls.as_ref().is_some_and(|s| s.framing()) &&
-                            (packet.header[13] & 4 != 0 ||
+                            (!checksum_ok || packet.header[13] & 4 != 0 ||
                              packet.payload.is_empty() && flow.session.previous == Some("closed") &&
                              flow.session.received_reset(usize::from(*reverse))) {
                         crate::tls::flush_deferred(flow, *reverse, selected, &mut counts, output)?;
