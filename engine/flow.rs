@@ -1743,6 +1743,9 @@ impl Table {
                             let seq = u32::from_be_bytes(p.header[4..8].try_into().unwrap());
                             let ack = u32::from_be_bytes(p.header[8..12].try_into().unwrap());
                             flow.progress[1 - dir].reset_edge(seq);
+                            if before == "established" {
+                                flow.progress[1 - dir].reset_window(crate::decode::word(&p.header[14..]));
+                            }
                             if flags & 16 != 0 && flow.progress[dir].accepts_ack(ack) {
                                 flow.progress[dir].reset_edge(ack);
                             }

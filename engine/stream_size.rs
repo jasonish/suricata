@@ -234,6 +234,14 @@ impl Progress {
         }
     }
 
+    // In ESTABLISHED a reset updates the sender's recorded window
+    // without opening it for additional data.
+    pub(crate) fn reset_window(&mut self, size: u16) {
+        if let Some(window) = &mut self.advertised {
+            window.size = u32::from(size) << self.scale.unwrap_or(0);
+        }
+    }
+
     // A closing ACK validates the ACK and updates the advertised size but
     // does not open a new receive window after the session closes.
     pub(crate) fn final_ack(&mut self, packet: &crate::decode::Packet) {

@@ -98,7 +98,8 @@ fn side(t: Trace, dir: usize) -> Value {
     if completed || disabled { flags.push("appproto_detection_completed"); }
     if disabled || trace.is_some_and(|s| s.encrypted) { flags.push("new_raw_disabled"); }
     if flow.session.raw_disabled_at_start ||
-            (flow.session.disable_raw || flow.raw.is_none()) && current.initialized() {
+            (flow.session.disable_raw || flow.raw.is_none()) &&
+                (current.initialized() || flow.session.received_reset(1 - dir)) {
         flags.push("disable_raw");
     }
     if flow.session.received_reset(dir) { flags.push("rst_recv"); }
@@ -136,7 +137,7 @@ fn side(t: Trace, dir: usize) -> Value {
 
     let next = if dir == 0 && flow.session.ignored_syn_data && flow.tcp_state == "syn_recv" {
         current.isn()
-    } else { current.wire_next() };
+    } else { current.sender_position() };
     let mut data = json!({
         "isn": current.isn().unwrap_or(0), "next_seq": next.unwrap_or(0),
         "last_ack": peer.last_ack().unwrap_or(0), "next_win": next_win,
@@ -241,7 +242,7 @@ fn packet(t: Trace) -> Value {
         } else {
             let seq = if dir == 0 && t.flow.session.ignored_syn_data && t.flow.tcp_state == "syn_recv" {
                 t.flow.progress[dir].isn()
-            } else { t.flow.progress[dir].wire_next() };
+            } else { t.flow.progress[dir].sender_position() };
             (seq.unwrap_or(0), 0, u16::from_be(10), 0, 0, 0)
         }
     };

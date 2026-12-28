@@ -64,7 +64,7 @@ pub(crate) fn frame<'a>(buf: &'a mut [u8; 60], flow: &Flow, reverse: bool, chang
 }
 
 pub(super) fn flush_numbers(flow: &Flow, dir: usize) -> (u32, u32) {
-    let mut seq = flow.progress[dir].wire_next().unwrap_or_default();
+    let mut seq = flow.progress[dir].sender_position().unwrap_or_default();
     // Sequence accounting for stream_size excludes the FIN. Its
     // acknowledgement advances the next sequence by one.
     if flow.flags[dir] & 1 != 0 && flow.progress[1 - dir].last_ack() == Some(seq.wrapping_add(1)) {
