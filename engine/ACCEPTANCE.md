@@ -6055,3 +6055,34 @@ when the filter was combined with default application policies.
   `smb1-write-queue-cnt-write-and-close` also varied across reference
   runs. Four repetitions varied in 14 of 22 profiles. The strict
   checks above use stable sessions without masking those fields.
+
+### Compare transaction hooks and upgraded TLS flows · 2026-12-28
+
+- The release reference at `1699232e2e` and local Cargo builds on the
+  Linux host above used SV `4419875ec`. The additional profiles cover
+  20,065 EVE records and 38,933,329 fast and debug log bytes. They also
+  compare policy tables, application counters, decisions and alert counts.
+- v2940 at `48240d92c1` matched 28 template, 96 Modbus, 140 PostgreSQL
+  and 12 PostgreSQL prior-hook policies. Two template and four Modbus
+  detection runs matched another 132 records and 87,396 log bytes.
+  A further mixed Modbus capture varied in expiry time and reason.
+  The checked-in cases keep comparison of these fields enabled.
+- PostgreSQL alert metadata has an intentional privacy difference.
+  With the default configuration the reference may include a password
+  field. The comparator discards that field on the reference side and
+  sets `password_redacted` to true. It fails on any unredacted alert
+  from Rust. Transaction records and other alert fields stay strict.
+- Also at v2940, 52 RDP, 26 Telnet, 78 POP3, 84 RFB, 120 WebSocket
+  and 112 HTTP upgrade policies matched. Telnet never invokes a
+  transaction hook. The same build passed 750 HTTP/1 and 155 link
+  policies and 2,310 application action comparisons.
+- LDAP v2946 (`e5dfbbb431`) matched 56 declarations including 41
+  rejections, 363 policies, 1,370 records and 1,178,106 text bytes
+  across eleven TCP, UDP and upgrade captures. TLS v2950
+  (`b725d4494a`) matched 324 policies, 5,279 records and 8,506,982 text
+  bytes. The 570 firewall and TLS SV cases passed. Both builds used
+  the same single-worker replay options with IPS simulation.
+- The v2949 intermediate build passed 5,184 unit tests and strict
+  Clippy. The 911 selected SV tests passed with dedicated RDP, policy
+  and rule analysis comparators. Keep testing upgrades from protocols
+  other than LDAP and packet preparation at shutdown.

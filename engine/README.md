@@ -1087,7 +1087,10 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   A secondary pass action can apply to a packet or a flow.
 - `firewall.rs` implements selected packet, DNS, mDNS, LLMNR, NTP,
   SNMP, BitTorrent DHT, DHCP, TFTP, IKE, QUIC, SIP, Kerberos, ENIP, MQTT,
-  DCE/RPC, SMB, NFS, DNP3, SSH, FTP control and data, HTTP/1, HTTP/2, DoH2, IMAP, SMTP and TLS hooks. Offline replay
+  DCE/RPC, SMB, NFS, DNP3, SSH, FTP control and data, HTTP/1, HTTP/2,
+  DoH2, IMAP, SMTP, TLS, template, Modbus, PostgreSQL, RDP, RFB, POP3,
+  WebSocket and LDAP hooks. Telnet exposes frames without generating
+  application transactions. Offline replay
   supports --firewall or firewall.enabled with firewall.rule-path and
   firewall.rule-files. --firewall-rules-exclusive overrides that list.
   Hook policies load at startup. DNS-family and datagram hooks share the
@@ -1102,7 +1105,11 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   operations and RPC calls on named pipes. NFSv2 READ creates the file
   transaction on the reply. NFSv3 can start it on the request. Compare
   declarations, directions, fields and defaults with
-  `check_transaction_hooks.py`.
+  `check_transaction_hooks.py`. That check also covers template and
+  Modbus, the unnamed intermediate PostgreSQL stage and pending
+  inspection on RDP, RFB and POP3. A PostgreSQL alert always uses
+  `password_redacted` with the default logger settings, including
+  when the reference would expose the field.
   ENIP application policy rules using frames are rejected. See the
   reference limitation in `ACCEPTANCE.md`.
   The HTTP/1 selector and
@@ -1114,6 +1121,14 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   candidates only. In a pipeline the last transaction controls whether
   a hook can end packet inspection. Resolve actions in parser order,
   then order alerts by signature and descending transaction ID.
+  HTTP upgrades to WebSocket and LDAP upgrades to TLS can flush both
+  directions before the wire packet reaches the filter. A flow verdict
+  survives the transition. A packet verdict on a synthetic delivery
+  applies to that delivery alone. A TLS direction retains its current
+  hook until a matching prefilter advances. Unmatched defaults can
+  run again on the next record. Inspect packet defaults independently
+  for each direction at EOF. The debug and EVE outputs reproduce the
+  synthetic IPv6 header after decoding.
   Pre-flow decisions precede flow lookup and the worker clock update.
   The Ethernet filter includes ARP on VLAN and VXLAN. A GRE child
   carrying a bare ARP message has no inner Ethernet header. Compare the

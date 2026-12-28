@@ -247,6 +247,17 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Compare transaction hooks and upgraded TLS flows
+
+- See `engine/check_transaction_hooks.py` and `engine/ACCEPTANCE.md`.
+  Checkpoints `30f9cb2085` through `b725d4494a` add template, Modbus,
+  PostgreSQL, RDP, Telnet, POP3, RFB, WebSocket, LDAP and further TLS
+  policy checks. The additional 1,435 profiles include both directions
+  on parser changes, fragmented traffic and end-of-stream defaults.
+- PostgreSQL compares a redaction marker on alerts. Preserve that
+  privacy difference. Further TLS transitions, protocol limits and
+  installation checks remain open.
+
 ### 2026-12-28 · Inspect DCE/RPC, SMB and NFS transaction policies
 
 - DCE/RPC now waits for peer inspection on one-way calls and revisits
