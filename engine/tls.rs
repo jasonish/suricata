@@ -1381,7 +1381,10 @@ impl State {
         // the parser's EOF pass before logging.
         let closed = flow.state() == "closed" && dir == 0 && flow.flags[0] & 5 != 5 &&
             flow.streams[1].as_ref().is_none_or(|s| !s.incomplete());
-        if !self.logged && eligible && (ready || ended || closed) {
+        // A CONNECT response can identify TLS after reassembly
+        // discarded the entire client handshake.
+        let missing_request = flow.tunnel && flow.progress[0].at_depth() && self.client.is_none();
+        if !self.logged && !missing_request && eligible && (ready || ended || closed) {
             // Packet alerts precede the transaction log on the same packet.
             if let Some((_, queue)) = packet {
                 queue.log_tls = true;
@@ -1529,8 +1532,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         if !replay.inline && state.gap_on_ack(flow, packet, dir) {
             check_gap(&mut state, flow, dir, flow.progress[1 - dir].last_ack(), counts);
         }
-        if !flow.detection.side_complete(dir) && (!replay.inline ||
-                flow.streams[dir].as_ref().is_some_and(|s| s.consumed == 0 && s.pending().is_empty())) {
+        if !flow.detection.side_complete(dir) {
             flow.detection.stop_counter(crate::app_proto::App::Tls);
         }
     }

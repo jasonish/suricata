@@ -21,6 +21,15 @@ STREAM = 'alert tcp any any -> any any (content:"test marker"; sid:1;)\n'
 SIZE = 'alert tcp any any -> any any (dsize:>0; sid:2;)\n'
 CLIENT = 'alert tcp any any -> any any (flow:established,to_client; sid:3;)\n'
 SERVER = 'alert tcp any any -> any any (flow:established,to_server; sid:4;)\n'
+TLS_CAPTURES = ("bypass-depth-disabled", "tls/tls-cert-issuer", "sslv2-tls-upgrade-01",
+                "tls-fragmented-9167", "tls/tls-store-02", "tls/tls-fin-close-data-01",
+                "tls-extra-alert", "tls-alpn-log-detect-02")
+DETECTION = """alert tcp any any -> any any (app-layer-protocol:failed; sid:91;)
+alert tcp any any -> any any (app-layer-protocol:http; sid:92;)
+alert tcp any any -> any any (app-layer-protocol:unknown; sid:93;)
+alert tcp any any -> any any (dsize:>0; sid:94;)
+alert tcp any any -> any any (stream-event:reassembly_seq_gap; sid:95;)
+"""
 
 
 def profiles():
@@ -40,40 +49,39 @@ def profiles():
 
     # Exercise partial records, upgrades, close notification and a
     # ChangeCipherSpec delivered on the ACK of the opposite direction.
-    captures = ("bypass-depth-disabled", "tls/tls-cert-issuer", "sslv2-tls-upgrade-01",
-                "tls-fragmented-9167", "tls/tls-store-02", "tls/tls-fin-close-data-01",
-                "tls-extra-alert", "tls-alpn-log-detect-02")
     packet = 'alert tls any any -> any any (sid:7;)\n'
     rules = (None, "", STREAM, packet, CLIENT, SERVER, SIZE, STREAM + SIZE, STREAM + packet)
-    for case, mode, ips, signatures in product(captures, MODES, (False, True), rules):
+    for case, mode, ips, signatures in product(TLS_CAPTURES, MODES, (False, True), rules):
         yield "tls", case, mode, ips, signatures, ()
-    for case, mode, ips, size in product((captures[0], captures[1], captures[-1]),
-                                         MODES[1:], (False, True), (128, 512, 1024, 4096, 16384)):
+    subset = (TLS_CAPTURES[0], TLS_CAPTURES[1], TLS_CAPTURES[-1])
+    for case, mode, ips, size in product(subset, MODES[1:], (False, True), (128, 512, 1024, 4096, 16384)):
         options = tuple(f"stream.reassembly.{side}-chunk-size={size}" for side in ("toserver", "toclient"))
         yield "tls", case, mode, ips, STREAM, options
+
+
+def depth_profiles():
+    # Exercise records that end immediately before or after the
+    # threshold. Acknowledgements govern passive parser delivery.
+    sizes = (32, 64, 128, 256, 512, 1024, 2048, 4096, 8192)
+    for case, ips, size in product(TLS_CAPTURES, (False, True), sizes):
+        yield "tls", case, None, ips, DETECTION, (f"stream.reassembly.depth={size}",)
 
 
 def connect_profiles():
     # The same input carries CONNECT, direct connections, missing
     # prefixes and late resets. Validate checksums on the original wire
     # packets, including those that can only trigger packet rules.
-    detection = """alert tcp any any -> any any (app-layer-protocol:failed; sid:91;)
-alert tcp any any -> any any (app-layer-protocol:http; sid:92;)
-alert tcp any any -> any any (app-layer-protocol:unknown; sid:93;)
-alert tcp any any -> any any (dsize:>0; sid:94;)
-alert tcp any any -> any any (stream-event:reassembly_seq_gap; sid:95;)
-"""
     settings = [(), ("app-layer.protocols.tls.enabled=no",)]
-    settings.extend((f"stream.reassembly.depth={n}",) for n in (2048, 4096, 8192))
-    for ips, signatures, options in product((False, True), (None, detection, STREAM), settings):
+    settings.extend((f"stream.reassembly.depth={n}",) for n in (39, 128, 256, 512, 768, 1024, 1536, 2048, 4096, 8192))
+    for ips, signatures, options in product((False, True), (None, DETECTION, STREAM), settings):
         yield "tls", "bug-2482-01", None, ips, signatures, options
 
 
-def batch(programs, root, cases, *, connect=False):
+def batch(programs, root, cases, *, validate=False, sum_segments=False):
     root.mkdir()
     config = root / "config.yaml"
     settings = CONFIG
-    if connect:
+    if validate:
         # Keep all flows through shutdown so the clocks, retirement
         # reasons and flow identities can be compared without projection.
         settings += "\nflow-timeouts:\n"
@@ -88,7 +96,7 @@ def batch(programs, root, cases, *, connect=False):
         directory.mkdir()
         args = ["-c", config, "--no-random", "--runmode=single", "--init-errors-fatal",
                 "-r", capture_path(case)]
-        if not connect:
+        if not validate:
             args.extend(("-k", "none"))
         if mode:
             args.extend(("--set", f"app-layer.protocols.{protocol}.encryption-handling={mode}"))
@@ -114,7 +122,7 @@ def batch(programs, root, cases, *, connect=False):
         assert not changes, (index, profile, changes)
         left, right = map(final, logs)
         assert left and right and records, (index, profile, "missing EVE output")
-        if connect:
+        if sum_segments:
             # The two allocators reclaim acknowledged segments at
             # different times. Compare total descriptors, including
             # reuse. Keep pool and cache separate on the smaller inputs.
@@ -136,7 +144,8 @@ def check(programs):
     root = Path(tempfile.mkdtemp(prefix="encryption-modes.", dir="target")).resolve()
     print(root, flush=True)
     batch(programs, root / "encryption", profiles())
-    batch(programs, root / "CONNECT", connect_profiles(), connect=True)
+    batch(programs, root / "TLS-depth", depth_profiles(), validate=True)
+    batch(programs, root / "CONNECT", connect_profiles(), validate=True, sum_segments=True)
 
 
 if __name__ == "__main__":

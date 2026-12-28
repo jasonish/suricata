@@ -1203,6 +1203,15 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     let tunnel_eof = replay.inline && flow.unidentified_tunnel() && !flow.connect_pending &&
         flow.detection.current() == Application::Http && flow.tcp_state != "closed" &&
         flow.action.is_none() && !stopped;
+    if flow.connect_at_depth(replay.inline) && !stopped {
+        for dir in 0..2 {
+            if crate::flow::needs_timeout(&flow, dir, false) {
+                detect_flush(&flow, dir == 1, flow.timeout_time, counts, output)?;
+                Inspection::finish(hosts).flush_pair(&mut flow, dir == 1, selected,
+                    replay.guess_tx, counts, output)?;
+            }
+        }
+    }
     if tunnel_eof {
         flow.detection.fail_tunnel(true);
         flow.session.change_at = None;
@@ -1411,7 +1420,12 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             counts.http_flows += http.flow_count(&flow);
         }
         counts.http_tx += flow.transactions;
-        if failed_change { flow.transactions = 0; }
+        // When both inline directions end at depth, a transaction
+        // still waiting for its first response contributes to stats
+        // but is no longer attached to the flow logger.
+        if failed_change || replay.inline && lost_response && flow.progress[0].at_depth() {
+            flow.transactions = 0;
+        }
         counts.http_errors += u64::from(http.parser_error);
     }
     if !reassembly_drop {
@@ -1466,7 +1480,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     if flow.proto == Protocol::Tcp {
         // A protocol change may still be unresolved when the stream
         // closes. CONNECT has already accounted the HTTP transaction.
-        if flow.connect_pending {
+        if flow.connect_pending && !flow.connect_at_depth(replay.inline) {
             flow.tunnel = true;
             flow.transactions = 0;
         }
@@ -3242,14 +3256,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     let tunneled = flow.tunnel;
                     let upgrading = flow.protocol_change();
                     let flushed = flow.inspection_finished();
-                    if flow.connect_pending && !packet.payload.is_empty() {
+                    let dir = usize::from(*reverse);
+                    if flow.connect_pending && !packet.payload.is_empty() && !flow.progress[dir].at_depth() {
                         flow.connect_pending = false;
                         flow.tunnel = true;
                         flow.transactions = 0;
                     }
                     // Retain short method prefixes until a split request target
                     // distinguishes OPTIONS and UPDATE from their HTTP forms.
-                    let dir = usize::from(*reverse);
+                    let request_discarded = *reverse && flow.progress[0].at_depth();
                     let peer_offset = (!inline && flow.raw.is_some()).then(||
                         flow.streams[1 - dir].as_ref().map_or(0, |s| s.consumed));
                     let transfer = ftp_enabled && replay.expectations.attach(flow);
@@ -3407,9 +3422,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             if std::mem::take(&mut ssh.parser_error) { parser_error = Some("ssh"); }
                         }
                     } else if tls && crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls, pickup) {
-                        crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
+                        if !request_discarded || flow.tls.is_some() ||
+                                !flow.detection.response_without_request(Application::Tls) {
+                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
+                        }
                     } else if http && (flow.http.is_some() || text == ProbeResult::Match(Application::Http)) {
-                        crate::http::packet(flow.parser_input(), input, wire, &replay, selected, &mut counts, output, &mut alerts, &mut control.hosts)?;
+                        if !request_discarded || flow.http.is_some() ||
+                                !flow.detection.response_without_request(Application::Http) {
+                            crate::http::packet(flow.parser_input(), input, wire, &replay, selected, &mut counts, output, &mut alerts, &mut control.hosts)?;
+                        }
                     } else if !transfer && flow.detection.name().is_none() &&
                             !packet.payload.is_empty() && flow.streams[dir].is_none() && !flow.progress[dir].at_depth() {
                         // An unrecognized prefix is still stream data. A peer
@@ -3449,29 +3470,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                     }
                                 }
                             }
-                        } else if flow.unidentified_tunnel() && flow.session.change_at.is_some_and(|at| {
-                            let side = if inline { dir } else { 1 - dir };
-                            visible[side].saturating_sub(at[side]) >= 4096
-                        }) {
-                            // Repeated CONNECT probes have a separate limit in
-                            // each direction, starting after the HTTP exchange.
-                            flow.session.change_at = None;
-                        } else if flow.session.change_at != Some(visible) &&
-                                (!(flow.detection.started_as_ftp() || flow.pop3_tls) || flow.tls.is_some()) &&
-                                // A server SETTINGS frame can arrive first in
-                                // a CONNECT tunnel. HTTP/2 recognition waits
-                                // for delivery of the client's preface.
-                                !(flow.http2.is_some() && flow.session.change_at.is_some_and(|at| at[0] == visible[0])) &&
-                                (!flow.tunnel || flow.http.as_ref().is_some_and(|s| s.detected()) || flow.tls.is_some() ||
-                                    flow.http2.is_some() || flow.websocket.is_some() || flow.ssh.is_some()) {
-                            // Short or unidentified CONNECT prefixes
-                            // leave detection pending for another ACK.
+                        } else if flow.change_complete(visible, dir, inline) {
                             flow.session.change_at = None;
                         }
                     }
                     // A pending protocol change and the first packet to
                     // stop inspection both flush once per direction.
-                    if flow.session.change_at.is_some() && flow.tcp_state != "closed" ||
+                    if flow.session.change_at.is_some() && (flow.tcp_state != "closed" || flow.connect_at_depth(inline)) ||
                             (!flushed && flow.inspection_finished()) {
                         detect_flush(flow, *reverse ^ inline, time, &mut counts, output)?;
                         let tls_bypass = !flushed && flow.bypassed && flow.tls.is_some();
@@ -3505,6 +3510,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             flow.session.change_at = None;
                         }
                     }
+                } else if flow.connect_at_depth(inline) {
+                    // Even a rejected segment visits the pending
+                    // transition in the worker's detect/log pass.
+                    detect_flush(flow, *reverse ^ inline, time, &mut counts, output)?;
+                    Inspection::finish(&mut control.hosts).flush_pair(flow, *reverse ^ inline,
+                        selected, replay.guess_tx, &mut counts, output)?;
                 }
                 if let Some(name) = parser_error { flow.parser_failure(&mut counts, name); }
                 if flow.parser_failed {

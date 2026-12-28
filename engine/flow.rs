@@ -336,6 +336,38 @@ impl Flow {
             self.dcerpc.as_ref().is_some_and(|s| s.unfinished(dir))
     }
 
+    // No byte of the new stream reached either probe. The worker
+    // continues flushing the original HTTP exchange until retirement.
+    pub(crate) fn connect_at_depth(&self, inline: bool) -> bool {
+        self.connect_pending && self.progress[0].at_depth() && (inline || self.progress[1].at_depth())
+    }
+
+    // The visible offsets are the acknowledged prefixes in passive
+    // mode and the received prefixes inline. A single packet can
+    // acknowledge CONNECT and carry the first bytes of the tunnel.
+    pub(crate) fn change_complete(&self, visible: [u32; 2], dir: usize, inline: bool) -> bool {
+        let Some(at) = self.session.change_at else { return false };
+        if visible == at { return false }
+        if self.connect_pending && self.progress[0].at_depth() { return false }
+        if self.unidentified_tunnel() {
+            // The replacement protocol gets a separate probe limit
+            // per direction, starting after the HTTP exchange.
+            let side = if inline { dir } else { 1 - dir };
+            return !self.connect_pending && visible[side].saturating_sub(at[side]) >= 4096
+        }
+        if (self.detection.started_as_ftp() || self.pop3_tls) && self.tls.is_none() { return false }
+        // Server SETTINGS can arrive before the HTTP/2 client preface.
+        if self.http2.is_some() && visible[0] == at[0] { return false }
+        if !self.tunnel { return true }
+        if self.tls.is_some() {
+            // If the client data was discarded, only an ACK of
+            // the server stream can complete passive detection.
+            return inline || !self.progress[0].at_depth() || visible[1] != at[1]
+        }
+        self.http.as_ref().is_some_and(|s| s.detected()) || self.http2.is_some() ||
+            self.websocket.is_some() || self.ssh.is_some()
+    }
+
     pub(crate) fn unidentified_tunnel(&self) -> bool {
         self.tunnel && self.transactions == 0 && self.http.is_none() &&
             self.http2.is_none() && self.websocket.is_none() && self.ssh.is_none() && self.tls.is_none()
@@ -1724,6 +1756,35 @@ mod tcp_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn connect_ack_and_depth_control_probe_retirement() {
+        let mut flow = crate::legacy::tcp_flow(8080);
+        flow.connect_pending = true;
+        flow.session.change_at = Some([210, 39]);
+        assert!(!flow.change_complete([210, 39], 1, false));
+        assert!(flow.change_complete([420, 39], 1, false));
+
+        flow.progress[0].observe(0, true, 0);
+        assert!(flow.progress[0].crosses_depth(211, 210, 256));
+        assert!(!flow.change_complete([420, 39], 1, false));
+        assert!(flow.connect_at_depth(true));
+        assert!(!flow.connect_at_depth(false));
+        flow.progress[1].observe(0, true, 0);
+        assert!(flow.progress[1].crosses_depth(40, 260, 256));
+        assert!(flow.connect_at_depth(false));
+    }
+
+    #[test]
+    fn tunnel_probe_budget_starts_after_each_http_prefix() {
+        let mut flow = crate::legacy::tcp_flow(8080);
+        flow.tunnel = true;
+        flow.session.change_at = Some([210, 39]);
+        assert!(!flow.change_complete([4305, 4134], 1, false));
+        assert!(flow.change_complete([4306, 39], 1, false));
+        assert!(!flow.change_complete([4306, 39], 1, true));
+        assert!(flow.change_complete([210, 4135], 1, true));
+    }
+
     #[test]
     fn urgent_05() {
         use crate::stream::inline_tests::Harness;

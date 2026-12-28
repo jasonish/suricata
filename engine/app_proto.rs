@@ -237,6 +237,22 @@ impl DetectionOnly {
 impl Detection {
     pub fn probe_only(&self) -> bool { self.probe_only.is_some() }
 
+    // When depth rejected the entire request, the response can still
+    // identify its own direction. A request-first parser cannot start.
+    pub(crate) fn response_without_request(&mut self, app: App) -> bool {
+        if self.current != App::Unknown || self.data[0] { return false }
+        self.probe_only = Some(app);
+        true
+    }
+
+    fn finish_response_only(&mut self, app: App, inline: bool, reset: bool) {
+        self.finish_unknown(inline);
+        self.sides[1] = app;
+        // A passive reset ends the probe without scheduling packet
+        // notifications for the next segment in either direction.
+        if !inline && reset { self.pending = [false; 2]; }
+    }
+
     fn raise(&mut self, event: Event) {
         let bit = 1 << event as u8;
         if self.seen & bit == 0 {
@@ -595,14 +611,15 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     let data = packet.payload;
     let established = packet.proto == Protocol::Tcp && flow.packet_established();
     let starttls = flow.pending_starttls();
-    let tunnel_eof = (flow.connect_pending || flow.unidentified_tunnel()) &&
+    let discarded = flow.connect_at_depth(inline);
+    let tunnel_eof = (flow.connect_pending && !discarded || flow.unidentified_tunnel()) &&
         packet.proto == Protocol::Tcp && flow.tcp_state == "closed" && crate::frames::closes(flow, packet);
     let tunnel_limit = flow.session.change_at.is_none() && !flow.connect_pending && flow.unidentified_tunnel();
     let detection = &mut flow.detection;
     let immediate = inline || packet.proto != Protocol::Tcp;
     detection.deliver_pending(dir);
     if detection.failed() { return }
-    detection.data[dir] |= !data.is_empty();
+    detection.data[dir] |= !data.is_empty() && !flow.progress[dir].at_depth();
     let side = if immediate { dir } else { 1 - dir };
     if (tunnel_eof || tunnel_limit) && detection.current == Http {
         // The new probe ended before a protocol could take over.
@@ -621,6 +638,15 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             detection.data = [!immediate && !reverse && !data.is_empty(), false];
         }
         return
+    }
+    if flow.progress[0].at_depth() && !detection.data[0] && detection.current == Unknown &&
+            side == 1 && detection.data[1] {
+        if let Some(app @ (Tls | Http)) = detection.probe_only {
+            let reset = packet.header[13] & 4 != 0;
+            if !inline && !reset && flow.progress[1].detection_bytes(&flow.progress[0], false) == 0 { return }
+            detection.finish_response_only(app, inline, reset);
+            return
+        }
     }
     let ssh = flow.http.is_some() && data.starts_with(b"SSH-");
     let app = if let Some(identified) = detection.probe_only { identified }
@@ -760,6 +786,8 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         }
         return
     }
+    // An ACK cannot complete an HTTP probe on a retired prefix.
+    if app == Http && !inline && flow.progress[side].at_depth() && detection.sides[side] == Unknown { return }
     // Reaching the client depth without delivering a command does
     // not supply a request probe for the earlier SMTP banner.
     if app == Smtp && side == 0 && flow.progress[0].at_depth() &&
@@ -805,13 +833,14 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     }
     let side = if ssh { dir } else { side };
     if !immediate && !detection.data[side] { return }
-    if immediate && data.is_empty() { return }
+    if immediate && (data.is_empty() || (app == Tls && flow.progress[side].at_depth())) { return }
     let upgraded = (flow.tunnel && detection.current == Http && app == Tls) ||
         matches!((detection.current, app), (Ldap | Pgsql | Imap | Pop3, Tls) | (Http, Http2 | Websocket) | (Http2, Doh2));
     if upgraded && app == Tls {
         // CONNECT and STARTTLS restart probes. No old direction identifies
         // the TLS peer or completes the new flow counter.
         detection.sides = [Unknown; 2];
+        if flow.progress[1 - side].at_depth() { detection.stop_counter(Tls); }
     }
     if detection.sides[side] == Unknown || upgraded {
         if detection.current == Unknown || upgraded {
@@ -1038,6 +1067,46 @@ mod tests {
         assert!(load(".toclient").direction(src, dst, [1502, 4000]));
         assert!(!load(".dp.0").enabled());
         assert!(!load("").enabled());
+    }
+
+    #[test]
+    fn response_only_keeps_the_server_label_and_honors_passive_reset() {
+        for app in [App::Http, App::Tls] {
+            let mut d = Detection { data: [true, false], ..Default::default() };
+            assert!(!d.response_without_request(app));
+            assert!(!d.probe_only());
+            for (inline, reset) in [(false, false), (false, true), (true, true)] {
+                let mut d = Detection::default();
+                assert!(d.response_without_request(app));
+                assert!(d.probe_only());
+                assert!(!d.failed());
+                d.finish_response_only(app, inline, reset);
+                assert!(d.failed());
+                assert_eq!(d.sides, [App::Failed, app]);
+                assert_eq!(d.done, inline);
+                for dir in 0..2 {
+                    d.deliver_pending(dir);
+                    assert_eq!(d.done, inline || !reset);
+                    d.deliver_pending(dir);
+                    assert!(!d.done);
+                }
+                assert!(!d.response_without_request(app));
+            }
+        }
+    }
+
+    #[test]
+    fn depth_only_cancels_the_counter_of_the_current_probe() {
+        let mut d = Detection::default();
+        let mut counts = crate::driver::Stats::default();
+        d.defer_counter(App::Tls);
+        d.stop_counter(App::Tls);
+        d.count_pending(&mut counts);
+        assert_eq!(counts.tls, 0);
+        d.defer_counter(App::Smtp);
+        d.stop_counter(App::Tls);
+        d.count_pending(&mut counts);
+        assert_eq!(counts.smtp_flows, 1);
     }
 
     #[test]

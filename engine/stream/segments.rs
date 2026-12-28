@@ -578,9 +578,12 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
         super::stop_reassembly(flow, dir);
         return
     }
-    if flow.detection.failed() && !replay.log_frames && !replay.budget.has_frame_rules() {
-        // A failed probe no longer pins the original prefix. Active
-        // raw rules retain their own stream and inspection cursor.
+    // An ACK after retirement cannot deliver data discarded at depth.
+    // Failed probes also release the prefix unless frames need it.
+    // Raw rules retain their own stream and inspection cursor.
+    let discarded = !replay.inline && flow.progress[dir].at_depth() &&
+        (flow.http.is_some() || flow.tls.is_some());
+    if discarded || flow.detection.failed() && !replay.log_frames && !replay.budget.has_frame_rules() {
         if let Some(stream) = &mut flow.streams[dir] { stream.stop(); }
     }
     if flow.session.segments.is_none() || flow.payloads.as_ref().is_some_and(|h| h.holds_reply(dir)) { return }
