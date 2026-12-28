@@ -5496,3 +5496,29 @@ cases. See target/retireh2all*2753.json.
 A separate port filter on the encapsulated connection in detect-flow-pkts
 did not finish within the five-second diagnostic limit. Compare the
 original capture without that filter in the permanent checks.
+
+### Asynchronous TCP and returning HTTP peers · 2026-12-28
+
+The v2765 root Cargo profile used the same Linux host, C 1699232e2e
+and SV 4419875ec. In check_tcp_pickup.py the two TCP flags vary
+independently, with and without nine packet size rules, in IDS and
+simulated IPS. Extend the TCP timeouts to keep long captures on the
+worker. Compare final non-memory counters as in check_application_shutdown,
+ordered alert pairs (packet number and SID), HTTP transaction contents,
+packet and transaction IDs and HTTP anomaly associations. All 272 pairs
+matched. The counter-only trial initially differed in 75. Event comparison
+also caught a reply logged on the next ACK and a diagnostic on the next
+empty transaction, neither visible in the counters.
+
+The optimized runs in target/txn2765-* matched 22,507 alerts and 844
+flows across 454 boundary replays, 76 stream settings, the TCP counter
+suite, 776 exception replays and 153 startup rejections. target/shut2765-*
+matched 725,676 counters in 1,484 shutdown pairs, 45 maintenance settings,
+157 reports, 12 reader and worker configurations and the memory policy
+suite including 100,001 ordered alerts. target/regroup2765.log passed
+1,729 cases across 26 groups, with no skips. Substituting those results
+in the v2691 paired set passed the extended comparison including 2,208
+counter logs. Offline unit and Clippy runs passed, with 4,371 engine
+tests in the 5,157 total. The 3,140 broader probes retained 11 previous
+differences and introduced none. The separate 90-capture mail probes
+cleared 28 differences each with and without transaction logs.

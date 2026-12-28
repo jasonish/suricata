@@ -1142,6 +1142,14 @@ mod tests {
     }
 
     #[test]
+    fn size_only_rules_keep_their_payload_requirements_after_a_stream_drop() {
+        let rules = group(None, &["dsize:0;", "dsize:<1024;", "dsize:<=1024;",
+            "dsize:>0;", "dsize:!0;", "dsize:>=1;", "dsize:1<>2048;", "dsize:1;"]);
+        assert!(rules[..3].iter().all(|r| !r.inspects_packet_payload()));
+        assert!(rules[3..].iter().all(Rule::inspects_packet_payload));
+    }
+
+    #[test]
     fn packet_masks_preserve_scalar_dispatch_before_and_after_stream_inspection() {
         let signatures = group(None, &[
             r#"content:"hello";"#, r#"content:"hello"; offset:0;"#,

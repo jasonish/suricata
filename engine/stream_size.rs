@@ -70,6 +70,17 @@ pub(crate) fn midstream(pair: &mut [Progress; 2], dir: usize, packet: &crate::de
     }
 }
 
+// On a client-only handshake the ACK identifies the absent peer's
+// first byte. Keep its right edge there until a window is observed.
+// The local window uses the unscaled size from this ACK.
+pub(crate) fn async_ack(pair: &mut [Progress; 2], packet: &crate::decode::Packet) {
+    let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
+    let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+    let size = u32::from(crate::decode::word(&packet.header[14..]));
+    pair[1].advertised = Some(Window { ack: seq, size, end: seq.wrapping_add(size) });
+    pair[0].advertised = Some(Window { ack, size: pair[0].syn_window, end: ack });
+}
+
 fn advance_ack(previous: u32, ack: u32, base: Option<u32>) -> u32 {
     if ack.wrapping_sub(previous) as i32 > 0 && base.is_none_or(|n| ack.wrapping_sub(n) as i32 > 0) {
         ack

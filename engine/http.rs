@@ -662,6 +662,7 @@ pub struct State {
     raw_complete: [usize; 2],
     raw_body: [(usize, u64); 2],
     logged: usize,
+    one_sided_log: bool,
     file_logging: bool,
     inspect_request: bool,
     next_file: usize,
@@ -1056,7 +1057,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, file_logging: false, inspect_request: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
+        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, one_sided_log: false, file_logging: false, inspect_request: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1794,16 +1795,17 @@ impl State {
             }
             // The parser cannot complete a body after that side stops
             // reassembling. Log when the other side finishes normally.
+            let one_sided = flow.session.asynchronous && flow.packets[1] == 0 &&
+                (self.inline || flow.packets[0] > 1);
             let done = (upload_depth || request == HtpRequestProgress::COMPLETE) &&
-                (download_depth || response == HtpResponseProgress::COMPLETE ||
-                    (flow.session.asynchronous && flow.packets[1] == 0 && flow.packets[0] > 1));
+                (download_depth || response == HtpResponseProgress::COMPLETE || one_sided);
             // Closing the parser can manufacture progress for a missing
-            // peer. A one-sided response with a final FIN also waits for
-            // the request stream to be flushed at timeout.
+            // peer. A passive one-sided FIN waits for request EOF at
+            // timeout. Inline inspection sees the final response now.
             let unanswered = number.is_some() && ((self.closed &&
                 (self.inline || self.response_prefix.is_empty() || tx.protocol().is_none()) &&
                 tx.response_protocol().is_none() && tx.status_text().is_none() && tx.length() == 0) ||
-                (flow.session.asynchronous && flow.packets[0] == 0 && flow.flags[1] & 1 != 0));
+                (!self.inline && flow.session.asynchronous && flow.packets[0] == 0 && flow.flags[1] & 1 != 0));
             let log_at_eof = resumed || closing && (request == HtpRequestProgress::COMPLETE ||
                 response == HtpResponseProgress::COMPLETE || !Self::missing_eof(flow));
             // A fatal parsing error sets EOF on both sides. The logger
@@ -1811,6 +1813,11 @@ impl State {
             // policy suppresses all later packets on this connection.
             if self.logged <= id && (self.parser_error || !unanswered && (done || log_at_eof)) {
                 self.logged = id + 1;
+                if done && one_sided && self.inline {
+                    self.one_sided_log = true;
+                    self.next_file = self.next_file.max(id + 1);
+                    self.bodies.fill(id + 1);
+                }
                 // EOF also retires a transaction with no response file.
                 // A later body on the reopened connection cannot start
                 // another file logger for that transaction.
@@ -1896,6 +1903,16 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         Box::new(state)
     });
     let dir = usize::from(reverse);
+    // The prior packet's queued events retained the completed request.
+    // Release it before a returning peer can supply a late response.
+    if std::mem::take(&mut state.one_sided_log) {
+        for id in state.next..state.logged {
+            if state.frames.as_ref().is_some_and(|batch| batch.sides[0].pending(id)) {
+                state.parser.defer_frame(id, false);
+            }
+            state.parser.release_unanswered(id);
+        }
+    }
     // If only the response matched a probe, the short client prefix
     // stays in reassembly until more request bytes arrive or timeout
     // flushes that side. A pure ACK cannot make the probe conclusive.

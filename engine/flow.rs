@@ -241,6 +241,10 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     // It does not change ownership of a session with pending TCP work.
     if flow.proto != Protocol::Tcp || flow.bypassed || flow.tcp_state == "none" { return false }
     if flow.raw.as_ref().is_some_and(|raw| raw.awaiting_edge(flow, dir)) { return true }
+    // A one-sided pickup initializes both sequence spaces. The unseen
+    // side has not run a packet to disable its raw inspection group.
+    if flow.packets[dir] == 0 && !flow.session.raw_disabled_at_start &&
+            flow.progress[dir].isn().is_some_and(|isn| isn != u32::MAX) { return true }
     if flow.tcp_state == "syn_sent" && !flow.session.asynchronous {
         // A Fast Open SYN may fail allocation before the first
         // packet selects a raw inspection group.
@@ -760,6 +764,12 @@ const EXPANDED: usize = size_of::<Flow>() + 2 * size_of::<Key>() + size_of::<Dat
 pub(crate) use crate::config::size::byte_size;
 
 impl Policy {
+    // One-sided tracking permits pickup at a SYN/ACK. An ordinary
+    // ACK or a FIN with payload still needs midstream pickup enabled.
+    pub(crate) fn pickup_enabled(&self, flags: u8) -> bool {
+        self.midstream || self.asynchronous && flags & 0x13 == 0x12
+    }
+
     fn default_action(&self) -> ParserPolicy {
         if self.ips { ParserPolicy::DropFlow } else { ParserPolicy::Ignore }
     }
@@ -1486,7 +1496,11 @@ impl Table {
                 flow.invalid_handshake = self.policy.ips && flow.tcp_state == "syn_recv" &&
                     flags & 0x17 == 0x10 &&
                     !flow.session.events.contains(crate::stream_events::StreamEvents::PKT_SPURIOUS_RETRANSMISSION) &&
-                    if reverse {
+                    if reverse && flow.session.asynchronous && flow.session.midstream {
+                        // The SYN/ACK established the server sequence.
+                        // Its peer's acknowledgement can advance unseen.
+                        flow.syn_ack.is_some_and(|seq| p.header[4..8] != seq.to_be_bytes())
+                    } else if reverse {
                         // Either endpoint can complete a simultaneous open.
                         // A Fast Open peer can also acknowledge data on the SYN.
                         !(flow.session.simultaneous || flow.session.fast_open) ||
@@ -1506,7 +1520,7 @@ impl Table {
                 if first && flags & 4 == 0 &&
                         (flags & 0x10 != 0 || flags & 1 != 0) {
                     flow.midstream = Some(self.policy.midstream_policy);
-                    if (self.policy.midstream || self.policy.asynchronous) &&
+                    if self.policy.pickup_enabled(flags) &&
                             (flags & 1 == 0 || (!p.payload.is_empty() && flags & 16 != 0)) {
                         flow.session.midstream = true;
                         crate::stream_size::midstream(&mut flow.progress, dir, p);
@@ -1530,7 +1544,7 @@ impl Table {
                         flow.session.events.contains(StreamEvents::PKT_INVALID_TIMESTAMP) {
                     flow.invalid_fin = false;
                     flow.invalid_handshake = false;
-                } else if orphan_reset || orphan_fin || (flow.midstream.is_some() && !self.policy.midstream && !self.policy.asynchronous) {
+                } else if orphan_reset || orphan_fin || (flow.midstream.is_some() && !flow.session.midstream) {
                     flow.invalid_handshake = false;
                     flow.invalid_fin = flags & 1 != 0;
                     flow.tcp_state = "none";

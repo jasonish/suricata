@@ -247,6 +247,20 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Asynchronous TCP and returning HTTP peers
+
+- v2765 distinguishes SYN/ACK pickup from ordinary midstream ACKs,
+  infers one-sided ACK progress and resumes window checks when both
+  directions appear. Keep payload requirements on size rules for inline
+  drops. Retire completed one-sided HTTP requests before a late reply.
+- Added 272 paired TCP pickup comparisons on 17 unchanged SV captures.
+  All 127,840 counter values, 82,482 packet and signature associations
+  and 112 HTTP records matched. The optimized build passed the existing
+  shutdown, TCP, stream boundary and exception policy checks. 1,729
+  selected SV cases, 5,157 Rust tests and strict Clippy passed.
+- The wider 3,140 shutdown comparisons still have 11 differences.
+  Continue with SMTP, IMAP and HTTP inspection at termination.
+
 ### 2026-12-27 · Account for final TCP inspection and HTTP frame delivery
 
 - v2753 distinguishes file and transaction loggers. A final TCP ACK can

@@ -306,6 +306,13 @@ impl Session {
         }
         let last = self.count().saturating_sub(1);
         let id = if response { self.0.response_index().min(last) } else { last };
+        // After an unmatched response advances the request cursor,
+        // HTP can already have an empty slot for the next response.
+        // Keep diagnostics on the completed transaction, even if its
+        // request was retired earlier by one-sided inspection.
+        let id = if response && self.0.tx(id).is_some_and(|tx| !tx.is_started()) {
+            id.saturating_sub(1)
+        } else { id };
         while let Some(log) = self.0.conn.get_next_log() {
             // Count all messages, including repeats. Only the transaction
             // which crosses the connection-wide limit gets the diagnostic.
@@ -506,14 +513,28 @@ impl Session {
     /// Discard an already processed transaction after both directions advance.
     pub fn release(&mut self, id: usize) {
         if id < self.0.request_index() && id < self.0.response_index() {
-            #[cfg(feature = "native-only")]
-            if let (Some(capture), Some(tx)) = (&mut self.1, self.0.tx_mut(id)) {
-                for slot in &mut tx.frames {
-                    if let Some(frame) = slot.take() { capture.retained -= frame.data.len(); }
-                }
-            }
-            self.0.remove_tx(id);
+            self.remove(id);
         }
+    }
+
+    /// A one-sided stream can retire a request before its reply arrives.
+    /// Leave the response cursor in place so a later reply is unmatched.
+    #[cfg(feature = "native-only")]
+    pub fn release_unanswered(&mut self, id: usize) {
+        if id < self.0.request_index() && self.0.tx(id).is_some_and(|tx|
+                tx.response_progress == HtpResponseProgress::NOT_STARTED) {
+            self.remove(id);
+        }
+    }
+
+    fn remove(&mut self, id: usize) {
+        #[cfg(feature = "native-only")]
+        if let (Some(capture), Some(tx)) = (&mut self.1, self.0.tx_mut(id)) {
+            for slot in &mut tx.frames {
+                if let Some(frame) = slot.take() { capture.retained -= frame.data.len(); }
+            }
+        }
+        self.0.remove_tx(id);
     }
 }
 
@@ -1081,6 +1102,18 @@ mod event_tests {
             assert_eq!(tx.events().iter().filter(|&&event| event == URI_HOST_INVALID).count(), 4);
             assert_eq!(tx.raw_headers(false).is_some(), headers);
         }
+    }
+
+    #[test]
+    fn a_late_reply_stays_on_the_retired_request_index() {
+        let mut parser = Session::new("127.0.0.1:1234".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        parser.feed(false, b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n");
+        parser.release_unanswered(0);
+        assert!(parser.get(0).is_none());
+        parser.feed(true, b"HTTP/1.1 204 No Content\r\n\r\n");
+        assert_eq!(parser.count(), 2);
+        assert_eq!(parser.get(0).unwrap().events(), &[UNABLE_TO_MATCH_RESPONSE_TO_REQUEST]);
+        assert!(parser.get(1).is_none_or(|tx| tx.events().is_empty()));
     }
 
     #[test]

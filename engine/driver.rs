@@ -2527,7 +2527,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     continue
                 }
                 let no_stream = flow.midstream.is_some_and(|policy|
-                    !policy.permits_pickup() || (!pickup && !asynchronous));
+                    !policy.permits_pickup() || !flow.session.midstream);
                 if no_stream {
                     valid_transport = false;
                     if (flow.invalid_fin || stream_events.contains(StreamEvents::RST_BUT_NO_SESSION)) &&
@@ -2614,7 +2614,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if valid_transport && !flow.invalid_fin && !flow.invalid_handshake && packet.proto == Protocol::Tcp &&
                         !flow.session.repeated_fin(packet.header[13]) &&
                         !stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) {
-                    let established = !asynchronous && flow.midstream.is_none() &&
+                    let established = !flow.session.asynchronous && flow.midstream.is_none() &&
                         flow.packet_established() && flow.tcp_state == "established";
                     let base = crate::stream::ack_base(flow, usize::from(!*reverse), replay.inline);
                     // Closing acknowledgments update the advertised size,
@@ -2624,7 +2624,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         (Some("fin_wait1" | "fin_wait2"), "time_wait") => packet.header[13] & 0x17 == 0x11,
                         _ => false,
                     };
-                    if closing {
+                    if flow.session.previous == Some("syn_sent") && flow.session.asynchronous &&
+                            flow.tcp_state == "established" {
+                        crate::stream_size::async_ack(&mut flow.progress, &packet);
+                    } else if closing {
                         flow.progress[usize::from(*reverse)].final_ack(&packet);
                     } else if let Some(event) = crate::stream_size::window_event(&mut flow.progress,
                             usize::from(*reverse), &packet, established, base, &stream_memory) {
@@ -3402,12 +3405,14 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     let sender = usize::from(if inline { *reverse } else { !*reverse });
                     let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
                     // A FIN completing the handshake flushes the sender's
-                    // stream inline even if the peer has yet to ACK data.
-                    let early_fin = inline && packet.header[13] & 1 != 0 && flow.session.previous == Some("syn_recv");
+                    // stream inline. A further packet in FIN_WAIT1 can
+                    // retry the same undelivered gap before a peer ACK.
+                    let inline_flush = inline && (packet.header[13] & 1 != 0 && flow.session.previous == Some("syn_recv") ||
+                        flow.tcp_state == "fin_wait1" && flow.gap[sender]);
                     // Until a parser consumes the hole, each passive
                     // ACK reaching into it delivers the same gap again.
                     if !flow.progress[sender].at_depth() && flow.streams[sender].as_ref().is_some_and(|s|
-                            s.leading_gap() && (early_fin || !inline && s.inline_edge(Some(ack)).is_some())) {
+                            s.leading_gap() && (inline_flush || !inline && s.inline_edge(Some(ack)).is_some())) {
                         flow.gap[sender] = true;
                         flow.gap_count[sender] += 1;
                     }

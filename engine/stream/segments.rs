@@ -589,10 +589,18 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // selects the parser. The first response is already consumed.
     let settings = dir == 1 && flow.http2.is_some() && flow.detection.side_complete(0) &&
         flow.streams[dir].as_ref().is_some_and(|s| s.consumed != 0);
-    if !greeting && !switched && !settings && !flow.detection.side_complete(dir) { return }
+    // A one-sided parser may consume the whole stream while passive
+    // detection still awaits the peer to confirm its direction.
+    let consumed = flow.session.asynchronous &&
+        flow.streams[dir].as_ref().is_some_and(|s| s.consumed != 0);
+    if !greeting && !switched && !settings && !consumed && !flow.detection.side_complete(dir) { return }
     if flow.http2.as_ref().is_some_and(|s| s.skipped_probe(dir)) { return }
     let peer = &flow.progress[1 - dir];
-    let Some(ack) = peer.last_ack() else { return };
+    // A one-sided session infers its ACK from contiguous data until
+    // a packet actually arrives from the other direction.
+    let ack = if flow.session.asynchronous { flow.progress[dir].wire_next() }
+        else { peer.last_ack() };
+    let Some(ack) = ack else { return };
     // The raw queue may retain history for inline retransmissions
     // beyond the raw inspection cursor. It cannot delay the application
     // when no raw inspection was requested.

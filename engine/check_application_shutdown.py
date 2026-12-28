@@ -38,11 +38,13 @@ COUNTERS = ("decoder.", "tcp.", "app_layer.", "ips.", "flow.total", "flow.active
             "flow.wrk.flows_injected", "detect.alert")
 
 
-def final(binary, root, case, out, args):
+def final(binary, root, case, out, args, events=None):
     stats = None
     for event in records(binary, root, case, out, args):
         if event["event_type"] == "stats":
             stats = event["stats"]
+        elif events is not None:
+            events.append(event)
     assert stats and stats["decoder"]["pkts"] > 0, (case, out)
     return {k: v for k, v in flatten(stats)
             if k.startswith(COUNTERS) and k != "flow.wrk.flows_injected_max" and

@@ -106,7 +106,7 @@ impl Sessions {
         // Midstream policy is applied before session allocation. Bypass,
         // drop and reject still account for the packet, without installing
         // a sequence space, TCP flags or reassembly regions.
-        let pickup = (policy.midstream || policy.asynchronous) && flags & 0x14 == 0x10 &&
+        let pickup = policy.pickup_enabled(flags) && flags & 0x14 == 0x10 &&
             (flags & 1 == 0 || !p.payload.is_empty());
         if pickup && !policy.midstream_policy.permits_pickup() {
             flow.midstream = Some(policy.midstream_policy);

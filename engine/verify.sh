@@ -110,6 +110,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_stream_settings.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_segment_pool.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_tcp_counters.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_tcp_pickup.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_application_shutdown.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_application_records.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_eve_destinations.py "$reference/src/suricata" target/debug/suricata

@@ -3726,10 +3726,23 @@ impl Rule {
         })
     }
 
+    // The dsize signature mask distinguishes comparisons that require
+    // payload inspection from those that only need the wire length.
+    // The same distinction applies after a stream drop and when a
+    // protocol disables payload inspection.
+    fn size_requires_payload(size: &Comparison) -> bool {
+        use crate::uint::DetectUintMode::*;
+        matches!(size.mode, DetectUintModeRange | DetectUintModeGt | DetectUintModeNe | DetectUintModeGte) ||
+            size.mode == DetectUintModeEqual && size.arg1 > 0
+    }
+
     pub(crate) fn inspects_packet_payload(&self) -> bool {
-        self.conditions.iter().any(|c| matches!(c,
+        self.conditions.iter().any(|c| match c {
+            Condition::Size(size) => Self::size_requires_payload(size),
             Condition::Content(Content { buffer: Buffer::Payload, .. }) |
-            Condition::Dataset(Buffer::Payload, _) | Condition::Entropy(Buffer::Payload, _)))
+            Condition::Dataset(Buffer::Payload, _) | Condition::Entropy(Buffer::Payload, _) => true,
+            _ => false,
+        })
     }
 
     pub fn packet_bound(&self) -> bool {
@@ -5218,11 +5231,7 @@ impl Rule {
             if self.conditions.iter().any(|c| match c {
                 // The decoder still provides the wire length after payload
                 // inspection stops. Respect the reference signature mask.
-                Condition::Size(size) if !stream_data => {
-                    use crate::uint::DetectUintMode::*;
-                    matches!(size.mode, DetectUintModeRange | DetectUintModeGt | DetectUintModeNe | DetectUintModeGte) ||
-                        size.mode == DetectUintModeEqual && size.arg1 > 0
-                }
+                Condition::Size(size) if !stream_data => Self::size_requires_payload(size),
                 Condition::Rpc(_) | Condition::Content(Content { buffer: Buffer::Payload, .. }) => true,
                 _ => false,
             }) { return false }

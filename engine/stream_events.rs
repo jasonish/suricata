@@ -116,7 +116,7 @@ impl StreamEvents {
             Self::FIN_INVALID_ACK.0 | Self::FIN_OUT_OF_WINDOW.0 |
             Self::CLOSEWAIT_FIN_OUT_OF_WINDOW.0 | Self::CLOSEWAIT_PKT_BEFORE_LAST_ACK.0 |
             Self::LASTACK_ACK_WRONG_SEQ.0 |
-            Self::THREE_WRONG_SEQ_WRONG_ACK.0;
+            Self::THREE_WRONG_SEQ_WRONG_ACK.0 | Self::THREE_ASYNC_WRONG_SEQ.0;
         self.rejected_handshake() || self.0 & mask != 0
     }
 
@@ -362,7 +362,7 @@ impl Session {
                 events.insert(E::PKT_INVALID_TIMESTAMP);
                 return
             }
-            if state == "none" && has_ack && (policy.midstream || policy.asynchronous) {
+            if state == "none" && has_ack && policy.pickup_enabled(packet.header[13]) {
                 flow.timestamps[dir] = Some(value);
                 flow.timestamps[1-dir] = Some(echo);
             } else if syn {
@@ -528,7 +528,13 @@ impl Session {
             } else if fin {
                 // A FIN can finish setup, but must still acknowledge
                 // the peer and fit the window announced in its SYN.
-                if !has_ack || !us.accepts_ack(ack) {
+                // A SYN/ACK pickup has a peer sequence but no peer
+                // window yet. Validate an advancing ACK against the
+                // initial zero right edge using TCP serial arithmetic.
+                let pickup = reverse && self.midstream && !self.asynchronous;
+                let outside = pickup && us.last_ack().is_some_and(|last|
+                    ack.wrapping_sub(last) as i32 > 0 && ack as i32 > 0);
+                if !has_ack || outside || !us.accepts_ack(ack) {
                     if has_ack { events.insert(E::PKT_INVALID_ACK); }
                     events.insert(E::FIN_INVALID_ACK);
                 } else if !peer.accepts_data(seq, packet.payload.len() as u32) ||
@@ -539,8 +545,8 @@ impl Session {
                 if wrong_seq { events.insert(E::FOUR_WRONG_SEQ); }
                 else if wrong_ack { events.insert(E::FOUR_INVALID_ACK); }
             } else if has_ack {
-                if reverse && !policy.asynchronous && !self.midstream && !policy.inline &&
-                        !self.fast_open && (wrong_seq || wrong_ack) {
+                if reverse && !policy.asynchronous && !policy.inline &&
+                        !self.fast_open && (self.midstream || wrong_seq || wrong_ack) {
                     // A passive capture can miss the third ACK. Require
                     // a corresponding advance on both sides before using
                     // server data to infer that the handshake completed.
@@ -594,7 +600,12 @@ impl Session {
                 ("established", true, true) if us.last_ack().or_else(|| peer.wire_next()) != Some(ack) =>
                     E::EST_SYNACK_RESEND_WITH_DIFF_ACK,
                 ("established", true, true) if different_seq => E::EST_SYNACK_RESEND_WITH_DIFF_SEQ,
-                ("established", true, true) if !self.confirmed => return,
+                ("established", true, true) if !self.confirmed => {
+                    // A matching retransmission does not replace the
+                    // windows already selected for an established flow.
+                    self.held_handshake = true;
+                    return
+                }
                 ("established", true, true) => E::EST_SYNACK_RESEND,
                 ("established", false, true) => E::EST_SYN_TOCLIENT,
                 // The established-state handler compares the SYN's ACK
@@ -612,7 +623,7 @@ impl Session {
             events.insert(E::PKT_BAD_WINDOW_UPDATE);
             return
         }
-        if has_ack && !us.accepts_ack(ack) && !policy.asynchronous {
+        if has_ack && !us.accepts_ack(ack) && !self.asynchronous {
             events.insert(E::PKT_INVALID_ACK);
             let event = match state {
                 "close_wait" => E::CLOSEWAIT_INVALID_ACK,
@@ -644,7 +655,7 @@ impl Session {
             us.last_ack().is_some_and(|last| seq != last || size != 0);
         let stale_close = fin && state == "close_wait" && size == 0 &&
             us.wire_next().is_some_and(|next| (seq.wrapping_sub(next) as i32) < 0);
-        if !policy.asynchronous && (stale_fin || unconfirmed_fin || stale_close || !peer.accepts_data(seq, size)) {
+        if !self.asynchronous && (stale_fin || unconfirmed_fin || stale_close || !peer.accepts_data(seq, size)) {
             if state == "close_wait" {
                 events.insert(if fin { E::CLOSEWAIT_FIN_OUT_OF_WINDOW } else { E::CLOSEWAIT_ACK_OUT_OF_WINDOW });
             } else if fin { events.insert(E::FIN_OUT_OF_WINDOW); }
@@ -672,7 +683,8 @@ impl Session {
                 self.before_base = true;
                 return
             }
-            if peer.last_ack().is_some_and(|last| end.wrapping_sub(last) as i32 <= 0) {
+            let last_ack = if self.asynchronous { us.wire_next() } else { peer.last_ack() };
+            if last_ack.is_some_and(|last| end.wrapping_sub(last) as i32 <= 0) {
                 events.insert(E::PKT_SPURIOUS_RETRANSMISSION);
             } else if state != "established" && state != "closed" &&
                     !(fin && matches!(state, "last_ack" | "time_wait")) &&
@@ -761,6 +773,7 @@ mod tests {
             assert!(event.rejected_handshake());
             assert!(event.stream_error());
         }
+        assert!(StreamEvents::THREE_ASYNC_WRONG_SEQ.stream_error());
         assert!(!StreamEvents::PKT_BAD_WINDOW_UPDATE.stream_error());
     }
 
