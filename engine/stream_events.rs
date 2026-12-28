@@ -164,8 +164,8 @@ pub struct Trace<'a> {
     /// A synthetic ACK that flushes inspection has the timestamp
     /// of its triggering packet and no capture number.
     pub flush_time: Option<chrono::DateTime<chrono::Utc>>,
-    /// The request timeout was already inspected before this reply.
-    pub after_request: bool,
+    /// The other direction has already had its flush or timeout packet.
+    pub after_first: bool,
     pub flow: &'a Flow,
     pub packet: Option<&'a Packet<'a>>,
     pub number: Option<u64>,

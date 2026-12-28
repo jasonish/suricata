@@ -319,6 +319,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         if !replay.inline {
             if let Some(history) = &mut flow.payloads { history.retire(); }
         }
+        // The protocol transition wakes both raw inspection groups.
+        // Passive mode inspects their acknowledged bytes immediately.
+        // Inline mode waits for the next data packet in each direction.
+        for side in 0..2 { flow.trigger_raw(side); }
         crate::driver::detect_flush(flow, reverse ^ replay.inline, flow.end, counts, output)?;
         // The two stream-end pseudo packets have distinct alert
         // limits. Resume the triggering packet's budget afterwards.
@@ -334,6 +338,13 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
                 flow.app_alerts = Default::default();
             }
             flow.protocol_switching = false;
+        }
+        if !replay.inline {
+            for side in 0..2 {
+                if crate::stream::segments::track_ssh(flow, side) {
+                    crate::stream::segments::prune(flow, side, replay);
+                }
+            }
         }
         // NEWKEYS ends inspection on two synthetic packets. A packet
         // decision on either one does not apply to the wire ACK.

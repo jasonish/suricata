@@ -59,22 +59,28 @@ fn side(t: Trace, dir: usize) -> Value {
     // The depth event still sees the final retained prefix. Post-log
     // pruning retires the direction before the following packet.
     let crossing = usize::from(t.reverse) == dir && t.events.contains(E::REASSEMBLY_DEPTH_REACHED);
-    let retired = current.at_depth() && !crossing;
+    let raw = flow.raw.as_ref().filter(|r| !flow.session.disable_raw && r.raw_group(dir));
+    let ssh_end = flow.ssh.as_ref().is_some_and(|s| s.detect_end);
+    let previous = t.after_first && usize::from(t.reverse) != dir;
+    let flushing = t.flush_time.is_some();
+    let retired = current.at_depth() && !crossing ||
+        ssh_end && raw.is_none() && (!flushing || previous);
     let stopped = flow.session.stopped[dir] || retired;
     if stopped { flags.push("noreassembly"); }
     if flow.session.probes[dir].contains(PacketFlags::KEEPALIVE) { flags.push("keepalive"); }
     if current.at_depth() { flags.push("depth_reached"); }
-    let timeout = t.packet.is_none() && t.flush_time.is_none();
-    let raw = flow.raw.as_ref().filter(|r| !flow.session.disable_raw && r.raw_group(dir));
+    let timeout = t.packet.is_none() && !flushing;
     // The probe can hold a short SMTP command until EOF. At this
     // point detection will deliver it, before logging the timeout.
-    let eof = timeout && (t.after_request || usize::from(t.reverse) == dir);
+    let eof = timeout && (t.after_first || usize::from(t.reverse) == dir);
     let flush_request = dir == 0 && eof && flow.smtp.as_ref().is_some_and(|s| s.request_pending()) &&
         flow.streams[0].as_ref().is_some_and(|s| s.pending_len(flow.raw.as_deref(), 0) != 0);
     let triggered = if flush_request && (raw.is_none() || !flow.session.reset_before_parse) {
         true
     } else if let Some(raw) = raw {
-        raw.triggered(dir) && !eof
+        if flushing && ssh_end {
+            raw.inline() || !previous && usize::from(t.reverse) != dir
+        } else { raw.triggered(dir) && !eof }
     } else {
         flow.session.raw_requested[dir]
     };
@@ -120,7 +126,9 @@ fn side(t: Trace, dir: usize) -> Value {
         _ => stream.map(|s| (s.consumed as u32, s.diagnostics())).unwrap_or_default(),
     };
     let base = current.isn().map_or(0, |n| n.wrapping_add(1));
-    let release = if t.after_request && dir == 0 && completed {
+    let release = if flushing && previous && ssh_end && raw.is_some_and(|r| !r.inline()) {
+        peer.last_ack()
+    } else if timeout && previous && completed {
         peer.last_ack().and_then(|ack| match raw {
             Some(raw) => raw.timeout_edge(flow, ack),
             None => Some(ack),
@@ -169,7 +177,7 @@ fn session(t: Trace) -> Value {
     if s.handshake_anomaly { flags.push("detect_evasion_attempt"); }
     if s.client_sack { flags.extend(["client_sackok", "sackok"]); }
     if s.confirmed { flags.push("3whs_confirmed"); }
-    if flow.app_error.is_some() || flow.detection.failed() ||
+    if flow.app_error.is_some() || flow.detection.failed() || flow.ssh.as_ref().is_some_and(|s| s.detect_end) ||
             (flow.skip_payload && flow.tls.is_none()) ||
             (flow.firewall.blocked && flow.firewall.hook_drop_reason.is_none()) {
         flags.push("app_layer_disabled");

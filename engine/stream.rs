@@ -1321,6 +1321,7 @@ impl Inspection {
     pub(crate) fn triggered(&self, dir: usize) -> bool { self.triggered[dir] }
 
     pub(crate) fn raw_group(&self, dir: usize) -> bool { self.raw_group[dir] }
+    pub(crate) fn inline(&self) -> bool { self.inline }
 
     // Project the request cursor after its timeout packet. EOF makes
     // all stored data available for inspection, still bounded by the

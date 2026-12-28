@@ -1090,17 +1090,17 @@ fn trace_drop(output: &mut impl Sink, flow: &Flow, packet: &Packet, number: u64,
               reverse: bool, events: crate::rules::StreamEvents, reason: Option<&str>) -> io::Result<()> {
     if packet.proto == Protocol::Tcp && output.tcp_trace_enabled() {
         output.tcp_trace(crate::stream_events::Trace {
-            flush_time: None, after_request: false,
+            flush_time: None, after_first: false,
             flow, packet: Some(packet), number: Some(number), reverse, events, reason,
         })?;
     }
     Ok(())
 }
 
-fn trace_timeout(flow: &mut Flow, dir: usize, after_request: bool, output: &mut impl Sink) -> io::Result<()> {
+fn trace_timeout(flow: &mut Flow, dir: usize, after_first: bool, output: &mut impl Sink) -> io::Result<()> {
     if let Some(trace) = flow.session.trace_log.as_mut() { trace[dir].detected = true; }
     output.tcp_trace(crate::stream_events::Trace {
-        flush_time: None, after_request,
+        flush_time: None, after_first,
         flow, packet: None, number: None, reverse: dir != 0,
         events: Default::default(), reason: None,
     })?;
@@ -1116,7 +1116,7 @@ pub(crate) fn detect_flush(flow: &Flow, first: bool, time: DateTime<Utc>,
     if output.tcp_trace_enabled() {
         for reverse in [first, !first] {
             output.tcp_trace(crate::stream_events::Trace {
-                flush_time: Some(time), after_request: false, flow, packet: None, number: None, reverse,
+                flush_time: Some(time), after_first: reverse != first, flow, packet: None, number: None, reverse,
                 events: Default::default(), reason: None,
             })?;
         }
@@ -1246,7 +1246,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         selected.timeout_rules().any(|r| (http && r.protocol_only()) || r.packet_protocol_matches(&flow));
     if !flow.inspection_dropped(counts.ips) &&
             (protocol_packets || output.tcp_trace_enabled() || output.pcap_log().is_some()) {
-        let mut after_request = false;
+        let mut after_first = false;
         for (dir, timeout) in timeout_packets.iter_mut().enumerate() {
             if crate::flow::needs_timeout(&flow, dir, http && protocol_packets) {
                 *timeout = true;
@@ -1256,11 +1256,11 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
                 // response stream needs a timeout.
                 if dir == 1 && flow.smtp.as_ref().is_some_and(|s| s.separate_frame_timeouts() ||
                         flow.streams[1].as_ref().is_some_and(|stream| stream.pending_len(flow.raw.as_deref(), 1) > 0)) {
-                    smtp_reply_trace = Some(after_request);
+                    smtp_reply_trace = Some(after_first);
                     continue
                 }
-                trace_timeout(&mut flow, dir, after_request, output)?;
-                after_request = true;
+                trace_timeout(&mut flow, dir, after_first, output)?;
+                after_first = true;
             }
         }
     }
@@ -1396,8 +1396,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     }
     if flow.ftp.is_some() || flow.detection.started_as_ftp() { replay.expectations.clean(&flow); }
     crate::smtp::finish(&mut flow, selected, counts, output)?;
-    if let Some(after_request) = smtp_reply_trace {
-        trace_timeout(&mut flow, 1, after_request, output)?;
+    if let Some(after_first) = smtp_reply_trace {
+        trace_timeout(&mut flow, 1, after_first, output)?;
     }
     if flow.smtp.is_some() { counts.smtp_tx += flow.transactions; }
     if replay.firewall && !flow.firewall.blocked && flow.websocket.as_ref().is_some_and(|s| !s.both_sides()) {
@@ -3662,7 +3662,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         Decision::Skip => {
                             if output.tcp_trace_enabled() {
                                 output.tcp_trace(crate::stream_events::Trace {
-                                    flush_time: None, after_request: false,
+                                    flush_time: None, after_first: false,
                                     flow, packet: Some(&packet), number: Some(counts.packets), reverse: *reverse,
                                     events: stream_events, reason: None,
                                 })?;
@@ -3683,7 +3683,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 reason: Some("stream reassembly") })?;
                             if output.tcp_trace_enabled() {
                                 output.tcp_trace(crate::stream_events::Trace {
-                                    flush_time: None, after_request: false,
+                                    flush_time: None, after_first: false,
                                     flow, packet: Some(&packet), number: Some(counts.packets), reverse: *reverse,
                                     events: stream_events, reason: Some("stream reassembly"),
                                 })?;
@@ -4314,7 +4314,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                     }
                     output.tcp_trace(crate::stream_events::Trace {
-                        flush_time: None, after_request: false,
+                        flush_time: None, after_first: false,
                         flow, packet: Some(&packet), number: Some(counts.packets), reverse: *reverse,
                         events: stream_events,
                         reason,
