@@ -552,6 +552,10 @@ impl State {
                 !self.detection_disabled && tx.read_file_pending && tx.id > self.inspected_through[dir])))
     }
 
+    pub(crate) fn pending_log(&self, dir: usize) -> bool {
+        self.logging && self.uninspected(1 - dir)
+    }
+
     pub(crate) fn unfinished(&self, dir: usize) -> bool {
         // Without detection, cleanup advances both cursors together.
         // Loggers can catch up on the closing ACK even if inspection
@@ -1300,6 +1304,9 @@ impl State {
         };
         let number = wire.map(|w| w.number);
         let tcp = flow.proto == Protocol::Tcp;
+        if !flow.log_tx(crate::app_proto::App::Nfs, 0) {
+            if let Some(tx) = self.pending.iter().find(|tx| tx.id == 1) { tx.bits.disable_log(); }
+        }
         for (dir, pending) in std::mem::take(&mut self.file_raw).into_iter().enumerate() {
             if tcp && pending { flow.trigger_raw(dir); }
         }

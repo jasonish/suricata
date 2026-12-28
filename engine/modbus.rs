@@ -328,7 +328,7 @@ impl State {
             // A request left open at EOF still has a response inspection
             // pass. Deliver its transaction record after the second pass.
             if tx.updated && ((tx.request.is_some() && tx.response.is_some()) || number.is_none() && reverse) {
-                if tx.bits.log_enabled() {
+                if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Modbus, tx.id - 1) {
                     output.modbus(Event { flow, number, reverse: false, tx, rule: None })?;
                 }
                 tx.updated = false;

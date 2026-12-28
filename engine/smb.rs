@@ -1087,11 +1087,17 @@ impl State {
     }
 }
 
+impl Flow {
+    fn log_smb(&self, tx: &Value) -> bool {
+        tx["id"].as_u64() != Some(1) || self.log_tx(crate::app_proto::App::Smb, 0)
+    }
+}
+
 pub fn flush(flow: &mut Flow, number: u64, rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
     let Some(state) = &mut flow.smb else { return Ok(()) };
     let inspect_response = !state.pipes.completed.is_empty() && rules.iter().any(|r| r.tcp_group(flow.ports[1], true));
     for (tx, reverse) in std::mem::take(&mut state.pipes.completed) {
-        if flow.smb.as_ref().and_then(|s| s.hooks.as_ref()).is_none_or(|h| h.log_enabled(&tx)) {
+        if flow.log_smb(&tx) && flow.smb.as_ref().and_then(|s| s.hooks.as_ref()).is_none_or(|h| h.log_enabled(&tx)) {
             output.smb(Event { flow, number: Some(number), reverse, tx: &tx, rule: None, file: None })?;
         }
         if inspect_response && !reverse && tx["response_done"] == true {

@@ -324,6 +324,14 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
             }
         }
     }
+    for (id, message) in &messages {
+        if !flow.log_tx(crate::app_proto::App::dns(kind), *id) {
+            disabled.insert(*id);
+            if kind == Kind::Dns && message.header.flags & 0x8000 == 0 {
+                state.config.get_or_insert_with(Default::default).add(message.header.tx_id);
+            }
+        }
+    }
     let ready = if passive { &mut inspect } else { &mut messages };
     let mut hits = Vec::new();
     let mut blocked = false;
@@ -366,7 +374,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
             }
             let defer_frame = transport == 1 && rule.dns_frame;
             if !defer_frame && !inspect_rules.publish(rule, rank, flow, reverse, Some(&bits)) { continue }
-            if rule.disable_tx_log {
+            if rule.disables_tx_log() {
                 disabled.insert(*id);
                 if kind == Kind::Dns && message.header.flags & 0x8000 == 0 {
                     state.config.get_or_insert_with(Default::default).add(message.header.tx_id);

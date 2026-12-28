@@ -354,7 +354,7 @@ fn emit(flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: Se
         tx.reported = tx.events.len();
         let ready = closed && (tx.key.is_none() || tx.key == Some(CONNECT) && reply);
         if !tx.logged && (tx.complete || ready || eof) {
-            if tx.bits.log_enabled() {
+            if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Mqtt, tx.id) {
                 output.mqtt(Event { flow, number, tx, rule: None })?;
             }
             tx.logged = true;

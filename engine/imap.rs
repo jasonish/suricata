@@ -561,7 +561,7 @@ impl ImapState {
             tx.tx_data.0.reported = tx.tx_data.0.events.len();
             if tx.complete() && !tx.tx_data.0.logged {
                 tx.tx_data.0.logged = true;
-                if tx.tx_data.0.bits.log_enabled() {
+                if tx.tx_data.0.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Imap, tx.tx_id - 1) {
                     output.imap(Event { flow, number, reverse, tx, rule: None, frame: None })?;
                 }
             }

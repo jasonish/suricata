@@ -147,7 +147,7 @@ impl State {
     fn log_transaction(&mut self, flow: &Flow, reverse: bool, number: Option<u64>,
                        output: &mut impl Sink) -> io::Result<()> {
         if !self.logged && self.tx.tc_server_protocol_version.is_some() {
-            if self.tx.bits.log_enabled() {
+            if self.tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Rfb, 0) {
                 output.rfb(Event { flow, tx: &self.tx, rule: None, reverse, number })?;
             }
             self.logged = true;

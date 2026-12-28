@@ -343,7 +343,7 @@ impl State {
                 for event in &tx.events {
                     output.anomaly(flow, number, reverse, "websocket", event, tx.id as usize)?;
                 }
-                if tx.bits.log_enabled() {
+                if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Websocket, tx.id) {
                     output.websocket(Event { flow, number, reverse, tx: Some(tx), frame: None, rule: None })?;
                 }
             }

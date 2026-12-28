@@ -117,6 +117,7 @@ pub struct Flow {
     pub pending_tags: Vec<usize>,
     pub(crate) alert_limit: u8,
     pub(crate) app_alerts: crate::hooks::Alerts,
+    pub(crate) packet_policy: Option<Box<crate::rules::config::Policy>>,
     pub(crate) packet_guess: Option<Box<crate::packet_tx::Cursor>>,
     pub reassembled: bool,
     pub detection: crate::app_proto::Detection,
@@ -334,7 +335,8 @@ impl Flow {
             self.modbus.as_ref().is_some_and(|s| s.unfinished()) ||
             self.template.is_some() && self.firewall.skip_app ||
             self.dnp3.as_ref().is_some_and(|s| s.unfinished(dir)) ||
-            self.nfs.as_ref().is_some_and(|s| s.unfinished(dir)) ||
+            self.nfs.as_ref().is_some_and(|s| s.unfinished(dir) ||
+                !self.log_tx(crate::app_proto::App::Nfs, 0) && s.pending_log(dir)) ||
             self.smb.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.ftp.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.transfer.as_ref().is_some_and(|t| t.pending_inspection[dir] ||
@@ -447,7 +449,7 @@ impl Flow {
             public_id,
             rate: None, cached: false, had_payload: false,
             id, interface: None, first_interface: None, last_packet: id, pending_tags: Vec::new(), detection: Default::default(), src, dst, context, proto, ports,
-            kind: 0, code: 0, alert_limit: 15, app_alerts: Default::default(), packet_guess: None,
+            kind: 0, code: 0, alert_limit: 15, app_alerts: Default::default(), packet_policy: None, packet_guess: None,
             start: time, end: time, link: 0, packet_time: time, timeout_time: time,
             packet_carry: false, timeout_carry: false, packet_vlan: None, start_carry: false, end_carry: false,
             spi: None, macs: None, ttl: [[255, 0]; 2], packets: [0; 2], bytes: [0; 2], response: None, alerted: false,

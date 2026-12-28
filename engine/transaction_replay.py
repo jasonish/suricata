@@ -15,7 +15,9 @@ def replay(binary, root, case, out, args):
             events.append(event)
     assert stats, out
     worker = stats["flow"]["wrk"]
-    counters = (stats["app_layer"], stats.get("ips"), stats["detect"]["alert"], stats["tcp"]["pseudo"],
+    detect = stats["detect"]
+    counters = (stats["app_layer"], stats.get("ips"), detect["alert"], detect["alerts_suppressed"],
+                detect["alert_queue_overflow"], stats["tcp"]["pseudo"],
                 worker["flows_evicted_needs_work"], worker["flows_evicted_pkt_inject"])
     return events, counters
 

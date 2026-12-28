@@ -226,7 +226,7 @@ impl State {
         // packet in the sender's direction, or at EOF.
         let hooks = rules.iter().any(|r| r.header.rdp && r.hook().is_some());
         for tx in self.pending.drain(..) {
-            if tx.bits.log_enabled() {
+            if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Rdp, tx.id - 1) {
                 output.rdp(flow, reverse, number, &tx, None)?;
             }
             if hooks || self.guess_tx {

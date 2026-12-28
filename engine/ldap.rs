@@ -591,7 +591,7 @@ impl State {
             // A fatal TCP parse error also closes both directions.
             let last = self.invalid || self.response_eof || number.is_none() && reverse && flow.proto == Protocol::Tcp;
             if !tx.logged && (tx.complete || last) {
-                if tx.bits.log_enabled() {
+                if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Ldap, tx.id as u64) {
                     output.ldap(Event { flow, number, reverse: false, tx, frame: None, rule: None })?;
                 }
                 tx.logged = true;

@@ -725,7 +725,7 @@ impl State {
                     tx.command[0].is_some_and(|cmd| get_resp_type_for_req(cmd) == DCERPC_TYPE_UNKNOWN)) {
                 if !tx.logged {
                     tx.resolve_interfaces(&self.contexts);
-                    if tx.bits.log_enabled() {
+                    if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Dcerpc, tx.id) {
                         output.dcerpc(Event { flow, tx, rule: None, reverse: false, number })?;
                     }
                     tx.logged = true;
@@ -755,7 +755,7 @@ impl State {
                         tx.complete[peer] && !tx.stub_inspected[peer] {
                     self.final_inspection = crate::rules::FinalInspection::complete(
                         rules.into(), flow.ports[1], usize::from(sender));
-                    if !tx.bits.log_enabled() && output.transaction_logs().dcerpc {
+                    if (!tx.bits.log_enabled() || !flow.log_tx(crate::app_proto::App::Dcerpc, tx.id)) && output.transaction_logs().dcerpc {
                         self.final_inspection.hold_log();
                     }
                 }
@@ -900,7 +900,7 @@ pub fn mismatch(flow: &mut Flow, number: u64, output: &mut impl Sink) -> io::Res
     let calls = std::mem::take(&mut state.calls);
     for tx in &calls { state.retained -= tx.retained(); }
     for tx in &calls {
-        if !tx.logged && tx.bits.log_enabled() {
+        if !tx.logged && tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Dcerpc, tx.id) {
             output.dcerpc(Event { flow, tx, rule: None, reverse: false, number: Some(number) })?;
         }
     }

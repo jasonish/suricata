@@ -246,7 +246,7 @@ impl State {
                 tx.inspected = tx.buffer.len();
                 if finished { release.push(tx.tx_num - 1); }
             }
-            if tx.done && !tx.logged && !tx.buffer.is_empty() && tx.bits.log_enabled() {
+            if tx.done && !tx.logged && !tx.buffer.is_empty() && tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Dnp3, tx.tx_num - 1) {
                 output.dnp3(Event { flow, tx, wire, rule: None, payload })?;
             }
             tx.logged = finished;

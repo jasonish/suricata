@@ -26,6 +26,7 @@ mod sequence;
 mod uploads;
 pub(crate) use uploads::{FileSide, UploadProgress};
 mod settings;
+pub(crate) mod config;
 mod spm;
 mod content;
 mod bytes;
@@ -555,7 +556,7 @@ pub struct Rule {
     pub mark: crate::verdict::Mark,
     replaces: bool,
     pub config_action: bool,
-    pub disable_tx_log: bool,
+    config: config::PostMatch,
     pub explicit_alert: bool,
     pub noalert: bool,
     pub bypass: bool,
@@ -821,7 +822,7 @@ impl Rule {
                 !body.ends_with('\\')) {
             return Err(content::invalid("detect-parse", r#"no terminating ";" found"#))
         }
-        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, disable_tx_log: false, explicit_alert: false, noalert: config_action, bypass: false, pre_stream, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
+        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, pre_stream, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
         if flow_start.is_some() { rule.conditions.push(Condition::FlowStart); }
         if let Some((_, reverse, _)) = phase { rule.conditions.push(Condition::Reverse(reverse)); }
         if rule.header.pkthdr && action == Action::Pass { rule.noalert = true; }
@@ -1975,13 +1976,7 @@ impl Rule {
                     content.replacement = Some(bytes.into());
                     rule.replaces = true;
                 }
-                "config" => {
-                    let terms: Vec<_> = v.split(',').flat_map(str::split_whitespace).collect();
-                    ensure!(v.split(',').count() == 3 &&
-                        terms == ["logging", "disable", "type", "tx", "scope", "tx"],
-                        "unsupported config setting");
-                    rule.disable_tx_log = true;
-                }
+                "config" => rule.config = rule.config.max(config::PostMatch::parse(v)?),
                 "rpc" => rule.conditions.push(Condition::Rpc(rpc::Call::parse(v)?)),
                 "dsize" => rule.conditions.push(Condition::Size(Comparison::parse_bound(v, 65535)?)),
                 "geoip" => bail!("no GeoIP support built in, needed for geoip keyword"),
@@ -2769,8 +2764,6 @@ impl Rule {
                     if !matches!(content.buffer, Buffer::Payload) || content.transforms != Transforms::default())),
                 "replace requires raw packet inspection");
         }
-        ensure!(!rule.disable_tx_log || rule.app_protocol() || rule.header.smb,
-            "transaction logging configuration requires application inspection");
         if rule.filestore && !rule.header.nfs && !rule.header.smb && !rule.header.transfer && !rule.header.smtp {
             ensure!((rule.header.http || rule.conditions.is_empty()) && rule.header.http_version != Some(2) &&
                 rule.vars.empty() && rule.threshold.is_none() && rule.hosts.is_empty(),
@@ -2923,7 +2916,7 @@ impl Rule {
     }
 
     pub fn once_per_direction(&self, proto: Protocol) -> bool {
-        !self.header.flow.required() && self.script.is_none() && self.stream_events.empty() && self.header.sizes.is_empty() && self.header.protocols.is_empty() &&
+        self.config == config::PostMatch::None && !self.header.flow.required() && self.script.is_none() && self.stream_events.empty() && self.header.sizes.is_empty() && self.header.protocols.is_empty() &&
             (matches!(proto, Protocol::Tcp | Protocol::Udp | Protocol::IpTunnel(_)) || !self.header.reputation.is_empty()) &&
             !self.app_protocol() &&
             !self.header.ether && !self.header.arp && !self.header.smb && self.conditions.is_empty() &&
@@ -3315,12 +3308,18 @@ impl Rule {
                 self.script.is_some() || self.frame_filter.is_some() || self.ftp_command.is_some() ||
                 self.ftp_bounce || self.smb_event.is_some() || self.smb_version.is_some() ||
                 self.ssh_frame.is_some() || self.nfs_frame.is_some() || self.smtp_frame.is_some() ||
-                self.dns_frame || self.frame.is_some() || self.filestore || self.magic_file.is_some() || self.disable_tx_log ||
+                self.dns_frame || self.frame.is_some() || self.filestore || self.magic_file.is_some() ||
                 self.bypass || !self.tx_required.is_empty() || !self.tx_set.is_empty() ||
                 (!raw && (!self.hosts.is_empty() || !self.conditions.iter().all(Condition::packet_test))) {
             return
         }
         let h = &mut self.header;
+        if h.doh2 && self.config != config::PostMatch::None {
+            h.doh2 = false;
+            h.http = false;
+            self.packet_app = Some(App::Doh2);
+            return
+        }
         if !h.doh2 {
             if let Some(kind) = h.dns.take() {
                 self.packet_app = Some(App::dns(kind));
@@ -3401,17 +3400,22 @@ impl Rule {
         let tcp = self.header.proto == Some(Protocol::Tcp) && !self.app_protocol() &&
             (!self.conditions.is_empty() || self.vars.reads_flow()) && self.stream_events.empty() && !self.pre_stream &&
             self.header.reputation.is_empty() && self.action == Action::Alert;
-        (tcp || self.packet_app.is_some() || self.tls_packet() || self.protocol_only() && self.header.http_version != Some(2)) &&
+        (tcp || self.config_timeout() || self.packet_app.is_some() || self.tls_packet() || self.protocol_only() && self.header.http_version != Some(2)) &&
             (self.action == Action::Alert || !self.packet_flow_action(true)) &&
             self.header.stream != Some(false) && self.header.sizes.is_empty() &&
             self.script.is_none() && self.header.protocols.is_empty() &&
             self.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_)))
     }
 
+    pub(crate) fn config_timeout(&self) -> bool {
+        self.config != config::PostMatch::None && !self.app_protocol() && !self.header.smb &&
+            matches!(self.header.proto, None | Some(Protocol::Tcp))
+    }
+
     /// Bare protocol signatures can run on synthetic stream ends.
     /// Packet header, size and state predicates require wire inspection.
     pub fn protocol_timeout(&self) -> bool {
-        (self.protocol_only() || self.tls_packet() || self.packet_app.is_some()) &&
+        (self.protocol_only() || self.tls_packet() || self.packet_app.is_some() || self.config_timeout()) &&
             self.header.stream != Some(false) &&
             !self.header.flow.required() && self.header.sizes.is_empty() &&
             self.header.reputation.is_empty() && self.script.is_none() && !self.pre_stream &&
@@ -5224,8 +5228,15 @@ impl Rule {
     pub(crate) fn matches_with_bytes(&self, p: &Packet, tracked: Option<(&crate::flow::Flow, bool)>,
                    dns: Option<&crate::dns::Message>, slots: &mut ByteValues,
                    context: Option<PacketContext<'_>>) -> bool {
+        self.packet_tests::<false>(p, tracked, dns, slots, context)
+    }
+
+    fn packet_tests<const BEFORE_PARSE: bool>(&self, p: &Packet, tracked: Option<(&crate::flow::Flow, bool)>,
+                   dns: Option<&crate::dns::Message>, slots: &mut ByteValues,
+                   context: Option<PacketContext<'_>>) -> bool {
         // A packet has no implicit current transaction. Do not fall
         // back to the last transaction inspected on this worker.
+        if self.config >= config::PostMatch::Transaction && tracked.is_none() { return false }
         if !self.tx_required.is_empty() && dns.is_none() && !self.header.tftp { return false }
         if self.header.flow.required() &&
                 !tracked.is_some_and(|(flow, _)| self.header.flow.matches_reassembly(flow.reassembled)) {
@@ -5239,7 +5250,7 @@ impl Rule {
                     flow.flags[usize::from(reverse)] & 1 != 0) {
             return false
         }
-        if self.packet_app.is_some() && !tracked.is_some_and(|(flow, _)| self.packet_protocol_matches(flow)) {
+        if !BEFORE_PARSE && self.packet_app.is_some() && !tracked.is_some_and(|(flow, _)| self.packet_protocol_matches(flow)) {
             return false
         }
         if self.packet_app.is_some() && tracked.is_some_and(|(flow, _)| flow.reset_before_command(p)) {
@@ -5292,7 +5303,7 @@ impl Rule {
         if !self.header.sizes.is_empty() && !tracked.is_some_and(|(f, _)| self.header.sizes_match(f)) { return false }
         // An FTP expectation can attach before a passive ACK exposes
         // the first file bytes. It does not yet identify the packet.
-        if self.app_payload && !tracked.is_some_and(|(f, _)| self.payload_protocol_matches(f) &&
+        if !BEFORE_PARSE && self.app_payload && !tracked.is_some_and(|(f, _)| self.payload_protocol_matches(f) &&
                 f.detection.name().is_some()) { return false }
         let smtp_packet = self.smtp_packet();
         if smtp_packet {
@@ -5311,9 +5322,9 @@ impl Rule {
                 (self.header.dnp3 && !(self.dnp3_packet() && tracked.is_some_and(|(f, _)| f.detection.name() == Some("dnp3")))) ||
                 self.header.template.is_some() || self.header.imap || self.header.datagram.is_some() || (!self.app_payload && (self.header.transfer || self.header.ftp)) || self.header.mqtt || self.header.dhcp || self.header.sip ||
                 (self.inspect_ssh() && (self.ssh_record() || !(self.action == Action::Pass && tracked.is_some_and(|(f, _)| f.ssh.is_some())))) ||
-                (self.header.tls && !self.app_payload && !(self.tls_packet() && tracked.is_some_and(|(f, _)| self.packet_protocol_matches(f)))) ||
+                (self.header.tls && !self.app_payload && !(self.tls_packet() && (BEFORE_PARSE || tracked.is_some_and(|(f, _)| self.packet_protocol_matches(f))))) ||
                 (self.header.http && !self.app_payload &&
-                !(self.protocol_only() && tracked.is_some_and(|(f, _)| self.http_protocol(f)))) ||
+                !(self.protocol_only() && (BEFORE_PARSE || tracked.is_some_and(|(f, _)| self.http_protocol(f))))) ||
                 self.header.dns != dns.map(|m| m.kind) || !self.header.matches(p) { return false }
         self.conditions.iter().all(|c| match c {
             Condition::FileSize(..) | Condition::Content(_) if smtp_packet => true,

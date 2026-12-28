@@ -244,7 +244,7 @@ impl State {
                 if tx.etype.is_some_and(test_weak_encryption) {
                     output.anomaly(flow, number, reverse, "krb5", "weak_encryption", tx.id as usize)?;
                 }
-                if tx.bits.log_enabled() {
+                if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Krb, tx.id) {
                     output.krb(Event { flow, tx, number, reverse, rule: None })?;
                 }
             }

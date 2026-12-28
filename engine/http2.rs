@@ -1121,7 +1121,7 @@ impl State {
                             if !side.file_sids.contains(&rule.sid) { side.file_sids.push(rule.sid); }
                         }
                     }
-                    tx.log_disabled |= rule.disable_tx_log;
+                    tx.log_disabled |= rule.disables_tx_log();
                     rule.capture_headers(flow, &tx.sides[dir]);
                     for bit in &rule.tx_set {
                         if tx.bits.insert(bit.clone()) { tx.new_bits[1 - dir] = true; }
@@ -1263,6 +1263,8 @@ impl State {
             // A later stream may have advanced the transaction log cursor
             // past a disabled stream. Even if its body was still open,
             // the file loggers no longer visit it on a future delivery.
+            let app = if self.doh2 { crate::app_proto::App::Doh2 } else { crate::app_proto::App::Http2 };
+            tx.log_disabled |= !flow.log_tx(app, tx.id as u64);
             if tx.log_disabled && tx.id < self.log_cursor { continue }
             // Transaction logging observes completion immediately. File
             // logging runs when that direction is inspected, or at EOF.

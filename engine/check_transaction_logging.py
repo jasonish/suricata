@@ -24,7 +24,24 @@ def captures():
     return samples
 
 
-def profiles(hooks):
+def profiles(proto, hooks):
+    # A packet match addresses transaction zero. Later transactions on
+    # this flow must still log. Cover protocol detection, both actions,
+    # the transport directions and mixed-protocol captures.
+    for action, header, condition in (
+        ("alert", proto, ""),
+        ("config", proto, ""),
+        ("alert", "ip", ""),
+        ("config", "ip", ""),
+        ("alert", "tcp", ""),
+        ("alert", "udp", ""),
+        ("alert", "tcp", "flow:to_server;"),
+        ("alert", "udp", "flow:to_client;"),
+    ):
+        label = f"packet-{header}-{action}" + ("-direction" if condition else "")
+        yield label, (f"{action} {header} any any -> any any ({condition}"
+                      "config: logging disable, type tx, scope tx; sid:1;)\n")
+
     yield "baseline", ""
     for name in ("alert", "config", "both", "request", "response", "start"):
         selected = hooks
@@ -54,7 +71,7 @@ def check(reference, native):
         assert hooks, proto
         total += len(hooks)
         for case in cases:
-            for name, rules in profiles(hooks):
+            for name, rules in profiles(proto, hooks):
                 for inline in (False, True):
                     jobs.append((proto, case, name, rules, inline))
     assert (len(CASES), total) == (36, 192)

@@ -55,11 +55,15 @@ impl Bits {
         !self.0.borrow().as_ref().is_some_and(|state| state.log_disabled)
     }
 
+    pub(crate) fn disable_log(&self) {
+        self.0.borrow_mut().get_or_insert_with(Default::default).log_disabled = true;
+    }
+
     pub(crate) fn record(&self, rule: &crate::rules::Rule) {
-        if !rule.disable_tx_log && rule.tx_set.is_empty() && rule.tx_required.is_empty() { return }
+        if !rule.disables_tx_log() && rule.tx_set.is_empty() && rule.tx_required.is_empty() { return }
         let mut inner = self.0.borrow_mut();
         let state = inner.get_or_insert_with(Default::default);
-        state.log_disabled |= rule.disable_tx_log;
+        state.log_disabled |= rule.disables_tx_log();
         state.names.extend(rule.tx_set.iter().cloned());
         if !rule.tx_required.is_empty() { state.readers.insert((rule.gid, rule.sid)); }
     }

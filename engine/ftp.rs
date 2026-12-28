@@ -400,7 +400,7 @@ impl State {
             tx.reported = tx.events.len();
             if !tx.logged && (tx.finished || side.is_none() || self.response_eof) {
                 tx.logged = true;
-                if tx.bits.log_enabled() {
+                if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Ftp, tx.id as u64) {
                     output.ftp(Event { flow, tx, number, alert: None })?;
                 }
             }

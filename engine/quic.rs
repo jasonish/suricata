@@ -287,7 +287,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &S
     for (index, tx) in txs.iter().enumerate() {
         let id = start + index as u64;
         if let Some(event) = tx.anomaly { output.anomaly(flow, Some(number), reverse, "quic", event, id as usize)?; }
-        if tx.bits.log_enabled() {
+        if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Quic, id) {
             output.quic(Event { flow, tx, number, id, rule: None })?;
         }
     }

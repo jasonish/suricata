@@ -1265,10 +1265,11 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             if flow.action.is_some() || flow.passive_drop { break }
         }
     }
+    let http_packets = http && selected.timeout_rules().any(Rule::protocol_only);
     let protocol_packets = flow.proto == Protocol::Tcp && flow.action.is_none() &&
         flow.pending_starttls().is_none() &&
         !flow.http2.as_ref().is_some_and(|s| s.passive_drop) &&
-        selected.timeout_rules().any(|r| (http && r.protocol_only()) || r.packet_protocol_matches(&flow));
+        selected.timeout_rules().any(|r| r.config_timeout() || (http && r.protocol_only()) || r.packet_protocol_matches(&flow));
     if !flow.inspection_dropped(counts.ips) &&
             (protocol_packets || output.tcp_trace_enabled() || output.pcap_log().is_some()) {
         // Worker traces precede final protocol accounting. Project the
@@ -1286,7 +1287,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
         }
         let mut after_first = false;
         for (dir, timeout) in timeout_packets.iter_mut().enumerate() {
-            if crate::flow::needs_timeout(&flow, dir, http && protocol_packets) {
+            if crate::flow::needs_timeout(&flow, dir, http_packets && protocol_packets) {
                 *timeout = true;
                 if !output.tcp_trace_enabled() { continue }
                 if dir == 0 && traced_request {
@@ -1373,6 +1374,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
             for rule in selected.timeout_rules() {
                 if !rule.matches(&packet, Some((&flow, reverse)), None) ||
                         !hosts.evaluate(&rule.hosts, &packet, flow.timeout_time.timestamp_micros()) { continue }
+                if rule.disables_tx_log() { flow.confirm_config(Some(reverse)); }
                 if rule.application_alert(&mut flow, reverse, counts) {
                     matches.push(rule);
                 }
@@ -3082,6 +3084,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         early_results.push((rank, hit));
                     }
                 }
+                flow.prepare_config(selected, &packet, *reverse);
                 // Sequence translation is local to reassembly. Firewall
                 // decisions and drop logs must retain the captured headers.
                 let captured = packet;
@@ -3317,7 +3320,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 }
                             }
                         }
-                        if bits.log_enabled() { output.tftp(flow, counts.packets, &tx, None)?; }
+                        if bits.log_enabled() && flow.log_tx(Application::Tftp, flow.transactions - 1) {
+                            output.tftp(flow, counts.packets, &tx, None)?;
+                        }
                     }
                 } else if let Some(parser) = nfs.filter(|s| udp && probe && s.ports.accepts(flow)) {
                     blocked_message = crate::nfs::packet(flow, input, wire, parser.settings, &replay, selected, &mut counts, output)?;
@@ -4096,6 +4101,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if (prior.is_none() || rule.script.is_some()) &&
                         !control.hosts.evaluate(&rule.hosts, &packet, time.timestamp_micros()) { continue }
+                if rule.disables_tx_log() {
+                    if let Some((flow, _)) = &mut tracked { flow.confirm_config(None); }
+                }
                 rule.capture_packet(tracked.as_mut().map(|(f, _)| &mut f.vars), packet.payload, &mut packet_vars);
                 if hidden {
                     if let Some((flow, _)) = &mut tracked { rule.vars.apply(&mut flow.vars); }
@@ -4178,6 +4186,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if matches!(decision, Decision::Override(_)) { reason = Some("threshold detection_filter"); }
                 }
             }
+            if let Some((flow, _)) = &mut tracked { flow.clear_config(); }
             for (rank, src, dst, now) in alerts.host_updates.drain(..) {
                 control.hosts.apply(&rules[rank].hosts, src, dst, now);
             }

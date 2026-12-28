@@ -268,7 +268,7 @@ pub fn flush(flow: &mut Flow, number: Option<u64>, output: &mut impl Sink) -> io
     if let Some(state) = flow.ssh.as_mut() {
         if !state.logged && state.sides.iter().any(|s| !s.protocol.is_empty()) {
             state.logged = true;
-            if state.bits.log_enabled() {
+            if state.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Ssh, 0) {
                 output.ssh(flow, number, None, None)?;
             }
             // A synthetic log packet ends before the next directional

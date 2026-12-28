@@ -379,7 +379,7 @@ impl PgsqlState {
             if number.is_some() && tx.incomplete_error() { continue }
             if tx.tx_res_state < PgsqlTxProgress::Done && !eof { continue }
             if !tx.logged {
-                if tx.bits.log_enabled() {
+                if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Pgsql, tx.tx_id - 1) {
                     output.pgsql(Event { flow, tx, number, rule: None, reverse: false, payload: &[] })?;
                 } else if tx.tx_id == self.tx_id && output.transaction_logs().pgsql {
                     self.final_inspection.hold_log();

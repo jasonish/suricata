@@ -60,7 +60,7 @@ pub struct Transaction {
 impl Transaction {
     fn log(&mut self, flow: &Flow, number: Option<u64>, reverse: bool, output: &mut impl Sink) -> io::Result<()> {
         if !self.logged {
-            if self.bits.log_enabled() {
+            if self.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Pop3, self.id) {
                 output.pop3(Event { flow, number, reverse, tx: self, rule: None })?;
             }
             self.logged = true;

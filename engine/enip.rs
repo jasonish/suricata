@@ -425,7 +425,7 @@ impl State {
                 for _ in 0..tx.limit_events {
                     output.anomaly(flow, number, reverse, "enip", "too_many_transactions", tx.id as usize)?;
                 }
-                if tx.bits.log_enabled() {
+                if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Enip, tx.id) {
                     output.enip(Event { flow, tx, number, reverse: false, rule: None, frame: None })?;
                 }
                 tx.logged = true;

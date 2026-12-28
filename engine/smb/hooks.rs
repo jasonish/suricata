@@ -29,7 +29,7 @@ pub(super) struct Hooks {
 
 impl Hooks {
     pub fn new(rules: Selection<'_>, limit: usize) -> Option<Box<Self>> {
-        let config = rules.smb().any(|(_, r)| r.header.smb && r.disable_tx_log);
+        let config = rules.smb().any(|(_, r)| r.header.smb && r.disables_tx_log());
         if !config && !rules.smb().any(|(_, r)| r.header.smb && r.hook().is_some()) { return None }
         let mut hooks = Self::enabled(limit);
         hooks.deferred = config.then(Vec::new);
@@ -112,7 +112,7 @@ impl Hooks {
         }
         if let Some(mut queue) = self.deferred.take() {
             for (tx, reverse) in queue.drain(..) {
-                if self.log_enabled(&tx) {
+                if self.log_enabled(&tx) && packet.flow.log_smb(&tx) {
                     packet.output.smb(Event { flow: packet.flow, number: packet.number, reverse,
                         tx: &tx, rule: None, file: None })?;
                 }

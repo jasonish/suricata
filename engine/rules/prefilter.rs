@@ -218,6 +218,7 @@ struct Scopes {
     stream: [Vec<u64>; 2],
     timeout: Vec<usize>,
     ip_hosts: Vec<usize>,
+    config: Vec<usize>,
     dns: dns::Index,
     http: http::Index,
     http_frames: Vec<usize>,
@@ -237,7 +238,7 @@ impl Scopes {
     fn build(rules: &[Rule]) -> Self {
         let mask = || vec![0u64; rules.len().div_ceil(64)];
         let mut scopes = Self { tcp: Default::default(), packet: mask(), headers_only: mask(), after_stream: [mask(), mask()],
-            packet_apps: Default::default(), stream: [mask(), mask()], timeout: Vec::new(), ip_hosts: Vec::new(),
+            packet_apps: Default::default(), stream: [mask(), mask()], timeout: Vec::new(), ip_hosts: Vec::new(), config: Vec::new(),
             dns: dns::Index::build(rules),
             http: http::Index::build(rules), http_frames: Vec::new(),
             smtp: Vec::new(), ftp: Vec::new(), ftp_data: Vec::new(), sip: Vec::new(),
@@ -248,6 +249,7 @@ impl Scopes {
             let flag = 1u64 << (rank % 64);
             if rule.packet_candidate() {
                 scopes.packet[word] |= flag;
+                if rule.preview_log_policy() { scopes.config.push(rank); }
                 if !rule.inspects_packet_payload() { scopes.headers_only[word] |= flag; }
                 for (inline, after) in scopes.after_stream.iter_mut().enumerate() {
                     if rule.inspection_width(inline == 0).is_none() || rule.packet_bound() {
@@ -573,6 +575,12 @@ impl<'a> Selection<'a> {
             next += 1;
             Some((rank, rule))
         })
+    }
+
+    pub(super) fn packet_config(self) -> impl Iterator<Item = &'a Rule> {
+        self.ranked(self.lookup.map(|i| i.scopes.config.as_slice()))
+            .filter(move |(_, r)| self.lookup.is_some() || r.preview_log_policy() && r.packet_candidate())
+            .map(|(_, r)| r)
     }
 
     pub(crate) fn early_hosts(self) -> impl Iterator<Item = (usize, &'a Rule)> {

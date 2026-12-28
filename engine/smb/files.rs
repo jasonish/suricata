@@ -46,6 +46,7 @@ impl<S: Sink> Inspection<'_, S> {
                 if hooks.defer(tx, reverse) { return Ok(()) }
             } else if !hooks.log_enabled(tx) { return Ok(()) }
         }
+        if !self.flow.log_smb(tx) { return Ok(()) }
         self.output.smb(Event { flow: self.flow, number: self.number, reverse, tx, rule: None, file: None })
     }
 

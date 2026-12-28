@@ -231,7 +231,7 @@ fn target_destination() {
 #[test]
 fn disable_transaction_log() {
     let rule = Rule::compile(r#"config dns any any -> any any (dns.query; content:"common.domain.com"; config:logging disable, type tx, scope tx; sid:1;)"#, &BTreeMap::new()).unwrap();
-    assert!(rule.config_action && rule.disable_tx_log);
+    assert!(rule.config_action && rule.disables_tx_log());
 }
 
 #[test]

@@ -212,7 +212,7 @@ impl Transfer {
         if self.closed && self.size == 0 {
             // Traffic in the opposite direction can identify FTP data
             // without opening the expected file or binding its metadata.
-            if self.bits.log_enabled() {
+            if self.bits.log_enabled() && flow.log_tx(crate::app_proto::App::FtpData, 0) {
                 output.transfer(Event { flow, transfer: self, number, alert: None, file: false })?;
             }
             return Ok(())
@@ -258,7 +258,7 @@ impl Transfer {
                 self.command(flow, (reverse, Some(n)), true, rules, counts, output)?;
                 let groups = [false, true].map(|rev| rules.tcp_group(flow.ports[1], rev));
                 self.pending_inspection = crate::rules::FinalInspection::inline_close(
-                    groups, self.inspected, output.transaction_logs().ftp_data && self.bits.log_enabled());
+                    groups, self.inspected, output.transaction_logs().ftp_data && self.bits.log_enabled() && flow.log_tx(crate::app_proto::App::FtpData, 0));
             }
         }
         // Passive reassembly inspects a command on the packet that
@@ -291,7 +291,7 @@ impl Transfer {
             if self.filename.is_some() {
                 output.transfer(Event { flow, transfer: self, number, alert: None, file: true })?;
             }
-            if self.bits.log_enabled() {
+            if self.bits.log_enabled() && flow.log_tx(crate::app_proto::App::FtpData, 0) {
                 output.transfer(Event { flow, transfer: self, number, alert: None, file: false })?;
             }
             self.bytes = Vec::new();

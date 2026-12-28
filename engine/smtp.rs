@@ -1298,7 +1298,7 @@ impl State {
         }
         if flow.transaction_passed(rule.rank) || !rule.application_hosts(flow, dir == 1) { return Ok(()) }
         self.bits.extend(rule.tx_set.iter().cloned());
-        self.log_disabled |= rule.disable_tx_log;
+        self.log_disabled |= rule.disables_tx_log();
         rule.vars.apply(&mut flow.vars);
         if !rule.tx_required.is_empty() || self.progress[dir] == 2 || rule.hook() != Some(self.progress[dir]) {
             self.alerted.insert(key);
@@ -1345,7 +1345,7 @@ impl State {
                 let decision = rule.application_decision(flow, dir != 0, counts);
                 if decision == crate::threshold::Decision::Skip { continue }
                 self.bits.extend(rule.tx_set.iter().cloned());
-                self.log_disabled |= rule.disable_tx_log;
+                self.log_disabled |= rule.disables_tx_log();
                 rule.vars.apply(&mut flow.vars);
                 if !rule.application_action(Some(self.id), flow, counts, decision) || rule.noalert { continue }
                 if !flow.record_alert(rule.rank, dir == 1, counts) { continue }
@@ -1382,7 +1382,7 @@ impl State {
         }
         if !self.logged && (self.closed || self.progress == [2, 2] || (self.stopped && !self.at_depth) || delivery.is_none()) {
             self.logged = true;
-            if !self.log_disabled {
+            if !self.log_disabled && flow.log_tx(crate::app_proto::App::Smtp, self.id as u64) {
                 output.smtp(Event { flow, state: self, number, frame: None, file: None, alert: None })?;
             }
         }

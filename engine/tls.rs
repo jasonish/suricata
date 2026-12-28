@@ -636,7 +636,7 @@ impl State {
         let pending = rules.pending_tcp(flow.ports[1], self.inspected_eof, complete);
         // A skipped transaction does not advance the logger cursor.
         // Both sides stay active until cleanup passes the last group.
-        if !self.no_logger && !self.bits.log_enabled() && pending.contains(&true) {
+        if !self.no_logger && (!self.bits.log_enabled() || !flow.log_tx(crate::app_proto::App::Tls, 0)) && pending.contains(&true) {
             [true; 2]
         } else { pending }
     }
@@ -1449,7 +1449,7 @@ impl State {
         let missing_request = flow.tunnel && flow.progress[0].at_depth() && self.client.is_none();
         if !self.logged && !missing_request && eligible && (ready || ended || closed) {
             // Packet alerts precede the transaction log on the same packet.
-            if self.bits.log_enabled() {
+            if self.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Tls, 0) {
                 if let Some((_, queue)) = packet {
                     queue.log_tls = true;
                 } else {

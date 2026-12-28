@@ -2753,7 +2753,16 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         else if flow.smb.is_some() { event["app_proto"] = json!("smb"); }
         else if flow.dcerpc.is_some() { event["app_proto"] = json!("dcerpc"); }
         else if let Some(state) = flow.http.as_ref().filter(|s| s.detected()) {
-            event["app_proto"] = json!("http");
+            // A response-side timeout can select HTTP after the request
+            // packet has already passed detection. The parser may have
+            // allocated a transaction while both probes were unresolved.
+            let late = number.is_none() && flow.detection.name().is_none() && state.exhausted_request();
+            if late && !reverse {
+                event.as_object_mut().unwrap().remove("app_proto");
+            } else {
+                event["app_proto"] = json!("http");
+                if late || flow.detection.failed_request() { event["app_proto_ts"] = json!("failed"); }
+            }
             if self.guess_tx && !rule.protocol_only() && !rule.protocol_guess() {
                 if let Some((id, tx)) = state.guess(reverse).filter(|(id, _)| state.can_guess(*id, self.guess_limit)) {
                     event["tx_id"] = json!(id);

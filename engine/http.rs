@@ -809,6 +809,10 @@ impl State {
                 tx.events().contains(&HtpLogCode::UNABLE_TO_MATCH_RESPONSE_TO_REQUEST))
     }
 
+    pub(crate) fn exhausted_request(&self) -> bool {
+        self.request_probe == RequestProbe::Exhausted
+    }
+
     pub(crate) fn pending_request_probe(&self) -> bool {
         self.request_probe == RequestProbe::Retry
     }
@@ -831,7 +835,10 @@ impl State {
     }
 
     pub(crate) fn unfinished(&self, flow: &Flow, dir: usize) -> bool {
+        // A disabled logger cannot advance through the first transaction
+        // until both groups have caught up on the last delivery.
         if self.final_inspection.pending(dir) ||
+                self.tx_logging && self.final_inspection.pending(1 - dir) && !flow.log_tx(App::Http, 0) ||
                 flow.firewall.skip_app && self.parser.count() != 0 { return true }
         // A response EOF can finish HTP while the request inspection
         // cursor still trails a lost tail. Give that side its timeout.
@@ -1674,7 +1681,7 @@ impl State {
                         if decision == crate::threshold::Decision::Skip { continue }
                         rule.vars.apply(&mut flow.vars);
                         rule.set_http_bits(flow, id);
-                        if rule.disable_tx_log && self.logged <= id { self.log_disabled.insert(id); }
+                        if rule.disables_tx_log() && self.logged <= id { self.log_disabled.insert(id); }
                         rule.capture_http(flow, tx, reverse);
                         flow.bypass_pending |= number.is_some() && rule.bypass;
                         if !counts.ips && rule.action == crate::rules::Action::Drop && rule.applies_to_flow() {
@@ -1879,7 +1886,7 @@ impl State {
                 // A later body on the reopened connection cannot start
                 // another file logger for that transaction.
                 if resumed && self.next_file == id && tx.length() == 0 { self.next_file += 1; }
-                if self.log_disabled.remove(&id) { continue }
+                if self.log_disabled.remove(&id) || !flow.log_tx(crate::app_proto::App::Http, id as u64) { continue }
                 if deferred {
                     output.http(Event { flow, tx, id, number, frame: None, rule: None, part: None, file: false, reverse: false, file_sids: &[], file_expired: false, stored: None, whole: None, payload: None, wire: None })?;
                 } else {
@@ -2471,7 +2478,7 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             state.defer_response = false;
             state.drain_side(flow, 1);
         }
-        let failed_probe = state.request_probe == RequestProbe::Exhausted && !state.response_pending() &&
+        let failed_probe = state.exhausted_request() && !state.response_pending() &&
             !flow.detection.failed_request();
         if failed_probe {
             // The client's last frame delivery predates selection of
