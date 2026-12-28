@@ -247,6 +247,20 @@ complete comparison used `target/compare.cKl7PCzY/`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Final HTTP request inspection and trailer files
+
+- A request inspection pass can be outstanding after another direction
+  selected HTTP. An empty inline ACK before close cannot deliver it.
+  Keep the HTTP transaction cursor separate from a response file.
+  On HTTP/2, track the direction of trailers without a final DATA
+  callback and keep the previous logger obligation on DoH2 handoff.
+- All 3,140 wider shutdown pairs matched (v2776). The expanded profiles
+  matched 44,240 HTTP comparisons across 553 distinct captures and
+  3,360 HTTP/2 comparisons across 42 cases. See engine/ACCEPTANCE.md
+  for logger combinations, builds and test coverage. 1,729 selected SV
+  cases and 5,160 unit tests passed on v2779. Keep the paired eight
+  protocol test for IMAP final ACKs and the mail regression checks.
+
 ### 2026-12-28 · Directional SMTP and IMAP termination
 
 - v2769 keeps a completed IMAP transaction live until inspection of the

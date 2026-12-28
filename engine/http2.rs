@@ -446,7 +446,8 @@ pub(crate) struct State {
     inline: bool,
     file_logging: bool,
     tx_logging: bool,
-    unflushed_trailers: bool,
+    trailer_files: [bool; 2],
+    protocol_log_pending: bool,
     pending: Option<Delivery>,
     flushed: [bool; 2],
     pub passive_drop: bool,
@@ -476,8 +477,23 @@ impl Event<'_> {
 }
 
 impl State {
-    pub(crate) fn unfinished(&self, dir: usize) -> bool {
-        self.unflushed_trailers || self.transactions.values().any(|tx| !tx.complete() ||
+    fn pending_trailers(&self, flow: &Flow, dir: usize) -> bool {
+        if !self.trailer_files.contains(&true) { return false }
+        // A trailing HEADERS closes the stream without sending an
+        // END_STREAM DATA chunk through the file tracker. With only a
+        // file logger, a clean passive EOF drains both sides together.
+        if !self.tx_logging {
+            return !self.final_ack || flow.flags.iter().any(|flags| flags & 5 != 1)
+        }
+        // The transaction logger can advance its shared cursor first.
+        // Each signature group still has to inspect the completed
+        // transaction. Inline completion only visits the sender.
+        !self.inspect_direction[dir] || self.inline && self.trailer_files[1 - dir]
+    }
+
+    pub(crate) fn unfinished(&self, flow: &Flow, dir: usize) -> bool {
+        self.protocol_log_pending || self.pending_trailers(flow, dir) ||
+            self.transactions.values().any(|tx| !tx.complete() ||
             self.file_logging && (tx.pending_file(0) || tx.pending_file(1)) ||
             self.inline && tx.stream != 0 && crate::rules::FinalInspection::inline_close(
                 self.inspect_direction, tx.inspected, self.tx_logging && !self.doh2)[dir])
@@ -714,7 +730,7 @@ impl State {
             // Trailer HEADERS can complete a stream without a final
             // DATA callback to the file logger. Keep the EOF obligation
             // even after the transaction's frame buffers are released.
-            self.unflushed_trailers |= self.file_logging && current.trailer_end;
+            self.trailer_files[dir] |= self.file_logging && current.trailer_end;
             current.progress = 3;
             // A POST or response can span several DATA frames. Inspect the
             // complete decompressed message only, bounded by the DNS wire limit.
@@ -1270,6 +1286,15 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
             }
         }
     }
+    // A passive ACK can switch to DoH2 with a connection transaction
+    // already logged as HTTP/2 but still awaiting request inspection.
+    // The two protocols do not have the same file and transaction
+    // logger sets. Keep that outstanding transaction through EOF.
+    if protocol == "http2" && state.doh2 && !state.inline && state.tx_logging &&
+            state.file_logging && state.inspect_direction[0] {
+        state.protocol_log_pending = state.transactions.values().any(|tx|
+            tx.stream == 0 && tx.origin == 0 && tx.logged && !tx.inspected[0]);
+    }
     // A preface consumed by the HTTP/1 handoff selects HTTP/2 on
     // the next packet. Until then the old protocol owns the flush.
     if state.prefaced { state.upgrade_pending = false; }
@@ -1793,6 +1818,31 @@ mod tests {
             assert_eq!(tx.sides[0].progress, 3);
             assert_eq!(tx.pending_file(0), *id == 0);
         }
+    }
+
+    #[test]
+    fn trailer_file_cleanup_depends_on_eof_and_inspection_direction() {
+        let mut state = State { file_logging: true, ..Default::default() };
+        frame(&mut state, 1, 1, 4, b"\x83\x84");
+        frame(&mut state, 1, 0, 0, b"payload");
+        frame(&mut state, 1, 1, 5, b"\x00\x01x\x01y");
+        let mut flow = crate::legacy::tcp_flow(80);
+        let pending = |s: &State, f: &Flow| [0, 1].map(|dir| s.pending_trailers(f, dir));
+        assert_eq!(pending(&state, &flow), [true, true]);
+        state.final_ack = true;
+        flow.flags = [1, 1];
+        assert_eq!(pending(&state, &flow), [false, false]);
+        flow.flags[0] |= 4;
+        assert_eq!(pending(&state, &flow), [true, true]);
+
+        state.tx_logging = true;
+        state.inspect_direction = [false, true];
+        assert_eq!(pending(&state, &flow), [true, false]);
+        state.inspect_direction = [true; 2];
+        assert_eq!(pending(&state, &flow), [false, false]);
+        state.final_ack = false;
+        state.inline = true;
+        assert_eq!(pending(&state, &flow), [false, true]);
     }
 
     #[test]

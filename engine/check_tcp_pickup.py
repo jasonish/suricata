@@ -24,7 +24,7 @@ def observed(events):
             alerts.append((packet, event["alert"]["signature_id"]))
         elif event["event_type"] == "http":
             http.append((packet, event.get("tx_id"), event["http"]))
-        elif event["event_type"] == "anomaly" and event.get("app_proto") == "http":
+        elif event["event_type"] == "anomaly" and event["anomaly"].get("app_proto") == "http":
             anomalies.append((packet, event.get("tx_id"), event["anomaly"]["event"]))
     return {"alerts": alerts, "http": http, "anomalies": anomalies}
 

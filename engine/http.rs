@@ -665,6 +665,7 @@ pub struct State {
     one_sided_log: bool,
     file_logging: bool,
     inspect_request: bool,
+    tx_logging: bool,
     next_file: usize,
     // A capped file can be logged before a to-client packet gets to
     // inspect the final bytes. Pruning for alerts follows inspection.
@@ -823,9 +824,11 @@ impl State {
         // A response EOF can finish HTP while the request inspection
         // cursor still trails a lost tail. Give that side its timeout.
         if dir == 0 && self.response_eof && !self.inline && flow.progress[0].missing_tail() { return true }
-        // A passive ACK can complete the transaction before the
-        // corresponding file has reached its directional logger.
-        if self.file_logging && ((self.next_file..self.parser.count()).any(|id|
+        // A response file may still be open when the request has
+        // finished inspection. The file logger alone does not hold
+        // that request cursor. A transaction logger couples the two.
+        let wait_download = dir != 0 || !self.inspect_request || self.tx_logging;
+        if self.file_logging && (wait_download && (self.next_file..self.parser.count()).any(|id|
                 self.parser.get(id).is_some_and(|tx| tx.length() > 0 && filename(tx, true).is_some())) ||
                 (self.next_upload..self.parser.count()).any(|id| self.parser.get(id).is_some_and(|tx|
                     tx.request_length() > 0 && upload_method(tx)))) {
@@ -845,8 +848,12 @@ impl State {
             // A request-only transaction can still wait for a reply
             // after the last ACK. A request group advances its own
             // inspection cursor independently of the response.
+            // A configured transaction logger also has to advance
+            // past the last request. A passive EOF can do this even
+            // for a missing response when earlier replies were parsed.
             if dir == 0 && self.inspect_request && request == HtpRequestProgress::COMPLETE &&
-                    response < HtpResponseProgress::COMPLETE { return false }
+                    response < HtpResponseProgress::COMPLETE &&
+                    (!self.tx_logging || self.logged == self.parser.count()) { return false }
             // A complete response can retire an absent request. An
             // interrupted upload still needs its own EOF callback.
             if response == HtpResponseProgress::COMPLETE && flow.gap[0] &&
@@ -1057,7 +1064,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, one_sided_log: false, file_logging: false, inspect_request: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
+        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1189,8 +1196,12 @@ impl State {
         let packet = trigger.map(|t| (t.number, reverse, t.payload));
         // A final packet from the peer can still advance inspection
         // after both FINs, without feeding the closed parser again.
-        let pending_replay = self.inline && !reverse && flow.detection.failed_request() &&
-            flow.tcp_state != "closed" && packet.is_some_and(|(_, _, payload)| payload.is_empty());
+        // An empty packet cannot inspect a request still awaiting
+        // protocol confirmation. A late reset on a closed session
+        // cannot deliver the failed request again either.
+        let pending_replay = self.inline && !reverse && packet.is_some_and(|(_, _, payload)| payload.is_empty()) &&
+            (self.request_probe == RequestProbe::Retry || flow.tcp_state != "closed" ||
+                flow.session.previous == Some("closed"));
         if packet.is_some() && !pending_replay { self.final_inspection.inspect(usize::from(reverse)); }
         let mut pending = AlertQueue::new(self.alert_limit);
         let deferred = queue.is_none();
@@ -1874,8 +1885,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, wire: crate::decoder_events::Wir
         let mut state = State::new(flow, replay,
             output.storing() || flow.file_magic.iter().any(Option::is_some) || flow.file_hashes.any(),
             replay.firewall_headers || rules.http_raw_headers());
-        state.inspect_request = (!replay.inline || !output.transaction_logs().http) &&
-            rules.tcp_group(flow.ports[1], false);
+        state.inspect_request = rules.tcp_group(flow.ports[1], false);
+        state.tx_logging = output.transaction_logs().http;
         state.probe_dcerpc = replay.dcerpc[1].enabled();
         state.probe_sip = replay.sip[1].enabled();
         if reverse && !flow.tunnel && !flow.session.midstream {
@@ -2259,7 +2270,9 @@ pub(crate) fn reset(flow: &mut Flow, dir: usize, trigger: crate::stream::Trigger
     let sender = flow.session.received_reset(1 - dir);
     let peer = flow.session.previous == Some("closed") && flow.session.received_reset(dir);
     if sender || peer {
-        state.final_inspection.inspect(dir);
+        if !state.inline || flow.session.previous != Some("closed") {
+            state.final_inspection.inspect(dir);
+        }
         if sender || !state.inline {
             state.deliver_frames(flow, dir, Some(trigger), rules, counts, output)?;
         }

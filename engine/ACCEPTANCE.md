@@ -5541,3 +5541,39 @@ declarations, 1,424 alerts and 12 stored files, then 3,584 flows,
 target/regroup2769.log passed 1,704 SV cases without failures or skips.
 The v2769 Cargo run passed 5,157 tests and strict Clippy. Two additional
 SMTP cursor tests passed in v2771 with the subsequent HTTP changes.
+
+### Final HTTP request inspection and trailer files · 2026-12-28
+
+The C 1699232e2e and SV 4419875ec inputs are unchanged. The passive
+IMAP correction in 04a5821fe6 preserved 22 rather than 23 shutdown
+packets on the paired fixture. v2776 matched all 3,140 comparisons in
+target/retireall2776.json. The broader trial began with 208 differences
+in v2733. Run with midstream pickup, long TCP timeouts and all five
+packet rule groups, with frames on and off, in IDS and simulated IPS.
+These compare deterministic final counters, excluding allocator and
+scheduling fields. The fixed pickup checker reads the application name
+inside the anomaly object. It detects the late response in v2760 and
+matches the C records on the corrected builds.
+
+The HTTP trial deduplicated unchanged captures by file contents from
+the five HTTP case lists and four additional fixtures, leaving 553
+captures. Each logger combination had 11,060 comparisons using the
+same five groups and four delivery modes. v2778 matched no logger,
+HTTP only and both HTTP and files. Files alone had 276 extra inspection
+packets in 69 captures. Releasing the inspected request independently
+of a pending response file fixed those in v2783. Repeated both the
+file-only and combined sweeps with no differences, and reran the 69
+captures against fresh reference processes. See target/retireh1all*.
+The v2783 trial includes the compiled TCP lookup in the next checkpoint.
+
+The HTTP/2 trial used the same matrix over 42 cases with no logger,
+HTTP/2 only, files only or both. All 3,360 pairs matched in v2777,
+including partial file cleanup at trailers and DoH2 transitions. See
+target/retireh2all* and the connection-specific checks in target/retireh2p*.
+The optimized v2779 checks in target/shut2779-* and target/txn2779-*
+matched 964,308 counters across 1,972 shutdown pairs, all pickup and
+paired transaction runs, 4,192 HTTP/2 alerts, 192 range files and
+sidecars, 22,507 boundary alerts, 1,280 FTP probe flows and the TCP
+counter suite. 1,729 focused SV cases, 5,160 Rust tests and strict
+Clippy passed. The permanent shutdown check now includes HTTP file
+logging with and without a corresponding transaction logger.
