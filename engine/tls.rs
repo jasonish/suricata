@@ -648,6 +648,13 @@ impl State {
         // Accepting the entire flow still advances the sender's cursor.
         if flow.firewall.skip_app && !flow.firewall.accepted { return true }
         if self.frames.as_ref().is_some_and(|frames| frames[dir].pending_stream()) { return true }
+        // A retired direction needs no additional EOF after an
+        // inspected close. A terminal gap ends both parser cursors.
+        if !self.inline && flow.progress[dir].at_depth() &&
+                (flow.app_error.is_some() && flow.gap.contains(&true) ||
+                self.inspected_eof[dir] && self.packet_eof[dir]) {
+            return false
+        }
         // The active transaction is the earlier of the inspection and
         // logging cursors. With detection enabled only the sender of a
         // closing packet advances its inspection cursor. A still-pending
@@ -684,6 +691,10 @@ impl State {
     }
 
     pub fn framing(&self) -> bool { self.frames.is_some() }
+
+    pub(crate) fn deferred_edge(&self, dir: usize) -> Option<u64> {
+        self.frames.as_ref()?[dir].deferred_edge()
+    }
 
     pub(crate) fn oldest_frame(&self, dir: usize) -> Option<u64> {
         self.frames.as_ref()?[dir].oldest_frame()

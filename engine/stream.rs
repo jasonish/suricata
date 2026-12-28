@@ -1520,7 +1520,8 @@ pub(crate) fn payload_mask(flow: &mut Flow, reverse: bool, packet: &Packet, insp
     let compressed = flow.imap.as_ref().is_some_and(|s| s.compressed());
     let stop = compressed || flow.tls.as_ref().is_some_and(|s| s.mask_payload(inspect_encrypted));
     if !stop && !flow.skip_payload { return }
-    let data = !packet.payload.is_empty() && packet.header[13] & 4 == 0;
+    let data = !packet.payload.is_empty() && packet.header[13] & 4 == 0 &&
+        !flow.progress[dir].at_depth();
     // With the application parser disabled, an inspected TCP window
     // can still progress up to the ACK without a content search.
     if flow.skip_payload && flow.ssh.as_ref().is_some_and(|s| s.detect_end) {

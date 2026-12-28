@@ -65,12 +65,18 @@ impl Frames {
     pub fn reset_tail(&mut self) { self.missing_from = Some(self.origin + self.end); }
 
     pub(super) fn pending_stream(&self) -> bool {
-        self.stream && !self.closed && !self.failed && self.end != 0
+        // A depth event retires storage. A closing wire packet can
+        // no longer finish the open frame. Only worker EOF can do so.
+        self.stream && (!self.closed || self.depth) && !self.failed && self.end != 0
     }
 
     pub(super) fn oldest_frame(&self) -> Option<u64> {
         if self.closed || self.failed { return None }
         self.payload_progress().1
+    }
+
+    pub(super) fn deferred_edge(&self) -> Option<u64> {
+        (self.deferred && self.pending_stream()).then_some(self.left.max(self.origin))
     }
 
     pub(super) fn pending_update(&self) -> bool { self.updated && !self.deferred }
@@ -347,8 +353,10 @@ mod tests {
             Frames::depth_update(&mut sides, 0, queued);
             assert!(sides[0].pending_update());
             assert_eq!(sides[1].pending_update(), queued);
+            assert_eq!(sides[1].deferred_edge(), (!queued).then_some(0));
             sides[1].records(&record, record.len(), Default::default());
             assert!(sides[1].pending_update());
+            assert_eq!(sides[1].deferred_edge(), None);
             assert_eq!(sides[1].oldest_frame(), Some(0));
             sides[1].close();
             assert_eq!(sides[1].oldest_frame(), None);

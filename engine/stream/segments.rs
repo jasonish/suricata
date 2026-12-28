@@ -659,7 +659,8 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // being processed, after packet rules and logging have run.
     // DetectRunPostGetFirstRuleGroup can disable raw inspection on
     // just one direction even if the ruleset includes stream matches.
-    let raw_done = flow.session.disable_raw || flow.raw.as_ref().is_some_and(|r| !r.raw_group[dir]);
+    let raw_done = flow.session.disable_raw || flow.raw.as_ref().is_some_and(|r|
+        !r.raw_group[dir] || flow.tls.is_some() && r.masked(dir));
     // A parser error also ends frame tracking. A failed protocol
     // probe can still have a consumer for the unparsed payload.
     // A failed protocol probe never opened a frame. Enabling a
@@ -760,6 +761,11 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
             if let Some(start) = frame {
                 let available = (stream.consumed + progress as u64).saturating_sub(start);
                 cursor = cursor.wrapping_sub(available.min(super::frame::WINDOW) as u32);
+            }
+            // A depth notification on the peer defers this frame's
+            // latest update. The previous left edge still applies.
+            if let Some(limit) = flow.tls.as_ref().and_then(|s| s.deferred_edge(dir)) {
+                cursor = base.wrapping_sub(stream.consumed as u32).wrapping_add(limit as u32);
             }
             if (cursor.wrapping_sub(edge) as i32) < 0 { edge = cursor; }
         }
