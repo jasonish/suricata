@@ -646,6 +646,23 @@ fn tcp_09() {
 }
 
 #[test]
+fn handshake_counts_only_peers_seen_by_tcp() {
+    let mut conn = Conversation::new(&[]);
+    conn.send(0, 100, 0, 2);
+    let frame = crate::legacy::tcp_frame(80, 1, 500, 101, 18, b"");
+    let packet = Packet::decode(101, &frame, false).unwrap();
+    conn.number += 1;
+    conn.table.track_filtered(&packet, DateTime::UNIX_EPOCH, conn.number, frame.len(),
+        None, |_, _| false).unwrap().unwrap();
+    let flow = conn.send(0, 101, 501, 16);
+    assert_eq!(flow.packets, [2, 1]);
+    assert!(flow.session.asymmetric);
+    assert_eq!(flow.tcp_state, "syn_sent");
+    assert!(conn.send(0, 101, 501, 16).session.asymmetric);
+    assert!(!conn.track(&frame).session.asymmetric);
+}
+
+#[test]
 fn tcp_10() {
     let mut conn = Conversation::new(&[("stream.async-oneside", "yes")]);
     conn.send(0, 10, 0, 2);

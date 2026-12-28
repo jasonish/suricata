@@ -492,7 +492,7 @@ impl Session {
             } else if !syn && has_ack {
                 if policy.asynchronous && flow.progress[0].wire_next().is_some_and(|expected| seq != expected) {
                     events.insert(E::THREE_ASYNC_WRONG_SEQ);
-                } else if !reverse && flow.packets[1] == 0 {
+                } else if !reverse && flow.flags[1] == 0 {
                     self.asymmetric = true;
                     self.asynchronous = policy.asynchronous;
                     if self.asynchronous {

@@ -1505,7 +1505,9 @@ impl Table {
                 // TCP marks the application parser disabled when
                 // processing a packet on an already dropped flow.
                 if flow.firewall.blocked { flow.firewall.stream_stopped = true; }
-                if flow.packets[1-dir] != 0 {
+                // Flow packet totals include invalid checksums. Only TCP
+                // flags accepted by the stream tracker establish a peer.
+                if flags != 0 && flow.flags[1-dir] != 0 {
                     flow.session.asymmetric = false;
                     flow.session.asynchronous = false;
                 }
@@ -1569,7 +1571,7 @@ impl Table {
                         flow.session.midstream = true;
                         crate::stream_size::midstream(&mut flow.progress, dir, p);
                         flow.session.reverse_pickup = reverse && flags & 0x12 == 16 && p.payload.is_empty();
-                        flow.session.asymmetric = flow.packets[1-dir] == 0;
+                        flow.session.asymmetric = flow.flags[1-dir] == 0;
                         flow.session.asynchronous = flow.session.asymmetric && self.policy.asynchronous;
                     }
                 }

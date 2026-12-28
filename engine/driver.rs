@@ -3109,8 +3109,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                         flow.progress[dir].retained(seq, packet.payload.len());
                     }
-                    if flags & 4 == 0 && flow.progress[usize::from(*reverse)]
-                        .crosses_depth(seq, packet.payload.len(), limit) {
+                    // Without the peer handshake a non-SYN segment
+                    // in SYN_SENT cannot advance reassembly depth.
+                    if flags & 4 == 0 && (flow.tcp_state != "syn_sent" || flags & 2 != 0) &&
+                            flow.progress[sender].crosses_depth(seq, packet.payload.len(), limit) {
                         if !inner {
                             if let Some(log) = output.pcap_log() { log.depth_reached(); }
                         }
