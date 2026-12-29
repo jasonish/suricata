@@ -1649,8 +1649,12 @@ and the detection and transform Lua counters. Flow IDs are local to each
 run. The DNS flood capture encodes some microsecond values above 999999.
 Carry these into the following second before comparing instants. For
 datasets-lua-01 any worker can insert the first key for an address pair
-and server port. Check the flow's source port against the alert, then
-omit that port, packet number, timestamp and flow start for this case.
+and server port. Require one alert for every key in the TCP flow log.
+Verify its flow ID, endpoints, packet number and time against the
+owning flow and the Ethernet packet at that index in the input PCAP.
+Compare keys across runs after excluding the winning client port,
+packet number, timestamp and flow start. Keep all fields in the
+separate stock survey.
 Compare the stored objects, SCFileInfo metadata, TCP and HTTP stream
 files, and script logs byte for byte except for the order of separate flows
 in lua-output-dns and the order of lines in lua-ntp-rules fast.log.

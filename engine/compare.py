@@ -1417,13 +1417,76 @@ def compare_appproto(root):
         print(f"{name} matched protocol checks")
 
 
-def lua_events(path, name):
-    from datetime import datetime, timedelta
+def dataset_owners(path, alerts, flows, capture):
+    # datasets-lua-01 stores the address pair and destination port,
+    # irrespective of the client port. Identify the actual winner of
+    # each concurrent add before comparing the keys between runs.
+    from datetime import timezone
+    from ipaddress import IPv4Address
 
+    def endpoints(row):
+        return row["src_ip"], row["dest_ip"], row["dest_port"], row["src_port"]
+
+    owners = {flow["flow_id"]: flow for flow in flows}
+    keys = {endpoints(flow)[:3] for flow in flows}
+    if (not keys or len(owners) != len(flows) or len(keys) != len(alerts)
+            or keys != {endpoints(a)[:3] for a in alerts}):
+        sys.exit(f"{path}: expected one insertion alert for each TCP dataset key")
+    positions = {}
+    for alert in alerts:
+        owner = owners.get(alert["flow_id"])
+        if (owner is None or alert["proto"] != "TCP" or endpoints(owner) != endpoints(alert)
+                or endpoints(owner) != endpoints(alert["flow"])
+                or not owner["flow"]["start"] == alert["timestamp"] == alert["flow"]["start"]):
+            sys.exit(f"{path}: dataset alert does not belong to the recorded flow")
+        positions[alert["pcap_cnt"]] = alert
+
+    if len(positions) != len(alerts):
+        sys.exit(f"{path}: reused dataset insertion packet")
+
+    # Only read the headers of the winning packets. This fixture is
+    # classic little-endian PCAP with Ethernet and IPv4.
+    with capture.open("rb") as stream:
+        header = stream.read(24)
+        if header[:4] != b"\xd4\xc3\xb2\xa1" or header[20:] != b"\x01\x00\x00\x00":
+            sys.exit(f"{capture}: expected little-endian Ethernet PCAP")
+        number = 0
+        while positions and (header := stream.read(16)):
+            number += 1
+            seconds, micros, size, _ = struct.unpack("<IIII", header)
+            alert = positions.pop(number, None)
+            if alert is None:
+                stream.seek(size, 1)
+                continue
+            # Ethernet, up to 60 IPv4 header bytes and both ports.
+            wire = stream.read(min(size, 14 + 60 + 4))
+            stream.seek(size - len(wire), 1)
+            if len(wire) < 38 or wire[12:14] != b"\x08\x00" or wire[14] >> 4 != 4 or wire[23] != 6:
+                sys.exit(f"{path}: packet {number} is not IPv4 TCP")
+            offset = 14 + (wire[14] & 15) * 4
+            if offset < 34 or offset + 4 > len(wire):
+                sys.exit(f"{path}: truncated TCP ports in packet {number}")
+            sport, dport = struct.unpack_from(">HH", wire, offset)
+            addresses = str(IPv4Address(wire[26:30])), str(IPv4Address(wire[30:34]))
+            instant = datetime.fromtimestamp(seconds, timezone.utc) + timedelta(microseconds=micros)
+            if endpoints(alert) != (*addresses, dport, sport) or datetime.fromisoformat(alert["timestamp"]) != instant:
+                sys.exit(f"{path}: packet {number} does not match the dataset alert")
+    if positions:
+        sys.exit(f"{path}: missing dataset insertion packet")
+
+
+def lua_events(path, name):
+    rows = map(json.loads, path.read_text().splitlines())
+    if name == "datasets-lua-01":
+        import shlex
+        args = shlex.split(path.with_name("cmdline").read_text())
+        capture = Path(args[args.index("-r") + 1])
+        rows = list(rows)
+        dataset_owners(path, [e for e in rows if e["event_type"] == "alert"],
+                       [e for e in rows if e["event_type"] == "flow" and e["proto"] == "TCP"], capture)
     flows = {}
     counters = []
-    for line in path.read_text().splitlines():
-        event = json.loads(line)
+    for event in rows:
         if event["event_type"] == "stats":
             counters.append([event["stats"][part]["lua"] for part in ("detect", "transform")])
             continue
@@ -1439,8 +1502,6 @@ def lua_events(path, name):
         if name == "datasets-lua-01":
             # The script stores one key per address pair and server port.
             # Different workers can win the insertion on different flows.
-            if event["src_port"] != event["flow"]["src_port"]:
-                sys.exit(f"{path}: inconsistent source port")
             for field in ("src_port", "pcap_cnt", "timestamp"):
                 del event[field]
             del event["flow"]["src_port"], event["flow"]["start"]

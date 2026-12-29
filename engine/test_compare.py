@@ -18,6 +18,31 @@ def stats(count=2):
 
 
 class Comparison(unittest.TestCase):
+    def test_lua_dataset_alert_names_the_winning_flow_and_capture_packet(self):
+        import struct
+        from compare import dataset_owners
+
+        stamp = "1970-01-01T00:00:10.000011+0000"
+        owner = dict(flow_id=1, src_ip="192.0.2.1", dest_ip="192.0.2.2", src_port=1001, dest_port=80,
+                     proto="TCP", flow={"start": stamp})
+        other = dict(owner, flow_id=2, src_port=1002)
+        alert = dict(owner, timestamp=stamp, pcap_cnt=1, flow=dict(owner, start=stamp))
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = Path(tmp) / "proxy.pcap"
+            with capture.open("wb") as out:
+                out.write(struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+                for source in (1001, 1002):
+                    tcp = struct.pack(">HH", source, 80) + bytes(16)
+                    ip = struct.pack(">BBHHHBBHII", 0x45, 0, 40, 0, 0, 64, 6, 0, 0xc0000201, 0xc0000202)
+                    out.write(struct.pack("<IIII", 10, 11, 54, 54) + bytes(12) + b"\x08\x00" + ip + tcp)
+            for winner in (alert, dict(alert, flow_id=2, src_port=1002, pcap_cnt=2,
+                                       flow=dict(alert["flow"], src_port=1002))):
+                dataset_owners("eve.json", [winner], [owner, other], capture)
+            for wrong in ([alert, alert], [dict(alert, flow_id=2)], [dict(alert, pcap_cnt=2)],
+                          [dict(alert, pcap_cnt=3)], [dict(alert, timestamp="1970-01-01T00:00:10.000012+0000")]):
+                with self.assertRaises(SystemExit):
+                    dataset_owners("eve.json", wrong, [owner, other], capture)
+
     def test_empty_transfer_needs_matching_reference_counters_and_flow(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
