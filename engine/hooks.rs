@@ -155,6 +155,8 @@ pub(crate) struct Alerts {
 }
 
 impl Alerts {
+    pub(crate) fn wire(&self) -> bool { self.wire }
+
     pub(crate) fn reset(&mut self) {
         self.wire = true;
         self.used = [0; 2];

@@ -1891,10 +1891,10 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         Ok(())
     }
 
-    fn rate_verdict(&mut self, flow_id: u64, number: u64, action: crate::rules::Action) -> io::Result<()> {
+    fn finalize_verdict(&mut self, flow_id: u64, number: u64, action: crate::rules::Action) -> io::Result<()> {
         if self.alert_verdict {
             if let Some(queue) = &mut self.delivery {
-                queue.rate_verdict(&self.prefix, flow_id, number, action.name())?;
+                queue.finalize_verdict(&self.prefix, flow_id, number, action.name())?;
             }
         }
         Ok(())

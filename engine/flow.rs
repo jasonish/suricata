@@ -83,20 +83,70 @@ impl Key {
     }
 }
 
-/// Retain the highest priority application decision until packet
-/// detection and drop logging finish. Only matches need storage.
-pub(crate) struct TransactionAction {
-    pub action: crate::rules::Action,
+/// Packet, frame and transaction matches arrive in different orders.
+/// Only a pass ends the alert walk. A higher priority drop still wins
+/// the packet, even if that drop has no flow scope.
+#[derive(Default)]
+pub(crate) struct TransactionActions {
+    pub pass: Option<usize>,
+    pass_flow: bool,
+    drop: Option<TransactionDrop>,
+    flow_drop: Option<usize>,
+    inline: bool,
+}
+
+impl TransactionActions {
+    pub(crate) fn record_drop(&mut self, next: TransactionDrop, whole: bool, inline: bool) {
+        self.inline = inline;
+        if whole && self.flow_drop.is_none_or(|rank| next.rank < rank) {
+            self.flow_drop = Some(next.rank);
+        }
+        if self.drop.as_ref().is_none_or(|old| next.precedes(old)) {
+            self.drop = Some(next);
+        }
+    }
+
+    pub(crate) fn record_pass(&mut self, rank: usize, whole: bool) {
+        if self.pass.is_none_or(|old| rank < old) {
+            self.pass = Some(rank);
+            self.pass_flow = whole;
+        }
+    }
+
+    pub(crate) fn active_drop(&self) -> Option<&TransactionDrop> {
+        self.drop.as_ref().filter(|d| self.pass.is_none_or(|pass| d.rank < pass))
+    }
+
+    // A packet-scoped drop prevents a later flow pass, but has no
+    // persistent action of its own. The converse applies when a
+    // packet pass precedes a flow drop.
+    pub(crate) fn flow_action(&self, cutoff: Option<usize>, packet_drop: bool) -> Option<crate::rules::Action> {
+        if self.flow_drop.is_some_and(|rank| cutoff.is_none_or(|pass| rank < pass)) {
+            Some(crate::rules::Action::Drop)
+        } else if self.pass_flow && !packet_drop && self.active_drop().is_none() &&
+                self.pass.is_some_and(|rank| cutoff.is_none_or(|pass| rank <= pass)) {
+            Some(crate::rules::Action::Pass)
+        } else {
+            None
+        }
+    }
+
+    fn verdict(&self) -> Option<crate::rules::Action> {
+        if self.inline && self.active_drop().is_some() { Some(crate::rules::Action::Drop) }
+        else { self.pass.map(|_| crate::rules::Action::Pass) }
+    }
+}
+
+pub(crate) struct TransactionDrop {
     pub rank: usize,
-    // A frame match can have no application transaction.
     pub tx: Option<usize>,
     pub visible: bool,
 }
 
-impl TransactionAction {
+impl TransactionDrop {
     // The logger takes a visible drop from the sorted alert list. If
     // every drop is silent, its fallback is the first inspected match.
-    pub(crate) fn precedes(&self, old: &Self) -> bool {
+    fn precedes(&self, old: &Self) -> bool {
         if self.visible != old.visible { return self.visible }
         if self.rank != old.rank { return self.rank < old.rank }
         if self.visible { self.tx > old.tx } else { self.tx < old.tx }
@@ -151,7 +201,7 @@ pub struct Flow {
     pub action: Option<crate::rules::Action>,
     pub passive_drop: bool,
     // Per-packet actions can differ from the policy for later packets.
-    pub(crate) packet_action: Option<Box<TransactionAction>>,
+    pub(crate) packet_action: Option<Box<TransactionActions>>,
     pub packet_reject: Option<crate::verdict::Reject>,
     pub drop_logged: [bool; 2],
     pub urgent: Option<Box<crate::urgent::State>>,
@@ -610,12 +660,11 @@ impl Flow {
     }
 
     pub(crate) fn verdict(&self) -> Option<crate::rules::Action> {
-        self.packet_action.as_ref().map(|d| d.action).or(self.action)
+        self.packet_action.as_ref().and_then(|d| d.verdict()).or(self.action)
     }
 
     pub(crate) fn transaction_passed(&self, rank: usize) -> bool {
-        self.packet_action.as_ref().is_some_and(|prior|
-            prior.action == crate::rules::Action::Pass && rank >= prior.rank)
+        self.packet_action.as_ref().and_then(|d| d.pass).is_some_and(|stop| rank >= stop)
     }
 
     // All alerts on the matching packet share the resolved target.
@@ -1836,6 +1885,36 @@ mod tcp_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_packet_decision_can_stop_an_application_flow_action() {
+        use crate::rules::Action;
+        let mut actions = super::TransactionActions::default();
+        actions.record_pass(3, true);
+        assert_eq!(actions.flow_action(Some(3), false), Some(Action::Pass));
+        assert_eq!(actions.flow_action(Some(1), false), None);
+        assert_eq!(actions.flow_action(Some(3), true), None);
+        actions.record_drop(super::TransactionDrop { rank: 2, tx: None, visible: true }, true, true);
+        assert_eq!(actions.flow_action(Some(1), false), None);
+        assert_eq!(actions.flow_action(Some(3), false), Some(Action::Drop));
+        assert_eq!(actions.verdict(), Some(Action::Drop));
+        actions.record_pass(1, false);
+        assert_eq!(actions.flow_action(Some(1), false), None);
+        assert_eq!(actions.verdict(), Some(Action::Pass));
+    }
+
+    #[test]
+    fn a_late_pass_preserves_the_drop_without_extending_its_scope() {
+        use crate::rules::Action;
+        for inline in [false, true] {
+            let mut actions = super::TransactionActions::default();
+            actions.record_drop(super::TransactionDrop { rank: 1, tx: Some(7), visible: true }, false, inline);
+            actions.record_pass(2, true);
+            assert_eq!(actions.flow_action(Some(2), false), None);
+            assert_eq!(actions.active_drop().unwrap().tx, Some(7));
+            assert_eq!(actions.verdict(), Some(if inline { Action::Drop } else { Action::Pass }));
+        }
+    }
+
     #[test]
     fn connect_ack_and_depth_control_probe_retirement() {
         let mut flow = crate::legacy::tcp_flow(8080);

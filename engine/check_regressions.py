@@ -11,6 +11,7 @@ import tempfile
 from audit_counters import final
 from audit_records import compare as compare_records, fingerprint, summarize
 from audit_variation import project
+from check_action_order import prepare as action_order
 from check_app_protocol import web
 from check_application_actions import CONFIG as VERDICT_CONFIG
 from check_detection_sessions import udp_capture, udp_profiles, udp_rules
@@ -724,6 +725,44 @@ outputs:
     options = ["-k", "none", "--no-random", "--init-errors-fatal", "--disable-detection"]
     yield "smtp-failed-reply", options
     yield "smtp-failed-reply-inline", [*options, "--simulate-ips"]
+
+    # A packet-only decision can outrank a transaction or frame.
+    # Keep the rest of each connection to test the resulting flow action.
+    first = ("pass", "drop", "alert", "reject")
+    dropped = ("drop", "pass", "alert", "reject")
+    alerted = ("alert", "pass", "drop", "reject")
+    for label, case, order, explicit, scope in (
+        ("udp", "udp", dropped, True, ()),
+        ("silent", "tcp", alerted, False, ()),
+        ("http", "http", dropped, False, ()),
+        ("transaction", "http-drop", first, True, ()),
+        ("packet", "http-pass", dropped, True, ()),
+        ("frame", "frame-drop", first, True, ()),
+        ("dns", "dns-drop", first, False, ()),
+        ("dns-pass", "dns-pass", dropped, True, ()),
+        ("scope", "dns-drop", dropped, True, ("drop:packet", "pass:flow")),
+        ("reverse", "frame-drop", dropped, True, ("drop:flow", "pass:packet")),
+    ):
+        action_order(root, tests, case, order, explicit, *scope)
+        options = ["-k", "none", "--no-random", "--init-errors-fatal"]
+        yield f"action-order-{label}", options
+        yield f"action-order-{label}-inline", [*options, "--simulate-ips"]
+
+    # A protocol transaction has implicit flow scope even when its
+    # rule would have packet scope on a raw payload.
+    for app, path, predicate in (
+        ("mqtt", "mqtt-connect-rules/mqtt5_pub_jpeg.pcap", "mqtt.type:CONNECT;"),
+        ("modbus", "modbus-read-registers-length/input.pcap", "modbus: function 3;"),
+    ):
+        shutil.copyfile(tests / path, root / "test.pcap")
+        (root / "test.yaml").write_text(VERDICT_CONFIG.replace("VERDICT", "yes"))
+        (root / "test.rules").write_text(
+            f"pass {app} any any -> any any ({predicate} sid:1;)\nalert ip any any -> any any (sid:1000;)\n")
+        options = ["-k", "none", "--no-random", "--init-errors-fatal"]
+        if app == "modbus":
+            options.extend(["--set", "app-layer.protocols.modbus.enabled=true"])
+        yield f"action-order-{app}", options
+        yield f"action-order-{app}-inline", [*options, "--simulate-ips"]
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

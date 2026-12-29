@@ -238,8 +238,9 @@ impl Delivery {
     // A later frame of the same packet can cross a rate threshold.
     // Keep the individual signature action on each earlier alert, but
     // give all of them the packet's final verdict. Only revisit the
-    // bounded queue on a rate change, before writing any datagrams.
-    pub(super) fn rate_verdict(&mut self, prefix: &str, flow_id: u64, number: u64, action: &str) -> io::Result<()> {
+    // bounded queue after deciding a pass or drop, before writing any
+    // datagrams. An inline drop takes priority over a later pass.
+    pub(super) fn finalize_verdict(&mut self, prefix: &str, flow_id: u64, number: u64, action: &str) -> io::Result<()> {
         let Some(packet) = self.0.get_mut(&thread_id()) else { return Ok(()) };
         let mut scratch = Vec::new();
         for record in &mut packet.packet_logs {
@@ -248,7 +249,8 @@ impl Delivery {
             let mut event: serde_json::Value = serde_json::from_slice(json)?;
             if event["event_type"] != "alert" || event["flow_id"] != flow_id ||
                     event["pcap_cnt"].as_u64().is_some_and(|n| n != number) ||
-                    event["verdict"]["action"] != "alert" { continue }
+                    !(event["verdict"]["action"] == "alert" ||
+                      action == "drop" && event["verdict"]["action"] == "pass") { continue }
             event["verdict"]["action"] = action.into();
             record.line.clear();
             record.line.extend_from_slice(prefix.as_bytes());
@@ -319,7 +321,7 @@ mod tests {
             let mut line = format!("eve {event}\n").into_bytes();
             delivery.packet(&mut out, 0, 1, &mut line).unwrap();
         }
-        delivery.rate_verdict("eve ", 4, 9, "pass").unwrap();
+        delivery.finalize_verdict("eve ", 4, 9, "pass").unwrap();
         delivery.complete(&mut out).unwrap();
         let data = std::str::from_utf8(&out).unwrap();
         let events = data.lines().map(|line| serde_json::from_str::<serde_json::Value>(
@@ -329,6 +331,20 @@ mod tests {
             assert_eq!(event["verdict"]["action"], action);
             assert_eq!(event["alert"]["action"], "allowed");
         }
+    }
+
+    #[test]
+    fn an_inline_drop_applies_to_a_queued_pass_alert() {
+        let mut delivery = Delivery::default();
+        let mut out = Vec::new();
+        let event = serde_json::json!({"flow_id":9, "pcap_cnt":11, "event_type":"alert",
+            "alert":{"action":"allowed"}, "verdict":{"action":"pass"}});
+        delivery.packet(&mut out, 0, 1, &mut serde_json::to_vec(&event).unwrap()).unwrap();
+        delivery.finalize_verdict("", 9, 11, "drop").unwrap();
+        delivery.complete(&mut out).unwrap();
+        let event: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(event["verdict"]["action"], "drop");
+        assert_eq!(event["alert"]["action"], "allowed");
     }
 
     #[test]
@@ -527,7 +543,7 @@ mod tests {
         let logs = &delivery.0[&thread_id()].packet_logs;
         assert!(logs[0].line.len() < 512 && logs[2].line.len() < 512);
         assert!(logs[1].attachment.is_none());
-        delivery.rate_verdict("prefix ", 1, 1, "drop").unwrap();
+        delivery.finalize_verdict("prefix ", 1, 1, "drop").unwrap();
         delivery.complete(&mut out).unwrap();
         assert_eq!(out, expected);
     }

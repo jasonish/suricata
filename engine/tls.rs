@@ -1802,7 +1802,7 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             // The two synthetic packets can share the last wire cursor.
             // Commit their verdicts independently, before draining each.
             if let Some(action) = flow.app_alerts.rate_verdict(counts.ips) {
-                output.rate_verdict(flow.public_id, flow.last_packet, action)?;
+                output.finalize_verdict(flow.public_id, flow.last_packet, action)?;
             }
             output.complete_packet()?;
         }

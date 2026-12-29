@@ -1715,7 +1715,6 @@ impl State {
                         rule.capture_http(flow, tx, reverse);
                         flow.bypass_pending |= number.is_some() && rule.bypass;
                         if !counts.ips && rule.action == crate::rules::Action::Drop && rule.applies_to_flow() {
-                            flow.passive_drop = true;
                             self.passive_drop |= switching;
                         }
                         if !rule.application_action(Some(id), flow, counts, decision) { continue }

@@ -3062,39 +3062,36 @@ impl Rule {
         decision
     }
 
-    /// Retain the rule and transaction for the drop logger, even for
-    /// a packet-scoped action. The flow verdict controls later packets.
+    /// Keep the wire decision pending until packet rules have also
+    /// run. Synthetic flushes have no later packet walk.
+    pub(crate) fn stage_action(&self, tx: Option<usize>, flow: &mut crate::flow::Flow,
+                                ips: bool, decision: Decision) {
+        let action = decision.action(self.action);
+        if action == Action::Alert { return }
+        let whole = self.scope.unwrap_or(!self.protocol_hostbits());
+        let actions = flow.packet_action.get_or_insert_with(Box::default);
+        if action == Action::Drop {
+            actions.record_drop(crate::flow::TransactionDrop { rank: self.rank, tx,
+                visible: !self.noalert && decision != Decision::Silent }, whole, ips);
+            flow.record_reject(self.reject);
+        } else {
+            actions.record_pass(self.rank, whole);
+        }
+        if whole && !flow.app_alerts.wire() {
+            if action == Action::Drop && !ips { flow.passive_drop = true; }
+            else if !flow.passive_drop { flow.action.get_or_insert(action); }
+        }
+    }
+
     pub(crate) fn application_action(&self, tx: Option<usize>, flow: &mut crate::flow::Flow,
                                      counts: &mut crate::driver::Stats, decision: Decision) -> bool {
-        let action = decision.action(self.action);
-        let whole = self.scope.unwrap_or(!self.protocol_hostbits());
-        if action == Action::Drop { flow.record_reject(self.reject); }
-        match action {
-            Action::Drop if counts.ips => {
-                let candidate = crate::flow::TransactionAction { action, rank: self.rank, tx,
-                    visible: !self.noalert && decision != Decision::Silent };
-                if let Some(old) = &mut flow.packet_action {
-                    if candidate.precedes(old) { **old = candidate; }
-                } else {
-                    flow.packet_action = Some(Box::new(candidate));
-                }
-                if whole { flow.action = Some(action); }
+        self.stage_action(tx, flow, counts.ips, decision);
+        if decision.action(self.action) == Action::Pass && !self.explicit_alert {
+            if decision != Decision::Silent && !self.noalert {
+                counts.alerts += 1;
+                counts.silent_pass += 1;
             }
-            Action::Drop if whole => flow.passive_drop = true,
-            Action::Pass if !flow.passive_drop &&
-                    flow.packet_action.as_ref().is_none_or(|prev| prev.action != Action::Drop) => {
-                flow.packet_action = Some(Box::new(crate::flow::TransactionAction { action, rank: self.rank, tx,
-                    visible: self.explicit_alert && !self.noalert && decision != Decision::Silent }));
-                if whole { flow.action.get_or_insert(action); }
-                if !self.explicit_alert {
-                    if decision != Decision::Silent && !self.noalert {
-                        counts.alerts += 1;
-                        counts.silent_pass += 1;
-                    }
-                    return false
-                }
-            }
-            _ => {}
+            return false
         }
         decision != Decision::Silent
     }

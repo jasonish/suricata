@@ -433,7 +433,7 @@ pub trait Sink {
     fn alert_debug(&self) -> bool { false }
     fn alert_context(&mut self, _: &Packet, _: crate::decoder_events::Wire,
             _: Option<(&Flow, bool)>, _: &crate::variables::PacketVars) -> io::Result<()> { Ok(()) }
-    fn rate_verdict(&mut self, _: u64, _: u64, _: Action) -> io::Result<()> { Ok(()) }
+    fn finalize_verdict(&mut self, _: u64, _: u64, _: Action) -> io::Result<()> { Ok(()) }
     fn order_alerts(&mut self, _: &AlertOrder) -> io::Result<()> { Ok(()) }
     fn complete_packet(&mut self) -> io::Result<()> { Ok(()) }
     fn complete_capture(&mut self, _: Option<crate::pcap_log::CaptureFiles<'_>>) -> io::Result<()> {
@@ -714,29 +714,12 @@ impl<'a> Inspection<'a> {
         rule.vars.apply(&mut flow.vars);
         let action = decision.action(rule.action);
         if let Some(queue) = self.queue.as_deref_mut() {
-            match action {
-                Action::Drop => {
-                    flow.record_reject(rule.reject);
-                    if counts.ips {
-                        queue.app_drop.get_or_insert((rank, Some(tx)));
-                        // Direct DNS alerts share the packet verdict, even
-                        // when the matching drop is scoped to one packet.
-                        if rule.header.dns.is_some() {
-                            rule.application_action(Some(tx), flow, counts, decision);
-                        }
-                        if let Some(ssh) = &mut flow.ssh { ssh.packet_drop = true; }
-                        if rule.applies_to_flow() { flow.action = Some(action); }
-                    } else if rule.applies_to_flow() {
-                        // Finish the matching packet with an IDS verdict.
-                        // Later packets still skip inspection of this flow.
-                        queue.passive_drop = true;
-                    }
-                }
-                Action::Pass if queue.app_drop.is_none() && !queue.passive_drop => {
-                    queue.app_pass = Some(rank);
-                    if rule.applies_to_flow() { flow.action = Some(action); }
-                }
-                _ => {}
+            rule.stage_action(Some(tx), flow, counts.ips, decision);
+            if action == Action::Drop && counts.ips {
+                queue.app_drop.get_or_insert((rank, Some(tx)));
+                if let Some(ssh) = &mut flow.ssh { ssh.packet_drop = true; }
+            } else if action == Action::Pass {
+                queue.app_pass = Some(rank);
             }
         } else if action != Action::Alert && rule.applies_to_flow() {
             flow.action = Some(action);
@@ -4340,11 +4323,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     alerts.passive_drop = true;
                 }
                 if let Some(decision) = &flow.packet_action {
-                    match decision.action {
-                        Action::Drop => alerts.app_drop = Some((decision.rank, decision.tx)),
-                        Action::Pass => alerts.app_pass = Some(decision.rank),
-                        Action::Alert => {}
+                    if ips {
+                        alerts.app_drop = decision.active_drop().map(|d| (d.rank, d.tx));
                     }
+                    if let Some(rank) = decision.pass { alerts.app_pass = Some(rank); }
                 }
                 if let Some((rank, action)) = flow.tls.as_mut().and_then(|state| state.decision.take()) {
                     if action == Action::Drop { alerts.app_drop = Some((rank, Some(0))); }
@@ -4393,6 +4375,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             // A pass can be discovered after another parser has
             // finished its alert records. Apply it to those records too.
             let mut packet_pass = alerts.app_pass.filter(|_| firewall.is_none());
+            let mut packet_drop = false;
             let account_pass = firewall.is_none() && tracked.is_some();
             for (index, rule) in selected.packet_candidates(&packet, reverse, inspection, &mut payload_candidates) {
                 alerts.stream_vars.publish(index, &mut packet_vars);
@@ -4483,6 +4466,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
                 let blocked = ips && action == Action::Drop;
+                packet_drop |= action == Action::Drop;
                 if let Some(reject) = rule.reject.filter(|_| action == Action::Drop) {
                     if let Some((flow, _)) = &mut tracked {
                         flow.record_reject(Some(reject));
@@ -4499,8 +4483,20 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         else { flow.action = Some(action); }
                     }
                 }
-                // A lower priority pass cannot supersede a packet drop.
-                if ((action == Action::Pass && drop_rule.is_none()) || blocked ||
+                // A pass ahead of a parser match suppresses its drop.
+                // An earlier packet or pre-stream drop still wins.
+                if action == Action::Pass && alerts.app_drop.is_some_and(|(rank, _)| index < rank) &&
+                        hooks.drop.is_none() && !packet_drop {
+                    alerts.app_drop = None;
+                    drop_rule = None;
+                    if let Some((flow, _)) = &mut tracked { flow.packet_reject = None; }
+                }
+                // Passive packet drops do not block forwarding. They
+                // still stop a subsequent pass from taking flow scope.
+                let pass_flow = action == Action::Pass && !packet_drop && drop_rule.is_none() &&
+                    !tracked.as_ref().is_some_and(|(flow, _)| flow.packet_action.as_ref()
+                        .and_then(|a| a.active_drop()).is_some_and(|d| d.rank < index));
+                if (pass_flow || blocked ||
                         (rule.reject.is_some() && action == Action::Drop)) && rule.packet_flow_action(stream) {
                     if let Some((flow, _)) = &mut tracked {
                         if action == Action::Pass && firewall.is_some() { flow.firewall.pass_flow = true; }
@@ -4539,7 +4535,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if matches!(decision, Decision::Override(_)) { reason = Some("threshold detection_filter"); }
                 }
             }
-            if let Some((flow, _)) = &mut tracked { flow.clear_config(); }
+            if let Some((flow, _)) = &mut tracked {
+                match flow.packet_action.as_ref().and_then(|a| a.flow_action(packet_pass, packet_drop)) {
+                    Some(Action::Drop) if !ips && packet.proto == Protocol::Tcp => flow.passive_drop = true,
+                    Some(Action::Drop) => flow.action = Some(Action::Drop),
+                    Some(Action::Pass) => { flow.action.get_or_insert(Action::Pass); }
+                    _ => {}
+                }
+                flow.clear_config();
+            }
             for (rank, src, dst, now) in alerts.host_updates.drain(..) {
                 control.hosts.apply(&rules[rank].hosts, src, dst, now);
             }
@@ -4588,6 +4592,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 order
             });
+            // Resolve the packet once. A later pass can suppress lower
+            // priority alerts without replacing an earlier inline drop.
+            let packet_verdict = if ips && (app_drop || drop_rule.is_some()) {
+                Some(Action::Drop)
+            } else {
+                packet_pass.map(|_| Action::Pass)
+            };
             let mut drop_tx = alerts.app_drop.and_then(|(_, id)| id).map(DropTransaction::Matched);
             if hooks.len() != 0 {
                 hooks.finalize(&alerts, packet_pass.filter(|&i| !rules[i].noalert), ips && drop_rule.is_some());
@@ -4673,7 +4684,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // its transaction and packet matches in signature order.
                     let dns = alerts.dns_logs.first().filter(|_| source == AlertSource::Dns)
                         .map(|(id, message, _)| (*id, message));
-                    output.alert(Alert { interface: wire.interface, datagram, timestamp_carry: wire.ingress.timestamp_carry, reject, pre_flow: None, packet_verdict: None, time, reassembled, frame, link, packet: &packet, number: counts.packets,
+                    output.alert(Alert { interface: wire.interface, datagram, timestamp_carry: wire.ingress.timestamp_carry, reject, pre_flow: None, packet_verdict, time, reassembled, frame, link, packet: &packet, number: counts.packets,
                         rule, tracked, dns, blocked, packet_vars: Some(tracked.and_then(|(flow, _)|
                             flow.vars.packet.as_deref()).unwrap_or(&packet_vars)) })?;
                 }
@@ -4875,13 +4886,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     crate::rdp::flush(flow, *reverse, Some(counts.packets), rules, output)?;
                     alerts.emit_app_logs(flow, rules, output, &mut counts)?;
                 }
-                let verdict = if ips && (app_drop || drop_rule.is_some()) {
-                    Some(Action::Drop)
-                } else {
-                    flow.app_alerts.rate_verdict(ips)
-                };
+                let verdict = packet_verdict.or_else(|| flow.app_alerts.rate_verdict(ips));
                 if let Some(action) = verdict {
-                    output.rate_verdict(flow.public_id, counts.packets, action)?;
+                    output.finalize_verdict(flow.public_id, counts.packets, action)?;
                 }
                 // A rejected TCP state transition does not mark this
                 // packet as established for post-inspection pruning.

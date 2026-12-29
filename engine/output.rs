@@ -547,7 +547,7 @@ impl Sink for Outputs<'_> {
         if !self.pending { return Ok(()) }
         fanout!(self, alert_context, packet, wire, current, vars)
     }
-    dispatch!(rate_verdict, flow_id: u64, number: u64, action: crate::rules::Action);
+    dispatch!(finalize_verdict, flow_id: u64, number: u64, action: crate::rules::Action);
 
     fn complete_packet(&mut self) -> io::Result<()> {
         let failed = self.pcap.as_mut().and_then(crate::pcap_log::Logger::take_failure);

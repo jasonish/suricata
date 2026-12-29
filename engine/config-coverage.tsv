@@ -1,4 +1,5 @@
 path	state	implementation	checks	scope
+action-order	wired	rules.rs,flow.rs,driver.rs	check_action_order.py	Order application and packet alerts and apply the first eligible flow action
 af-packet.#.cluster-id	wired	source.rs	check_live.py,check_packet_copy.py	Select interfaces, fanout and defragmentation
 af-packet.#.cluster-type	wired	source.rs	check_live.py,check_packet_copy.py	Select interfaces, fanout and defragmentation
 af-packet.#.defrag	wired	source.rs	check_live.py,check_packet_copy.py	Select interfaces, fanout and defragmentation
