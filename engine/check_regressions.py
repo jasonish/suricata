@@ -61,6 +61,12 @@ def fixtures(root, sv):
     (root / "test.yaml").write_text(HTTP2_CONFIG.replace("        - http2", "        - http2\n        - doh2"))
     yield "doh2-stream-id", ["-k", "none", "--init-errors-fatal", "--set",
                              "app-layer.protocols.http2.max-frames=0"]
+    # Standalone fragments have no tracked flow. Their packet rules
+    # still produce drop records before the datagram is reassembled.
+    shutil.copyfile(tests / "exception-policy-defrag-01/ipv4frags.pcap", root / "test.pcap")
+    (root / "test.rules").write_text('drop icmp any any -> any any (msg:"Drop ICMP"; sid:1; rev:1;)\n')
+    (root / "test.yaml").write_text(VERDICT_CONFIG.replace("VERDICT", "yes"))
+    yield "icmp-fragment-drops", ["-k", "none", "--init-errors-fatal", "--simulate-ips", "--no-random"]
     setup(root)
     yield "reassembly", ["-k", "none", "--simulate-ips"]
 

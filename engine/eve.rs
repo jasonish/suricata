@@ -3341,6 +3341,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 (f.proto, f.src, f.dst, f.ports) == (p.proto, p.src, p.dst, p.ports)) {
             packet_tuple(&mut event, p, self.compress_ipv6);
         }
+        if let Some(name) = alert.interface.filter(|_| tracked.is_none()) { event["in_iface"] = json!(name); }
         if tracked.is_none() && !p.context.vlan().is_empty() { event["vlan"] = json!(p.context.vlan()); }
         if self.ethernet && tracked.is_none() && link == 1 && frame.len() >= 14 && matches!(p.proto, Protocol::Fragment(_)) {
             event["ether"] = json!({"src_mac":mac(&frame[6..12]), "dest_mac":mac(&frame[..6]),
@@ -3641,6 +3642,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event.as_object_mut().unwrap().remove("pcap_cnt");
             tunnel_metadata(&mut event, p.context, None, false, self.compress_ipv6);
         } else if p.context.tunnel_depth != 0 { tunnel_metadata(&mut event, p.context, None, false, self.compress_ipv6); }
+        if let Some(name) = drop.interface { event["in_iface"] = json!(name); }
         if let Some((flow, reverse)) = drop.tracked {
             flow.add_vars(&mut event);
             event["flow_id"] = json!(flow.public_id);

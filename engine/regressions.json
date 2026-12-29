@@ -58,6 +58,18 @@
       "links": "ce3acd8e5253cdea71374003ecc582358aaf6fe0a65938f6feca352abff10443",
       "order": "b95d037faef7f81d37197e288879baa3b9ab76a614584b71abf16aab871506b5"
     },
+    "icmp-fragment-drops": {
+      "counters": "4e1acd6ebade348f884beebd48dd40e84d45fa544e36c7dd1100e02194df2b22",
+      "counts": {
+        "alert": 2,
+        "drop": 4,
+        "flow": 1
+      },
+      "events": "a62bc368680b31dee032c9bcf464323c10b86d1c3dfbe3f37fbaccdbc3b30a85",
+      "inputs": "fe03088accc252550b0964c73d503723d720c60850c3bcd0cfbcf4cba81f3915",
+      "links": "ff6b0262db90c2037b40d3cd515794609f20bcf7f4d031f6e6466217fc5c90eb",
+      "order": "8599065d7358c3589f72b78233c6160bd2b06c92187e1222d8dc1f702de1204e"
+    },
     "ldap-direction": {
       "counters": "558b7822ab42fa71430e07620c18a629740cfc8e6be5b395afe1d122add93486",
       "counts": {

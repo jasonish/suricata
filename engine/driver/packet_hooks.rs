@@ -110,7 +110,7 @@ impl PacketHooks {
         } else if self.last_pass { Action::Pass } else { Action::Alert };
         for &(rank, blocked) in &self.alerts {
             let rule = &rules[rank];
-            output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry,
+            output.alert(Alert { interface: wire.interface, datagram: None, timestamp_carry: wire.ingress.timestamp_carry,
                 reject: rule.reject, pre_flow: None, packet_verdict: Some(verdict),
                 packet_vars: None, time: wire.time, reassembled,
                 frame: wire.frame, link: wire.link, packet, number: wire.number, rule, tracked,

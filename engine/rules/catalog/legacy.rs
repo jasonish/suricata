@@ -259,7 +259,7 @@ fn fast_log_output() {
         ("outputs.0.fast.filename".into(), path.to_str().unwrap().into())]);
     let mut out = crate::output::Outputs::open(&config, None, &Default::default(), false,
         Default::default(), None, None).unwrap();
-    out.alert(Alert { datagram: None, timestamp_carry: false, time: chrono::DateTime::UNIX_EPOCH, number: 1, link: 101,
+    out.alert(Alert { interface: None, datagram: None, timestamp_carry: false, time: chrono::DateTime::UNIX_EPOCH, number: 1, link: 101,
         packet: &packet, frame: &bytes, rule: &rule, tracked: None, dns: None,
         blocked: false, reject: None, pre_flow: None, packet_verdict: None, packet_vars: None, reassembled: false }).unwrap();
     out.flush().unwrap();

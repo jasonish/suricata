@@ -12,6 +12,7 @@ use std::io::{self, BufRead};
 
 #[derive(Clone, Copy)]
 pub struct Alert<'a> {
+    pub interface: Option<&'a str>,
     pub timestamp_carry: bool,
     pub reject: Option<crate::verdict::Reject>,
     pub pre_flow: Option<(&'a str, &'a str)>,
@@ -331,6 +332,7 @@ pub struct LinkEvent<'a> {
 
 #[derive(Clone, Copy)]
 pub struct DropEvent<'a> {
+    pub interface: Option<&'a str>,
     pub timestamp_carry: bool,
     pub reject: Option<crate::verdict::Reject>,
     pub time: DateTime<Utc>,
@@ -1048,7 +1050,7 @@ fn handle_parser_failure(flow: &mut Flow, packet: &Packet, reverse: bool, inner:
             trace_drop(output, flow, packet, wire.number, reverse, events, Some("applayer error"))?;
             counts.app_error_drops += 1;
             counts.app_error_rejects += u64::from(reject.is_some());
-            output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject,
+            output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject,
                 time: wire.time, number: wire.number, packet, tracked: Some((flow, reverse)),
                 rule: None, first: true, tx: None, reason: Some("applayer error") })?;
             Ok(Some(true))
@@ -1695,11 +1697,11 @@ impl<'a> Layers<'a> {
 fn flow_drop(output: &mut impl Sink, flow: &mut Flow, packet: &Packet, reverse: bool,
              wire: crate::decoder_events::Wire, counts: &mut Stats, events: crate::rules::StreamEvents) -> io::Result<()> {
     if flow.firewall.blocked { counts.firewall.block("flow_drop"); }
-    else if packet.context.recursion() > 0 { counts.tunnel_filter_drops += 1; }
+    else if flow.reassembled || packet.context.recursion() > 0 { counts.tunnel_filter_drops += 1; }
     else { counts.flow_drops += 1; }
     let first = !std::mem::replace(&mut flow.drop_logged[usize::from(reverse)], true);
     let reason = flow.firewall.blocked.then_some("firewall flow drop");
-    output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+    output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
         time: wire.time, number: counts.packets, packet, tracked: Some((flow, reverse)),
         rule: None, first, tx: None, reason })?;
     trace_drop(output, flow, packet, counts.packets, reverse, events, reason)
@@ -1721,7 +1723,7 @@ fn finish_filtered_alerts(output: &mut impl Sink, packet: &Packet, wire: crate::
 pub(crate) fn untracked(packet: &Packet, wire: crate::decoder_events::Wire, rules: crate::rules::Selection<'_>,
                         scratch: &mut Vec<u64>, tags: &mut crate::tag::Table,
                         counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
-    let mut drop = false;
+    let mut dropped = None;
     for (_, rule) in rules.untracked_candidates(packet, scratch) {
         if !rule.stream_events.empty() { continue }
         let mut values = crate::rules::ByteValues::default();
@@ -1733,17 +1735,24 @@ pub(crate) fn untracked(packet: &Packet, wire: crate::decoder_events::Wire, rule
         if !rule.tags.is_empty() { tags.install(rule, None, packet); }
         if action == Action::Pass { break }
         let blocked = counts.ips && action == Action::Drop;
-        drop |= blocked;
+        if blocked { dropped.get_or_insert(rule); }
         if rule.noalert || decision == Decision::Silent { continue }
         counts.alerts += 1;
-        output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None, pre_flow: None, packet_verdict: None, packet_vars: None, time: wire.time, blocked, dns: None, reassembled: false,
+        output.alert(Alert { interface: wire.interface, datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None, pre_flow: None, packet_verdict: None, packet_vars: None, time: wire.time, blocked, dns: None, reassembled: false,
             frame: wire.frame, link: wire.link, packet, number: wire.number, rule, tracked: None })?;
     }
     if tags.charge(None, packet, wire.frame.len(), wire.time.timestamp()) {
         output.tagged(None, packet, wire)?;
     }
-    if drop { counts.rule_drops += 1; }
-    Ok(drop)
+    // Untracked packets have no flow to coalesce drops by direction.
+    // Record the first blocking rule once, even if alerts were suppressed.
+    if let Some(rule) = dropped {
+        counts.rule_drops += 1;
+        output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry,
+            reject: rule.reject, time: wire.time, number: wire.number, packet, tracked: None,
+            rule: Some(rule), first: true, tx: None, reason: Some("rules") })?;
+    }
+    Ok(dropped.is_some())
 }
 
 fn snapshot(counts: &Stats, received: u64, flows: &Table, replay: &Replay,
@@ -1984,13 +1993,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             }
             Err(e) => return Err(e),
         };
-        let mut assembled = None;
+        let mut completing = None;
         let (time, frame, interface, mut ingress) = match input {
             Input::Job(crate::workers::Job::Frame { time, number, ref bytes, reassembled, validate, ingress: flags, ref interface, verdict }) => {
                 pending = verdict;
                 verify = validate;
                 counts.packets = number - 1;
-                assembled = reassembled.map(|context| *context);
+                completing = reassembled;
                 (time, bytes.as_slice(), interface.as_deref(), flags)
             }
             Input::Job(crate::workers::Job::Link(kind)) => {
@@ -2102,6 +2111,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         received += 1;
         let link = interface.map_or(link, |d| d.link);
         let device = interface.map_or(0, |d| d.tracking);
+        let assembled = completing.as_ref().map(|r| r.context);
         counts.ethernet += u64::from(assembled.is_none() && link == 1);
         // libpcap's DLT_IPV4 and DLT_IPV6 enter the raw decoder too.
         // Only the captured frame counts, not IP tunnel children.
@@ -2491,7 +2501,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if inner && packet.proto == Protocol::Gre && inherited_drop {
                         // An intermediate GRE header inherits the disposition,
                         // but only the wire carrier receives a drop reason.
-                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                        output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                             time, number: counts.packets, packet: &packet, tracked: None,
                             rule: None, first: true, tx: None, reason: None })?;
                     }
@@ -2541,7 +2551,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         counts.rule_drops += 1;
                         counts.rule_rejects += u64::from(rule.reject.is_some());
                         blocked_frame = true;
-                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry,
+                        output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry,
                             reject: rule.reject, time, number: counts.packets, packet: &packet,
                             tracked: None, rule: Some(rule), first: true, tx: None, reason: Some("rules") })?;
                     }
@@ -2573,7 +2583,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if let Some(log) = output.pcap_log() { log.no_inspection(); }
                     if ips && drop {
                         blocked_frame = true;
-                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &packet,
+                        output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &packet,
                             tracked: None, rule: None, first: true, tx: None, reason: Some("flow memcap") })?;
                     }
                     continue
@@ -2820,7 +2830,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         };
                         blocked_frame = true;
                         let first = !std::mem::replace(&mut flow.drop_logged[usize::from(*reverse)], true);
-                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
+                        output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
                             tracked: Some((flow, *reverse)), rule: Some(rule), first, tx: None,
                             reason })?;
                     } else {
@@ -2866,7 +2876,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             ("stream error", None)
                         };
                         blocked_frame = true;
-                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject,
+                        output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject,
                             time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
                             rule: None, first: true, tx: None, reason: Some(reason) })?;
                         trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events, Some(reason))?;
@@ -2914,7 +2924,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         "exception policy flow drop"
                     };
                     blocked_frame = true;
-                    output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &packet,
+                    output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &packet,
                         tracked: Some((flow, *reverse)), rule: None, first: first_midstream, tx: None, reason: Some(reason) })?;
                     trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events, Some(reason))?;
                     continue;
@@ -2941,7 +2951,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         counts.stream_drops += 1;
                         if firewall.is_some() { counts.firewall.stream_error(); }
                         blocked_frame = true;
-                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                        output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                             time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
                             rule: None, first: true, tx: None, reason: Some("stream error") })?;
                     }
@@ -2974,7 +2984,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         counts.tunnel_exception_drops += u64::from(child);
                         counts.exception_drops += 1;
                         blocked_frame = true;
-                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
+                        output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
                             tracked: Some((flow, *reverse)), rule: None, first: false, tx: None,
                             reason: Some("exception policy flow drop") })?;
                         trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
@@ -2987,6 +2997,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             fw.pre_flow_alert(flow, &packet, *reverse, &wire, &mut counts, output)?;
                         }
                         blocked_frame = true;
+                        inherited_drop |= reassembled;
                         flow_drop(output, flow, &packet, *reverse, wire, &mut counts, stream_events)?;
                         if firewall.is_some_and(|fw| fw.has_pre_flow || fw.has_pre_stream()) {
                             finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
@@ -3001,7 +3012,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if ips {
                         counts.urgent_drops += 1;
                         blocked_frame = true;
-                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                        output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                             time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
                             rule: None, first: false, tx: None, reason: Some("stream urgent") })?;
                     }
@@ -3096,7 +3107,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         // still reaches the packet rules without a UDP probe.
                         flow.firewall.filter = crate::firewall::Filter::Carrier;
                         if !fw.packet(flow, &packet, *reverse, Some(&wire), &mut counts, output)? {
-                            output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                            output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                                 time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
                                 rule: None, first: true, tx: None, reason: Some("tunnel packet drop") })?;
                         }
@@ -3267,7 +3278,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if outcome.drop && ips {
                         counts.urgent_drops += 1;
                         blocked_frame = true;
-                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
+                        output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
                             tracked: Some((flow, *reverse)), rule: None, first: false, tx: None, reason: Some("stream urgent") })?;
                         continue
                     }
@@ -3931,7 +3942,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             counts.reassembly_drops += 1;
                             counts.reassembly_rejects += u64::from(reject.is_some());
                             blocked_frame = true;
-                            output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &captured,
+                            output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &captured,
                                 tracked: Some((flow, *reverse)), rule: None, first: true, tx: None,
                                 reason: Some("stream reassembly") })?;
                             if output.tcp_trace_enabled() {
@@ -4480,7 +4491,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // its transaction and packet matches in signature order.
                     let dns = alerts.dns_logs.first().filter(|_| source == AlertSource::Dns)
                         .map(|(id, message, _)| (*id, message));
-                    output.alert(Alert { datagram, timestamp_carry: wire.ingress.timestamp_carry, reject, pre_flow: None, packet_verdict: None, time, reassembled, frame, link, packet: &packet, number: counts.packets,
+                    output.alert(Alert { interface: wire.interface, datagram, timestamp_carry: wire.ingress.timestamp_carry, reject, pre_flow: None, packet_verdict: None, time, reassembled, frame, link, packet: &packet, number: counts.packets,
                         rule, tracked, dns, blocked, packet_vars: Some(&packet_vars) })?;
                 }
             }
@@ -4536,7 +4547,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             // the inner flow was already blocked on an earlier packet.
             // It does not drop the carrier flow or charge a second rule.
             if carrier_drop && !app_drop && drop_rule.is_none() && !stream_drop {
-                output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry,
+                output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry,
                     reject: child_reject, time, number: counts.packets, packet: &packet,
                     tracked: tracked.as_ref().map(|(f, r)| (&**f, *r)), rule: None,
                     first: false, tx: None, reason: Some("tunnel packet drop"),
@@ -4548,8 +4559,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     reason = flow.firewall.td_drop_reason.or(reason);
                 }
                 if !stream_drop && !tracked.as_ref().is_some_and(|(flow, _)| flow.firewall.td_drop_reason.is_some()) {
-                    if packet.context.recursion() > 0 {
-                        counts.tunnel_filter_drops += 1;
+                    if reassembled || packet.context.recursion() > 0 {
+                        // The dispatcher can have already charged a drop
+                        // to the final fragment before it sent this job.
+                        if !pending.blocked {
+                            inherited_drop |= reassembled;
+                            counts.tunnel_filter_drops += 1;
+                        }
                     } else if reason == Some("threshold detection_filter") {
                         counts.rate_drops += 1;
                     } else {
@@ -4562,7 +4578,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
             }
             if stream_drop && drop_rule.is_none() {
-                output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                     time, number: counts.packets, packet: &packet,
                     tracked: tracked.as_ref().map(|(f, r)| (&**f, *r)), rule: None,
                     first: false, tx: None, reason,
@@ -4574,7 +4590,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if !rule.header.ssh { crate::ssh::flush(flow, Some(counts.packets), output)?; }
                 }
                 blocked_frame = true;
-                output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                     time, number: counts.packets, packet: &packet,
                     tracked: tracked.as_ref().map(|(f, r)| (&**f, *r)), rule: Some(rule), first: true,
                     tx: drop_tx, reason,
@@ -4699,7 +4715,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         }
         }
         if let Some(log) = output.pcap_log() { log.record(wire, &mut counts)?; }
-        if let Some(piece) = last_fragment.then(|| crate::fragment::Piece::parse(wire.link, wire.frame).ok()).flatten() {
+        let wire = match completing.as_ref().and_then(|r| r.fragment.as_ref()) {
+            Some((fragment, link)) => crate::decoder_events::Wire { frame: fragment, link: *link, ..wire },
+            None => wire,
+        };
+        if last_fragment || inherited_drop { output.complete_packet()?; }
+        if let Some(piece) = (last_fragment && !inherited_drop)
+                .then(|| crate::fragment::Piece::parse(wire.link, wire.frame).ok()).flatten() {
             let mut ip = piece.packet(ignore_checksum);
             tunnels.apply(&mut ip.context, interface.map(|d| d.name.as_ref()), all_rules.routes.as_deref());
             let selected = all_rules.select(ip.context.tenant_id);
@@ -4717,7 +4739,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         continue
                     }
                 }
-                output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                     time, number: counts.packets, packet: &packet, tracked: None,
                     rule: None, first: true, tx: None, reason: Some("tunnel packet drop") })?;
             }

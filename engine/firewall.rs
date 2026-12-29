@@ -764,7 +764,7 @@ impl Decision<'_> {
             flow.firewall.hook_drop_reason = Some(reason);
             counts.firewall.decide(counter, self.policy.reject.is_some());
             let first = self.policy.scope == Scope::Flow && !std::mem::replace(&mut flow.drop_logged[usize::from(reverse)], true);
-            output.dropped(DropEvent { timestamp_carry: flow.end_carry, reject: None, time: flow.end, number: counts.packets, packet,
+            output.dropped(DropEvent { interface: None, timestamp_carry: flow.end_carry, reject: None, time: flow.end, number: counts.packets, packet,
                 tracked: Some((flow, reverse)), rule: self.policy.alert.then_some(self.rule),
                 first: first || !self.default, tx: self.tx.map(crate::driver::DropTransaction::Matched), reason: Some(reason) })?;
         }
@@ -1141,7 +1141,7 @@ impl Firewall {
         }
         if let Some(entry) = entry.filter(|e| e.policy.alert) {
             counts.alerts += 1;
-            output.alert(crate::driver::Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+            output.alert(crate::driver::Alert { interface: wire.interface, datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                 time: wire.time, frame: wire.frame, link: wire.link, number: wire.number,
                 packet, reassembled, dns: None, blocked: entry.policy.block, rule: &entry.rule, tracked: None,
                 packet_verdict: None, pre_flow: Some(("packet:pre_flow", &entry.policy.text)), packet_vars: None,
@@ -1155,7 +1155,7 @@ impl Firewall {
         if !blocked && !carrier { return Ok(None) }
         counts.firewall.start(counts.packets);
         counts.firewall.decide("pre_flow_hook", entry.is_some_and(|e| e.policy.reject.is_some()));
-        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time: wire.time, number: wire.number, packet,
+        output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None, time: wire.time, number: wire.number, packet,
             tracked: None, rule: entry.filter(|e| e.policy.block).map(|e| &e.rule), first: true,
             tx: None, reason: Some(if carrier { "tunnel packet drop" } else { "firewall pre flow hook" }) })?;
         Ok(Some(true))
@@ -1227,7 +1227,7 @@ impl Firewall {
         let (policy, rule) = selected.map_or((&self.packet, &self.packet_alert), |e| (&e.policy, &e.rule));
         if policy.alert {
             counts.alerts += 1;
-            output.alert(crate::driver::Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+            output.alert(crate::driver::Alert { interface: wire.interface, datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                 time: wire.time, frame: wire.frame, link: wire.link, number: wire.number,
                 packet, reassembled, dns: None, blocked: policy.block, rule, tracked: None,
                 packet_verdict: None, pre_flow: Some(("packet:filter", &policy.text)), packet_vars: None,
@@ -1237,7 +1237,7 @@ impl Firewall {
             let (reason, counter) = if selected.is_some() { ("firewall rules", "rules") }
                 else { ("firewall default packet policy", "default_packet_policy") };
             counts.firewall.decide(counter, policy.reject.is_some());
-            output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time: wire.time, number: wire.number, packet, tracked: None,
+            output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None, time: wire.time, number: wire.number, packet, tracked: None,
                 rule: policy.alert.then_some(rule), first: true, tx: None, reason: Some(reason) })?;
             return Ok(true)
         }

@@ -42,7 +42,7 @@ the current job matrix. Check the platform results and limitations in
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the sixteen cases in
+`engine/verify.sh --compare` first replays the seventeen cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. They need the SV tunnel capture,
 configuration and rules. Run from the repository root.

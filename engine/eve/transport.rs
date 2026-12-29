@@ -295,7 +295,7 @@ mod tests {
                     std::mem::swap(&mut packet.src, &mut packet.dst);
                     packet.ports.reverse();
                 }
-                let item = Alert { datagram: None, timestamp_carry: reverse, reject: None, pre_flow: None, packet_verdict: None, packet_vars: None,
+                let item = Alert { interface: None, datagram: None, timestamp_carry: reverse, reject: None, pre_flow: None, packet_verdict: None, packet_vars: None,
                     time: flow.packet_time, reassembled: false, frame: &[], link: 101, packet: &packet,
                     number: 37, dns: None, blocked: reverse, rule: &rule, tracked: Some((&flow, reverse)) };
                 let dns = crate::dns::parse(

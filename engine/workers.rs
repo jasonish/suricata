@@ -90,8 +90,16 @@ impl Frame {
     }
 }
 
+// In autofp the dispatcher inspects each wire fragment. Retain the
+// completing one only while its IPS verdict can still be changed by the
+// worker inspecting the datagram.
+pub struct Reassembled {
+    pub context: crate::decode::Context,
+    pub fragment: Option<(Vec<u8>, u32)>,
+}
+
 pub enum Job {
-    Frame { time: DateTime<Utc>, number: u64, bytes: Frame, reassembled: Option<Box<crate::decode::Context>>, validate: bool, ingress: crate::decoder_events::Ingress, interface: Option<Arc<crate::source::Interface>>, verdict: crate::verdict::Pending },
+    Frame { time: DateTime<Utc>, number: u64, bytes: Frame, reassembled: Option<Box<Reassembled>>, validate: bool, ingress: crate::decoder_events::Ingress, interface: Option<Arc<crate::source::Interface>>, verdict: crate::verdict::Pending },
     Clock(PacketTime),
     Link(u32),
     Fence(SyncSender<u64>),
@@ -174,7 +182,7 @@ fn merge(total: &mut Stats, part: Stats) {
     add!(reassembly_failures, reassembly_drops, reassembly_rejects);
     add!(flow_memcap, flow_forced, emerg_entered, emerg_over, repeated);
     add!(smtp_flows, ftp_flows, ftp_data_flows, ftp_tx, ftp_errors, tftp_flows, tftp_tx);
-    add!(tunnel_stream_drops, tunnel_midstream_drops, tunnel_exception_drops, tunnel_reassembly_drops);
+    add!(tunnel_filter_drops, tunnel_stream_drops, tunnel_midstream_drops, tunnel_exception_drops, tunnel_reassembly_drops);
     add!(app_error_drops, app_error_rejects, store_hits, pcap_filtered, pcap_written, bitmap_memuse, bitmap_alloc_fail);
     add!(sctp, igmp, http_errors, http_alloc, tls_errors, tls_gaps, rfb_gaps, h2_flows, ssh_flows, ssh_errors);
     add!(failed_udp, failed_tcp, ike_flows, ike_tx, ike_errors, pop3_flows, pop3_tx, pop3_errors, telnet_flows, websocket_flows, websocket_tx, websocket_errors, quic_flows, quic_tx, quic_errors, urgent_packets, urgent_oob, urgent_drops, stream_depth, stream_gaps, pgsql_flows, pgsql_tx, gre, accepted_bypass, bypass_starts, bypass_packets, bypass_bytes, store_errors, replaced, rule_drops, rate_drops, flow_drops, stream_drops, midstream_drops, midstream_packet_drops, midstream_rejects, midstream_reject_both, rule_rejects, midstream_pass, midstream_bypass, exception_drops,
@@ -591,7 +599,8 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
                         }
                         Err(_) => None,
                     };
-                    break (Some(bytes), Some(context), key)
+                    let fragment = (counts.ips && !pending.blocked).then(|| (frame.to_vec(), link));
+                    break (Some(bytes), Some(Reassembled { context, fragment }), key)
                 }
             }
             Err(_) => (None, None, None),
