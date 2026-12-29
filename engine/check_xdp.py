@@ -9,7 +9,7 @@ import tempfile
 import time
 
 
-def check(binary, path, mode):
+def check(binary, path, mode, override):
     path.mkdir()
     config = path / "suricata.yaml"
     device = "lo" if mode == "single" else "xdp-rx"
@@ -32,6 +32,8 @@ af-xdp:
     output = path / "eve.json"
     args = [binary, "-c", config, "-S", rules, "-l", path, "-k", "none",
             "--runmode", mode, "--af-xdp" if mode == "single" else f"--af-xdp={device}"]
+    if override:
+        args += ["--set", "af-xdp.live-interface=" + (device if mode == "single" else "none0")]
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender, log.open("w") as messages:
         sender.bind(("127.0.0.1" if mode == "single" else "192.0.2.1", 0))
         process = subprocess.Popen(args, stdout=messages, stderr=messages)
@@ -72,7 +74,8 @@ af-xdp:
     alerts = [e for e in events if e["event_type"] == "alert"]
     if not alerts or any(e["alert"]["signature_id"] != 101 or e.get("in_iface") != device for e in alerts):
         sys.exit(f"missing or unexpected AF_XDP alert in {output}")
-    print(binary, mode, "captured and inspected UDP on", device, flush=True)
+    label = mode + ("-override" if override else "")
+    print(binary, label, "captured and inspected UDP on", device, flush=True)
     return None
 
 
@@ -93,10 +96,12 @@ if __name__ == "__main__":
     reference, rust = sys.argv[1:]
     restrictions = []
     for mode in ("single", "workers"):
-        result = [check(binary, root / f"{mode}-{side}", mode)
-                  for side, binary in [("reference", reference), ("rust", rust)]]
-        if result[0] != result[1]:
-            sys.exit(f"AF_XDP availability differs, see {root}")
-        restrictions.extend(result)
+        for override in (False, True):
+            label = mode + ("-override" if override else "")
+            result = [check(binary, root / f"{label}-{side}", mode, override)
+                      for side, binary in [("reference", reference), ("rust", rust)]]
+            if result[0] != result[1]:
+                sys.exit(f"AF_XDP availability differs, see {root}")
+            restrictions.extend(result)
     if any(restrictions):
         sys.exit(77)

@@ -143,8 +143,10 @@ def main():
             ("workers", "af-packet", ["-i", "lo", "-i", "rx-interface31"]),
             ("autofp", "af-packet", ["--af-packet"]),
             ("workers", "pcap", ["--pcap=lo", "--pcap=rx-interface31"]),
+            ("autofp", "af-packet", ["--af-packet", "--set", "af-packet.live-interface=none0"]),
+            ("workers", "pcap", ["--pcap=lo", "--pcap=rx-interface31", "--set", "pcap.single-pcap-dev=none0"]),
             ("autofp", "pcap", ["--pcap"])):
-        label = f"{mode}-{backend}"
+        label = f"{mode}-{backend}" + ("-override" if "--set" in flags else "")
         result = check(programs / "suricata", programs / "suricatasc", root / label, mode, backend, flags, False)
         if len(sys.argv) > 1:
             baseline = check(Path(sys.argv[1]), programs / "suricatasc", root / (label + "-ref"),

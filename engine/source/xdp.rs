@@ -60,7 +60,7 @@ impl<'a> PacketDevice<'a> {
                              single: bool) -> Result<Vec<Self>> {
         ensure!(xdp::AVAILABLE, "AF_XDP not enabled. Install libxdp development files before building.");
         let mut devices = Vec::new();
-        for name in Self::names(names, config, "af-xdp.")? {
+        for name in Self::capture_names(names, config, "af-xdp.")? {
             ensure!(name.len() < 16 && !matches!(name, "." | "..") && !name.contains('/'),
                 "invalid AF_XDP interface name");
             ensure!(!devices.iter().any(|d: &Self| d.name == name), "duplicate AF_XDP device {name}");

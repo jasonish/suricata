@@ -634,11 +634,8 @@ where
     #[cfg(not(target_os = "linux"))]
     let (live_names, packet_backend) = (if args.interface.is_empty() { &args.pcap } else { &args.interface }, false);
     let backend = if xdp { "af-xdp" } else if packet_backend { "af-packet" } else { "pcap" };
-    if live_names.first().is_some_and(String::is_empty) {
-        // The packet and XDP options select the configured list when
-        // the first occurrence is bare. Pcap accepts a later device.
-        let list = if packet_backend { &live_names[..1] } else { live_names.as_slice() };
-        source::PacketDevice::names(list, &config, &format!("{backend}."))
+    if source::PacketDevice::uses_interface_list(live_names, packet_backend) {
+        source::PacketDevice::names(live_names, &config, &format!("{backend}."))
             .with_context(|| format!("No interface found in config for {backend}"))?;
     }
     if packet_backend {
@@ -803,10 +800,7 @@ where
     let delayed = control::delayed::enabled(&config, offline_detection, args.disable_detection || args.dump_features)?;
     // Tenant selection is part of detection setup, after output initialization.
     let devices = if config.get("multi-detect.selector").is_some_and(|v| v == "device") {
-        let requested = if packet_backend && live_names.first().is_some_and(String::is_empty) {
-            &live_names[..1]
-        } else { live_names.as_slice() };
-        source::PacketDevice::names(requested, &config, &format!("{backend}."))?
+        source::PacketDevice::names(live_names, &config, &format!("{backend}."))?
     } else { Vec::new() };
     let (routes, initial_tenants) = tunnels::Settings::load(&config, init_errors_fatal, queued, &devices)?;
     routes.validate_mode(&config, ips, load_regular && !analysis && !queued && !args.dump_features)?;

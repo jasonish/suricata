@@ -411,10 +411,20 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   namespace with just loopback.
   Linux -i and --af-packet use a Rust packet-mmap receiver for passive
   capture on Ethernet and loopback. Explicit --pcap and AF_PACKET copy
-  mode use libpcap. A bare --af-packet or --pcap selects the listed
-  devices in configuration order, excluding the default entry. Repeated
-  -i, --af-packet=name and --pcap=name select explicit devices. The
-  default entry supplies missing interface settings.
+  mode use libpcap. Repeated -i, --af-packet=name and --pcap=name
+  register devices in argument order. A bare first --af-packet or
+  --af-xdp appends the configured list after explicit names. Pcap uses
+  the last option to decide whether to append the list. A bare --pcap
+  following another --pcap also registers an empty name and fails on
+  live startup. The default entry supplies missing interface settings
+  and stays out of the device list.
+  With one registered device, pcap.single-pcap-dev,
+  af-packet.live-interface or af-xdp.live-interface must resolve to
+  that device for live capture. A named first AF_PACKET or AF_XDP
+  option sets the corresponding override. Configuration testing checks
+  the list without opening the device. check_live.py checks both option
+  orders in single, workers and AutoFP modes. check_multidevice.py and
+  check_xdp.py repeat capture with and without overrides.
   Linux live capture honors capture.disable-offloading, enabled by
   default. The main thread saves successfully disabled NIC features
   once per device, then restores them after capture or a startup error.

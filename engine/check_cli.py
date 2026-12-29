@@ -134,6 +134,10 @@ def check(reference, out, rust=Path("target/debug/suricata")):
                 ("interface-first", ["-i", "test0", "--af-packet"], True),
                 ("packet-bare", ["--af-packet", "-i", "test0"], False),
                 ("pcap-bare", ["--pcap"], False),
+                ("pcap-first-bare", ["--pcap", "--pcap=test0"], True),
+                ("pcap-last-bare", ["--pcap=test0", "--pcap"], False),
+                ("pcap-select", ["--pcap=test0", "--set", "pcap.single-pcap-dev=test1"], True),
+                ("packet-last-bare", ["--af-packet=test0", "--af-packet"], True),
                 ("xdp-bare", ["--af-xdp"], False),
                 ("xdp-mixed", ["--af-xdp=test0", "--af-packet=test1"], False),
             ]:

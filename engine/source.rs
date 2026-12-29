@@ -209,26 +209,57 @@ pub struct PacketDevice<'a> {
 }
 
 impl<'a> PacketDevice<'a> {
+    pub(crate) fn uses_interface_list(names: &[String], packet: bool) -> bool {
+        // AF_PACKET and AF_XDP keep the first selection. Pcap resets
+        // its selection at every occurrence, including a trailing --pcap.
+        let selector = if packet { names.first() } else { names.last() };
+        selector.is_some_and(String::is_empty)
+    }
+
     pub(crate) fn names(names: &'a [String], config: &'a std::collections::BTreeMap<String, String>,
                         prefix: &str) -> Result<Vec<&'a str>> {
         if names.is_empty() { return Ok(Vec::new()) }
-        let mut requested: Vec<&str> = names.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
-        if requested.is_empty() {
+        let packet = prefix != "pcap.";
+        // The first bare option only selects a backend. A later bare
+        // pcap argument also registers an empty name, rejected on open.
+        let mut requested: Vec<&str> = names.iter().enumerate()
+            .filter(|(i, name)| !name.is_empty() || (!packet && *i > 0))
+            .map(|(_, name)| name.as_str()).collect();
+        if Self::uses_interface_list(names, packet) {
             let mut listed: Vec<_> = config.iter().filter_map(|(key, value)| {
                 let i = key.strip_prefix(prefix)?.strip_suffix(".interface")?.parse::<usize>().ok()?;
                 (value != "default" && !value.is_empty()).then_some((i, value.as_str()))
             }).collect();
+            ensure!(!listed.is_empty(), "missing capture interface");
             listed.sort_unstable_by_key(|&(i, _)| i);
             requested.extend(listed.into_iter().map(|(_, value)| value));
         }
-        ensure!(!requested.is_empty(), "missing capture interface");
         ensure!(requested.len() <= 1024, "too many live capture devices");
+        Ok(requested)
+    }
+
+    fn capture_names(names: &'a [String], config: &'a std::collections::BTreeMap<String, String>,
+                     prefix: &str) -> Result<Vec<&'a str>> {
+        let requested = Self::names(names, config, prefix)?;
+        // Single-device overrides are looked up in the registered
+        // device list during live startup, after configuration testing.
+        if let [name] = requested.as_slice() {
+            let selected = if prefix == "pcap." {
+                config.get("pcap.single-pcap-dev")
+            } else {
+                config.get(&format!("{prefix}live-interface"))
+            };
+            if let Some(selected) = selected {
+                ensure!(selected == *name, "unable to find Live device {selected}");
+            }
+        }
+        ensure!(!requested.contains(&""), "missing capture interface");
         Ok(requested)
     }
 
     pub fn select(names: &'a [String], config: &'a std::collections::BTreeMap<String, String>,
                   packet: bool, buffer: Option<i32>) -> Result<Vec<Self>> {
-        let requested = Self::names(names, config, if packet { "af-packet." } else { "pcap." })?;
+        let requested = Self::capture_names(names, config, if packet { "af-packet." } else { "pcap." })?;
         let filter = config.get("bpf-filter").map(String::as_str).filter(|s| !s.is_empty());
         requested.into_iter().map(|name| {
             let mut dev = if packet { Self::load(name, config)? } else { Self::pcap(name, config, buffer)? };
@@ -867,6 +898,35 @@ mod tests {
         let devices = PacketDevice::select(&names, &cfg, false, Some(4096)).unwrap();
         assert_eq!([devices[0].name, devices[1].name], ["second", "first"]);
         assert!(devices.iter().all(|d| d.filter == Some("tcp") && d.buffer == Some(4096)));
+    }
+
+    #[test]
+    fn live_device_list_selection_and_startup_overrides() {
+        let mut cfg = BTreeMap::new();
+        let bare = [String::new()];
+        let early = [String::new(), "a".to_owned()];
+        let late = ["a".to_owned(), String::new()];
+        assert_eq!(PacketDevice::names(&early, &cfg, "pcap.").unwrap(), ["a"]);
+        assert!(PacketDevice::names(&late, &cfg, "pcap.").is_err());
+        assert!(PacketDevice::names(&early, &cfg, "af-packet.").is_err());
+        assert_eq!(PacketDevice::names(&late, &cfg, "af-packet.").unwrap(), ["a"]);
+        for (prefix, key) in [("pcap.", "pcap.single-pcap-dev"), ("af-packet.", "af-packet.live-interface"),
+                              ("af-xdp.", "af-xdp.live-interface")] {
+            cfg.insert(format!("{prefix}0.interface"), "b".into());
+            cfg.insert(key.into(), "missing".into());
+            assert_eq!(PacketDevice::names(&bare, &cfg, prefix).unwrap(), ["b"]);
+            assert!(PacketDevice::capture_names(&bare, &cfg, prefix).is_err());
+            if prefix == "pcap." {
+                assert!(PacketDevice::capture_names(&late, &cfg, prefix).is_err());
+            } else {
+                assert_eq!(PacketDevice::capture_names(&early, &cfg, prefix).unwrap(), ["a", "b"]);
+            }
+            cfg.insert(key.into(), "b".into());
+            assert_eq!(PacketDevice::capture_names(&bare, &cfg, prefix).unwrap(), ["b"]);
+            cfg.insert(format!("{prefix}1.interface"), "c".into());
+            assert_eq!(PacketDevice::capture_names(&bare, &cfg, prefix).unwrap(), ["b", "c"]);
+            assert!(PacketDevice::capture_names(&[], &cfg, prefix).unwrap().is_empty());
+        }
     }
 
     #[test]

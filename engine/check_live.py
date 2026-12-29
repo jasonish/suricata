@@ -29,6 +29,7 @@ def main():
     print(out, flush=True)
     binary = Path(os.environ.get("SURICATA_BIN_DIR", "target/debug")) / "suricata"
     for i, program in enumerate([binary, *map(Path, sys.argv[1:])]):
+        check_selection(program, out / f"selection-{i}")
         delayed_tenants(program, out / f"tenant-{i}")
     modes = {"pcap": ["--pcap=lo"], "packet": ["--af-packet=lo"],
              "yaml": ["--af-packet"], "auto": ["-i", "lo"], "pcap-ip": ["--pcap=127.0.0.1"]}
@@ -52,6 +53,56 @@ def main():
         if len(sys.argv) > 1:
             expected = check(Path(sys.argv[1]), out / f"delayed-{mode}-reference", True, flags, mode, delayed=True)
             assert notice == expected, (mode, notice, expected)
+
+
+def check_selection(binary, out):
+    """Device registration and the later live-only check are separate."""
+    out.mkdir()
+    config = out / "interfaces.yaml"
+    config.write_text(Path("engine/suricata.yaml").read_text() + """
+unix-command: {enabled: no}
+pcap:
+  - interface: lo
+af-packet:
+  - interface: lo
+    threads: 1
+    disable-promisc: yes
+""")
+    cases = [
+        (["--pcap=lo", "--set", "pcap.single-pcap-dev=lo"], True),
+        (["--pcap=lo", "--set", "pcap.single-pcap-dev=none0"], False),
+        (["--pcap", "--set", "pcap.single-pcap-dev=none0"], False),
+        (["--af-packet=lo", "--set", "af-packet.live-interface=none0"], True),
+        (["--af-packet", "--set", "af-packet.live-interface=none0"], False),
+        (["--pcap", "--pcap=lo"], True),
+        (["--pcap=lo", "--pcap"], False),
+        (["--af-packet=lo", "--af-packet"], True),
+    ]
+    count = 0
+    for mode in ("single", "workers", "autofp"):
+        for flags, expected in cases + [(["--af-packet", "--af-packet=lo"], mode != "single")]:
+            folder = out / str(count)
+            folder.mkdir()
+            log = folder / "log"
+            args = [binary, "-c", config, "-l", folder, "--runmode", mode, "--disable-detection",
+                    "--set", "threading.detect-thread-ratio=0.2", *flags]
+            with log.open("w") as messages:
+                proc = subprocess.Popen(args, stdout=messages, stderr=messages)
+                try:
+                    if expected:
+                        wait_for(proc, log, "Engine started")
+                        proc.terminate()
+                    assert proc.wait(timeout=10) == (0 if expected else 1), (mode, flags, log)
+                    text = log.read_text().lower()
+                    assert ("engine started" in text) == expected, (mode, flags, log)
+                    if not expected and "--set" in flags:
+                        assert "unable to find live device" in text, (mode, flags, log)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+            count += 1
+    print(binary, "verified", count, "capture selections", flush=True)
 
 
 def delayed_tenants(binary, out):

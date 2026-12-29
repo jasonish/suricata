@@ -106,7 +106,8 @@ def verify(lines):
     for expected in required:
         if lines.count(expected) != 1:
             raise ValueError(f"missing or duplicate result: {expected}")
-    for mode, device in (("single", "lo"), ("workers", "xdp-rx")):
+    for mode, device in (("single", "lo"), ("single-override", "lo"),
+                         ("workers", "xdp-rx"), ("workers-override", "xdp-rx")):
         for side in ("reference", "native"):
             expected = f"/test/{side} {mode} captured and inspected UDP on {device}"
             if lines.count(expected) != 1:
