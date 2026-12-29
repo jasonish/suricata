@@ -48,7 +48,7 @@ use nfs4_records::*;
 use rpc_records::*;
 pub(crate) use rpc_records::probe_rpc_reply;
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, VecDeque}, io};
+use std::{collections::{BTreeMap, VecDeque}, io, num::NonZeroUsize};
 use types::*;
 
 #[derive(Clone)]
@@ -58,16 +58,23 @@ pub struct Registration {
 }
 
 impl Registration {
-    pub fn load(config: &BTreeMap<String, String>, tcp: bool, midstream: bool) -> Result<Option<Self>> {
-        let Some(settings) = Settings::load_for(config, tcp)? else { return Ok(None) };
-        // Without midstream pickup the TCP parser registers directly
-        // on 2049. UDP always consults the configured probing ports.
-        let ports = if tcp && !midstream {
-            crate::app_proto::Probe::load(&BTreeMap::new(), "nfs", "tcp", "2049")?
-        } else {
-            crate::app_proto::Probe::load(config, "nfs", if tcp { "tcp" } else { "udp" }, "2049")?
+    pub fn load(config: &BTreeMap<String, String>, midstream: bool) -> Result<[Option<Self>; 2]> {
+        let [udp, tcp] = crate::config::transports(config, "nfs")?;
+        if !udp.enabled() && !tcp.enabled() { return Ok([None, None]) }
+        let shared = Settings::limits(config, udp.enabled(), tcp.enabled())?;
+        let register = |mode: crate::config::ParserMode, tcp| -> Result<Option<Self>> {
+            if !mode.enabled() { return Ok(None) }
+            // Without midstream pickup the TCP parser registers directly
+            // on 2049. UDP always consults the configured probing ports.
+            let ports = if tcp && !midstream {
+                crate::app_proto::Probe::load(&BTreeMap::new(), "nfs", "tcp", "2049")?
+            } else {
+                crate::app_proto::Probe::load(config, "nfs", if tcp { "tcp" } else { "udp" }, "2049")?
+            };
+            let settings = Settings { detect_only: mode == crate::config::ParserMode::Detect, ..shared };
+            Ok(Some(Self { ports, settings }))
         };
-        Ok(Some(Self { ports, settings }))
+        Ok([register(udp, false)?, register(tcp, true)?])
     }
 }
 
@@ -77,6 +84,7 @@ pub struct Settings {
     guess_tx: bool,
     limit: usize,
     requests: usize,
+    names: NonZeroUsize,
     metadata: usize,
     read: u32,
     write: u32,
@@ -97,36 +105,73 @@ impl Settings {
 
     #[cfg(test)]
     fn load(config: &BTreeMap<String, String>) -> Result<Option<Self>> {
-        Self::load_for(config, true)
+        let [_, tcp] = Registration::load(config, false)?;
+        Ok(tcp.map(|r| r.settings))
     }
 
-    pub fn load_for(config: &BTreeMap<String, String>, tcp: bool) -> Result<Option<Self>> {
-        let mode = crate::config::transports(config, "nfs")?[usize::from(tcp)];
-        if !mode.enabled() { return Ok(None) }
-        let detect_only = mode == crate::config::ParserMode::Detect;
-        let get = |key| config.get(&format!("app-layer.protocols.nfs.{key}")).map(String::as_str);
-        let size = |key| -> Result<u32> {
-            let value = crate::config::size::protocol_limit(config, &format!("nfs.{key}"), 16 << 20)?;
-            Ok(if value == 0 { u32::MAX } else { value })
+    fn limits(config: &BTreeMap<String, String>, udp: bool, tcp: bool) -> Result<Self> {
+        let get = |key: &str| config.get(&format!("app-layer.protocols.nfs.{key}")).map(String::as_str);
+
+        // Registration order matters. TCP sets both map capacities and
+        // UDP sets the transaction limit, each shared by both parsers.
+        let capacity = |key: &str| -> Result<NonZeroUsize> {
+            let default = NonZeroUsize::new(512).unwrap();
+            let Some(value) = get(key).filter(|_| tcp) else { return Ok(default) };
+            let suffix = match value.parse::<usize>() {
+                Ok(0) => ", must be >0",
+                Ok(n) => return Ok(NonZeroUsize::new(n).unwrap()),
+                Err(_) => "",
+            };
+            crate::rules::log_load(config, &format!("Error: nfs: Invalid {key} value{suffix}"))?;
+            Ok(default)
         };
-        let queue = |key, default| -> Result<usize> {
-            Ok(crate::config::size::protocol_limit(config, &format!("nfs.{key}"), default as u32)? as usize)
+        let requests = capacity("max-requests")?.get();
+        let names = capacity("max-names")?;
+
+        // Each enabled transport also reads the same size and queue
+        // limits. Retain defaults on error, including checked overflows.
+        let mut diagnostics = String::new();
+        let mut parse = |key: &str, default| {
+            let Some(value) = get(key) else { return default };
+            let parsed = if key.ends_with("-cnt") {
+                value.parse::<u32>().ok().map(u64::from)
+            } else {
+                crate::conf::get_memval(value).ok()
+            };
+            if let Some(n) = parsed.and_then(|v| u32::try_from(v).ok()) { return n }
+            let suffix = if parsed.is_some() { " (too large)" } else { "" };
+            diagnostics.push_str(&format!("Error: nfs: Invalid {key} value{suffix}\n"));
+            default
         };
-        let count = |key| get(key).and_then(|s| s.parse::<u32>().ok()).unwrap_or(64) as usize;
-        Ok(Some(Self {
-            queue_size: [queue("max-write-queue-size", 67108864)?, queue("max-read-queue-size", 67108864)?],
-            queue_count: [count("max-write-queue-cnt"), count("max-read-queue-cnt")],
-            detect_only,
+        let read_queue = parse("max-read-queue-size", 64 << 20) as usize;
+        let read_count = parse("max-read-queue-cnt", 64) as usize;
+        let write_queue = parse("max-write-queue-size", 64 << 20) as usize;
+        let write_count = parse("max-write-queue-cnt", 64) as usize;
+        let write = parse("max-write-size", MAX_BODY as u32);
+        let read = parse("max-read-size", MAX_BODY as u32);
+        let metadata = parse("max-metadata-size", MAX_BODY as u32) as usize;
+        if tcp && !diagnostics.is_empty() { crate::rules::log_load(config, &diagnostics)?; }
+        let mut limit = 1024;
+        if udp {
+            if let Some(value) = get("max-tx") {
+                if let Ok(n) = value.parse::<NonZeroUsize>() {
+                    limit = n.get();
+                } else {
+                    crate::rules::log_load(config, "Error: nfs: Invalid value for nfs.max-tx")?;
+                }
+            }
+            if !diagnostics.is_empty() { crate::rules::log_load(config, &diagnostics)?; }
+        }
+        Ok(Self {
+            detect_only: false,
             guess_tx: crate::config::flag(config, "detect.guess-applayer-tx", false),
-            limit: get("max-tx").unwrap_or("1024").parse()?,
-            requests: get("max-requests").unwrap_or("512").parse::<usize>()?.max(1),
-            metadata: match queue("max-metadata-size", MAX_BODY)? {
-                0 => MAX_BODY,
-                n => n,
-            },
-            read: size("max-read-size")?,
-            write: size("max-write-size")?,
-        }))
+            limit, requests, names,
+            queue_size: [write_queue, read_queue],
+            queue_count: [write_count, read_count],
+            metadata: if metadata == 0 { MAX_BODY } else { metadata },
+            read: if read == 0 { u32::MAX } else { read },
+            write: if write == 0 { u32::MAX } else { write },
+        })
     }
 }
 
@@ -505,7 +550,7 @@ pub struct State {
     pub(crate) active: bool,
     drained: bool,
     request_eof: bool,
-    names: BTreeMap<Vec<u8>, Vec<u8>>,
+    names: Option<lru::LruCache<Vec<u8>, Vec<u8>>>,
     // A file transaction can span many RPC calls. Keep the outstanding
     // XIDs independently of the first and last XID exposed in EVE.
     requests: VecDeque<Request>,
@@ -566,11 +611,21 @@ impl State {
                 self.pending.iter().any(|tx| tx.id != 0 && !tx.logged && !tx.done))
     }
 
-    fn remember(&mut self, handle: &[u8], name: &[u8]) {
-        if self.names.len() >= 1024 { self.names.pop_first(); }
-        if !handle.is_empty() && handle.len() <= 128 && name.len() <= 255 {
-            self.names.insert(handle.to_vec(), name.to_vec());
-        }
+    fn remember(&mut self, handle: &[u8], name: &[u8], capacity: NonZeroUsize) {
+        // A failed LOOKUP can still supply a zero-length handle. It
+        // occupies a cache slot even though it has no hhash in EVE.
+        if handle.len() > 128 || name.len() > 255 { return }
+        let names = self.names.get_or_insert_with(|| {
+            // Set a bound without reserving every slot up front.
+            let mut cache = lru::LruCache::unbounded();
+            cache.resize(capacity);
+            cache
+        });
+        names.put(handle.to_vec(), name.to_vec());
+    }
+
+    fn filename(&mut self, handle: &[u8]) -> Option<&Vec<u8>> {
+        self.names.as_mut()?.get(handle)
     }
 
     // The original engine tests the active list before inserting the
@@ -691,7 +746,7 @@ impl State {
                     tx.rpc = json!({"xid":tx.xid,"auth_type":"NULL","status":"ACCEPTED"});
                     tx.offset = write.offset;
                     tx.handle = write.handle.value.to_vec();
-                    if let Some(name) = self.names.get(&tx.handle) { tx.name.clone_from(name); }
+                    if let Some(name) = self.filename(&tx.handle) { tx.name.clone_from(name); }
                     tx.data = Some(Vec::new());
                     self.enqueue(tx, settings);
                     self.pending.len() - 1
@@ -770,6 +825,11 @@ impl State {
                 tx.reject("malformed_data");
             }
         }
+        // Refresh recency on each call, including calls extending an
+        // existing file. An operation without a handle has no lookup.
+        if tx.name.is_empty() && !tx.handle.is_empty() {
+            if let Some(name) = self.filename(&tx.handle) { tx.name.clone_from(name); }
+        }
         if tx.is_read() && !tx.done {
             if let Some(file) = self.pending.iter_mut().find(|p| p.version == tx.version && p.is_read() &&
                     !p.read_closing && !p.last && !p.done && p.handle == tx.handle) {
@@ -844,10 +904,6 @@ impl State {
             self.id += 1;
             tx.id = self.id;
         }
-        if tx.name.is_empty() {
-            if let Some(name) = self.names.get(&tx.handle) { tx.name.clone_from(name); }
-        }
-
         self.enqueue(tx, settings);
         true
     }
@@ -980,7 +1036,7 @@ impl State {
                     let mut data = v.data;
                     while let Ok((rest, result)) = parse_nfs3_response_readdirplus_entry_cond(data) {
                         let Some(entry) = result.entry else { break };
-                        if let Some(h) = entry.handle { self.remember(h.value, &entry.name_vec); }
+                        if let Some(h) = entry.handle { self.remember(h.value, &entry.name_vec, settings.names); }
                         data = rest;
                     }
                 }
@@ -1061,7 +1117,7 @@ impl State {
         if let Some(h) = handle {
             if tx.version == 3 && tx.proc == 3 { tx.handle = h.to_vec(); }
             let name = tx.name.clone();
-            self.remember(h, &name);
+            self.remember(h, &name, settings.names);
         }
         true
     }
@@ -1807,6 +1863,51 @@ mod tests {
     use super::*;
 
     include!("../rust/src/nfs/samples.rs");
+
+    #[test]
+    fn name_capacity_tracks_hits_updates_and_failed_lookups() {
+        let config = BTreeMap::from([("app-layer.protocols.nfs.max-names".into(), "2".into())]);
+        let cap = Settings::load(&config).unwrap().unwrap().names;
+        let mut state = State::default();
+        state.remember(b"a", b"first", cap);
+        state.remember(b"b", b"second", cap);
+        assert_eq!(state.filename(b"a").unwrap(), b"first");
+        state.remember(b"c", b"third", cap);
+        assert!(state.filename(b"b").is_none());
+        state.remember(b"a", b"renamed", cap);
+        assert_eq!(state.names.as_ref().unwrap().len(), 2);
+        state.remember(b"", b"missing", cap);
+        assert_eq!(state.filename(b"a").unwrap(), b"renamed");
+        assert!(state.filename(b"c").is_none());
+    }
+
+    #[test]
+    fn shared_limits_follow_transport_registration() {
+        let mut config = BTreeMap::from([
+            ("app-layer.protocols.nfs.max-requests".into(), "4".into()),
+            ("app-layer.protocols.nfs.max-names".into(), "5".into()),
+            ("app-layer.protocols.nfs.max-tx".into(), "6".into()),
+            ("app-layer.protocols.nfs.max-metadata-size".into(), "1KiB".into()),
+        ]);
+        let limits = |r: Registration| {
+            let s = r.settings;
+            (s.requests, s.names.get(), s.limit, s.metadata)
+        };
+        for r in Registration::load(&config, false).unwrap() {
+            assert_eq!(limits(r.unwrap()), (4, 5, 6, 1024));
+        }
+        config.insert("app-layer.protocols.nfs.tcp.enabled".into(), "no".into());
+        let [udp, tcp] = Registration::load(&config, false).unwrap();
+        assert!(tcp.is_none());
+        assert_eq!(limits(udp.unwrap()), (512, 512, 6, 1024));
+        config.insert("app-layer.protocols.nfs.tcp.enabled".into(), "detection-only".into());
+        config.insert("app-layer.protocols.nfs.udp.enabled".into(), "no".into());
+        let [udp, tcp] = Registration::load(&config, false).unwrap();
+        assert!(udp.is_none());
+        let tcp = tcp.unwrap();
+        assert!(tcp.settings.detect_only);
+        assert_eq!(limits(tcp), (4, 5, 1024, 1024));
+    }
 
     #[test]
     fn completed_read_still_needs_request_inspection() {

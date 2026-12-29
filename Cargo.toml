@@ -51,6 +51,7 @@ granit-parser = { version = "3.1.1", default-features = false, features = ["std"
 base64.workspace = true
 suricata-htp = { path = "engine/htp", features = ["native-only"] }
 indexmap = "2"
+lru = { version = "~0.19.2", default-features = false }
 glob = "0.3"
 ipnet = "2"
 pcap = "2.5"

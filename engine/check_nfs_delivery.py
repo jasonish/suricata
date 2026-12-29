@@ -6,11 +6,13 @@ import subprocess
 import sys
 import tempfile
 
+from audit_events import events
 from audit_records import compare
 from audit_variation import project
 from check_frames import nfs_cases
 from check_message_hooks import STATES, check_declarations, compare_logs, debug_config
 from check_shipped_rules import TESTS
+from paired_limits import check_limits
 from paired_profiles import SIZE, STREAM, batch
 
 
@@ -71,6 +73,36 @@ def traces():
                 yield "nfs", case, None, inline, signatures, ()
 
 
+def limits(programs, root):
+    invalid = ["max-requests=bad", "max-names=0", "max-tx=0", "max-read-queue-size=5GiB",
+               "max-read-queue-cnt=bad", "max-write-queue-size=bad", "max-write-queue-cnt=4kb",
+               "max-read-size=bad", "max-write-size=5gb", "max-metadata-size=5gb"]
+    # TCP reads both cache sizes, UDP reads max-tx. Both registrations
+    # read all seven data limits, even in detection-only mode.
+    startup = [(invalid, 17), (invalid + ["enabled=no"], 0),
+               (invalid + ["tcp.enabled=no"], 8), (invalid + ["udp.enabled=no"], 9),
+               (invalid + ["tcp.enabled=no", "udp.enabled=no"], 0),
+               (invalid + ["tcp.enabled=detection-only", "udp.enabled=no"], 9),
+               (invalid + ["enabled=no", "udp.enabled=yes"], 8),
+               (["max-requests=0", "max-names=bad", "max-tx=bad"], 3),
+               (["max-names=1", "max-tx=1", "max-requests=1", "max-read-size=0"], 0)]
+    captures = ["nfs3-01/input.pcap", "nfs3-readdirplus-partial-metadata-over-read-limit/input.pcap",
+                "nfs3-readdirplus/input.pcap", "issue-3277-nfsv2-filestore/nfsv2.pcap"]
+    cases = [[], invalid, ["max-names=1"], ["max-names=2"], ["max-names=3"], ["max-names=4"],
+             ["max-requests=1"], ["max-tx=1"], ["max-tx=1", "udp.enabled=no"],
+             ["max-names=1", "tcp.enabled=no"], ["max-requests=1", "tcp.enabled=no"],
+             ["max-requests=0"], ["max-write-size=1"], ["max-metadata-size=5"]]
+    replays = [(capture, opts) for capture in captures for opts in cases]
+    check_limits(programs, root, "nfs", "nfs,files", startup, replays)
+    # The first capture includes a failed LOOKUP with an empty handle.
+    # That entry can displace a name needed by a later ACCESS and READ.
+    def named(index):
+        return sum(bool(row["nfs"]["filename"]) for row in events(root / f"limits-{index}-0/eve.json")
+                   if row["event_type"] == "nfs")
+
+    assert [named(i) for i in (0, 1, 3, 5)] == [37, 37, 35, 37]
+
+
 def reassembled(programs, root):
     case = TESTS / "nfs2-ooo-read-queue"
     capture = case / "input.pcap"
@@ -120,6 +152,7 @@ def reassembled(programs, root):
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="nfs-delivery.", dir="target")).resolve()
     print(root, flush=True)
+    limits(programs, root)
     reassembled(programs, root)
     declarations_with_sid = [f"{line} sid:{sid};)" for sid, line in enumerate(declarations(), 1)]
     check_declarations(programs, root, declarations_with_sid, firewall=False, options=ENABLE)
