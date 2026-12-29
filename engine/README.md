@@ -1452,6 +1452,13 @@ At depth, one direction can no longer supply bytes to finish a pending
 transaction. The other direction still needs to reach its terminal state.
 STARTTLS can reapply the TCP limit when the TLS parser takes over.
 
+check_mqtt_limits.py exercises max-tx, max-msg-length and max-messages
+with MQTT 3.1, 3.1.1 and 5. Its 550 comparisons include passive and
+simulated inline delivery with and without a detection group. PUBREC
+and PUBREL can each trigger too_many_messages. A final acknowledgement
+still belongs to the existing transaction. A completed transaction does
+not need to wait for another packet when there is no inspection group.
+
 ### PostgreSQL and hashing checks
 
 PostgreSQL is off by default. The engine shares parsers, progress and

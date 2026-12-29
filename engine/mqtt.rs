@@ -193,11 +193,15 @@ impl State {
             if let Some(tx) = self.pending.iter_mut().find(|tx| tx.key == Some(key)) {
                 if key == CONNECT { self.connected = true; }
                 tx.dirty = true;
-                if tx.inner.msg.len() < self.limit.messages {
+                // Only PUBREC and PUBREL can extend an exchange
+                // without finishing it. Always retain the final reply.
+                if complete || tx.inner.msg.len() < self.limit.messages {
                     tx.inner.msg.push(msg.unwrap());
                     tx.size += size;
                     self.retained += size;
-                } else if !tx.events.contains(&"too_many_messages") {
+                } else if tx.events.len() < usize::from(u8::MAX) {
+                    // AppLayerDecoderEvents records each overflow,
+                    // including a PUBREL following a rejected PUBREC.
                     tx.events.push("too_many_messages");
                 }
                 if complete { tx.key = None; tx.complete = true; }
@@ -245,7 +249,9 @@ impl State {
         // on the next inspection pass instead of silently discarding it.
         if self.pending.len() > self.limit.transactions {
             if let Some(old) = self.pending.iter_mut().find(|tx| !tx.complete) {
-                old.events.push("too_many_transactions");
+                if old.events.len() < usize::from(u8::MAX) {
+                    old.events.push("too_many_transactions");
+                }
                 old.complete = true;
                 old.key = None;
                 old.dirty = true;
@@ -381,7 +387,13 @@ fn emit(flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: Se
     let eof = number.is_none() && reverse;
     let reply = state.frames[1].received != 0;
     for tx in &mut state.pending {
-        if active && tx.reverse == reverse { tx.dirty = false; }
+        // A reply can finish a transaction on the opposite packet
+        // direction. Only wait for its inspection pass if a group
+        // can actually inspect it. Otherwise it occupies a max-tx slot.
+        if active && tx.reverse == reverse || tx.complete && tx.dirty &&
+                !state.pending_inspection[usize::from(tx.reverse)] && !rules.tcp_group(flow.ports[1], tx.reverse) {
+            tx.dirty = false;
+        }
         for name in &tx.events[tx.reported..] {
             output.anomaly(flow, number, reverse, "mqtt", name, tx.id as usize)?;
         }
@@ -710,6 +722,26 @@ mod tests {
         assert!(!state.pending[0].complete);
         assert!(state.pending[1].complete);
         assert_eq!(state.pending[1].value(false, 1024).unwrap()["puback"]["message_id"], 2);
+    }
+
+    #[test]
+    fn qos_two_limit_keeps_the_acknowledgement_and_counts_each_overflow() {
+        for (limit, kept, errors) in [(0, 2, 2), (1, 2, 2), (2, 3, 1), (3, 4, 0)] {
+            let mut state = State::new(Limits { messages: limit, ..Default::default() }, false, &[]);
+            state.connected = true;
+            let mut next = 0;
+            state.consume(b"\x34\x05\x00\x01a\x00\x01", 0, &mut next);
+            state.consume(b"\x50\x02\x00\x01", 1, &mut next);
+            state.consume(b"\x62\x02\x00\x01", 0, &mut next);
+            assert!(!state.pending[0].complete);
+            state.consume(b"\x70\x02\x00\x01", 1, &mut next);
+            assert_eq!(next, 1);
+            let tx = &state.pending[0];
+            assert!(tx.complete);
+            assert_eq!(tx.events, vec!["too_many_messages"; errors]);
+            assert_eq!(tx.inner.msg.len(), kept);
+            assert_eq!(tx.value(false, 1024).unwrap()["pubcomp"]["message_id"], 1);
+        }
     }
 
     #[test]

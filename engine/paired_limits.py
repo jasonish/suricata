@@ -8,7 +8,7 @@ from check_shipped_rules import TESTS
 
 
 def check_limits(programs, root, protocol, outputs, startup, replays, *, extra="", inline=False,
-                 tcp_counters=()):
+                 tcp_counters=(), rules_text=""):
     """Run (options, diagnostic count) startup checks and (capture, options) replays."""
     config = root / "limits.yaml"
     config.write_text(f"""%YAML 1.1
@@ -19,8 +19,8 @@ outputs:
       enabled: yes
       types: [{outputs},anomaly,flow,stats]
 """ + extra)
-    rules = root / "empty.rules"
-    rules.touch()
+    rules = root / "limits.rules"
+    rules.write_text(rules_text)
     programs = [Path(p).resolve() for p in programs]
 
     def run(name, options, fatal, capture=None):

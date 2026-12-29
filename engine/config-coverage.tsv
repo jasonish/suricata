@@ -74,9 +74,9 @@ app-layer.protocols.modbus.detection-ports.dp	wired	config/protocols.rs,app_prot
 app-layer.protocols.modbus.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,modbus.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes, transport selection and initial probes
 app-layer.protocols.modbus.stream-depth	wired	modbus.rs	check_protocol_events.py	Transaction stream limit
 app-layer.protocols.mqtt.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,mqtt.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes, transport selection and initial probes
-app-layer.protocols.mqtt.max-messages	partial	mqtt.rs	check_parser_limits.py	Registration and diagnostics checked, runtime delivery differs
-app-layer.protocols.mqtt.max-msg-length	wired	mqtt.rs	check_parser_limits.py	Parser registration, accepted units and diagnostics
-app-layer.protocols.mqtt.max-tx	wired	mqtt.rs	check_parser_limits.py	Parser registration, accepted units and diagnostics
+app-layer.protocols.mqtt.max-messages	wired	mqtt.rs	check_parser_limits.py,check_mqtt_limits.py	Message and transaction limits, repeated events and acknowledgement delivery
+app-layer.protocols.mqtt.max-msg-length	wired	mqtt.rs	check_parser_limits.py,check_mqtt_limits.py	Message and transaction limits, repeated events and acknowledgement delivery
+app-layer.protocols.mqtt.max-tx	wired	mqtt.rs	check_parser_limits.py,check_mqtt_limits.py	Message and transaction limits, repeated events and acknowledgement delivery
 app-layer.protocols.mqtt.subscribe-topic-match-limit	wired	mqtt.rs	check_parser_limits.py	Parser registration, accepted units and diagnostics
 app-layer.protocols.mqtt.unsubscribe-topic-match-limit	wired	mqtt.rs	check_parser_limits.py	Parser registration, accepted units and diagnostics
 app-layer.protocols.nfs.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,nfs.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes, transport selection and initial probes
