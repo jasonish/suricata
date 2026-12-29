@@ -238,10 +238,12 @@ def advance_clock(capture, seconds, usec):
         out.write(struct.pack(">II", seconds, usec) + packet.getvalue()[8:])
 
 
-def accounting(binary, root, name, options, test=False):
+def accounting(binary, root, name, options, test=False, *, inline=False):
     out = root / name
     out.mkdir()
     extra = [arg for opt in options.split() for arg in ("--set", "app-layer.protocols.http." + opt)]
+    if inline:
+        extra.append("--simulate-ips")
     capture = root / "sample.pcap"
     if options == "byterange.timeout=0":
         # End in the next second so both managers have a chance to
@@ -271,6 +273,34 @@ def range_config(root):
     (root / "test.rules").touch()
     (root / "test.yaml").write_text(
         "%YAML 1.1\n---\noutputs:\n  - eve-log:\n      enabled: yes\n      types: [files, flow, stats]\n")
+
+
+def upgrade_accounting(reference, rust):
+    """A 101 switch retires the HTTP parser without two additional EOF callbacks."""
+    from check_frames import capture_path
+
+    cases = ("http2-range", "http2-frames", "http-upgrade-h2c-case-insensitve",
+             "websocket", "websocket-compressed", "websocket-control-frag", "websocket-ping")
+    limits = (0, 1, 103, 104, 335, 336, 440, 512, 672, 776, 1024, 1200, 1824, 2096,
+              2432, 2600, 4096, 6432, 8160, 16384)
+    count = 0
+    for case in cases:
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+            root = Path(work)
+            (root / "sample.pcap").write_bytes(capture_path(case).read_bytes())
+            range_config(root)
+            for inline in (False, True):
+                for limit in limits:
+                    a, b = (accounting(binary, root, f"upgrade-{count}-{side}", f"memcap={limit}",
+                                       inline=inline) for side, binary in enumerate((reference, rust)))
+                    assert a == b, (case, inline, limit, a, b)
+                    if case == "http2-range":
+                        if limit == 0:
+                            assert sorted(a[2]) == [11, 11, 11, 11, 29, 69], a
+                        if limit == 1024 and not inline and struct.calcsize("P") == 8:
+                            assert a[0]["memcap"] == 9 and sorted(a[2]) == [11, 11, 29], a
+                    count += 1
+    print(f"Matched {count} upgrade limits, HTTP allocation and parser counters, file sizes and flows")
 
 
 def range_limits(reference, rust):
@@ -545,6 +575,7 @@ def range_owner(reference, rust):
 
 def main(reference, rust):
     range_owner(reference, rust)
+    upgrade_accounting(reference, rust)
     config = TESTS / "http2-range/suricata.yaml"
     inspect_ranges(reference, rust, config)
     range_limits(reference, rust)

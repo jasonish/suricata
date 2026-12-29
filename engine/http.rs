@@ -2233,7 +2233,10 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
     if connected || upgraded.is_some() || websocket.is_some() {
         counts.http_flows += 1;
         counts.http_tx += state.parser.count() as u64;
-        state.parser.finish();
+        // A 101 handoff retires HTP without delivering a TCP EOF.
+        // Feeding EOF here can allocate another transaction in each
+        // direction after the parser handed control to the new protocol.
+        if connected { state.parser.finish(); }
         // If both sides already sent FIN, the final ACK can hand
         // the stream to a tunnel without a further HTTP logger pass.
         let final_connect = connected && flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0);

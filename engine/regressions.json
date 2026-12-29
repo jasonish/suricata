@@ -1667,6 +1667,94 @@
       "links": "1e9cb1fca1affdb0e0d647b64d7ce7272da8c627df8328c7116218541077ad0d",
       "order": "d2beb39cddeb123db0cd82a2afafec51b39e06e59938286a452e5c714171601a"
     },
+    "http-upgrade-memcap-1024": {
+      "counters": "cb5d098a1c1887e585343ac8f934d6954d06bd542a0c3e3f830ac8c4875874db",
+      "counts": {
+        "fileinfo": 3,
+        "flow": 5
+      },
+      "events": "cbfa157f20e99e1050cc5b84d99d9ea69cbc78bb1e5c57d39a1ac7834c758e3e",
+      "inputs": "267cb88f2dad231ae86961c2726157738c0de7bfb8ac0e7d6262b0fc2d910e05",
+      "links": "058f75879b21fb9de8d9d0ec993a3d87203926767bd5e9fb3dd2daab0a548197",
+      "order": "b5daa98dad925ec9aa59a2a378604d84600f1daeb478aadd88f48f1e8e9aedbf"
+    },
+    "http-upgrade-memcap-1024-inline": {
+      "counters": "59cc550b6af89b3410fd0efb1a751b391c58c933a597db65058a1af864683557",
+      "counts": {
+        "fileinfo": 3,
+        "flow": 5
+      },
+      "events": "0f53734b929b21b93bab0efc4226c0f3517bc92baac30e3b3fc9ea59ce492307",
+      "inputs": "e5e944e5311da3352c97702a25a43bb86239aa56280622581fa5e8792eca1432",
+      "links": "a98d240f6944f0d36625163cafb254ecbe986c07ed90cd6c034b165ea1245514",
+      "order": "9b215b7446bbf9477da25313317d188ba21f65675fb18a1c6d60ee8b5c06906a"
+    },
+    "http-upgrade-memcap-1200": {
+      "counters": "07f0d60024ced47d9b5f55a85ee8fdd784c8829c1635b5fc6d04acbe61c37fb7",
+      "counts": {
+        "fileinfo": 3,
+        "flow": 5
+      },
+      "events": "cbfa157f20e99e1050cc5b84d99d9ea69cbc78bb1e5c57d39a1ac7834c758e3e",
+      "inputs": "bee93eff2e5ed160b4a78917ab472cb95320f1349d3b6b1a122e8a2bd9446882",
+      "links": "058f75879b21fb9de8d9d0ec993a3d87203926767bd5e9fb3dd2daab0a548197",
+      "order": "b5daa98dad925ec9aa59a2a378604d84600f1daeb478aadd88f48f1e8e9aedbf"
+    },
+    "http-upgrade-memcap-1200-inline": {
+      "counters": "0c277b9e151e5c12a2df153431beda11ebd484d1b6cc0531e83e024eff685ed7",
+      "counts": {
+        "fileinfo": 3,
+        "flow": 5
+      },
+      "events": "0f53734b929b21b93bab0efc4226c0f3517bc92baac30e3b3fc9ea59ce492307",
+      "inputs": "b11760de8c4f21f8d5975212870f7d4c1e88d7a816d2f1c69a14253f4e7000f3",
+      "links": "a98d240f6944f0d36625163cafb254ecbe986c07ed90cd6c034b165ea1245514",
+      "order": "9b215b7446bbf9477da25313317d188ba21f65675fb18a1c6d60ee8b5c06906a"
+    },
+    "http-upgrade-memcap-336": {
+      "counters": "9832c36e10965040bc053ae565e2859745eb2c56abcf3fd9b0aa83a7bd8d1b7e",
+      "counts": {
+        "fileinfo": 1,
+        "flow": 5
+      },
+      "events": "cd3e7a53dddf0c31773a240f3c9b67839b89f15a713e3212b0f1d6ae3253dec2",
+      "inputs": "29b535dae499b96f0409a544c03730225a97eb9ebe910e6625b8c455c2a00c6b",
+      "links": "f76b938bf8084182dccf2d16feaf8cc4ed21f11a2111508f1ba72ad5fd7e4e5b",
+      "order": "b8590411b6b84f2a0a69dfbad2992a1856426416ee95419a59ae5a8c2c524f54"
+    },
+    "http-upgrade-memcap-336-inline": {
+      "counters": "3ac2719f65518ccdc802c7251ed2455f22b66881f18f0322c347630d6a80eaa7",
+      "counts": {
+        "fileinfo": 1,
+        "flow": 5
+      },
+      "events": "9f072bf51fa2aa96d8cd834e2ba34763136011bb8555b553bc54b7572c932d69",
+      "inputs": "3e9ab047fa9c0c89dc8fcbb6a82b180074a4db21cac25bd80c22ad1ae53ce409",
+      "links": "1ff2d54738868fddf4e9750f048903d12d9e17d67368c9206c9bf3e022a974f2",
+      "order": "12090c82f32f528feb7a74517625fc53acafca306cbae08e277070313b931d1c"
+    },
+    "http-upgrade-memcap-672": {
+      "counters": "d8c126afb0a7f49d9015f6eea22fc615539ae9acef1ac12d3e778501e6116803",
+      "counts": {
+        "fileinfo": 2,
+        "flow": 5
+      },
+      "events": "55a52ab2dfff6c610cafbbb02404f9e0667f8f0199a3cc9210c52e2b8502470e",
+      "inputs": "ad42c5ebeecbc52cf6fa97ffb359fbcbdd6821651bdc85cbecfcfc29a1ac706b",
+      "links": "fcaa4300541df41c8c945413f21fc635db03780c31d138c8fcc797f7250ce485",
+      "order": "87ba68aeb6417f0534cb9b903c46ea0ca3b649e98a0b2807b541f8914f415f2c"
+    },
+    "http-upgrade-memcap-672-inline": {
+      "counters": "817bc8c32948d2801471b523431492585f68b08dc03af1933a410876d6fb5302",
+      "counts": {
+        "fileinfo": 2,
+        "flow": 5
+      },
+      "events": "d310da3233f1f562e163da98b78fd247b7ac1e5fea49b094223691bb117d7f36",
+      "inputs": "10dbad387ec632ccf5bacd6cc304525327131f56ce30f95efc89e127e1f15843",
+      "links": "f2224a07a08617899dc4209567b673b162556dadb6b5fae63e59020a94f0ebb2",
+      "order": "3b34cd2fb441ab64242f8643e488cab19c0d4a1ecd4fa89442c419b969709acc"
+    },
     "http2-continuation": {
       "counters": "4a33950359d25c6dcda982e4dafe2dc27e13bb0032fd762de1da84d207aaa558",
       "counts": {

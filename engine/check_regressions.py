@@ -981,6 +981,18 @@ outputs:
         yield f"frame-related-{label}", args
         yield f"frame-related-{label}-inline", [*args, "--simulate-ips"]
 
+    # A 101 handoff is not EOF. Reserve only the allocations made by
+    # the actual parser callbacks before switching to HTTP/2.
+    shutil.copyfile(tests / "http2-range/http2-range.pcap", root / "test.pcap")
+    (root / "test.rules").write_text("")
+    (root / "test.yaml").write_text(
+        "%YAML 1.1\n---\noutputs:\n  - eve-log:\n      enabled: yes\n      types: [files, flow, stats]\n")
+    for cap in (336, 672, 1024, 1200):
+        args = ["-k", "none", "--no-random", "--set", f"app-layer.protocols.http.memcap={cap}"]
+        counters = ("http.memcap", "http.memuse", "http.byterange.memuse")
+        yield f"http-upgrade-memcap-{cap}", args, *counters
+        yield f"http-upgrade-memcap-{cap}-inline", [*args, "--simulate-ips"], *counters
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
