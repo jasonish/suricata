@@ -351,6 +351,7 @@ def retirement(reference, rust, root, repeats=2):
     tests = Path(__file__).resolve().parents[3] / "verify/master/tests"
     ordinary = matched = held = 0
     for name, capture, timeout, expected in [
+        ("dnp3/issue-8980-dnp3-framing-recovery", "input.pcap", 10, 3),
         ("issue-9194-nfs-xdr-pad-split", "input.pcap", 10, 7),
         ("smb1-02", "smb1_osx.pcap", 60, 6),
     ]:
@@ -371,7 +372,7 @@ def retirement(reference, rust, root, repeats=2):
             for index in range(repeats + 1):
                 paths = []
                 for side, binary in enumerate((reference, rust)):
-                    out = root / f"{name}-{mode}-{index}-{side}"
+                    out = root / f"{case.name}-{mode}-{index}-{side}"
                     out.mkdir()
                     command = [binary, *args, "-l", out]
                     if index == 0:
