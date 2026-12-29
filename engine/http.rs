@@ -2470,8 +2470,11 @@ pub fn drain(flow: &mut Flow, captures: bool) {
         // A pending response must not fill in fields on an earlier
         // request alert. Packet captures also need the two deliveries
         // when an absent peer closes the transaction.
-        let pending_inspection = state.inspect_request && flow.streams[1].as_ref()
-            .is_some_and(|s| s.pending_len(flow.raw.as_deref(), 1) > 0);
+        // A server-only pickup has no request to inspect. Drain its
+        // response now so raw timeout alerts see the detected protocol.
+        let pending_inspection = state.inspect_request && flow.streams[0].as_ref()
+            .is_some_and(|s| s.consumed != 0 || s.pending_len(flow.raw.as_deref(), 0) > 0) &&
+            flow.streams[1].as_ref().is_some_and(|s| s.pending_len(flow.raw.as_deref(), 1) > 0);
         if !state.inline && !state.closed && (late_reset || unacknowledged || simultaneous ||
                 pending_upload || pending_frame || pending_inspection || captures) {
             state.defer_response = true;

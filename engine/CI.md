@@ -120,7 +120,7 @@ unthreaded output under single and AutoFP.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 92 cases in
+`engine/verify.sh --compare` first replays the 96 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -161,7 +161,10 @@ of transaction variables during packet detection. Three more compare
 alert context on a later ACK and captures on both HTTP directions under
 passive and simulated inline inspection. Six EOF cases end HTTP before
 the request or response ACK. They include a silent pass, both directions
-and a control with an unrelated UDP rule.
+and a control with an unrelated UDP rule. Four more exercise a
+server-only pickup with and without asynchronous streams and a
+packet variable. Preserve the protocol on the final stream alert
+even when the response first identifies HTTP at EOF.
 Ten budget cases cover MQTT acknowledgements, template transaction
 admission, HTTP/2 header tables and continuations, FTP control and
 data state and allocation of an initial or larger file buffer.

@@ -549,6 +549,20 @@ outputs:
     (root / "test.rules").write_text(method + request.replace("tcp ", "udp "))
     yield "eve-eof-unrelated-udp", ["-k", "none", "--no-random"]
 
+    # A response-only midstream pickup can first identify HTTP on
+    # the last delivery. Its stream alert must see the same protocol
+    # whether raw captures are requested or not.
+    shutil.copyfile(tests / "alert-testmyids-async/input.pcap", root / "test.pcap")
+    server = (tests / "eve-ip-version-4/test.rules").read_text()
+    for enabled in ("no", "yes"):
+        options = ["--set", "stream.midstream=yes", "--set", f"stream.async-oneside={enabled}",
+                   "-k", "none", "--no-random"]
+        (root / "test.rules").write_text(server)
+        yield f"eve-eof-server-{enabled}", options
+        (root / "test.rules").write_text(server + '\n'
+            'alert tcp any any -> any any (flow:to_client; pcre:"/(HTTP)/, pkt:protocol"; sid:1;)\n')
+        yield f"eve-eof-server-vars-{enabled}", options
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

@@ -157,6 +157,56 @@
       "links": "2d90e48de57f3443a6eb52c4df12568c3bceab383c16503151ec9466ed50466f",
       "order": "02bd9afaaf8d2e7086cf2202a748a78d7a3ab8dac383144b5b789dd9499749eb"
     },
+    "eve-eof-server-no": {
+      "counters": "c5636d4200ecfa043017f60db0b0627dee49e58b9e626d53cf70288335f4ef79",
+      "counts": {
+        "alert": 1,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "2cb0e7c96aa22948d7031492d17173bdcbc881b84e845c366f7a6a2bcf1ab8d9",
+      "inputs": "9e4cecc76814e2cc8c2f0bdc9dcbc7f15354cf66ec914aca61ed7c7cdaf2011d",
+      "links": "862a232811e7d50a08a4e797f36a221603eb6c4005444d48cf19dc77dc0a7ee5",
+      "order": "3be35702fbfc339ac7e9e6131671c5838905e059b99d446b31f9a4c7c2439fd5"
+    },
+    "eve-eof-server-vars-no": {
+      "counters": "47acd681b186854af2abd1a27727417f8bc9f9ef0c2a54dd56af427e8a00e0f7",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "metadata": 1
+      },
+      "events": "10cfc826081ede782149e285c63159c7a17f60d9cbd1b7f338b95962cee12eac",
+      "inputs": "eb03ec8c5a98e4b49392e8962fac6021858739f8d9c3798d34d6a6b97a7cc61c",
+      "links": "4fc9c406abffb9c3a055085a56eb3d646760fc91efaefbfb6afca0bb53c6dc76",
+      "order": "49d67560303c1ce8a1ad7de403b5f8d6b99f1de0a9b49cf1bfe28d9a60e13e47"
+    },
+    "eve-eof-server-vars-yes": {
+      "counters": "9f8d4fd740fce085b23daa81aae5bc4c88e7a53592fbd55a5d22373ed65b0d5f",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "metadata": 1
+      },
+      "events": "4a8cb1300fcd00412e31b9fc954228bd08e7951d8a3198c158d0d5db0a6c91da",
+      "inputs": "68e91e601addbe8e4c81010254326d6b46fdeb6f1259ad23efaffe6c641fdf06",
+      "links": "0ba40533d396ebdc66803b34df08ac3cb280e81a541e906dd9a738a9c0b650d6",
+      "order": "67d59356476b24a2e7031ccf016f6ab8c62f9cc1e8cf41ecf1845b5660fb728f"
+    },
+    "eve-eof-server-yes": {
+      "counters": "4deb86ebcd6c1be0ab312194eff5e7d20af1b1cdee33fc51273dd8e62dbdc39b",
+      "counts": {
+        "alert": 1,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "3e4725a5163aaee067a8ad660b2763de9a4767e1ca089be05672dae6610c7295",
+      "inputs": "bf023e357ca55f3b7b23543b6c1bfa97d7ac7ac88c7c06825e34c488c7f83a1b",
+      "links": "928072439d184ffe0746af1ec8739db0351182ebcc711e00b2da26f39dc4e918",
+      "order": "f92ddb11d2ae39ba017ed1e2ee74cd0b641fe4cd786f1a7994b5ccfdf1c013fc"
+    },
     "eve-eof-two-directions": {
       "counters": "cf1519da89d8d258e5233562c8b5b27dadea96696918574e41ae8c5cbdd5d5ca",
       "counts": {
