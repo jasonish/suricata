@@ -788,6 +788,12 @@ impl Stream {
         }
     }
 
+    // TcpSessionSetReassemblyDepth applies a parser override only
+    // when it raises the current depth or explicitly requests zero.
+    pub(crate) fn parser_depth(&mut self, depth: usize) {
+        if depth > self.depth || depth == 0 { self.depth = depth; }
+    }
+
     pub fn file_depth(&mut self, depth: Option<usize>) {
         if let Some(depth) = depth { self.depth = depth; }
     }
@@ -2062,6 +2068,20 @@ mod tests {
         assert!(!app.incomplete());
         assert_eq!(budget.0.get(), 5);
         assert!(budget.take_failure().is_none());
+    }
+
+    #[test]
+    fn parser_depth_is_applied_after_protocol_detection() {
+        let mut stream = Budget::new(8, 32).stream();
+        stream.parser_depth(4);
+        assert_eq!(stream.depth(), 8);
+        stream.parser_depth(16);
+        assert_eq!(stream.depth(), 16);
+        stream.parser_depth(0);
+        assert_eq!(stream.depth(), 0);
+        // A second parser can reinstate a finite limit after an upgrade.
+        stream.parser_depth(8);
+        assert_eq!(stream.depth(), 8);
     }
 
     #[test]

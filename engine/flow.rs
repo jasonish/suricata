@@ -350,6 +350,13 @@ impl Flow {
             self.dcerpc.as_ref().is_some_and(|s| s.unfinished(dir))
     }
 
+    // AppLayerParserGetStateProgress returns the end state for a
+    // direction cut short by TCP depth. The other side still has to
+    // finish before logging and retiring the transaction.
+    pub(crate) fn complete_at_depth(&self, ready: [bool; 2]) -> bool {
+        (0..2).all(|dir| ready[dir] || self.progress[dir].at_depth())
+    }
+
     // A truncated prefix may never identify a new protocol. The worker
     // continues flushing the original HTTP exchange until retirement.
     pub(crate) fn connect_at_depth(&self, inline: bool) -> bool {
@@ -370,7 +377,7 @@ impl Flow {
             let side = if inline { dir } else { 1 - dir };
             return !self.connect_pending && visible[side].saturating_sub(at[side]) >= 4096
         }
-        if (self.detection.started_as_ftp() || self.pop3_tls) && self.tls.is_none() { return false }
+        if (self.detection.started_as_ftp() || self.pop3_tls || self.imap_tls) && self.tls.is_none() { return false }
         // Server SETTINGS can arrive before the HTTP/2 client preface.
         if self.http2.is_some() && visible[0] == at[0] { return false }
         if !self.tunnel { return true }

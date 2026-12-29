@@ -569,7 +569,8 @@ impl ImapState {
                 output.anomaly(flow, number, reverse, "imap", EVENTS[*event as usize], (tx.tx_id - 1) as usize)?;
             }
             tx.tx_data.0.reported = tx.tx_data.0.events.len();
-            if tx.complete() && !tx.tx_data.0.logged {
+            let complete = tx.complete() || flow.complete_at_depth(tx.progress());
+            if complete && !tx.tx_data.0.logged {
                 tx.tx_data.0.logged = true;
                 if tx.tx_data.0.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Imap, tx.tx_id - 1) {
                     output.imap(Event { flow, number, reverse, tx, rule: None, frame: None })?;
@@ -586,7 +587,7 @@ impl ImapState {
                     self.state_data.hold_default || tx.policy_accepted().get()) { continue }
             if flow.protocol_switching && self.state_data.pdus[1].queue.iter().any(|p|
                     p.tx == Some(tx.tx_id - 1)) { continue }
-            if tx.complete() && (0..2).all(|dir| !self.state_data.inspect_transactions[dir] ||
+            if complete && (0..2).all(|dir| !self.state_data.inspect_transactions[dir] ||
                     tx.tx_data.0.inspected[dir]) {
                 done.push(tx.tx_id - 1);
             }
@@ -621,6 +622,12 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: Se
     let crate::driver::MessagePacket { packet, reverse, .. } = input;
     let rules = selected.rules;
     if flow.imap.as_ref().is_some_and(|s| s.compressed()) { return Ok(()) }
+    let first = flow.imap.is_none();
+    if first && !reverse && flow.progress[1].at_depth() && !settings.detection_only &&
+            flow.detection.request_without_greeting(crate::app_proto::App::Imap) {
+        flow.streams[0].get_or_insert_with(|| Box::new(replay.budget.stream())).parser_depth(settings.depth);
+        return Ok(())
+    }
     let mut state = flow.imap.take().unwrap_or_else(|| {
         flow.detection.defer_counter(crate::app_proto::App::Imap);
         Box::new(ImapState { max_tx: settings.max_tx, max_responses: settings.max_responses, ..Default::default() })
@@ -635,9 +642,14 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: Se
     let share = flow.borrow_inline(replay, dir);
     let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
     stream.observe("imap", replay, rules);
-    stream.file_depth(Some(settings.depth));
+    // The segment that triggered detection already passed TCP's
+    // depth check before this parser was selected.
+    if !first { stream.parser_depth(settings.depth); }
     stream.record_window(IMAP_MAX_PENDING_LINE + 65536);
     stream.accept_delivery(flow.raw.as_deref(), dir, packet, share);
+    if first { stream.parser_depth(settings.depth); }
+    // An ACK after the depth flush cannot expose an unacknowledged tail.
+    if stream.at_depth() { stream.stop(); }
     state.state_data.log_frames = replay.log_frames;
     state.state_data.final_ack = crate::frames::closes(flow, packet);
     state.state_data.reserve_stream = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("imap"));
@@ -668,7 +680,9 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: Se
         // The inline ACK reaches only its own parser. A pending reply
         // still needs EOF in the opposite direction at flow expiry.
         if replay.inline {
-            state.complete_transactions_at_eof(Direction::from_dir(dir));
+            if !flow.progress[dir].at_depth() {
+                state.complete_transactions_at_eof(Direction::from_dir(dir));
+            }
         } else {
             for tx in &mut state.transactions {
                 tx.tx_data.0.inspected_before_eof = tx.tx_data.0.inspected;
@@ -701,9 +715,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: Se
         if replay.guess_tx && state.transactions.back().is_some_and(|tx| tx.tx_id == state.tx_id) {
             if let Some(tx) = state.transactions.pop_back() { flow.switch_imap(tx); }
         }
-        if state.state_data.started_tls {
-            flow.transactions = 0;
-        } else {
+        if !state.state_data.started_tls {
             flow.imap = Some(state);
         }
         return Ok(())

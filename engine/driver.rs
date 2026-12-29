@@ -3347,10 +3347,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let tracking = tracking && !compressed && !ssh_bypass && !tls_bypass;
                 let different = normalized.is_some() ||
                     stream_events.contains(StreamEvents::REASSEMBLY_OVERLAP_DIFFERENT_DATA);
-                let insert_failed = tracking && !budget.track_segment(flow, sender,
+                let last_byte = tracking && flow.progress[sender].last_depth_byte(&packet, limit);
+                let insert_failed = tracking && !last_byte && !budget.track_segment(flow, sender,
                     &packet, limit, different, &mut counts);
                 if insert_failed { flow.progress[sender].discarded(); }
-                let packet = if insert_failed || compressed || ssh_bypass || tls_bypass {
+                let packet = if insert_failed || last_byte || compressed || ssh_bypass || tls_bypass {
                     Packet { payload: &[], ..received }
                 } else { received };
                 if headers && tracking && !alerted_before && !inner && !packet.payload.is_empty() {
@@ -3659,9 +3660,23 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 &mut control.hosts, &mut alerts)?;
                         }
                     } else if flow.pop3_tls || flow.imap_tls || flow.pgsql_tls || flow.ldap_tls {
-                        if tls && (flow.tls.is_some() || !packet.payload.is_empty() &&
+                        // The STARTTLS response can be delivered by the
+                        // first segment to exceed depth. Only switch if
+                        // the new parser has bytes to inspect.
+                        let switching = flow.imap_tls && flow.tls.is_none();
+                        let discarded = switching && flow.progress[dir].at_depth() &&
+                            flow.streams[1 - dir].as_ref().is_none_or(|s| s.pending().is_empty());
+                        if tls && !discarded && (flow.tls.is_some() || !packet.payload.is_empty() &&
                                 (pickup || *reverse || !packet.payload.starts_with(&[21, 3])) ||
-                                !inline && !flow.ldap_tls) { crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?; }
+                                !inline && !flow.ldap_tls) {
+                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected,
+                                &mut counts, output, &mut control.hosts, &mut alerts)?;
+                            if switching && flow.tls.is_some() {
+                                for stream in flow.streams.iter_mut().flatten() {
+                                    stream.parser_depth(depth);
+                                }
+                            }
+                        }
                     } else if (probing || flow.pop3.is_some()) && pop3.detect(flow, prefix, *reverse) {
                         blocked_message = crate::pop3::packet(flow.parser_input(), input, &pop3, &replay, rules, &mut counts, output)?;
                     } else if imap.enabled && crate::imap::detect(flow, prefix, *reverse,
@@ -4062,6 +4077,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         flow.detection.deliver_pending(usize::from(*reverse));
                     } else {
                         crate::app_proto::update(flow, &app_packet, *reverse, &replay, depth);
+                        if flow.imap_tls && flow.tls.is_none() &&
+                                stream_events.contains(StreamEvents::REASSEMBLY_DEPTH_REACHED) {
+                            flow.detection.failed_starttls();
+                        }
                     }
                 }
                 // The bytes exposed on this delivery can identify the

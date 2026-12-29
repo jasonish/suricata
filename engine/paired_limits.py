@@ -2,12 +2,13 @@
 from pathlib import Path
 import subprocess
 
-from audit_events import read_log
+from audit_events import events, read_log
 from audit_records import compare
 from check_shipped_rules import TESTS
 
 
-def check_limits(programs, root, protocol, outputs, startup, replays, *, extra="", inline=False):
+def check_limits(programs, root, protocol, outputs, startup, replays, *, extra="", inline=False,
+                 tcp_counters=()):
     """Run (options, diagnostic count) startup checks and (capture, options) replays."""
     config = root / "limits.yaml"
     config.write_text(f"""%YAML 1.1
@@ -48,6 +49,12 @@ outputs:
         diff, total, _ = compare(*paths)
         assert not diff and total, (name, capture, options, diff)
         assert read_log(paths[0])[1] == read_log(paths[1])[1], (name, capture, options)
+        if tcp_counters:
+            counters = []
+            for path in paths:
+                stats = [e["stats"]["tcp"] for e in events(path) if e["event_type"] == "stats"]
+                counters.append(tuple(stats[-1][k] for k in tcp_counters))
+            assert counters[0] == counters[1], (name, capture, options, tcp_counters, counters)
         return total
 
     for index, (options, expected) in enumerate(startup):

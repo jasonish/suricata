@@ -248,6 +248,12 @@ impl Detection {
         true
     }
 
+    pub(crate) fn request_without_greeting(&mut self, app: App) -> bool {
+        if self.data[1] || self.current != App::Unknown { return false }
+        self.probe_only = Some(app);
+        true
+    }
+
     fn finish_response_only(&mut self, app: App, inline: bool, reset: bool) {
         self.finish_unknown(inline);
         self.sides[1] = app;
@@ -262,6 +268,10 @@ impl Detection {
             self.seen |= bit;
             self.events |= bit;
         }
+    }
+
+    pub(crate) fn failed_starttls(&mut self) {
+        self.events |= (1 << Event::Unexpected as u8) | (1 << Event::NoTls as u8);
     }
 
     pub fn clear_events(&mut self) { self.events = 0; }
@@ -676,6 +686,10 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         detection.current = Unknown;
     }
     detection.data[dir] |= !data.is_empty() && !flow.progress[dir].at_depth();
+    if flow.progress[dir].at_depth() && !detection.side_complete(dir) &&
+            matches!(detection.pending_counter, Imap | Pgsql | Pop3) {
+        detection.pending_counter = Unknown;
+    }
     let side = if immediate { dir } else { 1 - dir };
     if (tunnel_eof || tunnel_limit) && detection.current == Http {
         // The new probe ended before a protocol could take over.
@@ -692,6 +706,16 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             detection.pending[1] = true;
             detection.done |= immediate;
             detection.data = [!immediate && !reverse && !data.is_empty(), false];
+        }
+        return
+    }
+    // A client command can still identify IMAP when the entire
+    // greeting was discarded. In passive mode the peer ACK delivers
+    // that command, so raw inspection stays active until then.
+    if detection.probe_only == Some(Imap) && flow.progress[1].at_depth() && !detection.data[1] {
+        if side == 0 && flow.progress[0].detection_bytes(&flow.progress[1], inline) != 0 {
+            detection.finish_unknown(inline);
+            detection.sides[0] = Imap;
         }
         return
     }
@@ -810,7 +834,7 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             if inline && data.starts_with(&[21, 3]) { flow.session.change_at = Some(visible); }
             // While TLS recognition is unresolved, every inspection
             // of the pending bytes reports a fresh protocol mismatch.
-            detection.events |= (1 << Event::Unexpected as u8) | (1 << Event::NoTls as u8);
+            detection.failed_starttls();
             if flow.tcp_state == "closed" {
                 detection.finish_unknown(inline);
                 flow.session.change_at = None;

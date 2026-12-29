@@ -210,6 +210,36 @@ outputs:
             "-k", "none", "--no-random", "--set", "stream.reassembly.depth=4kb", *options,
         ]
 
+    # A parser raises TCP depth after identification. A later protocol
+    # change can select a new depth or fail before TLS receives a byte.
+    for name, proto, capture, tcp, parser, inline in (
+            ("imap-greeting", "imap", "imap/imap.pcap", "16", "1", False),
+            ("imap-starttls", "imap", "imap-starttls/input.pcap", "128", "1", False),
+            ("imap-inline-eof", "imap", "imap/imap.pcap", "512", "64", True),
+            ("pgsql-last-byte", "pgsql", "pgsql/pgsql-query-keyword-01/input.pcap", "0", "1", False),
+            ("pop3-multiline", "pop3", "pop3/input.pcap", "4kb", "1kb", True)):
+        shutil.copyfile(tests / capture, root / "test.pcap")
+        (root / "test.yaml").write_text(f"""%YAML 1.1
+---
+unix-command: {{enabled: no}}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [{proto},anomaly,flow,stats]
+stream:
+  reassembly:
+    randomize-chunk-size: no
+""")
+        options = ["-k", "none", "--no-random", "--set", f"stream.reassembly.depth={tcp}",
+                   "--set", f"app-layer.protocols.{proto}.enabled=yes",
+                   "--set", f"app-layer.protocols.{proto}.stream-depth={parser}"]
+        if proto in ("pop3", "pgsql"):
+            port = 110 if proto == "pop3" else 5432
+            options += ["--set", f"app-layer.protocols.{proto}.detection-ports.dp={port}"]
+        if inline:
+            options.append("--simulate-ips")
+        yield name + "-depth", options
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

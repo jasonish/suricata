@@ -179,7 +179,8 @@ impl State {
         }
         if self.retired.as_ref().is_some_and(|tx| tx.id + 1 < self.next) { self.retired = None; }
         // A fatal error closes both directions on the current packet.
-        while self.queue.front().is_some_and(|tx| tx.complete || self.stopped || number.is_none()) {
+        while self.queue.front().is_some_and(|tx| tx.complete || self.stopped || number.is_none() ||
+                flow.complete_at_depth([tx.ready(0), tx.ready(1)])) {
             let mut tx = self.queue.pop_front().unwrap();
             // Missing directional inspection can prevent transaction
             // cleanup. Preserve the parser cursor without retaining data.
@@ -224,6 +225,7 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
               replay: &Replay, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
     let MessagePacket { packet, reverse, .. } = input;
     let mut blocked = false;
+    let first = flow.pop3.is_none();
     let mut state = flow.pop3.take().unwrap_or_else(|| {
         if settings.ports.parse {
             flow.detection.defer_counter(crate::app_proto::App::Pop3);
@@ -239,12 +241,11 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
         flow.finish_probe();
         state.stopped = true;
     }
+    let dir = usize::from(reverse);
     if !state.stopped {
-        if let Some(depth) = settings.depth {
-            flow.streams[usize::from(reverse)].get_or_insert_with(|| Box::new(replay.budget.stream())).file_depth(Some(depth));
-        }
-        flow.streams[usize::from(reverse)].get_or_insert_with(|| Box::new(replay.budget.stream()))
-            .observe("pop3", replay, rules);
+        let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
+        if let Some(depth) = settings.depth.filter(|_| !first) { stream.parser_depth(depth); }
+        stream.observe("pop3", replay, rules);
         let mut parsed = None;
         if !crate::stream::application(flow, packet, reverse, replay, |dir, _, data| {
             parsed = Some(dir);
@@ -260,6 +261,12 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
                 }
             }
         }
+        if let Some(stream) = &mut flow.streams[dir] {
+            if let Some(depth) = settings.depth.filter(|_| first) { stream.parser_depth(depth); }
+            // A truncated multiline response must not be parsed as
+            // the next command's reply on a later ACK.
+            if stream.at_depth() { stream.stop(); }
+        }
         // Authentication challenges and continuation bytes do not
         // trigger raw inspection until the command or response completes.
         let response = std::mem::take(&mut state.raw_ready);
@@ -272,7 +279,6 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
             flow.parser_failure(counts, "pop3");
         }
     }
-    let dir = usize::from(reverse);
     if let Some((fw, _, wire)) = input.firewall.filter(|_| !state.tls && state.delivery.active &&
             (!state.queue.is_empty() || !state.hook_queue[dir].is_empty())) {
         flow.pop3 = Some(state);

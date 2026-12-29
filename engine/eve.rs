@@ -3785,7 +3785,16 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         }
         if flow.pgsql_tls { event["app_proto_orig"] = json!("pgsql"); }
         if flow.pop3_tls { event["app_proto_orig"] = json!("pop3"); }
-        if flow.imap_tls { event["app_proto_orig"] = json!("imap"); }
+        if flow.imap_tls {
+            if flow.tls.is_some() {
+                event["app_proto_orig"] = json!("imap");
+            } else {
+                // A discarded first TLS segment leaves the negotiation
+                // on IMAP, including the transactions already logged.
+                event["app_proto"] = json!("imap");
+                event["app_proto_expected"] = json!("tls");
+            }
+        }
         if flow.pgsql.as_ref().is_some_and(|s| s.detected) { event["app_proto"] = json!("pgsql"); }
         if flow.rfb.is_some() { event["app_proto"] = json!("rfb"); }
         if flow.dcerpc.is_some() { event["app_proto"] = json!("dcerpc"); }

@@ -60,7 +60,7 @@ surveys retain the full differences.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 41 cases in
+`engine/verify.sh --compare` first replays the 46 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -80,6 +80,11 @@ metadata limit, an oversized NFSv2 READ and partial responses at 4 KiB
 of stream depth in passive and simulated inline modes. The larger
 `check_nfs_delivery.py` sweep also compares stream events, file state,
 application counters and transaction fields across delivery profiles.
+Five TCP depth cases cover a client command without the IMAP greeting,
+a discarded STARTTLS exchange, inline IMAP EOF, a PostgreSQL response
+at the final byte of the window and a partial multiline POP3 response.
+The independent check_parser_depth.py sweep compares TCP depth and gap
+counts as well as full records and application counters.
 Use the pinned SV checkout for captures, configurations and rules.
 Run from the repository root.
 

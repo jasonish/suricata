@@ -412,6 +412,16 @@ impl Progress {
         (i64::from(offset) + len as i64).max(0) as u64 > depth as u64
     }
 
+    // StreamTcpReassembleCheckDepth also requires the segment to
+    // start strictly below ISN + depth. A single byte at that point
+    // fails the start check without crossing the end of the window.
+    pub(crate) fn last_depth_byte(&self, packet: &crate::decode::Packet, depth: usize) -> bool {
+        if packet.payload.len() != 1 || depth == 0 { return false }
+        let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap())
+            .wrapping_add(u32::from(packet.header[13] & 2 != 0));
+        self.initial.is_some_and(|isn| seq == isn.wrapping_add(depth as u32))
+    }
+
     pub fn crosses_depth(&mut self, seq: u32, len: usize, depth: usize) -> bool {
         if self.reached { return false }
         self.reached = self.past_depth(seq, len, depth);
@@ -714,6 +724,24 @@ mod tests {
         side.retained(7, 4);
         assert_eq!(side.stored_end, Some(7));
         assert!(!side.missing_data_at_eof());
+    }
+
+    #[test]
+    fn last_byte_at_depth_is_skipped_without_a_depth_event() {
+        let frames = crate::legacy::tcp_exchange(80, &[(false, b"x")]);
+        let mut packet = crate::decode::Packet::decode(101, &frames[3], false).unwrap();
+        let mut header = packet.header.to_vec();
+        header[4..8].copy_from_slice(&1u32.to_be_bytes());
+        packet.header = &header;
+        let mut side = Progress::default();
+        side.observe(u32::MAX - 2, true, 0);
+        assert!(side.last_depth_byte(&packet, 4));
+        assert!(!side.crosses_depth(1, 1, 4));
+        assert!(!side.last_depth_byte(&packet, 0));
+        assert!(!side.last_depth_byte(&packet, 5));
+        packet.payload = b"xy";
+        assert!(!side.last_depth_byte(&packet, 4));
+        assert!(side.crosses_depth(1, 2, 4));
     }
 
     #[test]

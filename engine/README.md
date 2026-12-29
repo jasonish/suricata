@@ -1433,6 +1433,25 @@ single and autofp replay, extension headers, timestamp conversion and
 absence of pcap_cnt. Other link types are skipped. See
 [the module API](INTEGRATIONS.md) for capture and EVE plugins.
 
+### Parser registration and TCP depth
+
+check_parser_limits.py compares 1,530 startup combinations across 13
+protocols. It checks exit status, diagnostic channel, order and message
+with and without fatal initialization errors. It includes settings that
+only register with a port, a second protocol or an enabled parser.
+Passing a registration check covers how the option is read. Use a
+traffic replay to check what the parser does with the value.
+
+check_parser_depth.py compares 556 passive and simulated inline replays
+of 17 captures. It checks non-stats EVE records, application counters,
+reassembly gaps and TCP depth events. A parser can raise a finite depth
+or request zero after identifying the protocol. An absent POP3 depth
+keeps the TCP setting. IMAP and PostgreSQL default to zero. The segment
+that identified the protocol was admitted using the earlier setting.
+At depth, one direction can no longer supply bytes to finish a pending
+transaction. The other direction still needs to reach its terminal state.
+STARTTLS can reapply the TCP limit when the TLS parser takes over.
+
 ### PostgreSQL and hashing checks
 
 PostgreSQL is off by default. The engine shares parsers, progress and

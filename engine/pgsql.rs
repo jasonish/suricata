@@ -386,7 +386,7 @@ impl PgsqlState {
         // delay logging completed responses to subsequent requests.
         for tx in &mut self.transactions {
             if number.is_some() && tx.incomplete_error() { continue }
-            if tx.tx_res_state < PgsqlTxProgress::Done && !eof { continue }
+            if !eof && !tx.complete(1) && !flow.complete_at_depth([tx.complete(0), false]) { continue }
             if !tx.logged {
                 if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Pgsql, tx.tx_id - 1) {
                     output.pgsql(Event { flow, tx, number, rule: None, reverse: false, payload: &[] })?;
@@ -432,7 +432,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: Se
     if !state.stopped && (!settings.detect_only || !state.detected) {
         let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
         stream.observe("pgsql", replay, rules);
-        stream.file_depth(Some(settings.depth));
+        if state.detected { stream.parser_depth(settings.depth); }
         stream.accept(packet);
         // The parser starts on the first successful probe, but the
         // peer still has its own protocol detection notification.
@@ -440,6 +440,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: Se
             state.identified[dir] = true;
             if !state.detected {
                 state.detected = true;
+                stream.parser_depth(settings.depth);
                 if settings.detect_only {
                     counts.pgsql_flows += 1;
                     flow.streams = [None, None];
