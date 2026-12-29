@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at dc45e4714f. Clean ffaaa9e872 passed 5,237 tests. The stock survey at ffaaa9e872 passed 3,375 cases with 96 skips. The full event comparison flagged 172 cases, 62 after projection. All 62 also varied across C runs. Keep the differences open. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for survey, deployment and performance evidence. |
+| Last result | Both builds passed 3,073 paired SV cases at 9e0c803eec. Clean 779d6e6e13 passed 5,240 tests and all nine fixed comparisons. The stock survey at ffaaa9e872 passed 3,375 cases with 96 skips. The full event comparison flagged 172 cases, 62 after projection. All 62 also varied across C runs. Keep the differences open. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for survey, deployment and performance evidence. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,22 @@ complete comparison used `~/scratch/p3255.rZmZPs/s/r/target/compare.lhnllsN0/`.
 See `target/paired3255.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-28 · Fixed comparisons, worker rotation and UDP detection
+
+- 16f9c69116 runs nine [fixed comparisons](engine/CI.md#fixed-regression-cases)
+  before the paired suite. The C reference is 1699232e2e, SV 4419875ec.
+  Earlier good runs dc45e4714f and 9e0c803eec match on TCP and Teredo.
+  The same check catches the Teredo regression in ffaaa9e872. The
+  seven additional UDP cases all match in 779d6e6e13. Track new coverage
+  separately from changes to the behavior of these cases.
+- 68529b97e6 and 562ff287ae keep UDP probes directional, retain the
+  selected parser and count the first probe once. 13e6d6661d checks
+  four-worker PCAP rotation. Keep Rust filename collision protection.
+- b884241591, c7da194f17 and 779d6e6e13 correct CLDAP orientation, reply
+  association and UDP transaction logging after a parser error. Clean
+  build, release and 248 UDP session comparisons passed. Recheck the
+  stock and paired surveys before updating the release assessment.
 
 ### 2026-12-28 · Nested tunnel verdicts, PCAP filenames and DNS filters
 

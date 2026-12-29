@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `ffaaa9e872` (v3398) builds without the retired C engine,
+The clean distribution at `779d6e6e13` (v3432) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,237 tests ran, including
-4,451 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,240 tests ran, including
+4,454 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 188,699 Rust lines, 241 C and header lines and
+The source audit counted 188,930 Rust lines, 241 C and header lines and
 57 C test lines, or 99.84% Rust. This count excludes dependencies.
-See `target/clean3398.log`, `target/release3398.log` and `target/embed3398.log`
+See `target/clean3432.log`, `target/release3432.log` and `target/embed3432.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -81,12 +81,18 @@ done
 
 ## Results and comparison rules
 
-- `target/paired3255.log` (`dc45e4714f`) passed 3,073 paired SV cases on
-  each engine, including the 11 separate offline LIBNET checks. CLI
+- `target/paired3380.log` (`9e0c803eec`) and `target/paired3255.log`
+  (`dc45e4714f`) passed 3,073 paired SV cases on each engine, including the 11 separate offline LIBNET checks. CLI
   checks inventoried 83 option forms and compared 789 option, prefix,
   repetition and early-report cases. They also checked broken pipes,
   conflicting options, configuration loading, ordered reports and invalid
   input exits. All 431 keyword definitions and 61 run-mode lines matched.
+- The [fixed regression cases](CI.md#fixed-regression-cases) in
+  `16f9c69116` caught the Teredo verdict regression in `ffaaa9e872`.
+  All nine matched at `779d6e6e13`, including seven additional UDP cases
+  outside the older suite. A reference PCAP run reused a timestamp while
+  rotating files. Rust preserved all 1,600 packets. See the rotation
+  comparison in [the history](ACCEPTANCE.md).
 - The active stock YAML has 629 nodes and 378 distinct settings. Of
   these, 311 are wired, 60 inactive, six partial and one metadata. The
   [setting inventory](config-coverage.tsv) also lists settings beyond

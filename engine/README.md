@@ -1803,6 +1803,13 @@ with two files retained per worker. Hashes and thread IDs can differ
 across processes. The check validates their relationships and compares
 the ordered records within each flow.
 
+The rotation tests also resolve the path on each alert to the PCAP file
+that contains that packet. File and thread numbering can differ. Compare
+the first packet of the file and validate all its packet bytes. The Rust
+writer creates a new file on a name collision. This matters when multiple
+rotations see the same timestamp. Keep the suffix even when the reference
+reuses the name and loses earlier packets.
+
 The paired capture and data fixtures include a no-match case which must
 leave no output. The
 proxy fixtures compare the full capture except for the checksums on
@@ -2167,8 +2174,17 @@ applies to the TLS protocol flush.
 
 ### Directional detection and raw inspection
 
-A failed UDP DNS probe closes only that direction. A successful reply
-can still select DNS. Header-only messages keep their transaction IDs,
+A UDP flow counts the first probe result once. A failed probe closes
+that direction. A later reply can identify the parser and contribute
+transactions while the flow remains charged to failed_udp. After the
+parser is selected, subsequent datagrams stay with it. CLDAP can reverse
+the tuple when the first recognized message establishes the direction.
+A repeated reply can refer to a completed request until the opposite
+signature group has inspected it. See check_detection_sessions.py for
+directional rules and the [fixed comparison](CI.md#fixed-regression-cases)
+for replay against an earlier binary.
+
+DNS header-only messages keep their transaction IDs,
 and only messages with an enabled question get a standalone DNS log.
 The protocol checker compares packet associations at limits 0, 2 and 7.
 A filtered packet can still contribute to DNS flow and transaction stats.

@@ -6702,3 +6702,69 @@ The Linux x86-64 release reference and SV revisions remain 1699232e2e and
   target/dns3414-*.log, target/gconfig3414.log and target/cmpag3414.log.
   The additional verification YAML inventory covers 195 nodes and 99
   normalized settings. See target/cli3404.log.
+
+### Fixed comparisons, worker rotation and UDP detection · 2026-12-28
+
+- Reference 1699232e2e, SV 4419875ec, Linux x86_64. The complete paired
+  run at 9e0c803eec passed 3,073 tests on each build, zero failures and
+  zero skips. Its 431 keyword definitions, 61 run-mode lines and all
+  focused checks matched. See target/paired3380.log.
+- 13e6d6661d compared 25,600 four-worker alert paths against actual
+  rotated PCAP files across both filename layouts and compression modes.
+  Another 12,800 alerts exercise Rust collision handling. Repeated the
+  optimized worker check three times. The 30 ring restarts, 632 logging
+  pairs, 7,021 records and 12 filename checks passed. See
+  target/pfr3426-*.log and target/gconfig3426.log. All 560 cases in
+  31 refreshed groups passed, with application counters matching across
+  the 2,208 pairs after replacing the corresponding Rust logs.
+- **Known PCAP difference.** A four-writer, 1 MiB, microsecond-name
+  AutoFP run with 1,600 UDP packets of 8,192 bytes each reported 1,600
+  writes on both engines. With repeated timestamps the C files contained
+  1,092 packets in 11 files. Rust retained 1,600 packets in 15 files.
+  Preserve exclusive creation with suffixes. The shared rotation fixture
+  uses 6,400 smaller packets. See ~/scratch/rust-port.vNuKn9SC/ under
+  pfiles3416.o3d3ja5n and pfiles3417.xb2i1u63.
+- 562ff287ae matched 2,056 port cases with 12,488 flows, 9,996 frames
+  and 26,494 ordered records. See target/pp3428-*.log. At c7da194f17,
+  29 refreshed groups passed 550 SV cases, and target/cmpag3431.log
+  matched all 2,208 application-counter pairs. Strict Clippy and the
+  full test suite passed at that checkpoint.
+- 779d6e6e13 passed all 5,240 tests in a clean source distribution,
+  including 4,454 engine tests. The inventory accounts for all 2,834 C
+  registrations and 142 transferred Rust tests. The 467 inputs include
+  188,930 Rust lines, 241 C and header lines and 57 C test lines. See
+  target/clean3432.log, target/release3432.log and target/d3433.log.
+  The optimized binary matched 248 UDP sessions and 4,655 full records
+  in passive and simulated IPS. The staged CLI and C, C++ and static
+  clients agreed on output, failure cleanup and transaction counts.
+- 16f9c69116 freezes nine results from three identical C replays each.
+  A second recording was byte-identical. The 122 Python tests passed,
+  including input, order, linkage, counter and classification checks.
+  target/rg-first-*.log follows nine snapshots. The tunnel break in
+  ffaaa9e872 is visible independently of seven new UDP scenarios that
+  already differed on dc45e4714f and 9e0c803eec. All nine matched at
+  779d6e6e13. See target/rg3432.log and target/python3433.log.
+
+The embedded tests at 779d6e6e13 also matched 1,600 ordered decisions
+across two registered packet keywords and verified failed startup,
+tenant reload and rollback. See target/embed3432.log.
+
+### Intermediate release and stock survey · 2026-12-28
+
+03cd5a977b passed 5,239 tests in a clean build with 4,453 engine tests.
+The release and embedding checks passed. See target/clean3415.log,
+target/release3415.log and target/embed3415.log. The ten five-sample
+CPU 3 swaps in target/perf3415-*.log preserved decisions and input
+counts. Rust median rates ranged from 2.6% to 58.7% above C in this
+series. The results include other paired workloads on the same host.
+Keep the separate large UDP repeat in COMPATIBILITY.md for context.
+
+Rust survey.br0scscd recorded 3,375 passes, 96 skips and no failures.
+Against survey.rtvrs3j9 the complete event audit flagged 166 pairs,
+59 after the separate projection. Of these, 58 also varied between C
+replays. One of eight further C replays varied on the remaining NFS
+flow retirement. Overlap does not explain all individual fields.
+The final statistics audit reported differences in 2,254 of 2,400 pairs
+across 34 fields. Four of 2,399 application pairs differed on the SIP
+capture. See target/{varstock,statsstock,auditstock}3415.json,
+target/reps3415out.json and target/retrynfs3415out.json.
