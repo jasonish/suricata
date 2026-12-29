@@ -134,14 +134,14 @@ def pickup(root, binaries, name, config):
     return left
 
 
-def datagrams(root, binaries):
+def udp_profiles():
     query = b"\0\1\1\0\0\1\0\0\0\0\0\0\x07example\0\0\1\0\1"
     answer = query[:2] + b"\x81\x80" + query[4:]
     common = ["a", "aq", "aR", "aBqR", "aRqR", "qBqR", "qRqR", "qRuR"]
     dns = ["a", "aa", "aaaa", "aBaBaBaB", "aaaRRqq", "aqR", "aRqR", "aBqR",
            "qRqR", "qBqR", "aRqRqRqR", "qRqRqRqR", "qqqqRRRR", "aBaB"]
     list_services = struct.pack("<H", 4) + bytes(22)
-    profiles = [
+    return [
         # Keep completed requests while the other signature group
         # still needs to inspect them. Exercise repeated message IDs.
         ("ldap", 389, BIND, REPLY, common + ["qBRqR", "qBBqRR", "qRaRR", "qaR",
@@ -153,15 +153,18 @@ def datagrams(root, binaries):
         ("sip", 5060, b"OPTIONS sip:example.org SIP/2.0\r\nContent-Length: 0\r\n\r\n",
          b"SIP/2.0 200 OK\r\nContent-Length: 0\r\n\r\n", common),
     ]
+
+
+def datagrams(root, binaries):
     yaml = root / "test.yaml"
     config = yaml.read_text()
-    for app, port, request, reply, sequences in profiles:
+    for app, port, request, reply, sequences in udp_profiles():
         yaml.write_text(config.replace("        - http", "        - " + app))
         udp_sessions(root, binaries, app, port, request, reply, sequences)
 
 
-def udp_sessions(root, binaries, app, service, query, answer, sequences):
-    # Lowercase denotes the request direction, uppercase the reply.
+def udp_capture(root, service, query, answer, sequences):
+    # Lowercase denotes the first direction, uppercase the opposite.
     # A valid reply can identify the protocol after a failed request.
     # Two failures exhaust both probes. After identification, the padded
     # datagram from the worker rotation test must stay with the parser.
@@ -181,14 +184,23 @@ def udp_sessions(root, binaries, app, service, query, answer, sequences):
                                      src[0], dst[0]) + udp
                 out.write(struct.pack(">IIII", 100, n, len(packet), len(packet)) + packet)
                 n += 1
+    return n
+
+
+def udp_rules(app, size):
     modes = ["failed", "unknown", app, "failed,to_server", "failed,to_client", "failed,final",
              f"!{app}", f"{app},final", f"{app},either"]
+    return "alert udp any any -> any any (dsize:>0; sid:11;)\n" + "".join(
+        f"alert udp any any -> any any ({size}app-layer-protocol:{mode}; sid:{sid};)\n"
+        for sid, mode in enumerate(modes, 1))
+
+
+def udp_sessions(root, binaries, app, service, query, answer, sequences):
+    n = udp_capture(root, service, query, answer, sequences)
     total = 0
     for inline in (False, True):
         for size in ("", "dsize:>0; "):
-            (root / "test.rules").write_text("alert udp any any -> any any (dsize:>0; sid:11;)\n" +
-                "".join(f"alert udp any any -> any any ({size}app-layer-protocol:{mode}; sid:{sid};)\n"
-                        for sid, mode in enumerate(modes, 1)))
+            (root / "test.rules").write_text(udp_rules(app, size))
             logs, results = [], []
             for i, binary in enumerate(binaries):
                 label = f"udp-{app}-{inline}-{bool(size)}-{i}"

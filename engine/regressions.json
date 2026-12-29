@@ -1,0 +1,113 @@
+{
+  "cases": {
+    "dns-direction": {
+      "counters": "7812136fe76a14617bac94fa855b36deef8611a7aff38c035a983f58727716fa",
+      "counts": {
+        "alert": 95,
+        "dns": 8,
+        "flow": 5
+      },
+      "events": "a00ef3c6dad6a7e253da6bbfbe418d89b52c2ad5c0061f3079bc313133cd0a7b",
+      "inputs": "35fc7453e474714caa5998f112f18c02b2db41c53547a50305d4bcd8628aab42",
+      "links": "fa64d20b87d09e47db1ee80e8ed14adf5ed22d6c2e7d6486d3b118218370ea35",
+      "order": "28c5418507db1f50207e149813d6f137a276cfccb663fad160900769dfc59202"
+    },
+    "enip-logging": {
+      "counters": "3b28e4bcb7e7d83d6c335f2b1b06a99f5ffc231aa7e0d21f64cd6075af72c24b",
+      "counts": {
+        "alert": 60,
+        "enip": 7,
+        "flow": 3
+      },
+      "events": "1ee7c5cc8954b712f2787b8ea260e875335d81d29c1763bcc00400575a8359e4",
+      "inputs": "286d6c0467ee9e4ea314955ab9db894d7a009146741807f23fdfe8e7bb57160d",
+      "links": "ce3acd8e5253cdea71374003ecc582358aaf6fe0a65938f6feca352abff10443",
+      "order": "b95d037faef7f81d37197e288879baa3b9ab76a614584b71abf16aab871506b5"
+    },
+    "ldap-direction": {
+      "counters": "558b7822ab42fa71430e07620c18a629740cfc8e6be5b395afe1d122add93486",
+      "counts": {
+        "alert": 47,
+        "anomaly": 1,
+        "flow": 3,
+        "ldap": 3
+      },
+      "events": "32803d4001e06e633be9671a3a410077407db0592de4a9696d3ea56e0fce3070",
+      "inputs": "c33c28f7896c59c54fe1009f89a4c90c7636ee7473585a281e204a2ad62b4836",
+      "links": "2e55dcddb81b0b82b5a13fa18879a67d487b066f27eb54d7f7a580368db90927",
+      "order": "401e49ac7a9292856500d2c5532e6a8a481965340ef477790e21fd4d33e9ceb9"
+    },
+    "ldap-logging": {
+      "counters": "4a100234ce7acad401bd71bcb542e7b6ff43018a6cd26dff25811d27c2cc2af6",
+      "counts": {
+        "alert": 56,
+        "anomaly": 4,
+        "flow": 3,
+        "ldap": 7
+      },
+      "events": "16895797039addd84350a47334bde2342e94619e9c86453061843ec2aeb710f9",
+      "inputs": "88ae06a8aa8e5d05db38ba358b1eda9a5e1dff01f30c9c46eccd696e48e47842",
+      "links": "30e5f960a9a28858f0d50cd4974af8b3ca6f75bea58772768349d39dd0c8affc",
+      "order": "d751db9db28ab4efbde4bfb67cfcc19ba836bfa8ece4c1364f310a3fe4ec6ee1"
+    },
+    "ldap-repeated-id": {
+      "counters": "44852cfeb0781a97e8fbf30528cf2575cd0e633fb86a43f55f68406acb7345a8",
+      "counts": {
+        "alert": 56,
+        "flow": 3,
+        "ldap": 4
+      },
+      "events": "c433848a0d6def6c9d357c824dca6da2c708141a3fb0532b795593be39526670",
+      "inputs": "129497c7d2675c09881ae763279176a3bc6297f651457a15676bc5c9e369c783",
+      "links": "1691d21c8cd5a81b46908300c6a49c852ddd7371da7154cbf7eadc2b24b796c7",
+      "order": "ae1a30d07458e0ac67308ff338f69a8db7656459e8f4998006630266c0794bfd"
+    },
+    "ntp-late-reply": {
+      "counters": "f8fdfd4307d17575e6c6812226b5ca0ed8becaf27a918f0cba66be2451ec32c4",
+      "counts": {
+        "alert": 46,
+        "flow": 3,
+        "ntp": 5
+      },
+      "events": "0a72f689566ffc91cb2e89a5ea57a89eb5601a7dfaab83e9cb7f7e6458a73045",
+      "inputs": "3ae6f9204e7b77dbedc5fe0de2908abbb0c72fd9657c3073ddbe411cc37fe47c",
+      "links": "ebf7b89df52414ddc7442e0994a9b88c23144c9c697ed32de6fd4c3233647c56",
+      "order": "9f0222a8657cfc2aca4815e3310b24b6f5be1ccdde739cd43fdb8275f7a0459c"
+    },
+    "reassembly": {
+      "counters": "6ee4663e3654b8197922b551a7d685419dac4970f78c836ee833e6a9c227f286",
+      "counts": {
+        "alert": 4,
+        "flow": 1
+      },
+      "events": "89caf07b8cf6a8834c1d0c76109ea4c3f54a418c69a790de0ed883b31d4ced99",
+      "inputs": "a38a19a28c13d6334bbd52cc1214c727a4f9cddb4f06360f6584eb07ad6fccdf",
+      "links": "78a2a99cef362f3f5bb0449980d4dc647be1ebb45118513983893a9b7ff87f7a",
+      "order": "cdcf4b12a142af33e3f9c40c04f74229ec94965e8d258b0a378fee6499ad40de"
+    },
+    "sip-parser": {
+      "counters": "0f35afe52f8841dc81c764e715f7e4e4bb783a2a1d28fb1e699c3b854580b6b3",
+      "counts": {
+        "alert": 32,
+        "flow": 2,
+        "sip": 7
+      },
+      "events": "90e6e510ee9615f26f00ba685454dd8a7ee9b7facfbc5cb805cc77b1b7137072",
+      "inputs": "9506b9bc2d4ef03a855bb95483facd14f7c77900d64abf056ce614cf0c033b9f",
+      "links": "89dabd1493f94a7146fda1946bda7c6edd2719616df70134e1673ec37b47347e",
+      "order": "972d0c2eeb215f85038cab345dd6d3eaa469d3b3d4b1be5650d2cbe330de2d1d"
+    },
+    "teredo-verdict": {
+      "counts": {
+        "alert": 7,
+        "drop": 69
+      },
+      "events": "fb754204875393f61f90746eb632afd9036ad76138166243f9bfb321f481e60b",
+      "inputs": "2d40a5e5917c0b6e4f413d671bdd12b9455c8bd2a60effad83423b8c898d3942",
+      "links": "ecdb5c505b28823f6327d9239043bc4b7725e06341012f68866ad6f65e5beb72",
+      "order": "66e0faeb0e8528cd93a4e886b0ce4c4ecab13c644d2161fd910bebf85f2fdf6c"
+    }
+  },
+  "reference": "This is Suricata version 9.0.0-dev (1699232e2e 2026-12-18)",
+  "sv": "4419875ec20d86ac1291ff84addab489aa38870a"
+}

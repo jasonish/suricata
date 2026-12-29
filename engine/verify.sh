@@ -51,6 +51,8 @@ if [ "${1:-}" = "--compare" ]; then
         target/debug/suricata --build-info
         "$reference/src/suricata" --build-info
     } > "$out/build-info.txt"
+    # Run the fixed offline cases before the longer paired comparisons.
+    python3 -B engine/check_regressions.py target/debug/suricata
     verify --outdir "$out/rust" "$@"
     (cd "$reference" && verify --outdir "$out/reference" "$@")
     for group in $groups; do

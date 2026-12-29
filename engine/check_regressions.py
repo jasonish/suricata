@@ -1,0 +1,172 @@
+"""Check a fixed set of offline outcomes, optionally against a previous Rust binary."""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from audit_counters import final
+from audit_records import fingerprint, summarize
+from audit_variation import project
+from check_detection_sessions import udp_capture, udp_profiles, udp_rules
+from check_reassembly import setup
+
+
+BASELINE = Path(__file__).with_name("regressions.json")
+INPUTS = ("test.pcap", "test.rules", "test.yaml")
+
+
+def fixtures(root, sv):
+    # Preserve the original single-worker tunnel test, including its
+    # configuration and checksum handling. It has no stats output.
+    tests = sv / "tests"
+    tunnel = tests / "bug-5464-verdict-03"
+    for src, dst in zip((tests / "decode-teredo-01/input.pcap", tunnel / "input.rules",
+                         tunnel / "suricata.yaml"), INPUTS):
+        shutil.copyfile(src, root / dst)
+    yield "teredo-verdict", ["--simulate-ips", "--init-errors-fatal"]
+    setup(root)
+    yield "reassembly", ["-k", "none", "--simulate-ips"]
+
+    # These cases are fixed independently of additions to the general
+    # detection survey. A changed fixture must be reviewed explicitly.
+    profiles = {app: (port, request, reply) for app, port, request, reply, _ in udp_profiles()}
+    config = (root / "test.yaml").read_text()
+    for name, app, sessions in (
+        ("dns-direction", "dns", ["qRqR", "aqR", "aRqR", "aBqR", "aaaa"]),
+        ("ntp-late-reply", "ntp", ["aR", "aRqR", "aqR"]),
+        ("sip-parser", "sip", ["qRqR", "qRuR"]),
+        ("enip-logging", "enip", ["qBqR", "qBBqRR", "qRaRR"]),
+        ("ldap-logging", "ldap", ["qBqR", "qBRqR", "qRaRR"]),
+        ("ldap-repeated-id", "ldap", ["qRRq", "qqRR", "qqRqRR"]),
+        ("ldap-direction", "ldap", ["aQ", "aQrQ", "rQrQ"]),
+    ):
+        udp_capture(root, *profiles[app], sessions)
+        (root / "test.rules").write_text(udp_rules(app, "dsize:>0; "))
+        (root / "test.yaml").write_text(config.replace("        - alert", f"        - alert\n        - {app}"))
+        yield name, ["-k", "none"]
+
+
+def canonical(value):
+    # summarize returns counters keyed by digests and by pairs of
+    # digests. Keep multiplicity, including identical flow labels.
+    if isinstance(value, bytes):
+        return value.hex()
+    if isinstance(value, dict):
+        return sorted((canonical(k), canonical(v)) for k, v in value.items())
+    if isinstance(value, (tuple, list)):
+        return [canonical(v) for v in value]
+    return value
+
+
+def outcome(eve):
+    # Retain the synthetic clock's timezone and precision. Capture times,
+    # flow lifetimes, transaction times and packet numbers stay exact.
+    info = summarize(eve, lambda path, event: project(event, path.parent))
+    kinds, links, order = info
+    if not kinds:
+        raise ValueError(f"no non-stats events in {eve}")
+    stats = final(eve)
+    result = {"counts": {k: sum(v.values()) for k, v in kinds.items()},
+              "events": fingerprint(canonical(kinds)).hex(),
+              "links": fingerprint(canonical(links)).hex(),
+              "order": fingerprint(canonical(order)).hex()}
+    if stats is not None:
+        stable = {k: v for k, v in stats.items()
+                  if k.startswith(("app_layer.", "ips.")) or k in ("decoder.pkts", "decoder.bytes", "detect.alert")}
+        result["counters"] = fingerprint(stable).hex()
+    return result
+
+
+def inputs(root, options):
+    return fingerprint([options, [sha256((root / name).read_bytes()).hexdigest() for name in INPUTS]]).hex()
+
+
+def replay(binary, root, options, label):
+    output = root / label
+    output.mkdir()
+    argv = [binary.resolve(), "--runmode", "single", "-c", "test.yaml", "-r", "test.pcap",
+            "-S", "test.rules", "-l", output, *options]
+    proc = subprocess.run(argv, cwd=root, capture_output=True, timeout=30,
+                          env={**os.environ, "TZ": "UTC", "LC_ALL": "C"})
+    if proc.returncode:
+        raise RuntimeError(f"{binary} {label} exited {proc.returncode}: {proc.stderr[-500:]!r}")
+    return outcome(output / "eve.json")
+
+
+def compare(expected, current, previous=None):
+    if expected.keys() != current.keys() or previous is not None and expected.keys() != previous.keys():
+        raise ValueError("different case inventories")
+    report = {}
+    for name, baseline in expected.items():
+        for run in (current, previous):
+            if run is not None and run[name]["inputs"] != baseline["inputs"]:
+                raise ValueError(f"{name} inputs differ from the recorded reference")
+        old = previous is not None and baseline != previous[name]
+        new = baseline != current[name]
+        if previous is None:
+            status = "different" if new else "matched"
+        elif old and new:
+            status = "still different" if previous[name] == current[name] else "changed difference"
+        elif old:
+            status = "fixed"
+        else:
+            status = "regressed" if new else "matched"
+        fields = sorted(k for k in baseline.keys() | current[name].keys()
+                        if baseline.get(k) != current[name].get(k))
+        report[name] = (status, fields)
+    return report
+
+
+def check(args):
+    baseline = None
+    if args.record:
+        version = subprocess.check_output([args.binary, "-V"], text=True).strip()
+        sv = subprocess.check_output(["git", "-C", args.sv, "rev-parse", "HEAD"], text=True).strip()
+    else:
+        baseline = json.loads(BASELINE.read_text())["cases"]
+    current, previous = {}, {}
+    with tempfile.TemporaryDirectory(prefix="suricata-regressions-") as work:
+        root = Path(work).resolve()
+        for name, options in fixtures(root, args.sv):
+            stamp = inputs(root, options)
+            if name in current:
+                raise ValueError(f"duplicate case {name}")
+            if baseline is not None and baseline.get(name, {}).get("inputs") != stamp:
+                raise ValueError(f"{name} inputs differ from the recorded reference")
+            result = replay(args.binary, root, options, name)
+            current[name] = {"inputs": stamp, **result}
+            if args.record:
+                for i in (1, 2):
+                    if replay(args.binary, root, options, f"{name}-{i}") != result:
+                        raise ValueError(f"{name} reference varies across runs")
+            if args.previous:
+                previous[name] = {"inputs": stamp, **replay(args.previous, root, options, name + "-previous")}
+    if args.record:
+        with args.record.open("x") as out:
+            json.dump({"reference": version, "sv": sv, "cases": current}, out, indent=2, sort_keys=True)
+            out.write("\n")
+        print(f"Recorded {len(current)} repeatable cases from {version}")
+        return True
+    report = compare(baseline, current, previous if args.previous else None)
+    for name, (status, fields) in report.items():
+        print(name, status, *fields)
+    return all(not fields for _, fields in report.values())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--sv", type=Path, default=Path("../../verify/master"))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--previous", type=Path, help="classify changes from this earlier binary")
+    mode.add_argument("--record", type=Path, help="write a new reference file after three identical runs")
+    args = parser.parse_args()
+    return 0 if check(args) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -40,6 +40,45 @@ workspace tests. DPDK, PF_RING, netmap, IPFW and WinDivert are outside
 the current job matrix. Check the platform results and limitations in
 [ACCEPTANCE.md](ACCEPTANCE.md) before replacing a service.
 
+## Fixed regression cases
+
+`engine/verify.sh --compare` first replays the nine cases in
+[regressions.json](regressions.json). These small offline replays can
+also run independently of the C build. They need the SV tunnel capture,
+configuration and rules. Run from the repository root.
+
+```sh
+python3 -B engine/check_regressions.py target/debug/suricata
+python3 -B engine/check_regressions.py target/debug/suricata --previous "$earlier_binary"
+```
+
+The second command runs *both* binaries against the same inputs. A case
+regresses only if it matched the recorded reference on the previous
+binary. A different result on an already failing case stays visible.
+Every current difference fails the check. Changed inputs, missing cases,
+a failed process and empty event streams also fail. Keep new exploratory
+cases separate until their reference behavior is understood.
+
+The file pins the reference banner and SV revision. Input hashes cover
+configuration, rules, capture and case options. Event hashes cover the
+full non-stats record multiset, generated flow and parent ID relationships
+and per-flow order using `audit_records.py`. The survey projection in
+`audit_variation.py` removes the variable component of synthetic clocks
+while retaining timezone and precision. Ordinary packet times, alerts,
+verdicts and transaction contents remain exact. Counter hashes cover
+decoder packet and byte totals, alert count, application and IPS trees
+when stats are enabled. The tunnel fixture has no stats logger.
+
+To review an intentional reference or fixture change, generate a **new**
+file from the separately built C reference and inspect the diff. The
+recorder rejects a varying result across three runs and refuses to
+overwrite an existing file. Keep the earlier results for comparison.
+
+```sh
+python3 -B engine/check_regressions.py "$ref" --record "$TMPDIR/reference.json"
+diff -u engine/regressions.json "$TMPDIR/reference.json"
+```
+
 ## Replaying a local comparison
 
 Use a separately built reference at the recorded source revision and
