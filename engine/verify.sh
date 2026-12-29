@@ -180,6 +180,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_http_fields.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_shipped_rules.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_http_ranges.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_http_depth.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_file_xff.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_file_metadata.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_file_selection.py "$reference/src/suricata" target/debug/suricata

@@ -518,7 +518,7 @@ def range_limits(reference, rust):
             assert a == b and (40 in a[2]) == joined, (paths, a, b)
 
 
-def streamed_download(path, total, chunk, start=None):
+def streamed_download(path, total, chunk, start=None, *, tail=b""):
     request = "GET /large.txt HTTP/1.1\r\nHost: sample.local\r\n"
     status, span = "200 OK", ""
     if start is not None:
@@ -528,7 +528,7 @@ def streamed_download(path, total, chunk, start=None):
         span = f"Content-Range: bytes {start}-{end}/{total * 2}\r\n"
     request = (request + "\r\n").encode()
     response = (f"HTTP/1.1 {status}\r\nContent-Type: text/plain\r\n{span}"
-                f"Content-Length: {total}\r\n\r\n").encode() + b"x" * total
+                f"Content-Length: {total}\r\n\r\n").encode() + b"x" * (total - len(tail)) + tail
     frames = [(0, 2, b""), (1, 18, b""), (0, 16, b""), (0, 24, request), (1, 16, b"")]
     for offset in range(0, len(response), chunk):
         frames.extend([(1, 24, response[offset:offset + chunk]), (0, 16, b"")])
@@ -538,9 +538,9 @@ def streamed_download(path, total, chunk, start=None):
         write_stream(out, 0, 80, frames)
 
 
-def streamed_upload(path, total, chunk):
+def streamed_upload(path, total, chunk, *, tail=b""):
     request = (f"PUT /large.txt HTTP/1.1\r\nHost: sample.local\r\nContent-Type: text/plain\r\n"
-               f"Content-Length: {total}\r\n\r\n").encode() + b"x" * total
+               f"Content-Length: {total}\r\n\r\n").encode() + b"x" * (total - len(tail)) + tail
     frames = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
     for offset in range(0, len(request), chunk):
         frames.extend([(0, 24, request[offset:offset + chunk]), (1, 16, b"")])

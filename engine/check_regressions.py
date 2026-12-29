@@ -23,6 +23,7 @@ from check_fragment_limits import spaced as spaced_fragments
 from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
 from check_http_config import unfinished_capture
+import check_http_depth as http_depth
 from check_http_gaps import CONFIG as HTTP_GAP_CONFIG
 from check_http_ranges import FILE_RULES, capture_prefixes
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
@@ -1250,6 +1251,29 @@ outputs:
                 "-k", "none", "--no-random", "--init-errors-fatal", "--simulate-ips",
                 "--firewall-rules-exclusive", "test.rules"],
                 "tcp.segment_from_pool", "tcp.segment_from_cache", "tcp.reassembly_memuse")
+
+    # A final chunk may be clipped and still close normally. A later
+    # callback truncates the file. A filestore rule can extend both
+    # inspection and TCP reassembly during the current transaction.
+    (root / "test.yaml").write_text(http_depth.CONFIG)
+    for reverse, side in ((False, "request"), (True, "response")):
+        for total, chunk, body, tcp, store, selected, force in (
+                (12100, 600, 6000, 0, 0, False, True),
+                (12100, 16000, 6000, 0, 0, False, True),
+                (12100, 1400, 11999, 0, 0, False, True),
+                (121000, 5100, 0, 64000, 200000, False, True),
+                (121000, 5100, 0, 64000, 0, True, True),
+                (121000, 5100, 49000, 64000, 100000, True, False),
+                (121000, 5100, 49000, 64000, 200000, True, False),
+                (121000, 5100, 0, 0, 66000, True, False),
+                (1200100, 5100, 0, 0, 0, False, True),
+                (1200100, 5100, 100000, 0, 0, True, True)):
+            http_depth.capture(root / "test.pcap", reverse, total, chunk)
+            (root / "test.rules").write_text(http_depth.rules(reverse, selected, sizes=total == 12100))
+            for inline, mode in ((False, "ids"), (True, "ips")):
+                label = f"http-depth-{side}-{total}-{chunk}-{body}-{tcp}-{store}-{mode}"
+                yield (label, http_depth.options(reverse, inline, body, tcp, store, force),
+                       "tcp.stream_depth_reached", "http.memcap", "http.memuse")
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

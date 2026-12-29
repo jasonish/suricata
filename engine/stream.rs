@@ -920,6 +920,15 @@ impl Stream {
 }
 
 impl Flow {
+    // A storage rule changes TCP reassembly for the session. Both
+    // the parser and raw inspection see the same new depth.
+    pub(crate) fn select_file_depth(&mut self, depth: usize) {
+        for stream in self.streams.iter_mut().flatten() { stream.parser_depth(depth); }
+        if let Some(raw) = &mut self.raw {
+            for side in &mut raw.sides { side.stream.parser_depth(depth); }
+        }
+    }
+
     // An unrecognized prefix may still belong to a parser selected
     // by the peer. Keep the unconsumed bytes in the inline window
     // while probing, even across a peer ACK.

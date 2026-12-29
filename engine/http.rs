@@ -126,8 +126,8 @@ impl Buffer {
                 }
                 return (!headers.is_empty()).then_some(std::borrow::Cow::Owned(headers))
             }
-            (Self::Upload | Self::RequestBody, false) => Some(tx.inspection_body(false, limits[0])),
-            (Self::ResponseBody, true) => tx.response_file_body(limits[1]),
+            (Self::Upload | Self::RequestBody, false) => Some(tx.inspection_body(false, body_depth(tx, false, limits[0]))),
+            (Self::ResponseBody, true) => tx.response_file_body(body_depth(tx, true, limits[1])),
             (Self::Line, false) => tx.line(),
             (Self::Method, false) => tx.method(),
             (Self::Host, false) => tx.host(),
@@ -285,7 +285,7 @@ impl Inspection<'_> {
         // response body. It can also inspect a non-multipart upload.
         if field.direction() != Some(reverse) &&
                 (reverse || field != Buffer::ResponseBody || !upload_method(tx)) { return true }
-        let limit = limits[usize::from(reverse)];
+        let limit = body_depth(tx, reverse, limits[usize::from(reverse)]);
         let mut visit = |tx: View<'_>, digests: &Digests, start: usize| {
             if reverse {
                 if let Some(bytes) = self.swf.and_then(|cfg| digests.decompressed(cfg, tx, limit)) {
@@ -381,16 +381,25 @@ pub(crate) fn inspect_filename(tx: View<'_>, reverse: bool) -> Option<std::borro
     Some(name)
 }
 
-/// Tracked download size and whether the complete file was available.
-/// Include gaps reported to the file handler in the inspection limit.
-pub(crate) fn response_size(tx: View<'_>, limit: usize) -> Option<(u64, bool)> {
-    if !tx.file_available(true) || tx.file_name(true).is_none() { return None }
-    let selected = tx.selected_file(true);
-    let size = tx.file_length(true);
-    let size = if selected || tx.separate_file(true) { size }
-        else { size.min((limit as u64).saturating_add(tx.response_file_gaps())) };
-    let complete = tx.file_complete(true) && tx.response_file_gaps() == 0 &&
-        (selected || !tx.past_body_limit(true, limit));
+// Filestore switches this transaction side to file depth. The parser
+// has already bounded its captured data by the current TCP stream depth.
+pub(crate) fn body_depth(tx: View<'_>, reverse: bool, configured: usize) -> usize {
+    if tx.selected_file(reverse) { usize::MAX } else { configured }
+}
+
+/// A file that crosses its depth closes on the next callback. The
+/// last chunk can be clipped without marking a completed file truncated.
+pub(crate) fn file_size(tx: View<'_>, reverse: bool, limit: usize) -> Option<(u64, bool)> {
+    if !tx.file_available(reverse) || tx.file_name(reverse).is_none() ||
+            (!reverse && !upload_method(tx)) { return None }
+    let selected = tx.selected_file(reverse);
+    let size = tx.file_length(reverse);
+    // Only response gaps advance the tracked size past captured depth.
+    let gaps = if reverse { tx.response_file_gaps() } else { 0 };
+    let size = if selected || tx.separate_file(reverse) { size }
+        else { size.min((limit as u64).saturating_add(gaps)) };
+    let complete = tx.file_complete(reverse) && gaps == 0 &&
+        (selected || !tx.past_body_limit(reverse, limit));
     Some((size, complete))
 }
 
@@ -545,7 +554,7 @@ impl Digests {
     pub fn whole(&self) -> &Self { self.whole.get_or_init(Box::default) }
 
     pub fn decompressed(&self, settings: swf::Settings, tx: View<'_>, limit: usize) -> Option<&[u8]> {
-        self.swf.get_or_init(|| settings.decode(tx.response_file_body(limit)?)).as_deref()
+        self.swf.get_or_init(|| settings.decode(tx.response_file_body(body_depth(tx, true, limit))?)).as_deref()
     }
 
     pub fn magic(&self, database: &str, tx: View<'_>, reverse: bool, limit: usize) -> Option<&str> {
@@ -661,6 +670,7 @@ pub struct State {
     cleanup: usize,
     one_sided_log: bool,
     file_logging: bool,
+    file_depth: Option<usize>,
     inspect_request: bool,
     tx_logging: bool,
     next_file: usize,
@@ -1026,7 +1036,7 @@ impl State {
                 let length = tx.length();
                 let name = filename(tx, true)?;
                 if tx.selected_file(true) && tx.file_length(true) != length { return None }
-                let limit = if tx.selected_file(true) { usize::MAX } else { flow.http_limits[1] };
+                let limit = body_depth(tx, true, flow.http_limits[1]);
                 let retained = if let Some(n) = accepted { n } else {
                     if tx.file_error(true) || tx.file_length(true) != length { return None }
                     length.min(limit as u64) as usize
@@ -1058,7 +1068,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
+        Self { file_depth: None, body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1523,7 +1533,8 @@ impl State {
                         output.http_frame(flow, number, id, reverse, frame)?;
                     }
                 }
-                let config = self.body_config[dir];
+                let mut config = self.body_config[dir];
+                config.limit = body_depth(tx, reverse, config.limit);
                 let end = tx.inspection_body(reverse, config.limit).len();
                 let previous = self.body_inspected.get(&id).map_or(0, |cursor| cursor[dir]);
                 // The final contiguous prefix can be smaller than the
@@ -1532,8 +1543,9 @@ impl State {
                 let eof = self.reset_eof && flow.tcp_state == "closed" &&
                     flow.flags[dir] & 4 != 0 && flow.gap[dir];
                 let capped = tx.past_body_limit(reverse, config.limit) && !tx.selected_file(reverse);
-                let file_end = reverse && (capped || tx.file_error(true));
-                let start = config.start(reverse, previous, end, body || eof || file_end);
+                let file_end = (reverse || (!multipart && upload_method(tx))) &&
+                    (capped || tx.file_error(reverse));
+                let start = config.start(reverse, previous, end, body || eof || (reverse && file_end));
                 // The request body can be inspected as soon as it reaches
                 // the limit. The file waits for the minimum or a close,
                 // including truncation on the following callback.
@@ -1617,7 +1629,7 @@ impl State {
                             .any(|p| p.closed || p.data.len() >= 512))
                     } else { tx.body(reverse).len() >= 512 };
                     let streaming = !body && (store_open || property_check || data_check ||
-                        (file_end && rule.checks_response_size()) || (!reverse && multipart &&
+                        (file_end && rule.checks_file_size(reverse)) || (!reverse && multipart &&
                             (rule.part_name_test() || (rule.filestore && rule.store_scope.is_none() &&
                                 uploads.as_ref().is_some_and(|(parts, _)| !parts.is_empty())))) ||
                         ((!reverse && !multipart && upload_method(tx) && tx.request_length() > 0 ||
@@ -1778,6 +1790,10 @@ impl State {
             let select = [false, true].map(|response| (response || !multipart) &&
                 !file_sids[usize::from(response)].is_empty() && !tx.selected_file(response));
             let (tx, uploads) = if select.contains(&true) {
+                if let Some(depth) = output.file_depth() {
+                    flow.select_file_depth(depth);
+                    self.file_depth = Some(depth);
+                }
                 for (dir, chosen) in select.into_iter().enumerate() {
                     if chosen { self.parser.select_file(id, dir == 1, flow.http_limits[dir]); }
                 }
@@ -2076,7 +2092,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
         state.initial_request_gap |= flow.client_seq.is_some_and(|next| (seq.wrapping_sub(next) as i32) > 0);
     }
-    if output.forced() { stream.file_depth(output.file_depth()); }
+    if let Some(depth) = state.file_depth { stream.parser_depth(depth); }
     // A client ACK can complete an HTTP response while its file
     // still awaits a server packet, even a retransmission. The stream
     // ignores duplicate bytes independently of the logging decision.

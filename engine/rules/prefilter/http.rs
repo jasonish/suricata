@@ -127,7 +127,8 @@ impl Index {
                    reverse: bool, limits: [usize; 2], mask: &mut [u64]) -> bool {
         let HttpBody { id, history, digests, mut view } = body;
         let start = view.body_start;
-        let end = tx.inspection_body(reverse, limits[usize::from(reverse)]).len();
+        let depth = crate::http::body_depth(tx, reverse, limits[usize::from(reverse)]);
+        let end = tx.inspection_body(reverse, depth).len();
         let width = end.saturating_sub(start);
         // HTP appends decoded bytes to a contiguous prefix. A selected
         // file may truncate it. Parts, ranges and SWF have other cursors.

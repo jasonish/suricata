@@ -342,19 +342,20 @@ impl<'a> Outputs<'a> {
                         crate::config::validate_hash(v)?;
                     }
                 }
-                let max = get("max-open-files").map(|value| {
-                    crate::config::size::size_u32(value).with_context(||
-                        format!("output-filestore: Error parsing file-store.max-open-files from conf file - {value}.  Killing engine"))
-                }).transpose()?.unwrap_or(0);
-                let depth = get("stream-depth").map(crate::flow::byte_size).transpose()?;
+                let limit = |key: &str, value: &str| -> Result<u32> {
+                    if let Ok(bytes) = crate::config::size::size_u32(value) { return Ok(bytes) }
+                    crate::config::size::diagnose(config, value)?;
+                    anyhow::bail!("output-filestore: Error parsing file-store.{key} from conf file - {value}.  Killing engine")
+                };
+                let max = get("max-open-files").map(|v| limit("max-open-files", v)).transpose()?.unwrap_or(0);
+                let depth = get("stream-depth").filter(|v| *v != "no")
+                    .map(|v| limit("stream-depth", v)).transpose()?.unwrap_or(0) as usize;
                 let tcp = crate::flow::byte_size(config.get("stream.reassembly.depth")
                     .map_or("1 MiB", String::as_str))?;
-                let depth = depth.filter(|&n| {
-                    if n != 0 && n < tcp {
-                        println!("Warning: output-filestore: file-store.stream-depth value {n} has no effect since it's less than stream.reassembly.depth value.");
-                        false
-                    } else { true }
-                });
+                if depth != 0 && depth <= tcp {
+                    crate::config::diagnostic(config, &format!("Warning: output-filestore: file-store.stream-depth value {depth} has no effect since it's less than stream.reassembly.depth value."))?;
+                }
+                let depth = (depth > tcp).then_some(depth);
                 store = Some(Arc::new(Store {
                     limit: FileLimit { max, ..Default::default() },
                     depth,

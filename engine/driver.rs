@@ -3550,8 +3550,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // no longer applies, even when the policy permits traffic.
                 let limit = if flow.app_error.is_some() { depth } else {
                     flow.streams[sender].as_ref().or(flow.streams[1 - sender].as_ref())
-                        .map_or_else(|| if output.forced() { output.file_depth().unwrap_or(depth) } else { depth },
-                            |stream| stream.depth())
+                        .map_or(depth, |stream| stream.depth())
                 };
                 // Failure to retain this payload does not invalidate its
                 // ACK of the peer's data or hide bytes from packet rules.

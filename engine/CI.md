@@ -149,7 +149,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 507 cases in
+then replays the 547 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -315,6 +315,10 @@ The TCP stream_size checks cover packet fallback, split content, explicit
 flow modes and negation in passive and simulated inline inspection.
 The mixed application-policy profiles check TCP segment retention by
 server port and direction, including inactive application rules.
+Forty cases cover HTTP storage at and past body depth, clipped final
+chunks, request size alerts, forced output and an explicit filestore
+rule. check_http_depth.py also verifies stored bytes and both file
+reports across 448 profiles and compares 26 file-store settings.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

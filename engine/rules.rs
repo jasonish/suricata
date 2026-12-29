@@ -3463,8 +3463,8 @@ impl Rule {
         self.conditions.iter().any(|c| !matches!(c, Condition::Reverse(_) | Condition::Established(_) | Condition::Content(Content { buffer: Buffer::Address(_), .. }) | Condition::Dataset(Buffer::Address(_), _)))
     }
 
-    pub(crate) fn checks_response_size(&self) -> bool {
-        self.conditions.iter().any(|c| matches!(c, Condition::FileSize(None | Some(true), _)))
+    pub(crate) fn checks_file_size(&self, reverse: bool) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::FileSize(dir, _) if dir.is_none_or(|d| d == reverse)))
     }
 
     pub fn http_streaming(&self, reverse: bool) -> bool {
@@ -5269,14 +5269,13 @@ impl Rule {
             Condition::FileSize(dir, cmp) => {
                 let dir = dir.unwrap_or(reverse);
                 if !self.header.paired && dir != reverse { return false }
-                let (size, complete) = if dir {
-                    let Some(file) = crate::http::response_size(tx, flow.http_limits[1]) else { return false };
-                    file
-                } else if let Some(p) = part {
+                let (size, complete) = if let Some(p) = part.filter(|_| !dir) {
                     if !p.closed { return false }
                     (p.data.len() as u64, true)
                 } else {
-                    (tx.file_length(false), true)
+                    let limit = flow.http_limits[usize::from(dir)];
+                    let Some(file) = crate::http::file_size(tx, dir, limit) else { return false };
+                    file
                 };
                 size > 0 && cmp.matches_file(size, complete)
             }
