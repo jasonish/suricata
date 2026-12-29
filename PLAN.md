@@ -250,6 +250,26 @@ See `target/paired3523.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · One-sided stream alerts, HTTP timeouts and EVE destinations
+
+- 0d4638b161 separated request and response captures at timeout. The
+  fixed stock comparison then caught a regression on server-only HTTP
+  alerts in two passing SV cases. 9aa900a133 restored both protocol
+  labels. The same capture also stopped the v3665 paired suite.
+- 43d4002f55 supports EVE syslog, nullsink and legacy type selection.
+  7f554cc00c tests plugins with the installed regular filetype and a
+  private legacy fixture. The C threaded EVE syslog reference exited
+  with signal 11. Leave that combination excluded. The 12 Rust-only
+  controls passed. c31d308388 checks concurrent Lua dataset claims.
+- 053cfdcc58 fixed the legacy doctest inventory. The v3667 clean
+  checkout passed all 5,273 listed tests and installed client checks.
+  The stock survey passed 3,375 with 96 skips and no failures. Keep
+  the 61 projected differences separate from that result.
+- cd879b0ea1 fixes when one-sided streams identify SMB, IMAP and HTTP.
+  All 408 pickup pairs match, including 21 cases with different alert
+  counts on the previous binary. All 101 frozen comparisons pass.
+  See engine/ACCEPTANCE.md for the controls and remaining gaps.
+
 ### 2026-12-29 · EVE identities, ordered variables and HTTP payloads
 
 - EVE now carries the configured sensor ID, validates Community ID

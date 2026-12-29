@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `613fcf4206` (v3642) builds without the retired C engine,
+The clean distribution at `9aa900a133` (v3667) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,270 tests ran, including
-4,484 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,273 tests ran, including
+4,487 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 191,352 Rust lines, 241 C and header lines and
+The source audit counted 191,784 Rust lines, 241 C and header lines and
 57 C test lines, or 99.84% Rust. This count excludes dependencies.
-See `target/clean3642.log`, `target/release3642.log` and `target/embed3642.log`
+See `target/clean3667.log`, `target/release3667.log` and `target/embed3667.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -130,6 +130,12 @@ done
   packet variables, rule ordering and alert-scoped captures. The last
   14 cases include two controls that already matched and 12 new fixes.
   All 86 matched at `d7a3e4b833`, including the original 72.
+  Six HTTP timeout cases first matched at `0d4638b161`. That change
+  also lost two previously matching HTTP labels outside the fixed
+  cases. The stock audit and paired TCP comparison exposed this.
+  Four server-only controls cover the correction in `9aa900a133`.
+  Five one-sided protocol rule cases first matched at `cd879b0ea1`.
+  All 101 matched on that build, including the previous 96.
   Keep these results separate from newly added tests and from the
   variable stock survey.
   A reference PCAP run reused a timestamp while
@@ -139,6 +145,10 @@ done
   covered 130 option combinations and 54 filter dispatch cases.
   At limit zero C overwrote earlier packets on timestamp collisions.
   Rust kept them all, including the last packet saved in each C file.
+- Unix EVE supports syslog and nullsink. The local syslog comparisons
+  use a private /dev/log. The threaded case stopped the C reference
+  with signal 11 and is excluded from C runs. Both Rust runmodes
+  passed the internal controls described in [CI.md](CI.md#eve-destinations).
 - The active stock YAML has 629 nodes and 378 distinct settings. Of
   these, 313 are wired, 60 inactive, four partial and one metadata. The
   [setting inventory](config-coverage.tsv) also lists settings beyond

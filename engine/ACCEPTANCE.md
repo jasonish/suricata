@@ -7924,3 +7924,74 @@ The build features and toolchains are listed in COMPATIBILITY.md.
   binaries. See target/isolate3642-affinity.log, isolate36421-affinity.log
   and isolate3642-*.log. Host AF_XDP still lacks the locked memory for the
   delivery test. Both engines passed in the separate guest.
+
+### One-sided stream alerts, HTTP timeouts and EVE destinations · 2026-12-29
+
+Same reference release 1699232e2e, SV 4419875ec and host as above.
+
+- 0d4638b161 separates HTTP request and response inspection at EOF.
+  Six new frozen cases differed on the previous binary. All passed
+  with the original 86 unchanged. The EVE checks include 238 stream
+  capture profiles and 1,534 records. Gap processing matched 81,256
+  ordered events in 64 comparisons. The related transaction checks
+  covered 3,266 logging pairs and 3,136 bit profiles across 192 hooks.
+  See target/rg23check3661.log, eof3661-eve_identity.log, http3661-*
+  and req3661-*. See below for a regression outside those profiles.
+- The clean inventory initially failed on a moved compile-fail example.
+  053cfdcc58 points HashListTableTestAdd02 at the ordered FlowStrings
+  map. All 5,272 tests listed by the clean Cargo build ran, including
+  4,486 engine tests. All 2,834 C registrations and 142 moved Rust
+  tests were accounted for. See target/clean3664.log.
+- At 43d4002f55 the destination check matched 50 settings, 14 failures
+  and 12 dual-output replays. In a private network and mount namespace
+  60 EVE syslog profiles matched 162 messages and the initialization
+  diagnostics. Keep the C threaded EVE syslog run excluded. It exited
+  with signal 11. Compare threaded and unthreaded Rust directly for
+  both settings, single and AutoFP, with datagram, stream and missing
+  local sockets. All 12 controls passed. The alert syslog check matched
+  70 profiles and 146 messages. A separate 12 Unix socket cases covered
+  threaded output, disconnect and reconnect. See target/eth3665-eve_transport.log,
+  dest3665-*, writer3665-* and isolate3665-log_sockets.log.
+- The installed YAML specifies regular output. The legacy plugin test
+  initially read stdout from that configuration and failed. 7f554cc00c
+  copies it without that explicit setting for just the legacy test.
+  Module precedence and regular output still run with the installed file.
+  The 9aa900a133 source archive built all executables, tested 5,273
+  listed cases and reconciled both inventories. It had 471 local inputs,
+  191,784 Rust lines, 241 native lines and 57 C test lines. Installed
+  CLI, C, C++ and embedded examples passed. See target/clean3667.log,
+  release3667.log and embed3667.log.
+- The v3664 offline survey passed 3,375, skipped 96 and failed none.
+  There were 161 strict flags and 56 after projection. Against v3642
+  the fixed reference comparison found 3,315 retained matches, 16
+  unchanged differences, 38 changed differences, four gains and two
+  losses. Both losses omitted app_proto on the same server-only HTTP
+  capture in eve-ip-version-4 and stream-async-6063-srv-03. The latter
+  also stopped the paired comparison at 43d4002f55. Reproduced with
+  both runmodes, present at 0d4638b161 and absent at d7a3e4b833.
+  See target/changes3664.json, varstock3664.json and paired3665.log.
+- 9aa900a133 delays the response for request inspection only if client
+  bytes exist. The new plain pickup case failed at 43d4002f55. Three
+  controls with asynchronous pickup or packet variables already passed.
+  All 96 matched after the change. No earlier fixture or expected result
+  changed. Both stock cases again include app_proto http at v3667
+  (target/stock3667rust.log, survey.1cccsu17). The survey passed
+  3,375 with 96 skips and zero failures. The reference and Rust
+  recorded 1,263,910 and 1,263,912 events, with 167 strict flags
+  and 61 after projection (target/varstock3667.json). See target/rg23check3667.log.
+- c31d308388 checks datasets-lua-01 against 262 eligible first packets.
+  Every one of 43 dataset keys had exactly one owner in each run.
+  Five packets in the C stock run and three in v3664 differed from
+  serial order. All eight were valid concurrent winners. Also checked
+  430 alerts in two serial and eight AutoFP runs, including worker
+  counts and complete alert fields after flow ID verification. Keep
+  the strict comparison unchanged. See target/lua3667-3664.log.
+- Expanding TCP pickup checks exposed 27 differences at 9aa900a133,
+  21 involving alert counts. The five size-rule labelling differences
+  also reproduced before the HTTP timeout changes. cd879b0ea1 uses
+  the sending stream for asynchronous detection and preserves passive
+  notification on the next packet. All 408 comparisons matched 103,773
+  alerts, 168 HTTP records and 191,760 counters. The five new frozen
+  results all differed on the prior binary. All 101 now match, with
+  the original 96 unchanged. See target/protopick3667-staged.log,
+  detection3668-*, rg23check3668.log and the dedicated checks in CI.md.
