@@ -1711,10 +1711,6 @@ impl State {
                             flow.passive_drop = true;
                             self.passive_drop |= switching;
                         }
-                        if let Some(reject) = rule.reject {
-                            flow.packet_reject = Some(flow.packet_reject.map_or(reject, |prev| prev.min(reject)));
-                            if rule.applies_to_flow() { flow.action = Some(rule.action); }
-                        }
                         if !rule.application_action(Some(id), flow, counts, decision) { continue }
                         if select {
                             let start = self.parts.get(&id).map_or(0, |range| range.end);

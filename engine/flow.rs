@@ -605,6 +605,14 @@ impl Flow {
             prior.action == crate::rules::Action::Pass && rank >= prior.rank)
     }
 
+    // All alerts on the matching packet share the resolved target.
+    // It expires at the next packet even when the drop applies to a flow.
+    pub(crate) fn record_reject(&mut self, target: Option<crate::verdict::Reject>) {
+        if let Some(target) = target {
+            self.packet_reject = Some(self.packet_reject.map_or(target, |current| current.min(target)));
+        }
+    }
+
     pub(crate) fn record_alert(&mut self, rank: usize, reverse: bool, counts: &mut crate::driver::Stats) -> bool {
         if !self.app_alerts.render(rank, reverse, self.alert_limit, counts) { return false }
         self.alerted = true;
@@ -2239,7 +2247,12 @@ mod tests {
         let mut flows = Table::new(Policy::from_config(&BTreeMap::new()).unwrap());
         let now = DateTime::UNIX_EPOCH;
         let (flow, _) = flows.track(&packet(), now, 1, 42).unwrap().unwrap();
-        flow.packet_reject = Some(crate::verdict::Reject::Source);
+        use crate::verdict::Reject;
+        flow.record_reject(Some(Reject::Both));
+        flow.record_reject(Some(Reject::Source));
+        flow.record_reject(Some(Reject::Destination));
+        flow.record_reject(None);
+        assert_eq!(flow.packet_reject, Some(Reject::Source));
         let (flow, _) = flows.track_filtered(&packet(), now, 2, 42, None, |flow, _| {
             assert_eq!(flow.packet_reject, None);
             true

@@ -705,9 +705,7 @@ impl<'a> Inspection<'a> {
         if let Some(queue) = self.queue.as_deref_mut() {
             match action {
                 Action::Drop => {
-                    if let Some(reject) = rule.reject {
-                        flow.packet_reject = Some(flow.packet_reject.map_or(reject, |prev| prev.min(reject)));
-                    }
+                    flow.record_reject(rule.reject);
                     if counts.ips {
                         queue.app_drop.get_or_insert((rank, Some(tx)));
                         // Direct DNS alerts share the packet verdict, even
@@ -4233,7 +4231,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let blocked = ips && action == Action::Drop;
                 if let Some(reject) = rule.reject.filter(|_| action == Action::Drop) {
                     if let Some((flow, _)) = &mut tracked {
-                        flow.packet_reject = Some(flow.packet_reject.map_or(reject, |previous| previous.min(reject)));
+                        flow.record_reject(Some(reject));
                     }
                 }
                 // A passive protocol drop suppresses later detection. The

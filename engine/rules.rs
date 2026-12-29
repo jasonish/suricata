@@ -2475,22 +2475,13 @@ impl Rule {
         } else {
             Vec::new()
         };
-        if rule.app_payload {
-            ensure!(rule.reject.is_none(), "unsupported raw application action");
-        }
-        if rule.header.tftp {
-            ensure!(rule.reject.is_none(),
-                "unsupported TFTP action");
-        }
         if rule.header.transfer && !rule.app_payload {
-            ensure!(rule.reject.is_none() &&
-                rule.conditions.iter().all(|c| matches!(c,
+            ensure!(rule.conditions.iter().all(|c| matches!(c,
                     Condition::Content(Content { buffer: Buffer::Ftp("name" | "ext" | "data") | Buffer::FileMagic, .. }) |
                     Condition::FileHash(_) | Condition::FileSize(..) | Condition::Reverse(_) | Condition::Established(_))),
                 "unsupported FTP data rule");
         }
         if rule.header.ftp && !rule.app_payload {
-            ensure!(rule.reject.is_none(), "unsupported FTP rule modifiers");
             let mut direction = None;
             for condition in &rule.conditions {
                 let reverse = match condition {
@@ -2513,7 +2504,7 @@ impl Rule {
                     Condition::Reverse(_) | Condition::Established(_))), "unsupported SMTP frame condition");
         }
         if rule.header.smtp && !rule.app_payload {
-            ensure!(!rule.header.ssh && !rule.header.http && !rule.header.tls && rule.reject.is_none(),
+            ensure!(!rule.header.ssh && !rule.header.http && !rule.header.tls,
                 "unsupported SMTP modifiers");
             ensure!(rule.conditions.iter().all(|c| matches!(c,
                 Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::Email(_) | Buffer::Payload | Buffer::FileMagic, .. }) |
@@ -2536,28 +2527,24 @@ impl Rule {
                     _ => false,
                 }), "cannot mix MQTT frames and transaction conditions");
             }
-            ensure!(rule.reject.is_none() &&
-                rule.conditions.iter().all(|c| matches!(c, Condition::Mqtt(_) | Condition::FrameSize(..) | Condition::Reverse(_) |
+            ensure!(rule.conditions.iter().all(|c| matches!(c, Condition::Mqtt(_) | Condition::FrameSize(..) | Condition::Reverse(_) |
                     Condition::Content(Content { buffer: Buffer::Mqtt(_), .. }) | Condition::Established(_))),
                 "unsupported MQTT condition");
         }
         if rule.header.pgsql {
-            ensure!(rule.reject.is_none() &&
-                rule.conditions.iter().all(|c| matches!(c, Condition::PgsqlEvent(_) |
+            ensure!(rule.conditions.iter().all(|c| matches!(c, Condition::PgsqlEvent(_) |
                     Condition::Reverse(_) | Condition::Established(_) |
                     Condition::Content(Content { buffer: Buffer::PgsqlQuery | Buffer::Payload, .. }))),
                 "unsupported pgsql condition");
         }
         if rule.header.dcerpc {
-            ensure!((rule.reject.is_none() || (action == Action::Drop && !rule.has_app_test())) &&
-                rule.conditions.iter().all(|c| matches!(c, Condition::DceIface(..) | Condition::DceOp(_) | Condition::DceSize(_) |
+            ensure!(rule.conditions.iter().all(|c| matches!(c, Condition::DceIface(..) | Condition::DceOp(_) | Condition::DceSize(_) |
                     Condition::Reverse(_) | Condition::Established(_) |
                     Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::DceStub | Buffer::DceFrame(_) | Buffer::Payload, .. }))),
                 "unsupported DCE/RPC condition");
         }
         if rule.header.rfb {
-            ensure!(rule.reject.is_none() &&
-                rule.conditions.iter().all(|c| matches!(c, Condition::RfbEvent(_) | Condition::RfbType(_) |
+            ensure!(rule.conditions.iter().all(|c| matches!(c, Condition::RfbEvent(_) | Condition::RfbType(_) |
                     Condition::RfbResult(_) | Condition::Reverse(_) | Condition::Established(_) |
                     Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::RfbName | Buffer::RfbFrame, .. }))),
                 "unsupported RFB condition");
@@ -2571,8 +2558,7 @@ impl Rule {
                 return Err(content::invalid("detect-parse", format!(
                     "rule {} mixes keywords with conflicting directions", rule.sid)))
             }
-            ensure!(rule.reject.is_none() &&
-                rule.conditions.iter().all(|c| match c {
+            ensure!(rule.conditions.iter().all(|c| match c {
                     Condition::Reverse(_) | Condition::Established(_) |
                         Condition::Content(Content { buffer: Buffer::Payload, .. }) => true,
                     Condition::FrameSize(..) => rule.nfs_frame.is_some(),
@@ -2612,21 +2598,18 @@ impl Rule {
                 "unsupported Kerberos condition");
         }
         if rule.header.ldap {
-            ensure!(rule.reject.is_none() &&
-                rule.header.protocols.is_empty() &&
+            ensure!(rule.header.protocols.is_empty() &&
                 rule.conditions.iter().all(|c| matches!(c, Condition::Ldap(_) | Condition::Reverse(_) |
                     Condition::Content(Content { buffer: Buffer::Ldap(_), .. }) | Condition::Established(_))), "unsupported LDAP condition");
         }
         if rule.header.enip {
-            ensure!(rule.reject.is_none() &&
-                rule.header.protocols.is_empty() &&
+            ensure!(rule.header.protocols.is_empty() &&
                 rule.conditions.iter().all(|c| matches!(c, Condition::Enip(_) | Condition::EnipSize(..) |
                     Condition::Content(Content { buffer: Buffer::EnipFrame(_) | Buffer::EnipName(_), .. }) |
                     Condition::Reverse(_) | Condition::Established(_))), "unsupported ENIP condition");
         }
         if rule.header.modbus {
-            ensure!(rule.reject.is_none() &&
-                rule.header.protocols.is_empty() &&
+            ensure!(rule.header.protocols.is_empty() &&
                 rule.conditions.iter().all(|c| matches!(c, Condition::Ldap(_) | Condition::Modbus(_) | Condition::Reverse(_) |
                     Condition::Established(_))), "unsupported Modbus condition");
         }
@@ -2636,14 +2619,13 @@ impl Rule {
                 "unsupported template condition");
         }
         if rule.header.dnp3 {
-            ensure!(rule.dnp3_packet() || (rule.reject.is_none() &&
+            ensure!(rule.dnp3_packet() ||
                 rule.conditions.iter().all(|c| matches!(c, Condition::Dnp3(_) | Condition::Reverse(_) |
-                    Condition::Established(_) | Condition::Content(Content { buffer: Buffer::Dnp3, .. })))),
+                    Condition::Established(_) | Condition::Content(Content { buffer: Buffer::Dnp3, .. }))),
                 "unsupported DNP3 condition");
         }
         if rule.header.imap {
-            ensure!(rule.reject.is_none() &&
-                rule.conditions.iter().all(|c| matches!(c, Condition::ImapEvent(_) | Condition::Reverse(_) |
+            ensure!(rule.conditions.iter().all(|c| matches!(c, Condition::ImapEvent(_) | Condition::Reverse(_) |
                     Condition::FrameSize(..) | Condition::Established(_) | Condition::Content(Content { buffer: Buffer::Imap(_), .. }))),
                 "unsupported IMAP condition");
         }
@@ -2653,19 +2635,16 @@ impl Rule {
                 Condition::Reverse(_) | Condition::Established(_))), "unsupported QUIC condition");
         }
         if rule.header.datagram.is_some() {
-            ensure!(rule.reject.is_none() &&
-                rule.conditions.iter().all(|c| matches!(c, Condition::Datagram(_) | Condition::DatagramAbsent(_) | Condition::Established(_) | Condition::Reverse(_) |
+            ensure!(rule.conditions.iter().all(|c| matches!(c, Condition::Datagram(_) | Condition::DatagramAbsent(_) | Condition::Established(_) | Condition::Reverse(_) |
                     Condition::Content(Content { buffer: Buffer::Datagram(_), .. }))),
                 "unsupported datagram condition");
         }
         if rule.header.dhcp {
-            ensure!(rule.reject.is_none() &&
-                rule.conditions.iter().all(|c| matches!(c, Condition::Dhcp(_) | Condition::Reverse(_))),
+            ensure!(rule.conditions.iter().all(|c| matches!(c, Condition::Dhcp(_) | Condition::Reverse(_))),
                 "unsupported DHCP condition");
         }
         if rule.header.sip {
-            ensure!(rule.reject.is_none() &&
-                rule.conditions.iter().all(|c| matches!(c,
+            ensure!(rule.conditions.iter().all(|c| matches!(c,
                     Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::Sip(_), .. }) |
                     Condition::SipEvent(_) | Condition::Reverse(_) | Condition::Established(_))),
                 "unsupported SIP condition");
@@ -2686,7 +2665,7 @@ impl Rule {
         }
         if rule.inspect_ssh() {
             ensure!(!rule.header.http && !rule.header.tls && (action == Action::Alert ||
-                !rule.ssh_record() || (rule.ssh_frame.is_some() && rule.reject.is_none())), "unsupported SSH record action");
+                !rule.ssh_record() || rule.ssh_frame.is_some()), "unsupported SSH record action");
             let record = rule.ssh_record();
             ensure!(rule.conditions.iter().all(|c| match c {
                 Condition::Content(Content { buffer: Buffer::Ssh(_), .. }) | Condition::SshEvent(_) => !record,
@@ -2699,7 +2678,7 @@ impl Rule {
         if rule.header.tls && !rule.app_payload {
             ensure!(!rule.header.http, "unsupported TLS action modifiers");
             if rule.tls_frame.is_some() {
-                ensure!(rule.reject.is_none() && !rule.tls_store &&
+                ensure!(!rule.tls_store &&
                     rule.script.is_none() && rule.conditions.iter().all(|c| matches!(c,
                         Condition::FrameSize(..) | Condition::Content(Content { buffer: Buffer::Payload, .. }) |
                         Condition::Reverse(_) | Condition::Established(_))), "unsupported TLS frame condition");
@@ -2715,8 +2694,7 @@ impl Rule {
                 Condition::Reverse(_) | Condition::Established(_))), "unsupported TLS condition");
         }
         if rule.header.smb && !rule.header.dcerpc && !rule.app_payload {
-            ensure!(rule.reject.is_none() &&
-                rule.conditions.iter().all(|c| matches!(c,
+            ensure!(rule.conditions.iter().all(|c| matches!(c,
                     Condition::FrameSize(..) | Condition::Reverse(_) | Condition::Established(_) | Condition::FileSize(..) |
                     Condition::Content(Content { buffer: Buffer::Smb(_) | Buffer::FileMagic, .. })) ||
                     ((analysis || rule.magic_file.is_some()) && matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))), "unsupported SMB condition");
@@ -3072,6 +3050,7 @@ impl Rule {
                                      counts: &mut crate::driver::Stats, decision: Decision) -> bool {
         let action = decision.action(self.action);
         let whole = self.scope.unwrap_or(!self.protocol_hostbits());
+        if action == Action::Drop { flow.record_reject(self.reject); }
         match action {
             Action::Drop if counts.ips => {
                 let candidate = crate::flow::TransactionAction { action, rank: self.rank, tx,
@@ -3166,6 +3145,7 @@ impl Rule {
         if decision == crate::threshold::Decision::Skip { return false }
         self.vars.apply(&mut flow.vars);
         let action = decision.action(self.action);
+        if action == Action::Drop { flow.record_reject(self.reject); }
         if self.packet_app.is_some() || self.protocol_only() || self.tls_packet() {
             // Synthetic stream packets use the same scope as a wire
             // match, even when they are the first to select a protocol.
