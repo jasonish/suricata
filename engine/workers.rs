@@ -100,7 +100,7 @@ pub struct Reassembled {
 
 pub enum Job {
     Frame { time: DateTime<Utc>, number: u64, bytes: Frame, reassembled: Option<Box<Reassembled>>, validate: bool, ingress: crate::decoder_events::Ingress, interface: Option<Arc<crate::source::Interface>>, verdict: crate::verdict::Pending },
-    Clock(PacketTime),
+    Clock(PacketTime, Option<u32>),
     Link(u32),
     Fence(SyncSender<u64>),
     Sample(SyncSender<Stats>),
@@ -354,7 +354,7 @@ impl Coordinator<'_> {
         if tick {
             let now = Utc::now();
             self.transfers.flush(&self.queues, now.timestamp())?;
-            for q in &self.queues { send(q, Job::Clock(now.into()))?; }
+            for q in &self.queues { send(q, Job::Clock(now.into(), None))?; }
             self.next_tick = std::time::Instant::now() + std::time::Duration::from_secs(1);
         }
         let due = check && self.schedule.due();
@@ -465,7 +465,8 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
             }
             coordinator.transfers.flush(queues, time.timestamp())?;
             let current = times.minimum(stamp, std::time::Instant::now());
-            for q in &coordinator.queues { send(q, Job::Clock(current))?; }
+            let pressure = policy.manager_pressure();
+            for q in &coordinator.queues { send(q, Job::Clock(current, Some(pressure)))?; }
         }
         last = Some(time);
         fragments.tick(time);
@@ -622,7 +623,8 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
         let current = if live { Utc::now().into() } else {
             times.minimum(PacketTime { time: end, carry: last_carry }, std::time::Instant::now())
         };
-        for q in &coordinator.queues { send(q, Job::Clock(current))?; }
+        let pressure = (!live).then(|| policy.manager_pressure());
+        for q in &coordinator.queues { send(q, Job::Clock(current, pressure))?; }
     }
     capture.sample(&mut counts.capture);
     counts.checksum_failures = sample.failures();
@@ -888,6 +890,20 @@ mod tests {
         assert_eq!(total.link.nested_ethernet, 4);
         assert_eq!(total.dhcp_tx, 4);
         assert_eq!(total.app_error_drops, 4);
+    }
+
+    #[test]
+    fn offline_manager_sees_the_same_pressure_before_all_workers_start() {
+        let policy = Policy::from_config(&Default::default()).unwrap();
+        let initial = policy.manager_pressure();
+        assert!(initial > 10 && initial < 50);
+        let mut first = crate::flow::Table::worker(policy.partition(0, 4));
+        first.usage();
+        assert_eq!(policy.manager_pressure(), initial);
+        let half = policy.reassembly_memory.claim(policy.reassembly_memory.limit() / 2).unwrap();
+        assert_eq!(policy.manager_pressure(), 50);
+        drop(half);
+        assert_eq!(policy.manager_pressure(), initial);
     }
 
     #[test]

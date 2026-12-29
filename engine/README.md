@@ -2783,16 +2783,20 @@ does its initial rule load synchronously.
 flow.managers and flow.recyclers each default to one thread. The valid
 range is 1 through 1,024. Capture startup checks the values. The FM threads
 select batches of up to 256 expired entries from the full and compact
-indexes during pressure or a global sweep. In single-worker file replay
-they instead select the occupied rows in the scheduled fraction of the
-hash. Each manager has its own cursor. The worker checks both indexes
-in row order and retains ownership of streams and parser data. The first
+indexes during pressure or a global sweep. In file replay they select
+the occupied rows in the scheduled fraction of the hash. Each manager
+has its own cursor. The worker checks both indexes in row order and
+retains ownership of streams and parser data. In single mode the first
 scan is spread over up to 64 packets, or 1,024 for a table of compact
 datagrams. After startup the polling intervals are 256 and 1,024 packets
 respectively, limited by max-pending-packets. The walk accelerates under
 pressure and finishes outstanding startup work at EOF.
-AutoFP uses clock barriers from the dispatcher, including at shutdown.
-The reference polls on a wall-clock timer. Even with --no-random, a
+In offline AutoFP the dispatcher sends a shared memory pressure sample
+on each clock update, including the final one. The sample includes the
+preallocated flow table before every worker has started. Managers run
+one work unit per due update even after a large jump in packet time.
+Other rows remain eligible for packet lookup or a later manager pass.
+Live clock updates continue to sweep deadlines directly. The reference polls on a wall-clock timer. Even with --no-random, a
 different poll can change the timeout reason or the packet logging a flow.
 
 During shutdown the worker handles pending TCP inspections first.

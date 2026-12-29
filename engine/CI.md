@@ -42,7 +42,7 @@ the current job matrix. Check the platform results and limitations in
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the seventeen cases in
+`engine/verify.sh --compare` first replays the eighteen cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. They need the SV tunnel capture,
 configuration and rules. Run from the repository root.
@@ -68,6 +68,9 @@ while retaining timezone and precision. Ordinary packet times, alerts,
 verdicts and transaction contents remain exact. Counter hashes cover
 decoder packet and byte totals, alert count, application and IPS trees
 when stats are enabled. The tunnel fixture has no stats logger.
+The AutoFP clock test holds two bursts in separate seconds and fixes
+the flow hash seed. It compares the exact set of 44 timed out flows
+among 400, alongside every alert and shutdown record.
 
 To review an intentional reference or fixture change, generate a **new**
 file from the separately built C reference and inspect the diff. The

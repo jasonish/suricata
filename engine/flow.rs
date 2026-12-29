@@ -922,6 +922,16 @@ impl Policy {
     #[cfg(unix)]
     pub(crate) fn flow_initial(&self) -> usize { self.capacity.initial() }
 
+    // Sample once per dispatch clock. All owners walk the same hash
+    // range, even before each has published its first reservation.
+    pub(crate) fn manager_pressure(&self) -> u32 {
+        let mut memory = crate::driver::Memory::default();
+        memory.include(self.flow_memory.used().max(self.capacity.initial()), self.flow_memory.limit());
+        memory.include(self.reassembly_memory.used(), self.reassembly_memory.limit());
+        memory.include(self.stream_memory.used(), self.stream_memory.limit());
+        memory.pressure
+    }
+
     pub fn flow_cap(&self) -> usize { self.current_capacity().bytes }
 
     pub fn partition(&self, i: usize, n: usize) -> Self {

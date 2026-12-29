@@ -17,6 +17,7 @@ from check_detection_sessions import udp_capture, udp_profiles, udp_rules
 from check_frames import CONFIG as FRAME_CONFIG
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
 from check_reassembly import setup
+from check_workers import fixture as worker_capture
 
 
 BASELINE = Path(__file__).with_name("regressions.json")
@@ -94,6 +95,25 @@ def fixtures(root, sv):
         if name == "sip-parser":
             yield "sip-shared-port", ["-k", "none", "--set", "app-layer.protocols.ntp.detection-ports.dp=5060"]
 
+    # A large jump in packet time schedules one additional manager
+    # slice. A full sweep would expire 200 flows instead of 44.
+    worker_capture(root / "test.pcap", batches=2, burst=True)
+    (root / "test.rules").write_text("alert udp any any -> any 9000 (dsize:1; sid:1;)\n")
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert,flow,stats]
+""")
+    yield "autofp-clock-jump", [
+        "--runmode", "autofp", "-k", "none", "--no-random",
+        "--set", "threading.set-cpu-affinity=yes",
+        "--set", "threading.cpu-affinity.worker-cpu-set.threads=4",
+        "--set", "max-pending-packets=64", "--set", "flow-timeouts.udp.established=10",
+    ]
+
 
 def canonical(value):
     # summarize returns counters keyed by digests and by pairs of
@@ -133,7 +153,8 @@ def inputs(root, options):
 def replay(binary, root, options, label):
     output = root / label
     output.mkdir()
-    argv = [binary.resolve(), "--runmode", "single", "-c", "test.yaml", "-r", "test.pcap",
+    default_mode = [] if "--runmode" in options else ["--runmode", "single"]
+    argv = [binary.resolve(), *default_mode, "-c", "test.yaml", "-r", "test.pcap",
             "-S", "test.rules", "-l", output, *options]
     proc = subprocess.run(argv, cwd=root, capture_output=True, timeout=30,
                           env={**os.environ, "TZ": "UTC", "LC_ALL": "C"})

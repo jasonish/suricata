@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 
-def fixture(path, tcp=False, batches=1, hosts=200, udp_padding=0):
+def fixture(path, tcp=False, batches=1, hosts=200, udp_padding=0, *, burst=False):
     # Interleave both directions of enough UDP conversations to fill the queues.
     size = 40 if tcp else 29 + udp_padding
     with path.open("wb") as stream:
@@ -27,7 +27,10 @@ def fixture(path, tcp=False, batches=1, hosts=200, udp_padding=0):
                 ip = struct.pack(">BBHHHBBHII", 0x45, 0, size, 0, 0, 64, 6 if tcp else 17, 0, a[0], b[0])
                 udp = struct.pack(">HHHHB", a[1], b[1], 9 + udp_padding, 0, seq) + bytes(udp_padding)
                 segment = struct.pack(">HHIIHHHH", a[1], b[1], 1, 0, 0x5002, 1024, 0, 0)
-                stream.write(struct.pack(">IIII", 100 + offset + seq, host, size, size) + ip + (segment if tcp else udp))
+                # Pack a batch into one clock interval when measuring a
+                # single manager step. Preserve the order of every frame.
+                sec, usec = (0, seq * hosts + host) if burst else (seq, host)
+                stream.write(struct.pack(">IIII", 100 + offset + sec, usec, size, size) + ip + (segment if tcp else udp))
 
 
 def replay(root, capture, mode, rules, checksum='none'):

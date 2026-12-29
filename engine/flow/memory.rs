@@ -77,7 +77,6 @@ impl Capacity {
         (self.hash / EXPANDED / 2).min(512)
     }
 
-    #[cfg(unix)]
     pub(super) fn initial(self) -> usize { self.hash + self.prealloc * self.slot }
 
     pub(super) fn rows(self) -> usize { self.hash / BUCKET }

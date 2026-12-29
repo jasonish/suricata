@@ -1,5 +1,16 @@
 {
   "cases": {
+    "autofp-clock-jump": {
+      "counters": "d02da7b9fd3d95bd2f37122492ebca2ecf70a58087b65306c0f75174f137f954",
+      "counts": {
+        "alert": 1600,
+        "flow": 400
+      },
+      "events": "e9fca0855d0852daae65a3669f8b2704ff4810bf861ee4b91205ae3581e72ee1",
+      "inputs": "28d07aae44a083d6d4dfa3ca6834b672ab3bc1d7e0d1a330e92f65c48cc9e33b",
+      "links": "475f0538120bc5835db85b0e09ccbfbf9ac7d70b333e6fd7d9b6aa0068836704",
+      "order": "d65ff3991dea84c55014af3fb1ed9a77c476ba6658eddd860553daeaae474745"
+    },
     "dns-dcerpc-reversed": {
       "counters": "57c552276c3f60aaed97a5b82e464b4d64dcdae599f4bb3604d16dd38235cfb3",
       "counts": {
