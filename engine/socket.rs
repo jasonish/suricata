@@ -14,7 +14,49 @@ mod memcap;
 mod tenant;
 pub(crate) use tenant::Tenants;
 
-type Lookup<'a> = &'a dyn Fn(u64) -> Option<Value>;
+pub(crate) enum Query<'a> {
+    Flow(u64),
+    Interface(&'a str),
+}
+
+type Lookup<'a> = &'a mut dyn FnMut(Query<'_>) -> Option<Value>;
+
+// iface-stat reads the live device even before the first periodic report.
+// Keep these requests independent of dump-counters and its publish schedule.
+#[derive(Default)]
+pub(crate) struct InterfaceStats {
+    packets: u64,
+    dropped: u64,
+    invalid: u64,
+    bypassed: u64,
+}
+
+impl InterfaceStats {
+    pub(crate) fn read(counts: &crate::driver::Stats, iface: &str) -> Self {
+        let mut values = Self::default();
+        for c in counts.capture.iter().filter(|c| c.name.as_deref() == Some(iface)) {
+            values.packets += if c.packet { c.received } else { c.packets };
+            values.dropped += c.dropped;
+        }
+        if let Some(device) = counts.devices.get(iface) {
+            values.invalid = device.invalid;
+            values.bypassed = device.bypassed;
+        }
+        values
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.packets += other.packets;
+        self.dropped += other.dropped;
+        self.invalid += other.invalid;
+        self.bypassed += other.bypassed;
+    }
+
+    pub(crate) fn json(self) -> Value {
+        json!({"pkts": self.packets, "invalid-checksums": self.invalid,
+            "drop": self.dropped, "bypassed": self.bypassed})
+    }
+}
 
 const COMMANDS: &[&str] = &["shutdown", "command-list", "help", "version", "uptime",
     "running-mode", "capture-mode", "conf-get", "dump-counters", "reload-rules",
@@ -224,7 +266,7 @@ impl Server {
             }
             "get-flow-stats-by-id" => {
                 let id = args["flow_id"].as_i64().context("flow_id is not an integer")?;
-                lookup(id as u64).context("Not found")?
+                lookup(Query::Flow(id as u64)).context("Not found")?
             }
             "dataset-dump" => {
                 crate::rules::save_loaded_datasets(control.rules.iter(), &control.reports, control.no_random)?;
@@ -261,21 +303,7 @@ impl Server {
             "iface-stat" => {
                 let iface = args["iface"].as_str().context("Iface is not a string")?;
                 ensure!(self.interfaces.iter().any(|s| s == iface), "Iface does not exist");
-                let mut received = 0;
-                let mut dropped = 0;
-                let mut invalid = 0;
-                let mut bypassed = 0;
-                if let Some(counters) = self.counters.as_deref() {
-                    for c in counters.capture.iter().filter(|c| c.name.as_deref() == Some(iface)) {
-                        received += if c.packet { c.received } else { c.packets };
-                        dropped += c.dropped;
-                    }
-                    if let Some(device) = counters.devices.get(iface) {
-                        invalid = device.invalid;
-                        bypassed = device.bypassed;
-                    }
-                }
-                json!({"pkts": received, "invalid-checksums": invalid, "drop": dropped, "bypassed": bypassed})
+                lookup(Query::Interface(iface)).context("Interface counters unavailable")?
             }
             "version" => json!(env!("CARGO_PKG_VERSION")),
             "uptime" => json!(self.started.elapsed().as_secs()),
@@ -396,7 +424,7 @@ pub fn run(control: &mut Control, config: &BTreeMap<String, String>, verify: boo
     if let Some(binding) = placement.assign(crate::affinity::WORKER, None) { binding.apply(); }
     let mut prepared = Some(initial);
     println!("Engine started");
-    while control.running()? && poll(control, &|_| None)? {
+    while control.running()? && poll(control, &mut |_| None)? {
         let server = control.server.as_mut().unwrap();
         let Some(request) = server.jobs.pop_front() else {
             std::thread::sleep(Duration::from_millis(5));

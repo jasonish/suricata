@@ -98,6 +98,8 @@ pub enum Job {
     Sample(SyncSender<Stats>),
     #[cfg(unix)]
     Lookup(u64, mpsc::Sender<serde_json::Value>),
+    #[cfg(unix)]
+    Interface(Arc<str>, mpsc::Sender<crate::socket::InterfaceStats>),
     Rules(Arc<crate::rules::Compiled>),
 }
 
@@ -260,6 +262,21 @@ impl Coordinator<'_> {
         rx.recv().ok()
     }
 
+    #[cfg(unix)]
+    fn interface(&self, counts: &Stats, iface: &str) -> Option<serde_json::Value> {
+        let mut total = crate::socket::InterfaceStats::read(counts, iface);
+        let name: Arc<str> = Arc::from(iface);
+        let (tx, rx) = mpsc::channel();
+        for queue in &self.queues {
+            queue.send(Job::Interface(Arc::clone(&name), tx.clone())).ok()?;
+        }
+        drop(tx);
+        for _ in &self.queues {
+            total.merge(rx.recv().ok()?);
+        }
+        Some(total.json())
+    }
+
     fn collect(&self, total: &mut Stats, part: Stats, threads: bool) {
         if self.direct {
             total.packets += part.packets;
@@ -307,12 +324,18 @@ impl Coordinator<'_> {
     }
 
     fn poll(&mut self, control: &mut Control, output: &mut Outputs, counts: &mut Stats,
-            last: Option<DateTime<Utc>>, refresh: impl FnOnce(&mut Stats),
+            last: Option<DateTime<Utc>>, mut refresh: impl FnMut(&mut Stats),
             fragments: Option<&crate::fragment::Counters>) -> Result<bool> {
         if !control.running()? { return Ok(false) }
         let check = self.live || self.file_alerts.is_some() || counts.packets.is_multiple_of(64);
         #[cfg(unix)]
-        if check && !crate::socket::poll(control, &|id| self.lookup_id(id))? { return Ok(false) }
+        if check && !crate::socket::poll(control, &mut |query| match query {
+            crate::socket::Query::Flow(id) => self.lookup_id(id),
+            crate::socket::Query::Interface(iface) => {
+                refresh(counts);
+                self.interface(counts, iface)
+            }
+        })? { return Ok(false) }
         if !Arc::ptr_eq(&self.rules, &control.rules) {
             // Control validates the replacement before publishing it.
             // The queue order is also each worker's reload order.

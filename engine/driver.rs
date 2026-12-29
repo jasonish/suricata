@@ -1944,7 +1944,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         if !control.running()? { break }
         #[cfg(unix)]
         if (live || series || counts.packets.is_multiple_of(64)) &&
-                !crate::socket::poll(control, &|id| flows.lookup_id(id))? { break }
+                !crate::socket::poll(control, &mut |query| match query {
+                    crate::socket::Query::Flow(id) => flows.lookup_id(id),
+                    crate::socket::Query::Interface(iface) => {
+                        capture.sample(&mut counts.capture);
+                        Some(crate::socket::InterfaceStats::read(&counts, iface).json())
+                    }
+                })? { break }
         if !worker && (live || series || received % 64 == 0) && schedule.due() {
             capture.sample(&mut counts.capture);
             let mut current = snapshot(&counts, received, &flows, &replay, &fragments, control);
@@ -1993,6 +1999,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             #[cfg(unix)]
             Input::Job(crate::workers::Job::Lookup(id, reply)) => {
                 if let Some(stats) = flows.lookup_id(id) { let _ = reply.send(stats); }
+                continue
+            }
+            #[cfg(unix)]
+            Input::Job(crate::workers::Job::Interface(iface, reply)) => {
+                capture.sample(&mut counts.capture);
+                let _ = reply.send(crate::socket::InterfaceStats::read(&counts, &iface));
                 continue
             }
             Input::Job(crate::workers::Job::Fence(reply)) => {

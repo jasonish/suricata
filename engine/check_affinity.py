@@ -163,6 +163,57 @@ unix-command:
         print(binary, mode, backend, "matched 24 request/reply flows, periodic stats, idle expiry and socket shutdown", flush=True)
 
 
+def before_report(binary, client, out, mode):
+    """The live-device counters are readable before the first stats interval."""
+    out.mkdir()
+    control = out / "ctl"
+    config = out / "check.yaml"
+    config.write_text(Path("engine/suricata.yaml").read_text() + f"""
+stats:
+  enabled: yes
+  interval: 60
+pcap:
+  - interface: lo
+    threads: 1
+    promisc: no
+unix-command:
+  enabled: yes
+  filename: {control}
+""")
+    rules = out / "test.rules"
+    rules.write_text("alert udp any any -> any any (dsize:>0; sid:17;)\n")
+    args = [binary, "-c", config, "-l", out, "--runmode", mode, "--pcap=lo",
+            "--set", "threading.detect-thread-ratio=0.2", "-S", rules, "-k", "none",
+            "udp", "port", "42551"]
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock, (out / "log").open("w") as log:
+        sock.bind(("127.0.0.1", 42551))
+        proc = subprocess.Popen(args, stdout=log, stderr=log)
+        try:
+            wait_for(proc, out / "log", "Engine started")
+            sock.sendto(b"query", sock.getsockname())
+            deadline = time.monotonic() + 5
+            while True:
+                result = subprocess.check_output([client, control, "-c", "iface-stat lo"], timeout=6)
+                reply = json.loads(result)
+                assert reply["return"] == "OK", reply
+                counters = reply["message"]
+                if counters["pkts"] or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+            assert counters["pkts"] == 1 and counters["drop"] == 0, counters
+            assert '"event_type":"stats"' not in (out / "eve.json").read_text()
+            proc.terminate()
+            assert proc.wait(timeout=5) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    events = list(map(json.loads, (out / "eve.json").read_text().splitlines()))
+    assert sum(e["event_type"] == "alert" for e in events) == 1
+    assert events[-1]["stats"]["decoder"]["pkts"] == 1
+    print(binary, mode, "iface-stat before first report verified", flush=True)
+
+
 def main():
     if [name for _, name in socket.if_nameindex()] != ["lo"]:
         raise SystemExit("Run in a private network namespace with only loopback")
@@ -170,6 +221,9 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="affinity.", dir="target")).resolve()
     print(root, flush=True)
     programs = Path(os.environ.get("SURICATA_BIN_DIR", "target/debug"))
+    for mode in ("single", "autofp", "workers"):
+        for i, binary in enumerate([programs / "suricata", *map(Path, sys.argv[1:])]):
+            before_report(binary, programs / "suricatasc", root / f"early-{mode}-{i}", mode)
     for mode, backend in [("workers", "pcap"), ("workers", "af-packet"), ("autofp", "pcap"), ("autofp", "af-packet")]:
         label = f"{mode}-{backend}"
         check(programs / "suricata", programs / "suricatasc", root / label, mode, backend, False)
