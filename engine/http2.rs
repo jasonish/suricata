@@ -245,7 +245,9 @@ struct Events {
 
 impl Events {
     fn insert(&mut self, name: &'static str) {
-        if name == "too_many_frames" || !self.contains(name) {
+        if self.names.len() == usize::from(u8::MAX) { return }
+        if matches!(name, "too_many_frames" | "invalid_header" | "reassembly_limit_reached") ||
+                !self.contains(name) {
             self.names.push(name);
         }
     }
@@ -309,13 +311,6 @@ impl Side {
     fn validate_headers(&mut self, dir: usize, retain: bool) {
         let mut seen = BTreeMap::new();
         for block in &self.headers {
-            if let Block::Error(status) = block {
-                self.events.insert("invalid_header");
-                if *status == wire::HTTP2HeaderDecodeStatus::HTTP2HeaderDecodeIntegerOverflow {
-                    self.events.insert("header_integer_overflow");
-                }
-                continue;
-            }
             let key = block.name();
             let value = block.value();
             if key.is_empty() { continue }
@@ -680,6 +675,7 @@ impl State {
         let mut stream = header.stream_id;
         let mut end = header.flags & 1 != 0;
         let mut blocks = Vec::new();
+        let mut reassembly_full = false;
         let mut priority = None;
         let mut issues = BTreeSet::new();
         let bad_length = match header.ftype {
@@ -697,7 +693,6 @@ impl State {
         if header.ftype == 1 {
             let (bytes, info) = wire::get_frame_headers_hpack(data, header.flags).ok()?;
             priority = info.priority.map(|p| p.weight);
-            if bytes.len() > self.limits.reassembly { return None }
             if header.flags & 4 == 0 {
                 decoder.fragment = Some((stream, end, bytes.to_vec()));
                 end = false;
@@ -707,19 +702,31 @@ impl State {
                 blocks = parsed.blocks;
             }
         } else if header.ftype == 9 {
-            if let Some((id, eos, bytes)) = decoder.fragment.as_mut() {
-                if *id != stream || bytes.len() + data.len() > self.limits.reassembly { return None }
-                bytes.extend_from_slice(data);
-                // Each CONTINUATION occupies one frame slot. Only the last
-                // one delivers the accumulated header block.
+            // Only bytes appended by CONTINUATION are subject to this
+            // limit. Keep the initial HEADERS fragment intact and parse
+            // the retained prefix at END_HEADERS, even when it is full.
+            end = false;
+            let mut input = Some(data);
+            let mut completed = None;
+            if let Some((_, _, bytes)) = decoder.fragment.as_mut().filter(|(id, ..)| *id == stream) {
+                let room = self.limits.reassembly.saturating_sub(bytes.len());
+                reassembly_full = room != 0 && data.len() >= room;
+                bytes.extend_from_slice(&data[..room.min(data.len())]);
+                // Each CONTINUATION occupies one frame slot.
                 if header.flags & 4 != 0 {
-                    end = *eos;
-                    let (rest, parsed) = wire::http2_parse_frame_continuation(bytes, &mut decoder.table, self.limits.headers).ok()?;
-                    if !rest.is_empty() { issues.insert("extra_header_data"); }
-                    blocks = parsed.blocks;
-                    decoder.fragment = None;
-                } else { end = false; }
+                    completed = decoder.fragment.take();
+                }
+                input = completed.as_ref().map(|(_, _, bytes)| bytes.as_slice());
             } else { issues.insert("continuation_without_headers"); }
+            if let Some(bytes) = input {
+                match wire::http2_parse_frame_continuation(bytes, &mut decoder.table, self.limits.headers) {
+                    Ok((_, parsed)) => {
+                        end = completed.is_some_and(|(_, eos, _)| eos);
+                        blocks = parsed.blocks;
+                    }
+                    Err(_) => { issues.insert("invalid_frame_data"); }
+                }
+            }
         } else if header.ftype == 5 {
             let (_, promise) = wire::http2_parse_frame_push_promise(data, header.flags, &mut decoder.table, self.limits.headers).ok()?;
             stream = promise.stream_id;
@@ -765,6 +772,11 @@ impl State {
         let current = &mut tx.sides[dir];
         for issue in issues { current.events.insert(issue); }
         if current.progress >= 3 && header.ftype == 1 { current.events.insert("stream_id_reuse"); }
+        // HPACK reports each failed index in this block, including
+        // entries that the transaction header limit will discard.
+        for block in &blocks {
+            if matches!(block, Block::Error(_)) { current.events.insert("invalid_header"); }
+        }
         if decoder.table.overflow == 2 {
             current.events.insert("header_table_overflow");
             decoder.table.overflow = 3;
@@ -803,16 +815,10 @@ impl State {
                 // Bound expansion before rebuilding contiguous inspection data.
                 let mut repeated = repeated::HTTP2RepeatedHeaders::default();
                 for block in &current.headers { repeated.add(block); }
-                let mut size = current.headers.iter().map(|b| b.name().len() + b.value().len()).sum::<usize>();
                 for block in blocks.into_iter().take(available) {
                     if repeated.add(&block) && repeated.over_limit() {
                         current.events.insert("too_long_repeated_headers");
                         continue;
-                    }
-                    size += block.name().len() + block.value().len();
-                    if size > self.limits.reassembly {
-                        current.events.insert("reassembly_limit_reached");
-                        break;
                     }
                     current.headers.push(block);
                 }
@@ -864,6 +870,7 @@ impl State {
             8 if retain => current.frames.last_mut()?.window = Some(wire::http2_parse_frame_windowupdate(data).ok()?.1.sizeinc),
             _ => {}
         }
+        if reassembly_full { current.events.insert("reassembly_limit_reached"); }
         if !retain && header.ftype != 0 { current.events.insert("too_many_frames"); }
         current.events.names.truncate(remaining);
         if end && matches!(header.ftype, 0 | 1 | 5 | 9) {
@@ -1778,10 +1785,10 @@ impl Transaction {
         let mut http = json!({"version": "2", "http2": {"stream_id": self.stream}});
         for (key, side) in ["request", "response"].into_iter().zip(&self.sides) {
             if side.has_headers() {
-                http[format!("{key}_headers")] = json!(side.headers.iter().filter_map(|h| match h {
-                    Block::SizeUpdate(size) => Some(json!({"table_size_update": size})),
-                    Block::Value(_) => Some(json!({"name": String::from_utf8_lossy(h.name()), "value": String::from_utf8_lossy(h.value())})),
-                    Block::Error(_) => None,
+                http[format!("{key}_headers")] = json!(side.headers.iter().map(|h| match h {
+                    Block::SizeUpdate(size) => json!({"table_size_update": size}),
+                    Block::Value(_) => json!({"name": String::from_utf8_lossy(h.name()), "value": String::from_utf8_lossy(h.value())}),
+                    Block::Error(status) => json!({"error": status.to_string()}),
                 }).collect::<Vec<_>>());
             }
             if !side.settings.is_empty() {
@@ -2032,6 +2039,44 @@ mod tests {
         assert!(side.file_closed());
         assert_eq!(side.events.names, ["too_many_frames", "too_many_frames"]);
         assert!(Test::parse("app-layer-event", "http2.too_many_frames").unwrap().inspect(side, false));
+    }
+
+    #[test]
+    fn continuation_budget_counts_encoded_bytes_and_signals_exact_fill() {
+        for (limit, fields, full) in [(0, 1, false), (1, 1, false), (2, 2, true),
+                                      (3, 3, true), (4, 3, false)] {
+            let mut state = State::default();
+            state.limits.reassembly = limit;
+            frame(&mut state, 1, 1, 1, b"\x82");
+            frame(&mut state, 1, 9, 0, b"\x84");
+            frame(&mut state, 1, 9, 4, b"\x86");
+            let side = &state.transactions[&0].sides[0];
+            assert_eq!(side.headers.len(), fields);
+            assert_eq!(side.progress, 3);
+            assert_eq!(side.events.names.len(), usize::from(full));
+            assert_eq!(side.events.contains("reassembly_limit_reached"), full);
+            assert!(state.decoders[0].fragment.is_none());
+            frame(&mut state, 3, 1, 5, b"\x82\x84\x86");
+            let next = &state.transactions[&1].sides[0];
+            assert_eq!(next.headers.len(), 3);
+            assert!(next.events.is_empty());
+        }
+    }
+
+    #[test]
+    fn table_errors_preserve_header_positions_and_event_multiplicity() {
+        let mut state = State::default();
+        state.limits.headers = 3;
+        // Index 62 is absent from the empty dynamic table.
+        frame(&mut state, 1, 1, 4, b"\xbe\x84\xbe\xbe");
+        let tx = &state.transactions[&0];
+        assert_eq!(tx.sides[0].events.names,
+            ["invalid_header", "invalid_header", "invalid_header", "too_many_headers"]);
+        let headers = tx.metadata()["request_headers"].clone();
+        assert_eq!(headers.as_array().unwrap().len(), 3);
+        assert_eq!(headers[0]["error"], "HTTP2HeaderDecodeNotIndexed");
+        assert_eq!(headers[1]["name"], ":path");
+        assert_eq!(headers[2], headers[0]);
     }
 
     #[test]
