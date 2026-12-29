@@ -1283,6 +1283,23 @@ impl Inspection {
         self.http_history.swap(0, 1);
     }
 
+    // An application buffer can be ready before the next raw chunk.
+    // Borrow the current window without consuming it for other rules.
+    pub(crate) fn transaction_ready(&self, dir: usize) -> bool {
+        self.triggered[dir] || self.wire_ready || self.inline
+    }
+
+    pub(crate) fn transaction_data(&self, dir: usize) -> &[u8] {
+        let side = &self.sides[dir];
+        let end = side.stream.available(side.ack);
+        let data = &side.stream.bytes[..end];
+        if !self.inline { return data }
+        let right = side.inline_end.unwrap_or(end).min(end);
+        let view = RawView { data, base: side.base, new: side.scanned.min(right)..right,
+            inline: true, chunk: side.chunk };
+        &data[view.inline_range()]
+    }
+
     pub(crate) fn inspected(&self, dir: usize) -> usize {
         let side = &self.sides[dir];
         if self.inline { side.raw_progress } else { side.base + side.scanned }
@@ -1505,6 +1522,9 @@ impl Inspection {
                     crate::websocket::drain(flow, dir, counts);
                     flow.packet_guess.get_or_insert_with(Default::default);
                     flow.prepare_packet_guess(dir, true, true);
+                }
+                if !flow.session.disable_raw && self.pending(dir) {
+                    rules.match_transaction_payload(flow, dir, self.transaction_data(dir));
                 }
                 self.inspect(flow, dir, None, rules, counts, output, None)?;
                 if dir == 0 && flow.nfs.is_some() && self.pending(1) {

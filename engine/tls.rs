@@ -1373,8 +1373,22 @@ impl State {
                 if !hook_update && rule.plain_hook() { continue }
                 if self.sides[dir].random.is_none() && !peer_random && rule.tls_random_buffer() { continue }
                 let key = (index, if rule.per_side_tls() { dir } else { 0 });
+                let payload = if rule.payload_prefilter() {
+                    let matched = self.payload_hits[dir].remove(&index);
+                    !flow.skip_payload && if self.inline {
+                        hook_update && flow.raw.as_ref().is_some_and(|raw|
+                            rule.matches_tls_payload(raw.transaction_data(dir)))
+                    } else {
+                        matched
+                    }
+                } else {
+                    self.payload_hits[dir].contains(&index)
+                };
+                if rule.negated_payload() && !payload && hook_update && rule.matches_tls(flow, self, dir, true) {
+                    self.alerted.insert(key);
+                }
                 if !self.alerted.contains(&key) && rule.tls_quic_candidate(rules.rules, flow) &&
-                        rule.matches_tls(flow, self, dir, self.payload_hits[dir].contains(&index)) {
+                        rule.matches_tls(flow, self, dir, payload) {
                     if !self.bits.allows(rule) {
                         if rule.missed_bit_hook(progress) { self.alerted.insert(key); }
                         continue
@@ -1383,7 +1397,8 @@ impl State {
                     let (src, dst) = if dir == 0 { (flow.src, flow.dst) } else { (flow.dst, flow.src) };
                     if !hosts.evaluate_ips(&rule.hosts, src, dst, flow.end.timestamp_micros()) { continue }
                     self.bits.record(rule);
-                    if !rule.plain_hook() || rule.hook() != Some(progress) || progress == Phase::Finished as usize {
+                    if !rule.payload_prefilter() && (!rule.plain_hook() || rule.hook() != Some(progress) ||
+                            progress == Phase::Finished as usize) {
                         self.alerted.insert(key);
                     }
                     let decision = rule.application_decision(flow, dir == 1, counts);

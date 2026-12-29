@@ -1,0 +1,162 @@
+//! Raw contents paired with an application buffer. They constrain the
+//! transaction, without becoming a separate packet or stream signature.
+use super::{prefilter, Buffer, ByteValues, Condition, Content, Protocol, Rule};
+use crate::flow::Flow;
+
+#[derive(Default, PartialEq)]
+enum Pattern {
+    #[default]
+    None,
+    Positive,
+    Negated,
+}
+
+#[derive(Default)]
+pub(super) struct Payload {
+    tests: Box<[Content]>,
+    pattern: Pattern,
+}
+
+fn payload(condition: &Condition) -> bool {
+    matches!(condition, Condition::Content(Content { buffer: Buffer::Payload, .. }))
+}
+
+fn transaction_field(condition: &Condition) -> bool {
+    let Condition::Content(content) = condition else { return false };
+    match content.buffer {
+        // File selectors inspect the raw SMTP headers with the file.
+        Buffer::Email("file.data" | "file.name" | "file.ext") => false,
+        Buffer::Mqtt(_) | Buffer::RfbName | Buffer::Datagram(_) | Buffer::Sip(_) |
+        Buffer::Imap(_) | Buffer::Ftp(_) | Buffer::Ssh(_) | Buffer::Websocket(_) |
+        Buffer::Ldap(_) | Buffer::EnipName(_) | Buffer::Dnp3 | Buffer::Smb(_) |
+        Buffer::Quic(_) | Buffer::Email(_) => true,
+        _ => false,
+    }
+}
+
+impl Rule {
+    pub(super) fn prepare_payload(&mut self, analysis: bool) -> Vec<usize> {
+        let mut positions = Vec::new();
+        if self.frame_rule || self.header.transfer || self.tls_frame.is_some() ||
+                !self.conditions.iter().any(payload) { return positions }
+        let split = self.header.http_version == Some(2) ||
+            self.conditions.iter().any(transaction_field);
+        if !split && !self.header.tls { return positions }
+
+        // Choose the fast pattern with all lists visible. TLS already
+        // supplies its own payload list from the record decoder.
+        if let Some(pattern) = prefilter::pattern(self).filter(|c| matches!(c.buffer, Buffer::Payload)) {
+            self.payload.pattern = if pattern.negative { Pattern::Negated } else { Pattern::Positive };
+        }
+        if split {
+            let mut index = 0;
+            self.payload.tests = self.conditions.extract_if(.., |condition| {
+                let take = payload(condition);
+                if take && analysis { positions.push(index); }
+                index += 1;
+                take
+            }).map(|c| match c { Condition::Content(content) => content, _ => unreachable!() }).collect();
+        }
+        positions
+    }
+
+    // Analysis runs the same validators as detection. Its reports and
+    // pattern lists still walk the signature in declaration order.
+    pub(super) fn restore_payload(&mut self, positions: Vec<usize>) {
+        for (index, content) in positions.into_iter().zip(std::mem::take(&mut self.payload.tests).into_vec()) {
+            self.conditions.insert(index, Condition::Content(content));
+        }
+    }
+
+    pub(crate) fn payload_prefilter(&self) -> bool { self.payload.pattern == Pattern::Positive }
+    pub(crate) fn negated_payload(&self) -> bool { self.payload.pattern == Pattern::Negated }
+    pub(crate) fn transaction_payload(&self) -> bool { !self.payload.tests.is_empty() }
+
+    pub(super) fn transaction_stream(&self) -> bool {
+        (self.transaction_payload() || self.payload_prefilter()) &&
+            matches!(self.header.group_protocol(), None | Some(Protocol::Tcp))
+    }
+
+    pub(super) fn transaction_datagram(&self) -> bool {
+        self.transaction_payload() && matches!(self.header.group_protocol(), None | Some(Protocol::Udp))
+    }
+
+    pub(super) fn payload_list_matches(&self, data: &[u8]) -> bool {
+        let mut values = ByteValues::default();
+        !data.is_empty() && self.payload.tests.iter().all(|content|
+            content.matches_with_bytes(data, &mut values))
+    }
+
+    pub(super) fn transaction_matches(&self, flow: &Flow, reverse: bool) -> bool {
+        self.header.flow_matches(flow, reverse) && self.transaction_data_matches(flow, usize::from(reverse))
+    }
+
+    pub(super) fn transaction_data_matches(&self, flow: &Flow, dir: usize) -> bool {
+        if !self.transaction_payload() { return true }
+        flow.payload_matches.as_ref().is_some_and(|matches| matches[dir].contains(&self.rank)) ||
+            flow.proto == Protocol::Tcp && !flow.session.disable_raw &&
+            flow.raw.as_ref().is_some_and(|raw| raw.transaction_ready(dir) &&
+                self.payload_list_matches(raw.transaction_data(dir)))
+    }
+
+    pub(crate) fn smtp_payload_hit(&self, flow: &Flow) -> bool {
+        self.payload.pattern != Pattern::None && self.transaction_data_matches(flow, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::{Catalog, Compiled};
+
+    #[test]
+    fn analyses_preserve_payload_and_field_order() {
+        for (text, field_first) in [
+            (r#"content:"marker"; sip.method; content:"INVITE";"#, false),
+            (r#"sip.method; content:"INVITE"; pkt_data; content:"marker";"#, true),
+        ] {
+            let line = format!("alert sip any any -> any any ({text} sid:1;)");
+            let rule = Rule::parse(&line).unwrap();
+            assert!(rule.transaction_payload());
+            assert!(rule.payload_list_matches(b"some marker"));
+            assert!(!rule.payload_list_matches(b"INVITE"));
+            assert!(!rule.app_payload);
+            assert!(!rule.stream_only());
+
+            let vars = Default::default();
+            let mut catalog = Catalog::load(&vars, None).unwrap();
+            let analysis = Rule::compile_at(&line, &vars, std::path::Path::new("."), true,
+                &mut catalog).unwrap();
+            let lists: Vec<_> = analysis.conditions.iter().filter_map(|c| match c {
+                Condition::Content(_) => Some(payload(c)),
+                _ => None,
+            }).collect();
+            assert_eq!(lists, [!field_first, field_first]);
+        }
+    }
+
+    #[test]
+    fn mixed_rules_keep_payload_hits_directional_and_separate_from_raw_alerts() {
+        for scalar in [true, false] {
+            let rules = (0..12).map(|rank| {
+                let mut rule = Rule::parse(&format!(
+                    r#"alert sip any any -> any any (content:"raw-{rank}!"; sip.method; bsize:>0; sid:{};)"#,
+                    rank + 1)).unwrap();
+                rule.rank = rank;
+                rule
+            }).collect();
+            let compiled = Compiled::compile(rules, scalar);
+            let selected = compiled.select(None);
+            assert!(selected.has_stream(false));
+            assert!(selected.raw_group(5060, false, true));
+            let mut flow = crate::legacy::tcp_flow(5060);
+            flow.proto = Protocol::Udp;
+            selected.match_transaction_payload(&mut flow, 0, b"raw-8!");
+            for (rank, rule) in selected.rules.iter().enumerate() {
+                assert!(!selected.inspects_stream(rank, false));
+                assert_eq!(rule.transaction_data_matches(&flow, 0), rank == 8);
+                assert!(!rule.transaction_data_matches(&flow, 1));
+            }
+        }
+    }
+}

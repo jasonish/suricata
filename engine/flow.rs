@@ -117,6 +117,9 @@ pub struct Flow {
     pub pending_tags: Vec<usize>,
     pub(crate) alert_limit: u8,
     pub(crate) app_alerts: crate::hooks::Alerts,
+    // A datagram or a TCP EOF can retire its data before the last
+    // transaction inspector runs. Keep just the matching rule ranks.
+    pub(crate) payload_matches: Option<Box<[Vec<usize>; 2]>>,
     pub(crate) packet_policy: Option<Box<crate::rules::config::Policy>>,
     pub(crate) packet_guess: Option<Box<crate::packet_tx::Cursor>>,
     pub reassembled: bool,
@@ -449,7 +452,7 @@ impl Flow {
             public_id,
             rate: None, cached: false, had_payload: false,
             id, interface: None, first_interface: None, last_packet: id, pending_tags: Vec::new(), detection: Default::default(), src, dst, context, proto, ports,
-            kind: 0, code: 0, alert_limit: 15, app_alerts: Default::default(), packet_policy: None, packet_guess: None,
+            kind: 0, code: 0, alert_limit: 15, app_alerts: Default::default(), payload_matches: None, packet_policy: None, packet_guess: None,
             start: time, end: time, link: 0, packet_time: time, timeout_time: time,
             packet_carry: false, timeout_carry: false, packet_vlan: None, start_carry: false, end_carry: false,
             spi: None, macs: None, ttl: [[255, 0]; 2], packets: [0; 2], bytes: [0; 2], response: None, alerted: false,
@@ -1519,6 +1522,7 @@ impl Table {
         flow.timeout_time = time;
         flow.last_packet = id;
         flow.app_alerts.reset();
+        if let Some(matches) = &mut flow.payload_matches { matches.iter_mut().for_each(Vec::clear); }
         if p.proto == Protocol::Tcp && !p.payload.is_empty() {
             flow.had_payload = true;
         }

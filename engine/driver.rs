@@ -1168,6 +1168,7 @@ fn drain_timeouts(mut next: impl FnMut() -> io::Result<Option<Flow>>, cursor: Op
 #[allow(clippy::too_many_arguments)]
 fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option<&crate::firewall::Firewall>, hosts: &mut crate::hostbits::Table, compiled: &crate::rules::Compiled, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     flow.clear_config();
+    flow.payload_matches = None;
     counts.retired.start(&flow, counts.ips);
     if let Some(history) = &mut flow.payloads { history.retire(); }
     flow.app_alerts = Default::default();
@@ -3256,6 +3257,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else {
                         inspected = crate::stream::inspect(flow, segment, &replay, selected, &mut counts, output, &mut alerts)?;
                     }
+                }
+                if valid_transport && !flow.skip_payload && packet.proto == Protocol::Udp {
+                    selected.match_transaction_payload(flow, usize::from(*reverse), packet.payload);
                 }
                 let mut parser_error = None;
                 let input = MessagePacket { packet: &packet, reverse: *reverse,

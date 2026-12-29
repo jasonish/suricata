@@ -419,6 +419,7 @@ pub(crate) struct Transaction {
     // Packet numbers start at one. Zero records file logging at EOF.
     file_logged_at: [Option<u64>; 2],
     inspected: [bool; 2],
+    payload_updated: [bool; 2],
     hook_seen: [bool; 2],
     new_bits: [bool; 2],
     // HTTP/1 upgrade copies the request before the new client parser
@@ -731,6 +732,7 @@ impl State {
             }
         };
         let tx = self.transactions.get_mut(&id)?;
+        tx.payload_updated = [true; 2];
         if self.missing_request && stream == 1 && dir == 1 && tx.sides[0].progress == 0 {
             tx.sides[0].progress = 3;
         }
@@ -1060,6 +1062,7 @@ impl State {
                     flow.state() == "closed") || eof_dir.is_some();
                 let updated = hook_delivery && !std::mem::replace(&mut tx.hook_seen[dir], true);
                 let changed = hook_delivery && std::mem::take(&mut tx.new_bits[dir]);
+                let payload_updated = hook_delivery && std::mem::take(&mut tx.payload_updated[dir]);
                 // A bare inline ACK cannot start a new inspection pass.
                 // The final ACK carries EOF for the sender and can
                 // advance its cursor even when there is no more data.
@@ -1068,6 +1071,8 @@ impl State {
                 }
                 for (rank, rule) in rules.http2(tx, dir, flow, &mut candidates) {
                     if rule.frame.is_some() { continue }
+                    if rule.payload_prefilter() && (!payload_updated || !rule.group_direction(dir == 1) ||
+                            delivery.is_none_or(|d| !d.can_start) || tx.stream == 0 && tx.origin != dir) { continue }
                     if rule.h2_event() && (tx.stream == 0 && tx.origin != dir ||
                             delivery.is_some_and(|d| !d.can_start && !d.end_ack)) { continue }
                     let hook = rule.header.http_version == Some(2) && rule.plain_hook();
@@ -1092,9 +1097,13 @@ impl State {
                     // A later stream can change a variable on this flow or
                     // host. A completed side does not retry its failed
                     // state predicates on the next ACK or at EOF.
+                    if tx.complete() && rule.payload_prefilter() {
+                        tx.sides[dir].alerted.insert((rule.gid, rule.sid));
+                    }
                     let matched = rule.matches_h2(flow, tx, dir, self.doh2);
                     if !matched || !rule.application_hosts(flow, dir == 1) {
-                        if (tx.complete() && rule.h2_event()) ||
+                        if (rule.negated_payload() && payload_updated && tx.sides[dir].progress >= 3) ||
+                                (tx.complete() && rule.h2_event()) ||
                                 (tx.sides[dir].progress >= 3 && (matched || !rule.matches_variables(flow))) ||
                                 (hook && !rule.header.doh2 && rule.missed_bit_hook(tx.sides[dir].progress)) {
                             tx.sides[dir].alerted.insert((rule.gid, rule.sid));
@@ -1104,7 +1113,8 @@ impl State {
                     // Do not invoke the same Lua hook again on every ACK
                     // after the transaction reached its inspection phase.
                     let progress = tx.sides[dir].progress;
-                    if !hook || !rule.tx_required.is_empty() || tx.complete() || (!rule.header.doh2 && rule.hook() != Some(progress)) {
+                    if !rule.payload_prefilter() && (!hook || !rule.tx_required.is_empty() || tx.complete() ||
+                            (!rule.header.doh2 && rule.hook() != Some(progress))) {
                         tx.sides[dir].alerted.insert((rule.gid, rule.sid));
                     }
                     // A packet pass suppresses the lower-ranked result

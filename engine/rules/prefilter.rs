@@ -215,6 +215,8 @@ struct Scopes {
     headers_only: Vec<u64>,
     after_stream: [Vec<u64>; 2],
     packet_apps: std::collections::BTreeSet<crate::app_proto::App>,
+    transaction_stream: Vec<usize>,
+    transaction_datagram: Vec<usize>,
     stream: [Vec<u64>; 2],
     timeout: Vec<usize>,
     ip_hosts: Vec<usize>,
@@ -238,7 +240,8 @@ impl Scopes {
     fn build(rules: &[Rule]) -> Self {
         let mask = || vec![0u64; rules.len().div_ceil(64)];
         let mut scopes = Self { tcp: Default::default(), packet: mask(), headers_only: mask(), after_stream: [mask(), mask()],
-            packet_apps: Default::default(), stream: [mask(), mask()], timeout: Vec::new(), ip_hosts: Vec::new(), config: Vec::new(),
+            packet_apps: Default::default(), transaction_stream: Vec::new(), transaction_datagram: Vec::new(),
+            stream: [mask(), mask()], timeout: Vec::new(), ip_hosts: Vec::new(), config: Vec::new(),
             dns: dns::Index::build(rules),
             http: http::Index::build(rules), http_frames: Vec::new(),
             smtp: Vec::new(), ftp: Vec::new(), ftp_data: Vec::new(), sip: Vec::new(),
@@ -259,7 +262,15 @@ impl Scopes {
             }
             if let Some(app) = rule.packet_protocol() { scopes.packet_apps.insert(app); }
             let raw = [true, false].map(|passive| rule.inspection_width(passive).is_some());
-            scopes.tcp.add(rule, raw);
+            // Mixed signatures need reassembly, but never compete for an
+            // independent raw alert in the stream candidate list below.
+            if rule.transaction_datagram() { scopes.transaction_datagram.push(rank); }
+            if rule.transaction_stream() {
+                scopes.transaction_stream.push(rank);
+                scopes.tcp.add(rule, [true; 2]);
+            } else {
+                scopes.tcp.add(rule, raw);
+            }
             for (enabled, stream) in raw.into_iter().zip(&mut scopes.stream) {
                 if enabled { stream[word] |= flag; }
             }
@@ -664,16 +675,33 @@ impl<'a> Selection<'a> {
             |i| i.scopes.tcp.inspect(server, reverse))
     }
 
+    pub(crate) fn match_transaction_payload(self, flow: &mut crate::flow::Flow, dir: usize, data: &[u8]) {
+        let udp = flow.proto == crate::decode::Protocol::Udp;
+        let ranks = self.lookup.map(|i| if udp {
+            i.scopes.transaction_datagram.as_slice()
+        } else {
+            i.scopes.transaction_stream.as_slice()
+        });
+        for (_, rule) in self.ranked(ranks) {
+            if rule.transaction_payload() && rule.header.proto.is_none_or(|p| p == flow.proto) &&
+                    rule.payload_list_matches(data) {
+                flow.payload_matches.get_or_insert_with(Default::default)[dir].push(rule.rank);
+            }
+        }
+    }
+
     pub(crate) fn has_stream(self, ips: bool) -> bool {
         match self.lookup {
-            Some(i) => i.scopes.stream[usize::from(ips)].iter().any(|word| *word != 0),
-            None => self.rules.iter().any(|r| r.inspection_width(!ips).is_some()),
+            Some(i) => !i.scopes.transaction_stream.is_empty() ||
+                i.scopes.stream[usize::from(ips)].iter().any(|word| *word != 0),
+            None => self.rules.iter().any(|r| r.transaction_stream() || r.inspection_width(!ips).is_some()),
         }
     }
 
     pub(crate) fn raw_group(self, server: u16, reverse: bool, ips: bool) -> bool {
         if let Some(index) = self.lookup { return index.scopes.tcp.raw(server, reverse, ips) }
-        self.rules.iter().any(|rule| rule.inspection_width(!ips).is_some() && rule.tcp_group(server, reverse))
+        self.rules.iter().any(|rule| (rule.transaction_stream() ||
+            rule.inspection_width(!ips).is_some()) && rule.tcp_group(server, reverse))
     }
 
     pub(crate) fn inspects_stream(self, index: usize, ips: bool) -> bool {

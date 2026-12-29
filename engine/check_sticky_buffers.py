@@ -53,6 +53,33 @@ CONTEXT = [
     "flow:only_stream; stream_size:client,>,0;",
 ]
 
+PAYLOAD = [
+    "", 'pcre:"/./s";', 'content:"|00|";', 'content:!"unknown-rule-marker";',
+    'content:"unknown-rule-marker";', 'content:"|00|"; startswith;',
+    'pcre:"/./s"; flow:only_stream;', 'content:"|00|"; endswith;',
+    "isdataat:1;", "byte_test:1,>=,0,0;",
+]
+PATTERNS = [
+    "", 'pcre:"/./s";', 'content:"|00|";', 'content:!"|00|";', 'content:"a";',
+    'content:!"a";', 'content:"|ff|";', 'content:!"|ff|";', 'pcre:!"/./s";',
+    "isdataat:!1;", r'pcre:"/\x00/";', 'content:"|00|"; fast_pattern;',
+    'content:"|00|"; depth:1;', 'content:"|00|"; isdataat:1,relative;',
+    'content:"|00|"; pcre:"/./Rs";', 'content:"|00|"; content:!"ZZPROBEZZ";',
+]
+MAIL = [
+    "", 'content:"|0d 0a|";', 'content:!"|0d 0a|";', 'content:"|0d|";',
+    'content:"|0a|";', 'content:"|20|";', 'content:!"|20|";', 'content:"|09|";',
+    'content:!"|09|";', 'content:"|0d 0a|"; startswith;', 'content:"|0d 0a|"; endswith;',
+    'content:".";', 'content:!".";', 'pcre:"/./s";', 'pcre:!"/ZZPROBE/";', "isdataat:1;",
+]
+MAIL_CASES = [
+    "smtp-bdat-multichunk-inspection", "smtp-bdat-multichunk-next-mail",
+    "smtp-bdat-last-next-mail", "smtp-file-data-01",
+    "mime/smtp-mime-encap-8649-baseline", "mime/smtp-mime-encap-8649-combined",
+    "firewall/ruletype-firewall-152-smtp-filedata",
+    "firewall/ruletype-firewall-155-smtp-filedata-multi-file",
+]
+
 CURSORS = [
     'pcre:"/./s";',
     'pcre:"/./s"; pcre:"/./Rs";',
@@ -149,7 +176,7 @@ def declarations():
 
     for proto, field in dict.fromkeys((p, f) for p, f, _ in CONTEXT_CASES):
         for prefix in [
-            "flow:no_stream;", "ttl:>0;", "dsize:>0;", "flow.pkts:toserver,>0;",
+            'content:"a";', "flow:no_stream;", "ttl:>0;", "dsize:>0;", "flow.pkts:toserver,>0;",
             "flow.age:>0;", "tcp.flags:+A;", "tos:0;", "flow:only_stream;",
             "stream_size:client,>,0;", "flow:only_stream; stream_size:both,>,0;",
         ]:
@@ -189,6 +216,20 @@ def replay(binary, root, proto, pcap, inline, extra=()):
     return wire, alerts, owners
 
 
+def combinations():
+    for proto, field, case in CONTEXT_CASES:
+        yield proto, field, case, "context", CONTEXT, ()
+        if proto == "http" and case.startswith("websocket/"):
+            yield proto, field, case, "context", CONTEXT, ("--set", "app-layer.protocols.websocket.enabled=no")
+        yield proto, field, case, "payload", PAYLOAD, ()
+        yield proto, field, case, "pkt_data", PAYLOAD[1:], ()
+        yield proto, field, case, "oversized", PATTERNS, ()
+        if proto in ("smtp", "tls", "http2", "http", "smb", "dns"):
+            yield proto, field, case, "patterns", PATTERNS, ()
+    for directory in MAIL_CASES:
+        yield "smtp", "email.subject", f"{directory}/input.pcap", "mail", MAIL, ()
+
+
 def check(reference, native):
     pairs = total = 0
     with tempfile.TemporaryDirectory(dir="target") as directory:
@@ -225,25 +266,26 @@ def check(reference, native):
                     total += len(rows)
         # Keep the transaction context when combining a selector with
         # stream and flow restrictions, including during protocol changes.
-        for proto, field, case in CONTEXT_CASES:
+        for proto, field, case, kind, options, extra in combinations():
             pcap = SV / case if case else root / "mqtt.pcap"
+            test = f"{field}; bsize:>99999;" if kind == "oversized" else f"{field}; bsize:>0;"
             (root / "test.rules").write_text("".join(
-                signature(proto, f"{prefix} {field}; bsize:>0;", sid)
-                for sid, prefix in enumerate(CONTEXT, 1)))
-            settings_list = [()]
-            if proto == "http" and case.startswith("websocket/"):
-                settings_list.append(("--set", "app-layer.protocols.websocket.enabled=no"))
-            for extra in settings_list:
-                for inline in (False, True):
-                    label = field, case, extra, inline
-                    a, b = (replay(binary, root, proto, pcap, inline, extra) for binary in (reference, native))
-                    assert a[2] == b[2], label
-                    compare_order(label, a, b)
-                    rows = sum(map(len, a[1].values()))
-                    empty = case in ("tls/tls-random/input.pcap", "quic-v2-ja3/input.pcap")
-                    assert (rows == 0) == empty, label
-                    pairs += 1
-                    total += rows
+                signature(proto, f"{test} pkt_data; {opt}" if kind == "pkt_data" else f"{opt} {test}", sid)
+                for sid, opt in enumerate(options, 1)))
+            for inline in (False, True):
+                label = field, case, kind, extra, inline
+                a, b = (replay(binary, root, proto, pcap, inline, extra) for binary in (reference, native))
+                assert a[2] == b[2], label
+                compare_order(label, a, b)
+                rows = sum(map(len, a[1].values()))
+                # On HTTP/2 stream zero the raw prefilter has no URI
+                # inspector. Keep those alerts in the negative control.
+                empty = ((kind == "oversized" and proto != "http2") or
+                         case in ("tls/tls-random/input.pcap", "quic-v2-ja3/input.pcap") or
+                         (kind == "pkt_data" and proto == "smb" and not inline))
+                assert (rows == 0) == empty, label
+                pairs += 1
+                total += rows
     print(f"Matched {validated} application buffer declarations")
     print(f"Matched {total} ordered application buffer alerts across {pairs} passive and simulated IPS pairs")
 

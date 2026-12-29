@@ -20,6 +20,7 @@ pub(crate) mod analysis;
 mod groups;
 pub(crate) use groups::startup as report_groups;
 mod prefilter;
+mod payload;
 mod plugin;
 pub(crate) use prefilter::{BodyHistory, HttpBody, Compiled, FinalInspection, PacketInspection, Selection};
 mod sequence;
@@ -537,6 +538,7 @@ pub struct Rule {
     // An application name in the header can constrain a raw stream rule
     // without selecting a transaction buffer.
     pub(crate) app_payload: bool,
+    payload: payload::Payload,
     // A protocol name in a packet signature does not imply a
     // transaction test. Resolve this once after parsing the options.
     http_packet: bool,
@@ -826,7 +828,7 @@ impl Rule {
                 !body.ends_with('\\')) {
             return Err(content::invalid("detect-parse", r#"no terminating ";" found"#))
         }
-        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, pre_stream, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
+        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, pre_stream, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
         if flow_start.is_some() { rule.conditions.push(Condition::FlowStart); }
         if let Some((_, reverse, _)) = phase { rule.conditions.push(Condition::Reverse(reverse)); }
         if rule.header.pkthdr && action == Action::Pass { rule.noalert = true; }
@@ -2468,6 +2470,11 @@ impl Rule {
             rule.select_packet_protocol(vars, raw);
             rule.app_payload = raw && rule.packet_app.is_some();
         }
+        let payload_positions = if !raw && firewall_request.is_none() {
+            rule.prepare_payload(analysis)
+        } else {
+            Vec::new()
+        };
         if rule.app_payload {
             ensure!(rule.reject.is_none(), "unsupported raw application action");
         }
@@ -2823,6 +2830,7 @@ impl Rule {
             log_load(vars, &message)?;
             eprintln!("{message}");
         }
+        if analysis { rule.restore_payload(payload_positions); }
         // The reference prepends each metadata value to its key's list.
         for values in rule.metadata.values_mut() { values.reverse(); }
         Ok(rule)
@@ -3283,7 +3291,7 @@ impl Rule {
         // passive ACK can complete a response on a client packet.
         if metadata && reverse { return false }
         self.header.smb && !self.header.dcerpc && self.smb_version.is_none_or(|v| v == version) &&
-            self.matches_variables(flow) && self.header.flow_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
+            self.matches_variables(flow) && self.transaction_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
                 Condition::Content(content) => {
                     let Buffer::Smb(field) = content.buffer else { return false };
                     let object = if matches!(field, "user" | "domain") { &tx["ntlmssp"] } else { tx };
@@ -3927,7 +3935,7 @@ impl Rule {
         // both buffers on one transaction when its response is delivered.
         let paired = self.header.paired;
         if !self.header.ftp || (paired && dir == 0) || !self.matches_variables(flow) ||
-                !self.header.flow_matches(flow, !paired && dir == 1) { return false }
+                !self.transaction_matches(flow, !paired && dir == 1) { return false }
         self.conditions.iter().all(|c| match c {
             Condition::Content(content) => match content.buffer {
                 Buffer::Ftp("ftp.command") => (paired || dir == 0) && tx.command.is_some_and(|cmd| content.matches(cmd.as_bytes())),
@@ -4020,7 +4028,11 @@ impl Rule {
                     _ => false,
                 }));
         }
-        if !(self.header.smtp || self.generic_magic()) || !self.matches_variables(flow) || !self.header.flow_matches(flow, dir == 1) { return false }
+        if !(self.header.smtp || self.generic_magic()) || !self.matches_variables(flow) ||
+                !self.header.flow_matches(flow, dir == 1) || self.transaction_payload() &&
+                    (dir != 0 || !state.payload_hits.contains(&self.rank) && !self.transaction_data_matches(flow, dir)) {
+            return false
+        }
         // All predicates on a repeated field must hold on the same instance.
         let matches = |key: &str| {
             if dir != 0 { return false }
@@ -4095,7 +4107,7 @@ impl Rule {
     }
 
     pub fn matches_mqtt(&self, flow: &crate::flow::Flow, tx: &crate::mqtt::Transaction) -> bool {
-        self.header.mqtt && self.matches_variables(flow) && self.header.flow_matches(flow, tx.reverse) &&
+        self.header.mqtt && self.matches_variables(flow) && self.transaction_matches(flow, tx.reverse) &&
             self.conditions.iter().all(|c| match c {
                 Condition::Mqtt(field) => field.matches(tx),
                 Condition::Content(content) => {
@@ -4198,7 +4210,7 @@ impl Rule {
 
     pub fn matches_rfb(&self, flow: &crate::flow::Flow, tx: &crate::rfb::RFBTransaction,
                        reverse: bool, pdu: &[u8]) -> bool {
-        self.header.rfb && self.matches_variables(flow) && self.header.flow_matches(flow, reverse) &&
+        self.header.rfb && self.matches_variables(flow) && self.transaction_matches(flow, reverse) &&
             self.conditions.iter().all(|c| match c {
                 Condition::RfbEvent(event) => tx.error == Some(*event),
                 Condition::RfbType(test) => !reverse && tx.chosen_security_type.is_some_and(|v| crate::uint::detect_match_uint(test, v)),
@@ -4304,7 +4316,7 @@ impl Rule {
     }
 
     pub fn matches_websocket(&self, flow: &crate::flow::Flow, tx: &crate::websocket::Transaction, reverse: bool) -> bool {
-        self.header.websocket && self.matches_variables(flow) && self.header.flow_matches(flow, reverse) &&
+        self.header.websocket && self.matches_variables(flow) && self.transaction_matches(flow, reverse) &&
             self.conditions.iter().all(|c| match c {
                 Condition::Websocket(test) => test.matches(tx),
                 Condition::FrameSize(Buffer::Websocket(part), size) => size.matches(tx.bytes(*part).len() as u64),
@@ -4343,7 +4355,7 @@ impl Rule {
     pub fn matches_ldap(&self, flow: &crate::flow::Flow, tx: &crate::ldap::Transaction, reverse: bool) -> bool {
         let paired = self.header.paired;
         self.header.ldap && (!paired || reverse) && self.matches_variables(flow) &&
-            self.header.flow_matches(flow, !paired && reverse) &&
+            self.transaction_matches(flow, !paired && reverse) &&
             self.conditions.iter().all(|c| match c {
                 Condition::Ldap(test) => test.matches(tx, if paired { test.direction().unwrap_or(reverse) } else { reverse }),
                 Condition::Content(content) => matches!(content.buffer, Buffer::Ldap(buf)
@@ -4369,7 +4381,7 @@ impl Rule {
 
     pub fn matches_enip(&self, flow: &crate::flow::Flow, tx: &crate::enip::Transaction, reverse: bool,
                         frame: Option<&crate::enip::Frame>) -> bool {
-        self.matches_variables(flow) && self.header.flow_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
+        self.matches_variables(flow) && self.transaction_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
             Condition::Enip(test) => test.matches(tx, reverse),
             Condition::EnipSize(kind, test) => frame.is_some_and(|f| f.kind == *kind && test.matches(f.bytes().len() as u64)),
             Condition::Content(content) => match content.buffer {
@@ -4421,7 +4433,7 @@ impl Rule {
         // A packet test can retire an expired bit even when the DNP3
         // function or object test subsequently fails.
         self.header.dnp3 && !self.dnp3_packet() && self.matches_variables(flow) &&
-            self.header.flow_matches(flow, !tx.is_request) && self.test_hosts(flow, !tx.is_request) &&
+            self.transaction_matches(flow, !tx.is_request) && self.test_hosts(flow, !tx.is_request) &&
             self.conditions.iter().all(|c| match c {
                 Condition::Dnp3(test) => test.matches(tx),
                 Condition::Reverse(want) => *want != tx.is_request,
@@ -4447,7 +4459,7 @@ impl Rule {
         if self.app_phase.is_some_and(|phase| tx.is_none_or(|tx|
                 usize::from(tx.progress()[usize::from(reverse)]) < phase)) { return false }
         let paired = self.header.paired;
-        (!paired || reverse) && self.header.flow_matches(flow, !paired && reverse) && self.matches_variables(flow) &&
+        (!paired || reverse) && self.transaction_matches(flow, !paired && reverse) && self.matches_variables(flow) &&
             self.conditions.iter().all(|c| match c {
                 Condition::Reverse(want) => *want == reverse,
                 Condition::Established(want) => flow.established() == *want,
@@ -4480,7 +4492,7 @@ impl Rule {
             (!paired || tx.reverse && !prefilter::pattern(self).is_some_and(|p| !p.negative && p.side == Some(false))) &&
             self.tls_quic_candidate(group, flow) && self.matches_variables(flow) &&
             script_dir.is_none_or(|dir| dir == usize::from(tx.reverse) && tx.ja3.is_some()) &&
-            self.header.flow_matches(flow, !paired && tx.reverse) && self.conditions.iter().all(|c| match c {
+            self.transaction_matches(flow, !paired && tx.reverse) && self.conditions.iter().all(|c| match c {
                 Condition::QuicEvent(event) => tx.anomaly == Some(*event),
                 Condition::Content(content) => match content.buffer {
                     Buffer::Quic(crate::quic::Field::Ja3(server, hash)) |
@@ -4603,7 +4615,7 @@ impl Rule {
 
     pub fn matches_datagram(&self, flow: &crate::flow::Flow, msg: &crate::datagram::Message, reverse: bool) -> bool {
         self.header.datagram == Some(msg.protocol) && self.matches_variables(flow) &&
-            self.header.flow_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
+            self.transaction_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
                 Condition::Established(want) => flow.established() == *want,
                 Condition::Datagram(field) => field.matches(msg),
                 Condition::DatagramAbsent(key) => msg.buffer(key).is_none(),
@@ -4626,7 +4638,7 @@ impl Rule {
     }
 
     pub fn matches_sip(&self, flow: &crate::flow::Flow, tx: &crate::sip::Message, reverse: bool) -> bool {
-        self.header.sip && self.matches_variables(flow) && self.header.flow_matches(flow, reverse) &&
+        self.header.sip && self.matches_variables(flow) && self.transaction_matches(flow, reverse) &&
             self.conditions.iter().all(|c| match c {
                 Condition::FrameSize(Buffer::Sip(field), size) => tx.matches(field, |data| size.matches(data.len() as u64)),
                 Condition::Content(content) => {
@@ -4683,7 +4695,7 @@ impl Rule {
     pub fn matches_ssh(&self, flow: &crate::flow::Flow, dir: usize) -> bool {
         let reverse = dir == 1;
         if !self.inspect_ssh() || (self.header.paired && !reverse) || !self.matches_variables(flow) ||
-                !self.header.flow_matches(flow, !self.header.paired && reverse) {
+                !self.transaction_matches(flow, !self.header.paired && reverse) {
             return false;
         }
         let side = &flow.ssh.as_ref().unwrap().sides[dir];
@@ -4874,6 +4886,7 @@ impl Rule {
             self.app_phase.is_some_and(|phase| side.progress < phase) ||
             !self.tx_required.iter().all(|key| tx.bits.contains(key)) ||
             !self.matches_variables(flow) || !self.header.after_transport(flow, !self.header.paired && dir == 1) { return false }
+        if !self.transaction_data_matches(flow, dir) { return false }
         if self.frame.is_some() && flow.http2.as_ref().is_some_and(|h2| !h2.matches_frame(self, dir, tx.id)) {
             return false
         }
@@ -4881,6 +4894,8 @@ impl Rule {
             if !self.range_properties(&side.body, whole) { return false }
         }
         let inspect = |object: Option<&[u8]>| self.conditions.iter().all(|c| match c {
+            Condition::Content(Content { buffer: Buffer::Http(_), .. }) | Condition::BufferSize(..)
+                if self.payload_prefilter() && tx.stream == 0 && tx.origin == dir => true,
             Condition::Content(Content { buffer: Buffer::Http(crate::http::Buffer::Frame(_)), .. }) |
             Condition::BufferSize(crate::http::Buffer::Frame(_), ..) => true,
             Condition::HeaderPattern { response, pattern, .. } => *response == (dir == 1) &&

@@ -71,7 +71,7 @@ pub(super) fn buffer_direction(condition: &Condition) -> Option<bool> {
 }
 
 impl Rule {
-    pub(super) fn group_direction(&self, reverse: bool) -> bool {
+    pub(crate) fn group_direction(&self, reverse: bool) -> bool {
         direction(self, reverse) && (self.header.paired ||
             self.conditions.iter().filter_map(|condition| match condition {
                 // A generic file selector registers both directions, even

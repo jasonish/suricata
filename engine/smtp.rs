@@ -285,6 +285,7 @@ pub(crate) struct State {
     pending_log: Option<(usize, u64)>,
     closed: bool,
     alerted: BTreeSet<(u32, u32, usize)>,
+    pub(crate) payload_hits: BTreeSet<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -1336,11 +1337,26 @@ impl State {
                 // Firewall hooks call matches_smtp directly, including
                 // hooks with no additional transaction predicates.
                 if delivery.is_none() && dir == 1 && !self.frames.payload[dir] && rule.hook().is_some() { continue }
-                if rule.plain_hook() || rule.smtp_packet() || !rule.matches_smtp(flow, self, dir) { continue }
+                if rule.plain_hook() || rule.smtp_packet() { continue }
+                // A raw literal can reach the inspection engine during
+                // DATA before a complete message exposes the MIME field.
+                if !rule.matches_smtp(flow, self, dir) {
+                    if dir == 0 && self.progress[0] == 1 && rule.smtp_payload_hit(flow) {
+                        self.payload_hits.insert(rule.rank);
+                    }
+                    if dir == 0 && self.progress[0] == 2 && rule.transaction_payload() {
+                        // The next raw flush can contain another command.
+                        self.alerted.insert((rule.gid, rule.sid, dir));
+                    }
+                    continue
+                }
                 if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Smtp(self))) { continue }
                 if self.alerted.contains(&(rule.gid, rule.sid, dir)) || !rule.application_hosts(flow, dir != 0) { continue }
                 if rule.filestore && !self.select_files(rule, output.storing()) { continue }
-                self.alerted.insert((rule.gid, rule.sid, dir));
+                if dir != 0 || self.progress[0] != 1 || self.payload_hits.contains(&rule.rank) ||
+                        !rule.smtp_payload_hit(flow) {
+                    self.alerted.insert((rule.gid, rule.sid, dir));
+                }
                 if flow.transaction_passed(rule.rank) { continue }
                 let decision = rule.application_decision(flow, dir != 0, counts);
                 if decision == crate::threshold::Decision::Skip { continue }
