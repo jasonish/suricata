@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from check_protocol_packets import capture_paths, configuration, pair
+from check_protocol_packets import capture_paths, configuration, protocol_pair
 
 
 # Keep an independent IP alert behind each action. Its presence and
@@ -60,7 +60,7 @@ def check(reference, native):
                 for label in labels:
                     for inline in (False, True):
                         name = f"{label}-{action}-{i}-{'ips' if inline else 'ids'}"
-                        result = pair(reference, native, root, name, captures[label], rules, inline)
+                        result = protocol_pair(reference, native, root, name, captures[label], rules, inline)
                         total += result[2]
                         flows += result[3]
                         pairs += 1

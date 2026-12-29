@@ -58,6 +58,23 @@ number from this second comparison. Count every such omission and
 reject any index on the corresponding Rust records. Both stock
 surveys retain the full differences.
 
+### Multi-year protocol captures
+
+The enip-keywords trace contains four TCP flows spanning 2008 to 2020.
+In the packet header and action suites, collect three independent C
+replays of each rule and mode before testing Rust. Preserve the first
+comparison and print the zero-based indices of all exact matches if
+the results vary. Require the complete Rust output, including event
+order and every flow reason, to equal one complete reference replay.
+Combining records across runs fails this check.
+
+Repeat the same rule and capture on both builds with new, established
+and closed TCP timeouts of 410,000,000 seconds. Require exact equality
+and shutdown for all four flows. Every unmodified C sample must also
+match this control except for a timeout more than a year after the last
+packet of that flow. The stock and fixed regression checks keep their
+own comparisons. See `test_protocol_packets.py` for counterexamples.
+
 ## Fixed regression cases
 
 `engine/verify.sh --compare` first replays the 65 cases in

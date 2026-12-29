@@ -21,10 +21,7 @@ def check(reference, native):
             # the flow retirement reason while testing raw detection.
             directory = root / protocols
             directory.mkdir()
-            configuration(directory)
-            config = directory / "test.yaml"
-            config.write_text(config.read_text().replace("new: 500, closed: 500",
-                "new: 410000000, established: 410000000, closed: 410000000"))
+            configuration(directory, hold=True)
         rules = directory / (protocols.replace(" ", "-") + ".rules")
         rules.write_text("".join(
             f'alert tcp-stream any any -> any any (content:"|{octet}|"; sid:{sid};)\n'

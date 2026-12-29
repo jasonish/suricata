@@ -1,5 +1,6 @@
 """Check protocol packet signatures, upgrade flushes and TCP stream ends."""
 from collections import defaultdict
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import struct
@@ -258,8 +259,8 @@ def compare(name, left, right):
             raise AssertionError((name, position, a.get("pcap_cnt"), fields))
 
 
-def configuration(root):
-    (root / "test.yaml").write_text("""%YAML 1.1
+def configuration(root, *, hold=False):
+    settings = """%YAML 1.1
 ---
 packet-alert-max: 250
 stats: {enabled: no}
@@ -273,7 +274,11 @@ outputs:
   - eve-log:
       enabled: yes
       types: [alert, flow]
-""")
+"""
+    if hold:
+        settings = settings.replace("new: 500, closed: 500",
+            "new: 410000000, established: 410000000, closed: 410000000")
+    (root / "test.yaml").write_text(settings)
 
 
 def pair(reference, native, root, name, pcap, rules, inline, limit=None, guess=False):
@@ -288,6 +293,56 @@ def compare_order(name, a, b):
     assert a[1].keys() == b[1].keys(), (name, a[1].keys(), b[1].keys())
     for flow_id, events in a[1].items():
         compare(name, events, b[1][flow_id])
+
+
+def check_retirement(name, samples, candidate, held):
+    """Require an entire observed run, including all retirement reasons."""
+    for seq in held[1].values():
+        assert seq[-1]["flow"]["reason"] == "shutdown", name
+    for sample in samples:
+        # The controlled run and each reference run must agree on
+        # everything except whether the manager finished before EOF.
+        assert sample[0] == held[0] and sample[2:] == held[2:], name
+        assert sample[1].keys() == held[1].keys(), name
+        for label, events in sample[1].items():
+            stable = held[1][label]
+            compare(name, events[:-1], stable[:-1])
+            flow = events[-1]
+            assert flow["event_type"] == "flow"
+            reason = flow["flow"]["reason"]
+            assert reason in ("timeout", "shutdown"), (name, label, reason)
+            if reason == "timeout":
+                # Only the older connections cross a multi-year gap.
+                at = datetime.fromisoformat(flow["timestamp"])
+                end = datetime.fromisoformat(flow["flow"]["end"])
+                assert at - end > timedelta(days=365), (name, label, at, end)
+            control = dict(flow, flow=dict(flow["flow"], reason="shutdown"))
+            compare(name, [control], stable[-1:])
+
+    # No projection on the candidate, and no combining records from
+    # different samples. Keep failures against the first reference visible.
+    if any(sample != samples[0] for sample in samples[1:]) or candidate != samples[0]:
+        matches = [i for i, sample in enumerate(samples) if sample == candidate]
+        print(f"{name} retirement clocks, exact reference matches {matches} of {len(samples)}", flush=True)
+    if candidate not in samples:
+        compare_order(name, samples[0], candidate)
+        raise AssertionError((name, "unseen replay result"))
+
+
+def protocol_pair(reference, native, root, name, pcap, rules, inline, limit=None, guess=False):
+    if pcap.parent.name != "enip-keywords":
+        return pair(reference, native, root, name, pcap, rules, inline, limit, guess)
+    # This capture combines traffic from 2008, 2015 and 2020. Collect
+    # the same three independent reference samples before testing Rust.
+    samples = [replay(reference, root / f"{name}-reference{suffix}", pcap, rules, inline, limit, guess)
+               for suffix in ("", "-1", "-2")]
+    actual = replay(native, root / f"{name}-rust", pcap, rules, inline, limit, guess)
+    directory = root / "held"
+    directory.mkdir(exist_ok=True)
+    configuration(directory, hold=True)
+    held = pair(reference, native, directory, name, pcap, rules, inline, limit, guess)
+    check_retirement(name, samples, actual, held)
+    return actual
 
 
 def check(reference, native):
@@ -315,7 +370,7 @@ def check(reference, native):
             for limit, guess in modes(label):
                 for inline in (False, True):
                     name = f"{label}-{'ips' if inline else 'ids'}-{limit}-{'guess' if guess else 'normal'}"
-                    a = pair(reference, native, root, name, pcap, rules, inline, limit, guess)
+                    a = protocol_pair(reference, native, root, name, pcap, rules, inline, limit, guess)
                     total += a[2]
                     flows += a[3]
                     guessed += a[4]
