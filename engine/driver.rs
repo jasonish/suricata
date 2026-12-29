@@ -2961,8 +2961,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let firewall = firewall.filter(|_| !passed);
                 let udp = !udp_carrier && valid_transport && packet.proto == Protocol::Udp &&
                     flow.detection.inspect_datagram(usize::from(*reverse));
-                let probe = packet.proto != Protocol::Udp || udp && udp_ports.possible(flow.ports);
-                let candidate = if udp {
+                // Keep delivering to the parser selected for the flow.
+                // A payload signature can only select a new parser while
+                // neither direction has identified a protocol.
+                let udp_probe = udp && matches!(flow.detection.current(), Application::Unknown | Application::Failed);
+                let probe = packet.proto != Protocol::Udp || udp_probe && udp_ports.possible(flow.ports);
+                let candidate = if udp_probe || udp && flow.datagram.is_some() {
                     datagram.select(flow, packet.payload, probe)
                 } else { None };
                 let mut parsed_datagram = None;
@@ -3044,7 +3048,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             parsed_datagram = crate::datagram::Message::parse(proto, packet.payload);
                             if parsed_datagram.is_some() && flow.datagram.is_none() {
                                 flow.datagram = Some(proto);
-                                counts.datagram_flows[proto as usize] += 1;
+                                if flow.detection.first_datagram() {
+                                    counts.datagram_flows[proto as usize] += 1;
+                                }
                             } else if parsed_datagram.is_none() && flow.datagram.is_some() {
                                 counts.datagram_errors[proto as usize] += 1;
                                 flow.parser_failure(&mut counts, proto.name());
@@ -3327,7 +3333,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let enip = enip[transport].as_ref();
                 let dcerpc = dcerpc[transport].enabled();
                 let sip = sip[transport].enabled();
-                let kind = if !probe { None } else if dns[transport].accepts_midstream(flow, pickup) {
+                let kind = if udp && !udp_probe {
+                    flow.dns.as_ref().map(|state| (state.kind, !state.detect_only))
+                } else if !probe { None } else if dns[transport].accepts_midstream(flow, pickup) {
                     Some((crate::dns::Kind::Dns, dns[transport].parse))
                 } else if llmnr[transport].accepts_midstream(flow, pickup) {
                     Some((crate::dns::Kind::Llmnr, llmnr[transport].parse))
@@ -3349,7 +3357,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         let (valid, _, _) = if transport == 1 { crate::dns::probe::probe_tcp(packet.payload) }
                             else { crate::dns::probe::probe(packet.payload, packet.payload.len()) };
                         if valid && flow.dns.is_none() {
-                            counts.dns_flows[kind.counter(transport)] += 1;
+                            if transport == 1 || flow.detection.first_datagram() {
+                                counts.dns_flows[kind.counter(transport)] += 1;
+                            }
                             let state = flow.dns.get_or_insert_with(Default::default);
                             state.kind = kind;
                             state.detect_only = true;
@@ -3374,12 +3384,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     blocked_message = crate::krb::packet(flow, input, krb[0].parse, &replay,
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if dcerpc && udp &&
-                        (flow.dcerpc.is_some() || crate::dcerpc::probe(&packet)) {
+                        (flow.dcerpc.is_some() || udp_probe && crate::dcerpc::probe(&packet)) {
                     blocked_message = crate::dcerpc::packet(flow, input, &replay, selected, &mut counts, output)?;
-                } else if udp && !*reverse && probe && tftp.accepts(flow) {
+                } else if udp && !*reverse && (flow.tftp || probe && tftp.accepts(flow)) {
                     if let Some(tx) = crate::tftp::parse_tftp_request(packet.payload).filter(|_|
                             !replay.detect_only.identify(flow, crate::app_proto::App::Tftp, &mut counts)) {
-                        if !flow.tftp { counts.tftp_flows += 1; }
+                        if flow.detection.first_datagram() { counts.tftp_flows += 1; }
                         counts.tftp_tx += 1;
                         flow.tftp = true;
                         flow.transactions += 1;
@@ -3399,7 +3409,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             output.tftp(flow, counts.packets, &tx, None)?;
                         }
                     }
-                } else if let Some(parser) = nfs.filter(|s| udp && probe && s.ports.accepts(flow)) {
+                } else if let Some(parser) = nfs.filter(|s| udp &&
+                        (flow.detection.current() == Application::Nfs || probe && s.ports.accepts(flow))) {
                     blocked_message = crate::nfs::packet(flow, input, wire, parser.settings, &replay, selected, &mut counts, output)?;
                 } else if udp &&
                         (flow.quic.is_some() || probe && quic.accepts(flow, packet.payload)) {
@@ -3409,13 +3420,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     blocked_message = crate::datagram::packet(flow, input, PacketRules::new(selected, &mut alerts),
                         &mut counts, output, candidate, parsed_datagram)?;
                 } else if udp && dhcp &&
-                        flow.sip.is_none() && packet.ports.iter().any(|p| matches!(p, 67 | 68)) {
+                        (flow.dhcp || udp_probe && packet.ports.iter().any(|p| matches!(p, 67 | 68))) {
                     blocked_message = crate::dhcp::packet(flow, input, &replay.detect_only,
                         PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                 } else if udp && sip &&
-                        (flow.sip.is_some() || (flow.http.is_none() && flow.http2.is_none() && flow.ssh.is_none() &&
-                            flow.tls.is_none() && flow.smtp.is_none() &&
-                            patterns::sip_datagram(packet.payload, *reverse))) {
+                        (flow.sip.is_some() || udp_probe && patterns::sip_datagram(packet.payload, *reverse)) {
                     let tx = (guess_tx || selected.packet_app(Application::Sip)).then_some(&mut alerts);
                     match crate::sip::packet(flow, input, &replay, selected, &mut counts, output, tx)? {
                         crate::sip::Outcome::Invalid => parser_error = Some("sip_udp"),

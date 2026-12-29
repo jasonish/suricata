@@ -226,9 +226,9 @@ impl DetectionOnly {
                 App::Tls => counts.tls += 1,
                 App::Smb => counts.smb_flows += 1,
                 App::Mqtt => counts.mqtt_flows += 1,
-                App::Dhcp => counts.dhcp_flows += 1,
+                App::Dhcp if flow.detection.first_datagram() => counts.dhcp_flows += 1,
                 App::Smtp => counts.smtp_flows += 1,
-                App::Tftp => counts.tftp_flows += 1,
+                App::Tftp if flow.detection.first_datagram() => counts.tftp_flows += 1,
                 _ => (),
             }
         }
@@ -456,6 +456,12 @@ impl Detection {
     pub fn failed_request(&self) -> bool { self.sides[0] == App::Failed }
 
     pub fn failed_response(&self) -> bool { self.sides[1] == App::Failed }
+
+    // Count the first UDP probe even when only the reply identifies a
+    // parser. That parser can create transactions without another flow.
+    pub(crate) fn first_datagram(&self) -> bool {
+        self.sides == [App::Unknown; 2]
+    }
 
     // Each direction gets one datagram to identify the protocol. If the
     // peer succeeds later, resume delivery in both directions.

@@ -627,7 +627,7 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings, replay
     let mut state = flow.ldap.take().unwrap_or_else(|| {
         if tcp && settings.ports[1].parse {
             flow.detection.defer_counter(crate::app_proto::App::Ldap);
-        } else {
+        } else if tcp || flow.detection.first_datagram() {
             counts.ldap_flows[usize::from(tcp)] += 1;
         }
         Box::default()

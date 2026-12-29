@@ -244,7 +244,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &S
               mut rules: crate::driver::PacketRules<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
     let reverse = input.reverse;
     let state = flow.quic.get_or_insert_with(|| {
-        counts.quic_flows += 1;
+        if flow.detection.first_datagram() { counts.quic_flows += 1; }
         Box::default()
     });
     // The packet completing the second hello was admitted with a

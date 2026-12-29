@@ -799,7 +799,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         let mode = replay.dcerpc[usize::from(tcp)];
         if tcp && mode != crate::config::ParserMode::Detect {
             flow.detection.defer_counter(crate::app_proto::App::Dcerpc);
-        } else {
+        } else if tcp || flow.detection.first_datagram() {
             counts.dcerpc_flows[usize::from(tcp)] += 1;
         }
         let stream_frames = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("dcerpc"));

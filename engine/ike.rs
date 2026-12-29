@@ -190,7 +190,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, parse: bool,
               mut rules: crate::driver::PacketRules<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
     let reverse = input.reverse;
     let state = flow.ike.get_or_insert_with(|| {
-        counts.ike_flows += 1;
+        if flow.detection.first_datagram() { counts.ike_flows += 1; }
         Box::default()
     });
     if !parse || state.stopped { return Ok(false) }

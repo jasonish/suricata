@@ -498,7 +498,7 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, replay: &Replay,
         let mode = replay.sip[transport];
         if flow.proto == Protocol::Tcp && mode == crate::config::ParserMode::Parse {
             flow.detection.defer_counter(crate::app_proto::App::Sip);
-        } else {
+        } else if transport == 1 || flow.detection.first_datagram() {
             counts.sip_flows[transport] += 1;
         }
         let stream = flow.proto == Protocol::Tcp && (replay.log_frames ||

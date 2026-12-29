@@ -148,7 +148,7 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket,
     let Ok((_, tx)) = parser::parse_dhcp(packet.payload) else { return Ok(false) };
     if detect_only.identify(flow, crate::app_proto::App::Dhcp, counts) { return Ok(false) }
     if !flow.dhcp {
-        counts.dhcp_flows += 1;
+        if flow.detection.first_datagram() { counts.dhcp_flows += 1; }
         flow.dhcp = true;
     }
     let id = flow.transactions as usize;

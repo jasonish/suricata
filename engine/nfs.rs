@@ -1712,7 +1712,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: Wire<'
     }
     if !detected && state.detected {
         if packet.proto == Protocol::Tcp { flow.detection.defer_counter(crate::app_proto::App::Nfs); }
-        else { counts.nfs_flows[0] += 1; }
+        else if flow.detection.first_datagram() { counts.nfs_flows[0] += 1; }
     }
     if let Some(frames) = state.frames.as_mut().filter(|_| state.detected) {
         let closed = packet.proto == Protocol::Tcp && crate::frames::closes(flow, packet);

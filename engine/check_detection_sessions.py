@@ -136,18 +136,34 @@ def pickup(root, binaries, name, config):
 def datagrams(root, binaries):
     query = b"\0\1\1\0\0\1\0\0\0\0\0\0\x07example\0\0\1\0\1"
     answer = query[:2] + b"\x81\x80" + query[4:]
+    common = ["a", "aq", "aR", "aBqR", "aRqR", "qBqR", "qRqR", "qRuR"]
+    dns = ["a", "aa", "aaaa", "aBaBaBaB", "aaaRRqq", "aqR", "aRqR", "aBqR",
+           "qRqR", "qBqR", "aRqRqRqR", "qRqRqRqR", "qqqqRRRR", "aBaB"]
+    profiles = [
+        ("dns", 53, query, answer, dns),
+        ("ntp", 123, b"\x23" + bytes(47), b"\x24" + bytes(47), common),
+        ("sip", 5060, b"OPTIONS sip:example.org SIP/2.0\r\nContent-Length: 0\r\n\r\n",
+         b"SIP/2.0 200 OK\r\nContent-Length: 0\r\n\r\n", common),
+    ]
+    yaml = root / "test.yaml"
+    config = yaml.read_text()
+    for app, port, request, reply, sequences in profiles:
+        yaml.write_text(config.replace("        - http", "        - " + app))
+        udp_sessions(root, binaries, app, port, request, reply, sequences)
+
+
+def udp_sessions(root, binaries, app, service, query, answer, sequences):
     # Lowercase denotes the request direction, uppercase the reply.
-    # A valid reply can identify DNS after a failed request. Two failures
-    # exhaust the probes even if valid questions and answers follow.
-    bodies = {"q": query, "R": answer, "a": b"sample", "B": b"reply"}
-    sequences = ["a", "aa", "aaaa", "aBaBaBaB", "aaaRRqq", "aqR", "aRqR", "aBqR",
-                 "qRqR", "qBqR", "aRqRqRqR", "qRqRqRqR", "qqqqRRRR", "aBaB"]
+    # A valid reply can identify the protocol after a failed request.
+    # Two failures exhaust both probes. After identification, the padded
+    # datagram from the worker rotation test must stay with the parser.
+    bodies = {"q": query, "R": answer, "a": b"sample", "B": b"reply", "u": b"\x04" + bytes(1000)}
     with (root / "test.pcap").open("wb") as out:
         out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
         n = 0
         for port, sequence in enumerate(sequences, 20000):
             for message in sequence:
-                src, dst = (0xc0000201, port), (0xc6336401, 53)
+                src, dst = (0xc0000201, port), (0xc6336401, service)
                 if message.isupper():
                     src, dst = dst, src
                 data = bodies[message]
@@ -156,10 +172,8 @@ def datagrams(root, binaries):
                                      src[0], dst[0]) + udp
                 out.write(struct.pack(">IIII", 100, n, len(packet), len(packet)) + packet)
                 n += 1
-    yaml = root / "test.yaml"
-    yaml.write_text(yaml.read_text().replace("        - http", "        - dns"))
-    modes = ["failed", "unknown", "dns", "failed,to_server", "failed,to_client", "failed,final",
-             "!dns", "dns,final", "dns,either"]
+    modes = ["failed", "unknown", app, "failed,to_server", "failed,to_client", "failed,final",
+             f"!{app}", f"{app},final", f"{app},either"]
     total = 0
     for inline in (False, True):
         for size in ("", "dsize:>0; "):
@@ -168,7 +182,7 @@ def datagrams(root, binaries):
                         for sid, mode in enumerate(modes, 1)))
             logs, results = [], []
             for i, binary in enumerate(binaries):
-                label = f"udp-{inline}-{bool(size)}-{i}"
+                label = f"udp-{app}-{inline}-{bool(size)}-{i}"
                 rows = replay(binary, root, label, [], inline=inline)
                 logs.append(root / label / "eve.json")
                 ordered = [(e["pcap_cnt"], e["alert"]["signature_id"]) for e in rows
@@ -176,11 +190,11 @@ def datagrams(root, binaries):
                 stats = rows[-1]["stats"]
                 results.append((ordered, stats["detect"]["alert"], stats["app_layer"]))
             diff, left, right = compare_records(*logs)
-            assert not diff and left == right and left > n, (inline, size, diff)
-            assert results[0] == results[1], (inline, size)
+            assert not diff and left == right and left > n, (app, inline, size, diff)
+            assert results[0] == results[1], (app, inline, size)
             assert results[0][2]["flow"]["failed_udp"] == sum(s.startswith("a") for s in sequences)
             total += left
-    print(f"Matched {4 * len(sequences)} UDP sessions, {total} records and directional probe counters")
+    print(f"Matched {4 * len(sequences)} UDP {app} sessions, {total} records and directional probe counters")
 
 
 def check(reference, native):

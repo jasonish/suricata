@@ -274,7 +274,7 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, parse: bool, replay: &Repla
     let tcp = flow.proto == Protocol::Tcp;
     let mut state = flow.krb.take().unwrap_or_else(|| {
         if tcp && replay.inline && parse { flow.detection.defer_counter(crate::app_proto::App::Krb); }
-        else { counts.krb_flows[usize::from(tcp)] += 1; }
+        else if tcp || flow.detection.first_datagram() { counts.krb_flows[usize::from(tcp)] += 1; }
         Box::new(State { stopped: !parse, ..State::default() })
     });
     if parse {

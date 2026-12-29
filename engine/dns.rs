@@ -289,7 +289,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
     if !messages.is_empty() {
         // UDP accounts only the first probe of the flow. A reply
         // may select DNS later and still produce parsed transactions.
-        if messages[0].0 == 0 && (transport == 1 || flow.packets.iter().sum::<u64>() == 1) {
+        if messages[0].0 == 0 && (transport == 1 || flow.detection.first_datagram()) {
             if transport == 1 && matches!(kind, Kind::Dns | Kind::Llmnr) {
                 flow.detection.defer_counter(crate::app_proto::App::dns(kind));
             } else {

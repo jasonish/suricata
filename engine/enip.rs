@@ -458,7 +458,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &S
     let mut state = flow.enip.take().unwrap_or_else(|| {
         if tcp && !settings.detect_only {
             flow.detection.defer_counter(crate::app_proto::App::Enip);
-        } else {
+        } else if tcp || flow.detection.first_datagram() {
             counts.enip_flows[usize::from(tcp)] += 1;
         }
         let stream = tcp && (replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("enip")));

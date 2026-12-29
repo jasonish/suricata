@@ -273,7 +273,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, mut rules: c
     };
     if flow.datagram.is_none() {
         flow.datagram = Some(proto);
-        counts.datagram_flows[index] += 1;
+        if flow.detection.first_datagram() { counts.datagram_flows[index] += 1; }
     }
     if !parse { return Ok(false) }
     flow.transactions += 1;
