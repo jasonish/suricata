@@ -3762,13 +3762,19 @@ Use `check_tcp_pickup.py` with a C reference binary and a Rust binary.
 It runs the same captures with all four combinations of
 `stream.midstream` and `stream.async-oneside` in IDS and simulated IPS.
 It checks the shutdown counters, ordered packet-to-signature links
-for nine `dsize` comparisons, HTTP fields, transaction IDs, packet
+for nine `dsize` comparisons, protocol fields, directional
+`app-layer-protocol` matches, HTTP fields, transaction IDs, packet
 numbers and HTTP anomalies. Flow timeouts are extended through EOF
 so that each worker still owns its sessions at shutdown.
 
 Asynchronous pickup can follow a SYN/ACK even when midstream pickup
 of an ordinary ACK is disabled. A one-sided stream acknowledges its
-own contiguous bytes for segment retention. A returning peer resumes
-ordinary window validation. In inline mode a completed request can be
+own contiguous bytes for segment retention. For passive detection,
+the sender can identify a protocol without an ACK from its peer.
+Packet alerts carry the protocol as soon as it is identified, and
+the next packet in that direction receives the protocol notification.
+A midstream start and the first segment after a picked-up SYN/ACK
+wait for a further update. A returning peer resumes ordinary window
+validation. In inline mode a completed request can be
 logged before its response arrives. The later response cannot rewrite
 the logged transaction or transfer its warnings to an empty slot.

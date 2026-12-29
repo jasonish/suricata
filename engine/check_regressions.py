@@ -24,6 +24,7 @@ from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
 import check_mpm_sharing as mpm
 from check_message_hooks import STATES, debug_config, policy as hook_policy
 from check_reassembly import setup
+from check_tcp_pickup import protocol_rules
 from check_transaction_hooks import tls_streams
 from check_workers import fixture as worker_capture
 
@@ -562,6 +563,17 @@ outputs:
         (root / "test.rules").write_text(server + '\n'
             'alert tcp any any -> any any (flow:to_client; pcre:"/(HTTP)/, pkt:protocol"; sid:1;)\n')
         yield f"eve-eof-server-vars-{enabled}", options
+
+    # On a one-sided TCP stream the direction that supplied data
+    # can identify a protocol before another packet triggers the
+    # directional app-layer-protocol rules.
+    (root / "test.rules").write_text(protocol_rules())
+    for name, path in (("imap", "tcp-async-01"), ("smb", "bug-8629-async-oneside"),
+                       ("http-client", "http-async-cli"), ("http-server", "http-async-srv"),
+                       ("http-midstream", "alert-testmyids-midstream3")):
+        shutil.copyfile(tests / path / "input.pcap", root / "test.pcap")
+        yield "async-detect-" + name, ["--set", "stream.midstream=yes",
+            "--set", "stream.async-oneside=yes", "-k", "none", "--no-random"]
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

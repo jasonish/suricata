@@ -374,6 +374,13 @@ fn fast_open(mut data: &[u8]) -> bool {
 }
 
 impl Session {
+    // With only one side visible, passive reassembly advances the
+    // sender without a peer ACK. A midstream start and the first
+    // segment after a picked-up SYN/ACK still wait for an update.
+    pub(crate) fn async_delivery(&self) -> bool {
+        self.asynchronous && !matches!(self.previous, Some("none" | "syn_recv"))
+    }
+
     pub(crate) fn trigger_raw(&mut self, raw: Option<&mut crate::stream::Inspection>, dir: usize) {
         self.raw_requested[dir] = true;
         if let Some(raw) = raw { raw.trigger(dir); }

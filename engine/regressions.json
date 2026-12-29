@@ -1,5 +1,63 @@
 {
   "cases": {
+    "async-detect-http-client": {
+      "counters": "164396b1e9cdaf6e9975d9c94bbcf5732354e751bea848d404a14591bac2b715",
+      "counts": {
+        "alert": 14,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "e7be58f2bff2763111b4da03b19e09abb551a1c15c4a779af62a1a191dba257b",
+      "inputs": "a53ebe4f44229ffbb210d4a0e878f9bbac2dae971909c7ec6ebb656e18dc4b29",
+      "links": "a8a3c7aea3aad05d5792abfc1b813d2f63b8e52b87a7c6893e5660bf1f2e12b2",
+      "order": "06bb5e8f62e5e95cc44967fa5452e0d0bdb02afd188baebb19b011f45ea9af42"
+    },
+    "async-detect-http-midstream": {
+      "counters": "e2c30ea876f40e7a72fe3e0b50d20085509ab3d4a593e35500d0fa1e89f5e8ff",
+      "counts": {
+        "alert": 21,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "4629d3b955f45f6eb7a355dd9c6cdb2ef67c214921bc7fef5c9386bcc43e9415",
+      "inputs": "9aaf80fcef1feed5efcf17ef8c901d9ffb2d9afe418d3b16ad814ae8da90fc9d",
+      "links": "11438dc393b73a374e3048e5073fbcbeb27f2536bf837870ed3b0c708bb2c06c",
+      "order": "f832485dfd8541be3e73d4f7588361d69f3baa92e895d41c4e01a3dc9bee5f6d"
+    },
+    "async-detect-http-server": {
+      "counters": "4ba53f0965bad153080251269313562a8529538132c029a89c8be3093b59ccea",
+      "counts": {
+        "alert": 14,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "72dbfbaf84d58f2ee8dfb6d0cf240f1cf1e2891ddc5eb8a9005b20fcb49d5db4",
+      "inputs": "67a5d1fd6fbab8d85635db95738953d5dc6be3aed334d4a34f25a249e8c016d9",
+      "links": "c3986dcbdfdcb7699837fb7ad76f820427700e95e45ba28df5154ce9e36491e3",
+      "order": "b1316508c1f399eaf7788205c0816ba6cfd72facfc1369b9e87d4314149a9bca"
+    },
+    "async-detect-imap": {
+      "counters": "eb192de9fa75c149c1c5fd564a72c40c1889f0bb0733b2e48dc16bc2a8ce8092",
+      "counts": {
+        "alert": 145,
+        "flow": 1
+      },
+      "events": "f876f826349c381078428f9d16ffcccfcab0095a2d9a9a247ec1a1133ea4aa6e",
+      "inputs": "28050bcd6d4c894dc08c050f2bddc64036c0a9657fcae41a724b6577feab3c00",
+      "links": "048fe87f77be72992cb8fd87594fa74a80acab31df124c8d8f417969efc6fd61",
+      "order": "c65f2f2e9524123e972f8cb8d17021527af8b8487be60187bae9195896d68817"
+    },
+    "async-detect-smb": {
+      "counters": "4b08788a7b0e2d38fdbd64c31c7c7cf5498d5b8406c0147e86da782c20feca7a",
+      "counts": {
+        "alert": 89,
+        "flow": 1
+      },
+      "events": "9b5a386302dc450313bf9ae1a3bcba958af0fe46cd5938bda2f1ee9ed1fc932d",
+      "inputs": "f4770d08fe0590f363496f3dee1054cb4f739c57c2972230088d4cf85501e885",
+      "links": "a913a0d11ac9e7c76f2c2e5985ec605fdb7ee34328d0f382eb2565a1b61ecf80",
+      "order": "9c285f58c28c7173f0dd144a25b47c2205e89f0cc50c7928a6a9d9ffa578e82f"
+    },
     "autofp-clock-jump": {
       "counters": "d02da7b9fd3d95bd2f37122492ebca2ecf70a58087b65306c0f75174f137f954",
       "counts": {

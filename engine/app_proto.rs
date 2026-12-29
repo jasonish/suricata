@@ -691,7 +691,10 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             matches!(detection.pending_counter, Imap | Pgsql | Pop3) {
         detection.pending_counter = Unknown;
     }
-    let side = if immediate { dir } else { 1 - dir };
+    // An asynchronous TCP session advances the sender, but keeps
+    // passive detection notifications on the next packet in that
+    // direction. Only inline inspection notifies the current packet.
+    let side = if immediate || flow.session.async_delivery() { dir } else { 1 - dir };
     if (tunnel_eof || tunnel_limit) && detection.current == Http {
         // The new probe ended before a protocol could take over.
         // Retain the original HTTP label for both alerts and flows.

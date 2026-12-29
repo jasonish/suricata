@@ -2089,7 +2089,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             flow.session.reset_pending[0] = false;
         }
     }
-    if replay.inline || flow.session.asynchronous || reset {
+    if replay.inline || flow.session.async_delivery() || reset {
         // Before a parser is selected, a server reset can also
         // acknowledge the start of a request. Release just that
         // contiguous prefix for detection. Do not infer gaps from a
