@@ -1,5 +1,16 @@
 {
   "cases": {
+    "dns-dcerpc-reversed": {
+      "counters": "57c552276c3f60aaed97a5b82e464b4d64dcdae599f4bb3604d16dd38235cfb3",
+      "counts": {
+        "dns": 2,
+        "flow": 1
+      },
+      "events": "2e17b6b442e84827f5e817974bb6f70666f3fef2fe8ee11de6ce7f6e3b845a95",
+      "inputs": "143e20cbc970972566b4b28a8997e97698abacd9e9285f59c7a758af7c6c2fe3",
+      "links": "766676fbbbc3a367c9130974c220d515bd82698260e5e1625242308420b160fb",
+      "order": "967db8f6e6f3f33b80b2bb99c37ceb526fdac1ad5de40319a2fb1b1a18fdaed5"
+    },
     "dns-direction": {
       "counters": "7812136fe76a14617bac94fa855b36deef8611a7aff38c035a983f58727716fa",
       "counts": {

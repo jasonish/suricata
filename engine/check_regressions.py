@@ -38,6 +38,13 @@ def fixtures(root, sv):
     (root / "test.rules").write_text('alert dns any any -> any any (frame:dns.pdu; content:"|00|"; sid:1;)\n')
     (root / "test.yaml").write_text(FRAME_CONFIG.replace("        - dcerpc\n", "        - dns\n"))
     yield "dns-frame-direction", ["-k", "none", "--init-errors-fatal", "--no-random"]
+    # The DNS transaction ID also matches a DCE/RPC prefix. A port
+    # registration must still run when the DCE/RPC probe fails.
+    shutil.copyfile(tests / "dns/dns-dcerpc-reversed/input.pcap", root / "test.pcap")
+    (root / "test.rules").write_text("")
+    (root / "test.yaml").write_text(VERDICT_CONFIG.replace("VERDICT", "yes").replace(
+        "        - flow", "        - dns\n        - flow"))
+    yield "dns-dcerpc-reversed", ["-k", "none", "--set", "stream.midstream=true"]
     # A hook can stop TCP before it accounts the current packet. An
     # ordinary passive rule still allows delivery to the application.
     web(root / "test.pcap")

@@ -1,5 +1,5 @@
 //! Connection-oriented DCE/RPC and connectionless datagrams.
-use crate::decode::{Packet, Protocol};
+use crate::decode::Protocol;
 use crate::driver::{Replay, Sink, Stats};
 use crate::flow::Flow;
 use crate::rules::Rule;
@@ -782,12 +782,13 @@ pub fn tcp_probe(data: &[u8]) -> bool {
     data.starts_with(&[5, 0]) && parser::probe(data).0
 }
 
-pub fn probe(packet: &Packet) -> bool {
-    match packet.proto {
-        Protocol::Tcp => tcp_probe(packet.payload),
-        Protocol::Udp => matches!(packet.payload, [4, 0 | 2, _, _, 0 | 16, ..]) && packet.payload.len() >= 80,
-        _ => false,
-    }
+// Only requests register a UDP pattern. The two-byte prefix can
+// also be a DNS transaction ID, so confirm the complete header before
+// taking precedence over port-based protocol detection.
+pub(crate) fn probe_udp(data: &[u8]) -> bool {
+    data.starts_with(&[4, 0]) && parser::parse_dcerpc_udp_header(data).is_ok_and(|(body, h)|
+        h.fragnum == 0 && body.len() >= usize::from(h.fraglen) &&
+        h.flags2 & 0xfc == 0 && h.drep[0] & 0xee == 0 && h.drep[1] <= 3)
 }
 
 pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Replay,

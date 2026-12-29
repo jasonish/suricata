@@ -67,7 +67,7 @@ impl Probes {
 
     pub fn select(&self, flow: &Flow, packet: &Packet, reverse: bool) -> Choice {
         let data = packet.payload;
-        if self.dcerpc && crate::dcerpc::probe(packet) { return Choice::Dcerpc }
+        if self.dcerpc && crate::dcerpc::probe_udp(data) { return Choice::Dcerpc }
         if self.datagram.dht(data) { return Choice::Datagram(Protocol::Dht) }
         if self.sip && patterns::sip_datagram(data, reverse) { return Choice::Sip }
 
