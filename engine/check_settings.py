@@ -11,6 +11,7 @@ import tempfile
 from audit_records import compare
 from check_flow_memory import CASE, prefix
 from check_file_xff import fixture
+from check_stats import counters as text_counters
 
 
 def inventory(dump, out):
@@ -125,10 +126,84 @@ def decode_anomalies(binaries, root):
     print(f"Matched {count} anomaly output settings and {records} complete decoder records")
 
 
+def decoder_counters(binaries, root):
+    capture = Path("../../verify/master/tests/output-eve-anomaly-packethdr/anomaly.pcap")
+    default = "decoder.event"
+    cases = [(None, None, default), ("", None, default), ("null", None, default), ("~", None, default),
+             ("''", None, ""), ('""', None, ""), ("custom", "", ""), ("custom", "override", "override"),
+             ("custom", None, "custom"), ("false", None, "false"), ("decoder.custom", None, "decoder.custom"),
+             ("stats.events.", None, "stats.events."), ("nested.name.space", None, "nested.name.space")]
+    baseline = None
+    for n, (value, override, expected) in enumerate(cases):
+        cfg = root / "prefix.yaml"
+        cfg.write_text("%YAML 1.1\n---\nunix-command: {enabled: no}\noutputs:\n"
+                       "  - stats: {enabled: yes, filename: stats.log}\n"
+                       "  - eve-log: {enabled: yes, types: [stats]}\n"
+                       + (f"stats:\n  decoder-events-prefix: {value}\n" if value is not None else ""))
+        for i, binary in enumerate(binaries):
+            out = root / f"prefix-{n}-{i}"
+            out.mkdir()
+            cmd = [binary, "-c", cfg, "-l", out, "-k", "none", "-r", capture,
+                   "--disable-detection", "--no-random", "--runmode", "single"]
+            if override is not None:
+                cmd.extend(["--set", f"stats.decoder-events-prefix={override}"])
+            subprocess.run(cmd, check=True, capture_output=True, timeout=20)
+            # Flattening a dotted path can lose an empty leading object key.
+            stats = json.loads((out / "eve.json").read_text().splitlines()[-1])["stats"]
+            tree = stats
+            if expected == "stats.events.":
+                # A doubled dot is embedded in the field name.
+                tree = {key.removeprefix("events.."): v for key, v in stats["stats"].items()}
+            else:
+                for key in expected.split("."):
+                    tree = tree[key]
+            if expected != default:
+                assert "event" not in stats["decoder"], (binary, n)
+            text = {k.removeprefix(expected + "."): count for (k, thread), count in
+                    text_counters(out / "stats.log").items() if thread == "Total" and k.startswith(expected + ".")}
+            if baseline is None:
+                assert text["ipv4.trunc_pkt"] == tree["ipv4"]["trunc_pkt"] == 2
+                baseline = tree, text
+            assert (tree, text) == baseline, (binary, n)
+    print(f"Matched {len(cases)} decoder counter prefixes in text and EVE")
+
+
+def event_flags(binaries, root):
+    capture = Path("../../verify/master/tests/output-eve-anomaly-packethdr/anomaly.pcap")
+    cases = [("", True, False), ("null", True, False), ("''", False, False),
+             ("invalid", False, False), ("enabled", False, False)]
+    cases.extend((v, v in ("yes", "on", "true", "1"), v in ("yes", "on", "true", "1"))
+                 for v in ("yes", "no", "on", "off", "true", "false", "1", "0"))
+    for n, (value, decoder, stream) in enumerate(cases):
+        cfg = root / "events.yaml"
+        cfg.write_text("%YAML 1.1\n---\nunix-command: {enabled: no}\noutputs:\n"
+                       "  - eve-log: {enabled: yes, types: [stats]}\n"
+                       f"stats:\n  decoder-events: {value}\n  stream-events: {value}\n")
+        trees = []
+        for i, binary in enumerate(binaries):
+            out = root / f"events-{n}-{i}"
+            out.mkdir()
+            args = [binary, "-c", cfg, "-l", out, "--runmode", "single", "--disable-detection"]
+            # Check the warning without rendering colliding counter names.
+            test = subprocess.run([*args, "-T", "--set", "stats.decoder-events-prefix=decoder"],
+                                  capture_output=True, check=True, timeout=20)
+            assert (b"ticket #2225" in test.stderr + test.stdout) == decoder, (binary, value)
+            subprocess.run([*args, "-r", capture, "-k", "none", "--no-random"],
+                           capture_output=True, check=True, timeout=20)
+            stats = json.loads((out / "eve.json").read_text().splitlines()[-1])["stats"]
+            tree = stats["decoder"].get("event"), stats.get("stream")
+            assert tuple(map(bool, tree)) == (decoder, stream), (binary, value)
+            trees.append(tree)
+        assert trees[0] == trees[1], value
+    print(f"Matched {len(cases)} decoder and stream event settings and prefix diagnostics")
+
+
 def check(*binaries):
     with tempfile.TemporaryDirectory(dir="target", prefix="settings-") as tmp:
         root = Path(tmp).resolve()
         decode_anomalies(binaries, root)
+        decoder_counters(binaries, root)
+        event_flags(binaries, root)
         prefix(root / "input.pcap")
         rules = root / "test.rules"
         rules.write_text('alert udp any any -> any 9999 (content:"CACHE9"; sid:1;)\n')

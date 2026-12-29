@@ -201,12 +201,22 @@ fn validate(config: &Config, prefix: &str) -> Result<bool> {
     Ok(threads == Some(true))
 }
 
+fn decoder_events(config: &Config, section: &str) -> bool {
+    // SCConfGetChildValueBool keeps the default only for an absent
+    // or null value. An unrecognized scalar is false.
+    config.get(&format!("{section}.decoder-events")).is_none_or(|v| crate::config::boolean(v) == Some(true))
+}
+
 pub(crate) fn validate_eve(config: &Config, types: &str, enabled: bool) -> Result<bool> {
     let Some(prefix) = eve_prefix(config, types) else { return Ok(false) };
     if boolean(config.get(&format!("{prefix}.enabled")).map(String::as_str)) == Some(false) {
         return Ok(false)
     }
     ensure!(enabled, "eve.stats: stats are disabled globally: set stats.enabled to true");
+    if config.get("stats.decoder-events-prefix").is_some_and(|s| s == "decoder") &&
+            decoder_events(config, &global(config)) {
+        crate::logging::write(config, "Warning: output-json-stats: eve.stats will not display all decoder events correctly. See ticket #2225. Set a prefix in stats.decoder-events-prefix.")?;
+    }
     validate(config, &prefix)
 }
 
@@ -290,9 +300,10 @@ impl Format {
             deltas: eve && flag("deltas") == Some(true),
             previous: Value::Null,
             detection: value("engine.disable-detection") != Some("yes"),
-            decoder_events: setting("decoder-events") != Some(false),
-            event_prefix: value("stats.decoder-events-prefix").filter(|v| !v.is_empty())
-                .unwrap_or("decoder.event").to_owned(),
+            decoder_events: decoder_events(config, &section),
+            // A quoted empty string or --set key= names the empty
+            // object key. Missing and YAML null use the default.
+            event_prefix: value("stats.decoder-events-prefix").unwrap_or("decoder.event").to_owned(),
             stream_events: setting("stream-events") == Some(true),
             protocols: crate::config::protocols::counter_modes(config),
             shared_counters: crate::config::protocols::shared_counters(config),
@@ -564,15 +575,17 @@ impl Format {
             stats["stream"] = serde_json::Value::Object(streams);
         }
         if self.decoder_events {
-            let mut events = &mut stats;
-            for field in self.event_prefix.split('.') {
-                if !events.is_null() && !events.is_object() { return stats }
-                events = &mut events[field];
-            }
-            if !events.is_null() && !events.is_object() { return stats }
+            let mut key = self.event_prefix.clone();
+            key.push('.');
+            let start = key.len();
+            let mut event_counter = |name: &str, count| {
+                key.truncate(start);
+                key.push_str(name);
+                insert(&mut stats, &key, count);
+            };
             if !self.omit_zero_stats {
                 for name in crate::decoder_events::EVENTS.iter().chain(crate::igmp::EVENTS).chain(crate::sctp::EVENTS) {
-                    insert(events, name, 0);
+                    event_counter(name, 0);
                 }
             }
             for (event, count) in counts.events.iter() {
@@ -585,7 +598,7 @@ impl Format {
                     "ipv6.trunc_exthdr" | "ipv6.trunc_pkt" | "ppp.pkt_too_small" | "sll.pkt_too_small" |
                     "sll2.pkt_too_small" | "tcp.hlen_too_small" | "tcp.pkt_too_small" | "udp.hlen_invalid" |
                     "udp.pkt_too_small" | "vlan.header_too_small" | "vlan.too_many_layers") { continue }
-                if event.contains('.') { insert(events, event, count); }
+                if event.contains('.') { event_counter(event, count); }
             }
         }
         stats
@@ -756,13 +769,19 @@ fn json_tables(tables: Vec<(String, Value)>) -> Value {
 
 // Split dotted counter paths, never a thread or interface name. A
 // custom prefix can collide with a scalar, which must be preserved.
-fn insert(table: &mut Value, name: &str, count: u64) {
-    let mut slot = table;
-    for part in name.split('.') {
+fn insert(mut slot: &mut Value, mut name: &str, count: u64) {
+    // EVE treats a pair of dots as part of the same field. The pair
+    // can straddle the configured prefix and a decoder event name.
+    while let Some(mut dot) = name.find('.') {
+        if name[dot..].starts_with("..") {
+            let Some(next) = name[dot + 2..].find('.') else { break };
+            dot += 2 + next;
+        }
         if !slot.is_null() && !slot.is_object() { return }
-        slot = &mut slot[part];
+        slot = &mut slot[&name[..dot]];
+        name = &name[dot + 1..];
     }
-    if !slot.is_object() { *slot = json!(count); }
+    if (slot.is_null() || slot.is_object()) && !slot[name].is_object() { slot[name] = json!(count); }
 }
 
 fn prune(value: &mut Value, omit_zero: bool) -> bool {
@@ -835,7 +854,7 @@ fn write_log(out: &mut impl Write, now: DateTime<Local>, elapsed: u64,
     for (name, table) in tables {
         let width = if name == "Total" { 60 } else { 45 };
         let mut rows = Vec::new();
-        collect_rows(&table, "", &mut rows);
+        collect_rows(&table, None, &mut rows);
         rows.sort_by_cached_key(|(key, _)| order(key));
         for (counter, value) in rows {
             writeln!(out, "{counter:<width$} | {name:<25} | {value}")?;
@@ -844,14 +863,17 @@ fn write_log(out: &mut impl Write, now: DateTime<Local>, elapsed: u64,
     Ok(())
 }
 
-fn collect_rows<'a>(value: &'a Value, prefix: &str, rows: &mut Vec<(String, &'a Value)>) {
+fn collect_rows<'a>(value: &'a Value, prefix: Option<String>, rows: &mut Vec<(String, &'a Value)>) {
     if let Some(map) = value.as_object() {
         for (k, v) in map {
-            let next = if prefix.is_empty() { k.to_owned() } else { format!("{prefix}.{k}") };
-            collect_rows(v, &next, rows);
+            let next = match &prefix {
+                Some(name) => format!("{name}.{k}"),
+                None => k.to_owned(),
+            };
+            collect_rows(v, Some(next), rows);
         }
-    } else if value.is_number() {
-        rows.push((prefix.to_owned(), value));
+    } else if let Some(name) = prefix.filter(|_| value.is_number()) {
+        rows.push((name, value));
     }
 }
 
@@ -989,6 +1011,23 @@ mod tests {
             if prefix == "custom.events" {
                 assert_eq!(event["stats"]["custom"]["events"]["tcp"]["pkt_too_small"], 1);
             }
+        }
+    }
+
+    #[test]
+    fn empty_prefix_is_a_component_in_both_log_formats() {
+        let mut counts = Stats::default();
+        counts.events.increment("tcp.pkt_too_small");
+        for (setting, path) in [("null", "decoder.event"), ("", "decoder.event"), ("''", ""), ("\"\"", "")] {
+            let options = crate::config::from_yaml(&format!("stats:\n  decoder-events-prefix: {setting}\n"));
+            let mut format = Format::eve(&options, "types.");
+            let event = format.record(Utc::now(), &counts);
+            let mut node = &event["stats"];
+            for key in path.split('.') { node = &node[key]; }
+            assert_eq!(node["tcp"]["pkt_too_small"], 1);
+            let mut rows = Vec::new();
+            collect_rows(&event["stats"], None, &mut rows);
+            assert!(rows.iter().any(|(name, value)| name == &format!("{path}.tcp.pkt_too_small") && **value == 1));
         }
     }
 

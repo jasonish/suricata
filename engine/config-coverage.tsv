@@ -477,9 +477,12 @@ security.limit-noproc	wired	lib.rs	check_daemon.py	Apply process limit after sta
 security.lua	partial	lua.rs	check_lua_settings.py,check_observe.py	Permissions and limits on Lua rules and transforms, restricted host libraries
 sensor-name	wired	eve.rs,eve/dns_log.rs	check_eve_identity.py	Default EVE host inherited by each writer and its stats records
 spm-algo	wired	rules/settings.rs,rules/prefilter.rs,rules/spm.rs	check_settings.py	Search family and shared or per-group packet contexts
+stats.decoder-events	wired	stats.rs	check_settings.py	Select decoder event counters in EVE and text statistics
+stats.decoder-events-prefix	wired	stats.rs	check_settings.py	Keep nested, empty and dotted counter names and warn on a conflicting decoder prefix
 stats.enabled	wired	stats.rs	check_stats.py	Statistics interval and global exception counters
 stats.exception-policy	wired	stats.rs	check_exceptions.py	Global and per-application exception counters
 stats.interval	wired	stats.rs	check_stats.py	Statistics interval and global exception counters
+stats.stream-events	wired	stats.rs	check_settings.py	Register TCP stream event counters
 stream.checksum-validation	wired	lib.rs,flow/report.rs,driver.rs	check_flow_report.py,check_capture_diagnostics.py	Stream validation and checksum override precedence
 stream.inline	wired	flow.rs,stream.rs	check_stream_settings.py,check_flow_report.py	Inline TCP delivery and inspection windows
 stream.memcap	wired	flow.rs,flow/sessions.rs,memory.rs	check_exceptions.py	Per-worker TCP session reserves, shared cap and allocation failure policies
