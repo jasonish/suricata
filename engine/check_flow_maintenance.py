@@ -2,11 +2,14 @@
 from collections import Counter, defaultdict
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 import audit_flow_files
 import replay_corpus
@@ -174,6 +177,74 @@ def ownership(reference, rust, root):
     return total
 
 
+def continuous(binary, folder, mode):
+    # Feed a new file only after the previous one has been processed.
+    # The first file fills the manager rows. A single packet in a new
+    # flow then advances the clock without refreshing the old tuples.
+    from check_directory import wait_for
+
+    folder.mkdir()
+    source = folder / "next"
+    inputs = folder / "inputs"
+    inputs.mkdir()
+    fixture(source, hosts=200, burst=True)
+    first = source.read_bytes()
+    fixture(source, hosts=1, batches=2, burst=True)
+    data = source.read_bytes()
+    # Use the first frame from the second batch for each clock update.
+    size = 16 + struct.unpack_from(">I", data, 32)[0]
+    packet = data[24 + size * 8:24 + size * 9]
+    config = folder / "test.yaml"
+    config.write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [flow,stats]
+""")
+    rules, pid, eve = folder / "empty.rules", folder / "pid", folder / "eve.json"
+    rules.touch()
+    args = [binary, "-l", folder, "-c", config, "-k", "none", "-S", rules, "--no-random",
+            "-r", inputs, "--runmode", mode, "--pidfile", pid, "--pcap-file-continuous",
+            "--pcap-file-delete", "--set", "pcap-file.delay=1", "--set", "pcap-file.poll-interval=1",
+            "--set", "threading.set-cpu-affinity=yes", "--set", "threading.cpu-affinity.worker-cpu-set.threads=4"]
+
+    def published():
+        # Only complete lines can be compared while the logger is open.
+        with eve.open("rb") as stream:
+            return sum(json.loads(line)["event_type"] == "flow" for line in stream if line.endswith(b"\n"))
+
+    clock = [(100, 0), (1100, 44), (1100, 44), (1101, 87), (1102, 124), (1103, 165), (1104, 200)]
+    mtime = int(time.time()) - 60
+    with (folder / "run.log").open("wb") as log:
+        proc = subprocess.Popen(args, stdout=log, stderr=log)
+        try:
+            wait_for(proc, lambda: pid.exists() and pid.read_text().strip() == str(proc.pid))
+            for i, (second, count) in enumerate(clock):
+                source.write_bytes(first if not i else data[:24] + struct.pack(">I", second) + packet[4:])
+                os.utime(source, (mtime + i, mtime + i))
+                ready = inputs / f"{i}.pcap"
+                source.rename(ready)
+                wait_for(proc, lambda: not ready.exists())
+                wait_for(proc, lambda: published() >= count)
+                assert published() == count, (binary, mode, second, count)
+            proc.terminate()
+            assert proc.wait(timeout=15) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    rows = list(map(json.loads, eve.read_bytes().splitlines()))
+    stats = [row["stats"] for row in rows if row["event_type"] == "stats"][-1]
+    assert stats["decoder"]["pkts"] == 1600 + len(clock) - 1
+    assert stats["flow"]["mgr"]["flows_timeout"] == 200
+    flows = [row for row in rows if row["event_type"] == "flow"]
+    owners = {row.pop("flow_id") for row in flows}
+    assert len(flows) == len(owners) == 201
+    return sorted(flows, key=lambda row: row["src_port"])
+
+
 def check(reference, rust):
     with tempfile.TemporaryDirectory(dir="target", prefix="maintenance-") as tmp:
         root = Path(tmp).resolve()
@@ -200,6 +271,11 @@ def check(reference, rust):
             actual = run(rust, root, mode, args, ALL, batches=2, clock_sweep=True)
             assert actual == expected, (mode, actual[:2], expected[:2])
         total = ownership(reference, rust, root)
+        for mode in ("single", "autofp"):
+            expected, actual = [continuous(binary, root / f"series-{mode}-{side}", mode)
+                                for side, binary in enumerate((reference, rust))]
+            assert expected == actual, (mode, "continuous flow ownership or clock differs")
+        print("Matched idle timeouts over seven files and 201 flows in single and AutoFP")
     print(f"Matched thread ownership on {total} flows across unmapped tunnels, CONNECT and direct TLS")
     print(f"Matched {len(cases)} settings with 200 UDP flows and two 400-flow idle and shutdown replays")
 

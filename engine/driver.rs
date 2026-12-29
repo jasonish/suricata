@@ -1175,6 +1175,22 @@ fn sweep(time: DateTime<Utc>, cursor: Option<u64>, flows: &mut Table, clock: &Re
     Ok(pending)
 }
 
+// Finish the startup allocation even on a short file. A new unit of
+// manager work can then be due on the last observed packet clock. This
+// applies both at EOF and while waiting for the next file in a directory.
+#[allow(clippy::too_many_arguments)]
+fn replay_boundary(time: DateTime<Utc>, cursor: Option<u64>, flows: &mut Table, clock: &ReplayClock,
+                   replay: &Replay, control: &mut crate::control::Control, counts: &mut Stats,
+                   output: &mut impl Sink) -> io::Result<()> {
+    let initial = flows.finish_initial();
+    for _ in 0..=usize::from(initial) {
+        if !flows.work_due(time) { break }
+        let mut batch = flows.manager_pass(time, counts.memory.pressure)?;
+        drain_timeouts(|| Ok(batch.next()), cursor, clock, replay, control, counts, output)?;
+    }
+    Ok(())
+}
+
 fn drain_timeouts(mut next: impl FnMut() -> io::Result<Option<Flow>>, cursor: Option<u64>, clock: &ReplayClock,
                   replay: &Replay, control: &mut crate::control::Control, counts: &mut Stats, output: &mut impl Sink) -> io::Result<u64> {
     let (mut expired, mut pending) = (0, 0);
@@ -2084,6 +2100,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             Input::Skip => continue,
             Input::End => break,
             Input::Idle if series => {
+                // Never use wall time to expire offline flows. No packet
+                // arrives to trigger a batch while the directory is empty.
+                if let Some(time) = last {
+                    if batch_timeouts {
+                        replay_boundary(time, single.then_some(counts.packets), &mut flows, &clock, &replay,
+                            control, &mut counts, output)?;
+                    }
+                    fragments.replay_tick(clock.timestamp().map_or(time, |stamp| stamp.time));
+                }
                 output.flush()?;
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 continue;
@@ -4841,14 +4866,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     // A worker's last packet can be well ahead of this clock.
     if let Some(time) = last.filter(|_| !worker) {
         if batch_timeouts {
-            if flows.finish_initial() {
-                let mut batch = flows.manager_pass(time, counts.memory.pressure)?;
-                drain_timeouts(|| Ok(batch.next()), single.then_some(counts.packets), &clock,
-                    &replay, control, &mut counts, output)?;
-            }
-            let mut batch = flows.manager_pass(time, counts.memory.pressure)?;
-            drain_timeouts(|| Ok(batch.next()), single.then_some(counts.packets), &clock,
-                &replay, control, &mut counts, output)?;
+            replay_boundary(time, single.then_some(counts.packets), &mut flows, &clock, &replay, control,
+                &mut counts, output)?;
         } else {
             flows.maintain(time, counts.memory.pressure);
         }

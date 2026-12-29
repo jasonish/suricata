@@ -2866,6 +2866,13 @@ scan is spread over up to 64 packets, or 1,024 for a table of compact
 datagrams. After startup the polling intervals are 256 and 1,024 packets
 respectively, limited by max-pending-packets. The walk accelerates under
 pressure and finishes outstanding startup work at EOF.
+During continuous replay, single mode can enter an idle directory
+before processing a full packet batch. Finish any initial work and
+run a due manager pass on the latest packet clock then. Repeated
+polls without a new packet timestamp cannot advance the clock.
+check_flow_maintenance.py compares the records published before
+shutdown across seven files including two at the same time.
+
 In offline AutoFP the receive thread retains the first packet time.
 It contributes to the minimum, even with just one worker, until the
 newest active packet is more than five seconds ahead. A rewind can
