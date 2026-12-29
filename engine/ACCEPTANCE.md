@@ -7768,3 +7768,94 @@ fix and its permanent cases are described above.
   passed at fa076a7434. See target/rg23check3635.log, flow3635-*.log,
   cli3635.log and py3635.log for the fixed cases, 112 MAC comparisons,
   final memory, startup settings, CLI checks and 144 Python tests.
+
+### Track matcher sharing and live capture selection · 2026-12-29
+
+- At 341e5b90fe the clean source distribution passed 5,269 tests
+  including 4,483 engine tests. It contained 191,274 Rust lines, 241
+  C/header lines and 57 C test lines across 471 inputs. Installation,
+  embedded reload and rollback and the systemd guest passed. The stock
+  survey passed 3,375 and skipped 96. The 1,263,907 Rust records differed
+  from 1,263,910 C records in 164 cases. After projection 59 remained
+  and 20 of those matched an additional C run. See target/clean3635.log,
+  stock3635rust.log, varstock3635.json, pooled3635.json and vm3635.log.
+  In target/changes3635.json two cases gained a match, two lost one and
+  41 changed between two differing results. The lost matches involved
+  a timeout in flowint-add-overflow and the recycler count below.
+- The original pcap-log-uncompressed-01 logged 117 recycled flows in
+  30 of 32 C runs and 116 twice. Rust v3629 logged 117 in 15 of 16
+  runs and 115 once. At v3635 it logged 117 in 14 of 16 and 116 twice.
+  With flow and stats logging enabled, all 64 runs accounted for 265
+  distinct flows. The diagnostic reports work on the recycler thread,
+  only part of total flow processing. Holding flows until shutdown gave
+  117 recycled and 265 shutdown summaries in five C, five v3629 and
+  five v3635 runs. See flowproc-9t_8v940 and flowhold-x7jaxxhz under
+  ~/scratch/rust-port.vNuKn9SC.
+- 123d4d2184 checks the 13,675 input packets (11,414,474 bytes) unchanged
+  and 426 synthetic protocol-change packets in three rotated PCAP files.
+  Two C runs had 165 and 163 synthetic packets with nonzero checksums.
+  Compare every original byte. For synthetic packets compare position,
+  times, sizes and all bytes except the two 16-bit checksums, requiring
+  Rust to zero both. The held control checks the checksums too. It
+  compares all 265 shutdown summaries as a multiset, checking unique
+  flow IDs and excluding only their generated values and emission
+  timestamps. See target/pcap3637-pcap_history.log and
+  target/pcap3637-pcap_settings.log for the rotation control, 632 history
+  pairs, 7,021 records, 12 alert filenames, 130 settings and 54 filters.
+- At d888bddb6f detect.mpm.<buffer>.shared takes precedence over
+  detect.sgh-mpm-context for the tested buffers. The option uses the
+  registered name. Dotted keys preserve underscores when a bare YAML
+  parent may change them to hyphens. The same HTTP/1, HTTP/2, TLS and
+  QUIC rules matched 7,906 ordered alerts and 280 flows in 228 profiles.
+  The five new fixed cases fail at 341e5b90fe and pass at d888bddb6f.
+  The earlier 67 remained unchanged. See target/settings3640-*.log,
+  mpm3640-*.log, rg23check3641.log and reverse3641.log.
+- The first C recording stopped on an inconsistent SMB result. The old
+  recorder discarded field details with the temporary files. All 88
+  follow-up C runs and 44 Rust runs matched the existing result.
+  613fcf4206 reports the changed run, field names, order, relationships
+  and counters before cleanup. All 72 cases reproduced their saved
+  results in three runs each, without updating any expected hashes.
+  The reverse comparison flagged all five older failures.
+- The entire paired suite at a280f42989 completed through the 431-keyword
+  inventory. The earlier 425496d7f8 tail also reached the inventory after
+  the previously recorded stops. At e1753abca0 both binaries passed
+  3,073 SV cases. The inline POP3 source-state comparison then saw 56
+  alerts on C and 55 on Rust. Only C logged SID 2 on packet 374 for
+  transaction 48. The next 40 C and 16 each of v3629 and v3641 matched
+  the 55-alert set. The unchanged comparison passed 2,664 state pairs
+  and 38,267 ordered records on retry. See target/paired3620.log,
+  paired3613-after-hostbits.log, paired3629.log, paired3629-state-retry.log
+  and ~/scratch/rust-port.vNuKn9SC/pop3tx-en0pzz2b.
+- At 613fcf4206 the clean archive passed 5,270 tests (4,484 engine).
+  Reconciled 2,834 C registrations and 142 Rust moves. Staged binaries,
+  installation, embedding and tenant reload passed. Both engines passed
+  3,073 paired SV cases. On the 3,375 common stock passes the 160 strict
+  differences reduced to 58 projected and 37 without a matching C repeat.
+  Of those, 17 had a field distribution absent from the C samples. The
+  two new matches were detection_filter-distinct-srcport and
+  pcap-log-uncompressed-01. The one loss was linked FTP event ordering
+  in firewall/ruletype-firewall-114-ftp-upload-passive. Five C replays
+  reproduced it. See target/changes3642.json, pooled3642.json and the
+  compatibility report. No stock differences were removed from the
+  strict audit. Both the systemd swap and isolated guest packet checks
+  passed in target/vm3642.log and vm3643.log.
+- 5063973283 validates a single configured interface on live startup.
+  Before this, nine loopback cases silently accepted conflicting names
+  which the C build rejected. The order of repeated bare and named
+  capture options also mattered. The 27 selection cases and eight
+  multi-device cases passed in private namespaces. The first longer
+  scratch path exceeded the C control socket path limit. The full
+  live run then passed from ~/scratch/ic.VmbQTT. Host AF_XDP returned
+  77 for the same buffer limit on both builds. The isolated guest passed
+  with and without overrides on loopback and veth, plus NFQUEUE. The
+  fixed suite, 145 Python tests, Clippy, Cargo and CLI comparisons passed.
+  See target/isolate3645-live.log, multi3645-*.log, vm3646.log, py3646.log,
+  rg23check3645.log and cli3645.log.
+- The staged five-sample swap at 613fcf4206 passed all ten series.
+  See target/perf3642-*.log. Neither of two earlier experiments in
+  UDP parser state lifetime was kept. One saved about 0.4% of
+  instructions before a missing input stopped the prototype benchmark.
+  The other saved 2.3% to 2.4% on 10,000 UDP flows but added 2.7% elapsed
+  time on the smaller workload and made state ownership more complex.
+  See target/bench3636.json and bench3638.json.

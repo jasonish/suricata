@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | At e1753abca0 a clean archive passed 5,266 Cargo tests. Both engines passed 3,073 paired SV cases, including the 11 offline LIBNET cases. The Rust stock run passed 3,375 with 96 skips. Of 164 strict event differences, 59 remained after projection and 21 matched a C repeat. The systemd swap passed. AF_XDP and NFQUEUE delivery passed in isolated guests at 3c37e69b26. All 67 fixed cases passed at fa076a7434. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for outstanding gaps. |
+| Last result | At 613fcf4206 a clean archive passed 5,270 Cargo tests. Both engines passed 3,073 paired SV cases, including 11 offline LIBNET probes. Rust passed 3,375 stock SV tests and skipped 96. Of 160 strict event differences, 58 remained after projection and 21 of those matched additional C runs. The systemd swap passed. At 5063973283 all 72 fixed cases passed, along with live selection, AF_XDP and NFQUEUE delivery in isolation. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for remaining gaps. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,21 @@ complete comparison used `~/scratch/p3523.qOxJHc/s/r/target/compare.oxKHKw3X/`.
 See `target/paired3523.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · Track matcher sharing and live capture selection
+
+- Compare every PCAP input byte and account for synthetic CONNECT
+  packets on rotation (123d4d2184). Keep the original checksum and
+  recycler variations visible in engine/ACCEPTANCE.md.
+- d888bddb6f honors per-buffer matcher sharing. Five more fixed cases
+  bring the total to 72. At 613fcf4206 the recorder reports changed
+  fields before cleanup. All 72 outcomes still match the C recordings.
+- 5063973283 resolves single-device settings during live startup and
+  keeps explicit and configured interface registration in order. Both
+  binaries passed 27 loopback selections, eight multi-device cases
+  and isolated AF_XDP delivery with and without overrides.
+- See engine/COMPATIBILITY.md for the v3642 clean build and surveys.
+  Keep the original POP3 and SMB reference variation in the record.
 
 ### 2026-12-29 · Flow storage, expiry and rate windows
 
