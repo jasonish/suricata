@@ -120,7 +120,7 @@ impl<'a> PacketDevice<'a> {
         let filter = config.get("bpf-filter").map(String::as_str).filter(|s| !s.is_empty()).or(get("bpf-filter"));
         Ok(Self { name, buffer: None, filter, checksum: get("checksum-checks"),
             promisc, packet: true, threads, snaplen: 4096, cluster_id: None,
-            distribution: suricata_packet::Distribution::Queue, ebpf: [None, None],
+            distribution: suricata_packet::Distribution::Queue, ebpf: [None, None], xdp_filter: None,
             forward: None, immediate: false, ring: None, xdp: Some(Settings { socket, busy }) })
     }
 }
@@ -151,7 +151,7 @@ impl Settings {
             }
             let capture = Socket::Xdp(Receiver { queue, filter, _tuning: tuning.clone(), empty: 0 });
             readers.push_back(Reader { capture, index: readers.len(), number: n + 1, packets: 0,
-                poll: Default::default(), buffered: false, final_batch: None, interface: interface.clone() });
+                _xdp_filter: None, poll: Default::default(), buffered: false, final_batch: None, interface: interface.clone() });
         }
         Ok(())
     }

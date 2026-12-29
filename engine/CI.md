@@ -393,7 +393,17 @@ TMPDIR="$HOME/scratch" python3 -B engine/check_guest_capture.py \
     --kernel "/usr/lib/modules/$(uname -r)/vmlinuz"
 ```
 
-The check requires actual XDP alerts in both modes and receipt of
+To include AF_PACKET filters, add
+`--xdp-filter ../main/ebpf/xdp_filter.bpf` with the trusted object
+from the reference build. The guest uses another private namespace.
+It verifies that both builds install a program, log the same UDP
+alerts and remove it on shutdown. It covers the default on loopback
+and both soft and driver modes with two veth workers. The Rust check
+also verifies that a second capture refuses to replace a running
+program and a stale owner leaves a replacement intact. No host
+interface is opened.
+
+The check requires actual AF_XDP alerts in both modes and receipt of
 the modified NFQUEUE datagram in both builds. A skip or incomplete
 test fails the comparison. The printed evidence directory contains
 the captured serial log and input digests. These tests exercise

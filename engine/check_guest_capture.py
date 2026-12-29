@@ -36,7 +36,9 @@ ulimit -c 0
 ulimit -l 131072
 echo "Guest memlock $(ulimit -l) KiB"
 export ORIGINAL_NET_NS=$(readlink /proc/self/ns/net)
-for check in xdp nfq; do
+checks="xdp nfq"
+if [[ -f /test/xdp_filter.bpf ]]; then checks="xdp_filter $checks"; fi
+for check in $checks; do
     echo "RUN $check"
     unshare --net --fork python3 -ESBu "engine/check_$check.py" /test/reference /test/native
     echo "DONE $check"
@@ -65,7 +67,7 @@ def modules(root, release):
     return paths
 
 
-def populate(root, reference, native, release):
+def populate(root, reference, native, release, xdp_filter=None):
     tools = [Path(shutil.which(name)).resolve() for name in
              "bash ip nft kmod mount readlink sleep tail uname unshare".split()]
     base(root, tools)
@@ -92,15 +94,24 @@ def populate(root, reference, native, release):
         install_file(root, src, src)
     for name in ("suricata.yaml", "check_xdp.py", "check_nfq.py", "check_live.py"):
         install_file(root, Path(__file__).parent / name, Path("/engine") / name)
+    if xdp_filter:
+        install_file(root, xdp_filter, Path("/test/xdp_filter.bpf"))
+        install_file(root, Path(__file__).with_name("check_xdp_filter.py"), Path("/engine/check_xdp_filter.py"))
     write(root / "init", INIT, 0o755)
     return modules(root, release)
 
 
-def verify(lines):
-    if [s for s in lines if s.startswith(("RUN ", "DONE "))] != [
-            "RUN xdp", "DONE xdp", "RUN nfq", "DONE nfq"]:
+def verify(lines, xdp_filter=False):
+    stages = ["RUN xdp", "DONE xdp", "RUN nfq", "DONE nfq"]
+    if xdp_filter:
+        stages[:0] = ["RUN xdp_filter", "DONE xdp_filter"]
+    if [s for s in lines if s.startswith(("RUN ", "DONE "))] != stages:
         raise ValueError("incomplete guest comparison")
     required = ["Replacement bytes verified on loopback", "Firewall reload and rollback verified"]
+    if xdp_filter:
+        required.append("AF_PACKET XDP ownership verified")
+        for profile in ("lo default", "filter-rx soft", "filter-rx driver"):
+            required.append(f"AF_PACKET XDP {profile} alerts and cleanup verified")
     for test in ("autofp", "workers", "batch", "repeat", "route", "firewall", "dns-firewall"):
         required.append(f"{test} delivery, marks, actions and counters verified")
     for expected in required:
@@ -119,18 +130,23 @@ def main():
     parser.add_argument("reference", type=Path)
     parser.add_argument("native", type=Path)
     parser.add_argument("--kernel", required=True, type=Path, help="/usr/lib/modules/RELEASE/vmlinuz")
+    parser.add_argument("--xdp-filter", type=Path, help="trusted Suricata ebpf/xdp_filter.bpf for guest AF_PACKET")
     args = parser.parse_args()
     work = Path(tempfile.mkdtemp(prefix="capture-guest-")).resolve()
     print(work, flush=True)
     with tempfile.TemporaryDirectory(dir=work) as temp:
         root = Path(temp) / "root"
-        paths = populate(root, args.reference, args.native, args.kernel.parent.name)
+        paths = populate(root, args.reference, args.native, args.kernel.parent.name, args.xdp_filter)
         inputs = [args.reference, args.native, args.kernel, *map(Path, paths), *sorted((root / "engine").iterdir())]
+        if args.xdp_filter:
+            inputs.append(args.xdp_filter)
         write(work / "inputs.sha256", "".join(f"{sha256(p.read_bytes()).hexdigest()}  {p}\n" for p in inputs))
         image = Path(temp) / "boot.cpio"
         initramfs(root, image)
         lines = boot(args.kernel, image, work / "serial.log")
-    verify(lines)
+    verify(lines, args.xdp_filter)
+    if args.xdp_filter:
+        print("AF_PACKET XDP filter alerts, cleanup and ownership verified")
     print("Both builds delivered AF_XDP alerts on loopback and veth and NFQUEUE replacements on loopback")
 
 

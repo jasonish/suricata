@@ -14,9 +14,10 @@ fn status(out: &mut impl Write, key: &str, enabled: bool) -> io::Result<()> {
 pub fn show(out: &mut impl Write) -> io::Result<()> {
     let linux = cfg!(target_os = "linux");
     #[cfg(target_os = "linux")]
-    let (xsk, bpf) = (suricata_packet::xdp::AVAILABLE, suricata_packet::filter::available());
+    let (xsk, bpf, xdp) = (suricata_packet::xdp::AVAILABLE, suricata_packet::filter::available(),
+        suricata_packet::filter::xdp_available());
     #[cfg(not(target_os = "linux"))]
-    let (xsk, bpf) = (false, false);
+    let (xsk, bpf, xdp) = (false, false, false);
     let magic = suricata_magic::available();
     let jit = suricata_pcre::jit_available();
     let mut features = vec![];
@@ -38,7 +39,7 @@ pub fn show(out: &mut impl Write) -> io::Result<()> {
     status(out, "AF_XDP support:", xsk)?;
     status(out, "DPDK support:", false)?;
     status(out, "eBPF support:", bpf)?;
-    status(out, "XDP support:", false)?;
+    status(out, "XDP support:", xdp)?;
     status(out, "PF_RING support:", false)?;
     status(out, "NFQueue support:", linux)?;
     for key in ["NFLOG support:", "IPFW support:", "Netmap support:", "DAG enabled:",

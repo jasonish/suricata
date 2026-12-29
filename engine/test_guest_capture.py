@@ -33,3 +33,22 @@ class GuestCaptureTests(unittest.TestCase):
             with self.subTest(missing=line):
                 with self.assertRaises(ValueError):
                     verify(transcript[:i] + ["SKIP"] + transcript[i + 1:])
+
+        # Guard every extra marker when the AF_PACKET program was requested.
+        with self.assertRaises(ValueError):
+            verify(transcript, xdp_filter=True)
+        filters = [
+            "RUN xdp_filter",
+            "AF_PACKET XDP lo default alerts and cleanup verified",
+            "AF_PACKET XDP filter-rx soft alerts and cleanup verified",
+            "AF_PACKET XDP filter-rx driver alerts and cleanup verified",
+            "AF_PACKET XDP ownership verified",
+            "DONE xdp_filter",
+        ]
+        verify(filters + transcript, xdp_filter=True)
+        for i, line in enumerate(filters):
+            with self.subTest(missing=line):
+                with self.assertRaises(ValueError):
+                    verify(filters[:i] + filters[i + 1:] + transcript, xdp_filter=True)
+                with self.assertRaises(ValueError):
+                    verify(filters[:i] + [line] + filters[i:] + transcript, xdp_filter=True)

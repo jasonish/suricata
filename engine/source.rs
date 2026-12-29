@@ -45,6 +45,8 @@ pub struct Reader {
     index: usize,
     number: usize,
     packets: u64,
+    #[cfg(target_os = "linux")]
+    _xdp_filter: Option<Arc<suricata_packet::filter::XdpLink>>,
     poll: crate::stats::Poll,
     buffered: bool,
     final_batch: Option<(std::time::Instant, u8)>,
@@ -199,6 +201,8 @@ pub struct PacketDevice<'a> {
     #[cfg(target_os = "linux")]
     ebpf: [Option<&'a Path>; 2],
     #[cfg(target_os = "linux")]
+    xdp_filter: Option<(&'a Path, suricata_packet::filter::XdpMode)>,
+    #[cfg(target_os = "linux")]
     xdp: Option<xdp::Settings>,
     #[cfg(target_os = "linux")]
     ring: Option<ring::Config<'a>>,
@@ -299,11 +303,11 @@ impl<'a> PacketDevice<'a> {
         let forward = if packet {
             forward::Settings::parse(name, get("copy-mode"), get("copy-iface"))?
         } else { None };
-        ensure!(get("xdp-filter-file").is_none(), "AF_PACKET xdp-filter-file unsupported");
+        let xdp_file = get("xdp-filter-file").map(Path::new);
         let ebpf = ["ebpf-filter-file", "ebpf-lb-file"].map(|field| get(field).map(Path::new));
-        if ebpf.iter().any(Option::is_some) {
+        if xdp_file.is_some() || ebpf.iter().any(Option::is_some) {
             ensure!(cfg!(target_os = "linux") && packet, "eBPF programs require Linux AF_PACKET");
-            for path in ebpf.iter().flatten() {
+            for path in ebpf.into_iter().flatten().chain(xdp_file) {
                 ensure!(path.is_file(), "missing AF_PACKET program {}", path.display());
             }
             for key in ["pinned-maps", "bypass"] {
@@ -311,6 +315,22 @@ impl<'a> PacketDevice<'a> {
                     "AF_PACKET {key} unsupported with eBPF programs");
             }
         }
+        #[cfg(target_os = "linux")]
+        let xdp_filter = if let Some(path) = xdp_file {
+            use suricata_packet::filter::XdpMode;
+            ensure!(get("xdp-cpu-redirect").is_none() && get("xdp-cpu-redirect.0").is_none(),
+                "AF_PACKET xdp-cpu-redirect unsupported");
+            let mode = match get("xdp-mode").unwrap_or("soft") {
+                "soft" => XdpMode::Soft,
+                "driver" => XdpMode::Driver,
+                "hw" => XdpMode::Hardware,
+                value => {
+                    eprintln!("Warning: af-packet: Invalid xdp-mode value: '{value}'");
+                    XdpMode::Auto
+                }
+            };
+            Some((path, mode))
+        } else { None };
         let buffer = if buffer.is_some() {
             buffer
         } else if packet {
@@ -395,6 +415,8 @@ impl<'a> PacketDevice<'a> {
             distribution,
             #[cfg(target_os = "linux")]
             ebpf,
+            #[cfg(target_os = "linux")]
+            xdp_filter,
             #[cfg(target_os = "linux")]
             xdp: None,
             #[cfg(target_os = "linux")]
@@ -565,6 +587,11 @@ impl Source<BufReader<File>> {
             #[cfg(not(target_os = "linux"))]
             let programs = SocketPrograms::default();
             let (link, sockets) = device.sockets(count, mode, programs)?;
+            #[cfg(target_os = "linux")]
+            let xdp_filter = device.xdp_filter.map(|(path, mode)| {
+                suricata_packet::filter::XdpLink::attach(device.name, path, mode).map(Arc::new)
+                    .with_context(|| format!("attaching XDP filter {} on {}", path.display(), device.name))
+            }).transpose()?;
             let interface = Arc::new(Interface {
                 name: Arc::from(device.name), link,
                 tracking: if track { (i + 1) as u16 } else { 0 }, packet: device.packet,
@@ -574,6 +601,8 @@ impl Source<BufReader<File>> {
             });
             for (n, capture) in sockets.into_iter().enumerate() {
                 readers.push_back(Reader { capture, index: readers.len(), number: n + 1, packets: 0,
+                    #[cfg(target_os = "linux")]
+                    _xdp_filter: xdp_filter.clone(),
                     poll: Default::default(), buffered: false, final_batch: None, interface: Arc::clone(&interface) });
             }
         }
@@ -639,7 +668,7 @@ impl Source<BufReader<File>> {
             let interface = Arc::new(Interface { name: format!("NFQ#{id}").into(), link: 101,
                 tracking: 0, ignore_checksums: false, packet: false, forward: None });
             readers.push_back(Reader { capture: Socket::Queue(queue), interface, index, number: index + 1,
-                packets: 0, poll: Default::default(), buffered: false, final_batch: None });
+                packets: 0, _xdp_filter: None, poll: Default::default(), buffered: false, final_batch: None });
         }
         Ok(Self::Readers(readers))
     }
@@ -988,6 +1017,34 @@ mod tests {
         {
             assert_eq!(dev.cluster_id, Some(65535));
             assert_eq!(dev.distribution, suricata_packet::Distribution::Flow { defrag: false });
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xdp_program_configuration_is_independent_of_socket_filters() {
+        use suricata_packet::filter::XdpMode;
+        let path = std::env::current_exe().unwrap();
+        let mut config = BTreeMap::from([
+            ("af-packet.0.interface".to_owned(), "default".to_owned()),
+            ("af-packet.0.xdp-filter-file".into(), path.display().to_string()),
+            ("af-packet.1.interface".into(), "lo".into()),
+        ]);
+        for (mode, expected) in [(None, XdpMode::Soft), (Some("driver"), XdpMode::Driver),
+                (Some("hw"), XdpMode::Hardware), (Some("other"), XdpMode::Auto),
+                (Some("soft"), XdpMode::Soft)] {
+            if let Some(mode) = mode {
+                config.insert("af-packet.1.xdp-mode".into(), mode.into());
+            }
+            let dev = PacketDevice::load("lo", &config).unwrap();
+            assert_eq!(dev.xdp_filter, Some((path.as_path(), expected)));
+            assert_eq!(dev.ebpf, [None, None]);
+        }
+        for field in ["bypass", "pinned-maps", "xdp-cpu-redirect.0", "xdp-filter-file"] {
+            let key = format!("af-packet.1.{field}");
+            config.insert(key.clone(), "yes".into());
+            assert!(PacketDevice::load("lo", &config).is_err());
+            config.remove(&key);
         }
     }
 

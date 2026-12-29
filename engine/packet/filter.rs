@@ -1,4 +1,4 @@
-//! Linux AF_PACKET socket filters and fanout from trusted operator files.
+//! Linux AF_PACKET socket filters, fanout and XDP filters from trusted operator files.
 //! libbpf owns the object, programs and maps. Validating a file reads
 //! only its metadata. Loading is deferred until the live source opens.
 use libloading::Library;
@@ -10,13 +10,14 @@ use std::path::Path;
 use std::ptr::{self, NonNull};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Section { Filter, LoadBalancer }
+pub enum Section { Filter, LoadBalancer, Xdp }
 
 impl Section {
     fn name(self) -> &'static str {
         match self {
             Self::Filter => "filter",
             Self::LoadBalancer => "loadbalancer",
+            Self::Xdp => "xdp",
         }
     }
 }
@@ -141,7 +142,8 @@ impl Program {
             while !item.is_null() {
                 let label = name(item);
                 if found.is_none() && !label.is_null() && CStr::from_ptr(label).to_bytes() == section.name().as_bytes() {
-                    checked(set_type(item, 1))?; // BPF_PROG_TYPE_SOCKET_FILTER
+                    // linux/bpf.h BPF_PROG_TYPE_XDP or BPF_PROG_TYPE_SOCKET_FILTER
+                    checked(set_type(item, if section == Section::Xdp { 6 } else { 1 }))?;
                     checked(autoload(item, true))?;
                     found = NonNull::new(item);
                 } else {
@@ -155,8 +157,27 @@ impl Program {
         Ok(Self { object, program, section })
     }
 
+    fn offload(&self, index: u32) -> io::Result<()> {
+        let lib = &self.object.library;
+        let obj = self.object.raw.as_ptr();
+        // SAFETY: use only the selected program and maps in the open
+        // libbpf object before loading it into the kernel.
+        unsafe {
+            let device = lib.get::<SetProgramDevice>(b"bpf_program__set_ifindex").map_err(io::Error::other)?;
+            let map_device = lib.get::<SetMapDevice>(b"bpf_map__set_ifindex").map_err(io::Error::other)?;
+            let next = lib.get::<Next>(b"bpf_object__next_map").map_err(io::Error::other)?;
+            device(self.program.as_ptr(), index);
+            let mut map = next(obj, ptr::null());
+            while !map.is_null() {
+                checked(map_device(map, index))?;
+                map = next(obj, map);
+            }
+        }
+        Ok(())
+    }
+
     pub fn load(self) -> io::Result<Loaded> {
-        // SAFETY: only the selected socket section is enabled. The
+        // SAFETY: only the selected program section is enabled. The
         // program is owned by the object, which remains live until the
         // descriptor has been duplicated.
         unsafe {
@@ -181,6 +202,7 @@ impl Loaded {
         let (level, option) = match self.section {
             Section::Filter => (libc::SOL_SOCKET, libc::SO_ATTACH_BPF),
             Section::LoadBalancer => (libc::SOL_PACKET, libc::PACKET_FANOUT_DATA),
+            Section::Xdp => return Err(io::Error::new(io::ErrorKind::InvalidInput, "XDP requires an interface")),
         };
         let fd = self.fd.as_raw_fd();
         // SAFETY: setsockopt copies one descriptor number. Both file
@@ -193,6 +215,100 @@ impl Loaded {
         Ok(())
     }
 }
+
+/// Linux XDP mode flags from linux/if_link.h. AF_PACKET defaults to
+/// generic (SKB) mode, independently of the AF_XDP queue configuration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum XdpMode { Auto = 0, Soft = 2, Driver = 4, Hardware = 8 }
+
+const UPDATE_IF_NOEXIST: u32 = 1;
+const REPLACE: u32 = 16;
+
+// libbpf.h, bpf_xdp_attach_opts. Initialize the padding as well as
+// the two fields because libbpf checks unused bytes for ABI extensions.
+#[repr(C)]
+struct AttachOptions {
+    size: usize,
+    old_prog_fd: c_int,
+    #[cfg(target_pointer_width = "64")]
+    reserved: u32,
+}
+
+type Attach = unsafe extern "C" fn(c_int, c_int, u32, *const AttachOptions) -> c_int;
+type Detach = unsafe extern "C" fn(c_int, u32, *const AttachOptions) -> c_int;
+type SetProgramDevice = unsafe extern "C" fn(*mut c_void, u32);
+type SetMapDevice = unsafe extern "C" fn(*mut c_void, u32) -> c_int;
+
+/// Check the linking API without opening an object or touching a device.
+pub fn xdp_available() -> bool {
+    // SAFETY: no symbol outlives the borrowed library.
+    unsafe {
+        let Ok(lib) = Library::new("libbpf.so.1") else { return false };
+        lib.get::<Attach>(b"bpf_xdp_attach").is_ok() && lib.get::<Detach>(b"bpf_xdp_detach").is_ok()
+    }
+}
+
+/// One interface, shared by all its readers. Keep a duplicate program
+/// descriptor so detach can atomically compare it with the current one.
+pub struct XdpLink {
+    index: c_int,
+    flags: u32,
+    program: Loaded,
+    detach: Detach,
+    _library: Library,
+}
+
+impl XdpLink {
+    pub fn attach(interface: &str, path: &Path, mode: XdpMode) -> io::Result<Self> {
+        let name = CString::new(interface)?;
+        // SAFETY: the string remains live and NUL terminated through the call.
+        let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+        if index == 0 { return Err(io::Error::last_os_error()) }
+        let index = c_int::try_from(index).map_err(io::Error::other)?;
+        let program = Program::open(path, Section::Xdp)?;
+        let flags = mode as u32;
+        // SAFETY: resolve both operations before attaching. The guard keeps
+        // this library open independently of the temporary libbpf object.
+        let (library, attach, detach) = unsafe {
+            let library = Library::new("libbpf.so.1").map_err(io::Error::other)?;
+            let attach = *library.get::<Attach>(b"bpf_xdp_attach").map_err(io::Error::other)?;
+            let detach = *library.get::<Detach>(b"bpf_xdp_detach").map_err(io::Error::other)?;
+            (library, attach, detach)
+        };
+        if mode == XdpMode::Hardware {
+            program.offload(index as u32)?;
+        }
+        let program = program.load()?;
+        let fd = program.fd.as_raw_fd();
+        // libbpf treats zero as "no comparison" in old_prog_fd.
+        if fd == 0 { return Err(io::Error::other("missing XDP program descriptor")) }
+        // SAFETY: the descriptor belongs to this live loaded XDP program.
+        // Request exclusive installation, even if another process raced us.
+        checked(unsafe { attach(index, fd, flags | UPDATE_IF_NOEXIST, ptr::null()) })?;
+        Ok(Self { index, flags, program, detach, _library: library })
+    }
+}
+
+impl Drop for XdpLink {
+    fn drop(&mut self) {
+        let options = AttachOptions {
+            size: size_of::<AttachOptions>(),
+            old_prog_fd: self.program.fd.as_raw_fd(),
+            #[cfg(target_pointer_width = "64")]
+            reserved: 0,
+        };
+        // SAFETY: both the program and library are owned through Drop.
+        // Only remove our own program, even after device or filter changes.
+        let rc = unsafe { (self.detach)(self.index, self.flags | REPLACE, &options) };
+        if let Err(error) = checked(rc) {
+            if !matches!(error.raw_os_error(), Some(libc::ENODEV | libc::ENOENT | libc::EEXIST)) {
+                eprintln!("Warning: af-packet: XDP detach on interface {}: {error}", self.index);
+            }
+        }
+    }
+}
+
 
 #[cfg(test)]
 mod legacy;
