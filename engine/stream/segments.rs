@@ -661,6 +661,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // being processed, after packet rules and logging have run.
     // DetectRunPostGetFirstRuleGroup can disable raw inspection on
     // just one direction even if the ruleset includes stream matches.
+    if flow.session.raw_uninspected[dir] && !flow.progress[dir].at_depth() { return }
     let raw_done = flow.session.disable_raw || flow.raw.as_ref().is_some_and(|r|
         !r.raw_group[dir] || flow.tls.is_some() && r.masked(dir));
     // A parser error also ends frame tracking. A failed protocol

@@ -274,6 +274,7 @@ pub struct Session {
     pub disable_raw: bool,
     pub(crate) borrowed_probe: bool,
     pub(crate) raw_disabled_at_start: bool,
+    pub(crate) raw_uninspected: [bool; 2],
     pub(crate) ack_unseen: bool,
     pub(crate) keepalive_octet: bool,
     pub(crate) packet_flags: PacketFlags,

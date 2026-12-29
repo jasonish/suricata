@@ -1840,6 +1840,19 @@ fn log_protocol_events(flow: &mut Flow, packet: &Packet, reverse: bool, replay: 
     Ok(())
 }
 
+// Logging can finish early after a pass or a firewall decision. The
+// stream still releases acknowledged data on every established packet.
+// A rejected TCP state transition does not reach this step.
+fn prune_packet(flow: &mut Flow, packet: &Packet, reverse: bool, events: crate::rules::StreamEvents,
+                replay: &Replay) {
+    use crate::rules::StreamEvents;
+    if packet.proto == Protocol::Tcp && !flow.invalid_fin && !flow.invalid_handshake &&
+            !events.contains(StreamEvents::FIN_INVALID_ACK) &&
+            !events.contains(StreamEvents::FIN_OUT_OF_WINDOW) && !flow.invalid_reset(packet, reverse) {
+        crate::stream::segments::prune(flow, usize::from(reverse), replay);
+    }
+}
+
 fn finish_filtered_alerts(output: &mut impl Sink, packet: &Packet, wire: crate::decoder_events::Wire,
                           flow: &Flow, reverse: bool) -> io::Result<()> {
     if output.alert_debug() {
@@ -3248,6 +3261,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // through the same stream and application path so parsers
                 // can log transactions and release their bounded state.
                 let passed = flow.action == Some(Action::Pass) || flow.passive_drop;
+                if passed && flow.first_in_direction && packet.proto == Protocol::Tcp &&
+                        replay.raw_enabled && replay.detection_enabled {
+                    // A pass on the first SYN prevents selection of the
+                    // peer's initial rule group, leaving raw progress at zero.
+                    flow.session.raw_uninspected[usize::from(*reverse)] = true;
+                }
                 let groups = selected;
                 let selected = if passed { crate::rules::Selection::from(&[][..]) } else { selected };
                 let rules = selected.rules;
@@ -4358,6 +4377,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::http2::after_firewall(flow, selected, &mut counts, output)?;
                     }
                     alerts.emit_app_logs(flow, rules, output, &mut counts)?;
+                    if valid_transport { prune_packet(flow, &packet, *reverse, stream_events, &replay); }
                     continue;
                 }
                 if ignore_app_errors && flow.http.as_ref().is_some_and(|s| s.parser_error()) {
@@ -4397,6 +4417,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         trace_drop(output, flow, &captured, counts.packets, *reverse, stream_events,
                             flow.firewall.hook_drop_reason)?;
                         finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
+                        if valid_transport && !stream_drop {
+                            prune_packet(flow, &packet, *reverse, stream_events, &replay);
+                        }
                         continue;
                     }
                     if flow.http2.is_some() {
@@ -4956,13 +4979,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if let Some(action) = verdict {
                     output.finalize_verdict(flow.public_id, counts.packets, action)?;
                 }
-                // A rejected TCP state transition does not mark this
-                // packet as established for post-inspection pruning.
-                if checksum_ok && !stream_drop && packet.proto == Protocol::Tcp && !flow.invalid_fin &&
-                        !stream_events.contains(StreamEvents::FIN_INVALID_ACK) &&
-                        !stream_events.contains(StreamEvents::FIN_OUT_OF_WINDOW) &&
-                        !flow.invalid_handshake && !flow.invalid_reset(&packet, *reverse) {
-                    crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
+                if checksum_ok && !stream_drop {
+                    prune_packet(flow, &packet, *reverse, stream_events, &replay);
                 }
             }
             if ips && inner && !udp_carrier {

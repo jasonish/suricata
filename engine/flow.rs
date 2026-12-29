@@ -556,6 +556,7 @@ impl Flow {
         self.session.stopped.swap(0, 1);
         self.session.probes.swap(0, 1);
         self.session.raw_requested.swap(0, 1);
+        self.session.raw_uninspected.swap(0, 1);
         self.flags.swap(0, 1);
         self.timestamps.swap(0, 1);
         self.streams.swap(0, 1);
