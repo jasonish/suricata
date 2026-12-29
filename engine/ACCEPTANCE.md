@@ -7385,3 +7385,67 @@ in target/reg3568.json. target/rg23check3568.log compares the Rust binary
 to d380336343. All five NFS additions improved, preserving the previous
 36 outcomes. No production target or acceptable throughput difference
 was selected by these comparisons.
+
+### Check parser settings during startup and traffic replay · 2026-12-29
+
+All comparisons here use Linux x86_64, C release 1699232e2e without
+ASAN and SV 4419875ec as listed in the compatibility report. Checkpoint
+6f00e79ca4 passed engine/verify.sh --compare including 3,073 SV cases
+per executable in target/paired3531.log. In target/paired3545.log the
+same SV set passed, then a strict hostbits comparison failed at packet
+five. The C AutoFP run produced the common 340-alert result in 136 of
+140 attempts. Both Rust checkpoints produced that result in 36 of 36
+AutoFP runs each. All ten single-worker attempts per executable agreed.
+The unchanged check and remainder through CLI inventory passed in
+target/again3545.log. Retain the original failure as timing evidence.
+
+The parser limit startup check at fa8231bf66 matches 1,530 combinations,
+including disabled, detection-only and enabled protocols, fatal and
+nonfatal initialization, accepted units, dependencies, exit status and
+diagnostics by channel in emission order. The independent v3581 replays
+at 7088f26a8f matched 556 TCP depth profiles and 7,427 non-stats records,
+application counters and TCP gap and depth counters. A STARTTLS exchange
+can consume the entire original window before TLS gets data. See
+target/depthRelease3581-parser_depth.log, target/depthStream3581-*.log
+and target/depthProto3581-*.log. All five added cases differed before
+the fix and the existing 41 matched. The clean build in target/clean3581.log
+ran 5,253 tests and the installed and embedded checks passed.
+
+The stock SV runs at 4fc90caf4d and 7088f26a8f each passed 3,375 with
+96 skips. Against the same C run, strict and projected differences were
+164 and 52 at v3568 and 167 and 55 at v3581. Of the latter 55, 16 matched
+a full projected C repeat including application counters. Four previous
+matches changed and one previous difference matched. Each of the four
+new differences reproduced in at least one C repeat. Keep these distinct
+from the frozen outcomes. See target/{changes,pooled}3581.json and
+target/{stats,audit,var}stock3581.json.
+
+- cd412945eb passed 550 MQTT comparisons on 19 captures, including
+  limits on intermediate messages and completion with no matching
+  inspection group. See target/mqttVerify3583-mqtt_limits.log.
+- 196cf62720 applies limits to the built-in template independently of
+  migrated plugin parsers. The 60 replays compared 132 records and
+  startup messages. Match the thread creation notice independently of
+  parser announcements because their order varies on short inputs.
+- 6538f038ca preserves the initial HTTP/2 header block and applies
+  max-reassembly-size to continuation bytes. 604 existing comparisons
+  passed. The extra 832 passive and simulated IPS comparisons matched
+  20,776 records. Both builds used a closed connection timeout of 120
+  seconds in that group to retain both sessions across a 32-second gap.
+  See target/h2More3586-http2_limits.log.
+- c72d2cf5aa charges a shared FTP pool for control state, transactions,
+  commands, replies, transfer state and stream buffers. The 368 existing
+  transaction and policy comparisons matched 2,010 records. The new
+  1,430 memory and line comparisons matched 15,285 records and the FTP,
+  application and verdict counters. They use --no-random for consistent
+  retirement of empty data flows. A candidate regressed max-tx=0 with
+  a response group. The unchanged earlier check caught it before commit.
+  See target/ftpLong3593-*.log for threaded handoff, negotiation, retries,
+  FTP upgrades, parser probes and ordered replies.
+- The optimized test and Clippy run passed with 5,259 Cargo tests. At
+  e0e2167c51 the parser suite also replays 150 runtime profiles with
+  2,820 records. The Python suite passed 139 tests. All 56 reference
+  cases repeated three times. Compared with 7088f26a8f there are nine
+  fixes and 47 matches, with all previous 46 expectations identical.
+  See target/parserFull3593-*.log, target/reference3594.json and
+  target/rg23check3593.log.

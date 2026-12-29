@@ -1441,6 +1441,26 @@ with and without fatal initialization errors. It includes settings that
 only register with a port, a second protocol or an enabled parser.
 Passing a registration check covers how the option is read. Use a
 traffic replay to check what the parser does with the value.
+The same script also runs 150 baseline, invalid and low-limit profiles
+with 11 protocols. Its independent template sweep includes 60 replays
+under six error policies. It checks records, transaction counts, flows
+and startup messages. Plugin parsers have separate registration paths.
+
+check_ftp_limits.py checks when requests and replies count towards
+max-tx and how an error affects inspection. A second group uses a
+shared FTP memory limit. It compares command and reply storage, transfer
+handoff, file sizes and the FTP allocation counters. A failed first
+file allocation emits no file. A later failed append reports ERROR and
+includes the attempted bytes in the size. A smaller growth retry can
+succeed after a failed allocation. Keep that failure in the counters.
+The memory charges model the reference on 64-bit Linux. They describe
+admission decisions and do not measure Rust heap use.
+
+check_http2_limits.py checks frame and stream limits separately from
+the header table and continuation buffer. The initial header block can
+exceed the continuation limit. Extra bytes in CONTINUATION frames are
+bounded. At the limit, keep the available prefix and the associated
+error events through END_HEADERS.
 
 check_parser_depth.py compares 556 passive and simulated inline replays
 of 17 captures. It checks non-stats EVE records, application counters,
