@@ -6,7 +6,7 @@ const ALL: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
 fn parse(yaml: &str) -> Settings {
     let mut settings = Settings::default();
-    settings.configure(&crate::config::from_yaml(yaml), ALL.len());
+    settings.configure(&crate::config::from_yaml(yaml), ALL.len()).unwrap();
     settings
 }
 
@@ -432,4 +432,29 @@ fn worker_stack() {
     assert!(load("invalid").is_err());
     #[cfg(target_os = "linux")]
     assert!(load("1 KiB").unwrap().validate_stack().is_err());
+}
+
+#[test]
+fn invalid_range_preserves_valid_prefix_and_empty_sets_fall_back() {
+    let mut sets = parse("threading:
+  cpu-affinity:
+    receive-cpu-set:
+      cpu: []
+    worker-cpu-set:
+      cpu: [2-3, 5-4, 6]
+");
+    assert_eq!(sets.groups[WORKER].cpus, [2, 3]);
+    assert_eq!(sets.assign(WORKER, None).unwrap().cpus, [2]);
+    assert_eq!(sets.assign(WORKER, None).unwrap().cpus, [3]);
+    for _ in 0..2 {
+        assert_eq!(sets.assign(RECEIVE, None).unwrap().cpus, [0]);
+    }
+}
+
+#[test]
+fn ratio_is_validated_without_creating_workers() {
+    for (text, ratio) in [(" 0.5", 0.5), ("0.5 ", 1.0), ("1e999", 1.0), ("0", 0.0)] {
+        let config = [("threading.detect-thread-ratio".into(), text.into())].into();
+        assert_eq!(Settings::load(&config).unwrap().ratio(), ratio);
+    }
 }

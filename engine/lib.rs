@@ -1057,11 +1057,11 @@ where
             source::Source::Erf(_) | source::Source::Files(_)) => anyhow::bail!("workers require live capture"),
         ("autofp", source::Source::Empty(_) | source::Source::Classic(_) | source::Source::Offline(_) |
             source::Source::Erf(_) | source::Source::Files(_) | source::Source::Readers(..)) if parallel =>
-            Some(workers::Plan::Dispatch(workers::count(&config, &policy, &placement))),
+            Some(workers::Plan::Dispatch(workers::count(&policy, &placement))),
         _ => None,
     };
     if mode == "autofp" && plan.is_none() && !capture.live_source() {
-        policy.replay_queues = workers::count(&config, &policy, &placement);
+        policy.replay_queues = workers::count(&policy, &placement);
     }
     // A library call must leave its caller's scheduling policy alone.
     // The coordinator binds after spawning so workers do not inherit its nice level.

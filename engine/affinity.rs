@@ -1,5 +1,6 @@
 //! CPU sets are resolved before threads start. The coordinator allocates
 //! exclusive CPUs in launch order, independently for each interface.
+use crate::config::{decimal_u32, diagnostic};
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,20 +44,51 @@ fn items<'a>(config: &'a Config, prefix: &str, suffix: &str) -> Vec<(usize, &'a 
     items
 }
 
-fn cpus(config: &Config, prefix: &str, count: usize) -> Vec<usize> {
+fn cpus(config: &Config, prefix: &str, count: usize, set: &str, priority: Option<&str>) -> Result<Vec<usize>> {
     let mut result = BTreeSet::new();
-    for (_, item) in items(config, &format!("{prefix}."), "") {
-        if item == "all" { return (0..count).collect() }
-        let (a, b) = item.split_once('-').unwrap_or((item, item));
-        match (a.parse::<usize>(), b.parse::<usize>()) {
-            (Ok(start), Ok(end)) if start <= end && end < count => result.extend(start..=end),
-            _ => {
-                eprintln!("Warning: invalid CPU selection {item} for {prefix}");
+    // The range parser checks the online count. Individual indices
+    // are entries in the platform CPU mask, including offline CPUs.
+    #[cfg(target_os = "linux")]
+    let capacity = nix::sched::CpuSet::count();
+    #[cfg(not(target_os = "linux"))]
+    let capacity = count;
+    let list = items(config, &format!("{prefix}."), "");
+    if priority.is_none() && list.is_empty() && !config.contains_key(prefix) {
+        diagnostic(config, &format!("Warning: affinity: Unable to find 'cpu' node for set {set}"))?;
+    }
+    for (_, item) in list {
+        if item == "all" { return Ok((0..count).collect()) }
+        let invalid = |reason| format!("invalid cpu range ({reason}): \"{item}\"");
+        let range = if let Some((a, b)) = item.split_once('-') {
+            match decimal_u32(config, a)? {
+                None => Err(invalid("start invalid")),
+                Some(start) => match decimal_u32(config, b)? {
+                    None => Err(invalid("end invalid")),
+                    Some(end) if start > end => Err(invalid("bad order")),
+                    Some(end) if end as usize >= count =>
+                        Err(format!("upper bound ({end}) of cpu set is too high, only {count} cpu(s)")),
+                    Some(end) => Ok(start as usize..=end as usize),
+                }
+            }
+        } else {
+            match decimal_u32(config, item)? {
+                Some(cpu) if (cpu as usize) < capacity => Ok(cpu as usize..=cpu as usize),
+                Some(cpu) => Err(format!("upper bound ({cpu}) of cpu set is too high, only {count} cpu(s)")),
+                None => Err(invalid("not an integer")),
+            }
+        };
+        match range {
+            Ok(range) => result.extend(range),
+            Err(reason) => {
+                // Retain the valid prefix. The other sets still load.
+                diagnostic(config, &format!("Error: affinity: {set}: {reason}"))?;
+                let label = priority.map_or_else(String::new, |p| format!("{p} priority "));
+                diagnostic(config, &format!("Warning: affinity: Failed to parse {label}CPU set for {set}"))?;
                 break
             }
         }
     }
-    result.into_iter().collect()
+    Ok(result.into_iter().collect())
 }
 
 #[derive(Debug)]
@@ -68,26 +100,36 @@ struct Group {
     threads: Option<usize>,
     interfaces: BTreeMap<String, Group>,
     next: usize,
+    empty_reported: bool,
 }
 
 impl Group {
     fn new(count: usize, exclusive: bool) -> Self {
         Self { cpus: (0..count).collect(), priorities: Default::default(), default: 0,
-            exclusive, threads: None, interfaces: BTreeMap::new(), next: 0 }
+            exclusive, threads: None, interfaces: BTreeMap::new(), next: 0, empty_reported: false }
     }
 
     fn interface(&mut self, name: &str) -> &mut Self {
         self.interfaces.entry(name.to_owned()).or_insert_with(|| Self::new(0, true))
     }
 
-    fn configure(&mut self, config: &Config, prefix: &str, count: usize, per_interface: bool) {
+    fn configure(&mut self, config: &Config, prefix: &str, count: usize,
+                 group: &str, iface: Option<&str>, per_interface: bool) -> Result<bool> {
         let get = |field: &str| config.get(&format!("{prefix}.{field}")).map(String::as_str);
-        self.cpus = cpus(config, &format!("{prefix}.cpu"), count);
-        self.priorities = PRIORITIES.map(|(name, _)| cpus(config, &format!("{prefix}.prio.{name}"), count));
+        let invalid = |field: &str, detail: String| -> Result<bool> {
+            diagnostic(config, &format!("Error: affinity: {detail}"))?;
+            let field = if iface.is_some() { "per-interface affinity" } else { field };
+            diagnostic(config, &format!("Error: affinity: Failed to setup {field} for CPU affinity type: {group}"))?;
+            Ok(false)
+        };
+        let set = iface.unwrap_or(group);
+        self.cpus = cpus(config, &format!("{prefix}.cpu"), count, set, None)?;
+        for (dest, (name, _)) in self.priorities.iter_mut().zip(PRIORITIES) {
+            *dest = cpus(config, &format!("{prefix}.prio.{name}"), count, set, Some(name))?;
+        }
         if let Some(priority) = get("prio.default") {
             let Some(&(_, value)) = PRIORITIES.iter().find(|(name, _)| *name == priority) else {
-                eprintln!("Warning: invalid default CPU priority for {prefix}");
-                return
+                return invalid("priority", format!("Unknown default CPU affinity priority: {priority}"))
             };
             self.default = value;
         }
@@ -95,36 +137,36 @@ impl Group {
             Some("exclusive") => self.exclusive = true,
             Some("balanced") => self.exclusive = false,
             None => (),
-            _ => {
-                eprintln!("Warning: invalid CPU mode for {prefix}");
-                return
-            }
+            Some(mode) => return invalid("mode", format!("Unknown CPU affinity mode: {mode}")),
         }
         if let Some(threads) = get("threads") {
-            self.threads = threads.parse::<u32>().ok().filter(|&n| n != 0).map(|n| n as usize);
+            self.threads = decimal_u32(config, threads)?.filter(|&n| n != 0).map(|n| n as usize);
             if self.threads.is_none() {
-                eprintln!("Warning: invalid CPU thread count for {prefix}");
-                return
+                return invalid("threads", format!("Invalid thread count: {threads}"))
             }
         }
         if per_interface {
             let path = format!("{prefix}.interface-specific-cpu-set.");
             for (i, name) in items(config, &path, ".interface") {
                 if name.is_empty() { continue }
-                self.interface(name).configure(config, &format!("{path}{i}"), count, false);
+                if !self.interface(name).configure(config, &format!("{path}{i}"), count, group, Some(name), false)? {
+                    break
+                }
             }
         }
+        Ok(true)
     }
 
-    fn assign(&mut self) -> Option<Binding> {
-        if self.cpus.is_empty() { return None }
-        if !self.exclusive { return Some(Binding { cpus: self.cpus.clone(), priority: self.default }) }
-        let cpu = self.cpus[self.next];
-        self.next = (self.next + 1) % self.cpus.len();
+    fn assign(&mut self) -> Binding {
+        if !self.exclusive { return Binding { cpus: self.cpus.clone(), priority: self.default } }
+        // CPUSelectDefault ends its search at CPU zero for an empty
+        // mask. The next worker repeats the same search.
+        let cpu = self.cpus.get(self.next).copied().unwrap_or(0);
+        self.next = (self.next + 1) % self.cpus.len().max(1);
         let priority = self.priorities.iter().zip(PRIORITIES)
             .find_map(|(set, (_, value))| set.binary_search(&cpu).ok().map(|_| value))
             .unwrap_or(self.default);
-        Some(Binding { cpus: vec![cpu], priority })
+        Binding { cpus: vec![cpu], priority }
     }
 }
 
@@ -147,7 +189,8 @@ impl Binding {
             }
         }
         if let Err(error) = sched_setaffinity(Pid::from_raw(0), &mask) {
-            eprintln!("Warning: unable to set CPU affinity {:?}: {error}", self.cpus);
+            // This diagnostic comes directly from thread setup on stdout.
+            println!("Warning: sched_setaffinity failed (-1): {}", error.desc());
         }
         if self.priority != 0 {
             if let Err(error) = suricata_packet::adjust_nice(self.priority) {
@@ -165,6 +208,9 @@ impl Binding {
 #[derive(Default)]
 pub struct Settings {
     groups: BTreeMap<&'static str, Group>,
+    log: Config,
+    autopin: bool,
+    ratio: Option<f32>,
     pub stack: Option<usize>,
     pub coordinator: Option<Binding>,
 }
@@ -175,9 +221,19 @@ impl Settings {
         let enabled = |name: &str| config.get(name).is_some_and(|s|
             matches!(s.to_ascii_lowercase().as_str(), "yes" | "true" | "on" | "1"));
         if enabled("threading.set-cpu-affinity") {
-            settings.configure(config, online());
-            if enabled("threading.autopin") {
-                eprintln!("Warning: threading.autopin requires hwloc support");
+            settings.configure(config, online())?;
+            settings.log = crate::logging::settings(config);
+            settings.autopin = enabled("threading.autopin");
+        }
+        // Validate the ratio at startup, including -T, even when the
+        // worker count is supplied by the affinity group.
+        if let Some(value) = config.get("threading.detect-thread-ratio") {
+            let text = value.trim_ascii_start();
+            let explicit = text.trim_start_matches(['-', '+']);
+            settings.ratio = text.parse::<f32>().ok().filter(|r|
+                !r.is_infinite() || explicit.eq_ignore_ascii_case("inf") || explicit.eq_ignore_ascii_case("infinity"));
+            if settings.ratio.is_none() {
+                diagnostic(config, "Warning: runmodes: Invalid conf entry found for \"threading.detect-thread-ratio\".  Using default value of \"1\".")?;
             }
         }
         if let Some(text) = config.get("threading.stack-size") {
@@ -198,7 +254,7 @@ impl Settings {
         Ok(())
     }
 
-    fn configure(&mut self, config: &Config, count: usize) {
+    fn configure(&mut self, config: &Config, count: usize) -> Result<()> {
         let legacy = items(config, &format!("{ROOT}."), "");
         for name in [MANAGEMENT, RECEIVE, WORKER, VERDICT] {
             let mut group = Group::new(count, matches!(name, WORKER | RECEIVE));
@@ -207,16 +263,19 @@ impl Settings {
             let exists = |path: &str| config.range(format!("{path}.")..).next()
                 .is_some_and(|(k, _)| k.starts_with(&format!("{path}.")));
             if exists(&path) {
-                group.configure(config, &path, count, matches!(name, WORKER | RECEIVE));
+                group.configure(config, &path, count, name, None, matches!(name, WORKER | RECEIVE))?;
             } else if name == WORKER && exists(&alias) {
-                group.configure(config, &alias, count, true);
+                group.configure(config, &alias, count, name, None, true)?;
             } else if let Some((i, old)) = legacy.iter().find(|(_, old)| *old == name ||
                         (name == WORKER && *old == "detect-cpu-set")) {
-                group.configure(config, &format!("{ROOT}.{i}.{old}"), count, false);
+                group.configure(config, &format!("{ROOT}.{i}.{old}"), count, name, None, false)?;
             }
             self.groups.insert(name, group);
         }
+        Ok(())
     }
+
+    pub fn ratio(&self) -> f32 { self.ratio.unwrap_or(1.0) }
 
     pub fn workers(&self) -> Option<usize> {
         self.groups.get(WORKER)?.threads
@@ -224,9 +283,20 @@ impl Settings {
 
     pub fn assign(&mut self, name: &str, iface: Option<&str>) -> Option<Binding> {
         let group = self.groups.get_mut(name)?;
-        if let Some(child) = iface.and_then(|iface| group.interfaces.get_mut(iface)) {
-            return child.assign()
+        let iface = iface.filter(|name| group.interfaces.contains_key(*name));
+        let group = match iface {
+            Some(iface) => group.interfaces.get_mut(iface)?,
+            None => group,
+        };
+        // Report an empty set only when a thread actually uses it.
+        if group.cpus.is_empty() && !std::mem::replace(&mut group.empty_reported, true) {
+            if let Some(path) = key(name, iface) {
+                let _ = diagnostic(&self.log, &format!("Warning: threads: No CPU affinity set for {path}"));
+            }
         }
-        group.assign()
+        if group.exclusive && std::mem::take(&mut self.autopin) {
+            let _ = diagnostic(&self.log, "Warning: affinity: threading.autopin option is enabled but hwloc support is not compiled in. Make sure to pass --enable-hwloc to configure when building Suricata.");
+        }
+        Some(group.assign())
     }
 }

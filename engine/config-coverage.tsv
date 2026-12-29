@@ -613,7 +613,7 @@ threading.cpu-affinity.worker-cpu-set.prio.default	wired	affinity.rs	check_threa
 threading.cpu-affinity.worker-cpu-set.prio.high.#	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
 threading.cpu-affinity.worker-cpu-set.prio.low.#	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
 threading.cpu-affinity.worker-cpu-set.prio.medium.#	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
-threading.detect-thread-ratio	wired	workers.rs	check_workers.py	Worker count for autofp
+threading.detect-thread-ratio	wired	affinity.rs,workers.rs	check_workers.py,check_thread_placement.py	Validate on startup, select worker count for autofp
 threading.set-cpu-affinity	wired	affinity.rs	check_thread_placement.py	Pinning by task and device, CPU sets and priorities
 threading.stack-size	wired	affinity.rs,workers.rs	check_thread_placement.py	Thread stack size and platform minimum
 threshold-file	wired	config.rs,threshold.rs	check_threshold.py,check_threshold_config.py	Threshold and suppression file loading

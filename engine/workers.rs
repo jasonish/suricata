@@ -132,15 +132,9 @@ pub fn eligible(control: &Control, output: &Outputs) -> bool {
     control.firewall.is_none() && output.share().is_some()
 }
 
-pub fn count(config: &std::collections::BTreeMap<String, String>, policy: &Policy,
-             placement: &crate::affinity::Settings) -> usize {
-    let threads = placement.workers();
-    let requested = threads.unwrap_or_else(|| {
-        let ratio = config.get("threading.detect-thread-ratio").map_or(1.0, |value|
-            value.parse::<f32>().unwrap_or_else(|_| {
-                eprintln!("Warning: invalid threading.detect-thread-ratio, using 1");
-                1.0
-            }));
+pub fn count(policy: &Policy, placement: &crate::affinity::Settings) -> usize {
+    let requested = placement.workers().unwrap_or_else(|| {
+        let ratio = placement.ratio();
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
         if ratio.is_finite() { (cpus as f32 * ratio) as usize } else { 1 }
     });
@@ -1007,7 +1001,7 @@ mod tests {
         assert!(parts.iter().all(|p| p.stream_cap == 1024 * 1024));
         for ratio in ["NaN", "inf", "-1", "0", "0.00001"] {
             let config = [("threading.detect-thread-ratio".into(), ratio.into())].into();
-            assert_eq!(count(&config, &policy, &crate::affinity::Settings::load(&config).unwrap()), 1);
+            assert_eq!(count(&policy, &crate::affinity::Settings::load(&config).unwrap()), 1);
         }
     }
 
@@ -1020,16 +1014,16 @@ mod tests {
   cpu-affinity:
   - worker-cpu-set:
       threads: 3");
-        assert_eq!(count(&config, &policy, &crate::affinity::Settings::load(&config).unwrap()), 3);
+        assert_eq!(count(&policy, &crate::affinity::Settings::load(&config).unwrap()), 3);
         let key = "threading.cpu-affinity.worker-cpu-set.threads";
         config.insert(key.into(), "4".into());
-        assert_eq!(count(&config, &policy, &crate::affinity::Settings::load(&config).unwrap()), 4);
+        assert_eq!(count(&policy, &crate::affinity::Settings::load(&config).unwrap()), 4);
         config.insert(key.into(), "auto".into());
-        assert_eq!(count(&config, &policy, &crate::affinity::Settings::load(&config).unwrap()), 1);
+        assert_eq!(count(&policy, &crate::affinity::Settings::load(&config).unwrap()), 1);
         config.insert(key.into(), "4096".into());
-        assert_eq!(count(&config, &policy, &crate::affinity::Settings::load(&config).unwrap()), 1024.min(policy.slots()));
+        assert_eq!(count(&policy, &crate::affinity::Settings::load(&config).unwrap()), 1024.min(policy.slots()));
         config.insert("threading.set-cpu-affinity".into(), "no".into());
-        assert_eq!(count(&config, &policy, &crate::affinity::Settings::load(&config).unwrap()), 1);
+        assert_eq!(count(&policy, &crate::affinity::Settings::load(&config).unwrap()), 1);
     }
 
 }
