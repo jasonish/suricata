@@ -13,7 +13,8 @@ tar -xf ../source.tar
 for file in autogen.sh configure configure.ac config.status config.rpath Makefile.am src \
     python/suricata/config/defaults.py.in rust/.cargo/config.toml.in rust/Cargo.toml.in \
     rust/Cargo.lock.in rust/*/Cargo.toml.in rust/sys rust/ffi/src/lib.rs \
-    qa/travis.sh scripts/check-setup.sh; do
+    qa/travis.sh scripts/check-setup.sh scripts/setup-app-layer.py \
+    scripts/setup-decoder.sh scripts/setup-simple-detect.sh; do
     test ! -e "$file" || { echo "unexpected legacy input $file" >&2; exit 1; }
 done
 test ! -e rust/Cargo.toml

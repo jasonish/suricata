@@ -6,327 +6,85 @@ Transactions
 
 .. contents:: Table of Contents
 
-General Concepts
-================
+Choose a unit of work
+=====================
 
-For Suricata, transactions are an abstraction that help with detecting and logging. An example of a complete transaction is
-a pair of messages in the form of a request (from client to server) and a response (from server to client) in HTTP.
+A transaction groups the data that detection and logging need for one
+operation. A flow can carry many transactions. Pick the boundary that
+lets a rule inspect related fields together. Document when fields become
+available, when the logger can emit a record and when the parser can
+release its state. These points may occur on different packets.
 
-In order to know when to log an event for a given protocol, the engine tracks the progress of each transaction - that
-is, when is it complete, or when it reaches a key intermediate state. They aid during the detection phase,
-when dealing with protocols that can have large PDUs (protocol data units), like TCP, in controlling state for partial rule matching -- in case of rules that mention more than one field.
-
-Transactions are implemented and stored in the per-flow state. The engine interacts with them using a set of callbacks the parser registers.
-
-How the engine uses transactions
-================================
-
-All transactions share a common structure ``AppLayerTxData`` and a unique increasing id.
-
-Logging
-~~~~~~~
-
-Suricata controls when logging should happen based on transaction completeness. For simpler protocols, such as ``dns``
-or ``ntp``, that will most
-likely happen once per transaction, by the time of its completion. In other cases, like with HTTP, this may happen at intermediary states.
-
-In ``OutputTxLog``, the engine will compare current state with the value defined for the logging to happen, per flow
-direction (``logger->tc_log_progress``, ``logger->ts_log_progress``). If state is less than that value, the engine skips to
-the next logger. Code snippet from: suricata/src/output-tx.c:
-
-.. code-block:: c
-
-    static TmEcode OutputTxLog(ThreadVars *tv, Packet *p, void *thread_data)
-    {
-        .
-        .
-        .
-            if ((ts_eof && tc_eof) || last_pseudo) {
-                SCLogDebug("EOF, so log now");
-            } else {
-                if (logger->LogCondition) {
-                    int r = logger->LogCondition(tv, p, alstate, tx, tx_id);
-                    if (r == FALSE) {
-                        SCLogDebug("conditions not met, not logging");
-                        goto next_logger;
-                    }
-                } else {
-                    if (tx_progress_tc < logger->tc_log_progress) {
-                        SCLogDebug("progress not far enough, not logging");
-                        goto next_logger;
-                    }
-
-                    if (tx_progress_ts < logger->ts_log_progress) {
-                        SCLogDebug("progress not far enough, not logging");
-                        goto next_logger;
-                    }
-                }
-             }
-        .
-        .
-        .
-    }
-
-Rule Matching
-~~~~~~~~~~~~~
-
-Transaction progress is also used for certain keywords to know what is the minimum state before we can expect a match: until that, Suricata won't even try to look for the patterns.
-
-As seen in ``DetectAppLayerMpmRegister`` that has ``int progress`` as parameter, and ``DetectAppLayerInspectEngineRegister``, which expects ``uint8_t tx_min_progress``, for instance. In the code snippet,
-``HTTP2ProgData`` and ``0`` are the values passed to the functions - in the last
-example, for ``FTPDATA``,
-the existence of a transaction implies that a file is being transferred. Hence the ``0`` value.
-
-
-.. code-block:: c
-
-    void DetectFiledataRegister(void)
-    {
-        .
-        .
-        DetectAppLayerMpmRegister("file_data", SIG_FLAG_TOSERVER, 2,
-                PrefilterMpmFiledataRegister, NULL,
-                ALPROTO_HTTP2, HTTP2ProgData);
-        DetectAppLayerMpmRegister("file_data", SIG_FLAG_TOCLIENT, 2,
-                PrefilterMpmFiledataRegister, NULL,
-                ALPROTO_HTTP2, HTTP2ProgData);
-        .
-        .
-        DetectAppLayerInspectEngineRegister("file_data",
-            ALPROTO_HTTP2, SIG_FLAG_TOCLIENT, HTTP2ProgData,
-            DetectEngineInspectFiledata, NULL);
-        DetectAppLayerInspectEngineRegister(
-                "file_data", ALPROTO_FTPDATA, SIG_FLAG_TOSERVER, 0, DetectEngineInspectFiledata, NULL);
-        .
-        .
-    }
-
-Progress Tracking
-=================
-
-As a rule of thumb, transactions will follow a request-response model: if a transaction has had a request and a response, it is complete.
-
-But if a protocol has situations where a request or response won’t expect or generate a message from its counterpart,
-it is also possible to have uni-directional transactions. In such cases, transaction is set to complete at the moment of
-creation.
-
-For example, DNS responses may be considered as completed transactions, because they also contain the request data, so
-all information needed for logging and detection can be found in the response.
-
-In addition, for file transfer protocols, or similar ones where there may be several messages before the file exchange
-is completed (NFS, SMB), it is possible to create a level of abstraction to handle such complexity. This could be achieved by adding phases to the model implemented by the protocol (e.g., protocol negotiation phase (SMB), request parsed (HTTP), and so on).
-
-This is controlled by implementing progress states. In Suricata, those will be enums that are incremented as the parsing
-progresses. A state will start at 0. The higher its value, the closer the transaction would be to completion. Due to how
-the engine tracks detection across states, there is an upper limit of 48 to the state progress (it must be < 48).
-
-Entering a state does not imply that the state's data is present: a state is entered when the unit it names starts
-being parsed, and the data (buffers, extracted fields) exists only once the unit has been fully parsed. Keywords
-reading that data must tolerate the unit still arriving - buffer keywords bail out when the buffer's GetData
-callback reports the buffer unavailable, and keywords reading extracted fields must gate on the field being
-present rather than assume the state implies the data.
-
-The engine interacts with transactions' state using a set of callbacks the parser registers. State is defined per flow direction (``STREAM_TOSERVER`` / ``STREAM_TOCLIENT``).
-
-In Summary - Transactions and State
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-- Initial State value: ``0``.
-- Simpler scenarios: State is simply a bool.  ``1`` represents transaction completion, per direction.
-- Complex Transaction State in Suricata: ``enum`` (Rust: ``i32``). Completion is indicated by the highest enum value (some examples are: SSH, HTTP, HTTP2, DNS, SMB).
-
-Examples
-========
-
-This section shares some examples from Suricata codebase, to help visualize how Transactions work and are handled by the engine.
-
-Enums
-~~~~~
-
-Code snippet from: rust/src/ssh/ssh.rs:
-
-.. code-block:: rust
-
-    pub enum SSHConnectionState {
-        SshStateBanner = 0,
-        SshStateKex = 1,
-        SshStateSession = 2,
-        SshStateDone = 3,
-    }
-
-From src/app-layer-ftp.h:
-
-.. code-block:: c
-
-    enum {
-        FTP_STATE_IN_PROGRESS,
-        FTP_STATE_PORT_DONE,
-        FTP_STATE_FINISHED,
-    };
-
-From src/app-layer-ssl.h:
-
-.. code-block:: c
-
-    enum {
-        TLS_STATE_IN_PROGRESS = 0,
-        TLS_STATE_CERT_READY = 1,
-        TLS_HANDSHAKE_DONE = 2,
-        TLS_STATE_FINISHED = 3
-    };
-
-API Callbacks
-~~~~~~~~~~~~~
-
-In Rust, this is done via the RustParser struct. As seen in rust/src/applayer.rs:
-
-.. code-block:: rust
-
-    /// Rust parser declaration
-    pub struct RustParser {
-            .
-            .
-            .
-        /// Progress values at which the tx is considered complete in a direction
-        pub tx_comp_st_ts:      c_int,
-        pub tx_comp_st_tc:      c_int,
-        .
-        .
-        .
-    }
-
-In C, the callback API is:
-
-.. code-block:: c
-
-    void AppLayerParserRegisterStateProgressCompletionStatus(
-        AppProto alproto, const int ts, const int tc)
-
-Simple scenario described, in Rust:
-
-rust/src/dhcp/dhcp.rs:
-
-.. code-block:: rust
-
-    tx_comp_st_ts: 1,
-    tx_comp_st_tc: 1,
-
-For SSH, this looks like this:
-
-rust/src/ssh/ssh.rs:
-
-.. code-block:: rust
-
-    tx_comp_st_ts: SSHConnectionState::SshStateDone as i32,
-    tx_comp_st_tc: SSHConnectionState::SshStateDone as i32,
-
-In C, callback usage would be as follows:
-
-src/app-layer-dcerpc.c:
-
-.. code-block:: c
-
-    AppLayerParserRegisterStateProgressCompletionStatus(ALPROTO_DCERPC, 1, 1);
-
-src/app-layer-ftp.c:
-
-.. code-block:: c
-
-    AppLayerParserRegisterStateProgressCompletionStatus(
-        ALPROTO_FTP, FTP_STATE_FINISHED, FTP_STATE_FINISHED);
-
-Sequence Diagrams
-~~~~~~~~~~~~~~~~~
-
-A DNS transaction in Suricata can be considered unidirectional:
+A DNS request can form a transaction on its own.
 
 .. image:: diagrams/DnsUnidirectionalTransactions.png
-  :width: 600
-  :alt: A sequence diagram with two entities, Client and Server, with an arrow going from the Client to the Server, labeled "DNS Request". After that, there is a dotted line labeled "Transaction Completed".
+   :width: 600
+   :alt: A DNS request completes a transaction without waiting for a response.
 
-An HTTP2 transaction is an example of a bidirectional transaction, in Suricata (note that, while HTTP2 may have multiple streams, those are mapped to transactions in Suricata. They run in parallel, scenario not shown in this Sequence Diagram - which shows one transaction, only):
+An HTTP/2 stream can carry a request and its response. Several streams
+may be active on the same flow. The diagram shows one of them.
 
 .. image:: diagrams/HTTP2BidirectionalTransaction.png
-  :width: 600
-  :alt: A sequence diagram with two entities, Client and Server, with an arrow going from the Client to the Server labeled "Request" and below that an arrow going from Server to Client labeled "Response". Below those arrows, a dotted line indicates that the transaction is completed.
+   :width: 600
+   :alt: An HTTP/2 request and reply belong to the same transaction.
 
-A TLS Handshake is a more complex example, where several messages are exchanged before the transaction is considered completed:
+A TLS handshake can require several messages before the relevant
+metadata is available to the logger.
 
 .. image:: diagrams/TlsHandshake.png
-  :width: 600
-  :alt: A sequence diagram with two entities, Client and Server, with an arrow going from the Client to the Server labeled "ClientHello" and below that an arrow going from Server to Client labeled "ServerHello". Below those arrows, several more follow from Server to Client and vice-versa, before a dotted line indicates that the transaction is finally completed.
+   :width: 600
+   :alt: Multiple client and server messages advance one TLS handshake.
 
-Template Protocol
-~~~~~~~~~~~~~~~~~
+Follow a template transaction
+=============================
 
-Suricata has a template protocol for educational purposes, which has simple bidirectional transactions.
-
-A completed transaction for the template looks like this:
+The built-in template and the :doc:`example plugin <parser>` share the
+state defined in ``rust/src/applayertemplate/native.rs``. Each flow owns
+a queue of pending transactions. The plugin only decodes individual
+messages.
 
 .. image:: diagrams/TemplateTransaction.png
-  :width: 600
-  :alt: A sequence diagram with two entities, Client and Server, with an arrow going from the Client to the Server, labeled "Request". An arrow below that first one goes from Server to Client.
+   :width: 600
+   :alt: One request and one reply complete a template transaction.
 
-Following are the functions that check whether a transaction is considered completed, for the Template Protocol. Those are called by the Suricata API. Similar functions exist for each protocol, and may present implementation differences, based on what is considered a transaction for that given protocol.
+.. literalinclude:: ../../../../../rust/src/applayertemplate/native.rs
+   :language: rust
+   :start-at: pub struct Transaction {
+   :end-before: #[derive(Debug
 
-In C:
+#. **Receive the request.** The parser assigns the next flow-local
+   identifier, starting at zero. It owns a copy of the message body.
+   A single delivery may enqueue several requests. A partial request
+   remains in the stream until enough data arrives.
+#. **Inspect available fields.** In ``engine/template.rs``,
+   ``State::inspect`` can present the request buffer to ordinary rules
+   before the reply. The ``request_inspected`` flag prevents a repeat
+   match when the reply completes the transaction. Rules with explicit
+   hooks run at their selected stage.
+#. **Pair the reply.** The reply fills the oldest unanswered request.
+   A protocol that allows replies out of order needs a key such as a
+   stream identifier to choose the right transaction.
+#. **Log and retire.** Completion makes the transaction eligible for
+   logging. Stream shutdown can also expose an unanswered request.
+   The ``logged`` flag prevents duplicate transaction records. The
+   engine removes entries from the front of the queue once both
+   directions have been inspected. It can retain the last transaction
+   for packet metadata lookup.
 
-.. code-block:: c
+Check resource limits and incomplete streams
+============================================
 
-    static int TemplateGetStateProgress(void *txv, uint8_t direction)
-    {
-        TemplateTransaction *tx = txv;
+Set limits on both the number of transactions and the bytes retained.
+The template defaults to 256 pending transactions, configurable through
+``app-layer.protocols.template.max-tx``. A plugin uses its registered
+name in place of ``template``. The template stops parsing once the
+queue reaches the configured limit or adding a message would exceed
+2 MiB of retained bodies.
 
-        SCLogNotice("Transaction progress requested for tx ID %"PRIu64
-            ", direction=0x%02x", tx->tx_id, direction);
-
-        if (direction & STREAM_TOCLIENT && tx->response_done) {
-            return 1;
-        }
-        else if (direction & STREAM_TOSERVER) {
-            /* For the template, just the existence of the transaction means the
-             * request is done. */
-            return 1;
-        }
-
-        return 0;
-    }
-
-And in Rust:
-
-.. code-block:: rust
-
-    pub extern "C" fn rs_template_tx_get_alstate_progress(
-        tx: *mut std::os::raw::c_void,
-        _direction: u8,
-    ) -> std::os::raw::c_int {
-        let tx = cast_pointer!(tx, TemplateTransaction);
-
-        // Transaction is done if we have a response.
-        if tx.response.is_some() {
-            return 1;
-        }
-        return 0;
-    }
-
-Work In Progress changes
-========================
-
-An ongoing effort is to limit the number of transactions per flow, to prevent
-Denial of Service (DoS) by quadratic complexity - a type of attack that may
-happen to protocols which can have multiple transactions at the same time -
-such as HTTP2 so-called streams (see https://redmine.openinfosecfoundation.org/issues/4530).
-
-Common words and abbreviations
-==============================
-
-- al, applayer: application layer
-- alproto: application layer protocol
-- alstate: application layer state
-- engine: refers to Suricata core detection logic
-- flow: a bidirectional flow of packets with the same 5-tuple elements (protocol, source ip, destination ip, source port, destination port. Vlans can be added as well)
-- PDU: Protocol Data Unit
-- rs: rust
-- tc: to client
-- ts: to server
-- tx: transaction
+After a stream gap, the template probes the next available data in that
+direction before resuming. A successful probe cannot prove that an
+arbitrary byte boundary starts a new message. Decide which gaps your
+protocol can handle from known framing information. Test stream shutdown,
+missing replies, gaps and queue limits alongside complete exchanges.
+Compare transaction counts, parser errors and alert associations as well
+as the message bodies.

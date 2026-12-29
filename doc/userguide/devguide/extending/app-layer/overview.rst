@@ -3,104 +3,53 @@ Application Layer Overview
 
 .. contents:: Table of Contents
 
-This section aims to give an overview of what is needed to add
-an application-layer protocol to Suricata.
+An application protocol connects three parts of the engine. The parser
+identifies message boundaries and updates per-flow state. Detection reads
+the fields available at each stage of a :doc:`transaction <transactions>`.
+The logger writes EVE records that downstream consumers can correlate with
+alerts and flows.
 
-After a generic first step of collecting data about this application-layer protocol,
-especially pcaps for testing, we can dive into the Suricata specifics.
+Choose an integration
+*********************
 
-An application-layer protocol has three logic components in Suricata:
+Start with a capture and write down which messages form a transaction.
+Include a partial message, two messages in one TCP segment and a stream
+that ends before a reply arrives.
 
-- parser
-- logger
-- detecting keywords
+* For a TCP protocol with one UTF-8 body per message and replies in request
+  order, see the ``altemplate`` plugin in :doc:`parser`. The engine handles
+  stream delivery, request and reply pairing, a sticky buffer, transaction
+  logging and counters. The plugin supplies a probe and a decoder.
+* For a built-in protocol, start with ``engine/template.rs`` and
+  ``rust/src/applayertemplate/native.rs``. The built-in parser uses the
+  same transaction model as the example plugin. Protocols with different
+  transports, message relationships or inspection stages need their own
+  state. For example, HTTP/2 tracks concurrent streams by identifier.
+  See :doc:`app-layer-frames` for inspection of individual frames.
 
-Both detection engine and logger will depend on the processing done by the parser.
+Keep the byte parser independent of the driver. The built-in example in
+``rust/src/applayertemplate/parser.rs`` accepts a byte slice and returns
+the unconsumed suffix along with the message. This makes the parser
+testable with ``cargo test`` from the repository root.
 
-For security reasons, we now develop application-layer protocol code
-only in Rust and not in C.
+Verify the integration
+**********************
 
-The script ``scripts/setup-app-layer.py`` may help you get started for adding
-a new app-layer protocol.
+Check both protocol lists, the rule keywords and the effects of enabling,
+disabling and moving detection ports. Compare alert order, directions,
+flow and transaction identifiers, transaction events and application
+counters. A successful probe alone only verifies protocol selection.
 
-Parser
-******
+On Linux, with Suricata-Verify checked out at ``../../verify/master``,
+run the following from the repository root. Choose an unused output path.
+The check creates the directory and keeps the run logs there.
 
-The parser is described by an instance of the structure ``RustParser``.
+.. code-block:: console
 
-A parser has:
+   $ cargo build
+   $ python3 -B engine/check_protocol_plugin.py target/debug target/protocol-example
 
-- a name (where it is better to avoid dashes)
-- an ipproto (if an app-layer is both over UDP and TCP, it needs to be registered with 2 RustParser)
-- flags: only one flag ``APP_LAYER_PARSER_OPT_ACCEPT_GAPS``
-- some app-layer detection logic see :ref:`Protocol detection`.
-- some logic around (one) State and (one) Transaction structures
-- some stringer functions (frames, events)
-
-So each app-layer protocol needs to define two structures: one State and one Transaction.
-A State will live throughout the flow (or until there is a protocol change in the flow).
-As such, it is useful to retain data that needs such a scope (for example HTTP2 dynamic headers table).
-And it is also useful if the parsing uses a state-machine logic, for example for file streaming.
-A State will own a list of :doc:`transactions`.
-
-Transactions
-============
-
-Transactions are the basic logical unit used by Suricata for an application-layer protocol.
-
-The big decision is how to assemble PDUs into a transaction.
-Simplest design is to have one transaction per PDU (like DNS).
-But it may add value for example to combine request and response into a single transaction
-(like HTTP).
-
-The ``RustParser`` structure contains callbacks to parse network traffic in both directions.
-These callbacks will create the transactions.
-
-For protocols over TCP, this callback has to loop as one callback may run for a network traffic
-containing multiple PDUs, and thus resulting in the creation of multiple transactions.
-
-.. note::  If a protocol may have multiple long-lived transactions, it is good to enforce limits
-  on the number of live transactions, and bound any other data owned by the State.
-
-In case of parsing anomalies, a transaction can set anomaly events, which are specific
-to the application-layer protocol. There is currently no good standardized way to have
-this kind of event outside transactions.
-
-Gap support
-===========
-
-It is good to develop an app-layer support first without gap support,
-then improve it by adding gap support.
-
-Pcaps for testing can be created by removing some packets in previous testing pcaps.
-
-After adding the flag ``APP_LAYER_PARSER_OPT_ACCEPT_GAPS``, a generic way to handle this is:
-
-- add two booleans to the State, like request_gap and response_gap
-- have the parsing functions set these booleans ``if stream_slice.is_gap()``
-- have the parsing functions test these booleans, and try to resync with a beginning of a PDU
-
-.. note:: This generic best-effort approach is vulnerable to request/response smuggling.
-
-Another less generic approach is to handle gaps only in the case the gap happens
-in the middle of a known-length PDU (like HTTP1 content-length).
-
-Logger
-******
-
-Besides the logging function, the logger also has a direction which may be
-either ``LOG_DIR_PACKET`` or ``LOG_DIR_FLOW``.
-
-UDP unidirectional transactions will be better interpreted using ``LOG_DIR_PACKET``
-while TCP transactions are usually better interpreted using ``LOG_DIR_FLOW``.
-
-The logging function returns a boolean which must be false if there is nothing to log,
-for example if the resulting json object is empty.
-
-Support for application-layer specific logging options is not yet standardized,
-especially for alerts.
-
-Detection engine
-****************
-
-A simple callback should register the keywords matching the log output fields.
+The check loads ``libsuricata_altemplate.so``, compares the example with
+the built-in template on the same capture, then tests split and pipelined
+messages with a changed port and both single and autofp modes. See
+``engine/INTEGRATIONS.md`` for module ownership and lifecycle requirements.

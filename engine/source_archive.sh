@@ -11,18 +11,12 @@ import subprocess
 import sys
 paths = subprocess.check_output(["git", "ls-files", "--cached", "--others",
                                  "--exclude-standard", "--deduplicate", "-z"])
-# These scripts and templates belong to the retired Autotools/C build.
-legacy = {
-    b"qa/travis.sh", b"qa/wirefuzz.pl", b"scripts/check-setup.sh",
-    b"scripts/setup-app-layer.py", b"scripts/setup-decoder.sh",
-    b"scripts/setup-simple-detect.sh",
-}
 with open(sys.argv[1], "wb") as f:
     for path in paths.split(b"\0"):
         # Include edits and new files, exclude local deletions.
-        if not path or not os.path.lexists(path) or path in legacy:
+        if not path or not os.path.lexists(path):
             continue
-        if path.startswith((b".clusterfuzzlite/", b".oss-scanner/")):
+        if path == b"qa/wirefuzz.pl" or path.startswith((b".clusterfuzzlite/", b".oss-scanner/")):
             continue
         f.write(path + b"\0")
 PYTHON
