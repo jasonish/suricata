@@ -169,8 +169,12 @@ pub(crate) fn sip_datagram(data: &[u8], reverse: bool) -> bool {
     TEXT.lookup(Protocol::Udp, reverse, data, true, true) == Decision::Match(App::Sip)
 }
 
+pub(crate) fn tcp_side(data: &[u8], reverse: bool, sip: bool) -> Decision {
+    TEXT.lookup(Protocol::Tcp, reverse, data, false, sip)
+}
+
 pub(crate) fn tcp_response(data: &[u8], sip: bool) -> Option<App> {
-    match TEXT.lookup(Protocol::Tcp, true, data, false, sip) {
+    match tcp_side(data, true, sip) {
         Decision::Match(app) => Some(app),
         Decision::Pending | Decision::NoMatch => None,
     }

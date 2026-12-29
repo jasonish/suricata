@@ -25,6 +25,13 @@ struct Pending {
     transfer: Transfer,
 }
 
+impl Pending {
+    fn matches(&self, flow: &Flow, directions: [bool; 2]) -> bool {
+        self.source == flow.src && self.port == flow.ports[1] &&
+            directions[usize::from(self.transfer.reverse)]
+    }
+}
+
 #[derive(Default)]
 struct Expectations {
     pairs: BTreeMap<Pair, Vec<Pending>>,
@@ -57,23 +64,40 @@ impl Shared {
         self.update(|pending| pending.insert(flow, tx, port, active))
     }
 
+    fn probing(&self, flow: &Flow) -> bool {
+        self.len() != 0 && flow.transactions == 0 && flow.http.is_none() && flow.http2.is_none() &&
+            flow.sip.is_none() && flow.ssh.is_none() && flow.smtp.is_none() && flow.tls.is_none()
+    }
+
+    pub(crate) fn offered(&self, flow: &Flow, reverse: bool) -> bool {
+        if !self.probing(flow) || flow.transfer.is_some() { return false }
+        let pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.pairs.get(&pair(flow)).is_some_and(|list|
+            list.iter().any(|p| p.matches(flow, [!reverse, reverse])))
+    }
+
     pub(crate) fn packet(&self, flow: &mut Flow, packet: &Packet, reverse: bool, inline: bool) -> bool {
         if flow.transfer.is_some() { return true }
-        if self.len() == 0 || flow.transactions != 0 { return false }
-        // A connection attempt alone does not consume a negotiated port.
-        // Leave it available to another data flow until the stream has
-        // data or closes in a direction that can deliver an EOF.
-        if !packet.payload.is_empty() || !inline && flow.progress[usize::from(reverse)].has_discarded_data() {
-            return self.update(|pending| pending.attach(flow, [true; 2]))
-        }
-        let flags = packet.header[13];
-        if flags & 1 != 0 || flow.state() != "closed" { return false }
-        let directions = if inline || flags & 4 != 0 { [!reverse, reverse] } else { [true; 2] };
+        if !self.probing(flow) { return false }
+        // The detector sees inline data immediately. In passive mode
+        // the ACK delivers the peer's stream. A partial attempt must
+        // not claim a transfer while a second connection can use it.
+        let dir = usize::from(reverse);
+        let directions = if flow.state() == "closed" && packet.header[13] & 1 == 0 {
+            // The final ACK delivers both EOFs in passive mode. A
+            // reset still closes only the stream in its own direction.
+            if inline || packet.header[13] & 4 != 0 { [!reverse, reverse] } else { [true; 2] }
+        } else if inline && !packet.payload.is_empty() {
+            [!reverse, reverse]
+        } else if !inline && (flow.progress[1 - dir].detection_bytes(&flow.progress[dir], false) > 0 ||
+                flow.progress[dir].has_discarded_data()) {
+            [reverse, !reverse]
+        } else { return false };
         self.update(|pending| pending.attach(flow, directions))
     }
 
     pub(crate) fn timeout(&self, flow: &mut Flow) {
-        if self.len() == 0 || flow.had_payload || !flow.established() { return }
+        if !self.probing(flow) || !flow.established() { return }
         // A negotiated but empty connection first reaches the detector
         // at stream EOF, even without a timeout rule or packet logger.
         let directions = [0, 1].map(|dir| crate::flow::needs_timeout(flow, dir, false));
@@ -148,8 +172,7 @@ impl Expectations {
         let mut index = 0;
         while index < list.len() {
             let p = &list[index];
-            if p.source == flow.src && p.port == flow.ports[1] &&
-                    directions[usize::from(p.transfer.reverse)] {
+            if p.matches(flow, directions) {
                 let pending = list.remove(index);
                 self.count -= 1;
                 flow.transfer.get_or_insert_with(|| Box::new(pending.transfer));
@@ -327,7 +350,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         // Passive delivery can acknowledge an entire missing prefix.
         // The expectation identifies the data channel even if there
         // are no file bytes to bind to the control transaction.
-        if flow.transactions == 0 && (!packet.payload.is_empty() ||
+        if flow.transactions == 0 && (flow.had_payload ||
                 !replay.inline && flow.progress[usize::from(reverse)].has_discarded_data()) {
             counts.ftp_data_flows += 1;
             flow.transactions = 1;
@@ -376,8 +399,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
 pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     if flow.firewall.blocked { return Ok(()) }
     if let Some(mut transfer) = flow.transfer.take() {
+        if flow.transactions == 0 && !transfer.closed {
+            counts.ftp_data_flows += 1;
+            if flow.had_payload { flow.transactions = 1; }
+        }
         if flow.transactions == 0 {
-            if !transfer.closed { counts.ftp_data_flows += 1; }
             if !transfer.closed && flow.established() {
                 flow.detection.empty_transfer();
                 output.anomaly(flow, None, transfer.reverse, "unknown",
@@ -411,6 +437,9 @@ mod tests {
         let tx = Transaction { command: Some("RETR"), ..Default::default() };
         state.insert(&tcp_flow(21), &tx, 6000, false);
         let mut attempt = tcp_flow(6000);
+        assert!(state.offered(&attempt, true));
+        assert!(!state.offered(&attempt, false));
+        assert!(!state.offered(&tcp_flow(6001), true));
         let mut syn = attempt.endpoint_packet(false);
         let mut header = [0; 20];
         header[13] = 2;
@@ -422,6 +451,7 @@ mod tests {
 
         let mut data = tcp_flow(6000);
         assert!(state.update(|pending| pending.attach(&mut data, [false, true])));
+        assert!(!state.offered(&attempt, true));
         assert_eq!(data.transfer.as_ref().unwrap().command, "RETR");
         assert_eq!(state.len(), 0);
         assert!(!state.update(|pending| pending.attach(&mut attempt, [true; 2])));
@@ -507,8 +537,8 @@ mod tests {
                     let mut data = tcp_flow(5010);
                     let mut packet = data.endpoint_packet(true);
                     packet.payload = b"file";
-                    let attached = reader.packet(&mut data, &packet, true, false);
-                    assert_eq!(attached, reader.packet(&mut data, &packet, true, false));
+                    let attached = reader.packet(&mut data, &packet, true, true);
+                    assert_eq!(attached, reader.packet(&mut data, &packet, true, true));
                     attached
                 })
             }).collect::<Vec<_>>();

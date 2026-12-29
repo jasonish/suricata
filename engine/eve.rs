@@ -2899,9 +2899,6 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         }
         event["parent_id"] = json!(transfer.parent);
         event["ftp_data"] = json!({"command":transfer.command});
-        if number.is_none() && !transfer.truncated && !alert.is_some_and(|(rule, _)| rule.command_only()) {
-            event["timestamp"] = json!(capture_time(flow.start, flow.start_carry));
-        }
         if alert.is_some() {
             event["tx_id"] = json!(0);
         } else if file {

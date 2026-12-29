@@ -119,6 +119,21 @@ outputs:
         ftp_handoff(root / "test.pcap", b"RETR", index=index, retry=False)
         yield f"ftp-{label}-first", ["-k", "none", "--no-random"]
 
+    # Until a peer ACK arrives only inline inspection sees these
+    # bytes. Passive inspection takes the next channel's file.
+    for inline in (False, True):
+        ftp_handoff(root / "test.pcap", b"RETR", [(1, 24, b"part")])
+        mode = "inline" if inline else "passive"
+        yield f"ftp-{mode}-ack", ["-k", "none", "--no-random"] + (["--simulate-ips"] if inline else [])
+    ftp_handoff(root / "test.pcap", b"STOR", [(1, 24, b"part"), (0, 16, b"")])
+    yield "ftp-upload-direction", ["-k", "none", "--no-random"]
+
+    for command, side in ((b"RETR", 1), (b"STOR", 0)):
+        ftp_handoff(root / "test.pcap", command, [
+            (side, 24, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"), (1 - side, 16, b""),
+            (side, 17, b""), (1 - side, 17, b""), (side, 16, b"")], retry=False)
+        yield ("ftp-http-download" if side else "ftp-http-upload"), ["-k", "none", "--no-random"]
+
     # A response completed on the second timeout packet still has
     # frame alerts. Keep both the alerts and the transaction in EVE.
     shutil.copyfile(tests / "smb2-07/20171220_smb_psexec_add_user.pcap", root / "test.pcap")

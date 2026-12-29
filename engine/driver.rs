@@ -3553,7 +3553,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     let request_discarded = *reverse && flow.progress[0].at_depth();
                     let delivery_dir = if inline { dir } else { 1 - dir };
                     let before_delivery = flow.streams[delivery_dir].as_ref().map_or(0, |s| s.consumed);
-                    let transfer = ftp_enabled && replay.expectations.packet(flow, &packet, *reverse, inline);
+                    // Pattern detection precedes an FTP expectation. Only a
+                    // match on the sending side can take this data stream.
+                    let offered = ftp_enabled && !packet.payload.is_empty() && replay.expectations.offered(flow, *reverse);
+                    let side = offered.then(|| patterns::tcp_side(packet.payload, *reverse, sip));
+                    let matched = offered && (http && side == Some(ProbeResult::Match(Application::Http)) ||
+                        sip && side == Some(ProbeResult::Match(Application::Sip)) ||
+                        ssh && packet.payload.starts_with(b"SSH-") ||
+                        smtp && !*reverse && crate::smtp::request_pattern(packet.payload, !replay.probes.ftp.accepts(flow)));
+                    let transfer = ftp_enabled && !matched && replay.expectations.packet(flow, &packet, *reverse, inline);
                     let probing = !transfer && flow.mqtt.is_none() && flow.pop3.is_none() && flow.telnet.is_none() && flow.websocket.is_none() && flow.krb.is_none() && flow.dcerpc.is_none() && flow.pgsql.is_none() && flow.rdp.is_none() && flow.rfb.is_none() && flow.nfs.is_none() && flow.ldap.is_none() && flow.enip.is_none() && flow.modbus.is_none() && flow.dnp3.is_none() && flow.template.is_none() && flow.imap.is_none() && flow.smb.is_none() && flow.ftp.is_none() && flow.sip.is_none() && flow.http2.is_none() && flow.http.is_none() &&
                         flow.ssh.is_none() && flow.tls.is_none() && flow.smtp.is_none() &&
                         (flow.streams[dir].is_some() ||
@@ -3590,7 +3598,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else { packet.payload };
                     let text = if (http || sip) && flow.http.is_none() && flow.sip.is_none() &&
                             flow.ssh.is_none() && flow.tls.is_none() && flow.http2.is_none() && flow.smtp.is_none() {
-                        patterns::text(Protocol::Tcp, prefix, packet.header[13] & 5 != 0, sip)
+                        side.unwrap_or_else(|| patterns::text(Protocol::Tcp, prefix, packet.header[13] & 5 != 0, sip))
                     } else { ProbeResult::NoMatch };
                     if transfer {
                         crate::ftp::data::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output)?;

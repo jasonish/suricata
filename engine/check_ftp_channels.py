@@ -26,7 +26,7 @@ def fixture(path, command, data, *, opening=3, index=10):
 
 
 def handoff(path, command, first=(), *, opening=3, retry=True, index=10):
-    """Open an empty data stream, optionally followed by a second transfer."""
+    """Open a data stream, optionally followed by another on the same port."""
     fixture(path, command, list(first), opening=opening, index=index)
     if retry:
         side = int(command == b"RETR")
@@ -58,19 +58,37 @@ def compare_handoffs(reference, native, root):
         close = [(side, 17, b""), (1 - side, 17, b""), (side, 16, b"")]
         setups.extend((3, close[:n]) for n in range(1, 4))
         setups.append((3, [(side, 20, b"")]))
-    pairs = 0
-    for command in (b"RETR", b"STOR"):
+        # A peer ACK exposes these bytes to passive inspection. A
+        # second connection can claim the transfer before that ACK.
+        for ack in ([], [(1 - side, 16, b"")]):
+            for fin in ([], close[:1]):
+                setups.append((3, [(side, 24, b"part")] + ack + fin))
+    def scenarios(command):
         for opening, first in setups:
             for retry in (False, True):
-                handoff(path, command, first, opening=opening, retry=retry)
-                for inline in (False, True):
-                    with tempfile.TemporaryDirectory(dir=root) as left, tempfile.TemporaryDirectory(dir=root) as right:
-                        a, b = run(reference, left, inline), run(native, right, inline)
-                        diff, n, _ = compare(a, b)
-                        label = command, opening, first, retry, inline
-                        assert not diff and n, (label, diff)
-                        assert counters(a) == counters(b), label
-                        pairs += 1
+                yield opening, first, retry
+        # A directional protocol signature can win before the FTP
+        # lookup. Replay the same file contents in both directions.
+        side = int(command == b"RETR")
+        for body in (b"Hello, world.\n", b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                     b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK", b"220 Hello\r\n",
+                     b"SSH-2.0-example\r\n", b"HELO example\r\n", b"STOR file\r\n",
+                     b"OPTIONS * SIP/2.0\r\nContent-Length: 0\r\n\r\n"):
+            yield 3, [(side, 24, body), (1 - side, 16, b""),
+                      (side, 17, b""), (1 - side, 17, b""), (side, 16, b"")], False
+
+    pairs = 0
+    for command in (b"RETR", b"STOR"):
+        for opening, first, retry in scenarios(command):
+            handoff(path, command, first, opening=opening, retry=retry)
+            for inline in (False, True):
+                with tempfile.TemporaryDirectory(dir=root) as left, tempfile.TemporaryDirectory(dir=root) as right:
+                    a, b = run(reference, left, inline), run(native, right, inline)
+                    diff, n, _ = compare(a, b)
+                    label = command, opening, first, retry, inline
+                    assert not diff and n, (label, diff)
+                    assert counters(a) == counters(b), label
+                    pairs += 1
     print(f"Matched {pairs} FTP negotiation and retry cases with application and IPS counters")
 
 
