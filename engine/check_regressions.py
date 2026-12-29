@@ -818,6 +818,25 @@ outputs:
     yield "carrier-teredo-inline", ["-k", "none", "--no-random", "--init-errors-fatal",
                                      "--simulate-ips"]
 
+    # A policy can stop a flow before the second probe or on the
+    # synthetic response that closes SMTP during STARTTLS.
+    (root / "test.yaml").write_text(debug_config() + """
+firewall:
+  policies:
+    app:
+      default-policy: ["accept:hook"]
+""")
+    for name in ("smtp-rset-starttls", "smtp-startssl", "smtp-no-helo-rset", "smtp-quit"):
+        shutil.copyfile(tests / name / "input.pcap", root / "test.pcap")
+        for side, sid in (("request", 101), ("response", 104)):
+            (root / "test.rules").write_text(
+                "accept:hook ip:all any any -> any any (sid:100;)\n"
+                f"drop:flow smtp:{side}_started any any -> any any (alert; sid:{sid};)\n")
+            yield f"{name}-{side}-policy", [
+                "--no-random", "--init-errors-fatal", "-k", "none", "--simulate-ips",
+                "--firewall-rules-exclusive", "test.rules", "--set", "app-layer.protocols.smtp.enabled=yes",
+            ]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

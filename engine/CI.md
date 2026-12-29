@@ -124,7 +124,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 237 cases in
+then replays the 245 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -229,6 +229,10 @@ shipped TCP timeouts explicitly under AutoFP so a closed flow
 survives until shutdown. Timeout flow timestamps and four-worker
 flow timestamps must come from that capture with the same precision
 and time zone. Retain flow start, end, reason and all alert times.
+Eight SMTP flow decisions stop either the first request or the
+first response, including the synthetic transaction at STARTTLS.
+Check the completed parser's counter when a policy prevents the
+new TLS probe as well as the early stop before full detection.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

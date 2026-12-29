@@ -1669,7 +1669,10 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
         }
         counts.smtp_tx += flow.transactions;
         if flow.firewall.blocked {
-            // The old parser has closed, but no new probe will run.
+            // The switch has closed SMTP even if the final transaction
+            // policy prevents a new probe. Settle its pending counter
+            // while retaining the old protocol for the flow record.
+            flow.detection.count_pending(counts);
             flow.detection.expect_tls();
         } else {
             flow.transactions = 0;
