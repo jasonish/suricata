@@ -6556,3 +6556,23 @@ tcp_pickup,stream_logging}.log.
   direction of a split delivery. target/nf3212-nfs_delivery.log matched
   128 debug profiles with 974,844 bytes of text output and 984 stream
   profiles with 959,567 records.
+
+### Packet logging, integration examples and clean source audit · 2026-12-28
+
+- Same Arch Linux host, pinned release 1699232e2e and SV 4419875ec. The clean
+  v3176 paired run at 4416408a05 passed 3,073 cases per engine, 56 feature
+  rows, 36 parsers, 94 SV lists and 141 focused checks. See paired3176.log
+  under target. The subsequent v3229 logging checks matched 155,258
+  normalized records including 80,714 alerts on 192 application hooks
+  and packet rules. See target/log3229-transaction_logging.log. Packet
+  selection on FTP upgrades, 2,112 application shutdown comparisons, 272
+  TCP pickups and 4,620 stream action checks passed in target/stk3229-*.
+- Installed examples and compiled hosts passed after removing the old
+  implementations. See target/{release,embed}3230.log. A concurrent
+  checkout build overwrote dependency files during the v3230 source
+  audit. Keep checkout and archive Cargo output directories independent.
+  Both isolated runs passed (target/clean3232.log and target/clean3234.log).
+  v3234 counts 187,911 lines of Rust, 241 C and header lines and 57 C
+  test lines across 466 inputs. All 2,834 C registrations and 142 moved
+  Rust tests are accounted for. Sphinx man and HTML builds with warnings
+  fatal passed all 400 keyword links (target/doc3233.log).

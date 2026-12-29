@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at 4416408a05. Clean 70e0af92e6 passed 5,220 tests and 3,375 stock SV cases with 96 skips. The full event comparison flagged 172 cases, 62 after projection. All 62 also varied across C runs. Keep the differences open. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for survey, deployment and performance evidence. |
+| Last result | Both builds passed 3,073 paired SV cases at 4416408a05. Clean 6f68554ff9 passed 5,229 tests. The stock survey at 70e0af92e6 passed 3,375 cases with 96 skips. The full event comparison flagged 172 cases, 62 after projection. All 62 also varied across C runs. Keep the differences open. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for survey, deployment and performance evidence. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,18 @@ complete comparison used `~/scratch/p3037.mLKzab/s/r/target/compare.VhcBI3aQ/`.
 See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-28 · Packet logging, integration examples and clean source audit
+
+- 8cf7ef2f80 and 296b8f96d9 correct first-packet direction, inspection on
+  stream errors and RPC metadata and ordering. 9ae14a9a71 and 49792dc9b9
+  apply packet and stream logging policy across protocol upgrades.
+  check_transaction_logging.py matched 3,266 paired cases on 36 protocols.
+- 1f59bd5da3 keeps the migrated hosts and plugins. 8ba342c3ec and
+  a5356d52e0 update the guide and check included sources. 6f68554ff9
+  removes unused build templates and bindings. The clean source audit
+  passed 5,229 tests including every registered port. Use main for the
+  older implementation. Keep the new worker header and native adapters.
 
 ### 2026-12-28 · Packet delivery and transaction log policy
 

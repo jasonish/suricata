@@ -1041,15 +1041,23 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   with `config: logging disable, type tx, scope tx;`. Alerting, file
   output and logging of sibling transactions remain independent. DNS
   carries a request setting to its response by wire ID with a 500-entry
-  history. Other configuration scopes are partial.
+  history. A packet rule targets transaction zero of the active parser.
+  A later transaction keeps its own policy. Raw and reassembled input can
+  arrive on different deliveries, including across protocol upgrades.
+  The engine can check a side-effect-free packet condition before an
+  immediate transaction log. Scripts, host state changes, stream events
+  and mutable datasets are excluded from this early check. A delayed
+  decision cannot retract a record that has already been written.
+  Other configuration scopes are partial.
   HTTP/2 frame, priority, error and window tests use the transaction
   completion hook. The reference registers http2.size_update on a header
   name content list that does not invoke numeric callbacks. The matcher
   is unit tested separately and the paired check exercises this release
   behavior on five captures.
 - `rules/catalog.rs` loads classification and reference tables per load.
-  Strict parsing covers reference and classtype. Other strict keyword
-  checks and warning diagnostics remain incomplete.
+  Strict parsing covers reference, classtype, app-layer-event and
+  decode-event. Use check_event_rules.py and check_engine_events.py to
+  compare keyword selection and diagnostics with the reference.
 - `stream_size.rs` shares the Rust keyword parser. It tracks contiguous
   sequence progress independently of payload retention. Out-of-order
   recovery and matching across multiple segments remain partial.
