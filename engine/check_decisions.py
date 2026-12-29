@@ -1,4 +1,5 @@
 """Compare rule decisions, alert delivery and final packet counters."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
 import subprocess
@@ -160,6 +161,24 @@ def packet_cases(transport):
                 yield f"{proto}:{hook}", early, udp
         for proto in ("ip", "tcp", "udp"):
             yield f"{proto}:{hook}", ("reject", "reject:flow", "reject:packet", "rejectboth:flow"), basic
+    if transport == "tcp":
+        # A plain content uses the stream path. Adding dsize selects
+        # packet inspection. Thresholds apply independently at each pass.
+        fields = ('content:"GET";', 'dsize:>0; content:"GET";', "tcp.flags:PA;",
+                  "window:>0;", "ack:0;", "tos:0;",
+                  "ttl:>0; threshold:type limit, track by_src, count 1, seconds 60;",
+                  "ttl:>0; detection_filter:track by_src, count 1, seconds 60;",
+                  "flow:stateless; dsize:>0;", "flow:to_client; tcp.flags:SA;",
+                  "flow:not_established;", 'tcp.hdr; content:"|00|";',
+                  'flow:to_server; content:"GET";', "flags:S;")
+        for header in ("tcp:pre_stream", "tcp:pre_flow", "tcp:all", "tcp"):
+            rules = fields
+            if header != "tcp:pre_flow":
+                rules += ("flow:established; flow.pkts:toserver,>2;", "flowbits:set,foo; dsize:>0;")
+            yield header, ("alert", "drop:flow", "pass:packet"), rules
+            # Other direction and action combinations appear above.
+            extra = {"tcp": ("alert", "pass:packet"), "tcp:all": ("alert", "drop:flow", "pass:packet")}
+            yield header, extra.get(header, ("pass:packet",)), ("flow:to_client; dsize:>0;",)
 
 
 def packet_rules(transport):
@@ -191,24 +210,31 @@ def packet_hooks(root, reference, rust):
     http = root / "web.pcap"
     web(http)
     dns = Path("../../verify/master/tests/dns/dns-udp-double-request-response/dns-udp-double-request-response.pcap")
-    cases = records = 0
+    jobs = []
     for transport, pcap in (("tcp", http), ("udp", dns)):
         for name, signatures in packet_rules(transport):
-            directory = root / f"{cases}-{transport}-{name}".replace(":", "-")
+            directory = root / f"{len(jobs)}-{transport}-{name}".replace(":", "-")
             directory.mkdir()
             (directory / "test.yaml").write_text(CONFIG.replace("VERDICT", "yes"))
             rules = directory / "test.rules"
             rules.write_text("\n".join(signatures) + "\n")
             for inline in (False, True):
-                label = f"{directory.name}-{'ips' if inline else 'ids'}"
-                a, b = (replay(binary, directory / f"{int(inline)}-{side}", pcap, rules, inline,
-                               loaded=len(signatures))
-                        for side, binary in (("reference", reference), ("rust", rust)))
-                compare_order(label, a[0], b[0])
-                assert a[1:] == b[1:], (label, a[1:], b[1:])
-                cases += 1
-                records += a[3]
-    assert (cases, records) == (1116, 7826), (cases, records)
+                jobs.append((pcap, rules, inline, len(signatures)))
+
+    def compare(job):
+        pcap, rules, inline, loaded = job
+        directory = rules.parent
+        label = f"{directory.name}-{'ips' if inline else 'ids'}"
+        a, b = (replay(binary, directory / f"{int(inline)}-{side}", pcap, rules, inline, loaded=loaded)
+                for side, binary in (("reference", reference), ("rust", rust)))
+        compare_order(label, a[0], b[0])
+        assert a[1:] == b[1:], (label, a[1:], b[1:])
+        return a[3]
+
+    cases = len(jobs)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        records = sum(pool.map(compare, jobs))
+    assert (cases, records) == (1502, 10162), (cases, records)
     print(f"Matched {cases} packet decisions, {records} ordered records and detection and IPS counters")
 
 

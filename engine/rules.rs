@@ -2658,11 +2658,19 @@ impl Rule {
                 "unsupported SIP condition");
         }
         if rule.packet_hook.is_some() {
-            ensure!(rule.threshold.is_none() &&
-                rule.hosts.is_empty() && rule.header.protocols.is_empty() && !rule.bypass &&
-                rule.conditions.iter().all(|c| matches!(c, Condition::Size(_) | Condition::Ttl(_) |
-                    Condition::Flags(_) | Condition::Established(_) | Condition::Reverse(_))),
-                "unsupported early packet rule");
+            // Plain TCP content selects the stream inspection engine, even
+            // with an early hook in the header. A wire predicate such as
+            // dsize keeps the same content in the packet table.
+            if rule.inspection_width(true).is_some() {
+                rule.packet_hook = None;
+            } else {
+                ensure!(rule.hosts.is_empty() && rule.header.protocols.is_empty() && !rule.bypass &&
+                    rule.conditions.iter().all(|c| c.requires_packet() || matches!(c,
+                        Condition::Established(_) | Condition::Reverse(_) |
+                        Condition::Content(Content { buffer: Buffer::Payload | Buffer::IpHeader(_) |
+                            Buffer::Address(_) | Buffer::Header(_), .. }))),
+                    "unsupported early packet rule");
+            }
         }
         if rule.bypass {
             ensure!(!rule.filestore, "filestore can't work with bypass keyword");
@@ -5283,6 +5291,11 @@ impl Rule {
     }
 
     pub(crate) fn matches_early_packet(&self, packet: &Packet, tracked: Option<(&crate::flow::Flow, bool)>) -> bool {
+        // Early groups include signatures from every transport. A TCP
+        // keyword still requires a decoded TCP header on this packet.
+        if packet.proto != Protocol::Tcp && self.conditions.iter().any(|c| matches!(c,
+                Condition::Flags(_) | Condition::Seq(_) | Condition::Ack(_) | Condition::Mss(_) |
+                Condition::Window(_) | Condition::WindowScale(_))) { return false }
         self.packet_tests::<false, true>(packet, tracked, None, &mut ByteValues::default(), None)
     }
 
@@ -5408,7 +5421,8 @@ impl Rule {
                 |(_, reverse)| reverse == *dir),
             Condition::Session(mask) => tracked.is_some_and(|(f, _)|
                 session_matches(*mask, f.tcp_state, f.packet_established())),
-            Condition::Established(want) => tracked.is_some_and(|(f, _)| f.packet_established() == *want),
+            Condition::Established(want) => tracked.is_some_and(|(f, _)|
+                (if HOOK { f.established() } else { f.packet_established() }) == *want),
             Condition::FlowStart => tracked.is_some_and(|(f, reverse)| f.packets[usize::from(reverse)] == 1),
             Condition::Elephant(dir, _) => tracked.is_some_and(|(f, _)| dir.matches(f.elephant())),
             Condition::FlowAge(test) => tracked.is_some_and(|(f, _)| {

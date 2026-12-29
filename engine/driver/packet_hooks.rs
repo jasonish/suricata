@@ -13,6 +13,9 @@ pub(super) struct PacketHooks {
     blocked: bool,
     suppressed: u64,
     discarded: u64,
+    // The drop logger selects its signature before thresholding.
+    // Only an effective drop stops processing at the hook.
+    pub(super) drop_candidate: Option<usize>,
     pub(super) drop: Option<usize>,
     pub(super) pass_flow: bool,
 }
@@ -25,6 +28,7 @@ impl PacketHooks {
         self.blocked = false;
         self.suppressed = 0;
         self.discarded = 0;
+        self.drop_candidate = None;
         self.drop = None;
         self.pass_flow = false;
     }
@@ -37,6 +41,7 @@ impl PacketHooks {
         for (rank, rule) in rules {
             let state = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
             if !rule.matches_early_packet(packet, state) { continue }
+            if rule.action == Action::Drop { self.drop_candidate.get_or_insert(rank); }
             let decision = match state {
                 Some(_) => rule.decide(state, stats),
                 None => rule.decide_untracked(packet, time, stats),
@@ -67,8 +72,8 @@ impl PacketHooks {
                 }
             }
             if rule.action == Action::Pass {
-                self.pass_flow = tracked.is_some() && rule.packet_flow_action(false);
-                break
+                self.pass_flow |= tracked.is_some() && rule.packet_flow_action(false);
+                if decision != Decision::Silent { break }
             }
         }
         self.suppressed += stats.suppressed - before;

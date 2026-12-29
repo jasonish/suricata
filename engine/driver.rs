@@ -2789,8 +2789,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if hooks.pass_flow && flow.action.is_none() { flow.action = Some(Action::Pass); }
                 if hooks.drop.is_some() { valid_transport = false; }
-                if let Some(rule) = hooks.drop.map(|index| &rules[index]).filter(|r|
-                        r.packet_flow_action(false) || flow.action == Some(Action::Drop) || flow.passive_drop) {
+                let inherited = flow.action == Some(Action::Drop) || flow.passive_drop;
+                let early_drop = if inherited { hooks.drop_candidate } else { hooks.drop };
+                if let Some(rule) = early_drop.map(|index| &rules[index]).filter(|r|
+                        inherited || r.packet_flow_action(false)) {
                     hooks.emit(rules, wire, &packet, reassembled, Some((flow, *reverse)), output)?;
                     // The flow verdict precedes stream processing in both
                     // modes. Only inline mode counts a blocked packet.
@@ -2821,9 +2823,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                     continue
                 }
-                if has_packet_hooks && (flow.passive_drop || flow.action == Some(Action::Drop)) {
+                if has_packet_hooks && (flow.action == Some(Action::Drop) ||
+                        flow.passive_drop && packet.proto == Protocol::Tcp && !pre_stream_rules.is_empty()) {
                     hooks.emit(rules, wire, &packet, reassembled, Some((flow, *reverse)), output)?;
-                    if flow.passive_drop && packet.proto == Protocol::Tcp && !pre_stream_rules.is_empty() { continue }
+                    if flow.passive_drop { continue }
                 }
                 if flow.inspection_dropped(ips) && packet.proto == Protocol::Tcp && checksum_ok {
                     // Stream cleanup returns descriptors on a previously
@@ -4306,6 +4309,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
                 if action == Action::Pass {
+                    // A suppressed pass has no slot in the packet alert
+                    // queue, so later alerts remain eligible for output.
+                    if decision == Decision::Silent { continue }
                     packet_pass = Some(index);
                     if rule.protocol_guess() && (!rule.explicit_alert || rule.noalert) {
                         alerts.silent(index);
