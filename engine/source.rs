@@ -47,7 +47,7 @@ pub struct Reader {
     packets: u64,
     poll: crate::stats::Poll,
     buffered: bool,
-    final_batch: Option<(std::time::Instant, u64)>,
+    final_batch: Option<(std::time::Instant, u8)>,
 }
 
 // Thread names have room for ten device bytes after "W#01-". Keep
@@ -124,20 +124,19 @@ impl Reader {
         }
     }
 
-    // The blocking pcap_dispatch loop can finish its current batch of
-    // 64 packets after a signal. Our nonblocking reader may still be
-    // waiting for the kernel to retire that block. Allow one buffer
-    // timeout plus scheduling leeway, bounded even on a busy interface.
+    // A blocking capture loop can finish its last batch after a signal.
+    // In nonblocking mode libpcap may still be waiting for the kernel to
+    // retire a block. Inline readers must also return verdicts for closing
+    // packets still queued on either peer. Limit the final batch by both
+    // time and read count, even if the interface stays busy.
     fn drain(&mut self) -> Result<Input<'_>> {
-        if self.interface.packet || !matches!(self.capture, Socket::Pcap(_)) {
-            return Ok(Input::End)
-        }
-        let (start, first) = *self.final_batch.get_or_insert_with(|| (std::time::Instant::now(), self.packets));
+        #[cfg(target_os = "linux")]
+        if matches!(self.capture, Socket::Xdp(_)) { return Ok(Input::End) }
+        let (start, remaining) = self.final_batch.get_or_insert_with(|| (std::time::Instant::now(), 64));
         let limit = std::time::Duration::from_millis(2 * u64::from(PCAP_TIMEOUT_MS));
-        if self.packets - first >= 64 || start.elapsed() >= limit || (self.packets > first && !self.buffered) {
-            return Ok(Input::End)
-        }
-        self.next(0)
+        if *remaining == 0 || start.elapsed() >= limit { return Ok(Input::End) }
+        *remaining -= 1;
+        self.next(5)
     }
 
     fn next(&mut self, _timeout: u16) -> Result<Input<'_>> {
