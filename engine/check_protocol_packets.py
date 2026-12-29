@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from check_app_protocol import web
+from check_frames import capture_times
 from check_host import flow_labels
 from check_protocol import write_stream
 
@@ -295,7 +296,7 @@ def compare_order(name, a, b):
         compare(name, events, b[1][flow_id])
 
 
-def check_retirement(name, samples, candidate, held):
+def check_retirement(name, samples, candidate, held, clocks=()):
     """Require an entire observed run, including all retirement reasons."""
     for seq in held[1].values():
         assert seq[-1]["flow"]["reason"] == "shutdown", name
@@ -311,12 +312,20 @@ def check_retirement(name, samples, candidate, held):
             assert flow["event_type"] == "flow"
             reason = flow["flow"]["reason"]
             assert reason in ("timeout", "shutdown"), (name, label, reason)
+            control = dict(flow, flow=dict(flow["flow"], reason="shutdown"))
             if reason == "timeout":
                 # Only the older connections cross a multi-year gap.
                 at = datetime.fromisoformat(flow["timestamp"])
                 end = datetime.fromisoformat(flow["flow"]["end"])
                 assert at - end > timedelta(days=365), (name, label, at, end)
-            control = dict(flow, flow=dict(flow["flow"], reason="shutdown"))
+                if flow["timestamp"] != stable[-1]["timestamp"]:
+                    # A manager can run just before the capture ends. Only
+                    # the comparison against the held C control uses its
+                    # later log time. Preserve the original samples below.
+                    shutdown = datetime.fromisoformat(stable[-1]["timestamp"])
+                    assert at in clocks and at < shutdown and at.utcoffset() == shutdown.utcoffset(), (name, label, at)
+                    assert at.strftime("%Y-%m-%dT%H:%M:%S.%f%z") == flow["timestamp"]
+                    control["timestamp"] = stable[-1]["timestamp"]
             compare(name, [control], stable[-1:])
 
     # No projection on the candidate, and no combining records from
@@ -341,7 +350,7 @@ def protocol_pair(reference, native, root, name, pcap, rules, inline, limit=None
     directory.mkdir(exist_ok=True)
     configuration(directory, hold=True)
     held = pair(reference, native, directory, name, pcap, rules, inline, limit, guess)
-    check_retirement(name, samples, actual, held)
+    check_retirement(name, samples, actual, held, set(capture_times(pcap).values()))
     return actual
 
 

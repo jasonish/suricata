@@ -51,6 +51,8 @@ if [ "${1:-}" = "--compare" ]; then
         target/debug/suricata --build-info
         "$reference/src/suricata" --build-info
     } > "$out/build-info.txt"
+    # Check the comparison helpers before trusting the replay results.
+    python3 -B -m unittest discover -s engine
     # Run the fixed offline cases before the longer paired comparisons.
     python3 -B engine/check_regressions.py target/debug/suricata
     verify --outdir "$out/rust" "$@"

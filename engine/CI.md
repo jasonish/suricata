@@ -104,8 +104,11 @@ Repeat the same rule and capture on both builds with new, established
 and closed TCP timeouts of 410,000,000 seconds. Require exact equality
 and shutdown for all four flows. Every unmodified C sample must also
 match this control except for a timeout more than a year after the last
-packet of that flow. The stock and fixed regression checks keep their
-own comparisons. See `test_protocol_packets.py` for counterexamples.
+packet of that flow. For the control comparison alone, a timeout can
+carry an earlier emission clock if it is an exact packet clock in the
+same capture, with the same time zone and precision. Keep the original
+clock in the comparison between Rust and the unmodified C replays.
+The stock and fixed regression checks keep their own comparisons. See `test_protocol_packets.py` for counterexamples.
 
 ### EVE destinations
 
@@ -120,7 +123,8 @@ unthreaded output under single and AutoFP.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 111 cases in
+`engine/verify.sh --compare` runs the Python comparator unit tests,
+then replays the 111 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction

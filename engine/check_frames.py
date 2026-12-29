@@ -1,11 +1,13 @@
 """Replay unmodified SV captures with frame logging and frame rules enabled."""
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from functools import lru_cache
 from itertools import product
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -79,6 +81,19 @@ def stream_frames(binary, root, case, protocol, side):
     events = replay(binary, root, case, out, ["--init-errors-fatal", "--set", "stream.midstream=true"])
     return [event for event in events if event.get("app_proto") == protocol and
             event.get("frame", {}).get("type") == "stream"]
+
+
+@lru_cache(maxsize=None)
+def capture_times(capture):
+    """One-based packet clocks in little-endian microsecond PCAP fixtures."""
+    times = {}
+    with capture.open("rb") as stream:
+        assert stream.read(24)[:4] == bytes.fromhex("d4c3b2a1")
+        while header := stream.read(16):
+            seconds, usec, length, _ = struct.unpack("<IIII", header)
+            times[len(times) + 1] = datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=usec)
+            stream.seek(length, 1)
+    return times
 
 
 @lru_cache(maxsize=None)

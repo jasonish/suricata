@@ -1,7 +1,6 @@
 """Compare NFS request, stream and hook inspection across both delivery modes."""
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tempfile
@@ -9,7 +8,7 @@ import tempfile
 from audit_events import events
 from audit_records import compare
 from audit_variation import project
-from check_frames import capture_path, nfs_cases
+from check_frames import capture_path, capture_times, nfs_cases
 from check_message_hooks import STATES, check_declarations, compare_logs, debug_config
 from check_shipped_rules import TESTS
 from paired_limits import check_limits
@@ -132,13 +131,7 @@ def windows(programs, root, inline):
 def reassembled(programs, root):
     case = TESTS / "nfs2-ooo-read-queue"
     capture = case / "input.pcap"
-    times = {}
-    with capture.open("rb") as stream:
-        assert stream.read(24)[:4] == bytes.fromhex("d4c3b2a1")
-        while header := stream.read(16):
-            seconds, usec, length, _ = struct.unpack("<IIII", header)
-            times[len(times) + 1] = datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=usec)
-            stream.seek(length, 1)
+    times = capture_times(capture)
     rules = root / "empty.rules"
     rules.touch()
     for mode in ("single", "autofp"):
