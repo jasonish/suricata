@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | A clean archive at 3b45eb5614 passed 5,278 Cargo tests and installed client checks. Stock SV at that commit passed 3,375 and skipped 96. Of 163 strict differences, 60 remained after projection and 22 of those matched additional C runs. Both engines passed 3,073 paired SV cases at 84500ce0b3 including 11 offline LIBNET probes. All 205 fixed cases passed at efe3a17ea2. The systemd swap and isolated AF_XDP and NFQUEUE delivery passed on earlier checkpoints. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for remaining gaps. |
+| Last result | The 6e20472116 archive passed 5,287 Cargo tests and installed client checks. The preceding stock run at 49af634c10 passed 3,375 and skipped 96. Of 160 strict differences, 59 remained after projection and 22 of those matched additional C runs. At b22dd8a9a0 both engines passed 3,073 paired SV cases including 11 offline LIBNET probes. All 250 fixed cases passed at b5901d12e9. The systemd swap and isolated AF_XDP and NFQUEUE delivery passed at efe3a17ea2. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for remaining gaps. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,23 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · GRE, flow direction and blocked SMTP transactions
+
+- 30f6c2eb8d audits literal configuration lookups against main.
+  69ea85e6b6 handles the tunnel settings. 49af634c10 and 9b7e631d47
+  cover IP-only inspection, quoted errors, GRE child and carrier
+  logging and the first drop on a reply. Preserve the 237 checks
+  through that point, including Ethernet and encapsulation metadata.
+- The full paired run at efe3a17ea2 found a loss outside the 205
+  fixed cases. The first affected checkpoint was 3b45eb5614.
+  6e20472116 settles the SMTP counter if a response hook stops
+  STARTTLS. The broader checks uncovered two pre-existing differences.
+  b5901d12e9 restores the packet anomaly and uses firewall acceptance
+  accounting. All 250 fixed outcomes and 621 selected SV tests passed.
+- Compare subsequent full stock results against the same C run and
+  the preceding Rust checkpoint. Preserve strict flags even if a later
+  C repeat matches. See engine/COMPATIBILITY.md for the comparison.
 
 ### 2026-12-29 · Application probes, action order and decoder statistics
 

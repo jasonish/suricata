@@ -8119,3 +8119,43 @@ Same reference release 1699232e2e, SV 4419875ec and host as above.
   counters. Setting the prefix to decoder is checked at startup only
   for the warning about conflicting keys. The worker and reader checks
   passed across 12 configurations. See target/cfg3700-*.log.
+
+### GRE, flow direction and blocked SMTP transactions · 2026-12-29
+
+- The complete paired checks at 9aa900a133 and b22dd8a9a0 passed
+  3,073 SV cases per build with no failures or skips. See
+  target/paired3667.log and target/paired3674.log. In paired3700.log
+  the SMTP response policy on smtp-rset-starttls had equal EVE events
+  but app_layer.flow.smtp was 1 in C and 0 in Rust. The same check
+  passed in paired3684.log. Replaying the identical inputs first
+  exposed the loss in 3b45eb5614. Keep paired3700-after-hooks.log
+  separate from the failed run.
+- The clean archives at efe3a17ea2, 49af634c10 and 6e20472116 passed
+  5,282, 5,286 and 5,287 Cargo tests. See target/clean, release and
+  embed logs for v3700, v3706 and v3713. At 6e20472116, 471 local
+  inputs included 192,376 Rust lines, 241 C or header lines and 57
+  C test lines. The count includes tests and excludes dependencies.
+- At 69ea85e6b6, 179 overlay pairs checked 2,463 records and 298
+  packets, including port expression diagnostics. At 49af634c10,
+  56 IP-only rule pairs matched 3,995 records and counters.
+  See target/cov3703-*, ip3705-iponly.log and ipc3705-*.
+- 9b7e631d47 passed 245 overlay pairs with 4,167 records and 1,468
+  packets, 112 MAC history pairs, 408 pickup pairs, 1,377 exception
+  replays, 205 startup rejections and 798 selected SV tests. See
+  target/gre3712b-*, mid3712-* and sv3712-*. Four-worker file names
+  and order depend on writer scheduling. Compare PCAP bytes in single
+  and one-worker runs. In six one-worker C runs, gre-sample switched
+  between timeout (four) and shutdown (two). Use explicit shipped TCP
+  timeouts under AutoFP. See engine/CI.md for flow clock checks.
+  The IPv6 decoder cases caught an intermediate loss of extension
+  events. The final run included ipv6-dos-with-ext-headers-3.
+- Logs target/rg23check3703.log through rg23check3714.log track the
+  fixed suite from 205 to 250. At 6e20472116 the response policy
+  counter matched and 244 cases remained equal. In the expanded SMTP
+  comparison, smtp-errors missed a protocol mismatch at packet 151.
+  smtp-bug-5989 recorded 13 replacements in firewall mode. Both
+  differences existed at 2cac3fb592. At b5901d12e9, both matched
+  and 248 remained equal. The standalone IPS test still checks
+  replacement accounting. The 132 transaction and 116 flow policy
+  pairs matched 1,830 and 290 events plus counters and text logs.
+  All 621 tests in target/sv3714-* passed.

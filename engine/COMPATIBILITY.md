@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `3b45eb5614` (v3691) builds without the retired C engine,
+The clean distribution at `6e20472116` (v3713) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,278 tests ran, including
-4,492 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,287 tests ran, including
+4,501 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 192,064 Rust lines, 241 C and header lines and
+The source audit counted 192,376 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3691.log`, `target/release3691.log` and `target/embed3691.log`
+See `target/clean3713.log`, `target/release3713.log` and `target/embed3713.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -142,6 +142,13 @@ done
   and flow scope. Seventeen of those differed at `3b45eb5614`. The
   separate comparison checks 456 action order pairs across packet,
   frame, transaction and flow decisions.
+  At 9b7e631d47 the 237 checks included tunnel configuration, IP-only
+  inspection, GRE and ERSPAN packet records and inline drop direction.
+  A separate transaction policy check caught a lost SMTP flow counter
+  outside the original set. At 6e20472116 all 245 passed including
+  that case. At b5901d12e9 all 250 passed including two additional
+  differences in packet anomaly and acceptance reporting. See
+  [the acceptance log](ACCEPTANCE.md) for the checkpoints.
   Keep these results separate from newly added tests and from the
   variable stock survey.
   A reference PCAP run reused a timestamp while
@@ -203,6 +210,23 @@ done
   persisted in single mode. The fix in `be38740d19` held in both
   v3684 and v3691.
   Keep all pass, skip and fail results separate from event differences.
+- The v3700 and v3706 clean surveys also passed 3,375 and skipped 96.
+  See `survey.9uhh4a6h` at efe3a17ea2 and `survey.dsmtg25v` at
+  49af634c10. Relative to the same 1,263,910 reference records,
+  Rust produced 1,263,912 and 1,263,908. See the varstock, auditstock,
+  statsstock, changes and pooled files in target for each number.
+  At v3700, 164 strict cases left 57 projected differences. Of these,
+  19 matched extra C runs and 15 had unseen field distributions.
+  At v3706, 160 strict cases left 59 projected differences. Of these,
+  22 matched extra C runs and 16 had unseen field distributions.
+  The final statistics comparison flagged 2,241 and 2,249 of 2,400
+  logs over 34 fields. All four and six application counter flags
+  respectively occurred in C repeats. That does not establish parity
+  of the full events. The four losses at v3706 relative to v3700
+  matched other C runs for datasets-pcrexform (5/10), active FTP
+  download (6/44) and upload (7/46), and smb2-07 (26/50).
+  Full comparisons at 9aa900a133 and b22dd8a9a0 passed 3,073 paired
+  tests per build. See `target/paired3667.log` and `target/paired3674.log`.
 
 ## Installed binary swap
 
@@ -317,7 +341,10 @@ No performance tolerance has been agreed.
   The swap also passed at `a280f42989`, `02901030e5` and `e1753abca0`
   in `target/vm3620.log`, `target/vm3624.log` and `target/vm3629.log`.
   See `target/vm3635.log`, `target/vm3642.log` and `target/vm3674.log`
-  for three passing swaps.
+  for three passing swaps. At efe3a17ea2 the swap and guest packet
+  delivery checks passed in `target/vm3700.log` and `target/vm3701.log`.
+  The live Rust runs at that build passed 14 tests with 29 skips
+  and a further 12 with the [local service adaptations](ACCEPTANCE.md).
   A separate 1,000-second jump used to differ on one flow's final
   reason. After `027cfe4e30` all three stages expired it. In
   `target/vm3621.log` Rust and the rollback C build stamped that record
