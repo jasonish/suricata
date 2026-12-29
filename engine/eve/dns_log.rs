@@ -40,9 +40,6 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 p.context.gre.is_some() || p.context.overlay.is_some() || tx.wire.interface.is_some() {
             return Ok(false)
         }
-        // Header-only messages can be attached to alerts but the
-        // transaction logger requires at least one enabled question.
-        if tx.message.queries.is_empty() { return Ok(true) }
         let Some(dns) = settings.payload(tx.message, tx.id) else { return Ok(true) };
         let render = |ip| format_ip(ip, self.compress_ipv6);
         let record = Record {

@@ -26,7 +26,7 @@ parser	pgsql	pgsql.rs	rust/src/pgsql/parser.rs,rust/src/pgsql/progress.rs	-	pgsq
 parser	telnet	telnet.rs	rust/src/telnet/parser.rs	-	telnet	protocol,hooks,probe_ports,transaction_hooks	Negotiation and command boundaries
 parser	websocket	websocket.rs	rust/src/websocket/parser.rs	zlib	websocket	protocol,frames,sticky_buffers,record_lists,transaction_hooks	HTTP upgrade, message fragments and compression limits
 parser	ldap	ldap.rs	ldap-parser,rust/src/ldap/fields.rs	-	ldap	ldap,hooks,frames,sticky_buffers,record_lists,paired_transactions,probe_ports,transaction_hooks	Message IDs, TCP frames, UDP detection and TLS transition
-parser	doh2	http2.rs,firewall/http2.rs,dns.rs,dns_eve.rs	rust/src/http2/parser.rs,rust/src/dns/parser.rs	zlib,zstd	h2,h2-firewall	frames,http2_limits,transaction_hooks,transport_modes	DNS transaction identity inside HTTP/2 streams
+parser	doh2	http2.rs,firewall/http2.rs,dns.rs,dns_eve.rs	rust/src/http2/parser.rs,rust/src/dns/parser.rs	zlib,zstd	h2,h2-firewall	dns_logging,frames,http2_limits,transaction_hooks,transport_modes	DNS transaction identity inside HTTP/2 streams
 parser	template	template.rs	rust/src/applayertemplate/parser.rs	-	link-events	inventory,hooks,transaction_hooks	Opt-in registration and coexistence with protocol plugins
 parser	rdp	rdp.rs	rust/src/rdp/parser.rs,rust/src/rdp/fields.rs	-	rdp	protocol,hooks,probe_ports,transaction_hooks	Connection negotiation and handoff to TLS
 parser	http2	http2.rs,firewall/http2.rs	rust/src/http2/parser.rs,rust/src/http2/decoder.rs	zlib,zstd	h2,h2-firewall	frames,http_config,http_fields,http2_limits,transaction_hooks	HPACK, stream lifetime, file delivery and decoder limits

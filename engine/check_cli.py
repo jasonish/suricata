@@ -79,6 +79,9 @@ def check(reference, out, rust=Path("target/debug/suricata")):
 
     stock = pair("stock", ["-c", reference / "suricata.yaml", "--dump-config"], dump=True)
     inventory(reference, rust, out, stock)
+    verification = pair("verification", ["-c", "engine/suricata.yaml", "--dump-config"], dump=True)
+    (out / "verification").mkdir(exist_ok=True)
+    check_settings.inventory(verification, out / "verification")
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         root = Path(tmp).resolve()
         rules = root / "rules"

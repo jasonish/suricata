@@ -1,10 +1,14 @@
-"""Compare DNS version precedence and per-process registration notices."""
+"""Compare DNS version precedence, record filters, formats and registration notices."""
+from collections import Counter
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+from audit_records import compare
+from check_record_lists import dns_requests
 
 
 INPUT = Path("../../verify/master/tests/dns-udp-z-flag-fp/suricatafpdnsdecoder.pcap")
@@ -37,7 +41,40 @@ def cases():
     yield "dns: {enabled: no, version: 2}\n        - dns: {version: 3}", "2", None
 
 
-def run(binary, root, entry, env, override):
+def filters():
+    # Two A and two AAAA messages. The A response also contains aliases.
+    for version, request, response in [(2, "query", "answer"), (3, "request", "response")]:
+        for settings, queries, replies in [
+                ("requests: yes, responses: no", 2, 0),
+                ("requests: no, responses: on", 0, 2),
+                ("requests: OFF, responses: 0", 0, 0),
+                ("requests: 1, responses: invalid", 2, 0),
+                ("requests: invalid, responses: TRUE", 0, 2),
+                ("requests: no", 0, 2), ("responses: no", 2, 0),
+                ("formats: [grouped]", 2, 2), ("formats: [detailed]", 2, 2),
+                ("formats: []", 2, 2), ("formats: wrong", 2, 2),
+                ("formats: [wrong]", 2, 2), ("formats: [wrong, grouped]", 2, 2),
+                ("formats: [wrong], responses: no", 2, 0),
+                ("types: []", 0, 0), ("types: A", 0, 0),
+                ("types: [a]", 1, 1), ("types: [AAAA]", 1, 1),
+                ("types: [unassigned]", 0, 0), ("types: [a, AAAA]", 2, 2),
+                ("types: [A], formats: [wrong]", 1, 1)]:
+            entry = f"dns: {{version: {version}, {settings}}}"
+            yield (entry, None, None), Counter({request: queries, response: replies})
+
+
+def doh2():
+    for capture, transactions, direction in [
+            ("dns-over-http2/dns_over_https.pcap", 4, "response"),
+            ("bug-9117-doh2-split-data/input.pcap", 1, "request"),
+            ("http2-h2c-doh2-force-proto-change/input.pcap", 1, "request")]:
+        for option in ("", "requests: no", "responses: no", "types: [a]", "types: []",
+                       "formats: [wrong]", "version: 2", "formats: [grouped]"):
+            entry = "http2\n        - doh2" + (": {" + option + "}" if option else "")
+            yield (entry, None, None, INPUT.parents[1] / capture), transactions, direction, option
+
+
+def run(binary, root, entry, env, override, capture=INPUT):
     root.mkdir()
     cfg = root / "input.yaml"
     cfg.write_text(CONFIG.format(entry=entry))
@@ -46,7 +83,7 @@ def run(binary, root, entry, env, override):
     if env is not None:
         environment["SURICATA_EVE_DNS_VERSION"] = env
     args = [binary, "-c", cfg, "-l", root, "--runmode", "single", "--no-random",
-            "-r", INPUT, "-k", "none", "--disable-detection"]
+            "-r", capture, "-k", "none", "--disable-detection"]
     if override:
         args.extend(["--set", "outputs.0.eve-log.types.0.dns.version=" + override])
     subprocess.run(args, env=environment, capture_output=True, check=True, timeout=20)
@@ -59,8 +96,7 @@ def run(binary, root, entry, env, override):
     for line in (root / "eve.json").read_text().splitlines():
         event = json.loads(line)
         if event["event_type"] == "dns":
-            dns.append((event.get("pcap_cnt"), event["dns"]))
-    assert dns, root
+            dns.append((event.get("pcap_cnt"), event.get("dns")))
     return notices, dns
 
 
@@ -68,13 +104,44 @@ def check(reference, rust):
     root = Path(tempfile.mkdtemp(prefix="dns-logging.", dir="target")).resolve()
     print(root, flush=True)
     count = records = 0
-    for i, case in enumerate(cases()):
-        expected = run(reference, root / f"{i}-reference", *case)
-        actual = run(rust, root / f"{i}-rust", *case)
-        assert actual == expected, (i, case, actual[0], expected[0])
+
+    def pair(case):
+        nonlocal count, records
+        left, right = root / f"{count}-reference", root / f"{count}-rust"
+        expected = run(reference, left, *case)
+        actual = run(rust, right, *case)
+        assert actual == expected, (count, case, actual[0], expected[0])
+        diff, _, _ = compare(left / "eve.json", right / "eve.json")
+        assert not diff, (count, case, diff)
         count += 1
         records += len(expected[1])
-    print(f"Matched {count} DNS version and startup checks, {records} ordered DNS records")
+        return [dns for _, dns in expected[1]]
+
+    for case in cases():
+        assert pair(case), case
+    for case, totals in filters():
+        assert Counter(row["type"] for row in pair(case)) == totals, case
+
+    mixed = root / "questions.pcap"
+    dns_requests(mixed, second_type=28)
+    for version in (2, 3):
+        for rrtype in ("A", "AAAA"):
+            entry = f"dns: {{version: {version}, types: [{rrtype}]}}"
+            rows = pair((entry, None, None, mixed))
+            # v2 stops when its first question is excluded. v3 checks all.
+            if version == 2:
+                assert [r["rrtype"] for r in rows] == (["A"] if rrtype == "A" else [])
+            else:
+                assert len(rows) == 1 and [q["rrtype"] for q in rows[0]["queries"]] == [rrtype]
+
+    for case, total, direction, option in doh2():
+        rows = pair(case)
+        assert len(rows) == total, case
+        if option in ("types: []", direction + "s: no"):
+            assert not any(rows), case
+        elif option != "types: [a]":
+            assert all(row["type"] == direction for row in rows), case
+    print(f"Matched {count} DNS and DoH2 filter and startup checks, {records} ordered DNS records")
 
 
 if __name__ == "__main__":

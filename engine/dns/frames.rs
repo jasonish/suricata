@@ -10,8 +10,7 @@ use std::io;
 pub(super) fn link<'a>(ready: &'a mut [(u64, Message)], mut next: Option<&'a (u64, Message)>) {
     for item in ready.iter_mut().rev() {
         if let Some((id, msg)) = next.filter(|(id, _)| *id == item.0 + 1) {
-            item.1.next_log = if msg.kind == Kind::Dns { crate::dns_eve::Settings::alert(msg, *id) }
-                else { Some(crate::dns_eve::local(msg)) };
+            item.1.next_log = Some(msg.alert_log(*id));
         }
         next = Some(item);
     }

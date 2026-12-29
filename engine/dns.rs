@@ -153,7 +153,7 @@ impl LogConfig {
 impl Message {
     pub(crate) fn alert_log(&self, id: u64) -> serde_json::Value {
         if self.kind == Kind::Dns {
-            crate::dns_eve::Settings::alert(self, id).unwrap_or_default()
+            crate::dns_eve::Settings::alert(self, id)
         } else { crate::dns_eve::local(self) }
     }
 

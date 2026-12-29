@@ -84,13 +84,13 @@ def repeated(field):
     ]
 
 
-def dns_requests(path):
+def dns_requests(path, second_type=1):
     # Two names in a single transaction distinguish one inspection list
     # from two independently selected lists.
     question = struct.pack(">HH", 1, 1)
     data = (struct.pack(">6H", 17, 256, 2, 0, 0, 0) +
             b"\x05first\x07example\0" + question +
-            b"\x06second\x07example\0" + question)
+            b"\x06second\x07example\0" + struct.pack(">HH", second_type, 1))
     datagram = struct.pack(">HHHH", 20000, 53, len(data) + 8, 0) + data
     packet = struct.pack(">BBHHHBBHII", 0x45, 0, len(datagram) + 20, 1, 0, 64, 17, 0,
                          0xc0000201, 0xc6336401) + datagram

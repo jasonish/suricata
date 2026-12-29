@@ -241,11 +241,28 @@ outputs.#.eve-log.pcap-file	wired	eve.rs	check_protocol_events.py,check_logging_
 outputs.#.eve-log.types.#	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.types.#.alert.tagged-packets	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.types.#.anomaly.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.anomaly.packethdr	wired	eve.rs	check_settings.py	Decoder packet header and link type
 outputs.#.eve-log.types.#.anomaly.types	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.anomaly.types.decode	wired	eve.rs	check_settings.py	Decoder anomaly event selection
 outputs.#.eve-log.types.#.arp.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.types.#.dhcp.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.types.#.dhcp.extended	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
-outputs.#.eve-log.types.#.dns	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.types.#.dns	wired	config.rs,dns_eve.rs,eve/dns_log.rs	check_dns_logging.py	DNS directions, question types, version, formats and registration diagnostics
+outputs.#.eve-log.types.#.dns.formats	wired	config.rs,dns_eve.rs,eve/dns_log.rs	check_dns_logging.py	DNS directions, question types, version, formats and registration diagnostics
+outputs.#.eve-log.types.#.dns.formats.#	wired	config.rs,dns_eve.rs,eve/dns_log.rs	check_dns_logging.py	DNS directions, question types, version, formats and registration diagnostics
+outputs.#.eve-log.types.#.dns.requests	wired	config.rs,dns_eve.rs,eve/dns_log.rs	check_dns_logging.py	DNS directions, question types, version, formats and registration diagnostics
+outputs.#.eve-log.types.#.dns.responses	wired	config.rs,dns_eve.rs,eve/dns_log.rs	check_dns_logging.py	DNS directions, question types, version, formats and registration diagnostics
+outputs.#.eve-log.types.#.dns.types	wired	config.rs,dns_eve.rs,eve/dns_log.rs	check_dns_logging.py	DNS directions, question types, version, formats and registration diagnostics
+outputs.#.eve-log.types.#.dns.types.#	wired	config.rs,dns_eve.rs,eve/dns_log.rs	check_dns_logging.py	DNS directions, question types, version, formats and registration diagnostics
+outputs.#.eve-log.types.#.dns.version	wired	config.rs,dns_eve.rs,eve/dns_log.rs	check_dns_logging.py	DNS directions, question types, version, formats and registration diagnostics
+outputs.#.eve-log.types.#.doh2	wired	config.rs,dns_eve.rs,config/outputs.rs,eve.rs	check_dns_logging.py	DoH2 filters, HTTP metadata and registration diagnostics
+outputs.#.eve-log.types.#.doh2.formats	wired	config.rs,dns_eve.rs,config/outputs.rs,eve.rs	check_dns_logging.py	DoH2 filters, HTTP metadata and registration diagnostics
+outputs.#.eve-log.types.#.doh2.formats.#	wired	config.rs,dns_eve.rs,config/outputs.rs,eve.rs	check_dns_logging.py	DoH2 filters, HTTP metadata and registration diagnostics
+outputs.#.eve-log.types.#.doh2.requests	wired	config.rs,dns_eve.rs,config/outputs.rs,eve.rs	check_dns_logging.py	DoH2 filters, HTTP metadata and registration diagnostics
+outputs.#.eve-log.types.#.doh2.responses	wired	config.rs,dns_eve.rs,config/outputs.rs,eve.rs	check_dns_logging.py	DoH2 filters, HTTP metadata and registration diagnostics
+outputs.#.eve-log.types.#.doh2.types	wired	config.rs,dns_eve.rs,config/outputs.rs,eve.rs	check_dns_logging.py	DoH2 filters, HTTP metadata and registration diagnostics
+outputs.#.eve-log.types.#.doh2.types.#	wired	config.rs,dns_eve.rs,config/outputs.rs,eve.rs	check_dns_logging.py	DoH2 filters, HTTP metadata and registration diagnostics
+outputs.#.eve-log.types.#.doh2.version	wired	config.rs,dns_eve.rs,config/outputs.rs,eve.rs	check_dns_logging.py	DoH2 filters, HTTP metadata and registration diagnostics
 outputs.#.eve-log.types.#.files.force-magic	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.types.#.frame.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.types.#.http.extended	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity

@@ -8,12 +8,13 @@ import subprocess
 import sys
 import tempfile
 
+from audit_records import compare
 from check_flow_memory import CASE, prefix
 from check_file_xff import fixture
 
 
 def inventory(dump, out):
-    """Require a reviewed entry for every distinct stock leaf.
+    """Require a reviewed entry for every distinct configuration leaf.
 
     Covers the paired build's active defaults, including empty options.
     A source/check mapping is a starting point for testing a subsystem.
@@ -95,9 +96,39 @@ def replay(binary, root, rules, settings):
         return ordered, stats["alert"], stats["alerts_suppressed"], stats["thresholds"]
 
 
+def decode_anomalies(binaries, root):
+    capture = Path("../../verify/master/tests/output-eve-anomaly-packethdr/anomaly.pcap")
+    count = records = 0
+    for decode in ("yes", "no", "1", "invalid", None):
+        for header in ("yes", "no"):
+            cfg = root / "anomaly.yaml"
+            types = f", types: {{decode: {decode}}}" if decode else ""
+            cfg.write_text("%YAML 1.1\n---\noutputs:\n  - eve-log:\n      enabled: yes\n"
+                           f"      types:\n        - anomaly: {{packethdr: {header}{types}}}\n")
+            paths = []
+            for i, binary in enumerate(binaries):
+                path = root / f"decode-{count}-{i}"
+                path.mkdir()
+                subprocess.run([binary, "-c", cfg, "-l", path, "-k", "none", "-r", capture,
+                                "--disable-detection", "--no-random", "--runmode", "single"],
+                               check=True, capture_output=True, timeout=20)
+                paths.append(path / "eve.json")
+            diff, _, _ = compare(*paths)
+            assert not diff, (decode, header, diff)
+            events = [json.loads(line) for line in paths[0].read_text().splitlines()]
+            assert len(events) == (48 if decode in {"yes", "1"} else 0), (decode, len(events))
+            for event in events:
+                assert event["anomaly"]["type"] == "decode"
+                assert ("packet" in event) == ("packet_info" in event) == (header == "yes")
+            records += len(events)
+            count += 1
+    print(f"Matched {count} anomaly output settings and {records} complete decoder records")
+
+
 def check(*binaries):
     with tempfile.TemporaryDirectory(dir="target", prefix="settings-") as tmp:
         root = Path(tmp).resolve()
+        decode_anomalies(binaries, root)
         prefix(root / "input.pcap")
         rules = root / "test.rules"
         rules.write_text('alert udp any any -> any 9999 (content:"CACHE9"; sid:1;)\n')

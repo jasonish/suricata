@@ -111,13 +111,15 @@ impl Serialize for Payload<'_> {
         if !msg.queries.is_empty() {
             let queries: Vec<_> = msg.queries.iter().filter_map(|q| {
                 let kind = DNSRecordType::display(q.rrtype);
-                self.settings.allowed(&kind).then(|| Question {
+                self.settings.allowed(q.rrtype).then(|| Question {
                     rrtype: kind, rrname: label(&q.name.value),
                     rrname_truncated: q.name.flags.contains(DNSNameFlags::TRUNCATED).then_some(true),
                 })
             }).collect();
             dns.serialize_entry("queries", &queries)?;
         }
+        // The RR type filter selects questions. Keep the whole response,
+        // including aliases and additional records of other types.
         let mut answers = Vec::new();
         for (section, records) in [("answers", &msg.answers), ("authorities", &msg.authorities),
                                    ("additionals", &msg.additionals)] {
@@ -126,7 +128,6 @@ impl Serialize for Payload<'_> {
             for rr in records {
                 if matches!(&rr.data, DNSRData::OPT(values) if values.is_empty()) { continue }
                 let kind = DNSRecordType::display(rr.rrtype);
-                if !self.settings.v2 && !self.settings.allowed(&kind) { continue }
                 let (key, values) = fields(&rr.data);
                 for value in values {
                     rows.push(Answer { kind: kind.clone(), rr, key, value });
@@ -156,14 +157,14 @@ pub struct Settings {
     v2: bool,
     requests: bool,
     responses: bool,
-    types: Vec<String>,
+    types: Option<Vec<u16>>,
     detailed: bool,
     grouped: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { v2: false, requests: true, responses: true, types: Vec::new(), detailed: true, grouped: true }
+        Self { v2: false, requests: true, responses: true, types: None, detailed: true, grouped: true }
     }
 }
 
@@ -185,6 +186,16 @@ pub(crate) struct VersionNotices {
 impl VersionNotices {
     pub(crate) fn report(&mut self, config: &BTreeMap<String, String>, base: &str) -> anyhow::Result<()> {
         if !config.contains_key(base) { return Ok(()) }
+        self.version(config, base)?;
+        let mut warnings = Vec::new();
+        Settings::parse(config, base, &mut warnings);
+        for warning in warnings {
+            crate::config::diagnostic(config, &format!("Warning: output-json-dns: {warning}"))?;
+        }
+        Ok(())
+    }
+
+    fn version(&mut self, config: &BTreeMap<String, String>, base: &str) -> anyhow::Result<()> {
         let message = match version(config, base) {
             Ok(1) if !std::mem::replace(&mut self.removed, true) =>
                 "Warning: output-json-dns: DNS EVE v1 logging has been removed, will use v2".into(),
@@ -208,35 +219,69 @@ impl Settings {
             let (index, rest) = k.strip_prefix(prefix)?.split_once('.')?;
             (rest.split('.').next()? == name).then(|| format!("{prefix}{index}.{name}"))
         });
-        let enabled = |key| {
-            let setting = base.as_ref().and_then(|b| config.get(&format!("{b}.{key}")));
-            !matches!(setting.map(String::as_str), Some("no" | "false"))
-        };
-        let list = |key| -> Vec<String> {
-            config.iter().filter(|(k, _)| base.as_ref()
-                .is_some_and(|b| k.starts_with(&format!("{b}.{key}."))))
-                .map(|(_, v)| v.to_ascii_uppercase()).collect()
-        };
-        let formats = list("formats");
-        let show = |what: &str| formats.is_empty() || formats.iter().any(|s| s == what);
-        let v2 = base.as_ref().is_some_and(|b| version(config, b) == Ok(2));
-        Self { v2, requests: enabled("requests"), responses: enabled("responses"), types: list("types"),
-            detailed: show("DETAILED"), grouped: show("GROUPED") }
+        base.map_or_else(Self::default, |b| Self::parse(config, &b, &mut Vec::new()))
     }
 
-    pub(crate) fn alert_payload(msg: &DNSMessage, id: u64) -> Option<Payload<'_>> {
+    fn parse(config: &BTreeMap<String, String>, base: &str, warnings: &mut Vec<String>) -> Self {
+        let list = |key: &str| {
+            let prefix = format!("{base}.{key}");
+            config.contains_key(&prefix).then(|| {
+                let mut values: Vec<_> = config.iter().filter_map(|(key, value)| {
+                    let (parent, index) = key.rsplit_once('.')?;
+                    (parent == prefix).then_some((index, value))
+                }).collect();
+                values.sort_by_key(|(i, _)| i.parse::<usize>().unwrap_or(usize::MAX));
+                values.into_iter().map(|(_, value)| value)
+            })
+        };
+        let mut settings = Self {
+            v2: version(config, base) == Ok(2),
+            requests: crate::config::flag(config, &format!("{base}.requests"), true),
+            responses: crate::config::flag(config, &format!("{base}.responses"), true),
+            // An explicit empty list disables every question.
+            types: list("types").map(|values| values.filter_map(|v|
+                DNSRecordType::from_str(v).map(EnumString::into_u)).collect()),
+            ..Self::default()
+        };
+        if settings.responses {
+            if let Some(formats) = list("formats") {
+                let mut detailed = false;
+                let mut grouped = false;
+                for value in formats {
+                    match value.to_ascii_lowercase().as_str() {
+                        "detailed" => detailed = true,
+                        "grouped" => grouped = true,
+                        _ => warnings.push(format!("Invalid JSON DNS log format: {value}")),
+                    }
+                }
+                if detailed || grouped {
+                    settings.detailed = detailed;
+                    settings.grouped = grouped;
+                } else {
+                    warnings.push("Empty EVE DNS format array, using defaults".into());
+                }
+            }
+        }
+        settings
+    }
+
+    pub(crate) fn alert_payload(msg: &DNSMessage, id: u64) -> Payload<'_> {
         // Alerts use detailed v3 for both directions and all record types.
         static ALERT: std::sync::LazyLock<Settings> = std::sync::LazyLock::new(||
             Settings { grouped: false, ..Settings::default() });
-        ALERT.payload(msg, id)
+        Payload { settings: &ALERT, msg, id }
     }
 
-    pub fn alert(msg: &DNSMessage, id: u64) -> Option<Value> {
-        Self::alert_payload(msg, id).map(|payload| json!(payload))
+    pub fn alert(msg: &DNSMessage, id: u64) -> Value {
+        json!(Self::alert_payload(msg, id))
     }
 
-    fn allowed(&self, kind: &str) -> bool {
-        self.types.is_empty() || self.types.iter().any(|name| name == kind)
+    fn allowed(&self, kind: u16) -> bool {
+        // Only the all-flags configuration also accepts unknown RR types.
+        self.types.as_ref().map_or_else(|| {
+            (self.requests && self.responses && self.detailed && self.grouped) ||
+                DNSRecordType::from_u(kind).is_some()
+        }, |types| types.contains(&kind))
     }
 
     pub(crate) fn v2(&self) -> bool { self.v2 }
@@ -244,8 +289,9 @@ impl Settings {
     pub(crate) fn payload<'a>(&'a self, msg: &'a DNSMessage, id: u64) -> Option<Payload<'a>> {
         let response = msg.header.flags & 0x8000 != 0;
         if (response && !self.responses) || (!response && !self.requests) { return None }
-        if (self.v2 || !self.types.is_empty()) &&
-                !msg.queries.iter().any(|q| self.allowed(&DNSRecordType::display(q.rrtype))) {
+        // Standalone logs require an enabled question. Header-only
+        // messages are still useful when attached to alerts.
+        if !msg.queries.iter().any(|q| self.allowed(q.rrtype)) {
             return None
         }
         Some(Payload { settings: self, msg, id })
@@ -284,10 +330,6 @@ impl Settings {
             event[key] = local(tx.message);
             return vec![event];
         }
-        // The DNS transaction logger needs at least one enabled
-        // question. Header-only messages still have IDs and can be
-        // attached to an alert, but do not produce standalone records.
-        if tx.message.queries.is_empty() { return Vec::new() }
         let Some(mut dns) = self.message(tx.message, tx.id) else { return Vec::new() };
         if self.v2 {
             let fields = dns.as_object_mut().unwrap();
@@ -303,14 +345,14 @@ impl Settings {
             } else {
                 fields.retain(|key, _| matches!(key.as_str(), "version" | "id" | "tx_id" | "z" | "opcode"));
                 fields.insert("type".into(), json!("query"));
-                return tx.message.queries.iter().filter_map(|q| {
+                // The v2 logger stops at the first excluded question.
+                return tx.message.queries.iter().take_while(|q| self.allowed(q.rrtype)).map(|q| {
                     let kind = DNSRecordType::label(q.rrtype);
-                    if !self.types.is_empty() && !self.types.contains(&kind) { return None }
                     let mut row = event.clone();
                     row["dns"] = dns.clone();
                     name(&mut row["dns"], "rrname", &q.name);
                     row["dns"]["rrtype"] = json!(kind);
-                    Some(row)
+                    row
                 }).collect();
             }
         }
@@ -355,4 +397,47 @@ pub fn local(msg: &Message) -> Value {
         }).collect());
     }
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_question_filter_does_not_suppress_alert_metadata() {
+        let question = b"\x00\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\0\0\x01\0\x01";
+        let msg = crate::dns::parse(question, false).unwrap();
+        let header = crate::dns::parse(&[0; 12], false).unwrap();
+        let mut config = BTreeMap::from([("dns.version".into(), "3".into())]);
+        let default = Settings::parse(&config, "dns", &mut Vec::new());
+        assert!(default.payload(&msg, 1).is_some());
+        assert!(default.payload(&header, 2).is_none());
+        config.insert("dns.types".into(), String::new());
+        let empty = Settings::parse(&config, "dns", &mut Vec::new());
+        assert!(empty.payload(&msg, 1).is_none());
+        assert_eq!(Settings::alert(&msg, 1)["queries"][0]["rrtype"], "A");
+        assert_eq!(Settings::alert(&header, 2)["tx_id"], 2);
+    }
+
+    #[test]
+    fn invalid_formats_default_only_when_no_format_is_recognized() {
+        let mut config = BTreeMap::from([
+            ("dns.formats".into(), String::new()),
+            ("dns.formats.0".into(), "invalid".into()),
+        ]);
+        let mut warnings = Vec::new();
+        let both = Settings::parse(&config, "dns", &mut warnings);
+        assert!(both.grouped && both.detailed);
+        assert_eq!(warnings.len(), 2);
+        warnings.clear();
+        config.insert("dns.formats.1".into(), "GroUped".into());
+        let grouped = Settings::parse(&config, "dns", &mut warnings);
+        assert!(grouped.grouped && !grouped.detailed);
+        assert_eq!(warnings.len(), 1);
+        warnings.clear();
+        config.insert("dns.responses".into(), "off".into());
+        let queries = Settings::parse(&config, "dns", &mut warnings);
+        assert!(queries.requests && !queries.responses);
+        assert!(warnings.is_empty());
+    }
 }

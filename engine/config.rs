@@ -384,7 +384,8 @@ pub(crate) fn settings(values: IndexMap<String, Option<String>>) -> BTreeMap<Str
                     "app-layer.protocols.smtp.mime.extract-urls-schemes") ||
                 matches!(key.as_str(), "app-layer.protocols.pgsql" | "app-layer.protocols.bittorrent-dht") ||
                 (key.starts_with("outputs.") && key.contains(".eve-log.types.") &&
-                    (key.ends_with(".dns") || key.ends_with(".doh2"))) ||
+                    [".dns", ".doh2", ".dns.types", ".dns.formats", ".doh2.types", ".doh2.formats"]
+                        .iter().any(|suffix| key.ends_with(suffix))) ||
                 key.starts_with("vars.address-groups.") || key.starts_with("vars.port-groups.") ||
                 (key.starts_with("app-layer.protocols.") && key.ends_with(".detection-ports")) {
             Some((key, value.unwrap_or_default()))

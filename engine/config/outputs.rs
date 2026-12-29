@@ -157,7 +157,11 @@ impl EveTypes {
                 continue
             }
             if matches!(name.as_str(), "dns" | "doh2") {
-                dns.report(config, &format!("{prefix}.types.{index}.{name}"))?;
+                // DoH2 registers a stream and a connection logger, each
+                // with its own format and version checks.
+                let base = format!("{prefix}.types.{index}.{name}");
+                dns.report(config, &base)?;
+                if name == "doh2" { dns.report(config, &base)?; }
             }
         }
         Ok(())
