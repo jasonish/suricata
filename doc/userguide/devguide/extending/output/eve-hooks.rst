@@ -1,83 +1,36 @@
 EVE Hooks
 #########
 
-The EVE output provides a callback for additional data to be added to
-an EVE record before it is written.
-
-It is important to note that it does not allow for modification of the
-EVE record due to the append only nature of Suricata's EVE output.
+A logger can add fields to an EVE record before it is written. It
+receives the serialized event and its flow ID. The ID is zero for an
+event without a flow, such as a statistics record.
 
 C API
 *****
 
-Registration
-============
+Export these functions in a shared module and load it with ``--plugin``
+or the YAML ``plugins`` list. Use the context returned by open for
+per-worker state. A null context reports a startup failure.
 
-In C, registering the callback is done with ``SCEveRegisterCallback``.
-
-.. literalinclude:: ../../../../../src/output-eve.h
+.. literalinclude:: ../../../../../engine/suricata-rust.h
    :language: c
-   :start-at: /** \brief Register a callback for adding extra information to EVE
-   :end-at: );
+   :start-at: void *sc_logger_open_v1
+   :end-at: int sc_logger_close_v1
 
-Callback
-========
-
-The callback function is provided with an open ``SCJsonBuilder``
-instance just before being closed out with a final ``}``. Additional
-fields can be added with the ``SCJsonBuilder`` API.
-
-.. literalinclude:: ../../../../../src/output-eve.h
-   :language: c
-   :start-at: /** \brief Function type for EVE callbacks
-   :end-at: );
+The enrichment callback writes a single JSON object of additions. Respect
+the supplied capacity, currently 65,536 bytes. Return zero to leave the
+event unchanged. Invalid JSON, conflicting keys or a negative return value
+stop processing. The engine owns all input and output buffers.
 
 Example
 =======
 
-For a real-life C example, see the ``ndpi`` plugin included in the
-Suricata source.
+The Rust plugin in ``examples/plugins/rust`` places its fields under
+``rust_wrapped``. The callback checks the available space and returns an error on
+overflow. If serialization fails, the example skips enrichment for
+that record.
 
-That example demonstrates:
-
-- Registering an EVE callback during plugin initialization
-- Using thread-local storage to maintain state
-- Adding protocol-specific information to EVE records
-- Properly checking for NULL pointers before accessing data
-
-Rust API
-********
-
-In Rust, use ``suricata_ffi::eve::register_callback``. This wraps the C
-API and lets the callback be registered as a Rust closure instead of a C
-function pointer plus ``user`` pointer.
-
-The closure receives:
-
-- ``tv``: the ``ThreadVars`` for the thread performing the logging
-- ``p``: the ``Packet``, if available (``Option<&Packet>``)
-- ``f``: the ``Flow``, if available (``Option<&mut Flow>``)
-- ``jb``: a Rust ``JsonBuilder`` wrapper for the current EVE record
-
-Unlike the C API, the Rust callback returns ``Result<(), Error>``. If it
-returns ``Err``, any JSON emitted by that callback is discarded.
-
-.. code-block:: rust
-
-   use suricata_ffi::eve;
-
-   eve::register_callback(|_tv, _p, _f, jb| {
-       jb.open_object("my_plugin")?;
-       jb.set_string("key", "value")?;
-       jb.close()?;
-       Ok(())
-   }).expect("failed to register EVE callback");
-
-The Rust callback is invoked at the same point, but it receives a
-``JsonBuilder`` wrapper instead of a raw ``SCJsonBuilder`` pointer.
-
-The wrappers passed into the callback are only valid for the duration
-of the callback and must not be stored. The callback must also
-not panic.
-
-This API is safe for library and plugins.
+.. literalinclude:: ../../../../../examples/plugins/rust/src/rust-engine.rs
+   :language: rust
+   :start-at: pub unsafe extern "C" fn sc_logger_enrich_v1
+   :end-before: /// # Safety

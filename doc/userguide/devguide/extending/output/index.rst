@@ -4,98 +4,43 @@ Output
 Low Level Logging
 -----------------
 
-Suricata's alert, protocol, and other types of output are built up
-from a set of low level loggers. These loggers include:
+Choose the interface that supplies the data you need. The declarations
+in ``engine/suricata-rust.h`` define the plugin ABI. The examples under
+``examples/plugins`` are built and exercised by ``engine/check_embed.sh``.
 
-- Packet logging (alerts)
-- Flow logging
-- Transaction logging (application layer)
-- File information logging
-- File data logging (file extraction)
-- Statistics
+Packet and Flow Loggers
+~~~~~~~~~~~~~~~~~~~~~~~
 
-These low level logging facilities are used to build up Suricata's
-logging include EVE, but they can also be hooked into by plugins or
-applications using Suricata as a library.
+Load a logger to observe packets, tracked flows and DNS messages. Open
+allocates worker state and close consumes it. A nonzero event or close
+result stops processing. A module can also enrich EVE without subscribing
+to observations.
 
-.. note:: At this time only a C API exists to hook into the low level
-          logging functions.
-
-The Suricata source code contains an example plugin demonstrating how
-to hook into some of these APIs. See
-https://github.com/OISF/suricata/blob/main/examples/plugins/c-custom-loggers/custom-logger.c.
-
-Packet Logging
-~~~~~~~~~~~~~~
-
-Packet loggers can be registered with the
-``SCOutputRegisterPacketLogger`` function:
-
-.. literalinclude:: ../../../../../src/output-packet.h
+.. literalinclude:: ../../../../../engine/suricata-rust.h
    :language: c
-   :start-at: /** \brief Register a packet logger
-   :end-at: );
+   :start-at: void *sc_logger_open_v1
+   :end-at: int sc_logger_close_v1
 
-Flow Logging
-~~~~~~~~~~~~
+The C example counts notifications and reports the totals on close.
 
-Flow loggers can be registered with the ``SCOutputRegisterFlowLogger``
-function:
-
-.. literalinclude:: ../../../../../src/output-flow.h
+.. literalinclude:: ../../../../../examples/plugins/c-custom-loggers/rust-engine.c
    :language: c
-   :start-at: /** \brief Register a flow logger
-   :end-at: );
+   :start-at: int sc_logger_close_v1
 
-Transaction Logging
-~~~~~~~~~~~~~~~~~~~
+See :doc:`../flow-lifecycle-callbacks` for per-flow storage and
+:doc:`eve-hooks` for adding fields to a record.
 
-Transaction logger can be registered with the
-``SCOutputRegisterTxLogger`` function:
+Transactions, Files and Statistics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. attention:: Transaction loggers cannot be registered from a plugin
-               at this time, see
-               https://redmine.openinfosecfoundation.org/issues/7236
-               for more information.
+Select the required event types under ``outputs.eve-log`` and register
+a :doc:`custom destination <eve-filetypes>` to receive the resulting
+JSON. A DNS observation also carries the message bytes without the TCP
+length prefix. An EVE file record carries metadata. Enable file storage
+separately when a consumer needs the extracted file.
 
-.. literalinclude:: ../../../../../src/output-tx.h
-   :language: c
-   :start-at: /** \brief Register a transaction logger
-   :end-at: );
-
-Stream Logging
-~~~~~~~~~~~~~~
-
-Stream logging allows for the logging of streaming data such as TCP
-reassembled data and HTTP body data. The provided log function will be
-called each time a new chunk of data is available.
-
-Stream loggers can be registered with the
-``SCOutputRegisterStreamingLogger`` function:
-
-.. literalinclude:: ../../../../../src/output-streaming.h
-   :language: c
-   :start-at: /** \brief Register a streaming logger
-   :end-at: );
-
-File Logging
-~~~~~~~~~~~~
-
-File loggers can be registered with the ``SCOutputRegisterFileLogger``
-function:
-
-.. literalinclude:: ../../../../../src/output-file.h
-   :language: c
-   :start-at: /** \brief Register a file logger
-   :end-at: );
-
-File-data Logging
-~~~~~~~~~~~~~~~~~
-
-File-data loggers can be registered with the
-``SCOutputRegisterFileDataLogger`` function:
-
-.. literalinclude:: ../../../../../src/output-filedata.h
-   :language: c
-   :start-at: /** \brief Register a file-data logger
-   :end-at: );
+The observer ABI does not provide a general callback for arbitrary
+parser state, reassembled stream chunks or extracted file bytes.
+The example in ``examples/plugins/altemplate`` demonstrates a module
+that parses its own TCP messages. See :ref:`libsuricata` for loading
+and testing modules.

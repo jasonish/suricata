@@ -28,99 +28,39 @@ In the Suricata documentation, it is common to refer to anything in this scope
 as Exception Policies, but more strictly, what the engine proactively does when
 it reaches any of those conditions is an Exception Policy.
 
-Extending
-*********
-
-The policy scope should be decided based on what is the setting about, as well
-as on its possible impacts. Allowing for a midstream pickup policy to affect
-individual packets of a flow, for instance, would only lead to the policy being
-effectively applied to every single packet, and thus this isn't allowed.
-
-Besides those aspects, there are differences in impacts when the engine is
-running in `IDS` or `IPS` mode.
-
-There are two main ways to extend Suricata adding new Exception Policies:
-
-    - add a new *policy*, that is, a new possible behavior;
-    - add a new *exception policy*, that is, covering another exception scenario.
-
-The next sections will cover what are the steps and files to take into account
-when extending Suricata Exception Policies.
-
 Adding a New Policy
 *******************
 
-This section indicates the main steps and entry points for changes when adding
-a new policy.
+Decide whether the new action applies to a packet or persists for the
+flow. The engine distinguishes exceptions encountered before allocating
+a flow from those raised during parsing or reassembly.
 
-Currently Suricata supports the following exception policies:
+.. literalinclude:: ../../../../../engine/flow.rs
+   :language: rust
+   :start-at: pub enum ParserPolicy
+   :end-before: impl PacketPolicy
 
-.. literalinclude:: ../../../../../src/util-exception-policy-types.h
-    :caption: src/util-exception-policy-types.h
-    :language: c
-    :start-after: // exception policy docs tag start: exception policy types
-    :end-before: // exception policy docs tag end: exception policy types
+Check how ``ParserPolicy`` parses configuration values and how
+``PacketPolicy`` selects a local override, the master policy or a built-in
+default. Midstream pickup has its own validation in ``engine/midstream.rs``
+because the setting also affects whether a session can be picked up.
 
-If a new policy is needed, once it is clear what the new policy type and
-nomenclature, will be, the following give an overview of where to go to add
-the patch.
+.. literalinclude:: ../../../../../engine/midstream.rs
+   :language: rust
+   :start-at: pub enum Policy
+   :end-before: impl Policy
 
-For the behavior type and logic:
+Adding a New Exception Scenario
+*******************************
 
-    - src/util-exception-policy-types.h
-    - src/util-exception-policy.c
+Resolve the configured policy before processing packets. At the point
+where inspection fails, apply the decision to the affected packet or
+flow. Check the drop reason, exception counters and EVE fields in both
+IDS and IPS modes. Verify that later packets and flows carry only the
+decisions relevant to them.
 
-To indicate whether the new policy is valid for each scenario
-
-    - src/app-layer.c
-    - src/decode.c
-    - src/stream-tcp.c
-
-Don't forget to document:
-
-    - suricata.yaml.in
-    - doc/userguide/configuration/suricata-yaml.rst
-    - doc/userguide/configuration/exception-policies.rst
-
-Ensure the new policy is valid in the JSON logs, by adding it to:
-
-    - etc/schema.json
-
-For an example PR on adding a new policy, see:
-https://github.com/OISF/suricata/pull/14225/files
-
-Adding a New Exception Policy
-*****************************
-
-When the goal is to expand the exception scenarios that the exception policies
-cover, the files to modify will depend on what the exception is.
-
-Consider:
-
-    - What is the exception;
-    - When to get the Exception Policy setting;
-    - At what moment should the policy be applied.
-
-Once you know how it should work, the related function calls are::
-
-    - ExceptionPolicyParse
-    - ExceptionPolicyApply
-
-It will also be necessary to update:
-
-    - suricata.yaml.in - to add the new setting options;
-    - src/decode.h - ``PacketDropReason`` to add the corresponding drop reason.
-
-Documentation updates:
-
-    - Exception Policy section: add new scenario to tables, add explanations;
-    - This DevGuide section, in case new files or exception conditions should be
-      listed;
-    - Corresponding suricata-yaml section.
-
-For an example PR on adding a new exception policy, see:
-https://github.com/OISF/suricata/pull/7791, especially commit
-`aa5bb2c329aff5 <https://github.com/OISF/suricata/pull/7791/commits/aa5bb2c329aff59b7811b43258ffd4d95fe7364f>`_.
+Update ``suricata.yaml.in``, the configuration and exception policy
+chapters, and the EVE schema in ``etc/schema.json`` along with the code.
 
 Testing
 *******

@@ -9,37 +9,39 @@ Detection
 Rate Filter Callback
 ********************
 
-A callback can be registered for any signature hit whose action has
-been modified by the rate filter. This allows for the user to modify
-the action, if needed using their own custom logic.
-
-For an example, see ``examples/lib/custom/main.c`` in the Suricata
-source code.
+An embedded host can override the action proposed by a rate filter on
+a signature hit. Supply the callback and a caller-owned context to
+``sc_worker_packet_v1`` for each packet. A null callback accepts the
+engine's decisions.
 
 The Callback
 ============
 
-The callback function will be called with the packet, signature
-details (sid, gid, rev), original action, the new action, and a user
-provided argument. It will only be called if the Suricata rate filter
-modified the action:
+The worker calls the host on the submitting thread when a rate filter
+changes an action. The change identifies the rule and carries both the
+original and proposed actions.
 
-.. literalinclude:: ../../../../../src/detect.h
+.. literalinclude:: ../../../../../engine/suricata-rust.h
    :language: c
-   :start-at:  * \brief Function type for rate filter callback.
-   :end-at: );
-   :prepend: /**
+   :start-at: enum { SC_ACTION_KEEP
+   :end-at: typedef uint32_t (*ScRateFilterV1)
 
 Callback Registration
 =====================
 
-To register the rate filter callback, use the
-``SCDetectEngineRegisterRateFilterCallback`` function with your
-callback and a user provided argument which will be provided to the
-callback.
+The offline and live clients in ``examples/lib`` use the same callback.
+Both accept the proposed action and count changes for the final report.
 
-.. literalinclude:: ../../../../../src/detect.h
+.. literalinclude:: ../../../../../examples/lib/worker.h
    :language: c
-   :start-at:  * \brief Register a callback when a rate_filter
-   :end-at: );
-   :prepend: /**
+   :start-at: static uint32_t RateFilter
+   :end-at: }
+
+The context must remain valid until packet processing returns. The
+callback may run more than once for a packet with multiple rule hits.
+
+.. literalinclude:: ../../../../../examples/lib/worker.h
+   :language: c
+   :start-at: ScVerdictV1 verdict
+   :end-at: return -1;
+   :dedent: 4

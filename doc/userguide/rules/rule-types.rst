@@ -8,16 +8,10 @@ Rule Types and Categorization
 
 Once parsed, Suricata rules are categorized for performance and further
 processing (as different rule types will be handled by specific engine modules).
-The signature types are defined in `src/detect.h
-<https://github.com/OISF/suricata/blob/main/src/detect.h>`_:
-
-.. literalinclude:: ../../../src/detect.h
-    :caption: src/detect.h
-    :language: c
-    :start-after: // rule types documentation tag start: SignatureType
-    :end-before: // rule types documentation tag end: SignatureType
-
-In more human readable terms:
+The table maps the reference engine's code symbols to the terms shown
+by ``--engine-analysis``. In the Rust engine, ``engine/rules/analysis.rs``
+produces the rule description, including the inspection type, requirements
+and action scope.
 
 .. list-table:: Suricata Rule Types, and their Engine Analysis Term
     :header-rows: 1
@@ -172,14 +166,9 @@ aspects aforementioned.
 Signature Properties
 --------------------
 
-The `Action Scope` mentioned above relates to the Signature Properties, as seen in
-`src/detect-engine.c <https://github.com/OISF/suricata/blob/main/src/detect-engine.c>`_:
-
-.. literalinclude:: ../../../src/detect-engine.c
-    :caption: src/detect-engine.c
-    :language: c
-    :start-after: // rule types documentation tag start: SignatureProperties
-    :end-before: // rule types documentation tag end: SignatureProperties
+The ``match_policy.scope`` field in the rule analysis output describes
+where the action applies. Check this field alongside the inspection
+type when comparing rules that examine similar data.
 
 Signature: Require Real Packet
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
