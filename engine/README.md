@@ -495,7 +495,13 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
 - input_files.rs orders directory captures by modification time and supports
   continuous polling, buffer sizing and deletion after EOF. Like the pinned
   reference, recursive mode checks for a conflict with continuous mode but
-  does not descend. Deletion checks file identity and modification time.
+  does not descend. Directory timing accepts signed, octal and hexadecimal
+  integers. Invalid intervals report the error and retain the defaults
+  of 30 seconds for new files and 5 seconds for polling. A single file
+  ignores these settings. On conflicting options the Rust reader reports
+  the PCAP error and removes its PID file. The C build also prints worker
+  initialization details and leaves the stale PID file.
+  Deletion checks file identity and modification time.
   In AutoFP a file boundary waits for all queues before checking alerts,
   flushing logs or publishing the next filename. Jobs carry link changes
   in capture order. The same flow can span captures and link types.

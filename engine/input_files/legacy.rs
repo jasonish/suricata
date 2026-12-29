@@ -51,6 +51,23 @@ fn files(path: &Path, mode: &str) -> Files {
     *source
 }
 
+#[test]
+fn directory_intervals_use_config_integer_bases_and_range() {
+    let dir = Scratch::new();
+    for (delay, poll, expected) in [
+        ("010", "0x10", (8, 16)), ("+9", "1", (9, 1)), ("0", "4294967295", (30, 5)),
+        ("08", "-1", (30, 5)), ("0x7fffffff", "4294967294", (2147483647, 4294967294)),
+    ] {
+        let config = BTreeMap::from([
+            ("pcap-file.delay".into(), delay.into()), ("pcap-file.poll-interval".into(), poll.into()),
+        ]);
+        let Source::Files(reader) = Files::open(&dir.0, None, &config).unwrap().0 else {
+            panic!("expected directory")
+        };
+        assert_eq!((reader.delay.as_secs(), reader.poll.as_secs()), expected);
+    }
+}
+
 fn replay(path: &Path, mode: Option<&str>, rules: u32) -> Alerts {
     let config = mode.map(|v| ("pcap-file.delete-when-done".into(), v.into())).into_iter().collect();
     let source = Files::open(path, None, &config).unwrap().0;

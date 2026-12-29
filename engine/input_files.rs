@@ -171,27 +171,38 @@ impl Files {
     pub fn open(path: &Path, filter: Option<&str>, config: &BTreeMap<String, String>) -> Result<(Capture, Option<Handle>)> {
         let get = |key: &str| config.get(&format!("pcap-file.{key}")).map(String::as_str);
         let yes = |key| get(key).is_some_and(enabled);
-        let seconds = |key, default| Duration::from_secs(get(key).and_then(|s| s.parse().ok())
-            .filter(|n| (1..u32::MAX as u64).contains(n)).unwrap_or(default));
         let delete = Delete::parse(get("delete-when-done"));
         let capacity = capacity(get("buffer-size"));
         let packet_size = crate::config::packet_size(config)?;
         let directory = path.is_dir();
-        let recursive = yes("recursive");
         let continuous = directory && yes("continuous");
-        ensure!(!(recursive && continuous),
-            "--pcap-file-continuous and --pcap-file-recursive cannot be used together");
+        if directory {
+            write(config, &format!("Info: pcap: Argument {} was a directory", name(path)))?;
+            if continuous && yes("recursive") {
+                let message = "Error, --pcap-file-continuous and --pcap-file-recursive cannot be used together.";
+                write(config, &format!("Error: pcap: {message}"))?;
+                return Err(crate::Reported(message.into()).into())
+            }
+        }
+        let seconds = |key: &str, default: i64| -> Result<Duration> {
+            if !directory { return Ok(Duration::ZERO) }
+            let n = crate::config::integer_or_with(config, &format!("pcap-file.{key}"), default, write)?;
+            if (1..i64::from(u32::MAX)).contains(&n) {
+                Ok(Duration::from_secs(n as u64))
+            } else {
+                write(config, &format!("Error: pcap: {key} out of range"))?;
+                Ok(Duration::from_secs(default as u64))
+            }
+        };
         let mut files = Self {
             logging: crate::logging::settings(config),
             directory: directory.then(|| path.to_owned()), pending: VecDeque::new(),
             filter: filter.map(str::to_owned), capacity, packet_size, continuous,
-            delay: seconds("delay", 30), poll: seconds("poll-interval", 5),
+            delay: seconds("delay", 30)?, poll: seconds("poll-interval", 5)?,
             next_poll: Instant::now(), latest: None, delete, current: None, announce: false, at_end: false, completed: 0,
         };
         let id = if directory {
-            let dir = name(path);
-            write(config, &format!("Info: pcap: Argument {dir} was a directory\n\
-                Info: pcap: Starting directory run for {dir}"))?;
+            write(config, &format!("Info: pcap: Starting directory run for {}", name(path)))?;
             files.scan()?;
             None
         } else {

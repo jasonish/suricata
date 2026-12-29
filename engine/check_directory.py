@@ -29,14 +29,21 @@ def check(binary, root):
     args = [binary, "-c", config, "--runmode", "single", "-S", rules,
             "--pidfile", pid, "-k", "none", "--pcap-file-buffer-size", "4KiB"]
 
-    def command(label, *flags, success=True):
+    def command(label, *flags, success=True, errors=()):
         folder = root / label
         folder.mkdir()
         with (folder / "stderr").open("w") as log:
             result = subprocess.run([*args, "-l", folder, *flags], stdout=log, stderr=log, timeout=30)
         if result.returncode != (0 if success else 1):
             raise RuntimeError(f"{binary} {label} returned {result.returncode}, see {folder}")
+        messages = [line.split(" [")[0] for line in (folder / "stderr").read_text().splitlines()
+                    if line.startswith(("Error: pcap:", "Error: conf:"))]
+        assert messages == list(errors), (label, messages, errors)
         if not success:
+            # The reference leaves its own PID on reader initialization failure.
+            if errors and pid.exists():
+                assert pid.read_text().strip().isdigit()
+                pid.rename(folder / "failed.pid")
             return []
         assert not pid.exists()
         return [json.loads(line) for line in (folder / "eve.json").read_text().splitlines()
@@ -53,7 +60,38 @@ def check(binary, root):
         alerts = command(label, "-r", inputs, *flags)
         assert len(alerts) == count, (label, len(alerts))
         output.append([(e["pcap_cnt"], e["alert"]["signature_id"]) for e in alerts])
-    command("conflicting", "-r", inputs, "--pcap-file-continuous", "--pcap-file-recursive", success=False)
+    conflict = "Error: pcap: Error, --pcap-file-continuous and --pcap-file-recursive cannot be used together."
+    for index, flags in enumerate([
+        ["--pcap-file-continuous", "--pcap-file-recursive"],
+        ["--set", "pcap-file.continuous=yes", "--set", "pcap-file.recursive=1"],
+        ["--set", "pcap-file.continuous=no", "--pcap-file-continuous", "--pcap-file-recursive"],
+        ["--set", "pcap-file.recursive=on", "--pcap-file-continuous"],
+    ]):
+        command(f"conflicting-{index}", "-r", inputs, *flags, success=False, errors=[conflict])
+    for index, flags in enumerate([
+        ["--pcap-file-continuous", "--set", "pcap-file.continuous=no", "--pcap-file-recursive"],
+        ["--set", "pcap-file.continuous=invalid", "--pcap-file-recursive"],
+        ["--set", "pcap-file.recursive=yes"],
+    ]):
+        assert len(command(f"tree-{index}", "-r", inputs, *flags)) == 2
+    keys = ("delay", "poll-interval")
+    for index, (value, error) in enumerate([
+        ("1", None), ("+10", None), ("01", None), ("0x1", None), ("4294967294", None),
+        ("0", "range"), ("-1", "range"), ("4294967295", "range"), ("0x100000000", "range"),
+        ("08", "invalid"), ("invalid", "invalid"), ("0.5", "invalid"),
+        ("9223372036854775809", "overflow"), ("-9223372036854775809", "overflow"),
+    ]):
+        flags = [arg for key in keys for arg in ("--set", f"pcap-file.{key}={value}")]
+        errors = []
+        for key in keys:
+            if error == "range":
+                errors.append(f"Error: pcap: {key} out of range")
+            if error == "invalid":
+                errors.append(f"Error: conf: malformed integer value for pcap-file.{key}: '{value}'")
+            if error == "overflow":
+                errors.append(f"Error: conf: integer value for pcap-file.{key} out of range: '{value}'")
+        assert len(command(f"timing-{index}", "-r", inputs, *flags, errors=errors)) == 2
+        assert len(command(f"file-{index}", "-r", inputs / "one.pcap", *flags)) == 1
     pid.write_text("0\n")
     command("occupied", "-r", inputs, success=False)
     assert pid.read_text() == "0\n"
@@ -67,8 +105,8 @@ def check(binary, root):
     continuous.mkdir()
     with (continuous / "stderr").open("w") as log:
         proc = subprocess.Popen([*args, "-r", inputs, "-l", continuous, "--pcap-file-continuous",
-                                 "--pcap-file-delete", "--set", "pcap-file.delay=1",
-                                 "--set", "pcap-file.poll-interval=1"], stdout=log, stderr=log)
+                                 "--pcap-file-delete", "--set", "pcap-file.delay=0x1",
+                                 "--set", "pcap-file.poll-interval=01"], stdout=log, stderr=log)
         try:
             wait_for(proc, lambda: pid.exists() and pid.read_text().strip() == str(proc.pid))
             new = inputs / "new.pcap"

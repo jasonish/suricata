@@ -43,6 +43,11 @@ fn parse_integer(value: &str) -> std::result::Result<i64, std::num::IntErrorKind
 // SCConfGetInt emits a diagnostic and leaves the caller's default
 // unchanged on an invalid scalar. Some settings treat this as nonfatal.
 pub(crate) fn integer_or(config: &BTreeMap<String, String>, key: &str, default: i64) -> Result<i64> {
+    integer_or_with(config, key, default, diagnostic)
+}
+
+pub(crate) fn integer_or_with(config: &BTreeMap<String, String>, key: &str, default: i64,
+        report: impl FnOnce(&BTreeMap<String, String>, &str) -> Result<()>) -> Result<i64> {
     use std::num::IntErrorKind;
     let Some(value) = config.get(key) else { return Ok(default) };
     let error = match parse_integer(value) {
@@ -51,7 +56,7 @@ pub(crate) fn integer_or(config: &BTreeMap<String, String>, key: &str, default: 
             format!("integer value for {key} out of range: '{value}'"),
         Err(_) => format!("malformed integer value for {key}: '{value}'"),
     };
-    diagnostic(config, &format!("Error: conf: {error}"))?;
+    report(config, &format!("Error: conf: {error}"))?;
     Ok(default)
 }
 

@@ -505,12 +505,12 @@ outputs.#.tls-store.enabled	wired	output.rs	check_store.py	Certificate output
 packet-alert-max	wired	flow.rs,hooks.rs,eve/delivery.rs	check_alert_pressure.py,check_packet_rules.py	Bound alert selection and output per packet
 pcap-file.buffer-size	wired	input_files.rs,arguments.rs	check_arguments.py	Configure file read buffer size
 pcap-file.checksum-checks	wired	lib.rs	check_directory.py	Checksum policy for file replay
-pcap-file.continuous	wired	socket.rs,arguments.rs	check_arguments.py,check_directory.py	Monitor the input directory for new captures
-pcap-file.delay	wired	socket.rs	check_directory.py,check_pcap_workers.py	Delay processing newly written files
-pcap-file.delete-when-done	wired	socket.rs,arguments.rs	check_directory.py,check_capture_diagnostics.py	Remove successfully consumed input files when requested
+pcap-file.continuous	wired	input_files.rs,socket.rs,arguments.rs	check_arguments.py,check_directory.py	Monitor the input directory for new captures
+pcap-file.delay	wired	input_files.rs,socket.rs	check_directory.py,check_pcap_workers.py	Delay processing newly written files
+pcap-file.delete-when-done	wired	input_files.rs,socket.rs,arguments.rs	check_directory.py,check_capture_diagnostics.py	Remove successfully consumed input files when requested
 pcap-file.file	wired	lib.rs,arguments.rs	check_arguments.py	Supply replay input through configuration
-pcap-file.poll-interval	wired	socket.rs	check_directory.py,check_systemd.py	Select polling cadence for continuous replay
-pcap-file.recursive	wired	arguments.rs	check_directory.py	Recurse through input directories
+pcap-file.poll-interval	wired	input_files.rs,socket.rs	check_directory.py,check_systemd.py	Select polling cadence for continuous replay
+pcap-file.recursive	wired	input_files.rs,arguments.rs	check_directory.py	Validate the conflict with continuous replay. The reference scans only top-level files
 pcap-file.tenant-id	wired	socket.rs,tunnels.rs	check_tenants.py	Assign input to an existing tenant
 pcap.#.interface	wired	source.rs	check_live.py	Select libpcap interfaces and defaults
 pcap.buffer-size	wired	lib.rs,arguments.rs	check_arguments.py	Select live libpcap capture buffer size
