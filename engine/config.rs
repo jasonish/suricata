@@ -401,7 +401,7 @@ pub(crate) fn settings(values: IndexMap<String, Option<String>>) -> BTreeMap<Str
         }
         // Preserve missing or YAML sequence values for startup validation.
         if key == "action-order" || key.starts_with("action-order.") || key == "reputation-files" ||
-                key == "app-layer.protocols.tls.no-reassemble" ||
+                key == "flow.rate-tracking" || key == "app-layer.protocols.tls.no-reassemble" ||
                 matches!(key.as_str(), "app-layer.protocols.smtp.mime" |
                     "app-layer.protocols.smtp.mime.extract-urls-schemes") ||
                 matches!(key.as_str(), "app-layer.protocols.pgsql" | "app-layer.protocols.bittorrent-dht") ||

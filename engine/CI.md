@@ -77,7 +77,7 @@ own comparisons. See `test_protocol_packets.py` for counterexamples.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 65 cases in
+`engine/verify.sh --compare` first replays the 67 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -96,6 +96,8 @@ reject, a bypass at EOF and an inline reject with acknowledged stream
 delivery. A mixed capture checks that 633 flows retain the correct
 TCP state after pass-flow. It holds flows until shutdown to prevent
 policy reuse by the reference flow pool.
+Two flow rate cases cover a capture that starts at the Unix epoch and
+a backwards jump immediately after the seventh one-second bucket.
 The NFS cases exercise filename eviction, a segmented CREATE at the
 metadata limit, an oversized NFSv2 READ and partial responses at 4 KiB
 of stream depth in passive and simulated inline modes. The larger

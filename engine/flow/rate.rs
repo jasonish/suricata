@@ -1,6 +1,7 @@
 //! Per-direction flow byte counts in the reference's one-second buckets.
-use super::{byte_size, BTreeMap};
-use anyhow::{ensure, Context, Result};
+use super::BTreeMap;
+use crate::config::{decimal_u32, fatal, size};
+use anyhow::Result;
 
 #[derive(Clone, Copy)]
 pub(super) struct Policy {
@@ -13,11 +14,19 @@ impl Policy {
         if !config.keys().any(|k| k == "flow.rate-tracking" || k.starts_with("flow.rate-tracking.")) {
             return Ok(None)
         }
-        let bytes = config.get("flow.rate-tracking.bytes").context("No value for flow tracking bytes")?;
-        let threshold = byte_size(bytes.trim()).context("Invalid value for flow tracking bytes")? as u64;
-        let interval = config.get("flow.rate-tracking.interval").context("No value for flow tracking interval")?
-            .trim().parse::<u16>().context("Invalid value for flow tracking interval")?;
-        ensure!(interval != 0, "Invalid value for flow tracking interval");
+        let Some(bytes) = config.get("flow.rate-tracking.bytes") else {
+            return fatal(config, "flow-rate", "No value for flow tracking bytes")
+        };
+        let Ok(threshold) = size::size_u64(bytes) else {
+            size::diagnose(config, bytes)?;
+            return fatal(config, "flow-rate", "Invalid value for flow tracking bytes")
+        };
+        let Some(value) = config.get("flow.rate-tracking.interval") else {
+            return fatal(config, "flow-rate", "No value for flow tracking interval")
+        };
+        let Some(interval @ 1..=u16::MAX) = decimal_u32(config, value)?.and_then(|n| u16::try_from(n).ok()) else {
+            return fatal(config, "flow-rate", "Invalid value for flow tracking interval")
+        };
         Ok(Some(Self { interval: interval.into(), threshold }))
     }
 
@@ -47,22 +56,18 @@ impl Window {
     fn update(&mut self, time: i64, length: u64, interval: usize) {
         if self.buckets.is_empty() { self.buckets.resize(interval, 0); }
         let start = *self.start.get_or_insert(time);
-        let elapsed = time.saturating_sub(start);
-        if elapsed < 0 {
-            self.buckets.fill(0);
-            self.start = Some(time);
-            self.sum = 0;
-            self.last = 0;
-        }
-        let elapsed = elapsed.max(0) as usize;
-        let mut slot = elapsed % interval;
+        // SCTime_t stores seconds in a 44-bit unsigned field. On a
+        // timestamp rewind the reference wraps this subtraction before
+        // selecting a bucket or deciding to flush an idle window.
+        let elapsed = (time as u64).wrapping_sub(start as u64) & ((1 << 44) - 1);
+        let mut slot = (elapsed % interval as u64) as usize;
         // A wrap immediately after the final open bucket advances the
         // ring. An idle flow that missed a full interval starts over.
         if self.last == interval - 1 && self.last != slot {
             if slot != 0 { self.clear(0..=slot); }
             slot = 0;
             self.start = Some(time);
-        } else if elapsed >= interval {
+        } else if elapsed >= interval as u64 {
             self.buckets.fill(0);
             self.sum = 0;
             slot = 0;
@@ -77,6 +82,9 @@ impl Window {
         self.buckets[slot] += length;
         self.sum += length;
         self.last = slot;
+        // FlowRateStoreUpdate treats a zero last second as an
+        // uninitialized clock. Keep bytes already in the first bucket.
+        if time == 0 { self.start = None; }
     }
 }
 
@@ -115,6 +123,25 @@ mod tests {
             win.update(time, bytes, 3);
             assert_eq!(win.sum, sum);
         }
+    }
+
+    #[test]
+    fn epoch_traffic_keeps_the_first_open_bucket() {
+        let mut win = Window::default();
+        for (time, sum) in [(0, 43), (0, 86), (1, 129), (2, 172), (3, 86)] {
+            win.update(time, 43, 2);
+            assert_eq!(win.sum, sum);
+        }
+    }
+
+    #[test]
+    fn rewind_after_the_last_bucket_uses_capture_seconds() {
+        let mut win = Window::default();
+        for t in 1001..=1007 { win.update(t, 43, 7); }
+        assert_eq!(win.sum, 301);
+        win.update(1000, 43, 7);
+        assert_eq!(win.sum, 172);
+        assert_eq!(win.buckets, [43, 0, 0, 0, 43, 43, 43]);
     }
 
     #[test]

@@ -16,6 +16,7 @@ from check_application_actions import CONFIG as VERDICT_CONFIG
 from check_detection_sessions import udp_capture, udp_profiles, udp_rules
 from check_exceptions import SETTINGS as ERROR_CONFIG
 from check_flow_memory import pool_capture
+from check_flow_rate import traffic as rate_capture
 from check_fragment_limits import spaced as spaced_fragments
 from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
@@ -377,6 +378,29 @@ firewall:
         yield "mqtt-firewall-" + name, [
             "--no-random", "--init-errors-fatal", "-k", "none", "--simulate-ips",
             "--firewall-rules-exclusive", "test.rules", "--set", "app-layer.protocols.mqtt.enabled=yes",
+        ]
+
+    # An epoch timestamp reopens the first bucket. Rewind immediately
+    # after the last bucket to exercise unsigned capture-clock arithmetic.
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+flow-timeouts:
+  udp: {new: 60, established: 60}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert, flow, stats]
+""")
+    (root / "test.rules").write_text("alert udp any any -> any any (flow.elephant:either; sid:1;)\n")
+    for name, times, start, interval, threshold in (
+            ("epoch", range(12), 0, 2, 129),
+            ("rewind", list(range(1, 8)) + [0] * 12, 1000, 7, 344)):
+        rate_capture(root / "test.pcap", times, start)
+        yield "flow-rate-" + name, [
+            "--no-random", "--init-errors-fatal", "-k", "none",
+            "--set", f"flow.rate-tracking.interval={interval}",
+            "--set", f"flow.rate-tracking.bytes={threshold}",
         ]
 
     # A large jump in packet time schedules one additional manager
