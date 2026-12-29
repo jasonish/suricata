@@ -1316,7 +1316,11 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
     }
     // A STARTTLS exchange ending before any encrypted bytes has
     // the same inline notification on the first timeout packet.
+    // An IMAP client stream stopped at its depth has no EOF
+    // delivery for a replacement parser. Preserve the expected TLS
+    // protocol on the last completed exchange.
     let starttls_eof = flow.pending_starttls().filter(|_| replay.inline && flow.tls.is_none() &&
+        !(flow.imap_tls && flow.progress[0].at_depth()) &&
         flow.tcp_state != "closed" && flow.action.is_none() && !stopped &&
         !flow.detection.identified_without_parser());
     if tunnel_eof || starttls_eof.is_some() {

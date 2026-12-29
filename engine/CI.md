@@ -124,7 +124,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 250 cases in
+then replays the 258 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -239,6 +239,10 @@ standalone IPS modes. check_transaction_hooks.py uses the SMTP
 window captures for both request and response policies. Set TCP
 timeouts to 40 years in that group to hold the long capture gap
 independent of manager timing.
+Eight inline IMAP cases vary both TCP and parser depths at
+STARTTLS. Preserve IMAP and expected TLS if the client cannot
+deliver to a new parser at EOF. check_parser_depth.py runs the
+matching passive and inline profiles with TCP accounting.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

@@ -854,6 +854,30 @@ firewall:
     (root / "test.yaml").write_text(debug_config())
     yield "smtp-ips-normalization", ["-k", "none", "--no-random", "--simulate-ips"]
 
+    # With STARTTLS pending, inline EOF only probes TLS if the
+    # replacement parser can still receive bytes.
+    (root / "test.rules").write_text("")
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [imap,anomaly,flow,stats]
+stream:
+  reassembly:
+    randomize-chunk-size: no
+""")
+    shutil.copyfile(tests / "imap-starttls/input.pcap", root / "test.pcap")
+    for depth, parser in ((128, 1), (64, 1), (0, 128), (64, 128),
+                          (128, 128), (128, 0), (512, 256), (0, 0)):
+        yield f"imap-upgrade-{depth}-{parser}", [
+            "-k", "none", "--simulate-ips", "--init-errors-fatal",
+            "--set", "app-layer.protocols.imap.enabled=yes",
+            "--set", f"stream.reassembly.depth={depth}",
+            "--set", f"app-layer.protocols.imap.stream-depth={parser}",
+        ]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
