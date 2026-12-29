@@ -244,9 +244,8 @@ impl Settings {
 
     fn tunnel(&self, ctx: &mut crate::decode::Context) {
         let Some((IpAddr::V4(src), IpAddr::V4(dst))) = ctx.tunnel else { return };
-        let session = if let Some(layer) = ctx.overlay {
-            if layer.kind != crate::overlay::Kind::Vxlan { return }
-            Session::Vxlan(layer.vni)
+        let session = if let Some(vni) = ctx.overlay.and_then(|layer| layer.vxlan_vni) {
+            Session::Vxlan(vni)
         } else if let Some((version, id)) = ctx.gre.and_then(|g| g.erspan) {
             Session::Erspan(version, id)
         } else { return };
@@ -391,14 +390,19 @@ mod tests {
         let dst = "192.0.2.2".parse().unwrap();
         let mut ctx = crate::decode::Context::default();
         ctx.tunnel = Some((src, dst));
-        ctx.overlay = Some(crate::overlay::Layer { kind: crate::overlay::Kind::Vxlan, vni: 123, ports: [4789; 2] });
+        ctx.overlay = Some(crate::overlay::Layer { kind: crate::overlay::Kind::Vxlan, vxlan_vni: Some(123), ports: [4789; 2] });
         settings.apply(&mut ctx, None, None);
         assert_eq!((ctx.tunnel_id, ctx.tenant_id), (Some(7), Some(42)));
+        let mut next = ctx.overlay.unwrap();
+        next.vxlan_vni = Some(124);
+        let mut nested = ctx.child(dst, src, crate::decode::Protocol::Udp, Some(next));
+        settings.apply(&mut nested, None, None);
+        assert_eq!((nested.tunnel_id, nested.tenant_id), (Some(7), Some(42)));
         ctx.tunnel = Some((dst, src));
         settings.apply(&mut ctx, None, None);
         assert_eq!((ctx.tunnel_id, ctx.tenant_id), (None, None));
         ctx.tunnel = Some((src, dst));
-        ctx.overlay.as_mut().unwrap().vni += 1;
+        ctx.overlay.as_mut().unwrap().vxlan_vni = Some(124);
         settings.apply(&mut ctx, None, None);
         assert_eq!((ctx.tunnel_id, ctx.tenant_id), (None, None));
     }

@@ -97,13 +97,14 @@ coredump.max-dump	wired	lib.rs	check_coredump.py	Process core file limits
 datasets.defaults	wired	rules/dataset.rs	check_dataset_limits.py	Data set bounds and rule resource policy
 datasets.limits	wired	rules/dataset.rs	check_dataset_limits.py	Data set bounds and rule resource policy
 datasets.rules	wired	rules/dataset.rs	check_dataset_limits.py	Data set bounds and rule resource policy
-decoder.geneve.enabled	wired	overlay.rs	check_transport_modes.py	UDP tunnel decode and port selection
-decoder.geneve.ports	wired	overlay.rs	check_transport_modes.py	UDP tunnel decode and port selection
-decoder.recursion-level.use-for-tracking	wired	flow.rs,tunnels.rs	check_tenants.py,check_multidevice.py	Choose tracking context
-decoder.teredo.enabled	wired	decode.rs	check_transport_modes.py	IPv6 tunnel policy and ports
-decoder.teredo.ports	wired	decode.rs	check_transport_modes.py	IPv6 tunnel policy and ports
-decoder.vxlan.enabled	wired	overlay.rs	check_transport_modes.py	UDP tunnel decode and port selection
-decoder.vxlan.ports	wired	overlay.rs	check_transport_modes.py	UDP tunnel decode and port selection
+decoder.geneve.enabled	wired	overlay.rs	check_overlays.py	UDP tunnel decode and port selection
+decoder.geneve.ports	wired	overlay.rs	check_overlays.py	UDP tunnel decode and port selection
+decoder.max-layers	wired	decode.rs,decode/link.rs,driver.rs	check_overlays.py	Shared link and tunnel decoder budget
+decoder.recursion-level.use-for-tracking	wired	flow.rs,tunnels.rs	check_tenants.py,check_multidevice.py,check_overlays.py	Choose tracking context
+decoder.teredo.enabled	wired	decode.rs,overlay.rs	check_overlays.py	IPv6 tunnel policy and ports
+decoder.teredo.ports	wired	decode.rs,overlay.rs	check_overlays.py	IPv6 tunnel policy and ports
+decoder.vxlan.enabled	wired	overlay.rs	check_overlays.py	UDP tunnel decode and port selection
+decoder.vxlan.ports	wired	overlay.rs	check_overlays.py	UDP tunnel decode and port selection
 default-log-dir	wired	lib.rs	check_user_dirs.py	Select output directory and respect CLI precedence
 default-rule-path	wired	config.rs	check_shipped_rules.py	Expand rule file list and combine -S and -s
 defrag.hash-size	wired	fragment.rs,fragment/trackers.rs	check_fragment_counts.py,check_fragment_policy.py,check_fragment_limits.py	Tracker table, reserve, fragment pool and timeout
@@ -203,7 +204,7 @@ host.memcap	wired	hostbits.rs	check_host_limits.py	Host pool parameters and pres
 host.prealloc	wired	hostbits.rs	check_host_limits.py	Host pool parameters and pressure
 ipfw	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
 legacy.uricontent	wired	rules.rs	check_rule_protocols.py	Legacy keyword settings and ASN.1 inspection limits
-livedev.use-for-tracking	wired	flow.rs,tunnels.rs	check_tenants.py,check_multidevice.py	Choose tracking context
+livedev.use-for-tracking	wired	flow.rs,tunnels.rs	check_tenants.py,check_multidevice.py,check_overlays.py	Choose tracking context
 logging.default-log-level	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
 logging.default-output-filter	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
 logging.outputs.#.console.enabled	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
@@ -388,4 +389,4 @@ vars.port-groups.SIP_PORTS	wired	header.rs	check_variables.py	Expand named addre
 vars.port-groups.SSH_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
 vars.port-groups.TEREDO_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
 vars.port-groups.VXLAN_PORTS	wired	header.rs	check_variables.py	Expand named address and port groups in rule headers
-vlan.use-for-tracking	wired	flow.rs,tunnels.rs	check_tenants.py,check_multidevice.py	Choose tracking context
+vlan.use-for-tracking	wired	flow.rs,tunnels.rs	check_tenants.py,check_multidevice.py,check_overlays.py	Choose tracking context

@@ -31,10 +31,7 @@ struct KeyContext {
 impl KeyContext {
     fn new(ctx: &Context, vlan: bool, recursion: bool) -> Self {
         let (tags, depth) = if vlan { ctx.vlan_key() } else { Default::default() };
-        let ip_depth = if recursion {
-            ctx.ip_depth.saturating_add(u8::from(ctx.gre.is_some()))
-                .saturating_add(u8::from(ctx.overlay.is_some()))
-        } else { 0 };
+        let ip_depth = if recursion { ctx.recursion() } else { 0 };
         Self { device: ctx.device, tags, depth, ip_depth,
             tunnel_id: ctx.tunnel_id, tenant_id: ctx.tenant_id }
     }
@@ -1375,9 +1372,9 @@ impl Table {
         true
     }
 
-    /// A child verdict can also be logged on the outer UDP packet.
-    /// Looking up the carrier must not count it or advance its state twice.
-    pub fn carrier(&mut self, packet: &Packet) -> Option<(&mut Flow, bool)> {
+    /// Look up a packet without counting it or advancing its state twice.
+    #[cfg(test)]
+    fn carrier(&mut self, packet: &Packet) -> Option<(&mut Flow, bool)> {
         let key = Key::new(packet, self.policy.vlan, self.policy.recursion);
         self.prepare(&key);
         let flow = self.flows.get_mut(&key)?;
@@ -2405,8 +2402,8 @@ mod tests {
         let mut p = packet();
         let base = Key::new(&p, true, true);
         p.context.tunnel = Some((p.src, p.dst));
-        p.context.ip_root_proto = 4;
-        p.context.ipv6_parent = true;
+        p.context.root_proto = 4;
+        p.context.ip_parent_v6 = Some(true);
         assert_eq!(Key::new(&p, true, true), base);
         p.context.gre = Some(crate::decode::Gre { link: 1, key: Some(42), erspan: None, size: 8 });
         assert_ne!(Key::new(&p, true, true), base);
@@ -2418,7 +2415,7 @@ mod tests {
         assert_ne!(Key::new(&p, true, false), mapped);
         p.context.tenant_id = None;
         p.context.gre = None;
-        p.context.ip_depth = 1;
+        p.context.tunnel_depth = 1;
         assert_eq!(Key::new(&p, true, false), mapped);
         assert_ne!(Key::new(&p, true, true), mapped);
     }

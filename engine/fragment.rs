@@ -39,6 +39,13 @@ impl<'a> Piece<'a> {
         self
     }
 
+    // A configured tunnel ID separates fragment trackers. The capture
+    // endpoints and recursion level are properties of the current packet.
+    pub fn on_tunnel(mut self, id: Option<u32>) -> Self {
+        self.key.context.tunnel_id = id;
+        self
+    }
+
     fn next_header(&self) -> u8 {
         if self.key.v6 { self.header[self.header.len() - 8] } else { self.key.proto }
     }

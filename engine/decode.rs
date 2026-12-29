@@ -59,9 +59,12 @@ pub struct Context {
     tags: [u16; 3],
     depth: usize,
     pub tunnel: Option<(IpAddr, IpAddr)>,
-    pub ip_depth: u8,
-    pub ip_root_proto: u8,
-    pub ipv6_parent: bool,
+    // Keep the root tuple separate from the immediate encapsulation.
+    // GRE can add one more level within the link decoder.
+    pub tunnel_depth: u8,
+    pub root_proto: u8,
+    pub carrier: bool,
+    pub ip_parent_v6: Option<bool>,
     pub gre: Option<Gre>,
     pub tunnel_id: Option<u32>,
     pub tenant_id: Option<u32>,
@@ -77,6 +80,41 @@ pub struct Gre {
 }
 
 impl Context {
+    pub fn recursion(&self) -> u8 {
+        self.tunnel_depth.saturating_add(u8::from(self.gre.is_some()))
+    }
+
+    pub(crate) fn child(self, src: IpAddr, dst: IpAddr, proto: Protocol,
+                        overlay: Option<crate::overlay::Layer>) -> Self {
+        let mut child = self;
+        if self.tunnel.is_none() {
+            child.tunnel = Some((src, dst));
+            child.root_proto = proto.number();
+        }
+        child.tunnel_depth = self.recursion() + 1;
+        child.gre = None;
+        child.ip_parent_v6 = overlay.is_none().then_some(src.is_ipv6());
+        if let Some(mut layer) = overlay {
+            if let Some(root) = self.overlay {
+                layer.ports = root.ports;
+                layer.vxlan_vni = root.vxlan_vni.or(layer.vxlan_vni);
+            }
+            child.overlay = Some(layer);
+            child = child.without_vlan();
+        }
+        child
+    }
+
+    pub(crate) fn inherit(&mut self, mut parent: Self) {
+        if parent.ip_parent_v6.is_none() || self.gre.is_some() {
+            // A decoded Ethernet header belongs to this packet.
+            parent.tags = self.tags;
+            parent.depth = self.depth;
+        }
+        parent.gre = self.gre;
+        *self = parent;
+    }
+
     pub fn vlan(&self) -> &[u16] {
         &self.tags[..self.depth]
     }
@@ -386,6 +424,7 @@ fn gre<'a>(mut context: Context, net: Network<'a>, layers: &mut link::Layers<'_>
         kind => (kind, inner),
     };
     context.tunnel = Some((net.src, net.dst));
+    context.root_proto = 47;
     context.gre = Some(Gre { link, key, size, erspan });
     Ok((context, kind, ip, inner))
 }
@@ -478,7 +517,8 @@ impl<'a> Packet<'a> {
                 ttl: net.ttl, options: net.options, ip_header: net.ip_header,
                 header: &[], payload: net.data });
         }
-        layers.advance()?;
+        // TCP, UDP and ICMP do not consume a decoder layer. ESP does.
+        if net.next == 50 { layers.advance()?; }
         let Network { src, dst, next, mut data, ttl, options, ip_header } = net;
         let mut sctp = None;
         let (proto, len) = match next {

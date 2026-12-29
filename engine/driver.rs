@@ -1652,23 +1652,39 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
 }
 
 #[derive(Default)]
-struct Layer {
+struct Layer<'a> {
     link: u32,
-    data: Option<Vec<u8>>,
+    data: Option<std::borrow::Cow<'a, [u8]>>,
     rebuilt: Option<crate::decode::Context>,
     parent: Option<crate::decode::Context>,
     envelope: bool,
+    final_fragment: bool,
+}
+
+impl<'a> Layer<'a> {
+    // Borrow children directly from a captured frame. Only a reassembled
+    // datagram owns storage that cannot be borrowed past this iteration.
+    fn child(&self, root: &'a [u8], data: &[u8], link: u32, context: crate::decode::Context) -> Self {
+        use std::borrow::Cow;
+        let bytes = if matches!(self.data, Some(Cow::Owned(_))) {
+            Cow::Owned(data.to_vec())
+        } else {
+            let start = data.as_ptr() as usize - root.as_ptr() as usize;
+            Cow::Borrowed(&root[start..start + data.len()])
+        };
+        Self { link, data: Some(bytes), parent: Some(context), ..Self::default() }
+    }
 }
 
 // A non-tunnel packet takes the next slot and never allocates a stack.
 #[derive(Default)]
-struct Layers {
-    next: Option<Layer>,
-    outer: Vec<Layer>,
+struct Layers<'a> {
+    next: Option<Layer<'a>>,
+    outer: Vec<Layer<'a>>,
 }
 
-impl Layers {
-    fn take(&mut self) -> Option<Layer> { self.next.take().or_else(|| self.outer.pop()) }
+impl<'a> Layers<'a> {
+    fn take(&mut self) -> Option<Layer<'a>> { self.next.take().or_else(|| self.outer.pop()) }
 }
 
 // A flow verdict also applies to the packet which triggered a
@@ -1676,6 +1692,7 @@ impl Layers {
 fn flow_drop(output: &mut impl Sink, flow: &mut Flow, packet: &Packet, reverse: bool,
              wire: crate::decoder_events::Wire, counts: &mut Stats, events: crate::rules::StreamEvents) -> io::Result<()> {
     if flow.firewall.blocked { counts.firewall.block("flow_drop"); }
+    else if packet.context.recursion() > 0 { counts.tunnel_filter_drops += 1; }
     else { counts.flow_drops += 1; }
     let first = !std::mem::replace(&mut flow.drop_logged[usize::from(reverse)], true);
     let reason = flow.firewall.blocked.then_some("firewall flow drop");
@@ -2114,15 +2131,34 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         let ignore_checksum = ignore_checksums || suppress || (sample_checksums && !verify);
         let mut last_fragment = false;
         let mut inherited_drop = false;
+        let mut child_reject = None;
         let mut remaining = max_layers;
         // Tunnel children are inspected before the carrier packet. Only
         // the captured frame contributes a PCAP record and a final verdict.
+        let root_frame = wire.frame;
         let mut layers = Layers { next: Some(Layer { link, rebuilt: assembled, ..Default::default() }),
             outer: Vec::new() };
         while let Some(level) = layers.take() {
         let link = level.link;
         let frame = level.data.as_deref().unwrap_or(wire.frame);
+        let wire = if level.parent.is_some() {
+            crate::decoder_events::Wire { link, frame, ingress: crate::decoder_events::Ingress {
+                timestamp_carry: ingress.timestamp_carry, ..Default::default() }, ..wire }
+        } else { wire };
         let reassembled = level.rebuilt.is_some();
+        if level.envelope || level.final_fragment {
+            // Finish the child's log queue before inspecting the enclosing header.
+            output.complete_packet()?;
+        }
+        if level.final_fragment {
+            let piece = crate::fragment::Piece::parse(link, frame).unwrap().on_device(device);
+            let mut ip = piece.packet(false);
+            if let Some(parent) = level.parent { ip.context.inherit(parent); }
+            tunnels.apply(&mut ip.context, interface.map(|d| d.name.as_ref()), all_rules.routes.as_deref());
+            blocked_frame |= untracked(&ip, wire, all_rules.select(ip.context.tenant_id), &mut payload_candidates,
+                &mut replay.tags.borrow_mut(), &mut counts, output)?;
+            continue;
+        }
         let decoded = if level.envelope {
             // Decode the saved outer header without counting or validating
             // it twice. No layer is ever pushed back more than once.
@@ -2142,7 +2178,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let rules = error_rules();
                 let index = usize::from(name == "ipv6.fragment");
                 counts.fragments[index] += 1;
-                let piece = crate::fragment::Piece::parse(link, frame).map(|p| p.on_device(device));
+                let piece = crate::fragment::Piece::parse(link, frame)
+                    .map(|p| p.on_device(device).on_tunnel(level.parent.and_then(|ctx| ctx.tunnel_id)));
                 let result = piece.and_then(|piece| fragments.push(piece, time));
                 blocked_frame |= result.as_ref().is_ok_and(|r| r.blocked);
                 if let Some(name) = result.as_ref().ok().and_then(|r| r.overlap) {
@@ -2152,12 +2189,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let result = result.map(|r| r.complete);
                 if let Ok(piece) = piece {
                     let mut ip = piece.packet(ignore_checksum && level.data.is_none());
+                    if let Some(parent) = level.parent { ip.context.inherit(parent); }
                     if !ip.options.is_empty() {
                         crate::decoder_events::ipv4_options(ip.options, |name| counts.events.increment(name));
                     }
                     tunnels.apply(&mut ip.context, interface.map(|d| d.name.as_ref()), all_rules.routes.as_deref());
-                    if matches!(result, Ok(Some(_))) && level.data.is_none() {
-                        last_fragment = true;
+                    if matches!(result, Ok(Some(_))) {
+                        last_fragment = level.data.is_none();
                     } else {
                         let selected = all_rules.select(ip.context.tenant_id);
                         blocked_frame |= untracked(&ip, wire, selected, &mut payload_candidates,
@@ -2173,8 +2211,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     Ok(None) => continue,
                     Ok(Some((bytes, context, rebuilt_link))) => {
                         counts.reassembled[index] += 1;
-                        layers.next = Some(Layer { data: Some(bytes), link: rebuilt_link,
-                            rebuilt: Some(context), parent: level.parent, envelope: false });
+                        layers.next = Some(Layer { data: Some(bytes.into()), link: rebuilt_link,
+                            rebuilt: Some(context), parent: level.parent, ..Default::default() });
+                        if level.data.is_some() {
+                            // Reassembly enters the decoder queue before its completing fragment.
+                            layers.outer.push(Layer { final_fragment: true, ..level });
+                        }
                         continue;
                     }
                     Err(event) => Err(event),
@@ -2188,14 +2230,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             Ok(mut packet) => {
                 packet.context.device = device;
                 if let Some(ctx) = level.rebuilt.filter(|c| c.gre.is_some()) { packet.context = ctx; }
-                if let Some(ctx) = level.parent {
-                    packet.context.ip_depth = ctx.ip_depth;
-                    if packet.context.gre.is_none() { packet.context = ctx; }
-                }
+                if let Some(ctx) = level.parent { packet.context.inherit(ctx); }
                 packet
             }
             Err(event) => {
-                if let Ok((context, 0x0806, data, inner)) = crate::decode::fragment_layer(link, frame) {
+                if let Ok((mut context, 0x0806, data, inner)) = crate::decode::fragment_layer(link, frame) {
+                    if let Some(ctx) = level.parent { context.inherit(ctx); }
                     let parent = Packet::gre_header(link, frame);
                     if let Some(outer) = parent {
                         if outer.src.is_ipv4() { counts.ipv4 += 1 } else { counts.ipv6 += 1 }
@@ -2240,7 +2280,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if kind == 0x86dd { counts.ipv6 += 1; }
                     }
                 }
-                if !reassembled && !wire.ingress.truncated && !crate::decoder_events::advisory(event) && !matches!(event, "ipv4.unknown_protocol" | "ipv6.unknown_next_header" | "unsupported.protocol" | "unsupported.ethertype" | "ethernet.unknown_ethertype" |
+                if !reassembled && !wire.ingress.truncated && !crate::decoder_events::advisory(event) &&
+                        !(event == "too_many_layers" && level.parent.is_some()) && !matches!(event, "ipv4.unknown_protocol" | "ipv6.unknown_next_header" | "unsupported.protocol" | "unsupported.ethertype" | "ethernet.unknown_ethertype" |
                         "unsupported.inner_ethertype" | "unsupported.ppp" | "ppp.unsup_proto" | "nsh.unsupported_version" | "nsh.unsupported_type" |
                         "nsh.reserved_type" | "nsh.unknown_payload" | "mpls.bad_label_router_alert" |
                         "mpls.bad_label_implicit_null" | "mpls.bad_label_reserved") {
@@ -2282,95 +2323,81 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 continue;
             }
         };
-        if let (Protocol::IpTunnel(proto), false) = (packet.proto, level.envelope) {
+        use crate::overlay::{Kind, Payload};
+        let payload = if level.envelope { None } else { overlay.probe(&packet, &teredo) };
+        let tunnel = match (packet.proto, payload) {
+            (Protocol::IpTunnel(proto), _) if !level.envelope =>
+                Some((None, if proto == 4 { 228 } else { 229 }, packet.payload)),
+            (_, Some(Payload::Tunnel(layer, link, data))) => Some((Some(layer), link, data)),
+            (_, Some(Payload::Unknown(kind))) => {
+                let name = match kind {
+                    Kind::Vxlan => { counts.vxlan += 1; "vxlan.unknown_payload_type" }
+                    Kind::Geneve => { counts.geneve += 1; "geneve.unknown_payload_type" }
+                    Kind::Teredo => "teredo.invalid_header",
+                };
+                ingress.overlay_error = Some(name);
+                counts.invalid += 1;
+                counts.events.increment(name);
+                None
+            }
+            (_, Some(Payload::Arp)) => { counts.geneve += 1; None }
+            _ => None,
+        };
+        if let Some((layer, link, data)) = tunnel {
+            // VXLAN and Geneve each charge a header. All children use one
+            // layer for the tunnel itself and at least one for the first
+            // decoder. A failed first decoder discards the child.
+            let header = layer.is_some_and(|layer| layer.kind != Kind::Teredo);
+            let can_decode = !header || remaining > 1;
+            if can_decode {
+                match layer.map(|layer| layer.kind) {
+                    Some(Kind::Vxlan) => counts.vxlan += 1,
+                    Some(Kind::Geneve) => counts.geneve += 1,
+                    _ => {}
+                }
+                remaining -= u8::from(header);
+            }
             if remaining <= 1 {
                 counts.link.too_many_layers += 1;
+                counts.invalid += u64::from(can_decode && level.parent.is_none());
                 counts.events.increment("too_many_layers");
-                if decode_rules { blocked_frame |= wire.inspect(Some("too_many_layers"), Some(&packet), early_rules(packet.context), alert_limit, &mut counts, output)?; }
+                if decode_rules {
+                    blocked_frame |= wire.inspect(Some("too_many_layers"), Some(&packet), early_rules(packet.context),
+                        alert_limit, &mut counts, output)?;
+                }
+            } else if remaining == 2 {
+                match link {
+                    1 => counts.ethernet += 1,
+                    228 => counts.ipv4 += 1,
+                    _ => counts.ipv6 += 1,
+                }
             } else {
                 remaining -= 1;
-                let kind = usize::from(packet.src.is_ipv6()) * 2 + usize::from(proto == 41);
-                counts.link.ip_tunnels[kind] += 1;
-                let mut context = packet.context;
-                if context.ip_depth == 0 {
-                    context.tunnel = Some((packet.src, packet.dst));
-                    context.ip_root_proto = proto;
+                counts.ethernet += u64::from(link == 1);
+                if let Protocol::IpTunnel(proto) = packet.proto {
+                    let kind = usize::from(packet.src.is_ipv6()) * 2 + usize::from(proto == 41);
+                    counts.link.ip_tunnels[kind] += 1;
+                } else if layer.is_some_and(|layer| layer.kind == Kind::Teredo) {
+                    counts.teredo += 1;
                 }
-                context.ip_depth += 1;
-                context.ipv6_parent = packet.src.is_ipv6();
-                layers.next = Some(Layer { data: Some(packet.payload.to_vec()),
-                    link: if proto == 4 { 228 } else { 229 }, parent: Some(context), ..Default::default() });
+                let mut context = packet.context.child(packet.src, packet.dst, packet.proto, layer);
+                tunnels.apply(&mut context, interface.map(|d| d.name.as_ref()), all_rules.routes.as_deref());
+                layers.next = Some(level.child(root_frame, data, link, context));
                 layers.outer.push(Layer { envelope: true, ..level });
                 continue;
             }
         }
-        let mut middle = None;
-        let mut arp_drop = false;
-        use crate::overlay::{Kind, Payload};
-        let payload = overlay.inner(&packet);
-        if let Some(Payload::Unknown(kind)) = payload {
-            let name = match kind {
-                Kind::Vxlan => { counts.vxlan += 1; "vxlan.unknown_payload_type" }
-                Kind::Geneve => { counts.geneve += 1; "geneve.unknown_payload_type" }
-                Kind::Teredo => "teredo.invalid_header",
-            };
-            ingress.overlay_error = Some(name);
-            counts.invalid += 1;
-            counts.events.increment(name);
-        }
-        if matches!(payload, Some(Payload::Arp)) { counts.geneve += 1; }
-        let nested = if let Some(Payload::Tunnel(layer, child_link, data)) = payload {
-            match layer.kind {
-                crate::overlay::Kind::Vxlan => counts.vxlan += 1,
-                crate::overlay::Kind::Geneve => counts.geneve += 1,
-                crate::overlay::Kind::Teredo => counts.teredo += 1,
-            }
-            counts.ethernet += u64::from(child_link == 1);
-            if let Ok((mut context, 0x0806, arp)) = crate::decode::link_layer(child_link, data) {
-                context.overlay = Some(layer);
-                context.tunnel = Some((packet.src, packet.dst));
-                let child = crate::decoder_events::Wire { ingress: Default::default(), link: child_link, frame: data, ..wire };
-                arp_drop = crate::arp::inspect(child, context, arp, early_rules(context),
-                    control.firewall.as_ref(), alert_limit, &mut counts, output)?;
-                blocked_frame |= arp_drop;
-            }
-            let child = Packet::decode_counted(child_link, data, false, max_layers, &mut counts.link);
-            child.ok().map(|mut ip| {
-                let root = Some((packet.src, packet.dst));
-                if ip.context.gre.is_some() {
-                    middle = Packet::gre_header(child_link, data).map(|mut gre| {
-                        gre.context.tunnel = root;
-                        gre.context.overlay = Some(layer);
-                        (gre, data, child_link, true)
-                    });
-                }
-                ip.context.tunnel = root;
-                ip.context.overlay = Some(layer);
-                (ip, data, child_link, true)
-            })
-        } else { teredo.inner(&packet).and_then(|data| {
-            let mut ip = match Packet::decode(229, data, false) {
-                Ok(ip) => ip,
-                Err("unsupported.protocol") => {
-                    // A valid IPv6 encapsulation can have no upper layer.
-                    counts.ipv6 += 1;
-                    counts.teredo += 1;
-                    return None
-                }
-                Err(_) => return None,
-            };
-            ip.context = packet.context.without_vlan();
-            ip.context.overlay = Some(crate::overlay::Layer { kind: Kind::Teredo, vni: 0, ports: packet.ports });
-            ip.context.tunnel = Some((packet.src, packet.dst));
-            Some((ip, data, 229, true))
-        }) };
+        let overlay_level = packet.context.overlay.is_some();
         let outer = if !reassembled && packet.context.gre.is_some() {
-            Packet::gre_header(link, frame).map(|ip| (ip, frame, link, false))
+            Packet::gre_header(link, frame).map(|mut ip| {
+                if let Some(ctx) = level.parent { ip.context.inherit(ctx); }
+                (ip, frame, link, overlay_level)
+            })
         } else { None };
         let carrier = packet;
-        let mut overlay_child = false;
-        let mut child_reject = None;
-        let mut children = nested.into_iter().chain(middle).chain(outer);
+        let udp_carrier = level.envelope && packet.proto == Protocol::Udp;
+        let carrier_drop = blocked_frame && ips && udp_carrier;
+        let mut children = outer.into_iter();
         let mut processed = false;
         loop {
             // FlowWorkerProcessLocalFlows runs after packet logging,
@@ -2391,12 +2418,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 layer
             } else {
                 processed = true;
-                (carrier, frame, link, false)
+                (carrier, frame, link, overlay_level)
             };
-            if ips && inner && !blocked_frame { overlay_child = true; }
             // A child can be a rebuilt datagram, GRE payload or a packet
             // carried over UDP. Only the root contributes an IPS verdict.
             let child = reassembled || inner || packet.context.gre.is_some();
+            packet.context.carrier = level.envelope || matches!(packet.proto, Protocol::IpTunnel(_));
             // Decapsulation and reassembly create separate packets. Only
             // the captured frame inherits the device's checksum override.
             packet.ignore_checksum = ignore_checksum && !reassembled && packet.context.tunnel.is_none();
@@ -2415,8 +2442,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             }
             // Reserve a separate flow ID for a child created on the same frame.
             let frame_number = (counts.packets - 1).wrapping_mul(stride).wrapping_add(owner + 1);
-            let layer_number = frame_number | (u64::from(packet.context.ip_depth) << 44);
-            let flow_number = if inner { layer_number | (1 << 51) } else { layer_number };
+            let flow_number = frame_number | (u64::from(packet.context.recursion()) << 44);
             let wire = crate::decoder_events::Wire {
                 ingress: if inner || reassembled {
                     crate::decoder_events::Ingress { timestamp_carry: ingress.timestamp_carry, ..Default::default() }
@@ -2517,7 +2543,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let firewall = control.firewall.as_ref();
             let mut pre_stream = None;
             let mut early_drop = None;
-            let mut addresses = if ethernet { crate::flow::macs::Observation::from_frame(link, frame) } else { None };
+            let mut addresses = if ethernet && !reassembled {
+                crate::flow::macs::Observation::from_frame(link, frame)
+            } else { None };
             let mut tracked = admitted.then(|| flows.track_filtered(&packet, time, flow_number, frame.len(), addresses.as_mut(), |flow, reverse| {
                 pre_stream = firewall.and_then(|fw| fw.before_stream(flow, &packet, reverse));
                 if pre_stream_rules && packet.proto == Protocol::Tcp && flow.action != Some(Action::Pass) {
@@ -2551,10 +2579,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
             }
             if let Some((flow, reverse)) = &tracked { output.tracked(flow, *reverse, wire)?; }
-            if inner || packet.context.ip_depth != 0 {
-                if inner && packet.context.overlay.is_some_and(|layer| layer.kind == Kind::Teredo) {
-                    counts.teredo += 1;
-                }
+            if packet.context.tunnel_depth != 0 {
                 if let Some((flow, _)) = &mut tracked { flow.last_packet = counts.packets; }
             }
             if packet.proto == Protocol::Icmp {
@@ -2607,6 +2632,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             }
             if let Some((flow, reverse)) = &mut tracked {
                 flow.link = link;
+                // Defrag preserves the recorded link type and packet bytes,
+                // but the resulting packet has no decoded Ethernet header.
                 output.packet_data(&packet, wire, *reverse)?;
                 flow.session.reused = reused;
                 let previous_gaps = (flow.gap, flow.gap_count);
@@ -2931,8 +2958,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let selected = if passed { crate::rules::Selection::from(&[][..]) } else { selected };
                 let rules = selected.rules;
                 let firewall = firewall.filter(|_| !passed);
-                let probe = packet.proto != Protocol::Udp || udp_ports.possible(flow.ports);
-                let candidate = if valid_transport && packet.proto == Protocol::Udp {
+                let probe = !udp_carrier && (packet.proto != Protocol::Udp || udp_ports.possible(flow.ports));
+                let candidate = if !udp_carrier && valid_transport && packet.proto == Protocol::Udp {
                     datagram.select(flow, packet.payload, probe)
                 } else { None };
                 let mut parsed_datagram = None;
@@ -2988,11 +3015,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                     }
                 }
+                if udp_carrier {
+                    if !carrier_drop { flow.firewall.skipped_udp_probe = false; }
+                    else if flow.packets.iter().sum::<u64>() == 1 { flow.firewall.skipped_udp_probe = true; }
+                    if let Some(action) = child_reject { flow.packet_reject = Some(action); }
+                }
                 if let Some(fw) = firewall {
-                    if arp_drop && !inner {
+                    if carrier_drop {
                         // The child already decided the frame. The carrier
                         // still reaches the packet rules without a UDP probe.
-                        if flow.packets.iter().sum::<u64>() == 1 { flow.firewall.skipped_udp_probe = true; }
                         flow.firewall.filter = crate::firewall::Filter::Carrier;
                         if !fw.packet(flow, &packet, *reverse, Some(&wire), &mut counts, output)? {
                             output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
@@ -3279,7 +3310,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         inspected = crate::stream::inspect(flow, segment, &replay, selected, &mut counts, output, &mut alerts)?;
                     }
                 }
-                if valid_transport && !flow.skip_payload && packet.proto == Protocol::Udp {
+                if !udp_carrier && valid_transport && !flow.skip_payload && packet.proto == Protocol::Udp {
                     selected.match_transaction_payload(flow, usize::from(*reverse), packet.payload);
                 }
                 let mut parser_error = None;
@@ -3288,7 +3319,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let mut blocked_message = false;
                 // Test the packet protocol, not the flow's. An ICMP
                 // error can be associated with a UDP or TCP flow.
-                let udp = valid_transport && packet.proto == Protocol::Udp;
+                let udp = !udp_carrier && valid_transport && packet.proto == Protocol::Udp;
                 let transport = usize::from(packet.proto == Protocol::Tcp);
                 let nfs = nfs[transport].as_ref();
                 let enip = enip[transport].as_ref();
@@ -3949,8 +3980,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 // UDP registers the first probe result even if the reply
                 // later identifies a protocol. TCP waits for probe exhaustion.
-                if packet.proto == Protocol::Udp && flow.packets.iter().sum::<u64>() == 1 &&
-                        flow.detection.name().is_none() {
+                if packet.proto == Protocol::Udp && !flow.firewall.skipped_udp_probe &&
+                        flow.packets.iter().sum::<u64>() == 1 && flow.detection.name().is_none() {
                     counts.failed_udp += 1;
                 } else if packet.proto == Protocol::Tcp {
                     flow.detection.account_tcp(&mut counts);
@@ -4082,7 +4113,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let raw = tracked.as_ref().filter(|_| inspected).and_then(|(f, _)| f.raw.as_deref());
             let empty = packet.payload.is_empty();
             let stream_data = raw.is_some_and(|s| s.delivered);
-            let inspection = if stream_drop || (empty && !stream_data) {
+            let inspection = if packet.context.carrier || stream_drop || (empty && !stream_data) {
                 crate::rules::PacketInspection::Headers
             } else if inspected && !empty {
                 crate::rules::PacketInspection::AfterStream { ips }
@@ -4413,7 +4444,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     reason = flow.firewall.td_drop_reason.or(reason);
                 }
                 if !stream_drop && !tracked.as_ref().is_some_and(|(flow, _)| flow.firewall.td_drop_reason.is_some()) {
-                    if reason == Some("threshold detection_filter") {
+                    if packet.context.recursion() > 0 {
+                        counts.tunnel_filter_drops += 1;
+                    } else if reason == Some("threshold detection_filter") {
                         counts.rate_drops += 1;
                     } else {
                         counts.rule_drops += 1;
@@ -4551,25 +4584,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     crate::stream::segments::prune(flow, usize::from(*reverse), &replay);
                 }
             }
-            if overlay_child && inner {
+            if ips && inner && !udp_carrier {
                 child_reject = tracked.as_ref().and_then(|(flow, _)| flow.packet_reject);
             }
             // Early exits and packets that changed storage class still
             // go through the table's normal settle step on the next lookup.
             if tracked.is_some_and(|(flow, _)| flow.stays_cached()) {
                 flows.finish_cached();
-            }
-        }
-        // The outer UDP packet inherits the final disposition of its child.
-        // This includes a drop on an established inner flow, which can exit
-        // early without inspecting the rules again.
-        if overlay_child && blocked_frame {
-            if let Some((flow, reverse)) = flows.carrier(&carrier) {
-                flow.packet_reject = child_reject;
-                output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
-                    time, number: counts.packets, packet: &carrier, tracked: Some((flow, reverse)),
-                    rule: None, first: true, tx: None, reason: Some("tunnel packet drop"),
-                })?;
             }
         }
         }

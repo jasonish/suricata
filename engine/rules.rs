@@ -5295,6 +5295,10 @@ impl Rule {
     fn packet_tests<const BEFORE_PARSE: bool>(&self, p: &Packet, tracked: Option<(&crate::flow::Flow, bool)>,
                    dns: Option<&crate::dns::Message>, slots: &mut ByteValues,
                    context: Option<PacketContext<'_>>) -> bool {
+        // A tunnel carrier still has a length and a header. Its payload
+        // belongs to the decoded child, including with no prefilter.
+        if p.context.carrier && (self.inspects_packet_payload() ||
+                self.conditions.iter().any(|c| matches!(c, Condition::Rpc(_)))) { return false }
         // A packet has no implicit current transaction. Do not fall
         // back to the last transaction inspected on this worker.
         if self.config >= config::PostMatch::Transaction && tracked.is_none() { return false }

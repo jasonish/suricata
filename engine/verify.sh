@@ -190,6 +190,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_ftp_workers.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_host_policies.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_fragment_policy.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_overlays.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_fragment_counts.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_fragment_limits.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_yaml.py "$reference/src/suricata" target/debug/suricata

@@ -164,12 +164,8 @@ impl Flow {
             // encapsulating wire packet is no longer the event source.
             event["pkt_src"] = json!("stream (flow timeout)");
             event["timestamp"] = json!(self.timeout_timestamp());
-        } else if self.context.overlay.is_some() {
-            overlay_metadata(&mut event, self.context, number.filter(|_| rule.is_some()), compress);
-        } else if self.context.gre.is_some() {
-            gre_metadata(&mut event, self.context, number.filter(|_| rule.is_some()), compress);
-        } else if self.context.ip_depth != 0 && number.is_some() {
-            ip_tunnel_metadata(&mut event, self.context, number.filter(|_| rule.is_some()), reverse, compress);
+        } else if self.context.recursion() != 0 {
+            tunnel_metadata(&mut event, self.context, number.filter(|_| rule.is_some()), reverse, compress);
         } else if let Some(number) = number {
             event["pcap_cnt"] = json!(number);
             event["pkt_src"] = json!("wire/pcap");
@@ -381,38 +377,28 @@ fn fragment_source(event: &mut Value, number: u64, ipv6: bool, alert: bool) {
     }
 }
 
-fn ip_tunnel_metadata(event: &mut Value, context: crate::decode::Context, number: Option<u64>, reverse: bool, compress: bool) {
-    event["pkt_src"] = json!(if context.ipv6_parent { "ipv6 tunnel" } else { "ipv4 tunnel" });
+fn tunnel_metadata(event: &mut Value, context: crate::decode::Context, number: Option<u64>, reverse: bool, compress: bool) {
+    let source = if context.gre.is_some() { "gre tunnel" }
+        else if let Some(v6) = context.ip_parent_v6 { if v6 { "ipv6 tunnel" } else { "ipv4 tunnel" } }
+        else if let Some(layer) = context.overlay { layer.kind.source() }
+        else { return };
+    event["pkt_src"] = json!(source);
     event.as_object_mut().unwrap().remove("pcap_cnt");
-    if let (Some((src, dst)), Some(number)) = (context.tunnel, number) {
-        let (src, dst) = if reverse { (dst, src) } else { (src, dst) };
-        event["tunnel"] = json!({"src_ip":format_ip(src, compress), "dest_ip":format_ip(dst, compress),
-            "src_port":0, "dest_port":0, "proto":Protocol::IpTunnel(context.ip_root_proto).name(),
-            "depth":context.ip_depth, "pcap_cnt":number, "pkt_src":"wire/pcap"});
-    }
+    let (Some((src, dst)), Some(number)) = (context.tunnel, number) else { return };
+    let (src, dst) = if reverse && matches!(context.root_proto, 4 | 41) { (dst, src) } else { (src, dst) };
+    let (proto, ports) = match context.root_proto {
+        4 | 41 => (Protocol::IpTunnel(context.root_proto).name(), [0, 0]),
+        47 => ("GRE", [0, 0]),
+        _ => ("UDP", context.overlay.map_or([0, 0], |layer| layer.ports)),
+    };
+    event["tunnel"] = json!({"src_ip":format_ip(src, compress), "dest_ip":format_ip(dst, compress),
+        "src_port":ports[0], "dest_port":ports[1], "proto":proto, "depth":context.recursion(),
+        "pcap_cnt":number, "pkt_src":"wire/pcap"});
 }
 
 fn flow_macs(flow: &Flow, dir: usize) -> Value {
     let addresses = |i| flow.mac_addresses(i).map(|a| mac(a)).collect::<Vec<_>>();
     json!({"src_macs":addresses(dir), "dest_macs":addresses(1 - dir)})
-}
-
-fn gre_metadata(event: &mut Value, context: crate::decode::Context, number: Option<u64>, compress: bool) {
-    event["pkt_src"] = json!("gre tunnel");
-    if let (Some(number), Some((src, dst))) = (number, context.tunnel) {
-        event["tunnel"] = json!({"src_ip":format_ip(src, compress), "dest_ip":format_ip(dst, compress),
-            "src_port":0, "dest_port":0, "proto":"GRE", "depth":1, "pcap_cnt":number, "pkt_src":"wire/pcap"});
-    }
-}
-
-fn overlay_metadata(event: &mut Value, context: crate::decode::Context, number: Option<u64>, compress: bool) {
-    let (Some(layer), Some((src, dst))) = (context.overlay, context.tunnel) else { return };
-    event["pkt_src"] = json!(if context.gre.is_some() { "gre tunnel" } else { layer.kind.source() });
-    if let Some(number) = number {
-        event["tunnel"] = json!({"src_ip":format_ip(src, compress), "dest_ip":format_ip(dst, compress),
-            "src_port":layer.ports[0], "dest_port":layer.ports[1], "proto":"UDP",
-            "depth":if context.gre.is_some() { 2 } else { 1 }, "pcap_cnt":number, "pkt_src":"wire/pcap"});
-    }
 }
 
 fn mac(bytes: &[u8]) -> String {
@@ -1205,7 +1191,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             if let Some(state) = flow.dns.as_ref().filter(|s| flow.transactions > 0 || s.detect_only) {
                 event["app_proto"] = json!(state.kind.name());
             }
-            if flow.proto == Protocol::Udp && flow.transactions == 0 {
+            if flow.proto == Protocol::Udp && flow.transactions == 0 && !flow.firewall.skipped_udp_probe {
                 event["app_proto"] = json!("failed");
             }
             if flow.tftp { event["app_proto"] = json!("tftp"); }
@@ -2006,7 +1992,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let mut event = json!({"event_type":"drop", "timestamp":capture_time(wire.time, wire.ingress.timestamp_carry),
             "pkt_src":"wire/pcap", "drop":{"reason":reason}});
         if context.gre.is_some() { event["pkt_src"] = json!("gre tunnel"); }
-        else if context.overlay.is_some() { overlay_metadata(&mut event, context, None, self.compress_ipv6); }
+        else if context.overlay.is_some() { tunnel_metadata(&mut event, context, None, false, self.compress_ipv6); }
         else { event["pcap_cnt"] = json!(wire.number); }
         if context.gre.is_none() && !context.vlan().is_empty() { event["vlan"] = json!(context.vlan()); }
         if let Some(rule) = rule.filter(|_| self.drop_alerts) {
@@ -2428,10 +2414,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if !(if item.rule.is_some() { self.alerts } else { self.arp }) { return Ok(()) }
         let wire = item.wire;
         let mut event = json!({"timestamp": capture_time(wire.time, wire.ingress.timestamp_carry), "pkt_src": "wire/pcap"});
-        if item.context.overlay.is_some() {
-            overlay_metadata(&mut event, item.context, item.rule.map(|_| wire.number), self.compress_ipv6);
-        } else if item.context.gre.is_some() {
-            gre_metadata(&mut event, item.context, item.rule.map(|_| wire.number), self.compress_ipv6);
+        if item.context.recursion() != 0 {
+            tunnel_metadata(&mut event, item.context, item.rule.map(|_| wire.number), false, self.compress_ipv6);
         } else {
             event["pcap_cnt"] = json!(wire.number);
         }
@@ -3296,7 +3280,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 if context.gre.is_some() || context.overlay.is_some() {
                     event.as_object_mut().unwrap().remove("pcap_cnt");
                     if context.gre.is_some() { event["pkt_src"] = json!("gre tunnel"); }
-                    else { overlay_metadata(&mut event, context, None, self.compress_ipv6); }
+                    else { tunnel_metadata(&mut event, context, None, false, self.compress_ipv6); }
                 }
                 self.ethernet_fields(&mut event, tx.flow, direction);
                 if let Some(seed) = self.community_seed {
@@ -3317,6 +3301,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let mut event = if let Some((flow, reverse)) = tracked {
             let mut event = flow.event("alert", self.compress_ipv6);
             self.community(&mut event, flow);
+            if reassembled { event.as_object_mut().unwrap().remove("ether"); }
             // A server-first pickup keeps its original counters for
             // the alert on the first unacknowledged segment.
             let reverse = reverse && !pickup;
@@ -3350,20 +3335,25 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             packet_tuple(&mut event, p, self.compress_ipv6);
         }
         if tracked.is_none() && !p.context.vlan().is_empty() { event["vlan"] = json!(p.context.vlan()); }
+        if self.ethernet && tracked.is_none() && link == 1 && frame.len() >= 14 && matches!(p.proto, Protocol::Fragment(_)) {
+            event["ether"] = json!({"src_mac":mac(&frame[6..12]), "dest_mac":mac(&frame[..6]),
+                "ether_type":word(&frame[12..])});
+        }
         if self.packet {
             packet_info(&mut event, link, frame);
         }
         if p.context.overlay.is_some() {
-            overlay_metadata(&mut event, p.context, Some(number), self.compress_ipv6);
+            tunnel_metadata(&mut event, p.context, Some(number), false, self.compress_ipv6);
+            if reassembled { event["pkt_src"] = json!("defrag"); }
             if self.packet { event["packet_info"] = json!({"linktype":12,"linktype_name":"RAW"}); }
         } else if let Some(gre) = p.context.gre {
-            gre_metadata(&mut event, p.context, Some(number), self.compress_ipv6);
+            tunnel_metadata(&mut event, p.context, Some(number), false, self.compress_ipv6);
             if reassembled { event["pkt_src"] = json!("defrag"); }
             if self.packet && gre.link != 1 {
                 event["packet_info"] = json!({"linktype":12, "linktype_name":"RAW"});
             }
-        } else if p.context.ip_depth != 0 {
-            ip_tunnel_metadata(&mut event, p.context, Some(number), false, self.compress_ipv6);
+        } else if p.context.tunnel_depth != 0 {
+            tunnel_metadata(&mut event, p.context, Some(number), false, self.compress_ipv6);
             if self.packet { event["packet_info"] = json!({"linktype":12,"linktype_name":"RAW"}); }
             if reassembled { event["pkt_src"] = json!("defrag"); }
         } else if reassembled {
@@ -3642,8 +3632,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             } else { "gre tunnel" });
         } else if p.context.overlay.is_some() {
             event.as_object_mut().unwrap().remove("pcap_cnt");
-            overlay_metadata(&mut event, p.context, None, self.compress_ipv6);
-        } else if p.context.ip_depth != 0 { ip_tunnel_metadata(&mut event, p.context, None, false, self.compress_ipv6); }
+            tunnel_metadata(&mut event, p.context, None, false, self.compress_ipv6);
+        } else if p.context.tunnel_depth != 0 { tunnel_metadata(&mut event, p.context, None, false, self.compress_ipv6); }
         if let Some((flow, reverse)) = drop.tracked {
             flow.add_vars(&mut event);
             event["flow_id"] = json!(flow.public_id);
