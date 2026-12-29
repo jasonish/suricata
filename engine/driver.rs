@@ -1098,7 +1098,11 @@ impl ReplayClock {
     }
 
     fn timestamp(&self) -> Option<PacketTime> {
-        let now = self.current?;
+        self.timestamp_at(self.current)
+    }
+
+    fn timestamp_at(&self, stamp: Option<PacketTime>) -> Option<PacketTime> {
+        let now = stamp?;
         let current = self.ordered.as_ref().map_or(now, |state| state.timestamp(now, std::time::Instant::now()));
         // The all-zero timestamp marks an unset packet clock. Reuse
         // the last sampled minimum for synthetic output only. Wire
@@ -1178,7 +1182,7 @@ fn drain_timeouts(mut next: impl FnMut() -> io::Result<Option<Flow>>, cursor: Op
         if let Some(number) = cursor { flow.last_packet = number; }
         expired += 1;
         pending += u64::from(!flow.recycle);
-        finish(flow, clock, replay, control.firewall.as_ref(), &mut control.hosts, &control.rules, counts, output)?;
+        finish(flow, clock.timestamp(), replay, control.firewall.as_ref(), &mut control.hosts, &control.rules, counts, output)?;
     }
     // The next packet may reuse an expired tuple and its public ID.
     if expired > 0 { counts.retired.sweep(expired, pending); }
@@ -1187,13 +1191,13 @@ fn drain_timeouts(mut next: impl FnMut() -> io::Result<Option<Flow>>, cursor: Op
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option<&crate::firewall::Firewall>, hosts: &mut crate::hostbits::Table, compiled: &crate::rules::Compiled, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewall: Option<&crate::firewall::Firewall>, hosts: &mut crate::hostbits::Table, compiled: &crate::rules::Compiled, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     flow.clear_config();
     flow.payload_matches = None;
     counts.retired.start(&flow, counts.ips);
     if let Some(history) = &mut flow.payloads { history.retire(); }
     flow.app_alerts = Default::default();
-    let stamp = clock.timestamp().unwrap_or(PacketTime { time: flow.end, carry: flow.end_carry });
+    let stamp = timestamp.unwrap_or(PacketTime { time: flow.end, carry: flow.end_carry });
     flow.timeout_time = stamp.time;
     flow.timeout_carry = stamp.carry;
     if let Some(name) = flow.first_interface.take() { flow.interface = Some(name); }
@@ -2136,6 +2140,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             }
         }
         let before_pre_flow = clock.current;
+        let before_lookup = if clock.first_in_file { None } else { before_pre_flow };
         if !live && !worker { clock.observe(PacketTime { time, carry: ingress.timestamp_carry }); }
         counts.packets += 1;
         received += 1;
@@ -2458,7 +2463,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 for _ in 0..2 {
                     let Some(mut flow) = flows.local_timeout() else { break };
                     if single { flow.last_packet = counts.packets; }
-                    finish(flow, &clock, &replay, control.firewall.as_ref(), &mut control.hosts, all_rules, &mut counts, output)?;
+                    finish(flow, clock.timestamp(), &replay, control.firewall.as_ref(), &mut control.hosts, all_rules, &mut counts, output)?;
                 }
             }
             // The common single-packet path needs no iterator slot
@@ -2598,7 +2603,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let admitted = admission.is_ok();
             if let Ok(Some(evicted)) = admission {
                 counts.flow_forced += 1;
-                finish(evicted, &clock, &replay, control.firewall.as_ref(), &mut control.hosts, all_rules, &mut counts, output)?;
+                // FlowGetUsedFlow logs the victim during lookup, before
+                // the single packet thread publishes this frame's time.
+                // Queued workers receive an independent shared clock.
+                let stamp = if single && !live && !worker {
+                    clock.timestamp_at(before_lookup.or(clock.current))
+                } else {
+                    clock.timestamp()
+                };
+                finish(evicted, stamp, &replay, control.firewall.as_ref(), &mut control.hosts, all_rules, &mut counts, output)?;
             }
             let mut reject = None;
             if !admitted {
@@ -4813,7 +4826,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     if let Source::Plugin(source) = &mut capture { source.shutdown()?; }
     while let Some(mut flow) = flows.local_timeout() {
         if single { flow.last_packet = counts.packets; }
-        finish(flow, &clock, &replay, control.firewall.as_ref(), &mut control.hosts, &control.rules, &mut counts, output)?;
+        finish(flow, clock.timestamp(), &replay, control.firewall.as_ref(), &mut control.hosts, &control.rules, &mut counts, output)?;
     }
     counts.reports = control.reports.clone();
     counts.last_reload = control.last_reload;
@@ -4858,7 +4871,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             }
         }
         if single { flow.last_packet = counts.packets; }
-        finish(flow, &clock, &replay, control.firewall.as_ref(), &mut control.hosts, rules, &mut counts, output)?;
+        finish(flow, clock.timestamp(), &replay, control.firewall.as_ref(), &mut control.hosts, rules, &mut counts, output)?;
     }
     if single { output.shutdown_cursor(None)?; }
     // Preserve the last flow-table allocation and high-water mark, but

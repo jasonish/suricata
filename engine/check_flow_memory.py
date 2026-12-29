@@ -1,4 +1,5 @@
 """Compare packet decisions at the flow cap against the Suricata 9 release."""
+from datetime import datetime, timedelta, timezone
 import json
 from itertools import zip_longest
 from pathlib import Path
@@ -185,8 +186,9 @@ def pool_replay(binary, base, name, rows, target, slots):
     selected = {k: flow[k] for k in ("total", "active", "end", "memcap", "memuse", "get_used", "get_used_failed",
                                      "get_used_eval", "get_used_eval_busy", "get_used_eval_reject",
                                      "emerg_mode_entered", "emerg_mode_over")}
-    selected["forced"] = [e["src_port"] - 10000 for e in records
-                          if e["event_type"] == "flow" and e["flow"]["reason"] == "forced"]
+    forced = [e for e in records if e["event_type"] == "flow" and e["flow"]["reason"] == "forced"]
+    selected["forced"] = [e["src_port"] - 10000 for e in forced]
+    selected["forced_times"] = [(e["timestamp"], e["flow"]["end"]) for e in forced]
     if target:
         selected["spare"] = flow["spare"]
         selected["rows_per_sec"] = flow["mgr"]["rows_per_sec"]
@@ -236,6 +238,12 @@ outputs:
         b = pool_replay(rust, base, "rust", rows, 0, 4)
         assert a["active"] == len(forced) and a["end"]["state"]["new"] == 4, (base, a)
         assert a["forced"] == forced and a["get_used_failed"] == 5 - len(forced), (base, a)
+        # A victim keeps its own last packet time. Lookup logs it on
+        # the previous packet clock, including across the 3-second jump.
+        start = datetime.fromtimestamp(100, timezone.utc)
+        for i, (port, (stamp, end)) in enumerate(zip(forced, a["forced_times"], strict=True)):
+            assert datetime.fromisoformat(stamp) == start + timedelta(seconds=3 if i else 0, microseconds=i + 3)
+            assert datetime.fromisoformat(end) == start + timedelta(microseconds=port - 1)
         assert a == b, (base, a, b)
     print("Matched six spare pool sizes and three forced flow admission cases")
 

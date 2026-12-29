@@ -60,7 +60,7 @@ surveys retain the full differences.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 61 cases in
+`engine/verify.sh --compare` first replays the 63 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -116,7 +116,10 @@ configuration, rules, capture and case options. Event hashes cover the
 full non-stats record multiset, generated flow and parent ID relationships
 and per-flow order using `audit_records.py`. The survey projection in
 `audit_variation.py` removes the variable component of synthetic clocks
-while retaining timezone and precision. Ordinary packet times, alerts,
+while retaining timezone and precision. The fixed suite also preserves
+the exact timestamp of each forced eviction because the lookup itself
+logs the victim. Two captures check the first eviction across a gap
+and the following evictions within that second. Ordinary packet times, alerts,
 verdicts and transaction contents remain exact. Counter hashes cover
 decoder packet and byte totals, alert count, application and IPS trees
 when stats are enabled. The tunnel fixture has no stats logger.

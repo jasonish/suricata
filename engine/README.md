@@ -750,6 +750,10 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   samples live charges, taking the larger percentage of flow and stream
   usage across workers. Workers acquire spares in batches of up to 100.
   Preallocation is limited to the capacity left after the hash.
+  When a lookup forces reuse during single-threaded replay, the log
+  timestamp comes from the preceding packet. The victim's flow end
+  still records its own last packet. The admission tests compare both
+  fields, including microseconds on either side of a capture gap.
 - `flow/compact.rs` keeps plain IPv4 UDP records and IPv4 TCP sessions
   without payload in a separate hash table. The two IPv4 addresses,
   ports and protocol occupy two words for the table's randomized hash.

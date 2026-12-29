@@ -15,6 +15,7 @@ from check_app_protocol import web
 from check_application_actions import CONFIG as VERDICT_CONFIG
 from check_detection_sessions import udp_capture, udp_profiles, udp_rules
 from check_exceptions import SETTINGS as ERROR_CONFIG
+from check_flow_memory import pool_capture
 from check_fragment_limits import spaced as spaced_fragments
 from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
@@ -339,6 +340,25 @@ firewall:
                 "--set", "app-layer.protocols.ftp.enabled=yes",
             ]
 
+    # The fifth tuple forces immediate reuse across a three-second
+    # capture gap. The timestamp on the victim belongs to packet four.
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [flow,stats]
+""")
+    (root / "test.rules").write_text("")
+    for rows, count in ((2, 5), (4, 7)):
+        pool_capture(root / "test.pcap", [(i, 0 if i <= 4 else 3) for i in range(1, count + 1)])
+        yield f"flow-eviction-clock-{rows}", [
+            "--no-random", "--disable-detection", "-k", "none",
+            "--set", f"flow.hash-size={rows}", "--set", "flow.prealloc=0",
+            "--set", f"flow.memcap={64 * rows + 296 * 4}",
+        ]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
@@ -374,7 +394,17 @@ def canonical(value):
 def outcome(eve):
     # Retain the synthetic clock's timezone and precision. Capture times,
     # flow lifetimes, transaction times and packet numbers stay exact.
-    info = summarize(eve, lambda path, event: project(event, path.parent))
+    def normalize(path, event):
+        # Forced recycling happens synchronously in the lookup path.
+        # Its packet clock is observable even though flow logs from
+        # asynchronous shutdown normally have variable timestamps.
+        forced = event["event_type"] == "flow" and event.get("flow", {}).get("reason") == "forced"
+        stamp = event.get("timestamp")
+        project(event, path.parent)
+        if forced and stamp is not None:
+            event["timestamp"] = stamp
+
+    info = summarize(eve, normalize)
     kinds, links, order = info
     if not kinds:
         raise ValueError(f"no non-stats events in {eve}")
@@ -398,7 +428,7 @@ def replay(binary, root, options, label):
     output = root / label
     output.mkdir()
     default_mode = [] if "--runmode" in options else ["--runmode", "single"]
-    rules = [] if "--firewall-rules-exclusive" in options else ["-S", "test.rules"]
+    rules = [] if "--disable-detection" in options or "--firewall-rules-exclusive" in options else ["-S", "test.rules"]
     argv = [binary.resolve(), *default_mode, "-c", "test.yaml", "-r", "test.pcap",
             *rules, "-l", output, *options]
     proc = subprocess.run(argv, cwd=root, capture_output=True, timeout=30,

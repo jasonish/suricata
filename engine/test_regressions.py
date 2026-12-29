@@ -53,6 +53,9 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(expected, observe(dict(alert, flow_id=7, parent_id=8),
                              dict(flow, flow_id=7, timestamp="2026-01-01T00:01:01.000000+0000"),
                              dict(stats, stats={"uptime": 9, "detect": {"alert": 1}})))
+            forced = dict(flow, flow={"reason": "forced"})
+            later = dict(forced, timestamp="2026-01-01T00:01:01.000000+0000")
+            self.assertNotEqual(observe(forced)["events"], observe(later)["events"])
             self.assertNotEqual(expected["links"], observe(dict(alert, flow_id=3), flow, stats)["links"])
             self.assertNotEqual(expected["events"], observe(dict(alert, pcap_cnt=2), flow, stats)["events"])
             self.assertNotEqual(expected["order"], observe(flow, alert, stats)["order"])
