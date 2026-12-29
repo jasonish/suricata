@@ -1315,6 +1315,48 @@
       "links": "89dabd1493f94a7146fda1946bda7c6edd2719616df70134e1673ec37b47347e",
       "order": "972d0c2eeb215f85038cab345dd6d3eaa469d3b3d4b1be5650d2cbe330de2d1d"
     },
+    "smb-async-disabled": {
+      "counters": "3a452b3a0cfd83dcf4b476ae2a61d346cb2657809fd7b1be1173e35cca56557f",
+      "counts": {
+        "flow": 1
+      },
+      "events": "d00ae64f9a6284a4b991d521e5ab66fcf9892e9daa9ffc3ff11d463059fc2706",
+      "inputs": "3e19e58fb3c7837f24e5bd8db80672853671f1ad1111353fbb42c16f6600c548",
+      "links": "1140cad7d76d134898b5e7b04121c43c1044537f7bf840306983c21635f7ee2e",
+      "order": "a255a1fec37f9e8f21c2e92a73552bf9c34eff5b18ea983683ce82c436d28ae5"
+    },
+    "smb-async-disabled-inline": {
+      "counters": "dfbb378eea2ea8eb45af1b9ebf30734196eb1ba5bca194ee9376f005ba522ffe",
+      "counts": {
+        "flow": 1
+      },
+      "events": "d00ae64f9a6284a4b991d521e5ab66fcf9892e9daa9ffc3ff11d463059fc2706",
+      "inputs": "c8a8350082c5bde7de042c2144f876678285578ebe6413d728f4b749ccd9d6b5",
+      "links": "1140cad7d76d134898b5e7b04121c43c1044537f7bf840306983c21635f7ee2e",
+      "order": "a255a1fec37f9e8f21c2e92a73552bf9c34eff5b18ea983683ce82c436d28ae5"
+    },
+    "smb-async-inspect": {
+      "counters": "0be15f835f442f0d5908f84e20f2bcf97f36962fc38a088635afdf9ccfbe39a7",
+      "counts": {
+        "alert": 1,
+        "flow": 1
+      },
+      "events": "625c0a56ca7d72014fd104b81c56fb29a437d69ff6e429cae4c881bec09a6aee",
+      "inputs": "fe992753070271c1220f2c712169d08e1ac800e8b93a80d0e1954233d7bde7b1",
+      "links": "96b60a053f34782f79523be7f62307c38f309123cace29de125f35e60aecef8b",
+      "order": "68dd38c5f760391f9f6dc6b76e2d797315cefa3371caad8eb3b950d07a35829a"
+    },
+    "smb-async-inspect-inline": {
+      "counters": "1c2c20042357c7eda1486a8a40874a977a0a22557ba28b9cc091cf42fe5d153b",
+      "counts": {
+        "alert": 2,
+        "flow": 1
+      },
+      "events": "a43a9e7c497848251575f3d31a8d326318777d3a5a45ada76b24253474a96bf5",
+      "inputs": "b81663b182555e7782a25f066b1e24c6fa6f8baca5487ebb194e8c6b5580a105",
+      "links": "d25bb2e5b803ae04eebacbee38155d1d340a04bd203df26e5e76e24d7e109488",
+      "order": "672b9c0c1873c626e57967b53120fa9bbd2b6ece8ca152cf3882448a7d236df1"
+    },
     "smb-frame-eof": {
       "counts": {
         "alert": 522,

@@ -621,6 +621,16 @@ outputs:
         yield f"notify-family-{name}", options
         yield f"notify-family-{name}-inline", [*options, "--simulate-ips"]
 
+    # A one-sided SMB sender can complete identification with no
+    # response, detection pass or outstanding work for the EOF packet.
+    shutil.copyfile(tests / "bug-8629-async-oneside/input.pcap", root / "test.pcap")
+    (root / "test.rules").write_text("alert tcp any any -> any any (app-layer-protocol:smb; sid:1;)\n")
+    for name, detection in (("inspect", []), ("disabled", ["--disable-detection"])):
+        options = ["-k", "none", "--no-random", "--set", "stream.async-oneside=true",
+                   "--set", "app-layer.protocols.smb.max-tx=3", *detection]
+        yield "smb-async-" + name, options
+        yield "smb-async-" + name + "-inline", [*options, "--simulate-ips"]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

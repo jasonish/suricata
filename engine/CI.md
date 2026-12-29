@@ -124,7 +124,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 117 cases in
+then replays the 121 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -175,6 +175,8 @@ Ten packet notification cases cover TCP and UDP detection without
 a parser, a TLS reset and both modes of an HTTP WebSocket upgrade.
 Six more check exact and family protocol matches for DNS, SMB and
 a split TCP LLMNR response in passive and inline modes.
+Four one-sided SMB runs compare detection on and off in both modes.
+All 45 transactions survive even when the flow counter remains zero.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

@@ -1522,10 +1522,11 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
     }
     if flow.smb.is_some() {
         crate::smb::finish(&mut flow, selected, counts, output)?;
-        // A one-sided parser may be done without any detection
-        // pass or pending EOF packet to charge the flow to.
+        // The sender probe can complete on an asynchronous stream
+        // even when detection is disabled. Without a peer probe or
+        // pending EOF work there is no inspection to charge the flow to.
         let uninspected = flow.session.asynchronous && !replay.detection_enabled &&
-            !flow.detection.side_complete(0) && !flow.needs_reassembly();
+            !flow.needs_reassembly();
         if flow.detection.side_complete(1) ||
                 (!reassembly_drop && !reset_before_parse && !uninspected && !flow.firewall.blocked &&
                  !flow.smb.as_ref().is_some_and(|s| s.stopped)) {
