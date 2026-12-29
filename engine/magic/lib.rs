@@ -7,6 +7,7 @@ use std::ptr::NonNull;
 
 type Open = unsafe extern "C" fn(c_int) -> *mut c_void;
 type Load = unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int;
+type Error = unsafe extern "C" fn(*mut c_void) -> *const c_char;
 type Buffer = unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *const c_char;
 type Close = unsafe extern "C" fn(*mut c_void);
 
@@ -33,12 +34,17 @@ impl Magic {
             let library = Library::new(LIBRARY).map_err(io::Error::other)?;
             let open = *library.get::<Open>(b"magic_open").map_err(io::Error::other)?;
             let load = *library.get::<Load>(b"magic_load").map_err(io::Error::other)?;
+            let error = *library.get::<Error>(b"magic_error").map_err(io::Error::other)?;
             let buffer = *library.get::<Buffer>(b"magic_buffer").map_err(io::Error::other)?;
             let close = *library.get::<Close>(b"magic_close").map_err(io::Error::other)?;
             let cookie = NonNull::new(open(0)).ok_or_else(|| io::Error::other("magic_open failed"))?;
             let context = Self { cookie, buffer, close, _library: library };
             if load(cookie.as_ptr(), path.as_ref().map_or(std::ptr::null(), |s| s.as_ptr())) != 0 {
-                return Err(io::Error::other("could not load the magic database"))
+                // The result belongs to the still-open cookie.
+                let detail = error(cookie.as_ptr());
+                let message = if detail.is_null() { "could not load the magic database".to_owned() }
+                    else { CStr::from_ptr(detail).to_string_lossy().into_owned() };
+                return Err(io::Error::other(format!("magic_load failed: {message}")))
             }
             Ok(context)
         }
@@ -78,6 +84,20 @@ pub fn available() -> bool {
     Magic::open(None).is_ok()
 }
 
+/// Check the database before publishing a ruleset or admitting packets.
+/// Leave the previous context intact if the replacement cannot be loaded.
+pub fn prepare(database: &str) -> io::Result<()> {
+    let magic = Magic::open(Some(database))?;
+    LOCAL.set(Some(Local { database: database.to_owned(), magic }));
+    Ok(())
+}
+
+/// Discard this worker's cookie at a ruleset boundary. A new ruleset
+/// may refer to a different database at the same path.
+pub fn reset() {
+    LOCAL.set(None);
+}
+
 /// A writer can migrate between workers. Keep each native cookie confined
 /// to its creating thread and replace it if the database path changes.
 pub fn identify(database: &str, bytes: &[u8]) -> io::Result<Option<String>> {
@@ -98,6 +118,15 @@ mod tests {
     fn invalid_database_path_is_rejected() {
         assert_eq!(Magic::open(Some("a\0b")).err().unwrap().kind(), io::ErrorKind::InvalidInput);
         assert!(Magic::open(Some("/nonexistent/suricata/magic.mgc")).is_err());
+    }
+
+    #[test]
+    fn failed_reload_preserves_the_worker_context() {
+        if prepare("").is_err() { return }
+        assert!(prepare("/nonexistent/suricata/magic.mgc").is_err());
+        assert!(LOCAL.with_borrow(|slot| slot.as_ref().is_some_and(|local| local.database.is_empty())));
+        reset();
+        assert!(LOCAL.with_borrow(Option::is_none));
     }
 
     #[test]

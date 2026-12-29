@@ -370,7 +370,7 @@ logging.outputs.#.syslog.enabled	wired	logging.rs	check_engine_logging.py,check_
 logging.outputs.#.syslog.facility	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
 logging.outputs.#.syslog.format	wired	logging.rs	check_engine_logging.py,check_logging_environment.py	Destinations, levels, format and output filtering
 logging.stacktrace-on-signal	partial	lib.rs	check_engine_logging.py	Control standalone signal trace setup. Signal stack dumps are outside the paired test
-magic-file	wired	config/outputs.rs,rules.rs	check_protocol_events.py	Select the libmagic database for file inspection
+magic-file	wired	config/outputs.rs,rules.rs,output.rs,magic/lib.rs	check_magic_file.py,check_file_metadata.py	Select and validate the libmagic database for file inspection and loggers
 max-pending-packets	wired	config.rs,flow.rs,source/ring.rs	check_settings.py,check_pcap_workers.py,check_packet_ring.py	Bound queued packets and size reader buffers
 mpm-algo	wired	rules/settings.rs,rules/prefilter.rs,rules/spm.rs	check_settings.py	Search family and shared or per-group packet contexts
 multi-detect.config-path	wired	tunnels.rs	check_tenant_startup.py	Resolve per-tenant configuration paths

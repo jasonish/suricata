@@ -182,6 +182,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_file_xff.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_file_metadata.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_file_selection.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_magic_file.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_protocol_events.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_event_rules.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_engine_events.py "$reference/src/suricata" target/debug/suricata

@@ -202,7 +202,53 @@ pub struct Outputs<'a> {
     plugins: Vec<Box<dyn Sink + 'a>>,
 }
 
+// The reference creates file identification contexts during worker
+// initialization, after -T and before any input reaches detection.
+fn prepare_magic(config: &BTreeMap<String, String>, path: &str, module: &str, failure: &str) -> Result<()> {
+    if !path.is_empty() {
+        crate::logging::single_worker(config, &format!("Config: magic: using magic-file {path}"))?;
+        if let Err(error) = std::fs::File::open(path) {
+            let reason = crate::logging::os_message(&error);
+            crate::logging::single_worker(config, &format!("Warning: magic: Error opening file: \"{path}\": {reason}"))?;
+            return crate::config::fatal(config, module, failure)
+        }
+    } else if config.contains_key("magic-file") {
+        crate::logging::single_worker(config, "Config: magic: using system default magic-file")?;
+    }
+    if let Err(error) = suricata_magic::prepare(path) {
+        crate::logging::single_worker(config, &format!("Error: magic: {error}"))?;
+        return crate::config::fatal(config, module, failure)
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_rule_magic<'a>(config: &BTreeMap<String, String>,
+        rules: impl Iterator<Item = &'a Rule>, firewall: Option<&'a crate::firewall::Firewall>) -> Result<()> {
+    let databases = rules.filter_map(|r| r.magic_file.as_deref())
+        .chain(firewall.into_iter().flat_map(|fw| fw.magic_databases()))
+        .collect::<std::collections::BTreeSet<_>>();
+    for path in databases {
+        prepare_magic(config, path, "detect", "setting up thread local detect ctx for keyword \"filemagic\" failed")?;
+    }
+    Ok(())
+}
+
 impl<'a> Outputs<'a> {
+    pub(crate) fn prepare_magic(&self, config: &BTreeMap<String, String>, control: &crate::control::Control) -> Result<()> {
+        prepare_rule_magic(config, control.rules.iter(), control.firewall.as_ref())?;
+        // A configured database is opened by each active file logger even
+        // without force-magic. Keep the library optional for ordinary
+        // logging when neither the database nor identification was requested.
+        let Some(path) = config.get("magic-file").or(self.files.file_options.magic.as_ref()) else { return Ok(()) };
+        if self.files.file_logging {
+            prepare_magic(config, path, "output-tx", "failed to set up file thread data")?;
+        }
+        if self.files.store.is_some() {
+            prepare_magic(config, path, "output-tx", "failed to set up filedata thread data")?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn heartbeat(&self) -> Arc<Heartbeat> { self.files.heartbeat.clone() }
     pub fn thread_stats(&self) -> bool { self.files.thread_stats }
 

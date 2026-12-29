@@ -449,6 +449,7 @@ pub fn run(control: &mut Control, config: &BTreeMap<String, String>, verify: boo
                 Some(&mut plugins), Some(heartbeat.clone()))?;
             control.server.as_mut().unwrap().attach(&output)?;
             output.attach_maintenance(&mut policy, maintenance.clone(), None)?;
+            output.prepare_magic(&job, control)?;
             heartbeat.start(&job)?;
             let result = crate::driver::run(capture, control, verify, policy, &mut output)
                 .and(output.report_recyclers(&job));

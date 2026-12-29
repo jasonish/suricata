@@ -40,6 +40,18 @@ workspace tests. DPDK, PF_RING, netmap, IPFW and WinDivert are outside
 the current job matrix. Check the platform results and limitations in
 [ACCEPTANCE.md](ACCEPTANCE.md) before replacing a service.
 
+## File identification
+
+Run check_magic_file.py with the C and Rust binary paths in that order.
+The comparison needs libmagic and the standard database. It uses a small
+private definition to identify the existing PDF capture. Compare startup
+status, file identification and rule diagnostics on each log channel and
+full non-stats EVE records. Compare the primary errors separately from
+C worker initialization details. Use only the Rust binary for the
+file-store and reload probes. The C reference exited on a signal with a
+custom database and file storage enabled through overrides. Do not add
+that combination to the paired replay.
+
 ## Worker clocks and reassembly
 
 Run `check_connect.py` and `check_nfs_delivery.py` with the reference

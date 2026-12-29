@@ -879,7 +879,9 @@ where
     }).transpose();
     let load = |active: &[rules::Report]| {
         let (rules, reports) = load_rules(true, active)?;
-        Ok((rules, reports, load_firewall()?))
+        let firewall = load_firewall()?;
+        output::prepare_rule_magic(&config, rules.iter(), firewall.as_ref())?;
+        Ok((rules, reports, firewall))
     };
     let firewall = load_firewall()?;
     if let Some(fw) = &firewall {
@@ -1044,6 +1046,7 @@ where
                 iface, ..Default::default() },
             Some(&mut plugins), None)?,
     };
+    output.prepare_magic(&config, &control)?;
     #[cfg(unix)]
     if let Some(server) = &mut control.server { server.attach(&output)?; }
     let empty_file = matches!(&capture, source::Source::Empty(_)) ||
@@ -1142,7 +1145,11 @@ where
         let mut control = control;
         if delayed {
             control.delayed = Some(control::delayed::Pending::launch(scope, &config,
-                args.qa_skip_prefilter, control.hosts.clone(), || load_rules(false, &[]))?);
+                args.qa_skip_prefilter, control.hosts.clone(), || {
+                    let (rules, reports) = load_rules(false, &[])?;
+                    output::prepare_rule_magic(&config, rules.iter(), None)?;
+                    Ok((rules, reports))
+                })?);
         }
         let counts = if let Some(plan) = plan {
             workers::run(capture, &mut control, verify, policy, &mut output, plan, placement)?

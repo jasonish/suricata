@@ -1094,6 +1094,10 @@ impl Firewall {
         self.entries.iter().any(|entry| entry.rule.uses_ja3())
     }
 
+    pub(crate) fn magic_databases(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().filter_map(|entry| entry.rule.magic_file.as_deref())
+    }
+
     pub fn http_magic(&self, reverse: bool) -> Option<std::sync::Arc<str>> {
         self.entries.iter().find_map(|entry| entry.rule.http_magic(reverse))
     }

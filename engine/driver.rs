@@ -2188,6 +2188,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 continue;
             }
             Input::Job(crate::workers::Job::Rules(updated)) => {
+                // Only a successful activation enqueues this job. All earlier
+                // packets have now finished with the old classification data.
+                suricata_magic::reset();
                 control.rules = updated;
                 continue;
             }

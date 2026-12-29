@@ -1012,8 +1012,12 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   Broader upgrade, range and file handling need comparison.
 - `magic/` loads libmagic on demand when file identification is enabled.
   The native handle and database are per thread. Set magic-file to choose
-  a database. HTTP, SMTP, FTP and NFS use the bounded data available at
-  logging time.
+  a database. Rules that use file.magic or filemagic and active file
+  loggers check the configured path before processing packets. A failed
+  ruleset load retains active rules. Workers drop cached definitions at
+  the ordered reload boundary. HTTP, SMTP, FTP and NFS use the bounded
+  data available at logging time. See check_magic_file.py for startup,
+  reload and file logging coverage.
 - `smtp.rs` pairs pipelined commands with replies and tracks DATA, BDAT and
   selected email headers. STARTTLS stops plaintext inspection. `mail_part.rs`
   streams base64 and quoted-printable attachments across DATA fragments,
