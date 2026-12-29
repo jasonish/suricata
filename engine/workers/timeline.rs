@@ -49,11 +49,11 @@ impl Timeline {
 
     // In a sparse file one packet can advance the clock by seconds.
     // Approximate the independent manager timer by dispatch progress,
-    // allowing two queue rotations or one packet pool, whichever comes
-    // first. The final clock always gets a poll, even in a short file.
+    // allowing one packet pool between scans. A large pool must not
+    // hold the clock indefinitely. The final clock always gets a poll.
     pub(super) fn poll_manager(&mut self, packets: u64, pool: u64) -> bool {
         if packets < self.next_manager { return false }
-        let interval = pool.min(2 * super::DISPATCH_CAPACITY as u64);
+        let interval = pool.min(4 * super::DISPATCH_CAPACITY as u64);
         self.next_manager = packets.saturating_add(interval);
         true
     }
@@ -116,8 +116,8 @@ mod tests {
         let mut times = Timeline::new(4);
         times.initialize(at(1));
         assert!(times.poll_manager(0, 1024));
-        assert!(!times.poll_manager(511, 1024));
-        assert!(times.poll_manager(512, 1024));
+        assert!(!times.poll_manager(1023, 1024));
+        assert!(times.poll_manager(1024, 1024));
         times.initialize(at(2));
         assert!(times.poll_manager(513, 64));
         assert!(!times.poll_manager(576, 64));

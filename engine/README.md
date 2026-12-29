@@ -2904,8 +2904,8 @@ newest active packet is more than five seconds ahead. A rewind can
 bring the receiver back into the minimum. Zero timestamps are unset.
 The dispatcher sends the clock to each queue at
 capture-second changes. It polls the manager on the first update in
-each file, then after two queue rotations (512 packets) or one pool
-(max-pending-packets), whichever comes first. The final clock always
+each file, then after one packet pool (max-pending-packets), capped
+at four queue rotations (1,024 packets). The final clock always
 polls. Each poll shares one memory pressure sample across the workers,
 including the preallocated flow table at startup. Managers run one work
 unit per due poll even after a large jump in packet time.
