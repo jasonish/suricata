@@ -149,7 +149,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 270 cases in
+then replays the 278 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -273,6 +273,10 @@ and filter actions. Four IGMP cases check the alert queue and
 option events when an untracked packet stops before the ordinary
 filter. check_link_firewall.py compares both stages under both
 packet defaults, including an IP fallback after Ethernet match.
+Eight frame controls preserve the first observed DNS and LLMNR
+response, including an inline TCP pickup, and DNS PDU selection with
+IP, IPv4, IPv6, TCP stream and UDP headers under both pattern-sharing
+settings.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,
@@ -307,6 +311,11 @@ before removing the temporary logs. A failing candidate that differs
 from the previous binary also reports those details for the two live
 runs. The saved hashes still decide pass or fail. The report contains
 no payload values.
+
+When the earlier binary exits 1 with an explicit fatal parse diagnostic
+for `test.rules`, report `previous_rejected_rule` as the prior difference.
+Any other process failure still stops the comparison. A current or reference
+binary rejecting a rule always fails the check.
 
 The file pins the reference banner and SV revision. Input hashes cover
 configuration, rules, capture, case options and any additional counter names. Event hashes cover the

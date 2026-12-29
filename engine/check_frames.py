@@ -1,5 +1,5 @@
 """Replay unmodified SV captures with frame logging and frame rules enabled."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -683,6 +683,14 @@ def dns_frames(reference, rust, root):
         pdu = f'alert {proto} any any -> any any (frame:{proto}.pdu; content:"|00|"; sid:1;)\n'
         stream = f'alert tcp any any -> any any (frame:{proto}.stream; content:"|00|"; sid:2;)\n'
         paired_frames(reference, rust, root, proto, cases, frame_variants(pdu, stream))
+        # A response can be the first packet of a new flow, including
+        # unicast answers to a multicast request. Check both alert and
+        # transaction direction in passive and inline modes.
+        pickup = (["dns-reversed-tcp-1", "dns-reversed-udp-1"] if proto == "dns" else [
+            "llmnr/llmnr-udp", "llmnr/llmnr-authority-additional",
+            "llmnr/llmnr-sticky-buffers", "llmnr/llmnr-hostname-match"])
+        paired_frames(reference, rust, root, proto, pickup,
+                      [("pickup", pdu + stream, True, ["--set", "stream.midstream=true"])])
 
 
 def sip_frames(reference, rust, root):
@@ -824,6 +832,76 @@ def http2_frames(reference, rust, root):
     print(f"HTTP/2 and DoH2 matched {matched} replays, {total} records and {alerts} frame alerts")
 
 
+def header_frames(reference, rust, root, frames, captures):
+    """The first frame buffer binds a parser without losing IP version."""
+    families = ("ip", "ip4", "ip6", "ipv4", "ipv6")
+    packets = ("tcp", "udp", "tcp-stream", "tcp-pkt", "icmp", "sctp")
+    labels = {}
+    invalid = []
+    for value in sorted({value for _, value in frames}):
+        app = value.split(".", 1)[0]
+        for name in (*families, app, *packets):
+            wire = "tcp" if name == "tcp-stream" else name
+            if name in packets and (wire, value) not in frames:
+                invalid.append((name, value))
+            else:
+                labels[len(labels) + 1] = name, value
+
+    def source(name, value, sid, test):
+        return f"alert {name} any any -> any any (frame:{value}; {test} sid:{sid};)\n"
+
+    def load(args):
+        index, rules, expected = args
+        out = root / f"decl-{index}"
+        out.mkdir()
+        (out / "test.rules").write_text(rules)
+        for binary in (reference, rust):
+            result = subprocess.run([binary, "-T", "--init-errors-fatal", "-c", root / "check.yaml",
+                                     "-l", out, "-S", out / "test.rules"],
+                                    capture_output=True, text=True, timeout=30)
+            if result.returncode != expected:
+                raise AssertionError((binary, rules[:120], result.returncode, result.stderr[-250:]))
+
+    content = 'content:"|00|";'
+    group = "".join(source(name, value, i, content) for i, (name, value) in labels.items())
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = [(0, group, 0)] + [(i, source(name, value, 1, content), 1)
+                                  for i, (name, value) in enumerate(invalid, 1)]
+        list(pool.map(load, jobs))
+    print(f"Matched {len(labels)} frame header declarations and {len(invalid)} rejections")
+
+    pairs = alerts = 0
+    for app, cases in captures.items():
+        # Include both transport paths on these mixed protocols. Keep one
+        # representative per other parser, including both address families.
+        inputs = cases if app in ("sip", "llmnr") else cases[:1]
+        if app == "smb":
+            inputs += ["smb2-07-frames"]
+        for case, test, mode, shared in product(inputs, (content, "bsize:>1;"),
+                                                 ("single", "full"), ("on", "off")):
+            args = ["--init-errors-fatal", "--no-random", "--set", "stream.midstream=true",
+                    "--set", "packet-alert-max=255", "--set", f"detect.sgh-mpm-context={mode}",
+                    "--set", f"detect.mpm.frame.shared={shared}"]
+            if case == "smb2-07-frames":
+                # Match the clock control in smb_frames. Keep the FIN and
+                # timeout paths separate from rule header selection.
+                args.extend(["--set", "flow-timeouts.tcp.new=500", "--set", "flow-timeouts.tcp.closed=500"])
+            rules = "".join(source(name, value, i, test) for i, (name, value) in labels.items()
+                            if value.startswith(app + "."))
+            (root / "test.rules").write_text(rules)
+            paths = [root / f"header-{pairs}-{side}" for side in (0, 1)]
+            a, b = [list(replay(binary, root, case, out, args))
+                    for binary, out in zip((reference, rust), paths)]
+            if frame_order(a) != frame_order(b):
+                def counts(events):
+                    return Counter(labels[e["alert"]["signature_id"]] for e in events if e["event_type"] == "alert")
+                left, right = counts(a), counts(b)
+                raise AssertionError((case, test, mode, shared, len(a), len(b), left - right, right - left))
+            pairs += 1
+            alerts += sum(e["event_type"] == "alert" for e in a)
+    print(f"Matched {pairs} frame header pairs with {alerts} alerts under both sharing modes")
+
+
 def size_frames(reference, rust, root):
     """Exercise each registered frame as a sticky buffer, with and without content."""
     (root / "check.yaml").write_text(CONFIG)
@@ -888,6 +966,7 @@ def size_frames(reference, rust, root):
         "doh2": ["dns-over-http2"],
         "ldap": ["ldap-bind"],
     }
+    header_frames(reference, rust, root, frames, captures)
     if set(captures) != set(variants):
         sys.exit(f"Frame bsize coverage changed for {set(captures) ^ set(variants)}")
     for protocol, cases in captures.items():

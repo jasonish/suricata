@@ -233,8 +233,6 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
     let payload = replay.log_frames || output.dns_bytes() || requirements.payload;
     state.log_frames = replay.log_frames;
     let stream_frame = transport == 1 && (replay.log_frames || requirements.stream(kind));
-    // A UDP reply picked up as the first packet has no request frame.
-    let frame_eligible = packet.proto == Protocol::Tcp || !reverse || flow.packets[0] != 0;
     let mut messages = Vec::new();
     let mut consume = |offset: u64, bytes: &[u8]| {
         if transport == 1 && !bytes.is_empty() {
@@ -375,7 +373,6 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
         let bits = crate::hooks::Bits::default();
         for (rank, rule) in selected.dns(message, history, &mut candidates) {
             if inspect_rules.passed(rank) { break }
-            if rule.dns_frame && !frame_eligible { continue }
             let mut current = packet;
             current.payload = if history.is_empty() || rule.dns_frame { &message.bytes } else { history };
             if !rule.matches(&current, Some((flow, reverse)), Some(message)) { continue }
@@ -419,7 +416,9 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
         frames::deliver(flow, dir, kind, ready, hits, Some((&packet, wire, reassembled)),
             rules, inspect_rules, counts, output)?;
     }
-    if replay.log_frames && frame_eligible {
+    // A response picked up midstream owns its PDU even if this flow
+    // has never seen a request (e.g. unicast replies to multicast LLMNR).
+    if replay.log_frames {
         for (id, message) in ready {
             message.log_frame(flow, reverse, Some(counts.packets), *id, output)?;
         }

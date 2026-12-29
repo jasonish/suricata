@@ -3322,7 +3322,10 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
 
     fn alert(&mut self, alert: Alert<'_>) -> io::Result<()> {
         if !self.alerts { return Ok(()) }
-        let pickup = alert.tracked.is_some_and(|(flow, reverse)| reverse && flow.pending_orientation(alert.packet));
+        // The first inline DNS message has already established the server
+        // direction even though packet inspection is still finishing.
+        let pickup = alert.dns.is_none() &&
+            alert.tracked.is_some_and(|(flow, reverse)| reverse && flow.pending_orientation(alert.packet));
         if !pickup && self.transport_alert(alert)? { return Ok(()) }
         let Alert { reject, pre_flow, packet_vars, timestamp_carry, time, blocked, dns, reassembled, frame, link, packet: p, number, rule, tracked, .. } = alert;
         let mut event = if let Some((flow, reverse)) = tracked {

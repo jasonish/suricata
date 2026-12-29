@@ -929,6 +929,29 @@ outputs:
                 "--firewall-rules-exclusive", "test.rules",
             ], "decoder.event.ipv4.opt_pad_required"
 
+    # A midstream reply owns a frame in its first observed direction.
+    # Keep the complete PDU alert, transaction and flow relationship.
+    for app, path, label in (
+            ("dns", "dns-reversed-udp-1/input.pcap", "dns-udp"),
+            ("dns", "dns-reversed-tcp-1/dns.pcap", "dns-tcp"),
+            ("llmnr", "llmnr/llmnr-udp/input.pcap", "llmnr-udp")):
+        shutil.copyfile(tests / path, root / "test.pcap")
+        (root / "test.rules").write_text(
+            f'alert {app} any any -> any any (frame:{app}.pdu; content:"|00|"; sid:1;)\n')
+        (root / "test.yaml").write_text(FRAME_CONFIG.replace("        - dcerpc\n", f"        - {app}\n"))
+        args = ["-k", "none", "--init-errors-fatal", "--no-random", "--set", "stream.midstream=true"]
+        yield f"frame-first-{label}", args
+        yield f"frame-first-{label}-inline", [*args, "--simulate-ips"]
+
+    shutil.copyfile(tests / "dns/dns-frames/input.pcap", root / "test.pcap")
+    (root / "test.yaml").write_text(FRAME_CONFIG)
+    (root / "test.rules").write_text("".join(
+        f'alert {head} any any -> any any (frame:dns.pdu; content:"|00|"; sid:{i};)\n'
+        for i, head in enumerate(("ip", "ipv4", "ipv6", "tcp-stream", "udp"), 1)))
+    for shared in ("yes", "no"):
+        yield f"frame-ip-family-{shared}", ["-k", "none", "--init-errors-fatal", "--no-random",
+                                          "--set", "detect.mpm.frame.shared=" + shared]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
@@ -1033,6 +1056,13 @@ def replay(binary, root, options, label, *, previous=False, extra=()):
     proc = subprocess.run(argv, cwd=root, capture_output=True, timeout=30,
                           env={**os.environ, "TZ": "UTC", "LC_ALL": "C"})
     if proc.returncode:
+        # A newly supported rule may prevent the old engine from
+        # starting. Record only explicit rejection of a fixture rule.
+        # The candidate and all reference runs must always succeed.
+        if previous and proc.returncode == 1 and "--init-errors-fatal" in options and any(
+                line.startswith(b"Error: detect: error parsing signature at test.rules:")
+                for line in proc.stderr.splitlines()):
+            return {"rejected_rule": True}
         raise RuntimeError(f"{binary} {label} exited {proc.returncode}: {proc.stderr[-500:]!r}")
     return outcome(output / "eve.json", previous=previous, extra=extra)
 
@@ -1094,7 +1124,9 @@ def check(args):
             if args.previous:
                 label = name + "-previous"
                 previous[name] = {"inputs": stamp, **replay(args.previous, root, options, label, previous=True, extra=extra)}
-                if baseline[name] != current[name] and previous[name] != current[name]:
+                if previous[name].get("rejected_rule"):
+                    differences[name] = {"previous_rejected_rule": True}
+                elif baseline[name] != current[name] and previous[name] != current[name]:
                     differences[name] = record_difference(root / label / "eve.json", root / name / "eve.json", extra)
     if recording:
         existing = len(baseline) if args.extend else 0

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from check_regressions import check, compare, inputs, outcome, record_difference
+from check_regressions import check, compare, inputs, outcome, record_difference, replay
 
 
 class RegressionTests(unittest.TestCase):
@@ -22,6 +22,24 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(report["fixed"], ("fixed", []))
         self.assertEqual(report["changed"], ("changed difference", ["counts", "events"]))
         self.assertEqual(compare(expected, after)["new"], ("different", ["events"]))
+
+    def test_previous_rule_rejection(self):
+        failure = SimpleNamespace(returncode=1, stderr=b"Error: detect: error parsing signature at test.rules:1: test")
+        with tempfile.TemporaryDirectory() as temp, patch("check_regressions.subprocess.run", return_value=failure):
+            root = Path(temp)
+            options = ["--init-errors-fatal"]
+            previous = replay(Path("old"), root, options, "before", previous=True)
+            self.assertEqual(previous, {"rejected_rule": True})
+            with self.assertRaises(RuntimeError):
+                replay(Path("new"), root, options, "after")
+            with self.assertRaises(RuntimeError):
+                replay(Path("old"), root, [], "nonfatal", previous=True)
+            failure.returncode = -1
+            with self.assertRaises(RuntimeError):
+                replay(Path("old"), root, options, "signal", previous=True)
+            failure.returncode, failure.stderr = 1, b"failed to load config"
+            with self.assertRaises(RuntimeError):
+                replay(Path("old"), root, options, "config", previous=True)
 
     def test_inventory_and_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
