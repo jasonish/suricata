@@ -362,6 +362,7 @@ struct Indexes {
 
 struct RuleGroup {
     rules: Vec<Rule>,
+    pre_stream: Vec<usize>,
     indexes: Option<Indexes>,
     slots: crate::threshold::Slots,
 }
@@ -439,7 +440,10 @@ impl Compiled {
                     headers: headers::Table::build(&rules),
                 }
             });
-        self.groups.insert(tenant, Arc::new(RuleGroup { rules, indexes, slots }));
+        // Early hooks have their own groups even without a pattern
+        // index. Save the ranks for this tenant on load and reload.
+        let pre_stream = rules.iter().enumerate().filter_map(|(rank, r)| r.pre_stream.then_some(rank)).collect();
+        self.groups.insert(tenant, Arc::new(RuleGroup { rules, pre_stream, indexes, slots }));
     }
 
     pub(crate) fn reload(&self, rules: Vec<Rule>) -> Arc<Self> {
@@ -469,6 +473,10 @@ impl Compiled {
 
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool { self.len() == 0 }
+
+    pub(crate) fn pre_stream(&self, tenant: Option<u32>) -> &[usize] {
+        self.groups.get(&tenant).map_or(&[], |group| &group.pre_stream)
+    }
 
     pub(crate) fn select(&self, tenant: Option<u32>) -> Selection<'_> {
         let Some(group) = self.groups.get(&tenant) else { return Selection::from(&[][..]) };

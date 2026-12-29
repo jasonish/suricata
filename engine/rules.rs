@@ -747,8 +747,10 @@ impl Rule {
         };
         let smtp_port = header.split_whitespace().next() == Some("tcp") &&
             matches!(header.split_whitespace().last(), Some("25" | "587" | "2525"));
-        let hook = header.trim_start().strip_prefix("tcp:pre_stream")
-            .filter(|tail| tail.starts_with(char::is_whitespace));
+        let hook = header.trim_start().split_once(char::is_whitespace).and_then(|(name, rest)| {
+            let proto = name.strip_suffix(":pre_stream")?;
+            matches!(proto, "tcp" | "ip" | "udp" | "icmp" | "icmpv6" | "sctp").then(|| format!("{proto} {rest}"))
+        });
         let pre_stream = hook.is_some();
         let flow_start = header.trim_start().split_once(char::is_whitespace).and_then(|(name, rest)| {
             let proto = name.strip_suffix(":flow_start")?;
@@ -792,7 +794,7 @@ impl Rule {
                 Some((name, dir == 1, rest))
             }
         });
-        let normalized = hook.map(|tail| format!("tcp{tail}")).or_else(|| flow_start.clone())
+        let normalized = hook.or_else(|| flow_start.clone())
             .or_else(|| phase.map(|(name, _, rest)| format!("{name} {rest}")));
         let header = normalized.as_deref().unwrap_or(header);
         let name = header.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
@@ -2650,7 +2652,7 @@ impl Rule {
                 "unsupported SIP condition");
         }
         if rule.pre_stream {
-            ensure!(action == Action::Drop && scope == Some(true) && rule.threshold.is_none() &&
+            ensure!(rule.threshold.is_none() &&
                 rule.hosts.is_empty() && rule.header.protocols.is_empty() && !rule.bypass &&
                 rule.conditions.iter().all(|c| matches!(c, Condition::Size(_) | Condition::Ttl(_) |
                     Condition::Flags(_) | Condition::Established(_) | Condition::Reverse(_))),
@@ -2909,7 +2911,7 @@ impl Rule {
     }
 
     pub fn once_per_direction(&self, proto: Protocol) -> bool {
-        self.config == config::PostMatch::None && !self.header.flow.required() && self.script.is_none() && self.stream_events.empty() && self.header.sizes.is_empty() && self.header.protocols.is_empty() &&
+        !self.pre_stream && self.config == config::PostMatch::None && !self.header.flow.required() && self.script.is_none() && self.stream_events.empty() && self.header.sizes.is_empty() && self.header.protocols.is_empty() &&
             (matches!(proto, Protocol::Tcp | Protocol::Udp | Protocol::IpTunnel(_)) || !self.header.reputation.is_empty()) &&
             !self.app_protocol() &&
             !self.header.ether && !self.header.arp && !self.header.smb && self.conditions.is_empty() &&
@@ -2917,6 +2919,7 @@ impl Rule {
     }
 
     pub fn packet_flow_action(&self, stream: bool) -> bool {
+        if self.pre_stream { return self.scope.unwrap_or(false) }
         // A protocol header with wire-only predicates is still a
         // packet signature, even after detection selects its parser.
         if self.tls_packet() || (self.packet_app.is_some() && !self.app_payload) || self.protocol_only() {
@@ -5270,10 +5273,14 @@ impl Rule {
     pub(crate) fn matches_with_bytes(&self, p: &Packet, tracked: Option<(&crate::flow::Flow, bool)>,
                    dns: Option<&crate::dns::Message>, slots: &mut ByteValues,
                    context: Option<PacketContext<'_>>) -> bool {
-        self.packet_tests::<false>(p, tracked, dns, slots, context)
+        self.packet_tests::<false, false>(p, tracked, dns, slots, context)
     }
 
-    fn packet_tests<const BEFORE_PARSE: bool>(&self, p: &Packet, tracked: Option<(&crate::flow::Flow, bool)>,
+    pub(crate) fn matches_early_packet(&self, packet: &Packet, tracked: Option<(&crate::flow::Flow, bool)>) -> bool {
+        self.packet_tests::<false, true>(packet, tracked, None, &mut ByteValues::default(), None)
+    }
+
+    fn packet_tests<const BEFORE_PARSE: bool, const HOOK: bool>(&self, p: &Packet, tracked: Option<(&crate::flow::Flow, bool)>,
                    dns: Option<&crate::dns::Message>, slots: &mut ByteValues,
                    context: Option<PacketContext<'_>>) -> bool {
         // A tunnel carrier still has a length and a header. Its payload
@@ -5371,7 +5378,10 @@ impl Rule {
                 (self.header.tls && !self.app_payload && !(self.tls_packet() && (BEFORE_PARSE || tracked.is_some_and(|(f, _)| self.packet_protocol_matches(f))))) ||
                 (self.header.http && !self.app_payload &&
                 !(self.protocol_only() && (BEFORE_PARSE || tracked.is_some_and(|(f, _)| self.http_protocol(f))))) ||
-                self.header.dns != dns.map(|m| m.kind) || !self.header.matches(p) { return false }
+                self.header.dns != dns.map(|m| m.kind) { return false }
+        if HOOK {
+            if !self.header.matches_hook(p) { return false }
+        } else if !self.header.matches(p) { return false }
         self.conditions.iter().all(|c| match c {
             Condition::FileSize(..) | Condition::Content(_) if smtp_packet => true,
             Condition::Entropy(Buffer::Payload, test) => test.matches(tracked.map(|(flow, _)| flow), p.payload),
@@ -5388,7 +5398,7 @@ impl Rule {
             Condition::Dns(field) => dns.is_some_and(|msg| field.matches(msg)),
             Condition::DnsAbsent(field) => dns.is_some_and(|msg| !field.matches(msg, |_| true)),
             Condition::Reverse(dir) => tracked.map_or(
-                matches!(p.proto, Protocol::Fragment(_) | Protocol::Other(_)) && !*dir,
+                HOOK || matches!(p.proto, Protocol::Fragment(_) | Protocol::Other(_)) && !*dir,
                 |(_, reverse)| reverse == *dir),
             Condition::Session(mask) => tracked.is_some_and(|(f, _)|
                 session_matches(*mask, f.tcp_state, f.packet_established())),
@@ -5411,7 +5421,7 @@ impl Rule {
                 .is_some_and(|data| crate::uint::detect_match_uint(test, crate::decode::word(data))),
             Condition::Window(test) => crate::uint::detect_match_uint(test, crate::decode::word(&p.header[14..])),
             Condition::WindowScale(cmp) => window_scale(&p.header[20..]).is_some_and(|v| cmp.matches(v.into())),
-            Condition::Flags(test) => p.header.get(13).is_some_and(|flags| crate::uint::detect_match_uint(test, *flags)),
+            Condition::Flags(test) => p.proto == Protocol::Tcp && p.header.get(13).is_some_and(|flags| crate::uint::detect_match_uint(test, *flags)),
             Condition::Sctp(test) => p.sctp.as_ref().is_some_and(|chunks| test.matches(chunks)),
             Condition::IgmpType(t) => p.proto == Protocol::Igmp && t.matches(u64::from(p.header[0])),
             Condition::Ip(test) => test.matches(p),

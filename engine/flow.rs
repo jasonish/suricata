@@ -1411,7 +1411,7 @@ impl Table {
 
     pub fn track_filtered(&mut self, packet: &Packet, time: DateTime<Utc>, id: u64, size: usize,
                           ethernet: Option<&mut macs::Observation>,
-                          inspect: impl FnOnce(&Flow, bool) -> bool)
+                          inspect: impl FnOnce(&mut Flow, bool) -> bool)
         -> Result<Option<(&mut Flow, bool)>, &'static str> {
         // Only ICMPv4 destination unreachable is attributed to the quoted flow. ICMPv6
         // messages, including Packet Too Big, get their own flow.

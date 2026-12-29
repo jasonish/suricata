@@ -1,3 +1,5 @@
+mod packet_hooks;
+
 use crate::rules::Action;
 use crate::workers::PacketTime;
 use crate::threshold::Decision;
@@ -290,8 +292,8 @@ pub struct Stats {
 }
 
 impl Stats {
-    // detect.alert includes silent pass matches. Capture retention uses
-    // the number of actual alerts left on packets after actions apply.
+    // detect.alert includes silent passes and alerts counted again
+    // at the next hook. Capture retention counts actual output once.
     pub(crate) fn file_alerts(&self) -> u64 { self.alerts - self.silent_pass }
 }
 
@@ -1877,7 +1879,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     };
     let mut payload_candidates = Vec::new();
     let mut packet_scripts = control.rules.iter().any(|r| r.script.is_some() && r.protocol_only());
-    let mut pre_stream_rules = control.rules.iter().any(|r| r.pre_stream);
+    let mut has_pre_stream = control.rules.iter().any(|r| r.pre_stream);
     budget.frame_rules(&control.rules);
     let mut smtp_frames = smtp && control.rules.iter().any(|r| r.smtp_frame.is_some());
     let mut decode_rules = control.rules.iter().any(|r| r.needs_decoder_events());
@@ -1915,6 +1917,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let mut last = None;
     let mut received = 0;
     let mut alerts = AlertQueue::new(alert_limit);
+    let mut hooks = packet_hooks::PacketHooks::default();
     alerts.guess_tx = guess_tx;
     control.ready()?;
     if live && !worker { eprintln!("Capture started"); }
@@ -1962,7 +1965,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             control.rules.thresholds.sample(&mut counts);
             counts.thresholds.reset_cache();
             packet_scripts = control.rules.iter().any(|r| r.script.is_some() && r.protocol_only());
-            pre_stream_rules = control.rules.iter().any(|r| r.pre_stream);
+            has_pre_stream = control.rules.iter().any(|r| r.pre_stream);
             budget.frame_rules(&control.rules);
             smtp_frames = smtp && control.rules.iter().any(|r| r.smtp_frame.is_some());
             decode_rules = control.rules.iter().any(|r| r.needs_decoder_events());
@@ -2541,22 +2544,25 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             }
             let firewall = control.firewall.as_ref();
             let mut pre_stream = None;
-            let mut early_drop = None;
+            hooks.clear();
+            let pre_stream_rules = if has_pre_stream && packet.proto == Protocol::Tcp {
+                all_rules.pre_stream(packet.context.tenant_id)
+            } else { &[] };
             let mut addresses = if ethernet && !reassembled {
                 crate::flow::macs::Observation::from_frame(link, frame)
             } else { None };
             let mut tracked = admitted.then(|| flows.track_filtered(&packet, time, flow_number, frame.len(), addresses.as_mut(), |flow, reverse| {
                 pre_stream = firewall.and_then(|fw| fw.before_stream(flow, &packet, reverse));
-                if pre_stream_rules && packet.proto == Protocol::Tcp && flow.action != Some(Action::Pass) {
-                    early_drop = rules.iter().find(|r| r.pre_stream &&
-                        r.matches(&packet, Some((flow, reverse)), None));
+                if !pre_stream_rules.is_empty() {
+                    let group = pre_stream_rules.iter().map(|&rank| (rank, &rules[rank]));
+                    hooks.before_stream(group, &packet, flow, reverse, &mut counts, alert_limit);
                 }
                 // A pre-stream table sees an existing flow drop before
                 // TCP accounts the current packet flags.
                 let stopped = packet.proto == Protocol::Tcp &&
                     ((flow.firewall.blocked && firewall.is_some_and(crate::firewall::Firewall::has_pre_stream)) ||
-                     (pre_stream_rules && (flow.action == Some(Action::Drop) || flow.passive_drop)));
-                valid_transport && !stopped && early_drop.is_none() &&
+                     (!pre_stream_rules.is_empty() && (flow.action == Some(Action::Drop) || flow.passive_drop)));
+                valid_transport && !stopped && hooks.drop.is_none() &&
                     pre_stream.as_ref().is_none_or(|d| !d.stops_stream())
             }).unwrap_or_else(|event| {
                 counts.events.increment(event);
@@ -2589,6 +2595,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
             }
             alerts.items.clear();
+            alerts.limit = alert_limit - hooks.len();
             alerts.overflow = 0;
             let visible_before = counts.file_alerts();
             alerts.one_direction_http = None;
@@ -2754,26 +2761,33 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         continue
                     }
                 }
-                if let Some(rule) = early_drop {
-                    rule.vars.apply(&mut flow.vars);
-                    if !rule.noalert {
-                        counts.alerts += 1;
-                        flow.alerted = true;
-                        output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None, pre_flow: None, packet_vars: None, time, reassembled, frame, link, packet: &packet,
-                            number: counts.packets, rule, tracked: Some((flow, *reverse)), dns: None, blocked: ips })?;
-                    }
+                if hooks.pass_flow && flow.action.is_none() { flow.action = Some(Action::Pass); }
+                if hooks.drop.is_some() { valid_transport = false; }
+                if let Some(rule) = hooks.drop.map(|index| &rules[index]).filter(|r|
+                        r.packet_flow_action(false) || flow.action == Some(Action::Drop) || flow.passive_drop) {
+                    hooks.emit(rules, wire, &packet, reassembled, Some((flow, *reverse)), output)?;
                     // The flow verdict precedes stream processing in both
                     // modes. Only inline mode counts a blocked packet.
                     if ips {
                         let dropped = flow.action == Some(Action::Drop);
                         flow.action = Some(Action::Drop);
+                        if flow.packet_reject.is_some() { counts.rule_rejects += 1; }
                         crate::ssh::flush(flow, Some(counts.packets), output)?;
-                        if dropped { counts.flow_drops += 1; } else { counts.rule_drops += 1; }
+                        let reason = if dropped && flow.midstream.is_some() {
+                            counts.exception_drops += 1;
+                            Some("exception policy flow drop")
+                        } else if dropped {
+                            counts.flow_drops += 1;
+                            Some("flow drop")
+                        } else {
+                            counts.rule_drops += 1;
+                            None
+                        };
                         blocked_frame = true;
                         let first = !std::mem::replace(&mut flow.drop_logged[usize::from(*reverse)], true);
                         output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
                             tracked: Some((flow, *reverse)), rule: Some(rule), first, tx: None,
-                            reason: dropped.then_some("flow drop") })?;
+                            reason })?;
                     } else {
                         // Passive EOF can still drain bytes accepted before the hook.
                         flow.passive_drop = true;
@@ -2781,7 +2795,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                     continue
                 }
-                if pre_stream_rules && packet.proto == Protocol::Tcp && flow.passive_drop { continue }
+                if !pre_stream_rules.is_empty() &&
+                        (flow.passive_drop || flow.action == Some(Action::Drop)) {
+                    hooks.emit(rules, wire, &packet, reassembled, Some((flow, *reverse)), output)?;
+                    if flow.passive_drop { continue }
+                }
                 if flow.inspection_dropped(ips) && packet.proto == Protocol::Tcp && checksum_ok {
                     // Stream cleanup returns descriptors on a previously
                     // dropped flow. Its buffers stay until flow recycling.
@@ -4010,6 +4028,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     flow.detection.account_tcp(&mut counts);
                 }
                 if passed && !stream_drop {
+                    hooks.emit(groups.rules, wire, &captured, reassembled, Some((flow, *reverse)), output)?;
                     if replay.firewall && flow.http2.is_some() {
                         crate::http2::after_firewall(flow, selected, &mut counts, output)?;
                     }
@@ -4127,7 +4146,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 wire.events(None, Some(&packet))
             } else { Vec::new() };
             let mut packet_vars = crate::variables::PacketVars::new();
-            let mut drop_rule = alerts.app_drop.map(|(rank, _)| &rules[rank]);
+            hooks.recount(&mut counts);
+            let mut drop_rule = hooks.drop.filter(|_| ips).map(|rank| &rules[rank])
+                .or_else(|| alerts.app_drop.map(|(rank, _)| &rules[rank]));
             let mut reason = stream_drop.then_some("stream error");
             if let (Some(rule), Some((flow, _))) = (drop_rule, &tracked) {
                 if flow.app_alerts.rate_drop(rule.rank) { reason = Some("threshold detection_filter"); }
@@ -4164,7 +4185,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // tcp-stream uses a segment as its stream buffer when
                 // it was never admitted to reassembly. An explicit
                 // flow:only_stream condition still requires a stream.
-                if rule.pre_stream || rule.stream_only() && !(rule.header.stream_fallback &&
+                if rule.stream_only() && !(rule.header.stream_fallback &&
                         !inspected && !empty && !ips && packet.proto == Protocol::Tcp) { continue }
                 // The request transaction ends immediately. A reply on the
                 // same tuple retains the protocol, without request metadata.
@@ -4331,6 +4352,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 order
             });
             let mut drop_tx = alerts.app_drop.and_then(|(_, id)| id).map(DropTransaction::Matched);
+            hooks.emit(rules, wire, &packet, reassembled,
+                tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse)), output)?;
             alerts.include_silent();
             for QueuedAlert { rank: index, blocked, source } in alerts.items.drain(..) {
                 let rule = &rules[index];

@@ -304,11 +304,21 @@ impl Header {
     }
 
     pub fn matches_tuple(&self, src: IpAddr, dst: IpAddr, proto: Protocol, ports: [u16; 2]) -> bool {
+        self.proto.is_none_or(|p| p.number() == proto.number() ||
+                (p == Protocol::Icmp && proto == Protocol::Icmp6 && self.ipv6.is_none())) &&
+            self.matches_endpoints(src, dst, proto, ports)
+    }
+
+    // The early groups are shared across transport headers. The normal
+    // group lookup still checks the transport on the second inspection.
+    pub(crate) fn matches_hook(&self, packet: &Packet) -> bool {
+        self.matches_endpoints(packet.src, packet.dst, packet.proto, packet.ports)
+    }
+
+    fn matches_endpoints(&self, src: IpAddr, dst: IpAddr, proto: Protocol, ports: [u16; 2]) -> bool {
         self.reputation.iter().all(|test| test.matches(src, dst)) &&
             self.ip_protocols.as_ref().is_none_or(|s| s.contains(proto.number())) &&
             !self.arp && !self.ether && self.ipv6.is_none_or(|v| v == src.is_ipv6()) &&
-            self.proto.is_none_or(|p| p.number() == proto.number() ||
-                (p == Protocol::Icmp && proto == Protocol::Icmp6 && self.ipv6.is_none())) &&
             self.endpoints_match(src, dst, ports)
     }
 }

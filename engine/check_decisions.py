@@ -139,14 +139,24 @@ def packet_cases(transport):
     udp = ("flow:to_client; dsize:>0;", *basic, "")
     tcp = (*udp, "dsize:>0; noalert;", "flow:established; dsize:0;", "tcp.flags:S;", "flow:to_server;")
     scoped = ("drop:flow", "pass:flow", "drop", "pass")
+    early = (*scoped, "alert")
+    packets = (*early, "pass:packet", "drop:packet")
+    request = "flow:to_server; dsize:>0;"
     if transport == "tcp":
         yield "tcp", scoped, tcp
         yield "ip", scoped, (*basic, "")
-        yield "tcp:pre_stream", ("drop:flow",), ("flow:to_server; dsize:>0;", "tcp.flags:S;",
-                                                 "ttl:>0;", "flow:established; dsize:0;")
+        yield "tcp:pre_stream", packets, (request, "tcp.flags:S;", "ttl:>0;", "flow:established; dsize:0;")
+        yield "tcp:pre_stream", early, (udp[0], "dsize:>0; noalert;", "dsize:>0;", "flow:to_server;", "")
+        yield "ip:pre_stream", packets, (request,)
+        yield "ip:pre_stream", early, (*basic, "")
+        yield "udp:pre_stream", early, basic
     else:
         yield "ip", scoped, udp
         yield "udp", scoped, udp
+        for proto in ("ip", "tcp", "udp"):
+            yield f"{proto}:pre_stream", early, udp
+    for proto in ("ip", "tcp", "udp"):
+        yield f"{proto}:pre_stream", ("reject", "reject:flow", "reject:packet", "rejectboth:flow"), basic
 
 
 def packet_hooks(root, reference, rust):
@@ -160,7 +170,7 @@ def packet_hooks(root, reference, rust):
         for hook, actions, predicates in packet_cases(transport):
             for action in actions:
                 for i, options in enumerate(predicates):
-                    directory = root / f"{transport}-{hook}-{action}-{i}".replace(":", "-")
+                    directory = root / f"{cases}-{transport}-{hook}-{action}-{i}".replace(":", "-")
                     directory.mkdir()
                     (directory / "test.yaml").write_text(CONFIG.replace("VERDICT", "yes"))
                     rules = directory / "test.rules"
@@ -174,7 +184,7 @@ def packet_hooks(root, reference, rust):
                         assert a[1:] == b[1:], (label, a[1:], b[1:])
                         cases += 1
                         records += a[3]
-    assert (cases, records) == (160, 747), (cases, records)
+    assert (cases, records) == (538, 3596), (cases, records)
     print(f"Matched {cases} packet decisions, {records} ordered records and detection and IPS counters")
 
 

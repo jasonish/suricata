@@ -84,7 +84,7 @@ impl Flow {
         if self.passive_drop || self.action == Some(super::Action::Pass) { return }
         for rule in selected.packet_config() {
             let reverse = reverse && !self.pending_orientation(packet);
-            if !rule.packet_tests::<true>(packet, Some((self, reverse)), None, &mut ByteValues::default(), None) {
+            if !rule.packet_tests::<true, false>(packet, Some((self, reverse)), None, &mut ByteValues::default(), None) {
                 continue
             }
             let app = rule.log_protocol();
