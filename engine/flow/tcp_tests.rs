@@ -27,7 +27,7 @@ impl Conversation {
                 !flow.session.keepalive_octet && !flow.session.events.contains(E::PKT_INVALID_TIMESTAMP) &&
                 !flow.finished_close() && !flow.session.repeated_fin(p.header[13]) &&
                 !flow.session.events.rejected_handshake() {
-            let established = flow.tcp_state == "established" && flow.packet_established();
+            let established = flow.window_established();
             let base = crate::stream::ack_base(flow, usize::from(!reverse), false);
             crate::stream_size::window_event(&mut flow.progress, usize::from(reverse), &p, established, base, &memory);
         }
@@ -282,6 +282,22 @@ fn mqtt_port_alone_does_not_reverse_a_pickup() {
     let flow = c.track(&frame);
     assert_eq!(flow.ports[0], 1883);
     assert_eq!(flow.packets, [1, 0]);
+}
+
+#[test]
+fn established_packet_rules_on_third_ack_require_in_order_payload() {
+    for (offset, data, expected) in [(0, b"".as_slice(), false), (0, b"hello", true), (2, b"later", false)] {
+        let mut conn = Conversation::new(&[]);
+        conn.send(0, 1000, 0, 2);
+        conn.send(1, 2000, 1001, 18);
+        let ack = conn.data(0, 1001 + offset, 2001, 16, data);
+        assert_eq!(ack.tcp_state, "established");
+        assert_eq!(ack.packet_established(), expected);
+        assert!(!ack.window_established());
+        if offset == 0 {
+            assert!(conn.send(1, 2001, 1001 + data.len() as u32, 16).window_established());
+        }
+    }
 }
 
 #[test]

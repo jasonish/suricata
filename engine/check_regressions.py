@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -30,6 +31,7 @@ import check_mpm_sharing as mpm
 import check_overlays as overlays
 from check_message_hooks import STATES, debug_config, policy as hook_policy
 from check_protocol_notifications import declarations as notifications, upgrade_rules
+from check_protocol import write_stream
 from check_protocol_packets import PREDICATES, configuration as packet_config
 from check_reassembly import setup
 from check_smtp_windows import config as smtp_config
@@ -1091,6 +1093,79 @@ outputs:
             args = [*keep, "-k", "none", "--no-random", "--set", f"app-layer.protocols.http.memcap={cap}"]
             yield f"http-inspect-{case}-{cap}", args, *counters
             yield f"http-inspect-{case}-{cap}-inline", [*args, "--simulate-ips"], *counters
+
+    # A pass before the peer has a rule group keeps that side's
+    # raw cursor at zero. Later passes and packet drops still allow
+    # the normal post-log prune on each established direction.
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+flow-timeouts:
+  tcp: {new: 500, closed: 500}
+  udp: {new: 500, established: 500}
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert, flow, stats]
+""")
+    base = ["-k", "none", "--no-random", "--init-errors-fatal"]
+    pool = ("tcp.segment_from_pool", "tcp.segment_from_cache", "tcp.reassembly_memuse")
+    for label, capture in (("gre", "bug-5633-gre-02/gre-sample.pcap"),
+                           ("tls", "bug-7264-tcp-3whs-ack-data-tls-01/input.pcap")):
+        shutil.copyfile(tests / capture, root / "test.pcap")
+        args = base if label == "gre" else [*base, "--simulate-ips"]
+        for name, action, flags in (("early", "pass", ""), ("late", "pass", "flow:established; "),
+                                    ("control", "alert", "")):
+            (root / "test.rules").write_text(f"{action} tcp any any -> any any ({flags}sid:101;)\n")
+            for raw in ("yes", "no"):
+                yield (f"segment-pass-{label}-{name}-{raw}",
+                       [*args, "--set", f"stream.reassembly.raw={raw}"], *pool)
+        if label == "tls":
+            shutil.copyfile(tests / Path(capture).with_name("test.rules"), root / "test.rules")
+            yield "segment-pass-tls-application", args, *pool
+    for label, capture in (("tls", "tls/tls-random/input.pcap"),
+                           ("telnet", "telnet/telnet-01/telnet.pcap"),
+                           ("ssh", "firewall/app-layer-protocol-unknown-tls-boundary/input.pcap")):
+        shutil.copyfile(tests / capture, root / "test.pcap")
+        for policy in ("drop", "accept"):
+            (root / "test.rules").write_text(f"{policy}:packet tcp:all any any -> any any (alert; sid:101;)\n")
+            yield (f"segment-firewall-{label}-{policy}",
+                   [*base, "--simulate-ips", "--firewall-rules-exclusive", "test.rules"],
+                   *pool, "firewall.accepted", "firewall.blocked")
+
+    # Only a third ACK containing application data is itself eligible
+    # for established packet rules. Keep a pure ACK as the control.
+    for name, data in (("pure", b""), ("data", b"hello")):
+        with (root / "test.pcap").open("wb") as output:
+            output.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 1500, 101))
+            write_stream(output, 0, 9000, [(0, 2, b""), (1, 18, b""), (0, 16, data)])
+        for action in ("alert", "pass", "drop"):
+            flag = "alert; " if action == "pass" else ""
+            (root / "test.rules").write_text(f"{action} tcp any any -> any any (flow:established; {flag}sid:1;)\n")
+            for mode in ("ids", "ips"):
+                opts = base if mode == "ids" else [*base, "--simulate-ips"]
+                yield f"third-ack-{name}-{action}-{mode}", opts, *pool
+
+    # Fast Open still uses the handshake window for the first data
+    # ACK. Preserve the IPS decisions with detection disabled as well.
+    shutil.copyfile(tests / "tcp-fastopen-10-syn-data-ignore/input.pcap", root / "test.pcap")
+    (root / "test.rules").write_text("")
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types:
+        - flow
+        - stats
+        - drop: {flows: all, verdict: yes}
+""")
+    for drop in ("yes", "no"):
+        yield f"third-ack-fast-open-{drop}", [
+            "-k", "none", "--no-random", "--init-errors-fatal", "--simulate-ips",
+            "--disable-detection", "--set", f"stream.drop-invalid={drop}",
+        ]
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

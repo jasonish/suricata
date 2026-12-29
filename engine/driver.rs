@@ -3295,7 +3295,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         !flow.finished_close() &&
                         !stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) {
                     let established = !flow.session.asynchronous && flow.midstream.is_none() &&
-                        flow.packet_established() && flow.tcp_state == "established";
+                        flow.window_established();
                     let base = crate::stream::ack_base(flow, usize::from(!*reverse), replay.inline);
                     // Closing acknowledgments update the advertised size,
                     // but do not open new space for data after both FINs.

@@ -695,10 +695,18 @@ impl Flow {
 
     pub fn packet_established(&self) -> bool {
         if self.proto != Protocol::Tcp { return self.established() }
-        // The packet's flow flag uses the session state on entry.
+        // The packet's flow flag normally uses the state on entry.
+        // A third ACK carrying in-order data clears packet_setup early.
         // A repeated SYN/RST on a closed tuple has passed setup even
         // when the peer reset the first SYN without a full handshake.
         !self.packet_setup && (self.established() || self.session.previous == Some("closed"))
+    }
+
+    // A payload on the final ACK can already match established rules,
+    // but receive-window validation still uses the handshake state.
+    pub(crate) fn window_established(&self) -> bool {
+        self.tcp_state == "established" && self.session.previous != Some("syn_recv") &&
+            self.packet_established()
     }
 
     fn flow_state(&self) -> FlowState {
@@ -1734,6 +1742,15 @@ impl Table {
                         !flow.invalid_handshake && !flow.session.held_handshake {
                     if flags & 4 == 0 && flow.tcp_state != "closed" && !flow.session.repeated_fin(flags) {
                         let seq = u32::from_be_bytes(p.header[4..8].try_into().unwrap());
+                        // An in-sequence third ACK with data makes the
+                        // payload eligible for established packet rules
+                        // immediately. A pure ACK retains its setup flag.
+                        if flow.tcp_state == "syn_recv" && !reverse && flags & 0x17 == 0x10 &&
+                                !p.payload.is_empty() && !flow.session.simultaneous &&
+                                flow.progress[0].wire_next() == Some(seq) &&
+                                flow.progress[1].wire_next().is_some_and(|n| n.to_be_bytes() == p.header[8..12]) {
+                            flow.packet_setup = false;
+                        }
                         if flags & 0x12 == 0x10 && flow.tcp_state == "established" {
                             let ack = u32::from_be_bytes(p.header[8..12].try_into().unwrap());
                             if flow.progress[dir].accepts_ack(ack) {
