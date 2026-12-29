@@ -48,7 +48,13 @@ records build versions and features, option forms from suricata.c and the
 reference YAML dump. The option inventory tracks help visibility and the
 argument matrix in `argument-cases.tsv` exercises each form, including
 GNU prefixes, repeated switches, early reports, platform-specific rejection
-and optional arguments. `check_arguments.py` also runs ordered configuration
+and optional arguments. Compare both output streams and exit status.
+Use each executable's own invocation path, `-V` version and full
+`--build-info` report. Allow source locations in startup diagnostics and
+omit the obsolete Autoconf instructions for disabled backends. Help retains
+the reference order and spells out the MTU-only behavior of `--reject-dev`
+and the top-level directory limit of `--pcap-file-recursive`.
+`check_arguments.py` also runs ordered configuration
 dumps, file selection, filter precedence, rule load errors and live rules in
 mixed files. The last assignment to `engine.init-failure-fatal` wins,
 including `--set` after `-T`. A rejected signature never becomes a partial

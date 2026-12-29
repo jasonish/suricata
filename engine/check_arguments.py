@@ -1,6 +1,7 @@
 """Check release argv handling without starting a service or capture device."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -43,12 +44,52 @@ def probes(options):
                  ["--bad-option", "--help"], ["--runmode=bad", "--build-info"]]:
         yield args[0], "early", args
 
+    for args in ([], ["-hvV"], ["-vvvvvh"], ["-vvvvv", "--help"], ["--list-runmodes", "-V"],
+                 ["--list-run", "--bad"], ["--list-app-layer-hooks", "--list-runmodes"],
+                 ["--list-keywords", "--list-runmodes"], ["-T", "--list-runmodes"],
+                 ["-z"], ["-vZ"], ["-c"], ["-U"], ["-q"], ["--runmode"], ["--runm"],
+                 ["--ca"], ["--set"], ["--bad=1"], ["--n", "-h"], ["-k", "bad", "-h"]):
+        yield args[0] if args else "", "report", args
+
+
+# Check the program name, version and messages before removing the build-specific
+# fields. In particular, don't discard an extra warning or move it across streams.
+LOCATION = re.compile(r" \[(?:(?:SCParseCommandLine|SetBpfStringFromFile):suricata\.c|GetIfaceMTU:util-ioctl\.c|"
+                      r"suricata:engine/logging\.rs|ioctl:engine/pcap\.rs):\d+\]$", re.MULTILINE)
+
+
+def output(program, version, build, proc, reference):
+    def normalize(text):
+        text = LOCATION.sub("", text)
+        if reference:
+            # Cargo has no configure switches. Preserve the disabled-feature
+            # errors without the old instructions to reconfigure the C build.
+            text = re.sub(r"(?<=not enabled\.) Make sure to pass --enable-(?:pfring|ipfw|unittests)"
+                          r" to configure when building\.?$", "", text, flags=re.MULTILINE)
+            text = text.replace("send reject packets from this interface",
+                                "check the reject interface MTU (transmission unavailable)")
+            text = text.replace("will descend into subdirectories when running in replay mode (-r)",
+                                "check replay mode compatibility (scans top-level files only)")
+        return text.replace(str(program), "SURICATA").replace(version, "VERSION")
+
+    # Feature and build reports have their own inventory. A short-circuit
+    # must still print exactly this binary's entire report.
+    return ("BUILD" if proc.stdout == build else normalize(proc.stdout), normalize(proc.stderr))
+
 
 def check(programs, options, out):
     # Includes Linux and disabled Windows options in the Linux reference.
     if not sys.platform.startswith("linux"):
         return
     programs = [p.resolve() for p in programs]
+    versions, builds = [], []
+    for program in programs:
+        version = subprocess.check_output([program, "-V"], text=True, timeout=10)
+        assert version.startswith("This is Suricata version ") and version.count("\n") == 1
+        versions.append(version.removeprefix("This is Suricata version ").strip())
+        build = subprocess.check_output([program, "--build-info"], text=True, timeout=10)
+        assert build.startswith(version) and "Features:" in build
+        builds.append(build)
     rows = ["option\tform\targv\tstatus"]
     with tempfile.TemporaryDirectory(dir=out) as folder:
         (Path(folder) / "filter.txt").write_text("udp\n")
@@ -58,17 +99,18 @@ def check(programs, options, out):
             statuses = [r.returncode for r in results]
             if statuses[0] != statuses[1]:
                 raise AssertionError((argv, statuses, [r.stderr[:220] for r in results]))
-            if form == "early" and statuses[0] == 0:
-                def report(text):
-                    if "Features:" in text:
-                        return "build"
-                    if text.startswith("This is Suricata version"):
-                        return "version"
-                    return "help"
-                assert report(results[0].stdout) == report(results[1].stdout), argv
+            reports = [output(p, version, build, proc, i == 0)
+                       for i, (p, version, build, proc) in enumerate(zip(programs, versions, builds, results))]
+            if reports[0] != reports[1]:
+                for stream, left, right in zip(("stdout", "stderr"), *reports):
+                    if left == right:
+                        continue
+                    offset = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b),
+                                  min(len(left), len(right)))
+                    raise AssertionError((argv, stream, offset, left[offset:offset+155], right[offset:offset+155]))
             rows.append(f"{flag}\t{form}\t{json.dumps(argv)}\t{statuses[0]}")
     (out / "argument-cases.tsv").write_text("\n".join(rows) + "\n")
-    print(f"Matched {len(rows) - 1} option, prefix, repetition and early report cases")
+    print(f"Matched {len(rows) - 1} option, prefix, repetition and early report cases including stdout and stderr")
 
 
 def settings(programs, folder, pair):

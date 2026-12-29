@@ -7,6 +7,7 @@ mod lookup3;
 pub mod pool;
 mod app_proto;
 mod arguments;
+mod usage;
 mod lua;
 mod tag;
 #[path = "../rust/src/conf_native.rs"]
@@ -179,8 +180,7 @@ enum Checksums {
 }
 
 #[derive(Parser)]
-#[command(about = "Suricata Rust development build — PCAP replay and capture",
-          arg_required_else_help = true, infer_long_args = true)]
+#[command(infer_long_args = true)]
 struct Cli {
     #[arg(short = 'V')]
     version: bool,
@@ -275,7 +275,7 @@ struct Cli {
             "simulate-packet-tcp-ssn-memcap", "simulate-packet-defrag-memcap"])]
     qa_parameters: Vec<String>,
     /// Interface selected for reject responses
-    #[arg(long, overrides_with = "reject_dev")]
+    #[arg(long, overrides_with = "reject_dev", value_parser = arguments::reject_device)]
     reject_dev: Option<String>,
     /// Select single, autofp or per-socket live workers
     #[arg(long, alias = "r", overrides_with = "runmode")]
@@ -473,18 +473,41 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let matches = match Cli::command().try_get_matches_from(arguments::cli_args(argv)) {
+    let argv = arguments::cli_args(argv);
+    let program = argv.first().map_or(std::ffi::OsStr::new("suricata"), |s| s.as_os_str());
+    if argv.len() <= 1 {
+        if standalone { report(usage::usage(program).map_err(Into::into))?; }
+        return Err(Reported("missing command-line arguments".into()).into())
+    }
+    let matches = match arguments::release_options(Cli::command(), standalone).try_get_matches_from(&argv) {
         Ok(args) => args,
-        Err(error) if error.use_stderr() => return Err(error.into()),
-        Err(help) => return report(help.print().map_err(Into::into)),
+        Err(error) if error.use_stderr() => {
+            if standalone {
+                if let Some((message, help)) = usage::validation(&error) {
+                    logging::early_message(&format!("Error: suricata: {message}"))?;
+                    if help { report(usage::usage(program).map_err(Into::into))?; }
+                    return Err(Reported(message).into())
+                }
+                if let Some(message) = usage::diagnostic(&error, &argv) {
+                    if arguments::early_verbosity(&argv) > 4 { logging::extra_verbosity()?; }
+                    usage::print_error(program, &message)?;
+                    report(usage::usage(program).map_err(Into::into))?;
+                    return Err(Reported(message).into())
+                }
+            }
+            return Err(error.into())
+        }
+        Err(_) => {
+            // Clap reports help before checking requirements and conflicts.
+            if standalone && arguments::early_verbosity(&argv) > 4 {
+                logging::extra_verbosity()?;
+            }
+            return report(usage::usage(program).map_err(Into::into))
+        }
     };
     let mut args = Cli::from_arg_matches(&matches)?;
     if standalone && args.verbosity > 4 {
-        // The command parser uses the environment logger, including
-        // for early exits such as -V. YAML destinations start later.
-        let mut early = std::collections::BTreeMap::new();
-        logging::configure(&mut early, 0, true)?;
-        config::diagnostic(&early, "Notice: suricata: extraneous verbose option(s) ignored")?;
+        logging::extra_verbosity()?;
         args.verbosity = 4;
     }
     // The final run mode is selected in a fixed order, independently
@@ -492,8 +515,9 @@ where
     if args.engine_analysis { args.test = false; }
     if args.engine_analysis || args.test { args.dump_features = false; }
     if args.engine_analysis || args.test || args.dump_features { args.dump_config = false; }
-    #[cfg(target_os = "linux")]
-    if let Some(name) = &args.reject_dev { pcap::report_mtu(name)?; }
+    if args.list_runmodes {
+        return report(inventory::show(&args, &BTreeMap::new()))
+    }
     if args.version || args.build_info {
         use std::io::Write;
         let mut out = std::io::stdout().lock();
@@ -508,7 +532,7 @@ where
     let queues: Option<Vec<u16>> = None;
     let queue = queues.as_deref();
     let listing = args.list_keywords.is_some() || args.list_app_layer_frames ||
-        args.list_app_layer_hooks || args.list_rule_protos || args.list_app_layer_protos || args.list_runmodes;
+        args.list_app_layer_hooks || args.list_rule_protos || args.list_app_layer_protos;
     if let Some(mode) = &args.list_keywords {
         if args.plugin.is_empty() && args.config.is_none() && args.include.is_empty() && args.set.is_empty() {
             return report(keywords::show(mode.as_deref(), &BTreeMap::new(), &Default::default()));

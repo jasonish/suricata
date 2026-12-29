@@ -3,7 +3,7 @@ use crate::Cli;
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use std::path::PathBuf;
 
-// Like help, version and build information end parsing immediately.
+// Help, version, build information and run mode listings stop parsing.
 // Preserve values joined to short options (e.g. -cVERSION) and never
 // interpret the trailing packet filter after -- as command options.
 pub(super) fn cli_args<I, T>(argv: I) -> Vec<std::ffi::OsString>
@@ -16,7 +16,8 @@ where
         let Some(token) = args[i].to_str() else { continue };
         if token == "--" { break }
         if let Some(name) = token.strip_prefix("--") {
-            if "build-info".starts_with(name) {
+            if "build-info".starts_with(name) || "help".starts_with(name) ||
+                    (name.starts_with("list-run") && "list-runmodes".starts_with(name)) {
                 args.truncate(i + 1);
                 break
             }
@@ -26,7 +27,7 @@ where
             }
         } else if let Some(flags) = token.strip_prefix('-') {
             let flags = flags.trim_start_matches(['v', 'T', 'D']);
-            if flags.starts_with('V') {
+            if flags.starts_with(['V', 'h']) {
                 args[i] = token[..token.len() - flags.len() + 1].into();
                 args.truncate(i + 1);
                 break
@@ -36,22 +37,87 @@ where
     args
 }
 
+// Early exits have no ArgMatches. Only count flags before the report
+// or error. The remainder of an argument-taking short option is its value.
+pub(super) fn early_verbosity(argv: &[std::ffi::OsString]) -> usize {
+    argv.iter().skip(1).filter_map(|s| s.to_str()?.strip_prefix('-')).map(|flags| {
+        flags.chars().take_while(|c| matches!(c, 'v' | 'T' | 'D')).filter(|&c| c == 'v').count()
+    }).sum()
+}
+
+// These switches are registered even where the backend is unavailable.
+// Retaining their argument forms also keeps --n and --p ambiguous.
+pub(super) fn release_options(mut cmd: clap::Command, standalone: bool) -> clap::Command {
+    use clap::{Arg, ArgAction};
+    if standalone {
+        // Report each explicit switch in argv order, including before -h.
+        cmd = cmd.mut_arg("simulate_ips", |arg| arg.value_parser(
+            clap::builder::BoolValueParser::new().try_map(|value| {
+                if value {
+                    crate::logging::early_message("Info: suricata: Setting IPS mode")
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok::<_, String>(value)
+            })));
+    }
+    let unavailable = |arg: Arg, reason: &'static str| {
+        arg.hide(true).value_parser(move |_: &str| Err::<String, _>(crate::Reported(reason.into())))
+    };
+    let flag = |id: &'static str| Arg::new(id).long(id).action(ArgAction::Append)
+        .num_args(0).default_missing_value("");
+    let optional = |id: &'static str| Arg::new(id).long(id).require_equals(true)
+        .num_args(0..=1).default_missing_value("");
+    cmd.args([
+        unavailable(flag("fatal-unittests"), "unit tests not enabled."),
+        unavailable(flag("list-unittests").short('u'), "unit tests not enabled."),
+        unavailable(Arg::new("ipfw").short('d'), "IPFW not enabled."),
+        unavailable(Arg::new("dag").long("dag"),
+            "libdag and a DAG card are required to receive packets using --dag."),
+        unavailable(optional("netmap"), "NETMAP not enabled."),
+        unavailable(optional("pfring"), "PF_RING not enabled."),
+        unavailable(Arg::new("pfring-int").long("pfring-int")
+            .aliases(["pfring-cluster-id", "pfring-cluster-type"]), "PF_RING not enabled."),
+    ])
+}
+
+pub(super) fn reject_device(name: &str) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    crate::pcap::report_mtu(name).map_err(|e| e.to_string())?;
+    Ok(name.to_owned())
+}
+
 pub(super) fn existing(label: &'static str) -> impl TypedValueParser<Value = PathBuf> {
     PathBufValueParser::new().try_map(move |path| {
-        path.metadata().map_err(|e| format!("{label} '{}': {e}", path.display()))?;
-        Ok::<_, String>(path)
+        if let Err(error) = path.metadata() {
+            let name = path.display();
+            let message = match label {
+                "logging directory" | "data directory" if error.kind() == std::io::ErrorKind::NotFound => {
+                    let option = if label == "data directory" { 'd' } else { 'l' };
+                    format!(r#"The {label} "{name}" supplied at the command-line (-{option} {name}) doesn't exist. Shutting down the engine."#)
+                }
+                _ => {
+                    let reason = error.to_string();
+                    let text = reason.split(" (os error ").next().unwrap_or(&reason);
+                    format!("{label} '{name}': {text}")
+                }
+            };
+            return Err(crate::Reported(message))
+        }
+        Ok(path)
     })
 }
 
-pub(super) fn setting(value: &str) -> Result<String, String> {
-    let (name, value) = value.split_once('=').ok_or("expected --set KEY=VALUE")?;
+pub(super) fn setting(value: &str) -> Result<String, crate::Reported> {
+    let (name, value) = value.split_once('=')
+        .ok_or_else(|| crate::Reported("Invalid argument for --set, must be key=val.".into()))?;
     Ok(format!("{}={}", name.trim_ascii_end(), value.trim_ascii_start()))
 }
 
 pub(super) fn filter_file() -> impl TypedValueParser<Value = String> {
     PathBufValueParser::new().try_map(|path| {
-        let data = std::fs::read(&path).map_err(|e| format!("filter file '{}': {e}", path.display()))?;
-        filter(data)
+        let data = std::fs::read(&path)
+            .map_err(|_| crate::Reported(format!("Failed to open file {}", path.display())))?;
+        filter(data).map_err(crate::Reported)
     })
 }
 

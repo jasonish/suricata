@@ -109,8 +109,7 @@ pub(crate) fn registered(config: &BTreeMap<String, String>, app: &str) -> anyhow
 
 pub fn show(args: &Cli, config: &BTreeMap<String, String>) -> anyhow::Result<()> {
     let mut out = io::stdout().lock();
-    if args.list_runmodes && !args.list_app_layer_frames && !args.list_app_layer_hooks &&
-            !args.list_rule_protos && !args.list_app_layer_protos {
+    if args.list_runmodes {
         runmodes(&mut out)?;
         return Ok(())
     }

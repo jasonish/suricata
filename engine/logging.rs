@@ -117,6 +117,18 @@ pub(crate) fn bootstrap() {
     }
 }
 
+// Option parsing uses the environment logger, including for early
+// exits such as -V. YAML destinations start later.
+pub(crate) fn early_message(message: &str) -> Result<()> {
+    let mut early = Config::new();
+    configure(&mut early, 0, true)?;
+    crate::config::diagnostic(&early, message)
+}
+
+pub(crate) fn extra_verbosity() -> Result<()> {
+    early_message("Notice: suricata: extraneous verbose option(s) ignored")
+}
+
 pub(crate) fn configure(config: &mut Config, verbosity: u8, default_output: bool) -> Result<()> {
     resolve(config, verbosity, default_output, |key| std::env::var(key).ok())?;
     // A destination that cannot be opened at startup is disabled for
