@@ -1,9 +1,7 @@
-# rust example plugin
+# Rust logger and EVE enrichment
 
-[Rust engine build and migration instructions](../../../engine/INTEGRATIONS.md)
-
-## Legacy build
-
-This is a pure Rust Suricata plugin example.
-
-It is intended to grow into an omnibus Rust plugin example over time.
+Follow [the build instructions](../) and load
+`target/debug/libsuricata_rust_plugin.so`. [The logger](src/rust-engine.rs)
+tracks packet counts by flow, adds a `rust_wrapped` object to EVE and
+reports flow totals at close. Run `cargo test -p suricata-rust-plugin`
+to check the lifetime of per-flow storage.

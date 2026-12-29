@@ -1,40 +1,13 @@
-# Simple Library Example
+# C command client
 
-[Rust engine build and migration instructions](../../../engine/INTEGRATIONS.md)
+The host keeps the arguments alive until `sc_run_v1` returns and
+propagates its exit status. [utilities.c](utilities.c) is a standalone
+example of address compression, duration parsing and file hashing.
 
-## Legacy build
+Follow the [installation assumptions](../) and supply an existing
+configuration, rule file, log directory and input.
 
-## Building In Tree
-
-The Suricata build system has created a Makefile that should allow you
-to build this application in-tree on most supported platforms. To
-build simply run:
-
-```
-make
-```
-
-## Building Out of Tree
-
-A Makefile.example has also been generated to use as an example on how
-to build against the library in a standalone application.
-
-First build and install the Suricata library including:
-
-```
-make install-library
-make install-headers
-```
-
-Then run:
-
-```
-make -f Makefile.example
-```
-
-If you installed to a non-standard location, you need to ensure that
-`libsuricata-config` is in your path, for example:
-
-```
-PATH=/opt/suricata/bin:$PATH make -f Makefile.example
+```sh
+cc examples/lib/simple/rust-engine.c -o target/simple $(libsuricata-config --cflags --libs)
+target/simple -c suricata.yaml -S local.rules -l logs -r input.pcap
 ```
