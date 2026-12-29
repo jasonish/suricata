@@ -8540,3 +8540,36 @@ packet cursor and provisional verdict private when summing worker stats.
   shutdown flush alert with SID 2201000, once in each direction.
   Keep the strict comparison and the original failure. See
   target/paired3783.log and target/ssh3783-stability.log.
+
+### Firewall hook names and raw stream groups · 2026-12-29
+
+- At f7a8c2e619, check_firewall_state.py matched 224 hook selectors
+  including 178 rejection diagnostics and retained its existing 195
+  state declarations. Its 268 packet and 296 transaction profiles
+  compared report tables, alerts, verdicts and logs, including both
+  progress bound forms. The first build put SSH completion rules on the
+  active session, which the report comparison caught. The CLI inventory
+  and 215 link policies also passed. See target/check3796-*.log,
+  target/inv3796.log and target/sv3796-*.log.
+- The C reference aborted in a separate offline TCP packet hook and
+  stream content experiment. No match is claimed for that combination.
+  Keep it outside paired runs. The application hook comparisons below
+  are independent. No ASAN result is implied.
+- At v3797 the 363 focused AutoFP profiles passed SV. Of the 354
+  supporting single-worker replay, 15 differed on tcp.segment_from_pool
+  against the same AutoFP reference, down from 19 at v3788. The two
+  stream_size and two mixed hook cases matched. No new differences in
+  that counter. This comparison uses a checkout pinned to v3783 with a
+  separate test binary. Use the archived runs for revision comparisons.
+  See target/fstats3783-fw3797-counters.json. Seven SIP tests had
+  application counter differences and two other tests had delivery
+  differences. This is not full event parity.
+- The paired checks at v3797 matched 201 segment pool profiles,
+  2,550 TCP application window pairs, eight firewall worker profiles
+  with 14,400 EVE records and 750 HTTP policies. All 510 firewall SV
+  tests passed. See target/check3797-*.log and target/sv3797-*.log.
+  v3798 at e058e5a2a6 also matched all 28 mixed application profiles
+  and the 507 fixed cases, including 22 new ones. Relative to v3796
+  this gained 14 and preserved 493. Cargo ran 5,304 tests. Clippy,
+  154 Python tests and the CLI comparison passed. See
+  target/fwrawX3798.jsonl, target/rgstage3798.log and target/cli3798.log.

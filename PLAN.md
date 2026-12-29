@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | The 1b25c3f83f archive passed 5,300 Cargo tests, installation, migrated clients, a systemd swap with rollback and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 160 strict differences, 58 remained after projection and 19 of those matched more C runs. At 59e06db47c, all 485 frozen cases and 5,302 Cargo tests passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for the open cases. |
+| Last result | The e743c75d7e archive passed 5,301 Cargo tests, installation, migrated clients, a systemd swap with rollback and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 162 strict differences, 60 remained after projection and 20 of those matched more C runs. At e058e5a2a6 all 507 frozen cases and 5,304 Cargo tests passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for the open cases. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,18 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · Firewall hook names and raw stream groups
+
+- f7a8c2e619 separates packet hook names from application progress.
+  Generic completion for SSH refers to a registered phase beyond
+  session progress. Check the policy report and alert delivery.
+- e058e5a2a6 uses server port and direction to retain raw TCP bytes for
+  application rules. Of 22 new frozen profiles, 14 gained a match.
+  The 493 already matching included all previous expectations.
+- The reference aborted on an additional TCP packet hook comparison.
+  Leave that combination unverified. Keep the ordinary application
+  policy coverage separate.
 
 ### 2026-12-29 · TCP inspection and HTTP cleanup
 
