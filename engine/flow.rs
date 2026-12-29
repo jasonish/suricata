@@ -236,7 +236,7 @@ pub struct Flow {
     // client. Seeing that direction alone does not establish a flow.
     seen: [bool; 2],
     cached: bool,
-    had_payload: bool,
+    pub(crate) had_payload: bool,
 }
 
 pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool {

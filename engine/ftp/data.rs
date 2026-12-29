@@ -57,10 +57,27 @@ impl Shared {
         self.update(|pending| pending.insert(flow, tx, port, active))
     }
 
-    pub fn attach(&self, flow: &mut Flow) -> bool {
+    pub(crate) fn packet(&self, flow: &mut Flow, packet: &Packet, reverse: bool, inline: bool) -> bool {
         if flow.transfer.is_some() { return true }
-        if flow.transactions != 0 || self.len() == 0 { return false }
-        self.update(|pending| pending.attach(flow))
+        if self.len() == 0 || flow.transactions != 0 { return false }
+        // A connection attempt alone does not consume a negotiated port.
+        // Leave it available to another data flow until the stream has
+        // data or closes in a direction that can deliver an EOF.
+        if !packet.payload.is_empty() || !inline && flow.progress[usize::from(reverse)].has_discarded_data() {
+            return self.update(|pending| pending.attach(flow, [true; 2]))
+        }
+        let flags = packet.header[13];
+        if flags & 1 != 0 || flow.state() != "closed" { return false }
+        let directions = if inline || flags & 4 != 0 { [!reverse, reverse] } else { [true; 2] };
+        self.update(|pending| pending.attach(flow, directions))
+    }
+
+    pub(crate) fn timeout(&self, flow: &mut Flow) {
+        if self.len() == 0 || flow.had_payload || !flow.established() { return }
+        // A negotiated but empty connection first reaches the detector
+        // at stream EOF, even without a timeout rule or packet logger.
+        let directions = [0, 1].map(|dir| crate::flow::needs_timeout(flow, dir, false));
+        if directions != [false; 2] { self.update(|pending| pending.attach(flow, directions)); }
     }
 
     pub fn clean(&self, flow: &Flow) {
@@ -121,7 +138,7 @@ impl Expectations {
         }});
     }
 
-    pub fn attach(&mut self, flow: &mut Flow) -> bool {
+    pub fn attach(&mut self, flow: &mut Flow, directions: [bool; 2]) -> bool {
         if flow.transfer.is_some() { return true }
         if self.count == 0 || flow.transactions != 0 { return false }
         let key = pair(flow);
@@ -131,7 +148,8 @@ impl Expectations {
         let mut index = 0;
         while index < list.len() {
             let p = &list[index];
-            if p.source == flow.src && p.port == flow.ports[1] {
+            if p.source == flow.src && p.port == flow.ports[1] &&
+                    directions[usize::from(p.transfer.reverse)] {
                 let pending = list.remove(index);
                 self.count -= 1;
                 flow.transfer.get_or_insert_with(|| Box::new(pending.transfer));
@@ -388,6 +406,28 @@ mod tests {
     use crate::legacy::tcp_flow;
 
     #[test]
+    fn only_an_eligible_direction_consumes_the_pending_transfer() {
+        let state = Shared::default();
+        let tx = Transaction { command: Some("RETR"), ..Default::default() };
+        state.insert(&tcp_flow(21), &tx, 6000, false);
+        let mut attempt = tcp_flow(6000);
+        let mut syn = attempt.endpoint_packet(false);
+        let mut header = [0; 20];
+        header[13] = 2;
+        syn.header = &header;
+        assert!(!state.packet(&mut attempt, &syn, false, false));
+        assert!(!state.update(|pending| pending.attach(&mut attempt, [true, false])));
+        assert_eq!(state.len(), 1);
+        assert!(attempt.transfer.is_none());
+
+        let mut data = tcp_flow(6000);
+        assert!(state.update(|pending| pending.attach(&mut data, [false, true])));
+        assert_eq!(data.transfer.as_ref().unwrap().command, "RETR");
+        assert_eq!(state.len(), 0);
+        assert!(!state.update(|pending| pending.attach(&mut attempt, [true; 2])));
+    }
+
+    #[test]
     fn newest_expectation_wins_and_parent_cleanup_is_scoped() {
         let mut state = Expectations::default();
         let control = tcp_flow(21);
@@ -396,17 +436,17 @@ mod tests {
         let mut tx = Transaction { command: Some("RETR"), ..Default::default() };
         for port in 6000..=6010 { state.insert(&control, &tx, port, false); }
         assert_eq!(state.len(), MAX_PER_PAIR);
-        assert!(!state.attach(&mut tcp_flow(6000)));
+        assert!(!state.attach(&mut tcp_flow(6000), [true; 2]));
         tx.command = Some("STOR");
         state.insert(&other, &tx, 6010, false);
         let mut data = tcp_flow(6010);
-        assert!(state.attach(&mut data));
+        assert!(state.attach(&mut data, [true; 2]));
         assert_eq!(data.transfer.as_ref().unwrap().command, "STOR");
         assert_eq!(state.len(), MAX_PER_PAIR - 2);
         state.insert(&other, &tx, 6011, false);
         state.clean(&control);
         assert_eq!(state.len(), 1);
-        assert!(state.attach(&mut tcp_flow(6011)));
+        assert!(state.attach(&mut tcp_flow(6011), [true; 2]));
         assert_eq!(state.len(), 0);
         assert!(state.pairs.is_empty());
     }
@@ -417,7 +457,7 @@ mod tests {
         let tx = Transaction { command: Some("RETR"), ..Default::default() };
         state.insert(&tcp_flow(21), &tx, 6000, false);
         let mut data = tcp_flow(6000);
-        assert!(state.attach(&mut data));
+        assert!(state.attach(&mut data, [true; 2]));
         let mut transfer = data.transfer.take().unwrap();
         // Use a wrapping sequence number and a discarded segment in
         // the other direction before losing the end of this file.
@@ -444,7 +484,7 @@ mod tests {
             let mut state = Expectations::default();
             state.insert(&tcp_flow(21), &tx, 6000, false);
             let mut data = tcp_flow(6000);
-            assert!(state.attach(&mut data));
+            assert!(state.attach(&mut data, [true; 2]));
             let mut transfer = data.transfer.take().unwrap();
             transfer.consume(b"sample");
             assert_eq!(name.matches_transfer(&data, &transfer, true), command == "RETR");
@@ -465,8 +505,10 @@ mod tests {
                 let reader = shared.clone();
                 scope.spawn(move || {
                     let mut data = tcp_flow(5010);
-                    let attached = reader.attach(&mut data);
-                    assert_eq!(attached, reader.attach(&mut data));
+                    let mut packet = data.endpoint_packet(true);
+                    packet.payload = b"file";
+                    let attached = reader.packet(&mut data, &packet, true, false);
+                    assert_eq!(attached, reader.packet(&mut data, &packet, true, false));
                     attached
                 })
             }).collect::<Vec<_>>();
@@ -486,10 +528,10 @@ mod tests {
         state.insert(&tcp_flow(21), &tx, 5000, false);
         let mut probe = tcp_flow(5001);
         probe.end += chrono::TimeDelta::milliseconds(30999);
-        assert!(!state.attach(&mut probe));
+        assert!(!state.attach(&mut probe, [true; 2]));
         assert_eq!(state.len(), 1);
         probe.end += chrono::TimeDelta::milliseconds(1);
-        assert!(!state.attach(&mut probe));
+        assert!(!state.attach(&mut probe, [true; 2]));
         assert_eq!(state.len(), 0);
     }
 }

@@ -15,6 +15,7 @@ from check_app_protocol import web
 from check_application_actions import CONFIG as VERDICT_CONFIG
 from check_detection_sessions import udp_capture, udp_profiles, udp_rules
 from check_frames import CONFIG as FRAME_CONFIG
+from check_ftp_channels import handoff as ftp_handoff
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
 from check_reassembly import setup
 from check_workers import fixture as worker_capture
@@ -94,6 +95,29 @@ def fixtures(root, sv):
             yield "ntp-shared-port", ["-k", "none", "--set", "app-layer.protocols.dns.detection-ports.dp=123"]
         if name == "sip-parser":
             yield "sip-shared-port", ["-k", "none", "--set", "app-layer.protocols.ntp.detection-ports.dp=5060"]
+
+    # The data port belongs to the command until application delivery.
+    # An empty handshake must not steal a later transfer. The two idle
+    # examples reverse the control and data drain order with a fixed seed.
+    (root / "test.rules").write_text("")
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert,anomaly,ftp,files,flow,stats]
+""")
+    ftp_handoff(root / "test.pcap", b"RETR", opening=2, retry=False)
+    yield "ftp-incomplete-open", ["-k", "none", "--no-random"]
+    ftp_handoff(root / "test.pcap", b"RETR")
+    yield "ftp-data-retry", ["-k", "none", "--no-random"]
+    close = [(1, 17, b""), (0, 17, b""), (1, 16, b"")]
+    ftp_handoff(root / "test.pcap", b"STOR", close)
+    yield "ftp-inline-close", ["-k", "none", "--no-random", "--simulate-ips"]
+    for index, label in ((10, "data"), (12, "control")):
+        ftp_handoff(root / "test.pcap", b"RETR", index=index, retry=False)
+        yield f"ftp-{label}-first", ["-k", "none", "--no-random"]
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

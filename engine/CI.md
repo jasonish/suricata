@@ -42,9 +42,11 @@ the current job matrix. Check the platform results and limitations in
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the eighteen cases in
+`engine/verify.sh --compare` first replays the twenty-three cases in
 [regressions.json](regressions.json). These small offline replays can
-also run independently of the C build. They need the SV tunnel capture,
+also run independently of the C build. The FTP cases cover an incomplete
+handshake, a second connection that carries the file, inline EOF direction
+and both orders of data and control flow retirement. They need the SV tunnel capture,
 configuration and rules. Run from the repository root.
 
 ```sh

@@ -6,13 +6,15 @@ import subprocess
 import sys
 import tempfile
 
+from audit_counters import final
+from audit_records import compare
 from check_protocol import write_stream
 
 
 SYN = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
 
 
-def fixture(path, command, data):
+def fixture(path, command, data, *, opening=3, index=10):
     with path.open("wb") as out:
         out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
         write_stream(out, 0, 21, SYN + [
@@ -20,7 +22,56 @@ def fixture(path, command, data):
             (0, 24, b"PASV\r\n"), (1, 24, b"227 Entering Passive Mode (198,51,100,1,234,96).\r\n"),
             (0, 24, command + b" example.txt\r\n"), (1, 24, b"150 Open\r\n226 Done\r\n"), (0, 16, b""),
         ])
-        write_stream(out, 10, 60000, SYN + data)
+        write_stream(out, index, 60000, SYN[:opening] + data, start=30 if opening < 3 else None)
+
+
+def handoff(path, command, first=(), *, opening=3, retry=True, index=10):
+    """Open an empty data stream, optionally followed by a second transfer."""
+    fixture(path, command, list(first), opening=opening, index=index)
+    if retry:
+        side = int(command == b"RETR")
+        data = [(side, 24, b"hi"), (1 - side, 16, b""),
+                (side, 17, b""), (1 - side, 17, b""), (side, 16, b"")]
+        with path.open("ab") as out:
+            write_stream(out, 11, 60000, SYN + data, start=150)
+
+
+def compare_handoffs(reference, native, root):
+    (root / "test.rules").write_text("")
+    path = root / "input.pcap"
+
+    def run(binary, dest, inline):
+        args = [binary, "-c", "engine/suricata.yaml", "-k", "none", "-l", dest, "-r", path,
+                "-S", root / "test.rules", "--runmode", "single", "--no-random"]
+        if inline:
+            args.append("--simulate-ips")
+        subprocess.run(args, check=True, capture_output=True, timeout=30)
+        return Path(dest) / "eve.json"
+
+    def counters(path):
+        stats = final(path)
+        return {k: v for k, v in stats.items() if k.startswith(("app_layer.", "ips.")) or
+                k in ("decoder.pkts", "decoder.bytes", "detect.alert")}
+
+    setups = [(1, []), (2, []), (3, []), (3, [(0, 16, b""), (1, 16, b"")])]
+    for side in (0, 1):
+        close = [(side, 17, b""), (1 - side, 17, b""), (side, 16, b"")]
+        setups.extend((3, close[:n]) for n in range(1, 4))
+        setups.append((3, [(side, 20, b"")]))
+    pairs = 0
+    for command in (b"RETR", b"STOR"):
+        for opening, first in setups:
+            for retry in (False, True):
+                handoff(path, command, first, opening=opening, retry=retry)
+                for inline in (False, True):
+                    with tempfile.TemporaryDirectory(dir=root) as left, tempfile.TemporaryDirectory(dir=root) as right:
+                        a, b = run(reference, left, inline), run(native, right, inline)
+                        diff, n, _ = compare(a, b)
+                        label = command, opening, first, retry, inline
+                        assert not diff and n, (label, diff)
+                        assert counters(a) == counters(b), label
+                        pairs += 1
+    print(f"Matched {pairs} FTP negotiation and retry cases with application and IPS counters")
 
 
 def replay(binary, root):
@@ -73,6 +124,7 @@ def check(reference, native):
                         assert "ftp_data" in kinds
                     total += len(a)
         print(f"Matched {total} records on 12 FTP data connections")
+        compare_handoffs(reference, native, root)
 
 
 if __name__ == "__main__":

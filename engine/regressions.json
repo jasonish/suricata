@@ -69,6 +69,66 @@
       "links": "ce3acd8e5253cdea71374003ecc582358aaf6fe0a65938f6feca352abff10443",
       "order": "b95d037faef7f81d37197e288879baa3b9ab76a614584b71abf16aab871506b5"
     },
+    "ftp-control-first": {
+      "counters": "13d01b28f6b4c0fda4147d063066085c7340c227e16f2c780ee6866bc8cd6a50",
+      "counts": {
+        "flow": 2,
+        "ftp": 4
+      },
+      "events": "13f2dffd47415100d17db112a87ee64f932ba52d22d67dafb915dcf59713217a",
+      "inputs": "8e9e1e5d39f796b7652b3187e48381873e5302e075d374265b29e8d9fa32b696",
+      "links": "8abeb76bace2cd9764fa081bff1c23418cc26455f4b123cca60e06bb65543963",
+      "order": "22b6609211c510861b1d07f428a931ded6436cc3a5650bd7f9bf92ee7a0cbf2e"
+    },
+    "ftp-data-first": {
+      "counters": "87cbdbf10e4bc68415007e990073503ce5e4500ec04df73833ea1e160d5321ef",
+      "counts": {
+        "anomaly": 1,
+        "flow": 2,
+        "ftp": 4
+      },
+      "events": "1705539af6e74875b0df8deb7b5193df9f677503e97c2fd688bacb3c9511f7f7",
+      "inputs": "9e080143d742011294b0572780f4d9c44367ccc3d20ec7969129b5a7917a3280",
+      "links": "1e80c8b19304e4cbaf44d0950793c528919e219662829f2f4aee3a3ebca63438",
+      "order": "1ede808948e53541c2862f7110de5a5b41ca760eaba884b547883e0da678336d"
+    },
+    "ftp-data-retry": {
+      "counters": "7fe167e83a665941ad311002480bf484dd3a4cb0f71239fbf9fa8b5ef1f9a7a3",
+      "counts": {
+        "fileinfo": 1,
+        "flow": 3,
+        "ftp": 4,
+        "ftp_data": 1
+      },
+      "events": "eed727687c943ebb9bea66af330e6cea8fb322619bda7683f6f426320caf7e50",
+      "inputs": "1e290c2dedfe24250b2dae53da0a582091916eecc295957a7021f139efdbf728",
+      "links": "5a93ddaabfa2a4007f62fc3a725a7022b48f436975cf4429d71281ea9fc4d8a2",
+      "order": "83e586de656f2cc32dc05c7e36bf4d09b2767d0d99d2ce2fe8f5cd30c2ff97ec"
+    },
+    "ftp-incomplete-open": {
+      "counters": "112503c354f1834e3cef4eca16b30aa49248298f20150640f40ac9d2a684cbbb",
+      "counts": {
+        "flow": 2,
+        "ftp": 4
+      },
+      "events": "134d5a525a63690138d542592aec4fb6bdce89636ce40cb39c8439ac94cd92bb",
+      "inputs": "881d687b41403a311ad9a91919f93ece0e2e31bedbf91a4b235f50143467e3d2",
+      "links": "7a71df961db7bba1ba9a40800a7048d5b889d9076d619a95f694920b24d79e7a",
+      "order": "7977a1ad6b71b130e43b6f453044b562fc11bb331610e384d11fa8aa02859417"
+    },
+    "ftp-inline-close": {
+      "counters": "0f1cf20ac556fd85cb9ec3e6d695b6ee333945617b96958c1617794a28e3377d",
+      "counts": {
+        "fileinfo": 1,
+        "flow": 3,
+        "ftp": 4,
+        "ftp_data": 1
+      },
+      "events": "b0afa718efe4519577d11a7c067981eb4b6617063a70e9d4770c13b41614a796",
+      "inputs": "8ed5e69d612aab9d562dd22da7ec08ad61f4d0d8eb6a05b6b87ed43965814fc0",
+      "links": "1feefef464eb9c1c34f9b36e72cabb3c92d71d1f25e564c70425fb0ff4e83826",
+      "order": "62d47ca3e7d57af14abcf3bbd4d1a30f9099ae308cc215a0a7e65c267abd1787"
+    },
     "icmp-fragment-drops": {
       "counters": "4e1acd6ebade348f884beebd48dd40e84d45fa544e36c7dd1100e02194df2b22",
       "counts": {
