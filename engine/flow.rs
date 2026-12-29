@@ -377,7 +377,8 @@ impl Flow {
             let side = if inline { dir } else { 1 - dir };
             return !self.connect_pending && visible[side].saturating_sub(at[side]) >= 4096
         }
-        if (self.detection.started_as_ftp() || self.pop3_tls || self.imap_tls) && self.tls.is_none() { return false }
+        if (self.detection.started_as_ftp() || self.pop3_tls || self.imap_tls) &&
+                self.tls.is_none() && !self.detection.probe_only() { return false }
         // Server SETTINGS can arrive before the HTTP/2 client preface.
         if self.http2.is_some() && visible[0] == at[0] { return false }
         if !self.tunnel { return true }

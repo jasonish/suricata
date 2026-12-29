@@ -1331,8 +1331,14 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             }
         }
     }
-    if tunnel_eof {
-        flow.detection.fail_tunnel(true);
+    // A STARTTLS exchange ending before any encrypted bytes has
+    // the same inline notification on the first timeout packet.
+    let starttls_eof = flow.pending_starttls().filter(|_| replay.inline && flow.tls.is_none() &&
+        flow.tcp_state != "closed" && flow.action.is_none() && !stopped &&
+        !flow.detection.identified_without_parser());
+    if tunnel_eof || starttls_eof.is_some() {
+        if let Some(app) = starttls_eof { flow.detection.starttls_eof(app); }
+        else { flow.detection.fail_tunnel(true); }
         flow.session.change_at = None;
         let packet = flow.endpoint_packet(false);
         for rule in rules.iter().filter(|r| r.detection_only()) {
@@ -1680,7 +1686,8 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         if !stopped && replay.probes.exhausted_at_eof(&flow) {
             flow.detection.finish_unknown(false);
         }
-        let failed_upgrade = (flow.ldap_tls && flow.tls.is_none() && !flow.firewall.blocked) ||
+        let failed_upgrade = (flow.ldap_tls && flow.tls.is_none() && !flow.firewall.blocked &&
+            !flow.detection.identified_without_parser()) ||
             flow.unidentified_tunnel();
         flow.detection.account_failure(failed_upgrade, counts);
         let late_probe = reset_before_parse && flow.imap.is_some() ||
@@ -3559,6 +3566,15 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if flow.detection.probe_only() {
                     // Retain packet and raw stream inspection after protocol
                     // identification, without dispatching another parser.
+                    // A passive STARTTLS probe can see the first TLS
+                    // segment before the ACK finishes the transition.
+                    if flow.pending_starttls().is_some() {
+                        let visible = std::array::from_fn(|i|
+                            flow.progress[i].detection_bytes(&flow.progress[1 - i], inline));
+                        if flow.change_complete(visible, usize::from(*reverse), inline) {
+                            flow.session.change_at = None;
+                        }
+                    }
                 } else if let Some((kind, parse)) = kind.filter(|_| !is_http && valid_transport &&
                         matches!(packet.proto, Protocol::Tcp | Protocol::Udp)) {
                     let input = crate::dns::Input { firewall, kind, packet, wire, reassembled };

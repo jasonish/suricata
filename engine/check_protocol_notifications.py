@@ -30,6 +30,15 @@ http tcp websocket-ping/input.pcap
 http tcp websocket-compressed/example_websocket.pcap
 http tcp websocket-control-frag/input.pcap
 http tcp websocket/basic_websockets.pcap
+smtp tcp smtp-startssl/input.pcap
+tls tcp smtp-startssl/input.pcap
+pgsql tcp pgsql/pgsql-upgrade-tls/input.pcap
+tls tcp pgsql/pgsql-upgrade-tls/input.pcap
+imap tcp imap-starttls/input.pcap
+ldap tcp ldap-starttls/input.pcap
+tls tcp ldap-starttls/input.pcap
+ldap tcp ldap-extended/ldap.pcap
+tls tcp ldap-extended/ldap.pcap
 """
 
 

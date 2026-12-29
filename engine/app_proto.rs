@@ -186,7 +186,7 @@ pub struct Detection {
     pending_counter: App,
     current: App,
     probe_only: Option<App>,
-    http_upgrade_wait: bool,
+    retiring: bool,
     tunnel_http: bool,
     deferred_tls_request: bool,
     tls_reset: bool,
@@ -306,6 +306,17 @@ impl Detection {
 
     pub(crate) fn expect_websocket(&mut self) {
         if self.current == App::Http { self.expected = App::Websocket; }
+    }
+
+    // A parser switch can finish the original protocol's response
+    // probe on the same packet as its last cleartext transaction.
+    fn retire_response(&mut self, immediate: bool) {
+        self.retiring = true;
+        if self.sides[1] == App::Unknown {
+            self.sides[1] = self.current;
+            self.pending[1] = true;
+            self.done |= immediate;
+        }
     }
 
     pub fn smtp_mismatch(&self) -> bool { self.sides == [App::Tls, App::Smtp] }
@@ -446,6 +457,13 @@ impl Detection {
         self.current = App::Failed;
         self.sides = [App::FtpData; 2];
         self.raise(Event::WrongDirection);
+    }
+
+    pub(crate) fn starttls_eof(&mut self, original: App) {
+        self.retiring = false;
+        self.original = original;
+        self.expected = App::Tls;
+        self.finish_unknown(true);
     }
 
     pub(crate) fn fail_tunnel(&mut self, inline: bool) {
@@ -851,7 +869,12 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         }
         return
     }
-    if starttls.is_some() { return }
+    if let Some(prior) = starttls {
+        if !detection.retiring && detection.current == prior && matches!(prior, Ldap | Pgsql | Imap | Pop3) {
+            detection.retire_response(immediate);
+        }
+        return
+    }
     if app == Unknown {
         if packet.proto == Protocol::Udp && !flow.firewall.skipped_udp_probe &&
                 detection.current == Unknown {
@@ -927,24 +950,19 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     if packet.proto == Protocol::Tcp && detection.current == app && replay.detect_only.0.contains(&app) {
         return
     }
-    if matches!(app, Websocket | Http2) && detection.current == Http && !detection.http_upgrade_wait &&
+    if matches!(app, Websocket | Http2) && detection.current == Http && !detection.retiring &&
             (app == Websocket || flow.http2.as_ref().is_some_and(|s| s.upgrade_pending)) {
         // The response ACK still reports HTTP. Wait for the new protocol
         // before changing either directional label. The HTTP probe can
         // notify on both the switch packet and the next data delivery.
-        detection.http_upgrade_wait = true;
+        detection.retire_response(immediate);
         detection.expected = app;
-        if detection.sides[1] == Unknown {
-            detection.sides[1] = Http;
-            detection.pending[1] = true;
-            detection.done |= immediate;
-        }
         detection.data = [false; 2];
         // The first client data can travel with the response ACK.
         detection.data[dir] = !immediate && !data.is_empty();
         return
     }
-    if app == Http2 && detection.current == Http && detection.http_upgrade_wait && side == 1 &&
+    if app == Http2 && detection.current == Http && detection.retiring && side == 1 &&
             flow.http2.as_ref().is_some_and(|s| s.upgrade_pending) {
         return
     }
@@ -965,6 +983,7 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     }
     let upgraded = (flow.tunnel && detection.current == Http && app == Tls) ||
         matches!((detection.current, app), (Ldap | Pgsql | Imap | Pop3, Tls) | (Http, Http2 | Websocket) | (Http2, Doh2));
+    if upgraded { detection.retiring = false; }
     if upgraded && matches!(app, Websocket | Http2) {
         // Each direction needs its own bytes to identify the new
         // protocol. The old HTTP notification can still fire.
@@ -1138,7 +1157,7 @@ impl Test {
                 sides[1 - dir] == App::Unknown && d.data[1 - dir] && d.probe_only.is_none() {
             sides[1 - dir] = current;
         }
-        let original = if d.http_upgrade_wait && current == App::Http { current } else { d.original };
+        let original = if d.retiring { d.current } else { d.original };
         let values = match self.mode {
             "either" => &sides[..],
             "to_server" => &sides[..1],

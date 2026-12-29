@@ -3824,7 +3824,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if flow.nfs.as_ref().is_some_and(|state| state.detected) { event["app_proto"] = json!("nfs"); }
         if flow.detection.name() == Some("rdp") { event["app_proto"] = json!("rdp"); }
         if flow.ldap_tls {
-            if flow.tls.is_none() { event["app_proto_expected"] = json!("tls"); }
+            if flow.tls.is_none() && !flow.detection.identified_without_parser() {
+                event["app_proto_expected"] = json!("tls");
+            }
             if flow.firewall.blocked && flow.tls.is_none() {
                 // A flow blocked during the LDAP flush never tried TLS.
                 event["app_proto"] = json!("ldap");

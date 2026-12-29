@@ -645,6 +645,24 @@ outputs:
         yield "notify-http-" + name, options
         yield "notify-http-" + name + "-inline", [*options, "--simulate-ips"]
 
+    # Verify the original protocol through STARTTLS, successful
+    # detection without a TLS parser, and the first probe at EOF.
+    for name, app, path, mode in (
+        ("pgsql", "pgsql", "pgsql/pgsql-upgrade-tls/input.pcap", "yes"),
+        ("imap", "imap", "imap-starttls/input.pcap", "yes"),
+        ("ldap", "ldap", "ldap-starttls/input.pcap", "yes"),
+        ("ldap-probe", "tls", "ldap-starttls/input.pcap", "detection-only"),
+        ("smtp-probe", "tls", "smtp-startssl/input.pcap", "detection-only"),
+        ("ldap-eof", "ldap", "ldap-extended/ldap.pcap", "yes"),
+        ("ldap-probe-eof", "tls", "ldap-extended/ldap.pcap", "detection-only"),
+    ):
+        shutil.copyfile(tests / path, root / "test.pcap")
+        (root / "test.rules").write_text(notifications(app, "tcp"))
+        options = ["-k", "none", "--no-random", "--init-errors-fatal",
+                   "--set", f"app-layer.protocols.{app}.enabled={mode}"]
+        yield "notify-starttls-" + name, options
+        yield "notify-starttls-" + name + "-inline", [*options, "--simulate-ips"]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
