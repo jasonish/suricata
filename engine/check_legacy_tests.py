@@ -424,7 +424,7 @@ C_PORTS = {
     "HashTableTestInit02": "doc-suricata::engine/rules/dataset.rs - rules::dataset::Values",
     "HashTableTestAdd02": "doc-suricata::engine/rules/dataset.rs - rules::dataset::Values::put",
     "HashListTableTestInit02": "doc-suricata::engine/variables.rs - variables::Variables",
-    "HashListTableTestAdd02": "doc-suricata::engine/variables.rs - variables::PacketVars",
+    "HashListTableTestAdd02": "doc-suricata::engine/variables.rs - variables::FlowStrings",
     "HashTableTestInit01": "rules::dataset::tables::allocate_rows",
     "HashTableTestInit03": "rules::dataset::tables::row_hash",
     "HashTableTestInit04": "rules::dataset::tables::reject_empty_table",
