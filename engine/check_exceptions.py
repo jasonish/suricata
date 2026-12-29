@@ -158,6 +158,26 @@ def cases():
             yield name, ips, [*pool, "stream.reassembly.memcap-policy=ignore"]
 
 
+def inherited_cases():
+    # Keep the master policy set when overriding both the midstream
+    # and parser policies. In IDS mode drop-flow is invalid here.
+    overrides = (None, "pass-flow", "ignore", "auto", "drop-flow", "rejectboth")
+    for name, ips, policy, override in itertools.product(
+            CASES, (False, True), ("reject", "rejectboth"), overrides):
+        options = ["exception-policy=" + policy, "stats.exception-policy.per-app-proto-errors=yes"]
+        if override:
+            options += ["stream.midstream-policy=" + override, "app-layer.error-policy=" + override]
+        yield name, ips, options, True, ips or override != "drop-flow"
+
+    # Nonfatal startup accepts invalid scalar values. Check the resulting
+    # counter registration and packet decisions with pickup on and off.
+    for name, ips, policy, pickup in itertools.product(
+            ("mid", "snmp", "dcerpc", "ldap"), (False, True), POLICIES, ("yes", "no")):
+        options = ["exception-policy=" + policy, "stream.midstream=" + pickup,
+                   "stats.exception-policy.per-app-proto-errors=yes"]
+        yield name, ips, options, False, True
+
+
 def check(programs):
     with tempfile.TemporaryDirectory(prefix="exceptions-", dir="target") as tmp:
         root = Path(tmp).resolve()
@@ -165,9 +185,11 @@ def check(programs):
         (root / "empty.rules").touch()
 
         def compare(item):
-            index, (name, ips, options) = item
-            a, b = [replay(program, root, root / f"{index}-{side}", name, ips, options)
+            index, (name, ips, options, fatal, expected) = item
+            a, b = [replay(program, root, root / f"{index}-{side}", name, ips, options, fatal)
                     for side, program in enumerate(programs)]
+            if expected is not None:
+                assert (a is not None) == expected, (name, ips, options, fatal, "startup", expected)
             if a is None or b is None:
                 assert a is b, (name, ips, options, "startup", a is None, b is None)
                 return False
@@ -177,8 +199,10 @@ def check(programs):
                     raise AssertionError((name, ips, options, key, left[key], right[key]))
             return True
 
+        jobs = [(name, ips, options, True, None) for name, ips, options in cases()]
+        jobs.extend(inherited_cases())
         with ThreadPoolExecutor(max_workers=4) as pool:
-            outcomes = list(pool.map(compare, enumerate(cases())))
+            outcomes = list(pool.map(compare, enumerate(jobs)))
         passed = outcomes.count(True)
         rejected = outcomes.count(False)
 
