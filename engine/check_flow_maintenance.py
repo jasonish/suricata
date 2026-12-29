@@ -177,7 +177,7 @@ def ownership(reference, rust, root):
     return total
 
 
-def continuous(binary, folder, mode):
+def continuous(binary, folder, mode, *, paired=False):
     # Feed a new file only after the previous one has been processed.
     # The first file fills the manager rows. A single packet in a new
     # flow then advances the clock without refreshing the old tuples.
@@ -216,13 +216,20 @@ outputs:
             return sum(json.loads(line)["event_type"] == "flow" for line in stream if line.endswith(b"\n"))
 
     clock = [(100, 0), (1100, 44), (1100, 44), (1101, 87), (1102, 124), (1103, 165), (1104, 200)]
+    # The reference wakes on a timer. Use one packet per file there
+    # so the poll always sees each distinct clock. A Rust worker must
+    # also sample the first and last clocks of a short resumed batch.
+    batches = [clock[:1], clock[1:2], clock[2:3], clock[3:5], clock[5:]] if paired else [
+        [item] for item in clock]
     mtime = int(time.time()) - 60
     with (folder / "run.log").open("wb") as log:
         proc = subprocess.Popen(args, stdout=log, stderr=log)
         try:
             wait_for(proc, lambda: pid.exists() and pid.read_text().strip() == str(proc.pid))
-            for i, (second, count) in enumerate(clock):
-                source.write_bytes(first if not i else data[:24] + struct.pack(">I", second) + packet[4:])
+            for i, batch in enumerate(batches):
+                second, count = batch[-1]
+                source.write_bytes(first if not i else data[:24] + b"".join(
+                    struct.pack(">I", stamp) + packet[4:] for stamp, _ in batch))
                 os.utime(source, (mtime + i, mtime + i))
                 ready = inputs / f"{i}.pcap"
                 source.rename(ready)
@@ -275,7 +282,11 @@ def check(reference, rust):
             expected, actual = [continuous(binary, root / f"series-{mode}-{side}", mode)
                                 for side, binary in enumerate((reference, rust))]
             assert expected == actual, (mode, "continuous flow ownership or clock differs")
+            if mode == "single":
+                resumed = continuous(rust, root / "series-resumed", mode, paired=True)
+                assert resumed == expected, "replay skipped a clock after waiting for input"
         print("Matched idle timeouts over seven files and 201 flows in single and AutoFP")
+        print("Matched the same timeout clocks with two short batches on resume in single mode")
     print(f"Matched thread ownership on {total} flows across unmapped tunnels, CONNECT and direct TLS")
     print(f"Matched {len(cases)} settings with 200 UDP flows and two 400-flow idle and shutdown replays")
 

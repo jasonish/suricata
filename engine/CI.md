@@ -185,6 +185,11 @@ unrelated flows, JSON key order and the actual PID and reload times
 between stages may differ. Add `--clock-jump` for a separate timing
 diagnostic using the original two-burst fixture. It applies the same
 checks even when the reference disagrees with its own rollback.
+Compare the flow manager counts in `serial.log` to distinguish a
+different scan cadence from a different flow deadline. The last eight
+manager lines are diagnostic and can include an earlier stats interval.
+The continuous replay in `check_flow_maintenance.py` compares the
+individual timeout records at fixed packet times without a guest.
 
 ## Guest-only Linux packet delivery
 

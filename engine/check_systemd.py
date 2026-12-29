@@ -107,6 +107,9 @@ for engine in reference native rollback; do
     done < "$logdir/eve.json"
     while IFS= read -r line; do echo "FAST $line"; done < "$logdir/fast.log"
     grep -E '^(decoder\.pkts|decoder\.bytes|detect\.alert)[[:space:]]' "$logdir/stats.log" | tail -3
+    # Record what the flow manager actually scanned, including runs
+    # where the two C stages end a flow on different packet clocks.
+    grep -E '^flow\.mgr\.' "$logdir/stats.log" | tail -8 || true
     mv "$logdir" "/test/$engine.logs"
     mkdir -p "$logdir/certs" "$logdir/files"
 done

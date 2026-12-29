@@ -1950,6 +1950,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let mut bitmap_epoch = None;
     crate::lua::take_counters();
     let mut last = None;
+    let mut resume_replay = false;
     let mut received = 0;
     let mut alerts = AlertQueue::new(alert_limit);
     let mut hooks = packet_hooks::PacketHooks::default();
@@ -2106,6 +2107,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if batch_timeouts {
                         replay_boundary(time, single.then_some(counts.packets), &mut flows, &clock, &replay,
                             control, &mut counts, output)?;
+                        // A fresh file may advance replay time again before
+                        // the next packet batch. Sample its first clock too.
+                        resume_replay = true;
                     }
                     fragments.replay_tick(clock.timestamp().map_or(time, |stamp| stamp.time));
                 }
@@ -2186,7 +2190,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let cursor = (batch_timeouts && single).then_some(counts.packets);
             let pending = sweep(time, cursor, &mut flows, &clock, &replay, control, &mut counts, output)?;
             counts.retired.wire_batch(pending);
-        } else if !worker && flows.manager_boundary(received) && flows.work_due(time) {
+        } else if !worker && (std::mem::take(&mut resume_replay) || flows.manager_boundary(received)) &&
+                flows.work_due(time) {
             // Use capture progress to keep replay independent of host load.
             let mut batch = flows.manager_pass(time, counts.memory.pressure)?;
             let pending = drain_timeouts(|| Ok(batch.next()), Some(counts.packets), &clock, &replay,

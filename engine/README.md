@@ -2870,8 +2870,12 @@ During continuous replay, single mode can enter an idle directory
 before processing a full packet batch. Finish any initial work and
 run a due manager pass on the latest packet clock then. Repeated
 polls without a new packet timestamp cannot advance the clock.
+After a wait, sample the first packet when input resumes. A short file
+may span several capture seconds before the next idle poll.
 check_flow_maintenance.py compares the records published before
-shutdown across seven files including two at the same time.
+shutdown across seven files including two at the same time. The
+single-mode check also requires the same retirement clocks when the
+last four packets arrive in two files instead of four.
 
 In offline AutoFP the receive thread retains the first packet time.
 It contributes to the minimum, even with just one worker, until the
