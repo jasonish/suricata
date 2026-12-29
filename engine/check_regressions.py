@@ -11,6 +11,8 @@ import tempfile
 from audit_counters import final
 from audit_records import fingerprint, summarize
 from audit_variation import project
+from check_app_protocol import web
+from check_application_actions import CONFIG as VERDICT_CONFIG
 from check_detection_sessions import udp_capture, udp_profiles, udp_rules
 from check_frames import CONFIG as FRAME_CONFIG
 from check_reassembly import setup
@@ -35,6 +37,15 @@ def fixtures(root, sv):
     (root / "test.rules").write_text('alert dns any any -> any any (frame:dns.pdu; content:"|00|"; sid:1;)\n')
     (root / "test.yaml").write_text(FRAME_CONFIG.replace("        - dcerpc\n", "        - dns\n"))
     yield "dns-frame-direction", ["-k", "none", "--init-errors-fatal", "--no-random"]
+    # A hook can stop TCP before it accounts the current packet. An
+    # ordinary passive rule still allows delivery to the application.
+    web(root / "test.pcap")
+    (root / "test.yaml").write_text(VERDICT_CONFIG.replace("VERDICT", "yes"))
+    for name, proto in (("passive-flow-drop", "tcp"), ("pre-stream-drop", "tcp:pre_stream")):
+        (root / "test.rules").write_text(
+            f"drop:flow {proto} any any -> any any (flow:to_server; dsize:>0; sid:1;)\n"
+            "alert tcp any any -> any any (dsize:>0; sid:2;)\n")
+        yield name, ["-k", "none", "--init-errors-fatal", "--no-random"]
     setup(root)
     yield "reassembly", ["-k", "none", "--simulate-ips"]
 
