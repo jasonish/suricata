@@ -6605,3 +6605,30 @@ tcp_pickup,stream_logging}.log.
   to 277.48 ms with 1,024. These compare two Rust revisions only.
   See target/onepass3242.json and target/time3239.log. Exclude the last
   inline timing series, which overlapped another run on the same CPU.
+
+### Mixed application rules and HTTP handoffs · 2026-12-28
+
+Linux x86_64 with the release reference 1699232e2e and SV 4419875ec.
+The comparison commands use the same settings on both binaries.
+
+- 426b1969ff and fe8fdf9bc2. target/mix3292-*.log records 724 buffer
+  declarations, 17,919 ordered alerts in 442 pairs, 1,517 analysis
+  reports, 109 pattern lists and seven analysis file sets. The 1,872
+  protocol payload comparisons matched 54,886 records and 3,076
+  suppressions. The v3295 checks additionally matched application
+  actions in 2,310 comparisons and 4,331 repeated-buffer alerts across
+  120 replays. See target/more3295-*.log.
+- 9c7e2eaae9 and 8db623b7d8. target/h3346-*.log records 724 declarations
+  and 25,208 ordered alerts across 706 passive and simulated IPS pairs,
+  including simultaneous HTTP/2 streams, an inherited request at h2c,
+  several CONNECT handoffs and a header completed on a closing ACK.
+  The HTTP field check includes 4,192 HTTP/2 alerts in 110 replays.
+  The gap checks compared 81,256 records across 64 pairs. Range replay
+  matched 192 files and sidecars and 90,112 bytes of HTTP/2 DATA.
+  target/hh3346-*.log includes the analysis, payload and 4,640 queue
+  comparisons. Cargo passed 5,234 tests and strict all-target Clippy.
+- target/gconfig3346.log reran 43 Rust groups using the optimized
+  executable. All 1,541 tests passed. target/cmpag3346.log overlays
+  those directories on paired3176 and runs compare.py --extended.
+  It matched all application counters in 2,208 pairs. Other groups
+  still use the earlier Rust logs. A fresh full run remains required.

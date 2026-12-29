@@ -3394,7 +3394,16 @@ of an inactive peer on timeout.
 Run check_sticky_buffers.py and check_record_lists.py with the release
 reference and native binary. The first covers cursor movement, negative
 tests, relative PCRE, transforms, sizes, byte operations and growing
-DNP3 fragments. The second adds multi-question DNS, split multipart
+DNP3 fragments. It also exercises mixed packet and transaction tests.
+A raw content paired with a selector uses data from the same direction.
+On TCP, honor the ACK boundary or inline window, including the last
+delivery at EOF. Raw DNS over TCP includes the length prefix. Generic
+HTTP rules keep the raw tests when dispatched to HTTP/2. A CONNECT
+request has a raw target even if HTP supplies no normalized URI.
+During a WebSocket or h2c transition, distinguish an inline match on
+the response packet from HTTP/1 alerts on the synthetic flush.
+
+The second adds multi-question DNS, split multipart
 uploads, fingerprint validation and 20 TLS captures. Both check flow
 ownership, wire order and the complete alert sequence within each flow.
 The separate record audit compares retirement reasons and clocks.

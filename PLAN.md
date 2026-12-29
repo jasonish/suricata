@@ -250,6 +250,20 @@ See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Mixed application rules and HTTP handoffs
+
+- 426b1969ff and fe8fdf9bc2 keep raw payload constraints on application
+  signatures, including the TCP DNS length and PostgreSQL transaction
+  identity. Use the current direction and stream window. Carry an
+  eligible SMTP match forward when a later delivery finishes the field.
+- 9c7e2eaae9 and 8db623b7d8 cover generic HTTP over HTTP/2, the h2c
+  preface, normalized and raw CONNECT targets, ACK timing, and 101
+  responses. The paired buffer check now compares 25,208 ordered alerts
+  across 706 replay pairs. The v3346 Rust replay passed 1,541 cases in
+  43 groups. The extended comparison against the v3176 reference logs
+  matched application counters across 2,208 pairs. This is an incremental
+  check. See engine/ACCEPTANCE.md for the exact boundaries.
+
 ### 2026-12-28 · Application rule context and midstream drops
 
 - 734b3be004 defers indexing a new IPv4 UDP tuple until inspection.
