@@ -51,8 +51,8 @@ impl Settings {
         Ok(Self { probe, handling })
     }
 
-    pub fn accepts(&self, flow: &Flow, data: &[u8]) -> bool {
-        flow.quic.is_some() || (self.probe.accepts(flow) &&
+    pub fn accepts(&self, flow: &Flow, data: &[u8], pickup: bool) -> bool {
+        flow.quic.is_some() || (self.probe.accepts_midstream(flow, pickup) &&
             QuicHeader::from_bytes(data, DCID_LEN).is_ok())
     }
 }

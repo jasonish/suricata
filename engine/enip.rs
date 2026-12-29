@@ -128,6 +128,10 @@ impl Settings {
         self.ports.accepts(flow) && association::accepts(data)
     }
 
+    pub(crate) fn detect_udp(&self, flow: &Flow, data: &[u8], pickup: bool) -> bool {
+        self.ports.accepts_midstream(flow, pickup) && association::accepts(data)
+    }
+
     pub fn response(&self, packet: &Packet) -> bool {
         self.ports.response(packet, true) && packet.ports[0] != packet.ports[1] &&
             (packet.payload.is_empty() || association::accepts(packet.payload))

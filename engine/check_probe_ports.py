@@ -242,7 +242,28 @@ def check_shared_udp(reference, rust, root, totals):
             totals.update(counts)
             records += sum(counts.values())
             pairs += 1
-    assert (pairs, records) == (512, 5237), (pairs, records)
+        # Port 19001 receives the packet from 10001. Midstream pickup
+        # permits the inverse registration while leaving the packet
+        # direction and ownership in the hands of the parser.
+        options = (("sp", "19001"), ("dp", "10001"), ("dp", "19001"),
+                   ("sp", "10001"), ("toclient", "19001"), ("toserver", "10001"))
+        for pickup, mode, (key, value) in product(("yes", "no"), modes, options):
+            args = arguments(sender, "udp", {"enabled": mode, key: value}, pickup, False)
+            name = f"inverse-{sender}-{pickup}-{mode}-{key}-{value}"
+            counts, _ = compare_replay(reference, rust, root, name, args)
+            totals.update(counts)
+            records += sum(counts.values())
+            pairs += 1
+
+    for case, key, mode in product(cases, ("dp", "sp", "toserver", "toclient"), modes):
+        app = "ntp" if case == "ntp-keywords" else "snmp"
+        args = arguments(app, "udp", {"enabled": mode, key: "[123,161,162]"}, "yes", False)
+        counts, _ = compare_replay(reference, rust, root, f"inverse-{case}-{key}-{mode}", args, case)
+        totals.update(counts)
+        records += sum(counts.values())
+        pairs += 1
+
+    assert (pairs, records) == (736, 7001), (pairs, records)
     return pairs
 
 

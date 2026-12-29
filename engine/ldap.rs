@@ -242,8 +242,8 @@ impl Settings {
         self.accepts(tcp, flow) && self.message(prefix, reverse)
     }
 
-    pub fn datagram_direction(&self, flow: &Flow, prefix: &[u8]) -> Option<bool> {
-        if !self.accepts(false, flow) || prefix.first() != Some(&0x30) { return None }
+    pub fn datagram_direction(&self, flow: &Flow, prefix: &[u8], pickup: bool) -> Option<bool> {
+        if !self.ports[0].accepts_midstream(flow, pickup) || prefix.first() != Some(&0x30) { return None }
         ldap_parse_msg(prefix, self.limits.limit).ok().map(|(_, msg)| ldap_is_response(&msg))
     }
 

@@ -72,30 +72,32 @@ impl Probes {
         if self.sip && patterns::sip_datagram(data, reverse) { return Choice::Sip }
 
         if !self.ports.possible(flow.ports) { return Choice::Unknown }
-        let dns = |p: &Probe| p.accepts_midstream(flow, self.pickup) &&
-            crate::dns::probe::probe(data, data.len()).0;
+        // Midstream pickup also tries the inverse port registration.
+        // Only a successful directional parser can reverse the flow.
+        let accepts = |p: &Probe| p.accepts_midstream(flow, self.pickup);
+        let dns = |p: &Probe| accepts(p) && crate::dns::probe::probe(data, data.len()).0;
         if dns(&self.dns) {
             Choice::Dns(Kind::Dns, self.dns.parse)
-        } else if self.enip.as_ref().is_some_and(|s| s.detect(flow, data)) {
+        } else if self.enip.as_ref().is_some_and(|s| s.detect_udp(flow, data, self.pickup)) {
             Choice::Enip
-        } else if self.nfs.as_ref().is_some_and(|n| n.ports.accepts(flow)) &&
+        } else if self.nfs.as_ref().is_some_and(|n| accepts(&n.ports)) &&
                 crate::nfs::probe_udp(data, reverse) {
             Choice::Nfs
-        } else if self.datagram.ntp.accepts(flow) && crate::ntp::ntp::parse(data).is_ok() {
+        } else if accepts(&self.datagram.ntp) && crate::ntp::ntp::parse(data).is_ok() {
             Choice::Datagram(Protocol::Ntp)
-        } else if !reverse && self.tftp.accepts(flow) && data.len() >= 4 && data[0] == 0 {
+        } else if !reverse && accepts(&self.tftp) && data.len() >= 4 && data[0] == 0 {
             Choice::Tftp
-        } else if self.ike.accepts(flow) && crate::ike::probe(data) {
+        } else if accepts(&self.ike) && crate::ike::probe(data) {
             Choice::Ike
-        } else if self.krb.accepts(flow) && crate::krb::probe(data, false) {
+        } else if accepts(&self.krb) && crate::krb::probe(data, false) {
             Choice::Krb
-        } else if self.dhcp.accepts_midstream(flow, self.pickup) && crate::dhcp::probe(data) {
+        } else if accepts(&self.dhcp) && crate::dhcp::probe(data) {
             Choice::Dhcp
-        } else if self.datagram.snmp.accepts(flow) && crate::datagram::probe_snmp(data) {
+        } else if accepts(&self.datagram.snmp) && crate::datagram::probe_snmp(data) {
             Choice::Datagram(Protocol::Snmp)
-        } else if self.quic.accepts(flow, data) {
+        } else if self.quic.accepts(flow, data, self.pickup) {
             Choice::Quic
-        } else if let Some(response) = self.ldap.datagram_direction(flow, data) {
+        } else if let Some(response) = self.ldap.datagram_direction(flow, data, self.pickup) {
             Choice::Ldap(response)
         } else if dns(&self.mdns) {
             Choice::Dns(Kind::Mdns, self.mdns.parse)
