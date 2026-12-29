@@ -134,33 +134,48 @@ def tls_legacy_settings(binaries, root, config):
     print(f"Matched {len(modes)} TLS handling settings including legacy aliases")
 
 
+def packet_cases(transport):
+    basic = ("dsize:>0;", "ttl:>0;")
+    udp = ("flow:to_client; dsize:>0;", *basic, "")
+    tcp = (*udp, "dsize:>0; noalert;", "flow:established; dsize:0;", "tcp.flags:S;", "flow:to_server;")
+    scoped = ("drop:flow", "pass:flow", "drop", "pass")
+    if transport == "tcp":
+        yield "tcp", scoped, tcp
+        yield "ip", scoped, (*basic, "")
+        yield "tcp:pre_stream", ("drop:flow",), ("flow:to_server; dsize:>0;", "tcp.flags:S;",
+                                                 "ttl:>0;", "flow:established; dsize:0;")
+    else:
+        yield "ip", scoped, udp
+        yield "udp", scoped, udp
+
+
 def packet_hooks(root, reference, rust):
-    # Follow a hook with an ordinary packet alert. A flow-scoped verdict
-    # stops later detection. A packet verdict can still reach the normal
-    # rule group on the same packet.
-    pcap = root / "web.pcap"
-    web(pcap)
+    # Follow a scoped action with a second packet rule to check both
+    # the current packet and later deliveries on the same flow.
+    http = root / "web.pcap"
+    web(http)
+    dns = Path("../../verify/master/tests/dns/dns-udp-double-request-response/dns-udp-double-request-response.pcap")
     cases = records = 0
-    for hook in ("tcp:pre_stream",):
-        for action in ("drop:flow",):
-            for i, options in enumerate(("flow:to_server; dsize:>0;", "tcp.flags:S;",
-                                         "ttl:>0;", "flow:established; dsize:0;")):
-                directory = root / f"{hook}-{action}-{i}".replace(":", "-")
-                directory.mkdir()
-                (directory / "test.yaml").write_text(CONFIG.replace("VERDICT", "yes"))
-                rules = directory / "test.rules"
-                rules.write_text(f"{action} {hook} any any -> any any ({options} sid:1;)\n"
-                                 "alert tcp any any -> any any (dsize:>0; sid:2;)\n")
-                for inline in (False, True):
-                    label = f"{directory.name}-{'ips' if inline else 'ids'}"
-                    a, b = (replay(binary, directory / f"{int(inline)}-{side}", pcap, rules, inline)
-                            for side, binary in (("reference", reference), ("rust", rust)))
-                    compare_order(label, a[0], b[0])
-                    assert a[1:] == b[1:], (label, a[1:], b[1:])
-                    cases += 1
-                    records += a[3]
-    assert (cases, records) == (8, 77), (cases, records)
-    print(f"Matched {cases} packet hook decisions, {records} ordered records and detection and IPS counters")
+    for transport, pcap in (("tcp", http), ("udp", dns)):
+        for hook, actions, predicates in packet_cases(transport):
+            for action in actions:
+                for i, options in enumerate(predicates):
+                    directory = root / f"{transport}-{hook}-{action}-{i}".replace(":", "-")
+                    directory.mkdir()
+                    (directory / "test.yaml").write_text(CONFIG.replace("VERDICT", "yes"))
+                    rules = directory / "test.rules"
+                    rules.write_text(f"{action} {hook} any any -> any any ({options} sid:1;)\n"
+                                     f"alert {transport} any any -> any any (dsize:>0; sid:2;)\n")
+                    for inline in (False, True):
+                        label = f"{directory.name}-{'ips' if inline else 'ids'}"
+                        a, b = (replay(binary, directory / f"{int(inline)}-{side}", pcap, rules, inline)
+                                for side, binary in (("reference", reference), ("rust", rust)))
+                        compare_order(label, a[0], b[0])
+                        assert a[1:] == b[1:], (label, a[1:], b[1:])
+                        cases += 1
+                        records += a[3]
+    assert (cases, records) == (160, 747), (cases, records)
+    print(f"Matched {cases} packet decisions, {records} ordered records and detection and IPS counters")
 
 
 def check(reference, rust):

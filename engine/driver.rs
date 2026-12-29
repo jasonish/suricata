@@ -4240,10 +4240,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         flow.record_reject(Some(reject));
                     }
                 }
-                // A passive protocol drop suppresses later detection. The
+                // A passive flow drop suppresses later detection. The
                 // stream can still deliver application data to loggers.
                 if !ips && action == Action::Drop && rule.reject.is_none() &&
-                        (rule.packet_protocol().is_some() || rule.tls_packet() || rule.protocol_only()) &&
+                        (rule.scope == Some(true) || rule.once_per_direction(packet.proto) ||
+                         rule.packet_protocol().is_some() || rule.tls_packet() || rule.protocol_only()) &&
                         rule.packet_flow_action(stream) {
                     if let Some((flow, _)) = &mut tracked {
                         if packet.proto == Protocol::Tcp { flow.passive_drop = true; }
