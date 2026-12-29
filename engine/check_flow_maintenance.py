@@ -294,6 +294,46 @@ def continuous(binary, folder, mode, *, paired=False):
     return sorted(flows, key=lambda row: row["src_port"])
 
 
+def proxy_log(reference, rust, root):
+    """Compare the recycler count with idle TCP retirement held back."""
+    from audit_events import events
+    tests = Path(__file__).resolve().parents[3] / "verify/master/tests"
+    config = tests / "pcap-log-uncompressed-03-multi-bpf/suricata.yaml"
+    capture = tests / "bug-2482-01/proxyCONNECT_443.pcap"
+
+    def replay(binary, held, index):
+        out = root / f"proxy-{held}-{index}"
+        out.mkdir()
+        command = [binary, "--runmode=single", "--init-errors-fatal", "-l", out,
+                   "-c", config, "-r", capture, "--disable-detection"]
+        if held:
+            for state in ("new", "established", "closed"):
+                command += ["--set", f"flow-timeouts.tcp.{state}=100000"]
+        with (out / "log").open("w") as log:
+            subprocess.run(command, check=True, stdout=log, stderr=log, timeout=45)
+        rows = list(events(out / "eve.json"))
+        processed, = [int(match[1]) for row in rows if row.get("engine", {}).get("module") == "flow-manager"
+                      if (match := re.fullmatch(r"(\d+) flows processed", row["engine"]["message"]))]
+        stats = [row["stats"] for row in rows if row["event_type"] == "stats"][-1]
+        assert stats["flow"]["total"] == 265, out
+        assert stats["pcap_log"] == {"written": 38, "filtered_bpf": 14063}, out
+        assert processed in ((117,) if held else (116, 117)), (out, processed)
+        output, = out.glob("log.pcap.*")
+        return processed, (stats["flow"]["end"], stats["pcap_log"], output.read_bytes())
+
+    control = None
+    for held in (True, False):
+        counts = []
+        for index, program in enumerate((reference, rust)):
+            count, result = replay(program, held, index)
+            if control is None:
+                control = result
+            assert result == control, (held, index)
+            counts.append(count)
+        print(f"Proxy log with {'long' if held else 'default'} timeouts processed {counts} flows, "
+              "matched final states and all 38 selected records")
+
+
 def retirement(reference, rust, root, repeats=2):
     """Check the same short captures with and without EOF expiry eligibility."""
     from audit_events import events, read_log
@@ -371,6 +411,7 @@ def retirement(reference, rust, root, repeats=2):
 def check(reference, rust):
     with tempfile.TemporaryDirectory(dir="target", prefix="maintenance-") as tmp:
         root = Path(tmp).resolve()
+        proxy_log(reference, rust, root)
         retirement(reference, rust, root)
         fixture(root / "traffic.pcap")
         (root / "test.rules").write_text("alert udp any any -> any 9000 (dsize:1; sid:1;)\n")

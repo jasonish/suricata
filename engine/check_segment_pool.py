@@ -270,8 +270,15 @@ def application_windows(reference, rust, root):
                           (root / "app-8kb.yaml",), (False, True), (None, empty))
         # Reopened HTTP, with and without delivery of the first request.
         # The expired flow also uses a raw PCAP fraction above 999999.
-        reopened = product(("transform-base64-7296",),
-                           (root / "app-4kb.yaml", root / "app-8kb.yaml"), (False, True), (None, empty))
+        # Also keep only closed TCP sessions across the multi-year gap.
+        # This prevents a recycler race on one connection while preserving
+        # the other deadlines. Require full equality on both sets of inputs.
+        profiles = []
+        for cap in ("4kb", "8kb"):
+            held = root / f"app-{cap}-closed.yaml"
+            held.write_text(window_config(cap, retain_non_tcp=True, hold_closed=True))
+            profiles.extend((root / f"app-{cap}.yaml", held))
+        reopened = product(("transform-base64-7296",), profiles, (False, True), (None, empty))
         # A failed insert alone does not change reset validation. An
         # incomplete upload can still require inspection after a final ACK.
         losses = product(("bug-5392", "http-sticky-start", "http-sha256-drop-02",

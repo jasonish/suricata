@@ -66,7 +66,7 @@ app-layer:
 """
 
 
-def window_config(cap, *, retain_non_tcp=False, hold_flows=False):
+def window_config(cap, *, retain_non_tcp=False, hold_flows=False, hold_closed=False):
     # A separate control run can keep flows across multi-year clock
     # jumps. Preserve the original one-day TCP survey by default.
     settings = APPLICATIONS + "\nflow-timeouts:\n"
@@ -77,7 +77,8 @@ def window_config(cap, *, retain_non_tcp=False, hold_flows=False):
         for protocol in ("tcp", "udp", "icmp", "default"):
             settings += f"  {protocol}: {{{timers}}}\n"
     else:
-        settings += "  tcp: {new: 86400, established: 86400, closed: 86400}\n"
+        closed = 40 * 365 * 86400 if hold_closed else 86400
+        settings += f"  tcp: {{new: 86400, established: 86400, closed: {closed}}}\n"
         if retain_non_tcp:
             for protocol in ("udp", "icmp", "default"):
                 settings += f"  {protocol}: {{new: 86400, established: 86400}}\n"

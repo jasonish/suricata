@@ -482,7 +482,69 @@ def idle_expiry(reference, rust):
     print(f"Matched {count} HTTP/1 and HTTP/2 idle range expiry cases, {repeats} reference resamples")
 
 
+def range_owner(reference, rust):
+    """Compare the range completion event under the stock header transform rule."""
+    from audit_events import events
+    from audit_records import compare
+    from audit_variation import project
+
+    config = Path(reference).resolve().parents[1] / "suricata.yaml"
+    capture = TESTS / "http2-range/http2-range.pcap"
+    rules = TESTS / "transform-header-lowercase/test.rules"
+    with tempfile.TemporaryDirectory(dir="target") as tmp:
+        root = Path(tmp).resolve()
+        control = None
+        for mode in ("single", "autofp"):
+            owners = []
+            for index, program in enumerate((reference, rust)):
+                out = root / f"{mode}-{index}"
+                out.mkdir()
+                cmd = [program, "-k", "none", "--set", "app-layer.protocols.http2.enabled=true",
+                       "--init-errors-fatal", "-l", out, "-c", config, "-r", capture,
+                       "-S", rules, "--runmode", mode]
+                with (out / "log").open("w") as log:
+                    subprocess.run(cmd, check=True, stdout=log, stderr=log, timeout=30)
+                path = out / "eve.json"
+                rows = list(events(path))
+                assert sum(row["event_type"] == "alert" for row in rows) == 15, path
+                files = [row for row in rows if row["event_type"] == "fileinfo"]
+                assert len(files) == 6, path
+                completed, = [row for row in files if row["fileinfo"]["size"] == 69]
+                part, = [row for row in files if row is not completed and
+                         row["pcap_cnt"] == completed["pcap_cnt"]]
+                assert completed["fileinfo"]["tx_id"] == part["fileinfo"]["tx_id"], path
+                assert {**completed, "fileinfo": part["fileinfo"]} == part, path
+                owners.append(completed["pcap_cnt"])
+                if mode == "single":
+                    assert completed["pcap_cnt"] == 114, path
+
+                # Single-worker ownership and order must agree exactly.
+                # In AutoFP, check the completing worker's record against its
+                # local part above. Compare the file metadata and all 42 other
+                # records, retaining their ownership and order.
+                def clocks(path, event):
+                    project(event, root)
+
+                parts = out / "parts.json"
+                with parts.open("w") as f:
+                    for row in rows:
+                        if row is not completed:
+                            print(json.dumps(row), file=f)
+                if control is None:
+                    control = path, parts, completed["fileinfo"]
+                else:
+                    original, partial_log, info = control
+                    assert completed["fileinfo"] == info, path
+                    if mode == "single":
+                        delta, left, right = compare(original, path, transform=clocks)
+                        assert not delta and left == right == 43, (path, delta, left, right)
+                    delta, left, right = compare(partial_log, parts, transform=clocks)
+                    assert not delta and left == right == 42, (path, delta, left, right)
+            print(f"HTTP/2 file completed on packet {owners} in {mode} with 15 alerts and six file records")
+
+
 def main(reference, rust):
+    range_owner(reference, rust)
     config = TESTS / "http2-range/suricata.yaml"
     inspect_ranges(reference, rust, config)
     range_limits(reference, rust)
