@@ -1,4 +1,4 @@
-"""Compare the TCP segments written by conditional PCAP logging."""
+"""Compare conditional TCP history and rotated PCAP files across protocol changes."""
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 import json
@@ -135,10 +135,111 @@ def alert_files(root, reference, rust):
     print(f"Matched {count} alert capture_file checks across both output orders")
 
 
+def packets(path):
+    data = path.read_bytes()
+    assert len(data) >= 24
+    byteorder = {b"\xd4\xc3\xb2\xa1": "<", b"\xa1\xb2\xc3\xd4": ">"}[data[:4]]
+    offset = 24
+    while offset < len(data):
+        fields = struct.unpack_from(byteorder + "4I", data, offset)
+        offset += 16
+        end = offset + fields[2]
+        assert end <= len(data)
+        yield fields, data[offset:end]
+        offset = end
+
+
+def rotated_output(root, source, native):
+    # The Ethernet input has no 40-byte records. Protocol changes insert
+    # raw IP/TCP ACKs on the triggering clock, including the final flush.
+    files = sorted(root.glob("log.pcap.*"))
+    assert len(files) == 3
+    headers, extra = [], []
+    index = nonzero = 0
+    for path in files:
+        count = 0
+        for fields, data in packets(path):
+            count += 1
+            if index < len(source) and (fields, data) == source[index]:
+                index += 1
+                continue
+            assert fields[2:] == (40, 40) and data[0] == 0x45 and data[9] == 6 and data[33] == 16
+            assert fields[:2] == source[min(index, len(source) - 1)][0][:2]
+            # On this input these two checksums vary between C replays.
+            # A Rust flush always constructs both fields from zero.
+            if data[10:12] + data[36:38] != bytes(4):
+                assert not native
+                nonzero += 1
+            extra.append((index, fields, data[:10], data[12:36], data[38:]))
+        with path.open("rb") as stream:
+            headers.append((path.name, stream.read(24), count))
+    assert index == len(source) == 13675 and len(extra) == 426
+    assert [n for _, _, n in headers] == [4741, 5304, 4056]
+    return headers, extra, nonzero
+
+
+def protocol_changes(root, reference, rust):
+    tests = Path("../../verify/master/tests").resolve()
+    source = tests / "bug-2482-01/proxyCONNECT_443.pcap"
+    config = tests / "pcap-log-uncompressed-01/suricata.yaml"
+    held = root / "held.yaml"
+    held.write_text(config.read_text().replace("  - pcap-log:", """  - eve-log:
+      enabled: yes
+      filename: details.json
+      types: [flow, stats]
+  - pcap-log:"""))
+    original = list(packets(source))
+    assert min(fields[2] for fields, _ in original) > 40
+    expected, summaries, held_files = None, None, None
+    for hold in (False, True):
+        options = []
+        if hold:
+            for state in ("new", "established", "closed", "bypassed"):
+                options += ["--set", f"flow-timeouts.tcp.{state}=410000000"]
+        for i, binary in enumerate((reference, reference, rust)):
+            out = root / f"connect-{hold}-{i}"
+            out.mkdir()
+            subprocess.run([binary, "--runmode=single", "--init-errors-fatal", "--disable-detection",
+                            "-l", out, "-r", source, "-c", held if hold else config, *options],
+                           capture_output=True, check=True, timeout=30)
+            headers, changes, nonzero = rotated_output(out, original, i == 2)
+            if expected is None:
+                expected = headers, changes
+            assert expected == (headers, changes), out
+            engine = map(json.loads, (out / "eve.json").read_bytes().splitlines())
+            messages = [row["engine"]["message"] for row in engine]
+            recycled, = [int(m.split()[0]) for m in messages if m.endswith("flows processed")]
+            assert "read 1 file, 13675 packets, 11414474 bytes" in messages
+            print(f"{out.name} logged {nonzero} synthetic records with nonzero checksums and {recycled} recycled flows")
+            if not hold:
+                continue
+            assert not nonzero
+            payloads = [p.read_bytes() for p in sorted(out.glob('log.pcap.*'))]
+            if held_files is None:
+                held_files = payloads
+            assert held_files == payloads, out
+            events = list(map(json.loads, (out / "details.json").read_bytes().splitlines()))
+            stats, = [e["stats"] for e in events if e["event_type"] == "stats"]
+            assert stats["pcap_log"] == {"written": 14101, "filtered_bpf": 0}
+            assert stats["flow"]["recycler"]["recycled"] == recycled == 117
+            assert stats["flow"]["total"] == 265
+            flows = [e for e in events if e["event_type"] == "flow"]
+            assert len({e.pop("flow_id") for e in flows}) == len(flows) == 265
+            for e in flows:
+                e.pop("timestamp")
+                assert e["flow"]["reason"] == "shutdown"
+            current = sorted(json.dumps(e, sort_keys=True) for e in flows)
+            if summaries is None:
+                summaries = current
+            assert summaries == current, out
+    print("Matched 13675 original packets, 426 protocol changes, three files and 265 held flows")
+
+
 def main(reference, rust):
     root = Path(tempfile.mkdtemp(dir="target", prefix="pcap-history.")).resolve()
     print(root, flush=True)
     alert_files(root, reference, rust)
+    protocol_changes(root, reference, rust)
 
     def compare(case):
         count, split, ips, key, mode, end, minimum, chunk = case

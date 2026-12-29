@@ -58,6 +58,25 @@ number from this second comparison. Count every such omission and
 reject any index on the corresponding Rust records. Both stock
 surveys retain the full differences.
 
+### CONNECT and PCAP rotation
+
+`check_pcap_history.py` replays the 13,675 original Ethernet packets
+from bug-2482-01 with the pcap-log-uncompressed-01 settings. Require
+each input timestamp, length and byte in order. The same 426 raw
+IPv4 ACK records must appear at the same positions with the same
+triggering timestamps, sequence numbers, ports and addresses. Compare
+file names, global headers and record counts at both rotation points.
+On just those synthetic records the two checksum fields vary across
+identical C runs under ordinary expiry. Report their nonzero counts
+and require zero on Rust. The original SV comparison is unchanged.
+
+Repeat with a separate flow and stats log and TCP timeouts beyond
+the capture. Require byte equality across all three PCAP files in
+this control and 117 recycled flows. Compare all 265 shutdown records
+as a multiset, requiring a distinct ID for each. Exclude the generated
+ID and the log emission time. Preserve the flow clocks, exception
+policy, termination reason and every other field.
+
 ### Multi-year protocol captures
 
 The enip-keywords trace contains four TCP flows spanning 2008 to 2020.
