@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from check_regressions import compare, inputs, outcome, record_difference
+from check_regressions import check, compare, inputs, outcome, record_difference
 
 
 class RegressionTests(unittest.TestCase):
@@ -86,3 +88,58 @@ class RegressionTests(unittest.TestCase):
                                 observe(alert, flow, dict(stats, stats={"detect": {"alert": 0}}))["counters"])
             with self.assertRaises(ValueError):
                 observe(stats)
+
+
+class ExtensionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.saved = self.root / "baseline.json"
+        self.output = self.root / "extended.json"
+        self.args = SimpleNamespace(binary="c-build", sv=self.root, record=None,
+                                    previous=None, extend=self.output)
+        self.original = {"inputs": "old", "events": "saved"}
+        self.saved.write_text(json.dumps({"reference": "version", "sv": "revision",
+                                          "cases": {"prior": self.original}}))
+
+    def extend(self, *names, version="version", sv="revision", stamps=None, varied=False):
+        def run(binary, root, options, name):
+            self.assertEqual(binary, "c-build")
+            self.assertNotEqual(options, "prior")
+            return {"events": name if varied else "new"}
+
+        with patch("check_regressions.BASELINE", self.saved), \
+                patch("check_regressions.subprocess.check_output", side_effect=[version, sv]), \
+                patch("check_regressions.fixtures", return_value=[(n, n) for n in names]), \
+                patch("check_regressions.inputs", side_effect=stamps or ["old"] * len(names)), \
+                patch("check_regressions.record_difference", return_value={}), \
+                patch("check_regressions.replay", side_effect=run) as replay, \
+                patch("builtins.print"):
+            self.assertTrue(check(self.args))
+        return replay.call_count
+
+    def test_extend_preserves_old_outcome_and_repeats_only_new_cases(self):
+        self.assertEqual(self.extend("prior", "next", stamps=["old", "fresh"]), 3)
+        extended = json.loads(self.output.read_text())
+        self.assertEqual(extended["cases"], {"prior": self.original,
+                                             "next": {"inputs": "fresh", "events": "new"}})
+        self.assertNotIn("next", json.loads(self.saved.read_text())["cases"])
+        with self.assertRaises(FileExistsError):
+            self.extend("prior", "other")
+        self.assertEqual(json.loads(self.output.read_text()), extended)
+
+    def test_extension_requires_identical_existing_inputs(self):
+        for override in (dict(version="new"), dict(sv="new"), dict(stamps=["changed", "old"])):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                self.extend("prior", "next", **override)
+            self.assertFalse(self.output.exists())
+
+    def test_reject_removed_duplicate_unchanged_and_unstable_cases(self):
+        for names in (("next",), ("prior", "prior"), ("prior",), ("prior", "next", "next")):
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                self.extend(*names)
+            self.assertFalse(self.output.exists())
+        with self.assertRaisesRegex(ValueError, "reference varies"):
+            self.extend("prior", "next", varied=True)
+        self.assertFalse(self.output.exists())

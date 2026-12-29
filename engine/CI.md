@@ -230,6 +230,18 @@ The AutoFP clock test holds two bursts in separate seconds and fixes
 the flow hash seed. It compares the exact set of 44 timed out flows
 among 400, alongside every alert and shutdown record.
 
+Use `--extend` to add cases. It copies the recorded outcomes unchanged
+and runs the reference three times for each new case only. It rejects
+changed or removed inputs, duplicate names and a different reference
+version or SV revision. Inspect the diff and run all cases on Rust
+before committing the additions. A full re-recording remains a separate
+check on the stability of the earlier C outcomes.
+
+```sh
+python3 -B engine/check_regressions.py "$ref" --extend "$TMPDIR/extended.json"
+diff -u engine/regressions.json "$TMPDIR/extended.json"
+```
+
 To review an intentional reference or fixture change, generate a **new**
 file from the separately built C reference and inspect the diff. The
 recorder rejects a varying result across three runs and refuses to

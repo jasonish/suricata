@@ -733,12 +733,15 @@ def compare(expected, current, previous=None):
 
 
 def check(args):
-    baseline = None
-    if args.record:
+    recording = args.record or args.extend
+    if recording:
         version = subprocess.check_output([args.binary, "-V"], text=True).strip()
         sv = subprocess.check_output(["git", "-C", args.sv, "rev-parse", "HEAD"], text=True).strip()
-    else:
-        baseline = json.loads(BASELINE.read_text())["cases"]
+    if not args.record:
+        saved = json.loads(BASELINE.read_text())
+        if args.extend and (version != saved["reference"] or sv != saved["sv"]):
+            raise ValueError("reference version or SV revision changed")
+        baseline = saved["cases"]
     current, previous, differences = {}, {}, {}
     with tempfile.TemporaryDirectory(prefix="suricata-regressions-") as work:
         root = Path(work).resolve()
@@ -746,11 +749,15 @@ def check(args):
             stamp = inputs(root, options)
             if name in current:
                 raise ValueError(f"duplicate case {name}")
-            if baseline is not None and baseline.get(name, {}).get("inputs") != stamp:
-                raise ValueError(f"{name} inputs differ from the recorded reference")
+            if not args.record and (not args.extend or name in baseline):
+                if baseline.get(name, {}).get("inputs") != stamp:
+                    raise ValueError(f"{name} inputs differ from the recorded reference")
+                if args.extend:
+                    current[name] = baseline[name]
+                    continue
             result = replay(args.binary, root, options, name)
             current[name] = {"inputs": stamp, **result}
-            if args.record:
+            if recording:
                 for i in (1, 2):
                     if replay(args.binary, root, options, f"{name}-{i}") != result:
                         changes = record_difference(root / name / "eve.json", root / f"{name}-{i}" / "eve.json")
@@ -760,11 +767,18 @@ def check(args):
                 previous[name] = {"inputs": stamp, **replay(args.previous, root, options, label)}
                 if baseline[name] != current[name] and previous[name] != current[name]:
                     differences[name] = record_difference(root / label / "eve.json", root / name / "eve.json")
-    if args.record:
-        with args.record.open("x") as out:
+    if recording:
+        existing = len(baseline) if args.extend else 0
+        if args.extend:
+            removed = baseline.keys() - current.keys()
+            if removed:
+                raise ValueError(f"removed cases: {sorted(removed)}")
+            if existing == len(current):
+                raise ValueError("no new cases")
+        with recording.open("x") as out:
             json.dump({"reference": version, "sv": sv, "cases": current}, out, indent=2, sort_keys=True)
             out.write("\n")
-        print(f"Recorded {len(current)} repeatable cases from {version}")
+        print(f"Recorded {len(current) - existing} repeatable cases from {version}, preserved {existing}")
         return True
     report = compare(baseline, current, previous if args.previous else None)
     for name, (status, fields) in report.items():
@@ -781,6 +795,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--previous", type=Path, help="classify changes from this earlier binary")
     mode.add_argument("--record", type=Path, help="write a new reference file after three identical runs")
+    mode.add_argument("--extend", type=Path, help="copy existing cases unchanged and record only additions")
     args = parser.parse_args()
     return 0 if check(args) else 1
 
