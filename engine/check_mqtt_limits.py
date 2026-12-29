@@ -5,6 +5,7 @@ import sys
 import tempfile
 
 from check_frames import capture_path
+from check_message_hooks import debug_config, policy, replay
 from paired_limits import check_limits
 
 
@@ -37,7 +38,36 @@ def replays(cases):
                 yield capture, ["enabled=yes", f"{key}={value}"]
 
 
+def firewall_limits(programs, root):
+    # A message from the original sender can inspect an earlier
+    # acknowledgement. Exercise both explicit and default policies
+    # while the limit also retires transactions in the opposite direction.
+    programs = [Path(p).resolve() for p in programs]
+    config, rules = root / "test.yaml", root / "test.rules"
+    defaults = '\nfirewall:\n  policies:\n    app:\n      default-policy: ["accept:hook", "alert"]\n'
+    settings = [("max-tx=0",), ("max-tx=1",), ("max-tx=2",), ("max-messages=0",),
+                ("max-messages=1",), ("max-messages=2",), ("max-messages=0", "max-tx=1")]
+    count = records = size = 0
+    for extra, combinations in (("", ((0, 1, 2, 3), (0, 1), (2, 3), ())),
+                                (defaults, ((0,), (1,), (2,), (3,), (0, 2), (1, 3)))):
+        config.write_text(debug_config() + extra)
+        for phases in combinations:
+            rules.write_text(policy("mqtt", phases=phases))
+            for name in ("mqtt311-pub-qos1", "mqtt5-pub-qos2", "mqtt311-unsub-qos1", "mqtt-ping"):
+                for profile in settings:
+                    options = []
+                    for option in ("enabled=yes", *profile):
+                        options.extend(["--set", "app-layer.protocols.mqtt." + option])
+                    events, length = replay(programs, root, config, rules, name + "/input.pcap", count, options)
+                    records += events
+                    size += length
+                    count += 1
+    print(f"Matched {count} MQTT firewall limit profiles, {records} records and {size} text log bytes")
+
+
 def check(programs):
+    with tempfile.TemporaryDirectory(dir="target", prefix="mqtt-policies.") as work:
+        firewall_limits(programs, Path(work).resolve())
     for inline, detection in product((False, True), repeat=2):
         with tempfile.TemporaryDirectory(dir="target", prefix="mqtt-limits.") as work:
             inputs = list(replays(DETECTION if detection else CASES))

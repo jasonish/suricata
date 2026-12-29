@@ -481,6 +481,30 @@
       "links": "1691d21c8cd5a81b46908300c6a49c852ddd7371da7154cbf7eadc2b24b796c7",
       "order": "ae1a30d07458e0ac67308ff338f69a8db7656459e8f4998006630266c0794bfd"
     },
+    "mqtt-firewall-defaults": {
+      "counters": "62f59457b4b502efb7eaa388ae12394b59c471cc72782482bf0262a76c1bd94b",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "mqtt": 3
+      },
+      "events": "e92c996e198ac897895b9f02d17dae9054d69272de374e4dc07b3fcb8df2a85a",
+      "inputs": "06be9ac7ec321220500b19d01b50ca31887288c321cbe9353aa58aad4813fb8c",
+      "links": "d2cae5381ca2213f6b07474507ce345142ce7bca5972af9ad8a0c9994b51f7d3",
+      "order": "8a5631b93679707ddc74845d920b6d0ffa0c937084e988963a8bab6c86249996"
+    },
+    "mqtt-firewall-hooks": {
+      "counters": "c4c29f1b1e4df4c3854677f0dfb4b758069a4e351ca7bb2f448246c69e15ce0e",
+      "counts": {
+        "alert": 5,
+        "flow": 1,
+        "mqtt": 3
+      },
+      "events": "ab34f4e55b6fe887b4be6f09744f0a305cf78c73b32bd90f4d5ed7d83c9bd39a",
+      "inputs": "9493bb265bb34dd7b288469df1ca583dfb3d7a15a338d04743d62b896d91ecd0",
+      "links": "4c21f2bc93e85ad460a4192127b472fc33f0b8f2ea08c80334c7bacc14a51dbc",
+      "order": "b0996ebb19d652e1abe15d96dde28de20fe4aadf422e02a60485b47cdec08ae1"
+    },
     "mqtt-first-message": {
       "counters": "2631f9b1fb562d7b82cf797ed9b6df9892e99fd0311e8ac7967dc4987edf90e7",
       "counts": {

@@ -20,7 +20,7 @@ from check_fragment_limits import spaced as spaced_fragments
 from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
-from check_message_hooks import STATES, debug_config
+from check_message_hooks import STATES, debug_config, policy as hook_policy
 from check_reassembly import setup
 from check_transaction_hooks import tls_streams
 from check_workers import fixture as worker_capture
@@ -357,6 +357,26 @@ outputs:
             "--no-random", "--disable-detection", "-k", "none",
             "--set", f"flow.hash-size={rows}", "--set", "flow.prealloc=0",
             "--set", f"flow.memcap={64 * rows + 296 * 4}",
+        ]
+
+    # PUBACK dirties the client transaction. The next packet from
+    # that client must still run its policy, even with no IDS rules.
+    shutil.copyfile(tests / "mqtt311-pub-qos1/input.pcap", root / "test.pcap")
+    defaults = """
+firewall:
+  policies:
+    app:
+      mqtt:
+        request-started: ["accept:hook"]
+        request-complete: ["accept:tx", "alert"]
+        response-started: ["accept:flow", "alert"]
+"""
+    for name, phases, extra in (("hooks", range(4), ""), ("defaults", (), defaults)):
+        (root / "test.yaml").write_text(debug_config() + extra)
+        (root / "test.rules").write_text(hook_policy("mqtt", phases=phases))
+        yield "mqtt-firewall-" + name, [
+            "--no-random", "--init-errors-fatal", "-k", "none", "--simulate-ips",
+            "--firewall-rules-exclusive", "test.rules", "--set", "app-layer.protocols.mqtt.enabled=yes",
         ]
 
     # A large jump in packet time schedules one additional manager

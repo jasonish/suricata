@@ -149,6 +149,7 @@ pub(crate) struct State {
     retired: Option<Transaction>,
     guess_tx: bool,
     pending_inspection: [bool; 2],
+    firewall: bool,
     retained: usize,
 }
 
@@ -390,8 +391,10 @@ fn emit(flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: Se
         // A reply can finish a transaction on the opposite packet
         // direction. Only wait for its inspection pass if a group
         // can actually inspect it. Otherwise it occupies a max-tx slot.
+        // The firewall can also inspect the transaction using a
+        // protocol default, even in the absence of any signatures.
         if active && tx.reverse == reverse || tx.complete && tx.dirty &&
-                !state.pending_inspection[usize::from(tx.reverse)] && !rules.tcp_group(flow.ports[1], tx.reverse) {
+                !state.firewall && !rules.tcp_group(flow.ports[1], tx.reverse) {
             tx.dirty = false;
         }
         for name in &tx.events[tx.reported..] {
@@ -444,6 +447,7 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
     let active = !replay.inline || !packet.payload.is_empty() || flow.state() == "closed";
     let state = flow.mqtt.as_mut().unwrap();
     state.guess_tx = replay.guess_tx;
+    state.firewall = input.firewall.is_some();
     state.retired = None;
     let mut blocked = false;
     if let Some((fw, _, _)) = input.firewall.filter(|_| active &&
@@ -452,10 +456,16 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
         let messages = pending.iter().filter(|tx| tx.dirty && tx.reverse == reverse)
             .map(crate::firewall::Message::Mqtt);
         blocked = input.blocked_messages(flow, messages, counts, output)?;
-        let paired = fw.message_groups(flow, crate::app_proto::App::Mqtt) == [true; 2];
+        let groups = fw.message_groups(flow, crate::app_proto::App::Mqtt);
         let state = flow.mqtt.as_mut().unwrap();
-        state.pending_inspection = std::array::from_fn(|side|
-            flow.firewall.skip_app || side != dir && !paired);
+        // Transactions are directional. An update handled only by a
+        // default policy can still require work at EOF. A later message
+        // in the other direction doesn't finish that transaction.
+        if flow.firewall.skip_app {
+            state.pending_inspection = [true; 2];
+        } else if !groups[dir] {
+            state.pending_inspection[1 - dir] = true;
+        }
         state.pending = pending;
     }
     let selected = if blocked { Selection::from(&[][..]) } else { rules };

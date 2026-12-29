@@ -1487,6 +1487,11 @@ simulated inline delivery with and without a detection group. PUBREC
 and PUBREL can each trigger too_many_messages. A final acknowledgement
 still belongs to the existing transaction. A completed transaction does
 not need to wait for another packet when there is no inspection group.
+A firewall default can still inspect an update on the next message
+from the original sender. The 280 additional inline profiles combine
+explicit and default hooks with max-tx and max-messages, including
+independent updates in both directions. They compare the transaction
+events, verdicts, debug and fast logs and flow retirement counters.
 
 ### PostgreSQL and hashing checks
 
