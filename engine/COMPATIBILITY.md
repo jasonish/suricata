@@ -29,29 +29,32 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `70e0af92e6` (v3189) builds without the retired C engine,
+The clean distribution at `ffaaa9e872` (v3398) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,220 tests ran, including
-4,434 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,237 tests ran, including
+4,451 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 187,187 Rust lines, 241 C and header lines and
+The source audit counted 188,699 Rust lines, 241 C and header lines and
 57 C test lines, or 99.84% Rust. This count excludes dependencies.
-See `target/clean3189.log` and `target/release3189.log` for the source
-distribution, installation and C, C++ and static client checks.
+See `target/clean3398.log`, `target/release3398.log` and `target/embed3398.log`
+for the source distribution, installation, C, C++ and static client checks,
+plugin registration, worker failure cleanup and tenant rollback.
 
 ## Reproduction
 
 Run from the port root with the separate reference already built. Retain
-the directories printed by each command. The paths here identify the
-actual measurements. For a repeat, set `source_dir` to the first line
-printed by `check_build.sh`. The paired checks create local test links
+the directories printed by each command. Set `source_dir` to the first
+line printed by `check_build.sh`. Run in a fresh checkout under
+`~/scratch` to keep generated files there. The paired checks create local test links
 and need working Unix sockets and IPC.
 
 ```sh
 export SURICATA_REFERENCE=target/reference-release-1699232e2e
 ref=$PWD/$SURICATA_REFERENCE/src/suricata
-sh engine/check_build.sh
-source_dir=$PWD/target/source.IiNCdHJS
+TMPDIR=$(mktemp -d "$HOME/scratch/release.XXXXXXXX")
+export TMPDIR TMP="$TMPDIR" TEMP="$TMPDIR"
+sh engine/check_build.sh > "$TMPDIR/clean.log" || exit 1
+source_dir=$(head -n 1 "$TMPDIR/clean.log")
 build=$source_dir/source/target/debug
 python3 -B engine/check_release.py "$build"
 python3 -B -m unittest discover -s engine
@@ -66,8 +69,10 @@ binary. The survey reports the disposition of each test.
 ```sh
 validator=$(realpath ../../verify/master/eve-validator/target)
 for exe in "$ref" "$build/suricata"; do
+    absolute=$(mktemp -d "$TMPDIR/absolute.XXXXXXXX")
     bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --unshare-pid \
-        --tmpfs /tmp --bind "$PWD/target" "$PWD/target" \
+        --bind "$absolute" /tmp --bind "$TMPDIR" "$TMPDIR" \
+        --bind "$PWD/target" "$PWD/target" \
         --bind "$validator" "$validator" --chdir "$PWD" \
         python3 -B engine/survey.py --strict --private-tmp -j 4 \
         --config "$SURICATA_REFERENCE/suricata.yaml" --binary "$exe"
@@ -76,7 +81,7 @@ done
 
 ## Results and comparison rules
 
-- `target/paired2946.log` (`e5dfbbb431`) passed 3,073 paired SV cases on
+- `target/paired3255.log` (`dc45e4714f`) passed 3,073 paired SV cases on
   each engine, including the 11 separate offline LIBNET checks. CLI
   checks inventoried 83 option forms and compared 789 option, prefix,
   repetition and early-report cases. They also checked broken pipes,
@@ -88,8 +93,12 @@ done
   the active tree. The six partial entries cover AF_XDP, exception
   policy, host mode, NFQ, plugins and Lua permissions. A path inventory
   is insufficient to establish every option's runtime effect.
+  The smaller SV configuration has 195 nodes and 99 distinct settings.
+  At `03cd5a977b`, both dumps matched. Separate checks compared decoder
+  anomaly settings and DNS and DoH2 directions, answer formats and
+  question filters, including suppressed output and invalid values.
 - The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.
-  Rust `survey.6aphcpm3` (`70e0af92e6`, v3189) passed 3,375 and skipped 96.
+  Rust `survey.5n7476nk` (`ffaaa9e872`, v3398) passed 3,375 and skipped 96.
   Neither had failures among 3,471 tests. The 11 extra skips follow
   the LIBNET feature probe. Keep the survey output for per-test reasons.
 - `audit_records.py` compares parsed events, generated ID ownership,
@@ -99,17 +108,18 @@ done
   strict flags. `audit_variation.py` retains those flags. Its separate
   projection accounts for generated paths, unordered IKE payload names,
   selected engine diagnostics, verified build stamps and synthetic clocks.
-  The 62 remaining flags include 37 flow retirement reasons and five
-  HTTP timestamps. See `target/varstock3189.json` for field and case
-  lists. Two additional C runs varied on 58 of the 62 cases. Seven more
-  runs of the other four showed variation in each. With a single worker,
-  three of those four still differed in the flow retirement reason.
-  See `target/reps3189out.json` and `target/three3189.json`.
+  The 62 remaining flags include 39 flow retirement reasons and five
+  HTTP timestamps. See `target/varstock3398.json` for field and case
+  lists. Two additional C runs varied on 59 of the 62 cases. Eight
+  repeats of the other three reproduced variation in `modbus-keywords-enum`
+  and `subslice/subslice-01`. The remaining `modbus-keywords` case varied
+  on one of 16 further C runs. See `target/reps3398out.json`,
+  `target/retry3398out.json` and `target/retrymod3398out.json`.
   Case overlap alone cannot establish the cause of each differing field.
-- `target/statsstock3189.json` compares 2,400 final statistics trees.
-  There were 2,256 differing pairs across 34 fields, including reload
+- `target/statsstock3398.json` compares 2,400 final statistics trees.
+  There were 2,252 differing pairs across 34 fields, including reload
   times, scheduling and allocation counters. The application audit in
-  `target/auditstock3189.json` flagged four of 2,399 cases on one SIP
+  `target/auditstock3398.json` flagged four of 2,399 cases on one SIP
   capture whose result also varies across C replays. Preserve both raw
   and projected reports when repeating these checks.
 

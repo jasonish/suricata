@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at 4416408a05. Clean 6f68554ff9 passed 5,229 tests. The stock survey at 70e0af92e6 passed 3,375 cases with 96 skips. The full event comparison flagged 172 cases, 62 after projection. All 62 also varied across C runs. Keep the differences open. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for survey, deployment and performance evidence. |
+| Last result | Both builds passed 3,073 paired SV cases at dc45e4714f. Clean ffaaa9e872 passed 5,237 tests. The stock survey at ffaaa9e872 passed 3,375 cases with 96 skips. The full event comparison flagged 172 cases, 62 after projection. All 62 also varied across C runs. Keep the differences open. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for survey, deployment and performance evidence. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -245,10 +245,25 @@ PCAP logger no-alert case. Its stderr is under
 Do not count a release comparison as a passing sanitizer check.
 Check the runner output for skipped tests or disabled schema validation.
 Inspect paired output under `target/compare.*/{reference,rust}/`. The last
-complete comparison used `~/scratch/p3037.mLKzab/s/r/target/compare.VhcBI3aQ/`.
-See `target/paired3037.log`. Build outputs and
+complete comparison used `~/scratch/p3255.rZmZPs/s/r/target/compare.lhnllsN0/`.
+See `target/paired3255.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-28 · Nested tunnel verdicts, PCAP filenames and DNS filters
+
+- Retired five old C setup and CI helpers and updated the parser guide in
+  d13c3e3fa3. Keep main as the comparison source and test the archive
+  independently of the old application.
+- 6c92699743 attaches PCAP writer filenames to alerts. ffaaa9e872 unified
+  IP, Teredo and overlay decoding. The v3398 paired run stopped on 21
+  missing outer UDP drops in bug-5464-verdict-03. e245120cfb restored
+  inherited verdicts for all-drop logging. Compare both logging modes.
+- 03cd5a977b corrected DNS and DoH2 filters, answer records and diagnostics.
+  All 5,239 tests and strict Clippy passed locally. The optimized binary
+  matched 94 DNS and DoH2 profiles, 134 overlay pairs and 249 SV cases
+  across 14 groups. The full stock survey and release checks recorded in
+  engine/COMPATIBILITY.md used ffaaa9e872. Repeat on the new checkout.
 
 ### 2026-12-28 · Application tags and packets without flows
 

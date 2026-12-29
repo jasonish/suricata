@@ -57,10 +57,12 @@ standalone binary follows the reference SIGPIPE behavior for early reports.
 The library returns write errors to its caller.
 
 `config-coverage.tsv` maps normalized leaf names in the shipped Linux
-configuration to source files and related checks. A `#` component denotes
-a list index. `check_settings.py` rejects an unclassified leaf and writes
+configuration and the smaller `engine/suricata.yaml` used by verification
+to source files and related checks. A `#` component denotes a list index.
+`check_settings.py` rejects an unclassified leaf and writes
 `configuration-cases.tsv` for every concrete node, preserving its default
-and order. A wired row identifies the implementation and a related test.
+and order. The verification dump has its own `verification/` directory.
+A wired row identifies the implementation and a related test.
 A partial row has known limits. An inactive row depends on unavailable
 features in the reference profile. Open rows require implementation.
 An empty mapping in the template can be a leaf in the dump. The mapping
@@ -684,8 +686,16 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   and VXLAN reserved-bit policy. Inner flows retain the VNI. Autofp
   sends these ports to one worker so changed UDP source ports do not
   split the conversation. GRE v0 supports IP, Ethernet and PPP including
-  inner fragment reassembly. Recursive overlays, full tunnel counters
-  and general link-layer rules remain open.
+  inner fragment reassembly. The iterative decoder shares one
+  `decoder.max-layers` budget across IP and UDP encapsulation, including
+  Teredo. Inspect a child before each carrier. Keep the original wire
+  tuple, the immediate packet source and the first configured VXLAN
+  mapping through further encapsulation and fragment completion.
+  `check_overlays.py` compares the per-flow event sequence and captured
+  bytes, including repeated drops. With `drop.flows: all`, log the child
+  decision on each carrier. Only the outermost header gets the tunnel
+  drop reason. General link-layer rules and other combinations of
+  encapsulation and fragmentation need separate comparisons.
 - `fragment.rs` and `fragment/trackers.rs` maintain a sparse tracker table
   and a separate fragment pool. With no defrag section, the hash has
   4,096 logical rows, a 16 MiB cap and no preallocated trackers. The
@@ -1735,6 +1745,14 @@ worker a separate writer, compressor, BPF program and restart ring.
 The filename needs an expansion. Use %n for the worker number starting
 at one, %t for time and %i for the operating system thread ID. Ring
 mode rejects %i. Choose both %n and %t for rotating multi files.
+
+An EVE alert can carry `capture_file` when the PCAP logger has opened
+a file. With PCAP before EVE in the output list, the alert sees the
+file selected for this packet. With EVE first, it sees the previous
+active filename, if any. Each worker follows its own writer in multi
+mode. Keep the actual rotation suffix, including collision handling.
+This field differs from `pcap_filename`, which identifies the input.
+`check_pcap_history.py` compares both output orders and checks paths.
 
 The BPF filter runs after filename selection. PCAP profiles include
 filter attempts. Use pcap_log.written and pcap_log.filtered_bpf to
@@ -3177,7 +3195,20 @@ even if a bypass suppresses all subsequent threat alerts. The DNS
 version environment variable SURICATA_EVE_DNS_VERSION applies only to
 an options mapping, including an empty mapping. An explicit version
 takes precedence. A scalar DNS type uses the default format.
-check_dns_logging.py compares DNS records and startup diagnostics.
+Use `requests` and `responses` to select directions. Either omitted
+setting defaults to enabled. Only a true scalar enables an explicit
+setting. The `types` sequence selects questions. An empty sequence
+suppresses standalone DNS logs. Keep the entire answer chain for an
+enabled question. Version 2 stops at the first excluded question and
+version 3 checks each question independently. The `formats` list selects
+detailed or grouped answers. An invalid or empty list without any
+recognized format logs warnings and enables both.
+
+For DoH2, preserve the HTTP metadata and DNS event type if a filter
+excludes the nested DNS object. The connection and stream loggers
+both validate the settings. Alert metadata has its own detailed format
+and can include a header without a question. `check_dns_logging.py`
+compares full records, transaction order and registration diagnostics.
 
 ### Packet and payload fields on frame alerts
 

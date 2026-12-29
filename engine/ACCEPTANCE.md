@@ -6653,3 +6653,52 @@ The comparison commands use the same settings on both binaries.
   manager timeout. Keep comparing this counter exactly. See local
   `target/fr3376-fragment_limits.log`, `fr3377-fragment_limits.log`,
   `ftime3378.json`, `ut3379-tags.log` and `cmpag3379.log`.
+
+### Nested tunnel verdicts, PCAP filenames and DNS filters · 2026-12-28
+
+The Linux x86-64 release reference and SV revisions remain 1699232e2e and
+4419875ec. All replays were offline. Sanitizer checks remain deferred.
+
+- d13c3e3fa3 retired the old setup and CI scripts and rewrote the parser
+  guide. Sphinx with warnings fatal built HTML and four man pages. All
+  400 links resolved. The parser plugin check covered splits, pipelined
+  input, registration and worker counts. See target/doc3381.log.
+- 6c92699743 passed 12 alert filename checks with EVE before and after
+  PCAP. Validate each full path, then compare basenames between the two
+  output directories. The history comparisons checked 632 pairs and
+  7,021 records. Separate runs covered four AutoFP replays, four workers,
+  30 ring restarts and 426 tag pairs. See target/pcp3395-*.log.
+- ffaaa9e872 passed 5,237 tests in an independent source archive. The
+  Linux inventory recorded 467 local inputs and 99.84% Rust. Installation,
+  shared and static hosts, C++ embedding, plugin registration, 1,600
+  ordered keyword decisions and rollback passed. See target/clean3398.log,
+  target/release3398.log and target/embed3398.log. The stock survey and
+  C repeat results are in engine/COMPATIBILITY.md.
+- target/paired3398.log failed on bug-5464-verdict-03 after the tunnel
+  refactor. All inner decisions matched. The outer 21 UDP drops were
+  missing. e245120cfb restored the root reason, tracked intermediate
+  carriers and kept the wire verdict separate from rule actions. Both
+  Rust modes matched the 76 synchronous C records. In the asynchronous
+  C replay a carrier can leave before its child verdict. Check all
+  children and compare every recorded carrier with the synchronous
+  result, including the order, verdict and flow association.
+- target/ov3410-overlays.log compared 134 profiles, 2,082 records, PCAP
+  bytes for 226 packets and decoder, flow and inspection counters.
+  Single mode checks global alert and drop ordering. Both modes check
+  flow relationships. The C fragment manager sampled pending retirement
+  on one pair. Bound that counter between zero and completed datagrams,
+  require all retirements in Rust at EOF and compare the other tracked
+  fields exactly. Use distinct fragment identifiers and 16 preallocated
+  trackers. A separate 15-run C replay with reused identifiers observed
+  four or five worker retirements and zero or one manager retirement.
+  Keep this variation separate from fragment limits and byte policy.
+- 03cd5a977b passed 5,239 local tests and strict Clippy. The focused build
+  matched 94 DNS and DoH2 comparisons with 243 ordered records, 10 anomaly
+  settings with 192 complete decoder events, 82 configuration cases, 39
+  memory and decision replays, 134 overlay pairs and 4,331 ordered alerts
+  in 120 repeated buffer and TLS comparisons. The 14 refreshed SV groups
+  passed 249 cases. Replacing those groups in the existing extended
+  comparison matched all 2,208 application counter pairs. See
+  target/dns3414-*.log, target/gconfig3414.log and target/cmpag3414.log.
+  The additional verification YAML inventory covers 195 nodes and 99
+  normalized settings. See target/cli3404.log.
