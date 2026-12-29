@@ -155,6 +155,13 @@ Every current difference fails the check. Changed inputs, missing cases,
 a failed process and empty event streams also fail. Keep new exploratory
 cases separate until their reference behavior is understood.
 
+If reference runs disagree, the recorder reports the run number and
+which event fields, relationships, ordering or counter names changed
+before removing the temporary logs. A failing candidate that differs
+from the previous binary also reports those details for the two live
+runs. The saved hashes still decide pass or fail. The report contains
+no payload values.
+
 The file pins the reference banner and SV revision. Input hashes cover
 configuration, rules, capture and case options. Event hashes cover the
 full non-stats record multiset, generated flow and parent ID relationships

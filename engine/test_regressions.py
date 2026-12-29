@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from check_regressions import compare, inputs, outcome
+from check_regressions import compare, inputs, outcome, record_difference
 
 
 class RegressionTests(unittest.TestCase):
@@ -37,6 +37,28 @@ class RegressionTests(unittest.TestCase):
             compare(expected, expected, {"a": {"inputs": new}})
         with self.assertRaises(ValueError):
             compare(expected, {"a": {"inputs": new}})
+
+    def test_record_difference(self):
+        flow = {"event_type": "flow", "flow_id": 1, "flow": {"reason": "shutdown"}}
+        alert = {"event_type": "alert", "flow_id": 1, "pcap_cnt": 1}
+        stats = {"event_type": "stats", "stats": {"uptime": 2, "detect": {"alert": 1}}}
+        with tempfile.TemporaryDirectory() as temp:
+            def write(name, *rows):
+                path = Path(temp) / name
+                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                return path
+
+            left = write("left", alert, flow, stats)
+            right = write("right", alert, dict(flow, flow={"reason": "timeout"}),
+                          dict(stats, stats={"uptime": 3, "detect": {"alert": 0}}))
+            self.assertEqual(record_difference(left, right), {
+                "records": {"flow": [1, 1]}, "fields": ["flow.flow.reason"], "counters": ["detect.alert"],
+            })
+            self.assertEqual(record_difference(left, write("right", flow, alert, stats)),
+                             {"within_flow_order": True})
+            self.assertEqual(record_difference(left, write("right", alert, dict(flow, flow_id=2))),
+                             {"relationships": True, "stats_present": [True, False]})
+            self.assertEqual(record_difference(left, write("right", alert, flow, stats)), {})
 
     def test_records(self):
         alert = {"event_type": "alert", "flow_id": 1, "parent_id": 2, "pcap_cnt": 1}

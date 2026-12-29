@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 from audit_counters import final
-from audit_records import fingerprint, summarize
+from audit_records import compare as compare_records, fingerprint, summarize
 from audit_variation import project
 from check_app_protocol import web
 from check_application_actions import CONFIG as VERDICT_CONFIG
@@ -455,31 +455,53 @@ def canonical(value):
     return value
 
 
-def outcome(eve):
-    # Retain the synthetic clock's timezone and precision. Capture times,
-    # flow lifetimes, transaction times and packet numbers stay exact.
-    def normalize(path, event):
-        # Forced recycling happens synchronously in the lookup path.
-        # Its packet clock is observable even though flow logs from
-        # asynchronous shutdown normally have variable timestamps.
-        forced = event["event_type"] == "flow" and event.get("flow", {}).get("reason") == "forced"
-        stamp = event.get("timestamp")
-        project(event, path.parent)
-        if forced and stamp is not None:
-            event["timestamp"] = stamp
+# Retain the synthetic clock's timezone and precision. Capture times,
+# flow lifetimes, transaction times and packet numbers stay exact.
+def normalize(path, event):
+    # Forced recycling happens synchronously in the lookup path.
+    # Its packet clock is observable even though flow logs from
+    # asynchronous shutdown normally have variable timestamps.
+    forced = event["event_type"] == "flow" and event.get("flow", {}).get("reason") == "forced"
+    stamp = event.get("timestamp")
+    project(event, path.parent)
+    if forced and stamp is not None:
+        event["timestamp"] = stamp
 
+
+def stable_counters(eve):
+    stats = final(eve)
+    if stats is None:
+        return None
+    return {k: v for k, v in stats.items()
+            if k.startswith(("app_layer.", "ips.")) or k in ("decoder.pkts", "decoder.bytes", "detect.alert")}
+
+
+def record_difference(left, right):
+    """Identify changes while both replay directories are still available."""
+    changes, _, _ = compare_records(left, right, transform=normalize)
+    a, b = stable_counters(left), stable_counters(right)
+    if a is None or b is None:
+        if a is not b:
+            changes["stats_present"] = [a is not None, b is not None]
+    else:
+        keys = a.keys() | b.keys()
+        changed = sorted(k for k in keys if k not in a or k not in b or fingerprint(a[k]) != fingerprint(b[k]))
+        if changed:
+            changes["counters"] = changed
+    return changes
+
+
+def outcome(eve):
     info = summarize(eve, normalize)
     kinds, links, order = info
     if not kinds:
         raise ValueError(f"no non-stats events in {eve}")
-    stats = final(eve)
+    stable = stable_counters(eve)
     result = {"counts": {k: sum(v.values()) for k, v in kinds.items()},
               "events": fingerprint(canonical(kinds)).hex(),
               "links": fingerprint(canonical(links)).hex(),
               "order": fingerprint(canonical(order)).hex()}
-    if stats is not None:
-        stable = {k: v for k, v in stats.items()
-                  if k.startswith(("app_layer.", "ips.")) or k in ("decoder.pkts", "decoder.bytes", "detect.alert")}
+    if stable is not None:
         result["counters"] = fingerprint(stable).hex()
     return result
 
@@ -533,7 +555,7 @@ def check(args):
         sv = subprocess.check_output(["git", "-C", args.sv, "rev-parse", "HEAD"], text=True).strip()
     else:
         baseline = json.loads(BASELINE.read_text())["cases"]
-    current, previous = {}, {}
+    current, previous, differences = {}, {}, {}
     with tempfile.TemporaryDirectory(prefix="suricata-regressions-") as work:
         root = Path(work).resolve()
         for name, options in fixtures(root, args.sv):
@@ -547,9 +569,13 @@ def check(args):
             if args.record:
                 for i in (1, 2):
                     if replay(args.binary, root, options, f"{name}-{i}") != result:
-                        raise ValueError(f"{name} reference varies across runs")
+                        changes = record_difference(root / name / "eve.json", root / f"{name}-{i}" / "eve.json")
+                        raise ValueError(f"{name} reference varies on run {i + 1}: {changes}")
             if args.previous:
-                previous[name] = {"inputs": stamp, **replay(args.previous, root, options, name + "-previous")}
+                label = name + "-previous"
+                previous[name] = {"inputs": stamp, **replay(args.previous, root, options, label)}
+                if baseline[name] != current[name] and previous[name] != current[name]:
+                    differences[name] = record_difference(root / label / "eve.json", root / name / "eve.json")
     if args.record:
         with args.record.open("x") as out:
             json.dump({"reference": version, "sv": sv, "cases": current}, out, indent=2, sort_keys=True)
@@ -559,6 +585,8 @@ def check(args):
     report = compare(baseline, current, previous if args.previous else None)
     for name, (status, fields) in report.items():
         print(name, status, *fields)
+        if name in differences:
+            print("  Changes from previous run", json.dumps(differences[name], sort_keys=True))
     return all(not fields for _, fields in report.values())
 
 
