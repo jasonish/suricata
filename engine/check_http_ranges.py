@@ -349,6 +349,47 @@ def file_accounting(reference, rust):
     print(f"Matched {count} HTTP file admission and timeout comparisons")
 
 
+def lifecycle_accounting(reference, rust):
+    # Keep the original capture clock and timeouts here. The fixed
+    # regression suite uses long timeouts to pin individual flow reasons.
+    limits = (0, 336, 512, 672, 776, 1024, 1200, 1824, 2432, 2600, 4096, 6432, 8160, 16384)
+    count = 0
+    for case in ("http1-connect-second-9201", "http-range-file", "flowbit-oring", "http-gap-simple"):
+        capture = TESTS / case / "input.pcap"
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            range_config(root)
+            config = (root / "test.yaml").read_text()
+            # Truncating after each connection changes which parser
+            # releases the last reservation on shutdown.
+            if case == "http1-connect-second-9201":
+                for stop, data in capture_prefixes(capture):
+                    if stop not in (18, 36, 56, 76, 90):
+                        continue
+                    (root / "sample.pcap").write_bytes(data)
+                    for inline in (False, True):
+                        for cap in limits:
+                            a, b = (accounting(binary, root, f"prefix-{count}-{side}", f"memcap={cap}",
+                                               inline=inline) for side, binary in enumerate((reference, rust)))
+                            assert a == b, (case, stop, inline, cap, a, b)
+                            count += 1
+            (root / "sample.pcap").write_bytes(capture.read_bytes())
+            for types, rule in (("files, flow, stats", ""),
+                                ("http, files, flow, stats", ""),
+                                ("files, flow, stats", "flow:to_client; http.stat_code; bsize:3;"),
+                                ("files, flow, stats", "flow:to_server; http.method; bsize:3;")):
+                (root / "test.yaml").write_text(config.replace("files, flow, stats", types))
+                (root / "test.rules").write_text(
+                    f"alert http any any -> any any ({rule} sid:1;)\n" if rule else "")
+                for inline in (False, True):
+                    for cap in limits:
+                        a, b = (accounting(binary, root, f"cursor-{count}-{side}", f"memcap={cap}",
+                                           inline=inline) for side, binary in enumerate((reference, rust)))
+                        assert a == b, (case, types, rule, inline, cap, a, b)
+                        count += 1
+    print(f"Matched {count} HTTP inspection, file logging and transaction retirement comparisons")
+
+
 def range_limits(reference, rust):
     # Account for one row, one entry and exactly one 20-byte buffered block.
     base = "byterange.hash-size=1 byterange.prealloc=1 byterange.memcap="
@@ -623,6 +664,7 @@ def main(reference, rust):
     range_owner(reference, rust)
     upgrade_accounting(reference, rust)
     file_accounting(reference, rust)
+    lifecycle_accounting(reference, rust)
     config = TESTS / "http2-range/suricata.yaml"
     inspect_ranges(reference, rust, config)
     range_limits(reference, rust)

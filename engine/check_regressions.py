@@ -1028,6 +1028,29 @@ outputs:
             tail = "hole" if omit else "complete"
             yield f"http-unconfirmed-{label}-{tail}", ["-k", "none", "--no-random"], *counters
 
+    # Releasing an inspected transaction before the next request
+    # changes the budget available to later CONNECTs and range files.
+    # Hold timeouts above the capture duration to isolate inspection.
+    for case, limits in (("http-range-file", (336, 672)),
+                         ("http1-connect-second-9201", (672, 1200, 6432, 8160))):
+        shutil.copyfile(tests / case / "input.pcap", root / "test.pcap")
+        for cap in limits:
+            args = [*keep, "-k", "none", "--no-random", "--set", f"app-layer.protocols.http.memcap={cap}"]
+            yield f"http-retire-{case}-{cap}", args, *counters
+            yield f"http-retire-{case}-{cap}-inline", [*args, "--simulate-ips"], *counters
+
+    # The last ACK only delivers its own inline EOF. Exercise the
+    # opposite inspection group with and without a pending file.
+    for case, limits, rule in (("flowbit-oring", (336, 512), "flow:to_client; http.stat_code;"),
+                               ("http-gap-simple", (1024, 1200), "flow:to_server; http.method;")):
+        shutil.copyfile(tests / case / "input.pcap", root / "test.pcap")
+        (root / "test.rules").write_text(f"alert http any any -> any any ({rule} bsize:3; sid:1;)\n")
+        for cap in limits:
+            args = ["-k", "none", "--no-random", "--set", f"app-layer.protocols.http.memcap={cap}"]
+            yield f"http-cursor-{case}-{cap}", args, *counters
+            yield f"http-cursor-{case}-{cap}-inline", [*args, "--simulate-ips"], *counters
+    (root / "test.rules").write_text("")
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

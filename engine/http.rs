@@ -1190,6 +1190,44 @@ impl State {
         }
     }
 
+    fn retire_inspected(&mut self, flow: &mut Flow, total: usize) {
+        let ready = total.min(self.logged).min(self.next_file).min(self.bodies[0]).min(self.bodies[1]);
+        for id in self.next..ready {
+            if let Some(batch) = &self.frames {
+                for (dir, side) in batch.sides.iter().enumerate() {
+                    if side.pending(id) { self.parser.defer_frame(id, dir == 1); }
+                }
+            }
+            // A raw stream alert can follow completion of the
+            // application transaction by one or more ACKs. Retain
+            // at most one completed transaction for attribution.
+            if let Some(guesses) = &mut self.guesses {
+                if let Some(old) = self.previous.replace(id) {
+                    guesses.alerts.remove(&old);
+                    self.release_transaction(old);
+                }
+            } else {
+                self.release_transaction(id);
+            }
+            self.reported.remove(&id);
+            self.parts.remove(&id);
+            self.scope_matches.remove(&(id, false));
+            self.scope_matches.remove(&(id, true));
+            while self.part_sids.first_key_value().is_some_and(|(&(tx, _), _)| tx <= id) {
+                self.part_sids.pop_first();
+            }
+            self.body_logged.remove(&id);
+            self.body_inspected.remove(&id);
+            self.file_types.remove(&id);
+            self.ranged.remove(&id);
+            flow.firewall.forget_http(id);
+            while self.matched.first_key_value().is_some_and(|(&(tx, ..), _)| tx <= id) {
+                self.matched.pop_first();
+            }
+            self.next = id + 1;
+        }
+    }
+
     fn release_transaction(&mut self, id: usize) {
         // A regular file open increments files_opened even if the file
         // buffer was refused. The logger can never account for that file
@@ -1268,42 +1306,8 @@ impl State {
         let total = self.parser.count();
         let mut candidates = Vec::new();
         flow.transactions = total as u64;
+        self.retire_inspected(flow, total);
         for id in self.next..total {
-            if self.logged > id && self.next_file > id && self.bodies.iter().all(|done| *done > id) {
-                if let Some(batch) = &self.frames {
-                    for (dir, side) in batch.sides.iter().enumerate() {
-                        if side.pending(id) { self.parser.defer_frame(id, dir == 1); }
-                    }
-                }
-                // A raw stream alert can follow completion of the
-                // application transaction by one or more ACKs. Retain
-                // at most one completed transaction for attribution.
-                if let Some(guesses) = &mut self.guesses {
-                    if let Some(old) = self.previous.replace(id) {
-                        guesses.alerts.remove(&old);
-                        self.release_transaction(old);
-                    }
-                } else {
-                    self.release_transaction(id);
-                }
-                self.reported.remove(&id);
-                self.parts.remove(&id);
-                self.scope_matches.remove(&(id, false));
-                self.scope_matches.remove(&(id, true));
-                while self.part_sids.first_key_value().is_some_and(|(&(tx, _), _)| tx <= id) {
-                    self.part_sids.pop_first();
-                }
-                self.body_logged.remove(&id);
-                self.body_inspected.remove(&id);
-                self.file_types.remove(&id);
-                self.ranged.remove(&id);
-                flow.firewall.forget_http(id);
-                while self.matched.first_key_value().is_some_and(|(&(tx, ..), _)| tx <= id) {
-                    self.matched.pop_first();
-                }
-                self.next = id + 1;
-                continue;
-            }
             let Some(tx) = self.parser.get(id) else { continue };
             let uploads = crate::multipart::report(tx, flow.http_limits[0]);
             let extra = ExtraEvents::collect(tx, uploads.as_ref().map_or(0, |(_, flags)| *flags));
@@ -1442,7 +1446,16 @@ impl State {
                     rules.http_start_hook();
                 if (self.defer_response && dir == 1) || self.bodies[dir] > id ||
                         (!ready && !interim && !has_events && !started) { continue }
-                if packet.is_some_and(|(_, reverse, _)| usize::from(reverse) != dir) { continue }
+                if packet.is_some_and(|(_, reverse, _)| usize::from(reverse) != dir) {
+                    // A passive ACK can complete a response with no
+                    // file buffer and no response rules. There is no
+                    // inspection to postpone to the next server packet.
+                    if dir == 1 && tx.complete() && !tx.file_available(true) &&
+                            !rules.tcp_group(flow.ports[1], true) {
+                        self.bodies[1] = id + 1;
+                    }
+                    continue
+                }
                 // An unmatched response supplies a synthetic request.
                 // Empty inline packets cannot inspect it. A response
                 // first delivered on its own EOF also comes too late
@@ -1981,6 +1994,9 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         Box::new(state)
     });
     let dir = usize::from(reverse);
+    // Release completed work before HTP allocates for the new
+    // delivery. The previous packet's pending loggers have drained.
+    state.retire_inspected(flow, state.cleanup);
     // The prior packet's queued events retained the completed request.
     // Release it before a returning peer can supply a late response.
     if std::mem::take(&mut state.one_sided_log) {
@@ -2182,8 +2198,16 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             // HTP only receives the first response EOF. Another close
             // would release buffered bytes on a resumed connection and
             // incorrectly complete a partial file.
-            state.finish_delivered_request();
-            if !state.response_eof { state.parser.finish(); }
+            // Inline the last ACK delivers its own EOF. A refused
+            // transaction can leave the other cursor behind until
+            // timeout. A completed inspection on that side needs no
+            // second EOF, including after a failed file open.
+            let inspected = replay.inline && state.parser.transaction_refused() &&
+                rules.tcp_group(flow.ports[1], !reverse) &&
+                state.bodies[1 - dir] == state.parser.count() &&
+                (!state.tx_logging || state.logged == state.parser.count());
+            if !reverse || !inspected { state.finish_delivered_request(); }
+            if !state.response_eof && (reverse || !inspected) { state.parser.finish(); }
             state.response_eof = true;
             // HTP may complete a header block here, but an upload
             // missing its tail still needs the request-side logger.
@@ -2210,6 +2234,10 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         }
     }
     if !failed && (state.alloc_error || state.parser_error()) {
+        // The inner protocol is known even if allocation or its first
+        // delivery fails. The error policy can end packet inspection
+        // before the usual protocol change cleanup.
+        flow.connect_http = None;
         flow.parser_failure(counts, "http");
         if state.frames.is_some() && state.parser_error() && !state.inline {
             // A delivery failure on the opposite stream still runs this

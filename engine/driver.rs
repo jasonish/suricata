@@ -1587,8 +1587,12 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         let failed_change = flow.detection.failed_change.is_some() && flow.detection.failed();
         // Either side can identify HTTP first. A reassembly drop
         // prevents an unresolved peer probe from reaching EOF.
+        // CONNECT leaves both proxy probes complete. An allocation
+        // failure before the inner parser can start a transaction does
+        // not count a second HTTP flow on those old probes.
         let detected = flow.detection.side_complete(1) &&
-            (!reassembly_drop || flow.detection.side_complete(0));
+            (!reassembly_drop || flow.detection.side_complete(0)) &&
+            !(flow.tunnel && http.parser_error() && flow.transactions == 0);
         // Hitting stream depth ends reassembly before an unresolved
         // response probe can reach the protocol counter on EOF.
         let lost_response = !flow.detection.side_complete(1) && flow.progress[1].at_depth();
