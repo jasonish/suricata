@@ -579,7 +579,7 @@ impl Sink for Outputs<'_> {
     }
 
     dispatch!(packet_vars, flow: &Flow, reverse: bool, number: Option<u64>, vars: &crate::variables::PacketVars);
-    dispatch!(raw, flow: &Flow, rule: &Rule, reverse: bool, number: Option<crate::stream::Trigger<'_>>);
+    dispatch!(raw, flow: &Flow, rule: &Rule, reverse: bool, number: Option<crate::stream::Trigger<'_>>, context: Option<&serde_json::Value>);
     dispatch!(icmp_anomaly, flow: Option<&Flow>, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire, name: &str);
     dispatch!(firewall_decode_drop, item: crate::firewall::LinkDrop<'_>);
     dispatch!(decoder, item: crate::decoder_events::Event<'_>);
@@ -1018,7 +1018,7 @@ impl Sink for Text {
         self.flow_alert(flow, rule, reverse, None, Location::transaction(id))
     }
 
-    fn raw(&mut self, flow: &Flow, rule: &Rule, reverse: bool, trigger: Option<crate::stream::Trigger<'_>>) -> io::Result<()> {
+    fn raw(&mut self, flow: &Flow, rule: &Rule, reverse: bool, trigger: Option<crate::stream::Trigger<'_>>, _: Option<&serde_json::Value>) -> io::Result<()> {
         self.flow_alert(flow, rule, reverse, trigger.map(|t| t.number), Location::Stream(None))
     }
 

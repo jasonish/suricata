@@ -496,7 +496,7 @@ pub trait Sink {
     fn firewall_shutdown(&mut self, _: &Rule, _: bool) -> io::Result<()> { Ok(()) }
     fn firewall(&mut self, _: crate::firewall::Event<'_>) -> io::Result<()> { Ok(()) }
     fn packet_vars(&mut self, _: &Flow, _: bool, _: Option<u64>, _: &crate::variables::PacketVars) -> io::Result<()> { Ok(()) }
-    fn raw(&mut self, _: &Flow, _: &Rule, _: bool, _: Option<crate::stream::Trigger<'_>>) -> io::Result<()> { Ok(()) }
+    fn raw(&mut self, _: &Flow, _: &Rule, _: bool, _: Option<crate::stream::Trigger<'_>>, _: Option<&serde_json::Value>) -> io::Result<()> { Ok(()) }
     fn tls_store(&mut self, _: &Flow, _: &crate::tls::State, _: usize, _: Option<u64>) -> io::Result<()> { Ok(()) }
     fn tls(&mut self, _: crate::tls::Event<'_>) -> io::Result<()> { Ok(()) }
     fn file_depth(&self) -> Option<usize> { None }
@@ -547,14 +547,14 @@ pub trait Sink {
 
 // Keep only the best N alerts in detection order. A discarded alert
 // must never undo its action or a variable write.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum AlertSource {
     Rendered,
     Silent,
     SilentRaw,
     Packet,
     Dns,
-    Raw,
+    Raw(Option<Box<serde_json::Value>>),
     Http(usize, bool),
     Tls(usize),
 }
@@ -656,7 +656,7 @@ impl<'a> Inspection<'a> {
             if rule.matches(&packet, Some((flow, direction)), None) &&
                     self.host_match(rule, flow, direction) && rule.application_alert(flow, direction, counts) {
                 if guess_tx { flow.record_packet_guess(); }
-                output.raw(flow, rule, direction, None)?;
+                output.raw(flow, rule, direction, None, None)?;
             }
         }
         Ok(())
@@ -933,8 +933,8 @@ impl AlertQueue {
         self.items.sort_by_key(|item| item.rank);
     }
 
-    pub fn raw(&mut self, rank: usize, stats: &mut Stats) {
-        self.insert(QueuedAlert { rank, blocked: false, source: AlertSource::Raw }, stats);
+    pub fn raw(&mut self, rank: usize, stats: &mut Stats, context: Option<Box<serde_json::Value>>) {
+        self.insert(QueuedAlert { rank, blocked: false, source: AlertSource::Raw(context) }, stats);
     }
 
     fn merge_rendered(&mut self, rendered: Option<&crate::hooks::Rendered>, rules: &[Rule], stats: &mut Stats,
@@ -1306,7 +1306,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             if rule.matches(&packet, Some((&flow, false)), None) &&
                     hosts.evaluate(&rule.hosts, &packet, flow.timeout_time.timestamp_micros()) &&
                     rule.application_alert(&mut flow, false, counts) {
-                output.raw(&flow, rule, false, None)?;
+                output.raw(&flow, rule, false, None, None)?;
             }
             if flow.action.is_some() || flow.passive_drop { break }
         }
@@ -1445,7 +1445,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                         (flow.nfs.is_some() || flow.dcerpc.is_some()) {
                     response_alerts.push(rule);
                 } else {
-                    output.raw(&flow, rule, reverse, None)?;
+                    output.raw(&flow, rule, reverse, None, None)?;
                 }
             }
             if flow.ssh.is_some() { crate::ssh::eof(&mut flow, dir, None, output)?; }
@@ -4546,7 +4546,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if source == AlertSource::Rendered { continue }
                 let protocol = rule.packet_protocol();
                 let mut datagram = None;
-                let raw = matches!(source, AlertSource::Raw | AlertSource::SilentRaw);
+                let raw = matches!(source, AlertSource::Raw(_) | AlertSource::SilentRaw);
                 if raw || matches!(source, AlertSource::Packet | AlertSource::Silent) {
                     // An IP-only alert was decided before the parser
                     // identified this packet's application transaction.
@@ -4592,16 +4592,16 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                     continue
                 }
-                if source == AlertSource::Raw {
+                if let AlertSource::Raw(context) = source {
                     if let Some((flow, reverse)) = &mut tracked {
                         let mut trigger = wire.trigger(packet.payload);
                         trigger.transaction = datagram;
-                        output.raw(flow, rule, *reverse, Some(trigger))?;
+                        output.raw(flow, rule, *reverse, Some(trigger), context.as_deref())?;
                     }
                     continue
                 }
                 let tracked = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
-                if let (AlertSource::Http(id, reverse), Some((flow, _))) = (source, tracked) {
+                if let (&AlertSource::Http(id, reverse), Some((flow, _))) = (&source, tracked) {
                     if let Some(tx) = flow.http.as_ref().and_then(|s| s.transaction(id)) {
                         let sids = alerts.files.iter().find(|(i, dir, _)| *i == id && *dir == reverse)
                             .map(|(_, _, sids)| sids.as_slice())
@@ -5044,7 +5044,7 @@ mod tests {
         let mut queue = AlertQueue::new(3);
         let mut stats = Stats { alerts: 1, ..Default::default() };
         queue.push(0, false, None, &mut stats);
-        queue.raw(2, &mut stats);
+        queue.raw(2, &mut stats, None);
         let rendered = crate::hooks::Rendered { ranks: vec![2], ..Default::default() };
         let plan = queue.merge_rendered(Some(&rendered), &rules, &mut stats, Some(1)).unwrap();
         assert_eq!((stats.alerts, stats.overflow), (1, 0));
@@ -5059,8 +5059,8 @@ mod tests {
         let mut stats = Stats::default();
         queue.push(2, false, None, &mut stats);
         for id in [1, 0, 2] { queue.push(2, false, Some((id, true)), &mut stats); }
-        queue.raw(1, &mut stats);
-        assert!(queue.items[0].source == AlertSource::Raw);
+        queue.raw(1, &mut stats, None);
+        assert!(queue.items[0].source == AlertSource::Raw(None));
         for (index, id) in [2, 1, 0].into_iter().enumerate() {
             assert!(queue.items[index + 1].source == AlertSource::Http(id, true));
         }
@@ -5072,11 +5072,11 @@ mod tests {
         let mut queue = AlertQueue::new(1);
         let mut stats = Stats::default();
         queue.silent(3);
-        queue.raw(2, &mut stats);
+        queue.raw(2, &mut stats, None);
         queue.silent(1);
         queue.include_silent();
         assert_eq!(queue.items.iter().map(|item| item.rank).collect::<Vec<_>>(), [1, 2, 3]);
-        assert!(queue.items[1].source == AlertSource::Raw);
+        assert!(queue.items[1].source == AlertSource::Raw(None));
         assert_eq!((stats.alerts, stats.overflow), (1, 0));
         assert!(queue.silent.is_empty());
     }
@@ -5086,14 +5086,14 @@ mod tests {
         let mut queue = AlertQueue::new(2);
         let mut stats = Stats::default();
         queue.push(3, false, None, &mut stats);
-        queue.raw(2, &mut stats);
+        queue.raw(2, &mut stats, None);
         queue.push(1, true, None, &mut stats);
-        queue.raw(4, &mut stats);
+        queue.raw(4, &mut stats, None);
         assert_eq!((stats.alerts, stats.overflow), (2, 2));
         assert_eq!(queue.items.len(), 2);
         assert!(queue.items[0].blocked && queue.items[0].source == AlertSource::Packet);
         assert_eq!(queue.items[0].rank, 1);
-        assert!(queue.items[1].source == AlertSource::Raw);
+        assert!(queue.items[1].source == AlertSource::Raw(None));
         assert_eq!(queue.items[1].rank, 2);
         queue.tls(0, 1, false, &mut stats);
         assert_eq!((stats.alerts, stats.overflow), (2, 3));

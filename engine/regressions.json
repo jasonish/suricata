@@ -120,6 +120,32 @@
       "links": "fecb2d09bec3a42a025abbe32bdfe263500826ed81027785e87a8bae43d35385",
       "order": "0f66d327302d1f8261caf3529c4a88550f7f8331e9e7d8c21e4817e1d897fefc"
     },
+    "eve-http-inline-payload": {
+      "counters": "0d4ddd396bc15e93d2edd73901833cdf3908583cb67418012b36ded3ca4e8c27",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "metadata": 2
+      },
+      "events": "e5c13cbf75863e8d3738a72914585082d96b481bb65a47e3a1407a9cb2eed8de",
+      "inputs": "e74bf7318cdb3e4e07daf68fd2b4228198105be6ca4444a105042d311c5b596c",
+      "links": "d0fec35b4a44ae90200ce841785c381b007d192ea8a3ce0b47caebb2ffdf672e",
+      "order": "3fcd69fbf1913303f7a64b21375661b15e1c06b5acef92a3a3ad235d85f5cdc5"
+    },
+    "eve-http-payload": {
+      "counters": "dbb40a5c0949aa4a156ec143fd1cad33222bac45bc316a52b7d2505b3a70ea4a",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "metadata": 2
+      },
+      "events": "7fc78a110e284d20cf92ffe54bbc6e3e608bd18547a2a568ba06430402ccb950",
+      "inputs": "9a5eed4c86d60119e4ff05e80742d56387d521f38706de8bc01181f26529eafd",
+      "links": "14a88c02b5f952fea4cfad87b091dc8610d5cf9a303afbaf2badcd4a9a0f9975",
+      "order": "f73b5503dfdd637bb8743e72e0786ace193c67db2fc61b4d0c942e44a726d4c7"
+    },
     "eve-http-stream-captures": {
       "counters": "6eb9c7f3b060443ee268c8c523bf58632c48ba0968e96db0e8d013e4e9fc0eae",
       "counts": {
@@ -197,6 +223,18 @@
       "inputs": "8bbca8e2b78d5b4947e7f7768a44fb621eba2a93a666f7010f3b330d542963a7",
       "links": "d4b481aac3006f10494c02751dd4149fb2faff93704aab57f1104b3a91de4b52",
       "order": "e68f722d92c13104c056d19bde916b9fd3347f0d86831cc5bba482d0c46485aa"
+    },
+    "eve-stream-alert-context": {
+      "counters": "6eb9c7f3b060443ee268c8c523bf58632c48ba0968e96db0e8d013e4e9fc0eae",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "148a5894e8eddfe0bd2d65f8007b04ba6fa633facc91ab118dbe03ff7f8f02fb",
+      "inputs": "07761995e1d69118f4926064809fbd92d00dca791bf4338ab93353dd24a248b4",
+      "links": "dbb733606b43afbb7ae8706bab8d398a5e0ffb8232abf01d441d8895f55bfb16",
+      "order": "3b0dd31d56ab1f3efabc3969fc86d1c7322a658a5a4dd17c09491c7035d93c47"
     },
     "eve-udp-alert-metadata": {
       "counters": "527d17470a2c4916880fc5e4235075698dae66e2fef3ea005570ba8e9b8b6484",

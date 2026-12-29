@@ -2760,10 +2760,8 @@ impl Rule {
             ensure!(!rule.conditions.iter().any(|c| matches!(c, Condition::Content(Content {buffer: Buffer::Payload, ..}))),
                 "unsupported paired payload condition");
         }
-        if rule.stream_capture() {
-            ensure!(rule.noalert && rule.action == Action::Alert && rule.conditions.len() == 1 &&
-                rule.vars.empty() && rule.threshold.is_none() && rule.hosts.is_empty(),
-                "expected a single non-alerting stream capture");
+        if rule.header.http && rule.captures.as_ref().is_some_and(|c| c.field.is_none()) {
+            ensure!(rule.app_payload, "expected an HTTP payload capture");
         }
         if rule.replaces {
             ensure!((!rule.app_protocol() || rule.app_payload) && rule.header.stream != Some(true) &&
@@ -2792,7 +2790,7 @@ impl Rule {
         }
         if rule.script.is_some() {
             ensure!(!rule.header.ether && !rule.header.pkthdr &&
-                !rule.header.smb && !rule.stream_capture() && !rule.http_frame() &&
+                !rule.header.smb && !rule.http_frame() &&
                 rule.header.stream != Some(true) && !rule.header.paired && !rule.dns_frame &&
                 ((!rule.app_protocol() && rule.header.proto != Some(Protocol::Gre)) ||
                  (rule.header.smtp && rule.smtp_frame.is_none() && rule.has_app_test()) ||
@@ -3649,7 +3647,6 @@ impl Rule {
         // admits TCP. A generic IP header alone also admits raw streams.
         if self.frame_filter.is_some() || self.header.ip_protocols.is_some() { return None }
         if self.replaces || self.script.as_ref().is_some_and(crate::lua::Script::needs_packet) { return None }
-        if self.stream_capture() { return Some(4096) }
         if !self.stream_events.empty() { return None }
         if !self.header.sizes.is_empty() && !self.stream_only() { return None }
         if self.smtp_frame.is_some() || self.header.pgsql || self.header.dcerpc { return None }
@@ -4991,12 +4988,8 @@ impl Rule {
         }
     }
 
-    pub fn stream_capture(&self) -> bool {
-        self.header.http && self.captures.as_ref().is_some_and(|c| c.field.is_none())
-    }
-
     fn variable_order(&self) -> (u8, u8) {
-        let (flow, packet) = self.captures.as_ref().filter(|_| !self.header.http)
+        let (flow, packet) = self.captures.as_ref().filter(|c| c.field.is_none())
             .map_or((true, true), |c| c.order());
         let rank = |unused: bool, packet: bool| {
             let reads = self.conditions.iter().any(|c| matches!(c,
@@ -5008,19 +5001,23 @@ impl Rule {
 
     pub fn capture_packet(&self, vars: Option<&mut crate::variables::Variables>, data: &[u8],
                           packet: &mut crate::variables::PacketVars) {
-        if let Some(c) = self.captures.as_ref().filter(|_| !self.header.http) {
+        if let Some(c) = self.captures.as_ref().filter(|c| c.field.is_none()) {
             c.store(vars, data, 0, packet);
         }
     }
 
+    pub(crate) fn stream_context(&self, data: &[u8], old: usize) -> Option<Box<serde_json::Value>> {
+        self.captures.as_ref()?.alert_context(data, old).map(Box::new)
+    }
+
     pub(crate) fn has_packet_context(&self) -> bool {
-        (self.captures.is_some() && !self.header.http) ||
+        (self.captures.as_ref().is_some_and(|c| c.field.is_none())) ||
             self.conditions.iter().any(|c| matches!(c, Condition::Dataset(Buffer::Address(_), test)
                 if test.context_key.is_some()))
     }
 
     pub fn packet_context(&self, packet: &Packet, event: &mut serde_json::Value) {
-        if let Some(c) = self.captures.as_ref().filter(|_| !self.header.http) {
+        if let Some(c) = self.captures.as_ref().filter(|c| c.field.is_none()) {
             c.context(event, packet.payload);
         }
         for condition in &self.conditions {
@@ -5033,14 +5030,8 @@ impl Rule {
         }
     }
 
-    pub fn capture_stream(&self, flow: &mut crate::flow::Flow, reverse: bool, bytes: &[u8], old: usize,
-                          packet: &mut crate::variables::PacketVars) -> bool {
-        flow.http.as_ref().is_some_and(|s| s.detected()) && self.header.flow_matches(flow, reverse) &&
-            self.captures.as_ref().is_some_and(|c| c.apply(&mut flow.vars, bytes, old, packet))
-    }
-
     pub fn http_payload(&self) -> bool {
-        self.header.http && !self.app_payload && self.header.stream != Some(false) && !self.stream_capture() &&
+        self.header.http && !self.app_payload && self.header.stream != Some(false) &&
             self.conditions.iter().any(|c| matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))
     }
 

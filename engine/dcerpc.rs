@@ -912,7 +912,7 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
               response_alerts: &[&Rule]) -> io::Result<()> {
     if flow.firewall.blocked { return Ok(()) }
     if flow.dcerpc.as_ref().is_some_and(|state| state.stopped) {
-        for rule in response_alerts { output.raw(flow, rule, true, None)?; }
+        for rule in response_alerts { output.raw(flow, rule, true, None, None)?; }
         return Ok(())
     }
     if let Some(mut state) = flow.dcerpc.take() {
@@ -929,7 +929,7 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
                 output.complete_packet()?;
             }
         }
-        for rule in response_alerts { output.raw(flow, rule, true, None)?; }
+        for rule in response_alerts { output.raw(flow, rule, true, None, None)?; }
         state.inspect(flow, (None, first == 0), true, rules, counts, output)?;
         flow.dcerpc = Some(state);
     }

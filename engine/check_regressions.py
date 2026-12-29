@@ -506,6 +506,27 @@ outputs:
         uri_rule + "alert tcp any any -> any any (pktvar:path,hello; sid:4;)\n")
     yield "eve-pktvar-before-http", ["-k", "none", "--no-random", "--simulate-ips"]
 
+    # The ACK can carry no payload. Reconstructing context from that
+    # packet would lose the match and leak fields between signatures.
+    web(root / "test.pcap")
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert,metadata,http,flow,stats]
+""")
+    (root / "test.rules").write_text(
+        'alert tcp any any -> any any (pcre:"/(GET)/, alert:verb"; sid:1;)\n'
+        'alert tcp any any -> any any (pcre:"/(hello)/, alert:word"; sid:2;)\n')
+    yield "eve-stream-alert-context", ["-k", "none", "--no-random"]
+    (root / "test.rules").write_text(
+        'alert http any any -> any any (flow:to_server; pcre:"/(GET) (.*) HTTP/, alert:verb,pkt:path"; sid:1;)\n'
+        'alert http any any -> any any (flow:to_client; pcre:"/(OK)/, pkt:status"; sid:2;)\n')
+    yield "eve-http-payload", ["-k", "none", "--no-random"]
+    yield "eve-http-inline-payload", ["-k", "none", "--no-random", "--simulate-ips"]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

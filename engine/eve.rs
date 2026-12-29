@@ -2722,10 +2722,11 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         self.write_event(&mut event)
     }
 
-    fn raw(&mut self, flow: &Flow, rule: &crate::rules::Rule, reverse: bool, trigger: Option<crate::stream::Trigger<'_>>) -> io::Result<()> {
+    fn raw(&mut self, flow: &Flow, rule: &crate::rules::Rule, reverse: bool, trigger: Option<crate::stream::Trigger<'_>>, context: Option<&serde_json::Value>) -> io::Result<()> {
         let number = trigger.map(|t| t.number);
         if !self.alerts { return Ok(()) }
         let mut event = flow.application("tcp", number, Some(rule), reverse, self.compress_ipv6);
+        if let Some(context) = context { event["alert"]["context"] = context.clone(); }
         let signature = flow.app_alerts.rate_action(rule.rank, None).unwrap_or(rule.action);
         let blocked = self.origin.ips && signature == crate::rules::Action::Drop &&
             (flow.verdict() == Some(crate::rules::Action::Drop) || number.is_none() &&

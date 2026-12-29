@@ -55,7 +55,7 @@ impl Sink for Alerts {
         Ok(())
     }
 
-    fn raw(&mut self, _: &Flow, rule: &Rule, _: bool, _: Option<crate::stream::Trigger<'_>>) -> io::Result<()> {
+    fn raw(&mut self, _: &Flow, rule: &Rule, _: bool, _: Option<crate::stream::Trigger<'_>>, _: Option<&serde_json::Value>) -> io::Result<()> {
         self.sids.push(rule.sid);
         Ok(())
     }

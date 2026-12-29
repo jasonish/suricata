@@ -418,15 +418,29 @@ impl Captures {
     }
 
     pub fn context(&self, event: &mut serde_json::Value, data: &[u8]) {
-        if !self.targets.iter().any(|(scope, _)| matches!(scope, Scope::Alert)) { return }
-        let Some(groups) = self.input(data).and_then(|s| self.pattern.captures(s)) else { return };
+        if let Some(context) = self.alert_context(data, 0) {
+            event["alert"]["context"] = context;
+        }
+    }
+
+    pub fn alert_context(&self, data: &[u8], old: usize) -> Option<serde_json::Value> {
+        if !self.targets.iter().any(|(scope, _)| matches!(scope, Scope::Alert)) { return None }
+        let data = self.input(data)?;
+        let groups = if old == 0 {
+            self.pattern.captures(data)?
+        } else {
+            self.pattern.captures_iter(data).take(4096)
+                .find(|groups| groups.get(0).is_some_and(|m| m.end() > old))?
+        };
+        let mut context = serde_json::Value::Null;
         for (index, (scope, name)) in self.targets.iter().enumerate() {
             if !matches!(scope, Scope::Alert) { continue }
             if let Some(value) = groups.get(index + 1) {
-                event["alert"]["context"][name] = serde_json::json!(
+                context[name] = serde_json::json!(
                     String::from_utf8_lossy(&value.as_bytes()[..value.len().min(4096)]));
             }
         }
+        (!context.is_null()).then_some(context)
     }
 
     pub fn apply(&self, flow: &mut Variables, data: &[u8], old: usize, packet: &mut PacketVars) -> bool {
@@ -541,6 +555,9 @@ mod tests {
         let mut next = serde_json::json!({"alert": {}});
         captures.context(&mut next, b"no match");
         assert!(next["alert"].get("context").is_none());
+        let second = captures.alert_context(b"first=11 second=22", 8).unwrap();
+        assert_eq!(second, serde_json::json!({"value": "22"}));
+        assert!(captures.alert_context(b"first=11", 8).is_none());
     }
 
     #[test]

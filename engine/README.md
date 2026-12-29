@@ -1855,8 +1855,11 @@ extraction. A transform may feed a content match or dataset lookup.
 Flow and packet values are visible to the other alerts on the same
 packet. Alert context belongs to the matching rule, including its
 drop copy. Captures are limited to eight groups, 4 KiB per value and
-64 stored names per scope. HTTP payload captures retain 4 KiB of
-overlap. Relative HTTP header capture uses a preceding literal and
+64 stored names per flow or captures per packet. HTTP payload captures
+use the application payload matcher, including its reassembly window,
+direction checks, actions and alert queue. A stream alert retains its
+own captured fields when a later ACK triggers logging. Relative HTTP
+header capture uses a preceding literal and
 the first matching anchor. Full multi-buffer capture sequencing,
 backtracking across captures and unbounded stream regex inspection
 remain open. The metadata

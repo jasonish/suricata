@@ -1021,15 +1021,6 @@ impl RawView<'_> {
             let Some(width) = rule.inspection_width(!counts.ips) else { continue };
             overlap = overlap.max(width - 1);
             let old = self.new.start;
-            if rule.stream_capture() {
-                // A stream capture is a noalert rule. Count a new match
-                // even if it overwrites an existing variable.
-                if rule.capture_stream(flow, dir == 1, data, old, &mut packet) {
-                    counts.suppressed += 1;
-                    if let Some(queue) = alerts.as_deref_mut() { queue.stream_vars.stage(index, &mut packet); }
-                }
-                continue
-            }
             let mut values = crate::rules::ByteValues::default();
             // The passive raw callback presents each new block at offset
             // zero. Its retained overlap is for unanchored searches only.
@@ -1043,6 +1034,7 @@ impl RawView<'_> {
             } else {
                 (data, self.base, old..self.new.end)
             };
+            let start = new.start;
             if rule.stream_matches(flow, dir == 1, bytes, base, new, &mut values) &&
                     rule.application_hosts(flow, dir == 1) {
                 if rule.script.as_ref().is_some_and(|s| !s.matches_with_bytes(rule, Some(flow), crate::lua::Event::Stream, Some(&values))) { continue }
@@ -1086,12 +1078,15 @@ impl RawView<'_> {
                 flow.bypass_pending |= number.is_some() && rule.bypass;
                 // Wire-triggered hits compete for the same queue and
                 // keep the same signature order as packet matches.
+                // Save only the alert-scoped capture fields. The stream
+                // slice can be released before the packet queue drains.
+                let context = rule.stream_context(bytes, start);
                 if let Some(queue) = alerts.as_deref_mut() {
-                    queue.raw(index, counts);
+                    queue.raw(index, counts, context);
                     continue
                 }
                 counts.alerts += 1;
-                output.raw(flow, rule, dir == 1, trigger)?;
+                output.raw(flow, rule, dir == 1, trigger, context.as_deref())?;
             }
         }
         if !packet.is_empty() {

@@ -1614,7 +1614,7 @@ impl State {
         };
         if !responses.is_empty() || writes || !alerts.is_empty() {
             output.complete_packet()?;
-            for rule in alerts { output.raw(flow, rule, true, None)?; }
+            for rule in alerts { output.raw(flow, rule, true, None, None)?; }
             if writes { inspect_hooks(1, self, flow, counts, output)?; }
             for (file, log, index) in responses {
                 let tx = &mut self.pending[index];

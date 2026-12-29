@@ -412,7 +412,7 @@ impl Sink for Logger {
         self.call(None, None, Some(Event::Packet(packet, wire)), None, None)
     }
 
-    fn raw(&mut self, flow: &Flow, rule: &Rule, reverse: bool, trigger: Option<crate::stream::Trigger<'_>>) -> io::Result<()> {
+    fn raw(&mut self, flow: &Flow, rule: &Rule, reverse: bool, trigger: Option<crate::stream::Trigger<'_>>, _: Option<&serde_json::Value>) -> io::Result<()> {
         let number = trigger.map(|t| t.number);
         if self.kind != Kind::Alert { return Ok(()) }
         let (packet, wire) = packet_metadata(flow, reverse, number);

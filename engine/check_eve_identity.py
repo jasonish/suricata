@@ -1,6 +1,7 @@
 """Compare EVE sensor identity, startup diagnostics and file-store sidecars."""
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ from audit_records import compare
 from check_eve_addresses import capture
 from check_file_xff import fixture
 from check_packets import VARIABLES
+from check_protocol import write_stream
 from check_regressions import normalize, stable_counters
 
 
@@ -199,6 +201,66 @@ def captures(root, pair, web):
     print(f"Matched {replays} packet, stream and transaction capture replays and {total} records")
 
 
+def requests(path, split):
+    with path.open("wb") as out:
+        out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+        packets = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
+        for name in (b"first", b"other", b"final"):
+            request = b"GET /" + name + b".txt HTTP/1.1\r\nHost: example.com\r\n\r\n"
+            if split:
+                packets.extend([(0, 24, request[:7]), (1, 16, b"")])
+                request = request[7:]
+            response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"
+            packets.extend([(0, 24, request), (1, 16, b""), (1, 24, response), (0, 16, b"")])
+        packets.extend([(1, 17, b""), (0, 17, b""), (1, 16, b"")])
+        write_stream(out, 0, 80, packets)
+
+
+def payloads(root, pair, web):
+    """Use the matching stream bytes for PCRE captures on a later ACK."""
+    raw = 'alert http any any -> any any (pcre:"/(GET)/, pkt:method"; sid:1;)'
+    tcp = raw.replace("http ", "tcp ")
+    uri = 'alert http any any -> any any (http.uri; pcre:"/(sample)/, pkt:path"; sid:2;)'
+    profiles = [
+        raw, raw.replace("alert ", "pass "), raw.replace("alert ", "drop "),
+        raw.replace("sid:", "noalert; sid:"), raw.replace("sid:", "flowbits:set,seen; sid:"),
+        raw.replace("http ", "http1 "), raw.replace("pkt:", "flow:"), raw.replace("pkt:", "alert:"),
+        raw.replace("pcre:", "flow:to_client; pcre:").replace("GET", "OK"), raw + "\n" + uri,
+        raw.replace("pcre:", 'content:"GET"; pcre:'), tcp.replace("pkt:", "alert:"),
+        tcp.replace("(GET)", "(GET) (.*) HTTP").replace("pkt:method", "alert:method, pkt:path"),
+    ]
+    profiles.extend(raw.replace("pcre:", f"flow:{f}; pcre:") for f in ("to_server", "no_stream", "only_stream"))
+    profiles.append(tcp.replace("pcre:", "flow:no_stream; pcre:").replace("pkt:", "alert:"))
+    replays = total = 0
+
+    def replay(source, rules, order, inline):
+        nonlocal replays, total
+        (root / "test.rules").write_text(rules + "\n")
+        body = "outputs:\n" + logger(0, order + ",http,flow,netflow,stats")
+        outputs, (status, _, _) = pair(f"payload-{replays}", body, ["--simulate-ips"] if inline else [], source)
+        assert status == 0, (rules, source)
+        left, right = [out / "eve0.json" for out in outputs]
+        diff, count, _ = compare(left, right, transform=normalize)
+        assert count > 0 and not diff, (rules, order, inline, source, diff)
+        assert stable_counters(left) == stable_counters(right)
+        total += count
+        replays += 1
+
+    for rules in profiles:
+        for order in ("alert,metadata", "metadata,alert"):
+            for inline in (False, True):
+                replay(web, rules, order, inline)
+    path = root / "sequence.pcap"
+    for split in (False, True):
+        requests(path, split)
+        for scope in ("alert", "pkt", "flow"):
+            for app in ("tcp", "http"):
+                rule = f'alert {app} any any -> any any (pcre:"/([a-z]+)[.]txt/, {scope}:name"; sid:1;)'
+                for inline in (False, True):
+                    replay(path, rule, "alert,metadata", inline)
+    print(f"Matched {replays} stream capture replays and {total} records")
+
+
 def check(reference, native):
     failed = startup = pairs = total = 0
     with tempfile.TemporaryDirectory(prefix="eve-identity.") as directory:
@@ -261,6 +323,7 @@ def check(reference, native):
                     total += count
         common(root, pair, web)
         captures(root, pair, web)
+        payloads(root, pair, web)
     print(f"Matched {startup} sensor settings ({failed} invalid), {pairs} replays and {total} non-stats records")
 
 
