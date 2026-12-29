@@ -49,6 +49,18 @@ def control_path(root):
         yield path
 
 
+def stop_replay(proc):
+    """Reap this test's child without masking the original command error."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(20)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 @contextmanager
 def active(binary, root, config, signatures, *, seed=SEED, mode="single", extra=()):
     """Run the directory owner with a copy of each input capture."""
@@ -94,7 +106,12 @@ def active(binary, root, config, signatures, *, seed=SEED, mode="single", extra=
                 with sock.makefile("rb") as reader:
                     def send(request, ok=True):
                         sock.sendall(json.dumps(request).encode() + b"\n")
-                        result = json.loads(reader.readline())
+                        try:
+                            line = reader.readline()
+                        except TimeoutError as error:
+                            operation = request.get("command", "handshake")
+                            raise TimeoutError(f"{binary} timed out on {operation} in {root}") from error
+                        result = json.loads(line)
                         assert result["return"] == ("OK" if ok else "NOK"), (request, result, root)
                         replies.append((request, result.get("message")))
                         return result.get("message")
@@ -111,6 +128,4 @@ def active(binary, root, config, signatures, *, seed=SEED, mode="single", extra=
                     command("shutdown")
             assert proc.wait(20) == 0
         finally:
-            if proc.poll() is None:
-                proc.terminate()
-                proc.wait(20)
+            stop_replay(proc)
