@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `256c59dbf0` (v3510) builds without the retired C engine,
+The clean distribution at `d105c5e1e3` (v3523) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,243 tests ran, including
-4,457 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,244 tests ran, including
+4,458 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 189,703 Rust lines, 241 C and header lines and
+The source audit counted 189,746 Rust lines, 241 C and header lines and
 57 C test lines, or 99.84% Rust. This count excludes dependencies.
-See `target/clean3510.log`, `target/release3510.log` and `target/embed3510.log`
+See `target/clean3523.log`, `target/release3523.log` and `target/embed3523.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -81,8 +81,8 @@ done
 
 ## Results and comparison rules
 
-- `target/paired3380.log` (`9e0c803eec`) and `target/paired3255.log`
-  (`dc45e4714f`) passed 3,073 paired SV cases on each engine, including the 11 separate offline LIBNET checks. CLI
+- `target/paired3479.log` (`3bc7615efd`) and `target/paired3380.log`
+  (`9e0c803eec`) passed 3,073 paired SV cases on each engine, including the 11 separate offline LIBNET checks. CLI
   checks inventoried 83 option forms and compared 789 option, prefix,
   repetition and early-report cases. They also checked broken pipes,
   conflicting options, configuration loading, ordered reports and invalid
@@ -104,6 +104,10 @@ done
   checks which 44 flows expire when the replay clock jumps. All 18
   matched at `256c59dbf0`. This revision also restored idle expiry
   for queued live workers, which the offline tests cannot cover.
+  Five FTP cases in `d105c5e1e3` preserve transfer ownership across
+  empty attempts and both orders of flow retirement. The SMB test at
+  `dd21a486a9` preserves final frame alert order. Five more cover FTP
+  stream delivery and parser selection. All 29 matched at `6f00e79ca4`.
   Keep these results separate from newly added tests and from the
   variable stock survey.
   A reference PCAP run reused a timestamp while
@@ -120,35 +124,37 @@ done
   anomaly settings and DNS and DoH2 directions, answer formats and
   question filters, including suppressed output and invalid values.
 - The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.
-  Rust `survey.3r6cd_zt` (`5d2c5dc7e8`, v3489) passed 3,375 and skipped 96.
+  Rust `survey.16_bahmk` (`d105c5e1e3`, v3523) passed 3,375 and skipped 96.
   Neither had failures among 3,471 tests. The 11 extra skips follow
   the LIBNET feature probe. Keep the survey output for per-test reasons.
 - `audit_records.py` compares parsed events, generated ID ownership,
   parent links, event multiplicity and emitter order per flow. It ignores
   JSON key order and interleaving of unrelated flows. Across 3,375 common
-  cases, 1,263,910 reference and 1,263,914 Rust records produced 175
+  cases, 1,263,910 reference and 1,263,908 Rust records produced 167
   strict flags. `audit_variation.py` retains those flags. Its separate
   projection accounts for generated paths, unordered IKE payload names,
   selected engine diagnostics, verified build stamps and synthetic clocks.
-  Of 62 remaining cases, 36 had flow retirement reason differences
-  and five had HTTP timestamp differences. See `target/varstock3489.json`
-  for the complete field lists. A case also varying in two separate C
-  replays does not establish that the Rust outcome is valid.
-  In `target/pooled3489.json`, 22 cases matched the complete projected
+  Of the 57 remaining cases, 29 had flow retirement reason differences
+  and five had HTTP timestamp differences. See `target/varstock3523.json`.
+  In `target/pooled3523.json`, 16 cases matched the complete projected
   record set and application counters of at least one additional C
-  replay. The other 40 remain open, including 25 with at least one
-  field distribution absent from all the sampled C outcomes. These
-  runs used between two and ten C repeats per case. See
-  [the comparison procedure](CI.md) for what is retained.
-- `target/statsstock3489.json` compares 2,400 final statistics trees.
-  There were 2,243 differing pairs across 34 fields, including reload
+  replay. The other 41 remain open at that revision, including 17
+  with field distributions absent from all sampled C outcomes. There
+  were two to fourteen C repeats per case. The SMB order fix above
+  postdates this survey. See [the comparison procedure](CI.md).
+- `target/statsstock3523.json` compares 2,400 final statistics trees.
+  There were 2,241 differing pairs across 34 fields, including reload
   times, scheduling and allocation counters. The application audit in
-  `target/auditstock3489.json` flagged four of 2,399 cases on one SIP
-  capture whose result also varies across C replays. Six cases differed
-  in delivery, including a file metadata difference in `subslice-01`.
-  These six delivery differences disappeared with one worker. Other
-  event and application differences remained. Preserve both raw
-  and projected reports when repeating these checks.
+  `target/auditstock3523.json` flagged six of 2,399 logs on one SIP
+  capture. Empty FTP data flows can be counted or omitted depending
+  on when the control flow retires. All six counter results recurred
+  in C repeats. Five cases differed in delivery, including a file
+  metadata difference in `subslice-01`.
+- In `target/changes3523.json`, five previously differing cases matched
+  the fixed C run and two previously matching cases differed. Another
+  34 changed without matching in either Rust run. Inspect these for
+  individual gains and losses. Keep all pass, skip and fail results
+  separate from event differences.
 
 ## Installed binary swap
 
@@ -250,7 +256,9 @@ No performance tolerance has been agreed.
   packet captures, rules and YAML. Each stage verified the live PID,
   USR2 rule change, four control responses and clean stop. All 16 fast
   alerts and all 18 non-stats EVE records matched across the three
-  stages. A separate 1,000-second jump still differs on one flow's
+  stages. The swap and guest packet delivery checks also passed at
+  `256c59dbf0` in `target/vm3511.log` and `target/vm3512.log`.
+  A separate 1,000-second jump still differs on one flow's
   final reason and timestamp. The two C stages disagreed on that
   timestamp too. See `target/vm3502.log` and `target/vm3503.log`.
 - A [second guest](CI.md#guest-only-linux-packet-delivery) checked

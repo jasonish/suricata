@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at d8f689539b. The 5d2c5dc7e8 distribution passed 5,242 tests, 3,375 stock SV cases with 96 skips, ten staged workloads and the systemd guest swap. There were 175 strict event differences and 62 after projection. Of these, 22 matched a repeated C outcome. AF_XDP and NFQUEUE delivery passed in an isolated guest. The live timer fix 256c59dbf0 passed 5,243 tests and all 18 fixed cases. Follow the remaining release gaps in engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
+| Last result | Both builds passed 3,073 paired SV cases at 3bc7615efd. The d105c5e1e3 distribution passed 5,244 tests and 3,375 stock SV cases with 96 skips. Of 167 strict event differences, 57 remained after projection and 16 matched a repeated C outcome. The systemd swap, AF_XDP and NFQUEUE delivery passed in isolated guests at 256c59dbf0. All 29 fixed cases matched at 6f00e79ca4. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for outstanding gaps. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,28 @@ complete comparison used `~/scratch/p3255.rZmZPs/s/r/target/compare.lhnllsN0/`.
 See `target/paired3255.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · Distinguish previous matches and defer FTP and SMB delivery
+
+- The full paired run at 3bc7615efd completed without retries. Each
+  binary passed 3,073 cases and all application counters matched in
+  2,208 paired logs. See target/paired3479.log.
+- Compare consecutive stock surveys to a fixed C run with
+  engine/audit_changes.py (da59eabb9f). Report losses as well as gains
+  and retain changes within cases that already differed. Use repeat
+  runs to check timing variation. See engine/CI.md.
+- d105c5e1e3 defers FTP data association across empty attempts. The
+  negotiated port remains available while a second connection opens.
+  Keep cleanup in control-flow retirement order. dd21a486a9 finishes
+  SMB request frames before parsing the final response.
+- 6f00e79ca4 checks the FTP transfer direction on stream delivery,
+  retains an offer through an unacknowledged passive file prefix and
+  honors directional protocol signatures. Keep the 29 fixed cases,
+  192 negotiation comparisons and sampled stock outcomes separate.
+- Clean d105c5e1e3 passed 5,244 tests. Both stock SV runs passed all
+  applicable cases. Of 57 remaining projected differences, 16 matched
+  independent C outcomes. The others remain open. See the run history
+  and engine/COMPATIBILITY.md for counts and scope.
 
 ### 2026-12-29 · Bound replay polls and restore live worker expiry
 

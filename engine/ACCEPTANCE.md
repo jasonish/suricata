@@ -7171,3 +7171,98 @@ ordered alerts.
   passed 14 and skipped 29, and target/livesuite3510localr.log
   passed 12 separately adapted cases. The same private ping group
   and local service substitutions described for v3479 still apply.
+
+### Distinguish previous matches and defer FTP and SMB delivery · 2026-12-29
+
+- Linux x86_64, kernel 7.3.9-arch1-1, release reference 1699232e2e
+  without ASAN, SV 4419875ec and the toolchains and build options
+  in COMPATIBILITY.md. The full 3bc7615efd run in target/paired3479.log
+  passed 3,073 SV cases on each binary, all application counters in
+  2,208 paired logs and the additional checks through dump-features.
+- The 256c59dbf0 package passed the C to Rust to C service swap
+  (target/vm3511.log) in the same diskless guest as above. Each stage
+  matched 24 packets, 704 bytes, 16 alerts, 2 flows and 4 replies.
+  In target/vm3512.log both binaries passed AF_XDP on loopback and
+  veth and NFQUEUE replacement delivery on loopback. These tests used
+  the guest kernel and its own limits. Host skips remain visible.
+- In target/stock3510rust.log the same Rust build passed 3,375 and
+  skipped 96. Reference survey.rtvrs3j9 passed 3,386 and skipped 85.
+  The 3,375 shared passes yielded 1,263,910 C and 1,263,914 Rust
+  non-stats records. The strict audit flagged 172 cases and the
+  projected audit 60. In target/pooled3510.json, all 60 application
+  counter results and 21 whole projected outcomes occurred in C repeats.
+  Final stats differed in 2,243 of 2,400 pairs across 35 fields.
+- For diagnosis, target/singles3510{c,rust}.log requested single
+  mode unless a command or mode was explicit. C passed 3,380 and
+  skipped 85, Rust passed 3,369 and skipped 96. Both failed the same
+  six tests. bpf-command-line could not read the first packet timestamp.
+  stream-async-6063-cli-03 missed three events in its fourth filter. Firewall cases 166 and 167 and
+  nfs-tx-eviction-file-release saw synthetic packet numbers.
+  lua-output-http-03 failed the expected output check with identical
+  files on both builds. Keep these failures separate from stock SV.
+  The diagnostic compared 1,261,578 and 1,261,580 records. There were
+  125 strict and 90 projected flags, no delivery or alert metadata
+  differences and two application counter differences on the shared
+  SIP capture. Both involved an empty FTP data connection.
+- d105c5e1e3 matched 96 FTP negotiation and retry cases and 24
+  variations of the source port with a fixed seed. The reference
+  retired the control flow first in eight cases. Keeping the pending
+  entry alive unconditionally produced a false association in those
+  eight. Target logs pairedfix3522{c,rust}.log cover 106 focused SV
+  cases with fixed seed and single mode. Both passed all 106, with
+  139,218 non-stats records per build and equal application counters.
+  That diagnostic used an external candidate built from a different
+  commit than the survey checkout. The audit retained its build banner.
+- With the same fixed options, seven C runs agreed on final SMB
+  frame alerts preceding the transaction on smb2-07-frames. Rust had
+  delivered the transaction when draining the previous direction.
+  dd21a486a9 fixes the order. The new fixed case checks 522 alerts,
+  three anomalies and 60 SMB events. All 68 targeted SMB tests passed
+  with 10,552 non-stats events per side and five projected differences
+  in flow reasons or timeout packet numbers. See target/varsmborder3524.json.
+- The clean d105c5e1e3 build in target/clean3523.log passed 5,244 tests,
+  including 4,458 engine tests. The release and embedding checks passed
+  including static and shared clients and tenant rollback. The source
+  audit found 189,746 Rust lines, 241 C and header lines and 57 C test
+  lines across 469 inputs. Stock survey.16_bahmk passed 3,375 and
+  skipped 96 with no failures. See target/{stats,audit,var}stock3523.json.
+  The two builds produced 1,263,910 and 1,263,908 non-stats records.
+  There were 167 strict and 57 projected flags. Final stats differed
+  in 2,241 of 2,400 pairs across 34 fields. Six application counter
+  differences occurred in the SIP capture and five cases differed in
+  delivery. One also differed in file metadata.
+- target/pooled3523.json includes 14 repeats for 47 cases, eight for
+  six, six for one, four for one and two for two. All 57 application
+  counter outcomes recurred in C runs. In 16 cases the same C run
+  matched all projected records and application counters. Of the other
+  41, 17 had at least one field distribution absent from the repeats.
+  These were flow reasons, HTTP timestamps, diagnostic messages,
+  alert delivery fields or anomaly packet numbers. The two diagnostic
+  differences were randomized stream sizes and flow manager counts.
+- The three-way comparison in da59eabb9f holds the C result fixed.
+  From v3489 to v3510 six full matches were gained and four lost.
+  Three losses matched additional C results. The fourth differed on
+  NFS flow retirement. From v3510 to v3523 five matches were gained
+  and two lost. The latter were a flow reason and a flow manager
+  count. A further 34 cases differed in both candidates with different
+  outcomes. Four losses and two gains in application counter matches
+  were inside that group. All six concerned the empty FTP connection.
+  See target/changes3510.json and target/changes3523.json. A loss
+  against one reference sample still needs investigation.
+
+- dd21a486a9 passed the frame suite, 250 SMB event comparisons with
+  183,727 records, 12 chained SMB1 cases, 27 transaction comparisons
+  and 2,112 shutdown comparisons on 133 captures. See target/smb3524-*.log.
+- The next 64 FTP attempts had identical application counters even
+  when a passive sender had not received an ACK. Rust attributed
+  the transfer to the wrong data flow in 20 comparisons and used
+  the wrong timeout timestamp in 28 more. 6f00e79ca4 waits for
+  acknowledged data in passive mode and uses the synthetic packet
+  timestamp. Directional text patterns take priority over an offer.
+  With an additional 32 text cases, target/ftp3531-ftp_channels.log
+  matched all 192 combinations including records, ownership and
+  counters. Four-worker, probe, reply, upgrade and 353 file metadata
+  comparisons passed. The FTP action subset matched 320 comparisons
+  and 2,990 records. All 29 fixed cases matched in target/rg23check3531.log.
+  Three of the five new fixtures differed at dd21a486a9. Rust tests,
+  Clippy with warnings denied and 139 Python tests passed.
