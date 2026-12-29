@@ -8159,3 +8159,69 @@ Same reference release 1699232e2e, SV 4419875ec and host as above.
   replacement accounting. The 132 transaction and 116 flow policy
   pairs matched 1,830 and 290 events plus counters and text logs.
   All 621 tests in target/sv3714-* passed.
+
+### Separate fixed regressions from survey variability · 2026-12-29
+
+- The clean distributions at d31423f747, 08b6f9e076 and 7774808557
+  passed 5,289, 5,290 and 5,291 tests. The installed tools,
+  embedding examples and plugin rollback checks passed. See
+  target/{clean,release,embed}3717.log and the corresponding v3720
+  and v3723 logs. At v3723 there were 4,505 engine tests, 2,834
+  reconciled C registrations and 142 reconciled Rust test moves.
+- The paired SV groups passed 3,073 cases per build at efe3a17ea2.
+  The later comparisons in target/paired3700.log and
+  target/paired3700-after-hooks.log stopped at the SMTP policy
+  and IMAP depth failures respectively. The remaining checks in
+  target/paired3700-after-depth.log passed. Preserve both failures.
+- The inline IMAP comparison used stream depth 128 and parser
+  depth 1. The repaired version matched all 556 depth and 640
+  protocol notification pairs. Five of 258 frozen outcomes
+  changed from failing to passing. See target/id3717-*.log and
+  target/rg23check3717.log. A separate GRE regression introduced
+  at 9b7e631d47 is visible in target/paired3713.log and paired3717.log.
+  A pre-flow verdict on an untracked packet also left unmatched
+  counters. Of the 12 new cases at 08b6f9e076, ten failed on the
+  previous binary. All 270 passed after the fix. The related link
+  test passed 215 pairs and 7,200 records. See target/rg23check3720.log,
+  target/carrier3720-link_firewall.log and target/slot3720-*.log.
+- Stock surveys 6p66bazo, sw63tgid and tnnfprb_ used the C survey
+  rtvrs3j9. Reference and SV were 1699232e2e and 4419875ec. See
+  target/{varstock,statsstock,auditstock} with snapshot numbers 3713,
+  3717 and 3720. Retain strict outcomes before clock projection.
+  Of the projected cases, 24, 16 and 22 respectively had fields
+  unseen in additional C runs. See target/pooled3713.json,
+  target/pooledall3717.json and target/pooled3720.json.
+- Discard target/changes3713.json for change counts. A mismatched
+  build stamp in the older replay changed logged banners. Rebuilding
+  49af634c10 from a pinned archive produced survey 04ok27j7.
+  In target/changes3713held.json the two versions matched the same
+  reference in 3,315 cases, gained three, lost three and changed
+  37 already different results. Another 17 stayed different.
+  At v3717 the corresponding counts were 3,313, zero, five, 41 and
+  16. At v3720 they were 3,313, five, zero, 42 and 15. See
+  target/changes3717.json and target/changes3720.json. Counters
+  alone lost a match on sip-user-agent at v3720. Additional C
+  samples reproduced the Rust counters five times. The full
+  projected case still differs. Preserve the reference spread.
+- target/mask3722-thread_placement.log covers 87 affinity pairs and
+  eight stack checks. The number of repeated errors for an empty
+  management mask can vary with the number of maintenance threads.
+  target/ns3722-affinity.log checks the live assignments.
+  target/vm3722sock.log and target/vm3723.log exercise the six
+  filter and fanout profiles, CPU queue selection, attachment
+  ownership and the ordinary guest packet delivery checks. The
+  Linux guest used the filter objects built in main. Rust requires
+  a free attachment point and reports attach failures at startup.
+  Existing production attachment replacement is unverified.
+- target/mode3723opt-erf.log covers 42 source and mode checks with
+  49,156 alerts in addition to two 4,096-alert ERF runs. The
+  longer fixture and a 64-packet bound avoid an early C shutdown
+  on the short AutoFP input. target/ns3723-live.log covers 27
+  selections plus configured defaults, reload, reopen and stop.
+  At aa84ffe9c2, target/diropt3724-*.log checks directory option
+  conflicts, 14 timing pairs on directories and files, continuous
+  input, 24 short-read cases and multi-worker replay. Compare the
+  PCAP and configuration messages. The conflicting C runs leave
+  a PID file and emit extra thread diagnostics. Rust removes its
+  own PID file. All 5,292 tests, Clippy, 152 Python tests and
+  270 fixed cases passed. See target/rg23check3724.log.

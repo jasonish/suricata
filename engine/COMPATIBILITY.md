@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `6e20472116` (v3713) builds without the retired C engine,
+The clean distribution at `7774808557` (v3723) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,287 tests ran, including
-4,501 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,291 tests ran, including
+4,505 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 192,376 Rust lines, 241 C and header lines and
+The source audit counted 192,798 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3713.log`, `target/release3713.log` and `target/embed3713.log`
+See `target/clean3723.log`, `target/release3723.log` and `target/embed3723.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -147,7 +147,11 @@ done
   A separate transaction policy check caught a lost SMTP flow counter
   outside the original set. At 6e20472116 all 245 passed including
   that case. At b5901d12e9 all 250 passed including two additional
-  differences in packet anomaly and acceptance reporting. See
+  differences in packet anomaly and acceptance reporting.
+  The broader comparisons then exposed two regressions outside
+  those cases. The fixes at d31423f747 and 08b6f9e076 preserved
+  all earlier outcomes. The 270 checks at aa84ffe9c2 include the
+  IMAP depth, GRE carrier and untracked IGMP cases. See
   [the acceptance log](ACCEPTANCE.md) for the checkpoints.
   Keep these results separate from newly added tests and from the
   variable stock survey.
@@ -227,6 +231,27 @@ done
   download (6/44) and upload (7/46), and smb2-07 (26/50).
   Full comparisons at 9aa900a133 and b22dd8a9a0 passed 3,073 paired
   tests per build. See `target/paired3667.log` and `target/paired3674.log`.
+
+- The next three stock comparisons used the same C survey and
+  SV revision. All three passed 3,375 and skipped 96. The following
+  counts refer to cases, except for the column of Rust record totals.
+  C emitted 1,263,910 non-stats records. A repeat match requires a
+  complete projected event set and application counters from one C run.
+
+| Revision | Snapshot | Rust records | Strict differences | Projected differences | Repeat matches | Open |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 6e20472116 | v3713 | 1,263,909 | 161 | 57 | 18 | 39 |
+| d31423f747 | v3717 | 1,263,909 | 170 | 62 | 20 | 42 |
+| 08b6f9e076 | v3720 | 1,263,910 | 164 | 57 | 19 | 38 |
+
+At v3720, 30 projected differences involved flow retirement and five
+involved HTTP timestamps. Additional C samples did not reproduce 22
+field distributions at the case level. Of 2,400 final statistics trees,
+2,246 differed over 35 fields. Four of 2,399 application counter
+checks differed. C repeats reproduced all four. The comparisons
+against the previous Rust version distinguish unchanged differences
+from gains, losses and changes within a case. See
+[the survey history](ACCEPTANCE.md) and `target/changes3720.json`.
 
 ## Installed binary swap
 
@@ -320,6 +345,15 @@ in every series. At 10,000 UDP flows, C and Rust reached 552,847 and
 580,630 packets/s with one rule, 534,426 and 589,477 with 1,024.
 Three paired comparisons were also active. See `target/perf3642-*.log`.
 
+At 08b6f9e076 the ten five-sample repeats also had zero missing
+packets. Throughput medians improved by 2.4% to 63.6% in nine
+workloads. With 10,000 UDP flows and one rule, C and Rust reached
+536,563 and 532,354 packets/s (0.8% lower). With 1,024 rules they
+reached 508,725 and 548,062 (7.7% higher). Median peak RSS fell
+14.7% to 60.0%. First-alert and configuration times were lower
+for every series. Four paired comparisons ran concurrently.
+See `target/perf3720-*.log`.
+
 These short offline measurements do not bound NIC drops,
 sustained capacity, tail latency or the cost of a deployment's own rules.
 No performance tolerance has been agreed.
@@ -363,6 +397,13 @@ No performance tolerance has been agreed.
   ordinary and adapted service cases. Hardware timestamps, physical
   NIC load, other operating systems and real deployment cutovers
   remain untested. No host interface, service or kernel limit changed.
+- At 7774808557, `target/vm3723.log` covers the same isolated AF_XDP
+  and NFQUEUE checks plus AF_PACKET filters, fanout, XDP ownership
+  and CPU map setup. `target/ns3723-live.log` covers runmode defaults,
+  reload and shutdown. Rust refuses to replace an existing XDP
+  program or proceed after attachment fails. Existing pinned maps,
+  kernel flow bypass and physical NIC offload remain outside this
+  evidence.
 - Active transmission for reject actions remains unavailable. The
   offline LIBNET verdict checks do not demonstrate live transmission.
 - Keep the reference binaries, native libraries, plugins, configuration,
