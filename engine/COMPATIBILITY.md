@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `b53dd3a4ab` (v3439) builds without the retired C engine,
+The clean distribution at `d8f689539b` (v3453) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
 `suricatasc` and `libsuricata-config`. All 5,240 tests ran, including
 4,454 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 188,926 Rust lines, 241 C and header lines and
+The source audit counted 189,169 Rust lines, 241 C and header lines and
 57 C test lines, or 99.84% Rust. This count excludes dependencies.
-See `target/clean3439.log`, `target/release3439.log` and `target/embed3439.log`
+See `target/clean3453.log`, `target/release3453.log` and `target/embed3453.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -94,7 +94,12 @@ done
   there even though all paired SV tests passed. The tenth case covers
   the missing failed direction field. All ten matched at `b53dd3a4ab`.
   Two more cases exercise passive flow drops before and after TCP
-  processing. All twelve matched at `bee9e0fa6d`.
+  processing. All twelve matched at `bee9e0fa6d`. The HTTP/2 limit
+  test caught a missing DoH2 stream ID at `03cd5a977b`. The fix in
+  `81e85d7498` added case 13. Two more cases at `4c255de8bf` cover NTP
+  and SIP when other UDP parsers use the same port. All fifteen
+  matched at `27972ac046`. Keep these results separate from newly
+  added tests and from the variable stock survey.
   A reference PCAP run reused a timestamp while
   rotating files. Rust preserved all 1,600 packets. See the rotation
   comparison in [the history](ACCEPTANCE.md).
@@ -109,30 +114,30 @@ done
   anomaly settings and DNS and DoH2 directions, answer formats and
   question filters, including suppressed output and invalid values.
 - The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.
-  Rust `survey.gtlgh39c` (`b53dd3a4ab`, v3439) passed 3,375 and skipped 96.
+  Rust `survey.843ktjx6` (`d8f689539b`, v3453) passed 3,375 and skipped 96.
   Neither had failures among 3,471 tests. The 11 extra skips follow
   the LIBNET feature probe. Keep the survey output for per-test reasons.
 - `audit_records.py` compares parsed events, generated ID ownership,
   parent links, event multiplicity and emitter order per flow. It ignores
   JSON key order and interleaving of unrelated flows. Across 3,375 common
-  cases, 1,263,910 reference and 1,263,914 Rust records produced 172
+  cases, 1,263,910 reference and 1,263,914 Rust records produced 174
   strict flags. `audit_variation.py` retains those flags. Its separate
   projection accounts for generated paths, unordered IKE payload names,
   selected engine diagnostics, verified build stamps and synthetic clocks.
-  The 62 remaining flags include 36 flow retirement reasons and four
-  HTTP timestamps. See `target/varstock3439.json` for field and case
-  lists. Two additional C runs varied on 59 of the 62 cases. Eight
-  repeats of the other three reproduced variation in
-  `detection_filter-distinct-dstport` and `issue-9194-nfs-xdr-pad-split`.
-  The remaining `modbus-keywords` flow retirement varied on one C replay
-  in the earlier series but stayed stable on all 26 this time. See
-  `target/reps3439out.json`, `target/more3439out.json`,
-  `target/modbus3439out.json` and `target/retrymod3398out.json`.
+  The 64 remaining flags include 40 flow retirement reasons and five
+  HTTP timestamps. See `target/varstock3453.json` for field and case
+  lists. Two additional C runs varied on 60 of the 64 cases. Eight
+  repeats of the other four reproduced variation in
+  `detection_filter-distinct-dstport`, `issue-9188-nfs-zero-count-boundary`
+  and `modbus-keywords-enum`. The remaining `smtp-errors` flow
+  retirement varied twice in 16 more C runs. See
+  `target/reps3453out.json`, `target/more3453out.json` and
+  `target/last3453out.json`. All 64 also ran with one worker.
   Case overlap alone cannot establish the cause of each differing field.
-- `target/statsstock3439.json` compares 2,400 final statistics trees.
-  There were 2,253 differing pairs across 34 fields, including reload
+- `target/statsstock3453.json` compares 2,400 final statistics trees.
+  There were 2,252 differing pairs across 34 fields, including reload
   times, scheduling and allocation counters. The application audit in
-  `target/auditstock3439.json` flagged four of 2,399 cases on one SIP
+  `target/auditstock3453.json` flagged four of 2,399 cases on one SIP
   capture whose result also varies across C replays. Preserve both raw
   and projected reports when repeating these checks.
 
@@ -211,6 +216,14 @@ and 1,024 rules yielded 535,992 / 557,887. The throughput gap with
 one rule fell to 0.8%. Keep both series. The C elapsed times ranged
 from 233 to 297 ms in the first five samples and from 284 to 295 ms
 in the repeat. See target/perf3200-udp10k.log and target/perf3200-udp10kk.log.
+
+A five-sample repeat on `d8f689539b` matched the checked decisions
+in all ten workloads. Rust median throughput was 1.2% to 54.3% higher,
+with lower peak RSS in each series. The 10,000-flow UDP medians were
+554,846 / 561,360 packets/s with one rule and 538,333 / 592,505
+with 1,024 rules. See `target/perf3453-*.log`. Two paired suites
+were running on the host. Keep the earlier series, including the
+slowdown, when evaluating variability.
 
 These short offline measurements do not bound NIC drops,
 sustained capacity, tail latency or the cost of a deployment's own rules.

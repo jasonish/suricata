@@ -626,7 +626,7 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   alerts and their guessed transaction IDs with `check_nfs_delivery.py`.
   The NFS comparison ignores the synthetic capture index of defragmented
   packets, which varies between reference runs, and checks their timestamps
-  and endpoints. The parser supports a single detection port. Multi-fragment
+  and endpoints. UDP probes use configured port groups. Multi-fragment
   RPC and complete compound coverage need more work. NFSv3 COMMIT
   closes the matching write by handle. File data can finish before XDR
   padding or other record tail bytes. Account for late READ responses
@@ -1029,8 +1029,14 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   It handles legacy CYU, fragmented ClientHello data, retries, TLS
   fingerprints and the configured bypass policy. Inspection is limited
   to the handshake information available to a passive observer.
-- `datagram.rs` uses the NTP and SNMP parsers on selected UDP ports.
-  Protocol probing, logging options and keyword support remain partial.
+- `app_proto/udp.rs` tests DCE/RPC, BitTorrent DHT and SIP patterns
+  before port probes. Overlapping registrations follow the order in
+  `AppLayerParserRegisterProtocolParsers`. The first successful probe
+  selects the parser. Failed port probes leave the next one eligible.
+  Midstream lookup includes the inverse tuple. An established protocol
+  remains selected in both directions. `datagram.rs` handles NTP and
+  SNMP transactions. The SNMP envelope check precedes PDU decoding.
+  Logging options and keyword coverage still need independent review.
 - `keywords.rs` shares keyword names and aliases between rule loading,
   requires and --list-keywords. Compare the exact bytes for JSON, CSV,
   plain and detailed forms, including the final line ending. All 431
@@ -1923,7 +1929,9 @@ The paired verifier also runs the following focused comparisons.
   and transaction count of each flow and the ownership and packet
   position of protocol alerts.
 * check_probe_ports.py compares LDAP, ENIP, NFS, RDP, RFB, NTP, SNMP,
-  TFTP, IMAP, MQTT, SMTP, POP3, Telnet, Modbus, SSH, SIP, DNS and LLMNR.
+  TFTP, IMAP, MQTT, SMTP, POP3, Telnet, Modbus, SSH, SIP, DNS, LLMNR
+  and DHCP. Shared ports include mDNS and QUIC probes. DHCP registers
+  67 and 68 by default. An explicit list replaces both defaults.
   It checks events and worker counters with explicit lists, variables,
   ranges, source and destination aliases, transport overrides and shutdown.
   The one-sided TCP cases distinguish EOF from the last wire packet.
@@ -2253,7 +2261,10 @@ reuses retired sessions locally. A new session beyond that reserve draws
 from the same cap. The logical charge uses the reference release layout,
 independent of the compiler's layout of the Rust flow. Compare reservation,
 allocation failure, midstream pickup, reassembly and parser actions with
-`check_exceptions.py`. Validate the 32-bit size assumptions on each ABI.
+`check_exceptions.py`. The check includes explicit application and
+midstream policy overrides with a global reject policy. Without fatal
+initialization errors, compare fallback decisions and counters with
+pickup on and off. Validate the 32-bit size assumptions on each ABI.
 
 `stream/overlap.rs` checks retained data after every insertion across
 six receiver policies and four starting sequence numbers. The inline
@@ -2877,7 +2888,7 @@ Use audit_counters.py with repeated --require options for decoder,
 app_layer, tcp.reassembly_gap and ips. Keep the complete JSON reports
 and audit_flow_files.py results to review the other differences.
 
-### Alert accounting, file-store and pre-stream rules
+### Alert accounting, file-store and early packet rules
 
 Run check_decisions.py with the reference and Rust binaries. It uses
 the local SV inputs and rules in single-worker mode. It checks the
@@ -2886,6 +2897,18 @@ local bypass and alert counters. A silent pass can count in detect.alert
 without producing an alert record. A noalert rule can add to
 detect.alerts_suppressed, including when it sets variables. A threshold
 and a noalert action on the same match count only once.
+
+Ordinary `pre_flow` rules run before flow admission. `pre_stream`
+rules run after admission and before TCP updates. A host or IP-pair
+bit uses the wire addresses in both tables. Flow variables require
+a tracked flow. The normal inspection pass can see bit changes and
+inspect the same rule again. TCP content alone selects stream inspection.
+A packet condition such as `dsize` keeps content in packet inspection.
+The last queued alert determines a pass verdict, including a silent
+pass. A suppressed drop can still identify the matching rule on a
+packet already blocked by the flow. The separate firewall tables use
+their own policies. Script and bypass combinations at early hooks
+remain outside this comparison.
 
 File-store validates the version and max-open-files at startup. Version
 1 is obsolete. Version 2 initializes the storage root, tmp and 256 hash

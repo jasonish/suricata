@@ -6860,3 +6860,72 @@ difference open. See target/{reps,more,dnp}3432out.json.
   extended comparison with the other v3176 pairs retained all 2,208
   application counter checks. See target/gconfig3446.log,
   target/force3446.log and target/cmpag3446.log.
+
+### Packet state, DoH2 regression and UDP port selection · 2026-12-28
+
+- Reference 1699232e2e and SV 4419875ec on the Linux host described
+  in COMPATIBILITY.md. The two 3,073-case runs in target/paired3415.log
+  passed before the HTTP/2 limit check found a regression. At 03cd5a977b
+  a DoH2 message lost its stream identifier with max-frames=0 and
+  HTTP logging off. Record counts were unchanged. The same missing
+  field appeared at b53dd3a4ab. An earlier 9e0c803eec replay retained it.
+  The correction at 81e85d7498 removed 48 differences across 208
+  filter combinations. target/dh3452x-http2_limits.log matched 604
+  cases, 296,907 ordered records, 27,431 alerts, 864 DNS events and
+  3,316 files. The first twelve fixed cases stayed unchanged.
+- At 1ebe2286f0 the early packet table runs before flow admission.
+  The final queued action can supply a pass verdict to an alert from
+  an earlier stage. target/pkt3449-decisions.log matched 1,116 packet
+  decisions. d8f689539b adds packet predicates and threshold behavior,
+  including suppressed passes and previously blocked flows. The three
+  target/pth3453-*.log checks include 1,184 application comparisons
+  with 9,327 suppressed alerts. At cdcb769ac5 both early stages share
+  the host and IP-pair tables with normal packet inspection. The new
+  coverage includes 84 early rules previously rejected and 192 state
+  controls. target/pkt3455-decisions.log matched 1,778 packet
+  comparisons with 12,486 records plus 24 decision cases with 3,132
+  alerts, anomalies and drops. The host and variable suites also passed.
+- The policy matrix at 3a30aa3c56 adds 352 distinct cases, including
+  16 expected startup failures. target/ep3454-*.log matched 1,113
+  replays, 169 startup rejections, 157 startup reports and the memory
+  comparison with 100,001 ordered alerts and 2,433 flowless packets.
+  This leaves the documented recycled flow exception-policy difference.
+- target/paired3453.log passed 3,073 SV tests per build at d8f689539b,
+  zero failures or skips, and 2,208 application counter pairs. This
+  count covers the SV phase separately from the longer protocol suite.
+  target/clean3453.log, target/release3453.log and target/embed3453.log
+  passed the bare build and 5,240 tests, installed commands, C, C++,
+  static linkage, plugin cleanup and tenant rollback. The source audit
+  counted 189,169 Rust lines, 241 C and header lines and 57 C test lines
+  across 468 local inputs. The installed swap comparisons are in
+  target/perf3453-*.log, including the earlier UDP workload that slowed
+  down in a prior build.
+- The 1ebe2286f0 stock run passed 3,375 and skipped 96. It flagged
+  175 strict cases and 64 projected. Across two C repeats plus targeted
+  reruns, 63 of the 64 also varied on C. The remaining detect-app-pkt
+  difference was a flow retirement reason. At d8f689539b there were
+  174 strict and 64 projected cases, of which 61 overlapped the prior
+  projected set. The three new flags were detection_filter-distinct-srcport,
+  modbus-keywords-enum and smtp-errors. All 64 also varied in C runs.
+  See target/varstock3453.json, target/reps3453out.json,
+  target/more3453out.json and target/last3453out.json. Repeated
+  variation on a case does not prove equivalence of each field.
+- 4c255de8bf separates the first successful UDP probe from dispatch.
+  The previous build differed on 22 of 128 NTP and SNMP port cases
+  and 120 of 384 shared-port cases. All 512 passed after the change,
+  alongside the original 2,056 in target/pr3459-probe_ports.log.
+  The NTP and SIP shared-port cases were each repeatable across three
+  reference runs and distinguished the earlier Rust build. All thirteen
+  earlier snapshots remained unchanged. 27972ac046 fixes DHCP port
+  replacement and adds a custom-port exchange. Forty-two of the first
+  156 DHCP comparisons differed before this change. All 208 now match
+  including 52 custom-port cases. See target/dp3460-probe_ports.log.
+- 0e26dc3229 fixes 56 differences in 224 additional source,
+  destination and inverse port checks. All fifteen fixed comparisons
+  passed, as did 5,240 Rust tests and strict Clippy. The 26 affected
+  groups passed 1,263 SV tests. Standalone group comparisons reported
+  missing reference cases in the policies, packet and decoder groups.
+  Combining the updated Rust outputs with the complete paired reference
+  passed the extended comparison including 2,208 application counters.
+  See target/gconfig3464.log, target/cmpag3464.log and
+  target/rg15check3464.log.
