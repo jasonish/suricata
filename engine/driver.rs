@@ -2447,7 +2447,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if counts.firewall.pre_flow_drop(counts.packets) {
                         clock.current = before_pre_flow;
                     }
-                    if let Some(outer) = parent { break 'decode_error outer; }
+                    // A blocked ARP child already decided the verdict.
+                    // Finish the wire drop once below, including any
+                    // pre-flow hook. Only accepted children reach the
+                    // ordinary carrier filter.
+                    if !blocked {
+                        if let Some(outer) = parent { break 'decode_error outer; }
+                    }
                     continue 'layers;
                 }
                 // A valid Ethernet header still participates in link
@@ -2680,6 +2686,16 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
                 Protocol::Fragment(_) | Protocol::Gre | Protocol::Igmp | Protocol::Other(_) => {
+                    // Match the tracked path. An early drop ends inspection
+                    // before decoder events are charged to the worker.
+                    if let Some(fw) = &control.firewall {
+                        if let Some(blocked) = fw.pre_flow(&packet, &wire, reassembled, &mut counts, output,
+                                rules, &mut replay.tags.borrow_mut())? {
+                            blocked_frame |= blocked;
+                            if blocked { clock.current = before_pre_flow; }
+                            continue
+                        }
+                    }
                     if packet.proto == Protocol::Other(0) {
                         // No transport was decoded. Keep extension events
                         // on the decoder path before inspecting the tuple.
@@ -2701,10 +2717,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                     let mut tags = replay.tags.borrow_mut();
                     blocked_frame |= if let Some(fw) = &control.firewall {
-                        match fw.pre_flow(&packet, &wire, reassembled, &mut counts, output, rules, &mut tags)? {
-                            Some(blocked) => blocked,
-                            None => fw.untracked(&packet, &wire, reassembled, &mut counts, output, rules, &mut tags)?,
-                        }
+                        fw.untracked(&packet, &wire, reassembled, &mut counts, output, rules, &mut tags)?
                     } else {
                         untracked(&packet, wire, selected, &mut payload_candidates, &mut tags, &mut counts, output)?
                     };

@@ -124,7 +124,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 258 cases in
+then replays the 270 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -243,6 +243,11 @@ Eight inline IMAP cases vary both TCP and parser depths at
 STARTTLS. Preserve IMAP and expected TLS if the client cannot
 deliver to a new parser at EOF. check_parser_depth.py runs the
 matching passive and inline profiles with TCP accounting.
+Eight GRE/ARP cases combine both child verdicts with IP pre-flow
+and filter actions. Four IGMP cases check the alert queue and
+option events when an untracked packet stops before the ordinary
+filter. check_link_firewall.py compares both stages under both
+packet defaults, including an IP fallback after Ethernet match.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,
@@ -279,7 +284,7 @@ runs. The saved hashes still decide pass or fail. The report contains
 no payload values.
 
 The file pins the reference banner and SV revision. Input hashes cover
-configuration, rules, capture and case options. Event hashes cover the
+configuration, rules, capture, case options and any additional counter names. Event hashes cover the
 full non-stats record multiset, generated flow and parent ID relationships
 and per-flow order using `audit_records.py`. The survey projection in
 `audit_variation.py` removes the variable component of synthetic clocks
@@ -289,7 +294,8 @@ logs the victim. Two captures check the first eviction across a gap
 and the following evictions within that second. Ordinary packet times, alerts,
 verdicts and transaction contents remain exact. Counter hashes cover
 decoder packet and byte totals, alert count, application and IPS trees
-when stats are enabled. The tunnel fixture has no stats logger. The three sensor cases
+when stats are enabled. The IGMP cases additionally keep the IPv4 option
+padding event counter, including zero. The tunnel fixture has no stats logger. The three sensor cases
 write stats to a separate file. They check zero, a wide numeric ID
 and a later override that clears the ID on packet headers. The paired
 check_eve_identity.py compares prefixes, names, statistics, sidecars,

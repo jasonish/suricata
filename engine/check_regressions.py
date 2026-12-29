@@ -878,6 +878,57 @@ stream:
             "--set", f"app-layer.protocols.imap.stream-depth={parser}",
         ]
 
+    # GRE transports the ARP payload without an inner Ethernet header.
+    # A child drop still permits pre-flow inspection on the carrier,
+    # while ordinary IP filtering runs only for an accepted child.
+    shutil.copyfile(tests / "decode-arp-3/arp-encap.pcap", root / "test.pcap")
+    for child in ("drop:packet", "accept:hook"):
+        (root / "test.yaml").write_text(f"""%YAML 1.1
+---
+unix-command: {{enabled: no}}
+outputs:
+  - eve-log:
+      enabled: yes
+      types:
+        - alert
+        - arp
+        - drop: {{alerts: yes, flows: all, verdict: yes}}
+        - stats
+firewall:
+  policies:
+    packet:
+      filter: ["{child}"]
+""")
+        for hook in ("all", "pre_flow"):
+            for action in ("accept:hook", "drop:packet"):
+                (root / "test.rules").write_text(f"{action} ip:{hook} any any -> any any (alert; sid:100;)\n")
+                yield f"gre-arp-{child.split(':')[0]}-{hook}-{action.split(':')[0]}", [
+                    "-k", "none", "--simulate-ips", "--no-random", "--init-errors-fatal",
+                    "--firewall-rules-exclusive", "test.rules",
+                ]
+
+    # IGMP has IP options and no tracked flow. A pre-flow drop stops
+    # before the option events. Only an IP rule can match the filter
+    # again, but both link and IP pre-flow alerts stay queued.
+    shutil.copyfile(tests / "igmp/igmp-v3-queries-01/tcpdump-gh-igmpv3-queries.pcap", root / "test.pcap")
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert,drop,stats]
+""")
+    for proto in ("ip", "ether"):
+        for action in ("drop:packet", "accept:hook"):
+            (root / "test.rules").write_text(
+                f"{action} {proto}:pre_flow any any -> any any (alert; sid:100;)\n"
+                "drop:packet ip:all any any -> any any (alert; sid:101;)\n")
+            yield f"igmp-{proto}-pre-flow-{action.split(':')[0]}", [
+                "-k", "none", "--simulate-ips", "--no-random", "--init-errors-fatal",
+                "--firewall-rules-exclusive", "test.rules",
+            ], "decoder.event.ipv4.opt_pad_required"
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
@@ -923,18 +974,19 @@ def normalize(path, event):
         event["timestamp"] = stamp
 
 
-def stable_counters(eve):
+def stable_counters(eve, extra=()):
     stats = final(eve)
     if stats is None:
         return None
     return {k: v for k, v in stats.items()
-            if k.startswith(("app_layer.", "ips.")) or k in ("decoder.pkts", "decoder.bytes", "detect.alert")}
+            if k.startswith(("app_layer.", "ips.")) or k in ("decoder.pkts", "decoder.bytes", "detect.alert")
+            or k in extra}
 
 
-def record_difference(left, right):
+def record_difference(left, right, extra=()):
     """Identify changes while both replay directories are still available."""
     changes, _, _ = compare_records(left, right, transform=normalize)
-    a, b = stable_counters(left), stable_counters(right)
+    a, b = stable_counters(left, extra), stable_counters(right, extra)
     if a is None or b is None:
         if a is not b:
             changes["stats_present"] = [a is not None, b is not None]
@@ -946,10 +998,10 @@ def record_difference(left, right):
     return changes
 
 
-def outcome(eve, *, previous=False):
+def outcome(eve, *, previous=False, extra=()):
     info = summarize(eve, normalize)
     kinds, links, order = info
-    stable = stable_counters(eve)
+    stable = stable_counters(eve, extra)
     # A previous binary may have missed the only alert. Retain that
     # mismatch if the run completed with stats. Never record it as
     # a new baseline or accept an empty output file.
@@ -964,11 +1016,14 @@ def outcome(eve, *, previous=False):
     return result
 
 
-def inputs(root, options):
-    return fingerprint([options, [sha256((root / name).read_bytes()).hexdigest() for name in INPUTS]]).hex()
+def inputs(root, options, extra=()):
+    # Counter selections form part of the fixture, alongside the
+    # command line. Omitting a requested check changes the input hash.
+    files = [sha256((root / name).read_bytes()).hexdigest() for name in INPUTS]
+    return fingerprint([options, files, *extra]).hex()
 
 
-def replay(binary, root, options, label, *, previous=False):
+def replay(binary, root, options, label, *, previous=False, extra=()):
     output = root / label
     output.mkdir()
     default_mode = [] if "--runmode" in options else ["--runmode", "single"]
@@ -979,7 +1034,7 @@ def replay(binary, root, options, label, *, previous=False):
                           env={**os.environ, "TZ": "UTC", "LC_ALL": "C"})
     if proc.returncode:
         raise RuntimeError(f"{binary} {label} exited {proc.returncode}: {proc.stderr[-500:]!r}")
-    return outcome(output / "eve.json", previous=previous)
+    return outcome(output / "eve.json", previous=previous, extra=extra)
 
 
 def compare(expected, current, previous=None):
@@ -1019,8 +1074,8 @@ def check(args):
     current, previous, differences = {}, {}, {}
     with tempfile.TemporaryDirectory(prefix="suricata-regressions-") as work:
         root = Path(work).resolve()
-        for name, options in fixtures(root, args.sv):
-            stamp = inputs(root, options)
+        for name, options, *extra in fixtures(root, args.sv):
+            stamp = inputs(root, options, extra)
             if name in current:
                 raise ValueError(f"duplicate case {name}")
             if not args.record and (not args.extend or name in baseline):
@@ -1029,18 +1084,18 @@ def check(args):
                 if args.extend:
                     current[name] = baseline[name]
                     continue
-            result = replay(args.binary, root, options, name)
+            result = replay(args.binary, root, options, name, extra=extra)
             current[name] = {"inputs": stamp, **result}
             if recording:
                 for i in (1, 2):
-                    if replay(args.binary, root, options, f"{name}-{i}") != result:
-                        changes = record_difference(root / name / "eve.json", root / f"{name}-{i}" / "eve.json")
+                    if replay(args.binary, root, options, f"{name}-{i}", extra=extra) != result:
+                        changes = record_difference(root / name / "eve.json", root / f"{name}-{i}" / "eve.json", extra)
                         raise ValueError(f"{name} reference varies on run {i + 1}: {changes}")
             if args.previous:
                 label = name + "-previous"
-                previous[name] = {"inputs": stamp, **replay(args.previous, root, options, label, previous=True)}
+                previous[name] = {"inputs": stamp, **replay(args.previous, root, options, label, previous=True, extra=extra)}
                 if baseline[name] != current[name] and previous[name] != current[name]:
-                    differences[name] = record_difference(root / label / "eve.json", root / name / "eve.json")
+                    differences[name] = record_difference(root / label / "eve.json", root / name / "eve.json", extra)
     if recording:
         existing = len(baseline) if args.extend else 0
         if args.extend:

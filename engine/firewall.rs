@@ -1157,7 +1157,12 @@ impl Firewall {
             // stateless threat detection active for this packet.
             return self.untracked(packet, wire, reassembled, counts, output, rules, tags).map(Some)
         }
-        if !blocked && !carrier { return Ok(None) }
+        if !blocked && !carrier {
+            // The untracked packet still carries this alert into the
+            // regular filter. Charge the queue again, as in pre_flow_alert.
+            if entry.is_some_and(|e| e.policy.alert) { counts.alerts += 1; }
+            return Ok(None)
+        }
         counts.firewall.start(counts.packets);
         counts.firewall.decide("pre_flow_hook", entry.is_some_and(|e| e.policy.reject.is_some()));
         output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None, time: wire.time, number: wire.number, packet,
@@ -1227,15 +1232,19 @@ impl Firewall {
                     tags: &mut crate::tag::Table) -> io::Result<bool> {
         counts.firewall.start(counts.packets);
         let selected = self.entries.iter().find(|e|
-            matches!(e.hook, Hook::Packet { first: false }) && e.rule.matches(packet, None, None) &&
-            e.rule.packet_hosts(packet, wire.time.timestamp_micros()));
+            (matches!(e.hook, Hook::Packet { first: false }) ||
+                matches!(e.hook, Hook::PreFlow) && !e.rule.config_action) &&
+            e.rule.matches(packet, None, None) && e.rule.packet_hosts(packet, wire.time.timestamp_micros()));
+        let hook = if selected.is_some_and(|e| matches!(e.hook, Hook::PreFlow)) {
+            "packet:pre_flow"
+        } else { "packet:filter" };
         let (policy, rule) = selected.map_or((&self.packet, &self.packet_alert), |e| (&e.policy, &e.rule));
         if policy.alert {
             counts.alerts += 1;
             output.alert(crate::driver::Alert { interface: wire.interface, datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                 time: wire.time, frame: wire.frame, link: wire.link, number: wire.number,
                 packet, reassembled, dns: None, blocked: policy.block, rule, tracked: None,
-                packet_verdict: None, pre_flow: Some(("packet:filter", &policy.text)), packet_vars: None,
+                packet_verdict: None, pre_flow: Some((hook, &policy.text)), packet_vars: None,
             })?;
         }
         if policy.block {

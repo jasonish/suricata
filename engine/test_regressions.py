@@ -29,6 +29,7 @@ class RegressionTests(unittest.TestCase):
             for name in ("test.rules", "test.pcap", "test.yaml"):
                 (root / name).write_bytes(b"fixture")
             stamp = inputs(root, [])
+            self.assertNotEqual(stamp, inputs(root, [], ["decoder.event.ipv4.opt_pad_required"]))
             self.assertNotEqual(stamp, inputs(root, ["--simulate-ips"]))
             (root / "test.rules").write_bytes(b"changed")
             new = inputs(root, [])
@@ -61,6 +62,14 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(record_difference(left, write("right", alert, dict(flow, flow_id=2))),
                              {"relationships": True, "stats_present": [True, False]})
             self.assertEqual(record_difference(left, write("right", alert, flow, stats)), {})
+            for count in (0, 1):
+                extra = {"decoder": {"event": {"ipv4": {"opt_pad_required": count}}}}
+                update = dict(stats, stats={**stats["stats"], **extra})
+                right = write("right", alert, flow, update)
+                keys = ["decoder.event.ipv4.opt_pad_required"]
+                self.assertEqual(record_difference(left, right), {})
+                self.assertEqual(record_difference(left, right, keys), {"counters": keys})
+                self.assertNotEqual(outcome(left, extra=keys)["counters"], outcome(right, extra=keys)["counters"])
 
     def test_records(self):
         alert = {"event_type": "alert", "flow_id": 1, "parent_id": 2, "pcap_cnt": 1}
@@ -108,7 +117,7 @@ class ExtensionTests(unittest.TestCase):
                                           "cases": {"prior": self.original}}))
 
     def extend(self, *names, version="version", sv="revision", stamps=None, varied=False):
-        def run(binary, root, options, name):
+        def run(binary, root, options, name, *, extra=()):
             self.assertEqual(binary, "c-build")
             self.assertNotEqual(options, "prior")
             return {"events": name if varied else "new"}

@@ -72,6 +72,25 @@ def unknown_types(root):
         yield path, policy("accept:hook ether:pre_flow", f"drop:packet {group}:all")
 
 
+def untracked():
+    # The inner ARP verdict decides whether the GRE carrier reaches
+    # the ordinary filter. IGMP exercises both hooks without a flow.
+    for capture in (GRE, "igmp/igmp-v3-queries-01/tcpdump-gh-igmpv3-queries.pcap",
+                    "igmp/igmp-v1-v2-rgmp-01/wireshark-wiki-IGMP-dataset.pcap"):
+        for default in ("accept:hook", "drop:packet"):
+            for proto in ("ip", "ether"):
+                for hook in ("pre_flow", "all"):
+                    for action in ("accept:hook", "drop:packet"):
+                        selector = f"{action} {proto}:{hook}"
+                        # An Ethernet rule alone can leave the accepted
+                        # IGMP trace without records. Keep a visible IP
+                        # fallback so a missing inspection cannot pass.
+                        fallback = default == "accept:hook" and capture != GRE and proto == "ether" and hook == "all"
+                        yield capture, policy(selector, "drop:packet ip:all") if fallback else policy(selector), default
+                        if hook == "pre_flow" and action == "accept:hook":
+                            yield capture, policy(selector, "drop:packet ip:all"), default
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="link-firewall.", dir="target")).resolve()
     print(root, flush=True)
@@ -89,6 +108,20 @@ def check(programs):
         rules = root / f"{count}.rules"
         rules.write_text(source)
         records, length = replay(programs, root, config, rules, capture, count)
+        total += records
+        size += length
+        count += 1
+    for capture, source, default in untracked():
+        settings = root / f"{count}.yaml"
+        settings.write_text(config.read_text() + f"""
+firewall:
+  policies:
+    packet:
+      filter: ["{default}"]
+""")
+        rules = root / f"{count}.rules"
+        rules.write_text(source)
+        records, length = replay(programs, root, settings, rules, capture, count)
         total += records
         size += length
         count += 1
