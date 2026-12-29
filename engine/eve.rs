@@ -566,6 +566,7 @@ pub struct Writer<W, H = ()> {
     prefix: String,
     record: Vec<u8>,
     delivery: Option<delivery::Delivery>,
+    capture_index: Option<usize>,
     packet_order: Option<PacketOrder>,
     imap: bool,
     krb: bool,
@@ -1781,6 +1782,10 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
             sensor: config.get(&format!("{prefix}.sensor-name")).or_else(|| config.get("sensor-name")).cloned(),
             prefix: config.get(&format!("{prefix}.prefix")).cloned().unwrap_or_default(),
             record: Vec::new(), delivery: None,
+            capture_index: prefix.strip_prefix("outputs.").and_then(|s| s.split('.').next()?.parse().ok())
+                .filter(|_| config.iter().any(|(key, kind)| kind == "pcap-log" &&
+                    key.strip_prefix("outputs.").is_some_and(|s| s.parse::<usize>().is_ok()) &&
+                    crate::config::flag(config, &format!("{key}.pcap-log.enabled"), true))),
             packet_order: PacketOrder::configured(config, &types),
             version: flag("suricata-version"),
             imap: enabled("imap"),
@@ -1899,10 +1904,17 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         Ok(())
     }
 
-    fn complete_packet(&mut self) -> io::Result<()> {
+    fn complete_packet(&mut self) -> io::Result<()> { self.complete_capture(None) }
+
+    fn complete_capture(&mut self, files: Option<crate::pcap_log::CaptureFiles<'_>>) -> io::Result<()> {
         if !self.has_pending() { return Ok(()) }
         self.drain_hooks(None)?;
-        if let Some(queue) = &mut self.delivery { queue.complete(&mut self.out)?; }
+        if let Some(queue) = &mut self.delivery {
+            if let Some(path) = files.and_then(|files| files.at(self.capture_index?)) {
+                queue.capture_file(path)?;
+            }
+            queue.complete(&mut self.out)?;
+        }
         Ok(())
     }
 

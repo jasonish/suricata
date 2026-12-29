@@ -52,6 +52,7 @@ pub(super) struct Writer {
     pub(super) max_files: usize,
     pub(super) files: VecDeque<ring::Entry>,
     file: Option<Capture>,
+    pub(super) opened: Option<String>,
     pub(super) compressed: bool,
     pub(super) profile: Option<profile::Profile>,
     pub(super) diagnostics: BTreeMap<String, String>,
@@ -66,7 +67,7 @@ impl Writer {
     pub(super) fn new(basename: PathBuf, multi: bool, compressed: bool, micros: bool,
                       limit: usize, max_files: usize, filter: Option<String>) -> Self {
         Self { basename, multi, number: 1, micros, limit, max_files, files: VecDeque::new(),
-            file: None, size: 0, compressed, profile: None, diagnostics: BTreeMap::new(),
+            file: None, opened: None, size: 0, compressed, profile: None, diagnostics: BTreeMap::new(),
             disabled: false, filter, program: None, link: None }
     }
 
@@ -137,6 +138,7 @@ impl Writer {
         };
         if let Some(profile) = &mut self.profile { profile.open.add(opening); }
         let handles = self.profile.as_ref().map(|_| std::time::Instant::now());
+        let filename = path.to_string_lossy().into_owned();
         let entry = (self.max_files != 0).then(|| ring::Entry::new(path, &file)).transpose()?;
         let mut out = Capture::open(file, self.compressed)?;
         for value in [0xa1b2c3d4u32, 0x00040002, 0, 0, 262144, self.link.unwrap()] {
@@ -147,6 +149,7 @@ impl Writer {
             if rotate { profile.rotate.add(start); }
         }
         self.file = Some(out);
+        self.opened = Some(filename);
         self.size = 0;
         if let Some(entry) = entry {
             // Do not prune on -T, an empty replay or a failed open.

@@ -246,6 +246,22 @@ impl Delivery {
         Ok(())
     }
 
+    // Conditional logging and rotation are settled only at packet end.
+    // Append to the serialized object after the shared packet attachment.
+    // The prefix, field order and any compacted packet offsets stay valid.
+    pub(super) fn capture_file(&mut self, path: &str) -> io::Result<()> {
+        let Some(packet) = self.0.get_mut(&thread::current().id()) else { return Ok(()) };
+        for record in packet.packet_logs.iter_mut().filter(|r| r.signature.is_some()) {
+            let line = &mut record.line;
+            if !line.ends_with(b"}\n") { return Err(io::Error::other("invalid queued EVE alert")) }
+            line.truncate(line.len() - 2);
+            line.extend_from_slice(b",\"capture_file\":");
+            serde_json::to_writer(&mut *line, path)?;
+            line.extend_from_slice(b"}\n");
+        }
+        Ok(())
+    }
+
     pub(crate) fn complete(&mut self, out: &mut impl Write) -> io::Result<()> {
         if let Some(mut packet) = self.0.remove(&thread::current().id()) {
             packet.drain(out)?;
@@ -482,6 +498,28 @@ mod tests {
         delivery.rate_verdict("prefix ", 1, 1, "drop").unwrap();
         delivery.complete(&mut out).unwrap();
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn capture_paths_preserve_prefixes_and_shared_attachments() {
+        let mut delivery = Delivery::default();
+        let mut out = Vec::new();
+        let data = "A".repeat(8192);
+        let path = "capture/one \"host\".pcap";
+        delivery.share_packet(&data);
+        for sid in 1..=2 {
+            let event = serde_json::json!({"event_type":"alert","packet":data,"alert":{"signature_id":sid}});
+            let mut line = format!("prefix {event}\n").into_bytes();
+            delivery.packet_record(&mut out, 0, 0, Some((1, sid)), &mut line).unwrap();
+        }
+        delivery.packet(&mut out, 1, 0, &mut b"prefix {\"event_type\":\"packet\"}\n".to_vec()).unwrap();
+        delivery.capture_file(path).unwrap();
+        delivery.complete(&mut out).unwrap();
+        let rows = std::str::from_utf8(&out).unwrap().lines().map(|line|
+            serde_json::from_str::<serde_json::Value>(line.strip_prefix("prefix ").unwrap()).unwrap()).collect::<Vec<_>>();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[..2].iter().all(|row| row["capture_file"] == path && row["packet"] == data));
+        assert!(rows[2].get("capture_file").is_none());
     }
 
     #[test]

@@ -82,7 +82,14 @@ def run(binary, base, side, ips, minimum, chunk):
     with (out / "eve.json").open() as stream:
         events = list(map(json.loads, stream))
     stats, = [e["stats"] for e in events if e["event_type"] == "stats"]
-    alerts = [(e["pcap_cnt"], e["direction"], e["pkt_src"], e.get("tx_id"), e["timestamp"])
+    def filename(event):
+        if "capture_file" not in event:
+            return None
+        path = Path(event["capture_file"])
+        assert path.parent == out and path.is_file(), (event["capture_file"], out)
+        return path.name
+
+    alerts = [(e["pcap_cnt"], e["direction"], e["pkt_src"], e.get("tx_id"), e["timestamp"], filename(e))
               for e in events if e["event_type"] == "alert"]
     return dict(alerts=alerts, pcap=stats["pcap_log"], pool=stats["tcp"]["segment_from_pool"],
                 cache=stats["tcp"]["segment_from_cache"],
@@ -100,9 +107,38 @@ def cases():
                        ("tie", "request", "request-ack", "response", "response-ack"), (None,), (None,))
 
 
+def alert_files(root, reference, rust):
+    # Alert logging observes the file open at its position in the list.
+    # Exercise the initial match and the tagged packets that follow it.
+    count = 0
+    for mode, first, action in product(("all", "alerts", "tag"), (False, True), ("", "packet: yes")):
+        base = root / f"names-{count}"
+        base.mkdir()
+        capture(base / "in.pcap", 1, False, "fin")
+        config = CONFIG % mode
+        if first:
+            eve = config.index("  - eve-log:")
+            pcap = config.index("  - pcap-log:")
+            config = config[:eve] + config[pcap:] + config[eve:pcap]
+        if action:
+            config = config.replace("[alert, stats]", "[{alert: {" + action + "}}, stats]")
+        (base / "test.yaml").write_text(config)
+        (base / "test.rules").write_text(
+            'alert tcp any any -> any any (flow:stateless; sid:1;)\n'
+            'alert tcp any any -> any 80 (flags:S; tag:session,4,packets; sid:2;)\n')
+        a, b = [run(binary, base, label, False, None, None)
+                for binary, label in [(reference, "reference"), (rust, "rust")]]
+        assert a == b and a["files"], (base, [k for k in a if a[k] != b[k]])
+        names = [item[-1] for item in a["alerts"]]
+        assert len(names) >= 3 and names[-1] and bool(names[0]) == first, (base, names)
+        count += 1
+    print(f"Matched {count} alert capture_file checks across both output orders")
+
+
 def main(reference, rust):
     root = Path(tempfile.mkdtemp(dir="target", prefix="pcap-history.")).resolve()
     print(root, flush=True)
+    alert_files(root, reference, rust)
 
     def compare(case):
         count, split, ips, key, mode, end, minimum, chunk = case

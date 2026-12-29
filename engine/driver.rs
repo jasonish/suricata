@@ -425,6 +425,9 @@ pub trait Sink {
     fn rate_verdict(&mut self, _: u64, _: u64, _: Action) -> io::Result<()> { Ok(()) }
     fn order_alerts(&mut self, _: &AlertOrder) -> io::Result<()> { Ok(()) }
     fn complete_packet(&mut self) -> io::Result<()> { Ok(()) }
+    fn complete_capture(&mut self, _: Option<crate::pcap_log::CaptureFiles<'_>>) -> io::Result<()> {
+        self.complete_packet()
+    }
     #[cfg(test)]
     fn replacement(&mut self, _: &[u8]) {}
     fn stats_interface(&self) -> Option<&str> { None }

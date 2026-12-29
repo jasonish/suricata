@@ -64,6 +64,11 @@ fn lock(writer: &Shared) -> io::Result<MutexGuard<'_, Writer>> {
 #[derive(Clone)]
 pub(crate) struct Worker {
     writer: Shared,
+    order: usize,
+    // A shared output can rotate on another worker. Only the thread
+    // opening a file publishes its name to that thread's alert loggers.
+    active: Option<String>,
+    opened: Option<String>,
     mode: Mode,
     use_stream_depth: bool,
     honor_pass_rules: bool,
@@ -105,13 +110,29 @@ impl Worker {
     // Hold the writer across both the saved history and the packet that
     // selected it. A concurrent flow cannot split the batch or change its
     // link type halfway through.
-    fn batch(&self, link: Option<u32>, write: impl FnOnce(&mut Writer) -> io::Result<()>) -> io::Result<()> {
+    fn batch(&mut self, link: Option<u32>, write: impl FnOnce(&mut Writer) -> io::Result<()>) -> io::Result<()> {
         let link = link.ok_or_else(|| io::Error::other("PCAP batch without a packet"))?;
-        self.access(|writer| {
+        let opened = self.access(|writer| {
             // Another input can have changed the link since this worker's begin.
             writer.begin(link).map_err(io::Error::other)?;
-            write(writer)
-        })
+            write(writer)?;
+            Ok(writer.opened.take())
+        })?;
+        if opened.is_some() { self.opened = opened; }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct CaptureFiles<'a> {
+    order: usize,
+    previous: Option<&'a str>,
+    current: Option<&'a str>,
+}
+
+impl<'a> CaptureFiles<'a> {
+    pub(crate) fn at(self, order: usize) -> Option<&'a str> {
+        if self.order < order { self.current } else { self.previous }
     }
 }
 
@@ -195,11 +216,12 @@ impl Logger {
         let writer = Writer::new(basename, multi, compressed, micros, limit, max_files,
             get("bpf-filter").map(str::to_owned));
         Ok(Worker { writer: Arc::new(Mutex::new(writer)), use_stream_depth,
-            honor_pass_rules, mode, timing: None }.start())
+            honor_pass_rules, mode, timing: None, order: 0, active: None, opened: None }.start())
     }
 
     pub fn configure(&mut self, dir: &Path, config: &BTreeMap<String, String>,
-                     input: Option<Arc<same_file::Handle>>) -> Result<()> {
+                     input: Option<Arc<same_file::Handle>>, order: usize) -> Result<()> {
+        self.worker.order = order;
         let mut writer = lock(&self.worker.writer)?;
         let directory = writer.basename.parent().unwrap_or(dir);
         let compression = if writer.compressed { "lz4" } else { "none" };
@@ -239,6 +261,15 @@ impl Logger {
     }
 
     pub(crate) fn initialize(&self) -> Result<()> { self.worker.initialize(None) }
+
+    pub(crate) fn captures(&self) -> CaptureFiles<'_> {
+        let previous = self.worker.active.as_deref();
+        CaptureFiles { order: self.worker.order, previous, current: self.worker.opened.as_deref().or(previous) }
+    }
+
+    pub(crate) fn commit_capture(&mut self) {
+        if let Some(name) = self.worker.opened.take() { self.worker.active = Some(name); }
+    }
 
     pub fn begin(&mut self, wire: Wire<'_>) -> Result<()> {
         self.skip_packet = false;
@@ -505,6 +536,11 @@ mod tests {
             let wire = Wire { interface: None, ingress: Default::default(), time, link: 1, frame: &[number as u8; 4], number };
             log.begin(wire)?;
             log.record(wire, &mut counts)?;
+            let names = log.captures();
+            let path = |n| dir.join(format!("log.pcap.123.{n}"));
+            assert_eq!(names.at(0).map(Path::new), (number != 1).then(|| path(number - 1)).as_deref());
+            assert_eq!(names.at(1).map(Path::new), Some(path(number).as_path()));
+            log.commit_capture();
         }
         log.flush()?;
         drop(log);

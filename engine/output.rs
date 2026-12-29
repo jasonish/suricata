@@ -224,7 +224,7 @@ impl<'a> Outputs<'a> {
         let input = input.map(Arc::new);
         let heartbeat = heartbeat.unwrap_or_else(|| Arc::new(Heartbeat::new(config.get("heartbeat.output-flush-interval"))));
         for (key, kind) in config {
-            if !key.strip_prefix("outputs.").is_some_and(|s| s.parse::<usize>().is_ok()) { continue }
+            let Some(index) = key.strip_prefix("outputs.").and_then(|s| s.parse::<usize>().ok()) else { continue };
             let prefix = format!("{key}.{kind}");
             let get = |name: &str| config.get(&format!("{prefix}.{name}")).map(String::as_str);
             if matches!(get("enabled"), Some("false" | "no" | "0")) { continue }
@@ -311,7 +311,7 @@ impl<'a> Outputs<'a> {
             if kind == "pcap-log" {
                 ensure!(pcap.is_none(), "duplicate pcap-log output");
                 let mut logger = crate::pcap_log::Logger::new(dir, get)?;
-                logger.configure(dir, config, input.clone())?;
+                logger.configure(dir, config, input.clone(), index)?;
                 pcap = Some(logger);
                 continue;
             }
@@ -479,11 +479,14 @@ impl Sink for Outputs<'_> {
     dispatch!(rate_verdict, flow_id: u64, number: u64, action: crate::rules::Action);
 
     fn complete_packet(&mut self) -> io::Result<()> {
-        if !std::mem::take(&mut self.pending) { return Ok(()) }
-        let mut files = self.files.sinks.lock().map_err(|_| io::Error::other("output worker failed"))?;
-        for output in files.iter_mut() { output.complete_packet()?; }
-        drop(files);
-        for plugin in &mut self.plugins { plugin.complete_packet()?; }
+        if std::mem::take(&mut self.pending) {
+            let capture = self.pcap.as_ref().map(crate::pcap_log::Logger::captures);
+            let mut files = self.files.sinks.lock().map_err(|_| io::Error::other("output worker failed"))?;
+            for output in files.iter_mut() { output.complete_capture(capture)?; }
+            drop(files);
+            for plugin in &mut self.plugins { plugin.complete_capture(capture)?; }
+        }
+        if let Some(log) = self.pcap.as_mut() { log.commit_capture(); }
         Ok(())
     }
 
