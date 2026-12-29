@@ -643,9 +643,14 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   padding or other record tail bytes. Account for late READ responses
   without reopening a closed file. Passive detection can inspect the
   transaction on the ACK and log the file on the next server packet.
-  Bound metadata reassembly with
-  max-metadata-size and release evicted transactions after logging the
-  partial file. NFSv4 uses the shared compound and RPCSEC_GSS envelope
+  TCP registration loads `max-names` and `max-requests`, both defaulting
+  to 512. UDP loads `max-tx`, which defaults to 1,024. Both parsers use
+  these settings. File names follow least-recently-used handle order.
+  Bound partial metadata by `max-metadata-size` plus the RPC allowance,
+  counting the record marker. When one TCP direction reaches depth,
+  release its buffer after inspecting the accepted prefix. Further calls
+  on the other stream can still belong to the same file. Each mode is
+  checked at five depths on the full NFS capture list. NFSv4 uses the shared compound and RPCSEC_GSS envelope
   parsers. Encrypted application data remains opaque. RPC and NFS frames
   are tracked by transport and direction. The frame list has three
   fixed slots and up to 256 dynamic slots, including the TCP stream.
@@ -931,8 +936,9 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   after the latest candidate. Only the control parser can create a transfer.
   Direct capture sockets share pending transfers but have independent
   receive clocks.
-  Transfers retain a 2 MiB prefix. AUTH TLS, concurrent transfers and
-  full memory accounting remain open. `tftp.rs` covers UDP port 69 read
+  Transfers retain a 2 MiB prefix. See the command and TLS transition
+  checks below. Concurrent transfers and full memory accounting remain
+  open. `tftp.rs` covers UDP port 69 read
   and write requests. Both share safe parsers with the legacy crate.
 - `http2.rs` shares HPACK, repeated field handling and incremental gzip,
   deflate, Brotli and Zstandard decoding with the legacy Rust parser.

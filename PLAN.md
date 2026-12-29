@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at d218cb41ef. The 582727c8be distribution passed 5,246 tests and 3,375 stock SV cases with 96 skips. Of 169 strict event differences, 57 remained after projection and 17 matched a repeated C outcome. The systemd swap, AF_XDP and NFQUEUE delivery passed in isolated guests at 256c59dbf0. All 36 fixed cases matched at 582727c8be. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for outstanding gaps. |
+| Last result | Both builds passed 3,073 paired SV cases at d105c5e1e3. The 582727c8be distribution passed 5,246 tests and 3,375 stock SV cases with 96 skips. Of 169 strict event differences, 57 remained after projection and 17 matched a repeated C outcome. The systemd swap, AF_XDP and NFQUEUE delivery passed in isolated guests at 256c59dbf0. All 41 fixed cases matched at 4fc90caf4d. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for outstanding gaps. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -245,10 +245,25 @@ PCAP logger no-alert case. Its stderr is under
 Do not count a release comparison as a passing sanitizer check.
 Check the runner output for skipped tests or disabled schema validation.
 Inspect paired output under `target/compare.*/{reference,rust}/`. The last
-complete comparison used `~/scratch/p3255.rZmZPs/s/r/target/compare.lhnllsN0/`.
-See `target/paired3255.log`. Build outputs and
+complete comparison used `~/scratch/p3523.qOxJHc/s/r/target/compare.oxKHKw3X/`.
+See `target/paired3523.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · Compare shared NFS settings and TCP stream cutoffs
+
+- The paired suite completed at d105c5e1e3. Each engine passed
+  3,073 SV cases. See target/paired3523.log, including CLI, socket
+  and registration inventory results.
+- 7817bc3a6f avoids endpoint string allocation in fast and syslog.
+  d380336343 preserves LDAP limits and diagnostics. 2bbf0059e8,
+  d47d1946fd and 15b0e6cc48 fix NFS cache sizing, READ rejection and
+  partial CREATE size checks. 336d1c5454 fixes depth delivery.
+- All 41 fixed cases passed at 4fc90caf4d. Five NFS cases changed from
+  d380336343. The earlier 36 outcomes are identical. Continue with
+  app-layer protocol registration and parser limits. The startup
+  comparison at d380336343 found exit and diagnostic differences.
+  Keep startup checks separate from packet delivery.
 
 ### 2026-12-29 · Preserve parser actions and check EVE event ownership
 

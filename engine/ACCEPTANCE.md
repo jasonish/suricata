@@ -7338,3 +7338,50 @@ ordered alerts.
   index in the focused comparison. The clock and NFS checks ran
   ten more times without failure. See target/clocks3545-*.log.
   No stock survey or fixed comparison drops these fields.
+
+### Compare shared NFS settings and TCP stream cutoffs · 2026-12-29
+
+The paired run at d105c5e1e3 passed all 3,073 SV cases on each engine,
+including 11 forced offline LIBNET cases, and the remaining checks through
+the final build and keyword inventory. See target/paired3523.log.
+
+At 7817bc3a6f, fast and syslog format addresses directly into the log
+buffer. The IPv6 comparisons covered 156 profiles and 11,856 records,
+70 syslog pairs with 146 messages and 76 debug pairs with 183 groups.
+The 4,640 alert queue checks counted 82,233 overflows and 169,083 fast
+lines. The 18 pressure cases compared 1,124 fast lines. Instruction counts
+fell on six local workloads. Wall times varied, including a lower mixed
+1,000-flow median. See target/side3553.json, target/stat3553.json and
+target/stat35531.json. Concurrent suites make this unsuitable as a
+throughput guarantee.
+
+At d380336343, 14 LDAP startup comparisons and 24 limit replays checked
+raw byte counts, invalid limits and per-transport diagnostics. Eleven
+additional flows checked message delivery. See target/ldRelease3555-*.log.
+The follow-up NFS checks share the startup harness in paired_limits.py.
+The NFS fixes at 2bbf0059e8, d47d1946fd and 15b0e6cc48 cover a 512-entry
+default LRU name cache, a rejected first NFSv2 READ and a partial CREATE
+whose size includes the RPC marker. At 336d1c5454 the engine also stops
+delivery at TCP depth and retains the file transaction until both sides
+finish. An intermediate build left two extra to-client stream events at
+timeout in nfs3-ooo-read-queue. Release the prefix after inspecting it
+to prevent the second delivery.
+
+The optimized v3568 checks passed 5,251 Cargo tests, Clippy and 139 Python
+tests. target/nfsRelease3568-nfs_delivery.log reports 18 startup checks,
+78 limit comparisons with 1,789 records, 123 captures at five depths plus
+12 additional read rejections per mode (37,331 passive and 37,604 inline
+records), 144 declarations, 128 inspection profiles and 984 stream profiles
+with 959,567 records. Compared with 15b0e6cc48, 615 depth comparisons per mode
+showed 35 passive and 26 inline fixes with no lost matches. Both
+sets used capture paths from SV metadata. No synthetic packet number
+is ignored in those checks. The separate AutoFP defrag check still reports
+its strict differences. target/nfsSegment3568-segment_pool.log reports
+2,542 TCP window comparisons and 1,314,520 records.
+
+The reference version and SV revision at the start of this file were
+unchanged. Each of the 41 fixed outcomes at 4fc90caf4d repeated three times
+in target/reg3568.json. target/rg23check3568.log compares the Rust binary
+to d380336343. All five NFS additions improved, preserving the previous
+36 outcomes. No production target or acceptable throughput difference
+was selected by these comparisons.

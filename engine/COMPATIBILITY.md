@@ -81,7 +81,8 @@ done
 
 ## Results and comparison rules
 
-- `target/paired3484.log` (`d218cb41ef`) and `target/paired3479.log`
+- `target/paired3523.log` (`d105c5e1e3`), `target/paired3484.log`
+  (`d218cb41ef`) and `target/paired3479.log`
   (`3bc7615efd`) passed 3,073 paired SV cases on each engine, including the 11 separate offline LIBNET checks. CLI
   checks inventoried 83 option forms and compared 789 option, prefix,
   repetition and early-report cases. They also checked broken pipes,
@@ -111,6 +112,8 @@ done
   At `582727c8be` all 36 matched. The new cases cover FTP inspection
   budgets and DCE/RPC and TLS error policy. Six differed at
   `6f00e79ca4` and none of the earlier matches were lost.
+  Five NFS cases added in `4fc90caf4d` distinguish `d380336343` from
+  `336d1c5454`. All 41 passed with the original outcomes intact.
   Keep these results separate from newly added tests and from the
   variable stock survey.
   A reference PCAP run reused a timestamp while
