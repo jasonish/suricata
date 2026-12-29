@@ -5,31 +5,34 @@
 use super::*;
 use std::net::Ipv4Addr;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Pair(Protocol, [(Ipv4Addr, u16); 2]);
-
-// Hash the two endpoints in two fixed-width writes. The table still
-// supplies its per-instance randomized hasher.
-impl std::hash::Hash for Pair {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        let [(a, first), (b, second)] = self.1;
-        state.write_u64(u64::from(a.to_bits()) << 32 | u64::from(b.to_bits()));
-        state.write_u64(u64::from(first) << 32 | u64::from(second) << 16 | u64::from(self.0.number()));
-    }
-}
+// Two ordered words put the transport and the first address/port
+// ahead of the second endpoint, matching Key. Hash and equality
+// each use both words without walking the expanded enum and tuples.
+#[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Pair(u64, u64);
 
 impl Pair {
     fn from_key(key: &Key) -> Option<Self> {
         if !matches!(key.proto, Protocol::Udp | Protocol::Tcp) || key.context != KeyContext::default() ||
                 key.identifier.is_some() || key.spi.is_some() { return None }
         let [(IpAddr::V4(a), first), (IpAddr::V4(b), second)] = key.endpoints else { return None };
-        Some(Self(key.proto, [(a, first), (b, second)]))
+        let endpoint = |addr: Ipv4Addr, port: u16| u64::from(addr.to_bits()) << 16 | u64::from(port);
+        let proto = u64::from(key.proto.number()) << 48;
+        Some(Self(proto | endpoint(a, first), endpoint(b, second)))
+    }
+
+    fn protocol(self) -> Protocol {
+        if self.0 >> 48 == u64::from(Protocol::Tcp.number()) { Protocol::Tcp } else { Protocol::Udp }
+    }
+
+    fn endpoints(self) -> [(Ipv4Addr, u16); 2] {
+        [self.0, self.1].map(|addr| (Ipv4Addr::from_bits((addr >> 16) as u32), addr as u16))
     }
 
     pub(super) fn key(self) -> Key {
         Key {
-            context: KeyContext::default(), proto: self.0,
-            endpoints: self.1.map(|(ip, port)| (IpAddr::V4(ip), port)),
+            context: KeyContext::default(), proto: self.protocol(),
+            endpoints: self.endpoints().map(|(ip, port)| (IpAddr::V4(ip), port)),
             request: 0, identifier: None, spi: None,
         }
     }
@@ -113,7 +116,7 @@ impl Record {
             state: f.flow_state(),
             tcp: (f.proto == Protocol::Tcp).then(|| Tcp::pack(f)),
             id: f.id, public_id: f.public_id, last_packet: f.last_packet,
-            reverse: (IpAddr::V4(pair.1[0].0), pair.1[0].1) != (f.src, f.ports[0]),
+            reverse: (IpAddr::V4(pair.endpoints()[0].0), pair.endpoints()[0].1) != (f.src, f.ports[0]),
             alerted: f.alerted, alert_limit: f.alert_limit, seen: f.seen, kind: f.kind, code: f.code,
             start_carry: f.start_carry, end_carry: f.end_carry, packet_carry: f.packet_carry,
             packet_vlan: f.packet_vlan.take(),
@@ -125,11 +128,11 @@ impl Record {
 
     #[inline(always)]
     fn init(&self, pair: Pair) -> Flow {
-        let mut endpoints = pair.1;
+        let mut endpoints = pair.endpoints();
         if self.reverse { endpoints.swap(0, 1); }
         let [(src, sp), (dst, dp)] = endpoints;
         Flow::init(self.id, self.public_id, self.start, Context::default(),
-            pair.0, [src.into(), dst.into()], [sp, dp])
+            pair.protocol(), [src.into(), dst.into()], [sp, dp])
     }
 
     fn restore(self, f: &mut Flow) {
@@ -308,7 +311,7 @@ impl Index {
         self.deadlines.clear();
         for (&pair, value) in &mut self.flows {
             let f = value.as_mut().unwrap();
-            f.deadline = policy.expires(pair.0, f.state, f.end, emergency);
+            f.deadline = policy.expires(pair.protocol(), f.state, f.end, emergency);
             f.scheduled = f.deadline;
             self.deadlines.insert((f.scheduled, pair));
         }
@@ -337,14 +340,14 @@ impl Index {
             *slot = stored;
         } else {
             debug_assert!(self.borrowed.is_none());
-            self.tcp += usize::from(pair.0 == Protocol::Tcp);
+            self.tcp += usize::from(pair.protocol() == Protocol::Tcp);
             self.flows.insert(pair, stored);
         }
     }
 
     #[inline]
     fn borrow_slot(&mut self, pair: Pair) -> Option<&mut Option<Record>> {
-        if self.flows.is_empty() || (pair.0 == Protocol::Tcp && self.tcp == 0) { return None }
+        if self.flows.is_empty() || (pair.protocol() == Protocol::Tcp && self.tcp == 0) { return None }
         let (index, _, slot) = self.flows.get_full_mut(&pair)?;
         debug_assert!(self.borrowed.is_none());
         self.borrowed = Some(index);
@@ -439,7 +442,7 @@ impl Table {
     fn promote(&mut self, key: Key, mut flow: Flow) {
         if let Some(index) = self.compact.borrowed.take() {
             let (pair, slot) = self.compact.flows.swap_remove_index(index).unwrap();
-            self.compact.tcp -= usize::from(pair.0 == Protocol::Tcp);
+            self.compact.tcp -= usize::from(pair.protocol() == Protocol::Tcp);
             debug_assert!(Some(pair) == Pair::from_key(&key) && slot.is_none());
             self.compact.deadlines.remove(&(flow.scheduled, pair));
         }
@@ -475,6 +478,32 @@ impl Table {
                 record.restore(flow);
             }
             self.active = Some(*key);
+        }
+    }
+}
+
+#[test]
+fn compact_key_preserves_endpoints_and_deadline_ties() {
+    let mut keys = Vec::new();
+    for proto in [Protocol::Udp, Protocol::Tcp] {
+        for (a, sport, b, dport) in [
+            (0, 0, u32::MAX, u16::MAX),
+            (0, u16::MAX, 1, 0),
+            (0x01000000, 255, 0x02000000, 256),
+            (0x00010000, 256, 0x02000000, 255),
+            (u32::MAX, 0, u32::MAX, 1),
+            (u32::MAX, 0, u32::MAX, 0),
+        ] {
+            let key = Key {
+                proto, context: KeyContext::default(), request: 0, identifier: None, spi: None,
+                endpoints: [(Ipv4Addr::from_bits(a).into(), sport), (Ipv4Addr::from_bits(b).into(), dport)],
+            };
+            let pair = Pair::from_key(&key).unwrap();
+            assert_eq!(pair.key(), key);
+            for (other, compact) in &keys {
+                assert_eq!(pair.cmp(compact), key.cmp(other));
+            }
+            keys.push((key, pair));
         }
     }
 }
