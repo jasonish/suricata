@@ -520,7 +520,7 @@ impl Sink for Outputs<'_> {
     dispatch!(firewall_decode_drop, item: crate::firewall::LinkDrop<'_>);
     dispatch!(decoder, item: crate::decoder_events::Event<'_>);
     dispatch!(tagged_flush, flow: &Flow, reverse: bool);
-    dispatch!(tagged, flow: &Flow, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire);
+    dispatch!(tagged, flow: Option<&Flow>, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire);
     dispatch!(wire_anomaly, flow: &Flow, wire: crate::decoder_events::Wire, reverse: bool, kind: &str, name: &str);
     dispatch!(detection_anomaly, flow: &Flow, number: Option<u64>, reverse: bool, kind: &str, name: &str);
     dispatch!(anomaly, flow: &Flow, number: Option<u64>, reverse: bool, proto: &str, name: &str, tx: usize);

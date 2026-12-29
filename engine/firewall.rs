@@ -1118,8 +1118,10 @@ impl Firewall {
         crate::rules::save_datasets(self.entries.iter().map(|e| &e.rule), no_random)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn pre_flow(&self, packet: &Packet, wire: &crate::decoder_events::Wire, reassembled: bool,
-                    counts: &mut Stats, output: &mut impl Sink, rules: &[Rule]) -> io::Result<Option<bool>> {
+                    counts: &mut Stats, output: &mut impl Sink, rules: &[Rule],
+                    tags: &mut crate::tag::Table) -> io::Result<Option<bool>> {
         if !self.has_pre_flow { return Ok(None) }
         let carrier = matches!(counts.firewall.frame, Some((n, Some(_))) if n == counts.packets);
         // Host updates are visible before the packet enters the
@@ -1148,7 +1150,7 @@ impl Firewall {
         if entry.is_some_and(|e| e.rule.config_action) && !carrier {
             // Disabling tracking still leaves the packet filter and
             // stateless threat detection active for this packet.
-            return self.untracked(packet, wire, reassembled, counts, output, rules).map(Some)
+            return self.untracked(packet, wire, reassembled, counts, output, rules, tags).map(Some)
         }
         if !blocked && !carrier { return Ok(None) }
         counts.firewall.start(counts.packets);
@@ -1214,8 +1216,10 @@ impl Firewall {
 
     /// Stateless protocols still traverse the packet filter even when
     /// they never enter the flow table.
+    #[allow(clippy::too_many_arguments)]
     pub fn untracked(&self, packet: &Packet, wire: &crate::decoder_events::Wire, reassembled: bool,
-                     counts: &mut Stats, output: &mut impl Sink, rules: &[Rule]) -> io::Result<bool> {
+                     counts: &mut Stats, output: &mut impl Sink, rules: &[Rule],
+                    tags: &mut crate::tag::Table) -> io::Result<bool> {
         counts.firewall.start(counts.packets);
         let selected = self.entries.iter().find(|e|
             matches!(e.hook, Hook::Packet { first: false }) && e.rule.matches(packet, None, None) &&
@@ -1237,7 +1241,7 @@ impl Firewall {
                 rule: policy.alert.then_some(rule), first: true, tx: None, reason: Some(reason) })?;
             return Ok(true)
         }
-        Ok(policy.pass.is_none() && crate::driver::untracked(packet, *wire, rules.into(), &mut Vec::new(), counts, output)?)
+        Ok(policy.pass.is_none() && crate::driver::untracked(packet, *wire, rules.into(), &mut Vec::new(), tags, counts, output)?)
     }
 
     pub fn has_pre_stream(&self) -> bool { self.pre_stream.is_some() }

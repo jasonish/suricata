@@ -20,7 +20,7 @@ pub(super) fn link<'a>(ready: &'a mut [(u64, Message)], mut next: Option<&'a (u6
 #[allow(clippy::too_many_arguments)]
 pub(super) fn deliver(flow: &mut Flow, dir: usize, kind: Kind, ready: &[(u64, Message)],
         mut hits: Vec<(usize, Option<usize>)>,
-        wire: Option<(&super::Packet, crate::decoder_events::Wire, bool, &super::Replay)>,
+        wire: Option<(&super::Packet, crate::decoder_events::Wire, bool)>,
         rules: &[crate::rules::Rule], inspection: &mut crate::driver::Inspection,
         counts: &mut super::Stats, output: &mut impl Sink) -> io::Result<()> {
     use crate::frames::{closes, inspect_stream_end, End};
@@ -48,8 +48,7 @@ pub(super) fn deliver(flow: &mut Flow, dir: usize, kind: Kind, ready: &[(u64, Me
         let (id, message) = &ready[index];
         if !inspection.publish(rule, rank, flow, reverse, None) { continue }
         if !inspection.matched(rule, rank, *id as usize + 1, flow, reverse, counts) { continue }
-        if let Some((packet, wire, reassembled, replay)) = wire {
-            if !rule.tags.is_empty() { replay.tags.borrow_mut().install(rule, flow, packet); }
+        if let Some((packet, wire, reassembled)) = wire {
             let action = flow.app_alerts.rate_action(rank, None).unwrap_or(rule.action);
             output.alert(super::Alert { datagram: None, timestamp_carry: flow.packet_carry,
                 reject: None, pre_flow: None, packet_vars: None, time: wire.time,

@@ -3044,12 +3044,10 @@ impl Rule {
     // The tag list runs after thresholding, including accepted matches
     // that do not emit an alert. Visible signatures are handled once in
     // the final packet queue, after pass and priority resolution.
-    pub(crate) fn silent_tag(&self, flow: &mut crate::flow::Flow, decision: Decision) {
-        if !self.tags.is_empty() && decision != Decision::Skip && !flow.protocol_switching &&
-                (self.noalert || decision == Decision::Silent ||
-                    decision.action(self.action) == Action::Pass && !self.explicit_alert) {
-            crate::tag::defer(flow, self, None);
-        }
+    pub(crate) fn silent_tag(&self, decision: Decision) -> bool {
+        !self.tags.is_empty() && decision != Decision::Skip &&
+            (self.noalert || decision == Decision::Silent ||
+                decision.action(self.action) == Action::Pass && !self.explicit_alert)
     }
 
     pub(crate) fn transaction_decision(&self, flow: &mut crate::flow::Flow, reverse: bool,
@@ -3061,8 +3059,8 @@ impl Rule {
         let decision = self.decide(Some((flow, reverse)), counts);
         if flow.protocol_switching && !self.tags.is_empty() && decision != Decision::Skip {
             crate::tag::defer(flow, self, Some(reverse));
-        } else {
-            self.silent_tag(flow, decision);
+        } else if self.silent_tag(decision) {
+            crate::tag::defer(flow, self, None);
         }
         if let Decision::Override(action) = decision { flow.app_alerts.rate(self.rank, tx, action); }
         decision

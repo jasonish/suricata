@@ -403,7 +403,6 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
             if !rule.dns_frame && rule.guess_dns_transaction() {
                 message.packet_alerts = message.packet_alerts.saturating_add(1);
             }
-            if !rule.tags.is_empty() { replay.tags.borrow_mut().install(rule, flow, &packet); }
             let action = flow.app_alerts.rate_action(rank, None).unwrap_or(rule.action);
             let drop = counts.ips && action == crate::rules::Action::Drop;
             if mixed && inspect_rules.defer_dns_alert(rank, drop, counts) {
@@ -418,7 +417,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
     }
     if transport == 1 && (stream_frame || requirements.frames) &&
             (!ready.is_empty() || crate::frames::closes(flow, &packet)) {
-        frames::deliver(flow, dir, kind, ready, hits, Some((&packet, wire, reassembled, replay)),
+        frames::deliver(flow, dir, kind, ready, hits, Some((&packet, wire, reassembled)),
             rules, inspect_rules, counts, output)?;
     }
     if replay.log_frames && frame_eligible {

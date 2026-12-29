@@ -445,7 +445,7 @@ pub trait Sink {
     fn firewall_decode_drop(&mut self, _: crate::firewall::LinkDrop<'_>) -> io::Result<()> { Ok(()) }
     fn decoder(&mut self, _: crate::decoder_events::Event<'_>) -> io::Result<()> { Ok(()) }
     fn tagged_flush(&mut self, _: &Flow, _: bool) -> io::Result<()> { Ok(()) }
-    fn tagged(&mut self, _: &Flow, _: &Packet, _: crate::decoder_events::Wire) -> io::Result<()> { Ok(()) }
+    fn tagged(&mut self, _: Option<&Flow>, _: &Packet, _: crate::decoder_events::Wire) -> io::Result<()> { Ok(()) }
     fn wire_anomaly(&mut self, flow: &Flow, wire: crate::decoder_events::Wire, reverse: bool, kind: &str, name: &str) -> io::Result<()> {
         self.packet_anomaly(flow, wire.number, reverse, kind, name)
     }
@@ -1696,7 +1696,8 @@ fn finish_filtered_alerts(output: &mut impl Sink, packet: &Packet, wire: crate::
 // Wire packets without a flow (including individual IP fragments) still
 // participate in packet inspection and contribute to the inline verdict.
 pub(crate) fn untracked(packet: &Packet, wire: crate::decoder_events::Wire, rules: crate::rules::Selection<'_>,
-                        scratch: &mut Vec<u64>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
+                        scratch: &mut Vec<u64>, tags: &mut crate::tag::Table,
+                        counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
     let mut drop = false;
     for (_, rule) in rules.untracked_candidates(packet, scratch) {
         if !rule.stream_events.empty() { continue }
@@ -1706,6 +1707,7 @@ pub(crate) fn untracked(packet: &Packet, wire: crate::decoder_events::Wire, rule
         let decision = rule.decide_untracked(packet, wire.time, counts);
         if decision == Decision::Skip { continue }
         let action = decision.action(rule.action);
+        if !rule.tags.is_empty() { tags.install(rule, None, packet); }
         if action == Action::Pass { break }
         let blocked = counts.ips && action == Action::Drop;
         drop |= blocked;
@@ -1713,6 +1715,9 @@ pub(crate) fn untracked(packet: &Packet, wire: crate::decoder_events::Wire, rule
         counts.alerts += 1;
         output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None, pre_flow: None, packet_vars: None, time: wire.time, blocked, dns: None, reassembled: false,
             frame: wire.frame, link: wire.link, packet, number: wire.number, rule, tracked: None })?;
+    }
+    if tags.charge(None, packet, wire.frame.len(), wire.time.timestamp()) {
+        output.tagged(None, packet, wire)?;
     }
     if drop { counts.rule_drops += 1; }
     Ok(drop)
@@ -2152,7 +2157,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         last_fragment = true;
                     } else {
                         let selected = all_rules.select(ip.context.tenant_id);
-                        blocked_frame |= untracked(&ip, wire, selected, &mut payload_candidates, &mut counts, output)?;
+                        blocked_frame |= untracked(&ip, wire, selected, &mut payload_candidates,
+                            &mut replay.tags.borrow_mut(), &mut counts, output)?;
                     }
                 }
                 // Extension diagnostics belong to the captured fragments,
@@ -2448,13 +2454,14 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             time, number: counts.packets, packet: &packet, tracked: None,
                             rule: None, first: true, tx: None, reason: None })?;
                     }
+                    let mut tags = replay.tags.borrow_mut();
                     blocked_frame |= if let Some(fw) = &control.firewall {
-                        match fw.pre_flow(&packet, &wire, reassembled, &mut counts, output, rules)? {
+                        match fw.pre_flow(&packet, &wire, reassembled, &mut counts, output, rules, &mut tags)? {
                             Some(blocked) => blocked,
-                            None => fw.untracked(&packet, &wire, reassembled, &mut counts, output, rules)?,
+                            None => fw.untracked(&packet, &wire, reassembled, &mut counts, output, rules, &mut tags)?,
                         }
                     } else {
-                        untracked(&packet, wire, selected, &mut payload_candidates, &mut counts, output)?
+                        untracked(&packet, wire, selected, &mut payload_candidates, &mut tags, &mut counts, output)?
                     };
                     continue
                 }
@@ -2467,7 +2474,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 _ => {}
             }
             if let Some(fw) = &control.firewall {
-                if let Some(blocked) = fw.pre_flow(&packet, &wire, reassembled, &mut counts, output, rules)? {
+                if let Some(blocked) = fw.pre_flow(&packet, &wire, reassembled, &mut counts, output,
+                        rules, &mut replay.tags.borrow_mut())? {
                     blocked_frame |= blocked;
                     // The worker publishes packet time only after the
                     // pre-flow hook. A drop preserves its previous clock.
@@ -4153,7 +4161,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 bypass |= rule.bypass;
                 if let Some((flow, _)) = &mut tracked {
                     rule.vars.apply(&mut flow.vars);
-                    rule.silent_tag(flow, decision);
+                    if rule.silent_tag(decision) { crate::tag::defer(flow, rule, None); }
+                } else if rule.silent_tag(decision) {
+                    replay.tags.borrow_mut().install(rule, None, &packet);
                 }
                 let action = match decision {
                     Decision::Override(action) => match &rate_filter {
@@ -4267,10 +4277,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             for QueuedAlert { rank: index, blocked, source } in alerts.items.drain(..) {
                 let rule = &rules[index];
                 if !rule.tags.is_empty() && !matches!(source, AlertSource::Silent | AlertSource::SilentRaw) {
-                    if let Some((flow, _)) = &tracked {
-                        tagged = true;
-                        replay.tags.borrow_mut().install(rule, flow, &packet);
-                    }
+                    tagged = true;
+                    replay.tags.borrow_mut().install(rule, tracked.as_ref().map(|(flow, _)| &**flow), &packet);
                 }
                 if source == AlertSource::Rendered { continue }
                 let protocol = rule.packet_protocol();
@@ -4366,13 +4374,17 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             if let Some((flow, _)) = &tracked {
                 if replay.tags.borrow_mut().check(flow, &packet, frame.len()) {
                     tagged = true;
-                    output.tagged(flow, &packet, wire)?;
+                    output.tagged(Some(flow), &packet, wire)?;
                 }
                 if !inner {
                     if let Some(log) = output.pcap_log() {
                         log.conditional(wire, flow, !alerted_before && flow.alerted, tagged, &mut counts)?;
                     }
                 }
+            } else if replay.tags.borrow_mut().charge(None, &packet, frame.len(), time.timestamp()) {
+                // Memcap policy can keep inspection active even though
+                // a flow allocation failed. Host tags still apply.
+                output.tagged(None, &packet, wire)?;
             }
             if bypass {
                 if let Some((flow, _)) = &mut tracked {
@@ -4563,14 +4575,16 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let mut ip = piece.packet(ignore_checksum);
             tunnels.apply(&mut ip.context, interface.map(|d| d.name.as_ref()), all_rules.routes.as_deref());
             let selected = all_rules.select(ip.context.tenant_id);
-            blocked_frame |= untracked(&ip, wire, selected, &mut payload_candidates, &mut counts, output)?;
+            blocked_frame |= untracked(&ip, wire, selected, &mut payload_candidates,
+                &mut replay.tags.borrow_mut(), &mut counts, output)?;
         }
         if inherited_drop {
             let parent = Packet::gre_header(wire.link, wire.frame).or_else(||
                 crate::fragment::Piece::parse(wire.link, wire.frame).ok().map(|p| p.packet(ignore_checksum)));
             if let Some(packet) = parent {
                 if let Some(fw) = control.firewall.as_ref().filter(|fw| fw.has_pre_flow && packet.proto == Protocol::Gre) {
-                    if fw.pre_flow(&packet, &wire, false, &mut counts, output, early_rules(packet.context))?.is_some() {
+                    if fw.pre_flow(&packet, &wire, false, &mut counts, output,
+                            early_rules(packet.context), &mut replay.tags.borrow_mut())?.is_some() {
                         output.complete_packet()?;
                         continue
                     }

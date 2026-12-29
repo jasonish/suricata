@@ -363,6 +363,7 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
     let waits = capture.waits_for_input();
     let mut pending = crate::verdict::Pending::default();
     let mut fragment_candidates = Vec::new();
+    let mut fragment_tags = crate::tag::Table::new(coordinator.usage.tags.clone());
     'capture: loop {
         // Fragments that do not complete a datagram have no worker job.
         // Return their verdict before another read or a shutdown barrier.
@@ -530,7 +531,8 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
                         policy.tunnels.apply(&mut ip.context, interface.as_ref().map(|d| d.name.as_ref()),
                             coordinator.rules.routes.as_deref());
                         let selected = coordinator.rules.select(ip.context.tenant_id);
-                        pending.blocked |= driver::untracked(&ip, wire, selected, &mut fragment_candidates, counts, output)?;
+                        pending.blocked |= driver::untracked(&ip, wire, selected, &mut fragment_candidates,
+                            &mut fragment_tags, counts, output)?;
                     }
                     let result = match piece.and_then(|piece| fragments.push(piece, time)) {
                         Ok(result) => result,

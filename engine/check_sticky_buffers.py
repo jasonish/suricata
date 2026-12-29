@@ -235,6 +235,10 @@ def replay(binary, root, proto, pcap, inline, extra=(), *, tagged=False):
         wire = [e for e in events if e["event_type"] != "flow" and e.get("pkt_src") != "stream (flow timeout)"]
     owners, alerts = {}, {}
     for key, group in groups.items():
+        if tagged and key is None:
+            assert all("flow_id" not in row and row["event_type"] != "flow" for row in group)
+            alerts[key] = group
+            continue
         flow, = (row for row in group if row["event_type"] == "flow")
         owners[key] = tuple(flow.get(k) for k in ("proto", "src_ip", "src_port", "dest_ip", "dest_port"))
         alerts[key] = [e for e in group if e["event_type"] != "flow"]

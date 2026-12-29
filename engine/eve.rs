@@ -2084,12 +2084,19 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         self.write_event(&mut event)
     }
 
-    fn tagged(&mut self, flow: &Flow, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire) -> io::Result<()> {
+    fn tagged(&mut self, flow: Option<&Flow>, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire) -> io::Result<()> {
         if !self.alerts || !self.tagged { return Ok(()) }
-        let mut event = flow.application("packet", Some(wire.number), None, false, self.compress_ipv6);
+        let mut event = if let Some(flow) = flow {
+            let mut event = flow.application("packet", Some(wire.number), None, false, self.compress_ipv6);
+            self.community(&mut event, flow);
+            event
+        } else {
+            let mut event = json!({"event_type":"packet", "pcap_cnt":wire.number, "pkt_src":"wire/pcap"});
+            if !packet.context.vlan().is_empty() { event["vlan"] = json!(packet.context.vlan()); }
+            event
+        };
         event["timestamp"] = json!(capture_time(wire.time, wire.ingress.timestamp_carry));
         packet_tuple(&mut event, packet, self.compress_ipv6);
-        self.community(&mut event, flow);
         packet_info(&mut event, wire.link, wire.frame);
         self.write_event(&mut event)
     }

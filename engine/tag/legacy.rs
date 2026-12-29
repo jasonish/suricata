@@ -26,7 +26,7 @@ fn inspect(signatures: &[&str], session: bool, repeat: bool, seconds: i64, expec
         for rule in &rules {
             if rule.matches(&packet, Some((&flow, src == 1)), None) {
                 sids.push(rule.sid);
-                table.install(rule, &flow, &packet);
+                table.install(rule, Some(&flow), &packet);
             }
         }
         let alerts: &[u32] = if !matched { &[] } else if session { &[1] } else { &[1, 2] };

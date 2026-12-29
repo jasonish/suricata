@@ -112,16 +112,19 @@ impl Table {
     // A host tag is visible to other workers only once its triggering
     // packet has been charged. Collect directives locally until the end
     // of packet inspection, outside any logger or rule callback.
-    pub fn install(&mut self, rule: &Rule, flow: &Flow, packet: &crate::decode::Packet) {
+    pub fn install(&mut self, rule: &Rule, flow: Option<&Flow>, packet: &crate::decode::Packet) {
         for &tag in &rule.tags { self.stage(tag, (rule.gid, rule.sid), flow, packet); }
     }
 
-    fn stage(&mut self, tag: Tag, id: (u32, u32), flow: &Flow, packet: &crate::decode::Packet) {
+    fn stage(&mut self, tag: Tag, id: (u32, u32), flow: Option<&Flow>, packet: &crate::decode::Packet) {
         let key = match tag.source {
-            None => Scope::Session(flow.id),
+            None => {
+                let Some(flow) = flow else { return };
+                Scope::Session(flow.id)
+            }
             Some(src) => Scope::Host(if src { packet.src } else { packet.dst }),
         };
-        self.pending.push(Pending { tag, key: (flow.context.tenant_id, key), id });
+        self.pending.push(Pending { tag, key: (packet.context.tenant_id, key), id });
     }
 
     pub(crate) fn deferred(&mut self, flow: &mut Flow, packet: &crate::decode::Packet,
@@ -130,7 +133,7 @@ impl Table {
         let before = deferred.len();
         deferred.retain(|entry| {
             if entry.direction != direction { return true }
-            self.stage(entry.tag, entry.id, flow, packet);
+            self.stage(entry.tag, entry.id, Some(flow), packet);
             false
         });
         flow.pending_tags = deferred;
@@ -146,10 +149,15 @@ impl Table {
     }
 
     pub fn check(&mut self, flow: &Flow, packet: &crate::decode::Packet, bytes: usize) -> bool {
+        self.charge(Some(flow.id), packet, bytes, flow.end.timestamp())
+    }
+
+    pub(crate) fn charge(&mut self, session: Option<u64>, packet: &crate::decode::Packet,
+                         bytes: usize, now: i64) -> bool {
         if self.pending.is_empty() && !self.shared.populated.load(Ordering::Acquire) { return false }
         let mut entries = self.shared.entries.lock().unwrap();
-        entries.install(self.pending.drain(..), flow.end.timestamp());
-        let emit = entries.check(flow, packet, bytes);
+        entries.install(self.pending.drain(..), now);
+        let emit = entries.check(session, packet, bytes, now);
         self.shared.populated.store(!entries.active.is_empty(), Ordering::Release);
         emit
     }
@@ -172,9 +180,8 @@ impl Entries {
         }
     }
 
-    fn check(&mut self, flow: &Flow, packet: &crate::decode::Packet, bytes: usize) -> bool {
+    fn check(&mut self, session: Option<u64>, packet: &crate::decode::Packet, bytes: usize, now: i64) -> bool {
         if self.active.is_empty() { return false }
-        let now = flow.end.timestamp();
         if now >= self.sweep {
             self.active.retain(|_, entries| {
                 entries.retain(|e| now.saturating_sub(e.last) <= 600);
@@ -183,11 +190,11 @@ impl Entries {
             self.sweep = now.saturating_add(60);
         }
         let mut emit = false;
-        let keys = [Scope::Session(flow.id), Scope::Host(packet.src), Scope::Host(packet.dst)];
+        let hosts = [Scope::Host(packet.src), Scope::Host(packet.dst)];
         // The source and destination host lookups each charge their
         // tags, even when both addresses resolve to the same host.
-        for key in &keys {
-            let key = (flow.context.tenant_id, *key);
+        for scope in session.map(Scope::Session).into_iter().chain(hosts) {
+            let key = (packet.context.tenant_id, scope);
             if let Some(entries) = self.active.get_mut(&key) {
                 entries.retain_mut(|entry| {
                     // Charge the triggering packet without logging it again.
@@ -217,7 +224,7 @@ mod tests {
         let packet = flow.endpoint_packet(false);
         let rule = Rule::parse("alert tcp any any -> any any (tag:host,4,packets,src; sid:1;)").unwrap();
         let mut table = Table::default();
-        table.install(&rule, &flow, &packet);
+        table.install(&rule, Some(&flow), &packet);
         assert!(table.check(&flow, &packet, 40));
         assert!(table.check(&flow, &packet, 40));
         assert!(!table.check(&flow, &packet, 40));
