@@ -35,7 +35,7 @@ pub(crate) struct Probes {
     enip: Option<crate::enip::Settings>,
     nfs: Option<crate::nfs::Registration>,
     tftp: Probe,
-    dhcp: bool,
+    dhcp: Probe,
     krb: Probe,
     ldap: crate::ldap::Settings,
     pub datagram: Registration,
@@ -56,7 +56,7 @@ impl Probes {
             enip: policy.enip[0].clone(),
             nfs: policy.nfs[0].clone(),
             tftp: policy.tftp.clone(),
-            dhcp: policy.dhcp,
+            dhcp: policy.dhcp.clone(),
             krb: policy.krb[0].clone(),
             ldap: policy.ldap.clone(),
             datagram: policy.datagram.clone(),
@@ -71,8 +71,7 @@ impl Probes {
         if self.datagram.dht(data) { return Choice::Datagram(Protocol::Dht) }
         if self.sip && patterns::sip_datagram(data, reverse) { return Choice::Sip }
 
-        let dhcp = self.dhcp && packet.ports.iter().any(|p| matches!(p, 67 | 68));
-        if !dhcp && !self.ports.possible(flow.ports) { return Choice::Unknown }
+        if !self.ports.possible(flow.ports) { return Choice::Unknown }
         let dns = |p: &Probe| p.accepts_midstream(flow, self.pickup) &&
             crate::dns::probe::probe(data, data.len()).0;
         if dns(&self.dns) {
@@ -90,7 +89,7 @@ impl Probes {
             Choice::Ike
         } else if self.krb.accepts(flow) && crate::krb::probe(data, false) {
             Choice::Krb
-        } else if dhcp && data.len() >= 232 && crate::dhcp::parser::parse_header(data).is_ok() {
+        } else if self.dhcp.accepts_midstream(flow, self.pickup) && crate::dhcp::probe(data) {
             Choice::Dhcp
         } else if self.datagram.snmp.accepts(flow) && crate::datagram::probe_snmp(data) {
             Choice::Datagram(Protocol::Snmp)

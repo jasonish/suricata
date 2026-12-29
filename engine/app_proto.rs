@@ -31,7 +31,7 @@ impl UdpPorts {
         let mut ports = crate::header::PortMask::new();
         let probes = [&policy.dns[0], &policy.llmnr[0], &policy.mdns,
             &policy.datagram.ntp, &policy.datagram.snmp, &policy.ldap.ports[0],
-            &policy.ike, &policy.krb[0], &policy.tftp, &policy.quic.probe];
+            &policy.ike, &policy.krb[0], &policy.tftp, &policy.dhcp, &policy.quic.probe];
         for probe in probes.into_iter().chain(policy.nfs[0].as_ref().map(|n| &n.ports))
                 .chain(policy.enip[0].as_ref().map(|e| &e.ports)) {
             for endpoint in probe.destination.iter().chain(&probe.source) {
@@ -1094,11 +1094,15 @@ mod tests {
         let mut config = std::collections::BTreeMap::new();
         let load = |cfg: &_| UdpPorts::new(&crate::flow::Policy::from_config(cfg).unwrap());
         let default = load(&config);
-        for port in [53, 69, 80, 88, 123, 161, 162, 389, 443, 500, 3268, 5353, 5355] {
+        for port in [53, 67, 68, 69, 80, 88, 123, 161, 162, 389, 443, 500, 3268, 5353, 5355] {
             assert!(default.possible([port, 45000]));
             assert!(default.possible([45000, port]));
         }
         assert!(!default.possible([45000, 45001]));
+        config.insert("app-layer.protocols.dhcp.detection-ports.dp".into(), "19007".into());
+        let dhcp = load(&config);
+        assert!(dhcp.possible([45000, 19007]));
+        assert!(!dhcp.possible([67, 68]));
         config.insert("app-layer.protocols.dns.udp.detection-ports.toserver".into(), "[63:65,65535]".into());
         config.insert("app-layer.protocols.dns.udp.detection-ports.toclient".into(), "45001".into());
         let changed = load(&config);

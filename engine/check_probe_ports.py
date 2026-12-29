@@ -160,6 +160,55 @@ def check_snmp(reference, rust, root, totals):
     return len(options) * 2
 
 
+def dhcp_exchange(path):
+    # DHCPDISCOVER and DHCPOFFER over raw IPv4 for offline replay.
+    packets = []
+    client, server = (0xc0000201, 19000), (0xc0000202, 19001)
+    for i, (src, dst) in enumerate(((client, server), (server, client)), 1):
+        body = bytearray(240)
+        struct.pack_into(">4BI", body, 0, i, 1, 6, 0, 12345)
+        body[28:34] = b"\x02\x00\x00\x00\x00\x01"
+        if i == 2:
+            struct.pack_into(">II", body, 16, 0xc0000203, server[0])
+        body[236:] = b"\x63\x82\x53\x63\x35\x01" + bytes([i, 255])
+        ip = struct.pack(">BBHHHBBHII", 0x45, 0, 28 + len(body), i, 0, 64, 17, 0, src[0], dst[0])
+        packet = ip + struct.pack(">HHHH", src[1], dst[1], 8 + len(body), 0) + body
+        packets.append(struct.pack(">IIII", 100, i, len(packet), len(packet)) + packet)
+    header = struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101)
+    path.write_bytes(header + b"".join(packets))
+
+
+def check_dhcp(reference, rust, root, totals):
+    # The stock fixtures start in opposite directions. Replace both
+    # default ports on the synthetic exchange and log both messages.
+    dhcp_exchange(root / "input.pcap")
+    pairs = records = 0
+    for case in ("dhcp-pad-leasetime", "dhcp-eve-extended", "dhcp-eve-extended-option-60", None):
+        if case:
+            first, second = 67, 68
+            config = CONFIG.replace("types: [", "types: [dhcp,")
+        else:
+            first, second = 19001, 19000
+            config = CONFIG.split("      types: ")[0] + (
+                "      types:\n        - dhcp: {extended: yes}\n        - flow\n        - stats\n")
+        (root / "check.yaml").write_text(config)
+        ports = f"[{min(first, second)},{max(first, second)}]"
+        span = "[66:68]" if case else "[19000:19001]"
+        options = ({}, {"dp": ports}, {"dp": str(first)}, {"dp": str(second)}, {"dp": "19002"},
+                   {"sp": str(first)}, {"sp": str(second)}, {"sp": ports},
+                   {"local.dp": str(first)}, {"local.dp": str(second)},
+                   {"local.dp": str(first), "dp": "19002"}, {"toserver": span}, {"toclient": span})
+        for i, mode, pickup in product(range(len(options)), ("yes", "detection-only"), ("yes", "no")):
+            args = arguments("dhcp", "udp", {"enabled": mode, **options[i]}, pickup, False)
+            name = f"ports-{case or 'dhcp-custom'}-{i}-{mode}-{pickup}"
+            counts, _ = compare_replay(reference, rust, root, name, args, case)
+            totals.update(counts)
+            records += sum(counts.values())
+            pairs += 1
+    assert (pairs, records) == (208, 280), (pairs, records)
+    return pairs
+
+
 def check_shared_udp(reference, rust, root, totals):
     # A configured port can have multiple parsers. Exercise source
     # and destination registrations, including detection-only probes.
@@ -231,6 +280,7 @@ def check(reference, rust):
         (root / "test.rules").touch()
         pairs += check_snmp(reference, rust, root, totals)
         pairs += check_shared_udp(reference, rust, root, totals)
+        pairs += check_dhcp(reference, rust, root, totals)
         pairs += check_prefixes(reference, rust, root, totals)
         for app in DEFAULTS:
             for transport in TRANSPORTS.get(app, ("tcp", "udp")):

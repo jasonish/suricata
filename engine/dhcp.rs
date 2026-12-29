@@ -141,6 +141,10 @@ pub(crate) struct Event<'a> {
     pub rule: Option<&'a Rule>,
 }
 
+pub(crate) fn probe(data: &[u8]) -> bool {
+    data.len() >= 232 && parser::parse_header(data).is_ok()
+}
+
 pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket,
                      detect_only: &crate::app_proto::DetectionOnly, mut rules: crate::driver::PacketRules<'_>,
                      counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {
