@@ -479,6 +479,14 @@ where
         Err(help) => return report(help.print().map_err(Into::into)),
     };
     let mut args = Cli::from_arg_matches(&matches)?;
+    if standalone && args.verbosity > 4 {
+        // The command parser uses the environment logger, including
+        // for early exits such as -V. YAML destinations start later.
+        let mut early = std::collections::BTreeMap::new();
+        logging::configure(&mut early, 0, true)?;
+        config::diagnostic(&early, "Notice: suricata: extraneous verbose option(s) ignored")?;
+        args.verbosity = 4;
+    }
     // The final run mode is selected in a fixed order, independently
     // of the order of the command-line options.
     if args.engine_analysis { args.test = false; }

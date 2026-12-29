@@ -427,7 +427,7 @@ pub(crate) fn settings(values: IndexMap<String, Option<String>>) -> BTreeMap<Str
         }
         // Preserve missing or YAML sequence values for startup validation.
         if key == "action-order" || key.starts_with("action-order.") || key == "reputation-files" ||
-                key == "threading.detect-thread-ratio" ||
+                key == "threading.detect-thread-ratio" || key == "logging.outputs" ||
                 (key.starts_with("threading.cpu-affinity.") && key.ends_with(".cpu")) ||
                 key == "flow.rate-tracking" || key == "app-layer.protocols.tls.no-reassemble" ||
                 matches!(key.as_str(), "app-layer.protocols.smtp.mime" |
@@ -475,6 +475,7 @@ pub fn startup(config: &mut BTreeMap<String, String>, verbosity: u8, smtp_tracke
     if verbosity > 0 {
         let level = match verbosity { 1 => "Info", 2 => "Perf", 3 => "Config", _ => "Debug" };
         if verbosity > 4 {
+            // Embedded callers first have a logger after loading YAML.
             diagnostic(config, "Notice: suricata: extraneous verbose option(s) ignored")?;
         }
         diagnostic(config, &format!("Info: suricata: Running with verbose level {level}"))?;

@@ -138,9 +138,12 @@ pub(crate) fn configure(config: &mut Config, verbosity: u8, default_output: bool
 
 fn resolve(config: &mut Config, verbosity: u8, default_output: bool,
     env: impl Fn(&str) -> Option<String>) -> Result<()> {
-    let configured = config.keys().any(|k| k.starts_with("logging.outputs."));
+    // SCLogLoadConfig leaves the bootstrap logger intact if the
+    // outputs node is absent. An empty sequence still reinitializes it.
+    let configured = config.contains_key("logging.outputs") ||
+        config.keys().any(|k| k.starts_with("logging.outputs."));
     if !configured && !default_output { return Ok(()) }
-    let minimum = if verbosity == 0 { 0 } else { NOTICE + usize::from(verbosity.min(4)) };
+    let minimum = if !configured || verbosity == 0 { 0 } else { NOTICE + usize::from(verbosity.min(4)) };
     let global = if configured {
         config.get("logging.default-log-level").map(|s|
             level(s).with_context(|| format!("Invalid default log level: {s}"))).transpose()?.unwrap_or(NOTICE)
@@ -152,7 +155,11 @@ fn resolve(config: &mut Config, verbosity: u8, default_output: bool,
     if let Some(expr) = &filter { pattern(expr)?; }
     let override_format = env("SC_LOG_FORMAT");
     if default_output && outputs(config).next().is_none() {
-        let kind = env("SC_LOG_OP_IFACE").unwrap_or_default().to_ascii_lowercase();
+        let interface = env("SC_LOG_OP_IFACE");
+        if configured && interface.is_none() {
+            println!(r#"Warning: Output_interface not supplied by user.  Falling back on default_output_interface "Console""#);
+        }
+        let kind = interface.unwrap_or_default().to_ascii_lowercase();
         let index = (0..).find(|i| !config.contains_key(&format!("logging.outputs.{i}"))).unwrap();
         let key = format!("logging.outputs.{index}");
         match kind.as_str() {
@@ -188,11 +195,12 @@ fn resolve(config: &mut Config, verbosity: u8, default_output: bool,
         if kind == "file" {
             ensure!(config.contains_key(&format!("{prefix}.filename")), "Logging to file requires a filename");
         }
+        let default_format = config.get("logging.default-log-format").filter(|_| configured);
         let format = match kind {
             "file" if configured => format.map_or(FILE_FORMAT, String::as_str),
-            "console" => override_format.as_ref().or(format).or_else(|| config.get("logging.default-log-format"))
+            "console" => override_format.as_ref().or(format).or(default_format)
                 .map_or(CONSOLE_FORMAT, String::as_str),
-            _ => format.or(override_format.as_ref()).or_else(|| config.get("logging.default-log-format"))
+            _ => format.or(override_format.as_ref()).or(default_format)
                 .map_or(CONSOLE_FORMAT, String::as_str),
         };
         settings.push((key, format.to_owned()));

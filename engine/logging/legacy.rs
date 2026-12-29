@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn bootstrap_and_empty_outputs() {
+    let mut cfg = crate::config::from_yaml(r#"
+    logging:
+      default-log-format: "test %M"
+    "#);
+    resolve(&mut cfg, 3, true, |_| None).unwrap();
+    assert_eq!(cfg["logging.outputs.0.console.level"], "Info");
+    assert_eq!(cfg["logging.outputs.0.console.format"], CONSOLE_FORMAT);
+
+    let mut cfg = crate::config::from_yaml(r#"
+    logging:
+      default-log-format: "test %M"
+      outputs: []
+    "#);
+    resolve(&mut cfg, 3, true, |_| None).unwrap();
+    assert_eq!(cfg["logging.outputs.0.console.level"], "Config");
+    assert_eq!(cfg["logging.outputs.0.console.format"], "test %M");
+}
+
+#[test]
 fn defaults_and_environment() {
     let mut cfg = Config::new();
     resolve(&mut cfg, 0, true, |_| None).unwrap();

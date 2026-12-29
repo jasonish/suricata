@@ -2609,6 +2609,10 @@ A covered final IPv6 fragment cannot close an incomplete queue.
 
 ### Engine log destinations and application buffers
 
+With no logging.outputs node the initial environment logger stays
+active. An empty list applies the configured verbosity, level, filter
+and format to the fallback destination. A fifth -v prints a single
+notice through the initial logger before configuration is read.
 SC_LOG_LEVEL and SC_LOG_FORMAT can replace the console defaults. Explicit
 file outputs retain their format and verbosity ceiling. SC_LOG_OP_IFACE,
 SC_LOG_FILE and SC_LOG_FACILITY apply to environment destinations.
