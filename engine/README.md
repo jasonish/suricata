@@ -590,8 +590,11 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   multi-detect.loaders accepts 1 through 1,024 and defaults to four.
   Startup reads each YAML in order. Active DL queues compile signatures
   concurrently, assigning tenants round-robin. Reloads reuse the loader
-  number. The Rust engine starts threads only for nonempty queues and
-  joins them after each batch. Within a batch, a dataset user waits for
+  number. Delayed detection and the control socket share a loader pool
+  started before security.limit-noproc takes effect. The pool persists
+  until shutdown. With neither feature active, only nonempty queues
+  start threads and those threads exit after the initial batch.
+  Within a batch, a dataset user waits for
   preceding declarations before resolving a name. The coordinator
   publishes the new groups together after every load succeeds.
   A control socket can supply mappings later. See check_tenant_startup.py

@@ -28,6 +28,8 @@ def main():
     out = Path(tempfile.mkdtemp(prefix="live.", dir="target")).resolve()
     print(out, flush=True)
     binary = Path(os.environ.get("SURICATA_BIN_DIR", "target/debug")) / "suricata"
+    for i, program in enumerate([binary, *map(Path, sys.argv[1:])]):
+        delayed_tenants(program, out / f"tenant-{i}")
     modes = {"pcap": ["--pcap=lo"], "packet": ["--af-packet=lo"],
              "yaml": ["--af-packet"], "auto": ["-i", "lo"], "pcap-ip": ["--pcap=127.0.0.1"]}
     ipv6 = Path("/proc/net/if_inet6")
@@ -50,6 +52,42 @@ def main():
         if len(sys.argv) > 1:
             expected = check(Path(sys.argv[1]), out / f"delayed-{mode}-reference", True, flags, mode, delayed=True)
             assert notice == expected, (mode, notice, expected)
+
+
+def delayed_tenants(binary, out):
+    """Activation also needs tenant loaders when the command socket is off."""
+    from check_tenants import prepare
+
+    out.mkdir()
+    config = prepare(out, "vlan")
+    settings = config.read_text().replace("  loaders: 1", "  loaders: 2\n  default: yes")
+    config.write_text(settings + """        - stats
+stats: {enabled: yes}
+detect: {delayed-detect: yes}
+security: {limit-noproc: yes}
+unix-command: {enabled: no}
+""")
+    log = out / "log"
+    eve = out / "eve.json"
+    args = [binary, "-c", config, "-l", out, "--pcap=lo", "--runmode", "single",
+            "--init-errors-fatal", "-k", "none", "udp", "dst", "port", "42551"]
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock, log.open("w") as stderr:
+        sock.bind(("127.0.0.1", 42551))
+        proc = subprocess.Popen(args, stdout=stderr, stderr=stderr)
+        try:
+            wait_for(proc, log, "Signature(s) loaded, Detect thread(s) activated.")
+            sock.sendto(b"test", sock.getsockname())
+            wait_for(proc, eve, '"signature_id":10')
+            proc.terminate()
+            assert proc.wait(timeout=5) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    events = list(map(json.loads, eve.read_text().splitlines()))
+    engines = events[-1]["stats"]["detect"]["engines"]
+    assert sorted((item["id"], item["rules_loaded"]) for item in engines) == [(0, 1), (1, 1), (3, 1)], engines
+    print(binary, "delayed tenants with limit-noproc and no socket verified", flush=True)
 
 
 def check(binary, out, reference, flags, runmode, delayed=False):

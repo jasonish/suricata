@@ -14,6 +14,7 @@ mod rpc;
 mod pcre;
 mod catalog;
 mod tenants;
+pub(crate) use tenants::RuntimeLoaders;
 pub(crate) use catalog::Catalog;
 pub(crate) mod dataset;
 pub(crate) mod analysis;

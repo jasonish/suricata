@@ -14,7 +14,10 @@ from control_replay import active, with_traffic
 def check(binary, root, selector, mode, loaders):
     config = prepare(root, selector).read_text() + "unix-command:\n  enabled: yes\n"
     if loaders > 1:
-        config = config.replace("loaders: 1", f"loaders: {loaders}") + """logging:
+        # Commands arrive after the process has disabled new threads.
+        config = config.replace("loaders: 1", f"loaders: {loaders}") + """security:
+  limit-noproc: yes
+logging:
   default-log-level: config
   outputs:
     - file:

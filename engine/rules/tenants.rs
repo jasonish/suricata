@@ -62,9 +62,99 @@ impl Drop for Job {
     }
 }
 
+fn queues(tenants: Vec<(usize, u32, Config)>) -> BTreeMap<usize, Vec<Job>> {
+    let ready: Arc<[_]> = (0..tenants.len()).map(|_| OnceLock::new()).collect();
+    let positions = Arc::new(tenants.iter().enumerate().map(|(i, (_, id, _))| (*id, i)).collect());
+    let mut queues = BTreeMap::<usize, Vec<Job>>::new();
+    for (index, (slot, id, vars)) in tenants.into_iter().enumerate() {
+        let earlier = Earlier { ready: ready.clone(), positions: Arc::clone(&positions), index };
+        queues.entry(slot).or_default().push(Job { id, vars, earlier });
+    }
+    queues
+}
+
+// A control command can arrive after security.limit-noproc has taken
+// effect. Create the configured DL threads during startup, while thread
+// creation is still allowed. A request owns its inputs until all loaders
+// finish, including the active dataset registries and keyword modules.
+mod runtime {
+    use super::*;
+    use std::sync::mpsc;
+
+    struct Batch {
+        jobs: Vec<Job>,
+        fatal: bool,
+        strict_thresholds: bool,
+        active: Arc<[Report]>,
+        previous: Option<Arc<Compiled>>,
+        reply: mpsc::Sender<(usize, Result<Group>)>,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct RuntimeLoaders {
+        queues: Vec<mpsc::Sender<Batch>>,
+        threads: Vec<std::thread::JoinHandle<()>>,
+    }
+
+    impl RuntimeLoaders {
+        pub(crate) fn new(count: usize, strict: Option<&str>, firewall: bool,
+                          keywords: &crate::keywords::Extensions) -> Result<Self> {
+            let mut pool = Self::default();
+            for slot in 0..count {
+                let (tx, rx) = mpsc::channel::<Batch>();
+                let modules = crate::logging::modules();
+                let strict = strict.map(str::to_owned);
+                let keywords = keywords.clone();
+                let thread = std::thread::Builder::new().name(format!("DL#{:02}", slot + 1));
+                pool.threads.push(thread.spawn(move || modules.scope(|| {
+                    for batch in rx {
+                        let loader = Loader { analysis: None, firewall, strict: strict.as_deref(),
+                            fatal: batch.fatal, strict_thresholds: batch.strict_thresholds,
+                            config_test: false, keywords: &keywords };
+                        for job in batch.jobs {
+                            let index = job.earlier.index;
+                            let group = job.run(&loader, slot, &batch.active, batch.previous.as_deref());
+                            let _ = batch.reply.send((index, group));
+                        }
+                    }
+                }))?);
+                pool.queues.push(tx);
+            }
+            Ok(pool)
+        }
+
+        pub(crate) fn batch(&self, tenants: Vec<(usize, u32, Config)>, active: &Arc<[Report]>,
+                            previous: Option<&Arc<Compiled>>, fatal: bool, strict_thresholds: bool) -> Result<Vec<Group>> {
+            if tenants.is_empty() { return Ok(Vec::new()) }
+            let count = tenants.len();
+            let (tx, rx) = mpsc::channel();
+            for (slot, jobs) in queues(tenants) {
+                let queue = self.queues.get(slot).ok_or_else(|| anyhow::anyhow!("invalid loader slot"))?;
+                queue.send(Batch { jobs, fatal, strict_thresholds, active: active.clone(),
+                    previous: previous.cloned(), reply: tx.clone() })
+                    .map_err(|_| anyhow::anyhow!("detect loader stopped"))?;
+            }
+            drop(tx);
+            let mut results: Vec<_> = rx.into_iter().collect();
+            anyhow::ensure!(results.len() == count, "detect loader stopped before completing batch");
+            results.sort_unstable_by_key(|(index, _)| *index);
+            results.into_iter().map(|(_, group)| group).collect()
+        }
+    }
+
+    impl Drop for RuntimeLoaders {
+        fn drop(&mut self) {
+            self.queues.clear();
+            for thread in self.threads.drain(..) { let _ = thread.join(); }
+        }
+    }
+}
+
+pub(crate) use runtime::RuntimeLoaders;
+
 impl Loader<'_> {
     pub(crate) fn initial(&self, config: &Config, files: &[(u32, PathBuf)], loaders: usize,
-                          active: &[Report]) -> Result<Vec<Group>> {
+                          active: &[Report], runtime: Option<&RuntimeLoaders>) -> Result<Vec<Group>> {
         let mut tenants = Vec::new();
         for (id, path) in files {
             if let Some(vars) = crate::tunnels::initial_config(config, *id, path, self.fatal)? {
@@ -72,19 +162,16 @@ impl Loader<'_> {
                 tenants.push((tenants.len() % loaders, *id, vars));
             }
         }
+        if let Some(pool) = runtime {
+            return pool.batch(tenants, &Arc::from(active), None, self.fatal, self.strict_thresholds)
+        }
         self.batch(tenants, active, None)
     }
 
     pub(crate) fn batch(&self, tenants: Vec<(usize, u32, Config)>, active: &[Report],
                         previous: Option<&Compiled>) -> Result<Vec<Group>> {
         if tenants.is_empty() { return Ok(Vec::new()) }
-        let ready: Arc<[_]> = (0..tenants.len()).map(|_| OnceLock::new()).collect();
-        let positions = Arc::new(tenants.iter().enumerate().map(|(i, (_, id, _))| (*id, i)).collect());
-        let mut queues = BTreeMap::<usize, Vec<Job>>::new();
-        for (index, (slot, id, vars)) in tenants.into_iter().enumerate() {
-            let earlier = Earlier { ready: ready.clone(), positions: Arc::clone(&positions), index };
-            queues.entry(slot).or_default().push(Job { id, vars, earlier });
-        }
+        let queues = queues(tenants);
         std::thread::scope(|scope| {
             let mut threads = Vec::new();
             for (i, jobs) in queues {

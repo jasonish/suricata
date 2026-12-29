@@ -813,6 +813,15 @@ where
     policy.tunnels = routes;
     keywords::check_strict(&config, args.strict_rule_keywords.as_deref(), &packet_keywords)?;
     let analysis_files = args.engine_analysis.then(|| rules::analysis::Files::open(&config)).transpose()?;
+    // Delayed detection can need tenant loaders after the process limit
+    // has been applied, even when there is no command socket.
+    #[cfg(unix)]
+    let command_socket = original.is_some();
+    #[cfg(not(unix))]
+    let command_socket = false;
+    let tenant_pool = (loaders != 0 && !analysis && (delayed || command_socket)).then(||
+        rules::RuntimeLoaders::new(loaders, args.strict_rule_keywords.as_deref(), firewall_enabled,
+            &packet_keywords).map(std::sync::Arc::new)).transpose()?;
     let load_rules = |reload: bool, active: &[rules::Report]| -> Result<(Vec<rules::Rule>, Vec<rules::Report>)> {
         // -T sets engine.init-failure-fatal at its position on the command
         // line. Reload must still retain the previous generation on error.
@@ -844,7 +853,7 @@ where
         if load_regular && !reload {
             reports[0].stub = !tunnels::use_default(&config);
             let mut groups = std::collections::BTreeMap::new();
-            for (group, report) in loader.initial(&config, &initial_tenants, loaders, &reports)? {
+            for (group, report) in loader.initial(&config, &initial_tenants, loaders, &reports, tenant_pool.as_deref())? {
                 groups.insert(report.id, group);
                 reports.push(report);
             }
@@ -965,7 +974,7 @@ where
         let name = get("unix-command.filename");
         let mode = if queued { "UNIX_SOCKET" } else if args.capture_plugin.is_some() { "PLUGIN" } else if args.erf_in.is_some() { "ERF_FILE" } else if args.read.is_some() { "PCAP_FILE" } else if queue.is_some() { "NFQ" } else if xdp { "AF_XDP_DEV" } else if packet_backend { "AF_PACKET_DEV" } else { "PCAP_DEV" };
         let bind = socket::path(name).and_then(|path| {
-            let tenants = socket::Tenants::new(&config, &policy.tunnels, args.strict_rule_keywords.as_deref())?;
+            let tenants = socket::Tenants::new(&config, &policy.tunnels, tenant_pool.clone())?;
             socket::Server::bind(&path, original, mode, match queue {
                 Some(ids) => ids.iter().map(|id| format!("NFQ#{id}")).collect(),
                 None => devices.iter().map(|d| d.name.to_owned()).collect(),
