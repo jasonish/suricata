@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `9aa900a133` (v3667) builds without the retired C engine,
+The clean distribution at `203c0124f8` (v3680) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,273 tests ran, including
-4,487 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,276 tests ran, including
+4,490 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 191,784 Rust lines, 241 C and header lines and
+The source audit counted 191,903 Rust lines, 241 C and header lines and
 57 C test lines, or 99.84% Rust. This count excludes dependencies.
-See `target/clean3667.log`, `target/release3667.log` and `target/embed3667.log`
+See `target/clean3680.log`, `target/release3680.log` and `target/embed3680.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -160,38 +160,40 @@ done
   anomaly settings and DNS and DoH2 directions, answer formats and
   question filters, including suppressed output and invalid values.
 - The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.
-  Rust `survey.01bcee93` (`613fcf4206`, v3642) passed 3,375 and skipped 96.
+  Rust `survey.almldh9m` (`b22dd8a9a0`, v3674) passed 3,375 and skipped 96.
   Neither had failures among 3,471 tests. The 11 extra skips follow
   the LIBNET feature probe. Keep the survey output for per-test reasons.
 - `audit_records.py` compares parsed events, generated ID ownership,
   parent links, event multiplicity and emitter order per flow. It ignores
   JSON key order and interleaving of unrelated flows. Across 3,375 common
-  cases, 1,263,910 reference and 1,263,911 Rust records produced 160
+  cases, 1,263,910 reference and 1,263,911 Rust records produced 166
   strict flags. `audit_variation.py` retains those flags. Its separate
   projection accounts for generated paths, unordered IKE payload names,
   selected engine diagnostics, verified build stamps and synthetic clocks.
-  Of the 58 remaining cases, 34 had flow retirement reason differences
-  and five had HTTP timestamp differences. See `target/varstock3642.json`.
-  In `target/pooled3642.json`, 21 cases matched the complete projected
+  Of the 58 remaining cases, 33 had flow retirement reason differences
+  and five had HTTP timestamp differences. See `target/varstock3674.json`.
+  In `target/pooled3674.json`, 21 cases matched the complete projected
   record set and application counters of at least one additional C
-  replay. The other 37 remain open, including 17 with field distributions
-  absent from all sampled C outcomes. There were 18 to 38 C
+  replay. The other 37 remain open, including 20 with field distributions
+  absent from all sampled C outcomes. There were 4 to 44 C
   repeats per case. Keep the [worker clock and NFS comparisons](CI.md#worker-clocks-and-reassembly)
   separate from those strict and projected counts.
-- `target/statsstock3642.json` compares 2,400 final statistics trees.
-  There were 2,245 differing pairs across 34 fields, including reload
+- `target/statsstock3674.json` compares 2,400 final statistics trees.
+  There were 2,250 differing pairs across 35 fields, including reload
   times, scheduling and allocation counters. The application audit in
-  `target/auditstock3642.json` flagged five of 2,399 logs on one SIP
-  capture. Empty FTP data flows can be counted or omitted depending
-  on when the control flow retires. All five counter results recurred
-  in C repeats. Four cases differed in delivery, including a file
-  metadata difference in `subslice-01`.
-- In `target/changes3642.json`, 3,315 cases matched the fixed C run on
-  both v3635 and v3642. Two regained a match and one lost a match.
-  Only the relative order across linked FTP flows changed in that
-  case. Five other C runs reproduced it. Of the 57 pairs that differed
-  on both builds, 40 changed between the builds. Keep all pass, skip
-  and fail results separate from event differences.
+  `target/auditstock3674.json` flagged eight of 2,399 logs. Seven were
+  SIP cases where empty FTP data flows may outlive the control flow.
+  C repeats reproduced their application counters. The eighth was a
+  one-sided SMB flow with detection disabled. See the fix below.
+  Six cases differed in delivery including `subslice-01` file metadata.
+- In `target/changes3674.json`, 3,311 cases matched the fixed C run
+  in both v3667 and v3674. Five regained a match and three lost one.
+  Of the 56 pairs that differed in both builds, 38 changed. Additional
+  C runs reproduced the new result for distinct destination ports
+  (11 of 18) and NFS zero-count reads (two of eight). The third loss
+  persisted under single mode. It was a real counter regression in
+  `bug-8629-async-oneside` and was corrected in `be38740d19`.
+  Keep all pass, skip and fail results separate from event differences.
 
 ## Installed binary swap
 
@@ -305,8 +307,8 @@ No performance tolerance has been agreed.
   `3c37e69b26` in `target/vm3608.log` and `target/vm3609.log`.
   The swap also passed at `a280f42989`, `02901030e5` and `e1753abca0`
   in `target/vm3620.log`, `target/vm3624.log` and `target/vm3629.log`.
-  The v3635 and v3642 swaps passed in `target/vm3635.log` and
-  `target/vm3642.log`.
+  See `target/vm3635.log`, `target/vm3642.log` and `target/vm3674.log`
+  for three passing swaps.
   A separate 1,000-second jump used to differ on one flow's final
   reason. After `027cfe4e30` all three stages expired it. In
   `target/vm3621.log` Rust and the rollback C build stamped that record

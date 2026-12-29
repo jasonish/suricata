@@ -7995,3 +7995,75 @@ Same reference release 1699232e2e, SV 4419875ec and host as above.
   results all differed on the prior binary. All 101 now match, with
   the original 96 unchanged. See target/protopick3667-staged.log,
   detection3668-*, rg23check3668.log and the dedicated checks in CI.md.
+
+### Protocol notifications, upgrade timing and regression checks · 2026-12-29
+
+- At 388e9feb8b the single and inline comparisons covered 188 parser
+  and detection-only pairs and 5,937 alerts. They compare ten protocol
+  selectors with ordinary size rules. The earlier candidate differed
+  on 18 of 176 pairs. The first change also lost two TLS flow counters.
+  The unchanged snapshots caught both before commit. See
+  target/notification3671-protocol_notifications.log and
+  target/rg23check3669.log and rg23check3671.log.
+- The enip-keywords-ips-4-guess C run logged a 2015 connection in 2020
+  at 08:35:41.559858-0600, 2.038 ms before shutdown. Rust matched
+  the complete first and third C runs. b22dd8a9a0 extends 9017802332
+  only for comparison with the held C control. Require a gap over one
+  year, a timestamp present among the 776 packet times, strictly before
+  shutdown, in the same zone with identical precision. Retain the
+  original time and reason on the actual C and Rust comparisons. The
+  complete candidate must match a complete sample. The packet and
+  action checks passed 622 and 888 pairs respectively, including
+  256,040 ordered packet alerts and 5,979 action alerts. The shared
+  capture reader also passed 984 NFS stream profiles with 959,567
+  records. See target/enipchecked3671-* and target/nfschecked3671-*.
+- A full reference recording stopped when the third smb-frame-eof
+  sample moved an SMB record and three alerts to other packet numbers.
+  Keep the old expectation. d9c707bc83 checks input hashes, names,
+  version and SV revision before carrying forward existing results.
+  Each addition still requires three identical C runs. All 149 Python
+  comparison tests passed in target/qa3676.log. The six new cases in
+  a8c6fae5e5 differed on the earlier binary. See target/rg23check3675.log.
+- The v3674 clean archive at b22dd8a9a0 passed 5,274 Cargo tests.
+  Systemd start, reload and stop including rollback matched. Both
+  builds delivered AF_XDP traffic on loopback and veth, and NFQUEUE
+  replacements on loopback in a disposable guest. The v3642 paired
+  suite at 613fcf4206 passed 3,073 on each side and reached the final
+  CLI checks (target/paired3642.log).
+- The v3674 stock run had 3,375 passes and 96 skips. Of three losses
+  in target/changes3674.json relative to v3667, two matched additional
+  C samples. The remaining loss was app_layer.flow.smb on
+  bug-8629-async-oneside with detection off, also present under single
+  mode. cd879b0ea1 had corrected the sender direction, inadvertently
+  treating a completed probe as a detection pass. be38740d19 restored
+  passive accounting and fixed the older inline difference. C and Rust
+  report 45 transactions with either setting, one flow with detection
+  and zero without. The 408 TCP pickup pairs still matched 103,773
+  alerts (target/smbfix3678-*). v3680 regained the stock counter.
+- At 203c0124f8 the clean build passed 5,276 tests and installed
+  integration checks. The 27 added combinations of HTTP/2, DoH2 and
+  DNS compared every application counter and each flow transaction
+  count (target/h2mixed3680-transport_modes.log). dd433eae09 adds
+  14 STARTTLS cases. The previous binary missed 12. The 280 pairs
+  in target/xstart3682-protocol_notifications.log matched 10,642
+  alerts. Also matched 172 PostgreSQL pairs, 168 FTP flows, 3,584
+  SMTP flows, 1,377 exception pairs and 205 startup rejections
+  (target/end3682-*).
+- v3680 had 3,374 stock passes, 96 skips and one failure. The h2c ACK
+  carrying the preface caused three matches instead of one on
+  detect-app-layer-protocol-04. In the 3,374 shared passes, the
+  projected comparison also found an incorrect final HTTP/2 flow
+  label in http2-h2c-doh2-force-proto-change where C reported DoH2.
+  The three other losses involved flow retirement reason only. See
+  target/stock3680rust.log, changes3680.json and varstock3680.json.
+  An additional comparison stopped with an unexpected signal at the
+  DoH2 detection-only setting on that upgrade capture. Leave this
+  combination out of reference tests. Do not extrapolate from the
+  counter registration test on ordinary HTTP/2 traffic.
+- 2cac3fb592 restores both HTTP results. The 12 new cases include
+  the original rule, both preface orders, combined selectors with
+  and without prefilter, packet conditions and the DoH2 flow. Six
+  failed on the prior binary. All 157 passed (target/rg23check3684.log).
+  All 790 runs in target/sv3684-* passed, including both stock cases.
+  260 application pairs matched 49,070 EVE records on 124 captures,
+  including three with variable retirement (target/dohfinal3684-*).

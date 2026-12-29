@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | At 613fcf4206 a clean archive passed 5,270 Cargo tests. Both engines passed 3,073 paired SV cases, including 11 offline LIBNET probes. Rust passed 3,375 stock SV tests and skipped 96. Of 160 strict event differences, 58 remained after projection and 21 of those matched additional C runs. The systemd swap passed. At 5063973283 all 72 fixed cases passed, along with live selection, AF_XDP and NFQUEUE delivery in isolation. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for remaining gaps. |
+| Last result | A clean archive at 203c0124f8 passed 5,276 Cargo tests and installed client checks. The matching local snapshot passed all 131 fixed cases. Both engines passed 3,073 paired SV cases at 613fcf4206 including 11 offline LIBNET probes. Rust at b22dd8a9a0 passed 3,375 stock SV tests and skipped 96. Of 166 strict event differences, 58 remained after projection and 21 of those matched additional C runs. The systemd swap and isolated AF_XDP and NFQUEUE delivery passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for remaining gaps. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -245,10 +245,30 @@ PCAP logger no-alert case. Its stderr is under
 Do not count a release comparison as a passing sanitizer check.
 Check the runner output for skipped tests or disabled schema validation.
 Inspect paired output under `target/compare.*/{reference,rust}/`. The last
-complete comparison used `~/scratch/p3523.qOxJHc/s/r/target/compare.oxKHKw3X/`.
-See `target/paired3523.log`. Build outputs and
+complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
+See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · Protocol notifications, upgrade timing and regression checks
+
+- 388e9feb8b corrected protocol notifications on TCP, UDP, WebSocket
+  and resets. b22dd8a9a0 validates an early ENIP timeout against
+  the capture clock in the C control only. The candidate still has to
+  match a complete C sample. See engine/ACCEPTANCE.md for the rule.
+- d9c707bc83 adds --extend to check_regressions.py. Keep the earlier
+  inputs and outcomes fixed. The first attempt to regenerate the whole
+  reference showed a varying packet number in the SMB EOF case.
+- a8c6fae5e5 handles DoH2 and DCERPC family rules and split LLMNR
+  replies. be38740d19 restores the SMB counter with detection disabled.
+  The v3674 output comparison found this regression despite all the
+  shared SV tests passing. One-sided SMB lost no transactions.
+- 203c0124f8 and dd433eae09 handle HTTP and STARTTLS transitions.
+  v3680 then failed detect-app-layer-protocol-04 and lost a DoH2 flow
+  label outside the assertions. 2cac3fb592 fixes both. All 157 saved
+  cases and 790 focused SV checks passed. The DoH2 detection-only
+  reference run on the upgrade capture reported an unexpected signal.
+  Exclude that pair. Keep the normal-parser checks.
 
 ### 2026-12-29 · One-sided stream alerts, HTTP timeouts and EVE destinations
 
