@@ -5,10 +5,10 @@ use super::*;
 fn deliver(queues: &[SyncSender<Job>], readers: &[mpsc::Receiver<Job>]) {
     assert_eq!(queues.len(), readers.len());
     for (index, q) in queues.iter().enumerate() {
-        send(q, Job::Clock(DateTime::from_timestamp(index as i64, 0).unwrap().into(), Some(21))).unwrap();
+        send(q, Job::Clock(DateTime::from_timestamp(index as i64, 0).unwrap().into(), Expiry::Replay(Some(21)))).unwrap();
     }
     for (index, reader) in readers.iter().enumerate().rev() {
-        let Job::Clock(time, Some(21)) = reader.try_recv().unwrap() else { panic!() };
+        let Job::Clock(time, Expiry::Replay(Some(21))) = reader.try_recv().unwrap() else { panic!() };
         assert_eq!(time.time.timestamp(), index as i64);
         assert!(matches!(reader.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }
@@ -39,7 +39,7 @@ fn new_queues() {
     deliver(&queues, &readers);
     drop(readers);
     for q in &queues {
-        assert!(send(q, Job::Clock(DateTime::UNIX_EPOCH.into(), None)).is_err());
+        assert!(send(q, Job::Clock(DateTime::UNIX_EPOCH.into(), Expiry::Live)).is_err());
     }
 }
 

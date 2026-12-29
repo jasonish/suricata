@@ -100,9 +100,17 @@ pub struct Reassembled {
     pub fragment: Option<(Vec<u8>, u32)>,
 }
 
+// Shared pcap readers and offline replay both feed a Source::Worker.
+// The dispatcher owns the clock and decides when a replay poll is due.
+#[derive(Clone, Copy)]
+pub enum Expiry {
+    Live,
+    Replay(Option<u32>),
+}
+
 pub enum Job {
     Frame { time: DateTime<Utc>, number: u64, bytes: Frame, reassembled: Option<Box<Reassembled>>, validate: bool, ingress: crate::decoder_events::Ingress, interface: Option<Arc<crate::source::Interface>>, verdict: crate::verdict::Pending },
-    Clock(PacketTime, Option<u32>),
+    Clock(PacketTime, Expiry),
     Link(u32),
     Fence(SyncSender<u64>),
     Sample(SyncSender<Stats>),
@@ -356,7 +364,7 @@ impl Coordinator<'_> {
         if tick {
             let now = Utc::now();
             self.transfers.flush(&self.queues, now.timestamp())?;
-            for q in &self.queues { send(q, Job::Clock(now.into(), None))?; }
+            for q in &self.queues { send(q, Job::Clock(now.into(), Expiry::Live))?; }
             self.next_tick = std::time::Instant::now() + std::time::Duration::from_secs(1);
         }
         let due = check && self.schedule.due();
@@ -470,7 +478,7 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
             // Range tracking still receives the clock between manager polls.
             let pressure = times.poll_manager(counts.packets, policy.max_pending_packets)
                 .then(|| policy.manager_pressure());
-            for q in &coordinator.queues { send(q, Job::Clock(current, pressure))?; }
+            for q in &coordinator.queues { send(q, Job::Clock(current, Expiry::Replay(pressure)))?; }
         }
         last = Some(time);
         fragments.tick(time);
@@ -627,8 +635,8 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
         let current = if live { Utc::now().into() } else {
             times.minimum(PacketTime { time: end, carry: last_carry }, std::time::Instant::now())
         };
-        let pressure = (!live).then(|| policy.manager_pressure());
-        for q in &coordinator.queues { send(q, Job::Clock(current, pressure))?; }
+        let expiry = if live { Expiry::Live } else { Expiry::Replay(Some(policy.manager_pressure())) };
+        for q in &coordinator.queues { send(q, Job::Clock(current, expiry))?; }
     }
     capture.sample(&mut counts.capture);
     counts.checksum_failures = sample.failures();
@@ -850,6 +858,38 @@ mod tests {
         assert!(output.reports.is_empty());
         driver::report(&mut control, Utc::now(), &mut part, &mut output).unwrap();
         assert_eq!(output.reports, [0]);
+    }
+
+    #[test]
+    fn queued_worker_distinguishes_live_ticks_from_deferred_replay_expiry() {
+        let (tx, rx) = mpsc::sync_channel(5);
+        let (reply, stats) = mpsc::sync_channel(2);
+        let start = DateTime::from_timestamp(100, 0).unwrap();
+        let late = DateTime::from_timestamp(10000, 0).unwrap();
+        send(&tx, Job::Frame {
+            time: start, number: 1, bytes: Frame::Owned(crate::legacy::tcp_frame(80, 0, 1, 0, 2, b"")),
+            reassembled: None, validate: false, ingress: Default::default(), interface: None, verdict: Default::default(),
+        }).unwrap();
+        // A queued worker cannot tell which capture source owns its clock.
+        send(&tx, Job::Clock(late.into(), Expiry::Replay(None))).unwrap();
+        send(&tx, Job::Sample(reply.clone())).unwrap();
+        send(&tx, Job::Clock(late.into(), Expiry::Live)).unwrap();
+        send(&tx, Job::Sample(reply)).unwrap();
+        drop(tx);
+        let source: Source<std::io::Empty> = Source::Worker(101, rx);
+        let mut output = crate::legacy::Alerts::default();
+        let mut control = driver::test_control(Vec::new());
+        let mut policy = Policy::from_config(&Default::default()).unwrap();
+        let pool = crate::flow::maintenance::Pool::start("FM", 1, 1, &mut Default::default()).unwrap();
+        policy.use_managers(&Arc::new(pool));
+        let usage = Usage::new(&policy);
+        driver::process(source, &mut control, false, policy, &mut output, Some(&usage)).unwrap();
+        for expected in [0, 1] {
+            let sample = stats.recv().unwrap();
+            assert_eq!(sample.flows, 1);
+            let retired = sample.retired.worker.states.values().chain(sample.retired.recycler.states.values());
+            assert_eq!(retired.sum::<u64>(), expected);
+        }
     }
 
     #[test]

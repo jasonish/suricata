@@ -2033,19 +2033,21 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 reply.send(current).map_err(|_| anyhow::anyhow!("stats coordinator stopped"))?;
                 continue
             }
-            Input::Job(crate::workers::Job::Clock(stamp, pressure)) => {
+            Input::Job(crate::workers::Job::Clock(stamp, expiry)) => {
                 clock.current = Some(stamp);
                 let time = stamp.time;
                 replay.ranges.tick(time);
-                if !live && flows.managed() {
-                    let Some(pressure) = pressure else { continue };
-                    // A jump in the offline clock schedules one work unit.
-                    // Other rows remain available until their owner sees
-                    // them again, the next manager pass or shutdown.
-                    let mut batch = flows.manager_pass(time, pressure)?;
-                    drain_timeouts(|| Ok(batch.next()), None, &clock, &replay, control, &mut counts, output)?;
-                } else {
-                    sweep(time, None, &mut flows, &clock, &replay, control, &mut counts, output)?;
+                match expiry {
+                    crate::workers::Expiry::Replay(pressure) if flows.managed() => {
+                        let Some(pressure) = pressure else { continue };
+                        // A jump in the offline clock schedules just one
+                        // work unit. Other rows wait for a later pass.
+                        let mut batch = flows.manager_pass(time, pressure)?;
+                        drain_timeouts(|| Ok(batch.next()), None, &clock, &replay, control, &mut counts, output)?;
+                    }
+                    _ => {
+                        sweep(time, None, &mut flows, &clock, &replay, control, &mut counts, output)?;
+                    }
                 }
                 continue;
             }
