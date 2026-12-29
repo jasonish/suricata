@@ -10,10 +10,11 @@ import subprocess
 import tempfile
 
 
-def fixture(path, tcp=False, batches=1, hosts=200):
+def fixture(path, tcp=False, batches=1, hosts=200, udp_padding=0):
     # Interleave both directions of enough UDP conversations to fill the queues.
+    size = 40 if tcp else 29 + udp_padding
     with path.open("wb") as stream:
-        stream.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 64, 101))
+        stream.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, max(64, size), 101))
         for frame in range(8 * batches):
             batch, seq = divmod(frame, 8)
             # A clock jump and fresh ports distinguish idle expiration
@@ -23,9 +24,8 @@ def fixture(path, tcp=False, batches=1, hosts=200):
                 a, b = (0xC0000200 + host, 10000 + offset + host), (0xC6336401, 9000)
                 if seq % 2:
                     a, b = b, a
-                size = 40 if tcp else 29
                 ip = struct.pack(">BBHHHBBHII", 0x45, 0, size, 0, 0, 64, 6 if tcp else 17, 0, a[0], b[0])
-                udp = struct.pack(">HHHHB", a[1], b[1], 9, 0, seq)
+                udp = struct.pack(">HHHHB", a[1], b[1], 9 + udp_padding, 0, seq) + bytes(udp_padding)
                 segment = struct.pack(">HHIIHHHH", a[1], b[1], 1, 0, 0x5002, 1024, 0, 0)
                 stream.write(struct.pack(">IIII", 100 + offset + seq, host, size, size) + ip + (segment if tcp else udp))
 

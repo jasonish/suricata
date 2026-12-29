@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 
+from audit_records import compare
 from check_workers import fixture
 
 
@@ -114,16 +115,108 @@ def run(binary, root, label, mode, compression, conditional, pattern, options):
 def records(data, order):
     # check_workers.fixture uses the host number as the microsecond field.
     frames = defaultdict(list)
+    for (seconds, host), packet in indexed_packets(data, order, 29):
+        frames[host].append((seconds, packet))
+    return frames
+
+
+def indexed_packets(data, order, size):
     offset = 24
     while offset < len(data):
         seconds, host, caplen, length = struct.unpack_from(order + "IIII", data, offset)
-        assert caplen == length == 29
+        assert caplen == length == size
         offset += 16
         packet = data[offset:offset + length]
         assert len(packet) == length
-        frames[host].append((seconds, packet))
+        yield (seconds, host), packet
         offset += length
-    return frames
+
+
+def alert_paths(binary, out, source, first, compression, collision=False):
+    out.mkdir()
+    pattern = "trace.pcap.%n" if collision else "trace.pcap.%n-%t"
+    config = CONFIG.format(mode="multi", compression=compression, conditional="all",
+                           pattern=pattern, options="limit: 1")
+    config = config.replace("        - stats:", "        - alert\n        - stats:")
+    if first:
+        eve = config.index("  - eve-log:")
+        pcap = config.index("  - pcap-log:")
+        config = config[:eve] + config[pcap:] + config[eve:pcap]
+    (out / "test.yaml").write_text(config)
+    args = [binary, "-c", out / "test.yaml", "-l", out, "-r", out.parent / "large.pcap",
+            "--runmode", "autofp", "--set", "max-pending-packets=10", "--no-random", "-k", "none",
+            "-S", out.parent / "all.rules"]
+    subprocess.run(args, check=True, capture_output=True, timeout=30)
+    log = out / "eve.json"
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    stats = events.pop()["stats"]
+    assert stats["pcap_log"]["written"] == stats["detect"]["alert"] == len(events) == len(source)
+
+    # Compare writer partitions using the actual packets. The worker
+    # number and the timestamp from the shared replay clock may vary.
+    streams = defaultdict(list)
+    names = {}
+    for path in out.glob("trace.pcap.*"):
+        worker = int(path.name.split(".")[2].split("-")[0])
+        data = subprocess.check_output(["lz4", "-dc", path]) if compression == "lz4" else path.read_bytes()
+        indexes = []
+        for stamp, frame in indexed_packets(data, "<", 1024):
+            index, original = source[stamp]
+            assert frame == original, (path, index)
+            indexes.append(index)
+        assert indexes and indexes == sorted(indexes), path
+        streams[worker].append((indexes[0], indexes, path))
+        names[str(path)] = indexes[0]
+    assert set(streams) == {1, 2, 3, 4}, out
+    expected = {}
+    for files in streams.values():
+        assert len(files) == (2 if compression == "none" else 1), files[0][2]
+        previous = None
+        for _, indexes, path in sorted(files):
+            for index in indexes:
+                assert index not in expected
+                expected[index] = str(path) if first else previous
+                previous = str(path)
+        if collision:
+            assert previous.endswith(".1"), previous
+    assert len(expected) == len(source)
+    for event in events:
+        index = event["pcap_cnt"]
+        path = expected.pop(index)
+        if path is None:
+            assert "capture_file" not in event, (log, index)
+        else:
+            assert event.get("capture_file") == path, (log, index, path, event.get("capture_file"))
+    assert not expected, log
+    return log, names
+
+
+def rotation(reference, native, root):
+    # Give each worker enough packets to rotate once after the replay
+    # clock advances. Check both outputs around the rotation boundary.
+    capture = root / "large.pcap"
+    fixture(capture, batches=4, udp_padding=995)
+    source = {stamp: (i, packet) for i, (stamp, packet)
+              in enumerate(indexed_packets(capture.read_bytes(), ">", 1024), 1)}
+    assert len(source) == 6400
+    (root / "all.rules").write_text('alert udp any any -> any any (dsize:>0; sid:1;)\n')
+
+    def normalize(path, event):
+        if "capture_file" in event:
+            event["capture_file"] = names[path][event["capture_file"]]
+
+    for first in (True, False):
+        for compression in ("none", "lz4"):
+            folder = f"rotate-{first}-{compression}"
+            a, left = alert_paths(reference, root / (folder + "-ref"), source, first, compression)
+            b, right = alert_paths(native, root / (folder + "-rust"), source, first, compression)
+            names = {a: left, b: right}
+            diff, n, m = compare(a, b, transform=normalize)
+            assert not diff and n == m == len(source), (folder, diff)
+        # The Rust writer protects existing files when the same name
+        # would be used again. Keep every packet across both openings.
+        alert_paths(native, root / f"collision-{first}", source, first, "none", collision=True)
+    print("Matched 25,600 worker alert paths and checked 12,800 more across protected rotations")
 
 
 def validate(binary, root, side):
@@ -188,6 +281,7 @@ def main(reference, native):
             ("multi", "none", "alerts", "trace.pcap.%t-%n-%i", ""),
             ("normal", "lz4", "alerts", "trace.pcap", "bpf-filter: src port 9000")]):
         assert run(reference, root, f"{i}-ref", *job) == run(native, root, f"{i}-rust", *job), job
+    rotation(reference, native, root.resolve())
     restarts(reference, root, "ref")
     restarts(native, root, "rust")
     validate(reference, root, "ref")
