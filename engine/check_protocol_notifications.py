@@ -1,0 +1,73 @@
+"""Compare application protocol labels and detection notifications on the wire."""
+from itertools import zip_longest
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from check_packet_rules import signature
+from check_transport_modes import CASES, SV, prepare
+
+
+# Keep both orders of first data after the switch, compressed frames
+# and control messages, plus the fragmented control case in CASES.
+UPGRADES = """\
+websocket tcp websocket/basic_websockets.pcap
+websocket tcp websocket-compressed/example_websocket.pcap
+websocket tcp websocket-ping/input.pcap
+"""
+
+
+def declarations(app, transport):
+    # Every packet should see the protocol known at that point.
+    # A detection rule can run on a different packet in either direction.
+    fields = [app + suffix for suffix in ("", ",either", ",to_server", ",to_client", ",final", ",original")]
+    fields += ["unknown", "failed", "!" + app, "!" + app + ",either"]
+    packet = signature(transport, "dsize:0;", 1) + signature(transport, "dsize:>0;", 2)
+    return packet + "".join(signature(transport, f"app-layer-protocol:{value};", sid)
+                            for sid, value in enumerate(fields, 3))
+
+
+def replay(binary, root, spec, mode, inline):
+    app, transport, path = spec
+    capture = root / path
+    if not capture.is_file():
+        capture = SV / path
+    config = root / ("template.yaml" if app == "template" else "config.yaml")
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        rules = Path(tmp) / "test.rules"
+        rules.write_text(declarations(app, transport))
+        cmd = [binary, "-c", config, "-r", capture, "-l", tmp, "-k", "none",
+               "--init-errors-fatal", "--no-random", "--runmode", "single", "-S", rules,
+               "--set", f"app-layer.protocols.{app}.enabled={mode}"]
+        if inline:
+            cmd.append("--simulate-ips")
+        p = subprocess.run(cmd, capture_output=True, timeout=45)
+        assert p.returncode == 0, (spec, mode, inline, binary, p.stderr[-300:])
+        with (Path(tmp) / "eve.json").open() as log:
+            return [(e.get("pcap_cnt"), e["alert"]["signature_id"], e["direction"],
+                     *(e.get("app_proto" + suffix) for suffix in ("", "_ts", "_tc", "_orig", "_expected")))
+                    for e in map(json.loads, log) if e["event_type"] == "alert"]
+
+
+def check(reference, native):
+    count = alerts = 0
+    with tempfile.TemporaryDirectory(prefix="probes.") as folder:
+        root = Path(folder)
+        prepare(root)
+        for line in (CASES + UPGRADES).splitlines():
+            spec = line.split()
+            for mode in ("yes", "detection-only"):
+                for inline in (False, True):
+                    a, b = (replay(binary, root, spec, mode, inline) for binary in (reference, native))
+                    if a != b:
+                        x, y = next((x, y) for x, y in zip_longest(a, b) if x != y)
+                        raise AssertionError((spec, mode, inline, len(a), len(b), x, y))
+                    count += 1
+                    alerts += len(a)
+    print(f"Matched {count} application protocol notification pairs with {alerts} alerts")
+
+
+if __name__ == "__main__":
+    check(*sys.argv[1:])

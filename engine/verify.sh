@@ -229,6 +229,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_revisions.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_rule_protocols.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_transport_modes.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_protocol_notifications.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_dnp3_detection.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_ldap.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_parser_limits.py "$reference/src/suricata" target/debug/suricata

@@ -1036,6 +1036,116 @@
       "links": "1699656863025402aef9d6377f83864805f442d061d918e6e68ca28b677c9ede",
       "order": "a2a96300135cff6ac990af1d2133198a352fe08746e4d6db0af5c1b836fcd28d"
     },
+    "notify-dcerpc-udp": {
+      "counters": "b2d29043f207cdbc903596b11a7f06a72eb0b51546c4487b9d4b940cb700afda",
+      "counts": {
+        "alert": 18,
+        "flow": 1
+      },
+      "events": "66af76019023a6eb90fdc79c5a7be0bf2ab88478cf98e9ca660eb37aab4fc263",
+      "inputs": "332df3ea6b11f689629ac4aab6a84636abb860e755df54b972d842ef6594b333",
+      "links": "eeda07ca7fcef7b43bee4d2bc79ad3ff0b901a2fa5d482317b850f66aee7c98f",
+      "order": "eeb272ff74078b578b772835b838ea66404f581bdc598063165bf0d4e8804637"
+    },
+    "notify-dns-tcp": {
+      "counters": "acf61dab0bb8f1a0d77ff90e09db9c52e2b183844ee3367a493d16e21255ab2c",
+      "counts": {
+        "alert": 14,
+        "flow": 1
+      },
+      "events": "d640de957ddb97b7fae280098afd5ab18268289a4f94b1e669a9f43dd339c297",
+      "inputs": "71a6a1667b0cfae8d47d6f1199b24109982d05fd96e1bce38cf16eae7484f185",
+      "links": "5b4dab45ec4757a099b930dc346f4d6357a147b535d8fad556b1ad474cbad5c8",
+      "order": "1e4422401755287cea8e8a7b7601c716a92028aace4d7ebe7585368a98736182"
+    },
+    "notify-dns-udp": {
+      "counters": "fea50e8808c85c37a67e922a95ae3de70776b0e04f3b755bb7695cc867a39727",
+      "counts": {
+        "alert": 22,
+        "flow": 1
+      },
+      "events": "ca618861bf5bc2ea2814b3cb92abf1683f555dfdbdcb04a062e7d87bd856dac6",
+      "inputs": "187a23014eb9251fb6f771ba60b1b5a8d14b286121786a196b71ba30ec21c6da",
+      "links": "f376c612c1aa72fed3b0e3f64e96941f5fad671b3e2cb39dec0e51e76d44a9d8",
+      "order": "82369661428f95b9db3dc454a001f95045377b6e952c3b07058739d0bc1105df"
+    },
+    "notify-llmnr-tcp": {
+      "counters": "e4697c9f3764da7c2c294b36e91f7ddf1413f955363af416eb6e0619fe719f30",
+      "counts": {
+        "alert": 11,
+        "flow": 1
+      },
+      "events": "19632bc91dc358497a3efb5442844e6afeebe80a636521a59d9ec1c8d7d013a5",
+      "inputs": "78c18e49abcad66796e4988c498599c5f30593d92c053702e3593a8e2479b636",
+      "links": "75548a62c9ab29710faec772bfeaa53a7d61917da9b71a0b06ff710a205f4d07",
+      "order": "a7cafcb73ac7dedd2a69f8d5ac3d7a4d7627beca35b0547ca5f42418c9b56726"
+    },
+    "notify-llmnr-udp": {
+      "counters": "8f9e9d14f6fb0bd31cb4dc94600fdccb07b8552b40d443f1fdcd923a081425fd",
+      "counts": {
+        "alert": 9,
+        "flow": 2
+      },
+      "events": "9c63d9da131ef6d7243aecdc1950fa13d5071962cd0ca1def27815d7c8bb5684",
+      "inputs": "6b8e273611e22804fcabcd07015249093436a91f9eff492a4ffd1e38388a2aa8",
+      "links": "0f6ab83eb3f8a90d2f659a2e4a1c3496463991befc918e7c7fa55ceb5c3a0025",
+      "order": "20eab05fd69a05f5b9c959a72601a2a7eb9d2a98ec139dea1a592059b3b52ad4"
+    },
+    "notify-sip-udp": {
+      "counters": "159892b0feb4e7d40c4e750cadebe4a742bf843f8d6008d54810e4b7f58f58a5",
+      "counts": {
+        "alert": 11,
+        "flow": 1
+      },
+      "events": "f286e77a581ed167a785c0134d123f3380fdf8345b90555ca87a23d616659a6d",
+      "inputs": "bdddb3cd8ca8afbfd1e8fdce1d843a557ab925a97011c6dc6c7c99ee067cf90b",
+      "links": "007f6631a6c9793eac459cef068ad8b69bf280d86ac82ac8f807354ab2b5a554",
+      "order": "2d27f1f37af13bce00f9f342aa8d7c4871e952906d8b3a56df17570955a0efb3"
+    },
+    "notify-smtp-tcp": {
+      "counters": "5de777ac2d6da6a58cfa9ad83f32c0e240de1a88f5a0612fa41456a32989fe2c",
+      "counts": {
+        "alert": 7,
+        "flow": 1
+      },
+      "events": "d318eea39f339e7049aa5dd75c776e073aa12a06aca4288f9a9d8e4bcbb84be7",
+      "inputs": "fad4b4a859154f81d870a24aad56cee43ce67beb3e7c4f794d8bcf64cbf3de82",
+      "links": "71d2ae5e94c511db691150e999bd984d2169c88adbb2c0b2bb09e86f430b87f1",
+      "order": "19f29af04c88b47ffd1f7d680e2d4f403cf12e9da0ec32bf17a1e391aad734f2"
+    },
+    "notify-tls-tcp": {
+      "counters": "64609b9834395c83c31dd44551c1bdd890ff0b8756997a4892051f92d8a3d4fa",
+      "counts": {
+        "alert": 11,
+        "flow": 1
+      },
+      "events": "619e067ad7c509da7d8844ad6dc55d8c10aaa235f0f24a0811ca1463cfd853c5",
+      "inputs": "fd7aab4bdce652e71a04f1bdf74f225b912cb0b306100569423b2f0bb94da3a3",
+      "links": "48dd50d69da7278f35d344a639f5e6b988a253e39a0885664fe68acd6a32bd09",
+      "order": "645663563b46b7ac7531d366a81cd19e678780a9c591682f680db7baef95ec66"
+    },
+    "notify-websocket-inline": {
+      "counters": "37ae91e936f7b29b71324104d117a501430d963d609a769d8516958c1459e8b3",
+      "counts": {
+        "alert": 38,
+        "flow": 1
+      },
+      "events": "a9441b2198d26093aafc6e8a5c70767bda5c3e5eee636bd042b540f67f543f76",
+      "inputs": "2a7bc27cc5eab91dad8c19be7d3ba872349e9ada09e74b79460701093c62d34e",
+      "links": "35396ff516283d2430e542c1107fe5a70fe8c23665e72f0f91e25b0ff877cb3a",
+      "order": "c2429305151d111cfda0843f9e299a8b38fdd696eca6adeff6bf8345e97c5499"
+    },
+    "notify-websocket-tcp": {
+      "counters": "68a949baad6a02718b0e803630c69da8c8561d6e5ac43a60fee42626f9cf7178",
+      "counts": {
+        "alert": 25,
+        "flow": 1
+      },
+      "events": "f9aa0daa47de0eb108f220248a71fab2d4e0a039ced62263eca5cc29c7bd3726",
+      "inputs": "4e4962caa696c408caf1a5f7f7d5bce8b08316920e4f607b82c45a33ad090eaf",
+      "links": "ee1221364533b0f317b149fc333e23637bf6648c8d231e98b8335a0e909955c3",
+      "order": "aa872364b216d0f0de7e5f2f28dc11ca1f4bd9f7cd245b2692e9e69ecc4aeb9c"
+    },
     "ntp-late-reply": {
       "counters": "f8fdfd4307d17575e6c6812226b5ca0ed8becaf27a918f0cba66be2451ec32c4",
       "counts": {

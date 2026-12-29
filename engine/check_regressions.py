@@ -23,6 +23,7 @@ from check_ftp_channels import handoff as ftp_handoff
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
 import check_mpm_sharing as mpm
 from check_message_hooks import STATES, debug_config, policy as hook_policy
+from check_protocol_notifications import declarations as notifications
 from check_reassembly import setup
 from check_tcp_pickup import protocol_rules
 from check_transaction_hooks import tls_streams
@@ -574,6 +575,37 @@ outputs:
         shutil.copyfile(tests / path / "input.pcap", root / "test.pcap")
         yield "async-detect-" + name, ["--set", "stream.midstream=yes",
             "--set", "stream.async-oneside=yes", "-k", "none", "--no-random"]
+
+    # A matched probe can have no transaction. Keep notification
+    # timing and ordinary packet labels together on the same flow.
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert,flow,stats]
+""")
+    probes = (
+        ("dns", "udp", "dns/dns-udp-double-request-response/dns-udp-double-request-response.pcap"),
+        ("dns", "tcp", "dns/dns-tcp-www-google-com/dns.pcap"),
+        ("llmnr", "udp", "llmnr/llmnr-udp/input.pcap"),
+        ("llmnr", "tcp", "llmnr/llmnr-tcp/input.pcap"),
+        ("sip", "udp", "sip-options-method/input.pcap"),
+        ("dcerpc", "udp", "dcerpc/dcerpc-udp-scapy/input.pcap"),
+        ("smtp", "tcp", "smtp-quit/input.pcap"),
+        ("tls", "tcp", "smtp-tls-protodetect/input.pcap"),
+        ("websocket", "tcp", "websocket-control-frag/input.pcap"),
+    )
+    for app, transport, path in probes:
+        shutil.copyfile(tests / path, root / "test.pcap")
+        (root / "test.rules").write_text(notifications(app, transport))
+        mode = "yes" if app in ("websocket", "tls") else "detection-only"
+        options = ["--set", f"app-layer.protocols.{app}.enabled={mode}",
+                   "--init-errors-fatal", "-k", "none", "--no-random"]
+        yield f"notify-{app}-{transport}", options
+        if app == "websocket":
+            yield "notify-websocket-inline", [*options, "--simulate-ips"]
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

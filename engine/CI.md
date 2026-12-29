@@ -120,7 +120,7 @@ unthreaded output under single and AutoFP.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 101 cases in
+`engine/verify.sh --compare` first replays the 111 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -167,6 +167,12 @@ packet variable. Preserve the protocol on the final stream alert
 even when the response first identifies HTTP at EOF.
 Five one-sided captures check SMB, IMAP and HTTP protocol labels
 and the packets triggering directional protocol rules.
+Ten packet notification cases cover TCP and UDP detection without
+a parser, a TLS reset and both modes of an HTTP WebSocket upgrade.
+The separate check_protocol_notifications.py comparison tests
+normal parsing and detection-only settings with size rules and ten
+protocol selectors. Compare the packet number, signature, direction,
+current and directional protocols, original and expected protocol.
 Ten budget cases cover MQTT acknowledgements, template transaction
 admission, HTTP/2 header tables and continuations, FTP control and
 data state and allocation of an initial or larger file buffer.

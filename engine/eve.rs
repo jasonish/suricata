@@ -1189,11 +1189,14 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 if flow.tunnel { event["app_proto_orig"] = json!("http"); }
                 self.guessed_tls(event, flow, state, reverse);
             }
-            if let Some(state) = flow.dns.as_ref().filter(|s| flow.transactions > 0 || s.detect_only) {
+            if let Some(state) = flow.dns.as_ref().filter(|_| flow.transactions > 0) {
                 event["app_proto"] = json!(state.kind.name());
             }
+            // Detection-only DNS, SIP and RPC have no transactions.
+            // On TCP a probe can be allocated before the peer ACK
+            // identifies the stream. Use the actual detection result.
             if flow.proto == Protocol::Udp && flow.transactions == 0 && !flow.firewall.skipped_udp_probe {
-                event["app_proto"] = json!("failed");
+                event["app_proto"] = json!(flow.detection.name().unwrap_or("failed"));
             }
             if flow.tftp { event["app_proto"] = json!("tftp"); }
             if flow.proto == Protocol::Udp && flow.krb.is_some() { event["app_proto"] = json!("krb5"); }

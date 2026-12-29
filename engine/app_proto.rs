@@ -189,6 +189,7 @@ pub struct Detection {
     websocket_wait: bool,
     tunnel_http: bool,
     deferred_tls_request: bool,
+    tls_reset: bool,
     pub(crate) response_eof: bool,
     pending: [bool; 2],
     data: [bool; 2],
@@ -423,7 +424,7 @@ impl Detection {
     pub(crate) fn account_tcp(&mut self, counts: &mut crate::driver::Stats) {
         self.account_failure(false, counts);
         if self.pending_counter != App::Unknown && self.current == self.pending_counter &&
-                !self.sides.contains(&App::Unknown) {
+                (!self.sides.contains(&App::Unknown) || self.current == App::Tls && self.tls_reset) {
             self.count_pending(counts);
         }
     }
@@ -909,6 +910,10 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         // A fatal first record disables detection on subsequent packets.
         return
     }
+    // A passive reset cannot acknowledge a pending SMTP command
+    // when there is no transaction parser to finish the probe.
+    if !immediate && packet.header[13] & 4 != 0 &&
+            app == Smtp && detection.probe_only == Some(Smtp) { return }
     if app == Tls && detection.current == Unknown && detection.data == [false, true] {
         detection.raise(Event::WrongDirection);
     }
@@ -922,6 +927,11 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         // The response ACK still reports HTTP. Wait for WebSocket bytes
         // before selecting the new protocol in the acknowledged direction.
         detection.websocket_wait = true;
+        if detection.sides[1] == Unknown {
+            detection.sides[1] = Http;
+            detection.pending[1] = true;
+            detection.done |= immediate;
+        }
         detection.data = [false; 2];
         // A client can carry the first WebSocket message on the
         // same ACK which delivered the HTTP upgrade response.
@@ -931,6 +941,12 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     let side = if ssh { dir } else { side };
     if !immediate && !detection.data[side] { return }
     if immediate && (data.is_empty() || (app == Tls && flow.progress[side].at_depth())) { return }
+    if app == Tls && detection.current == Tls && !immediate && packet.header[13] & 4 != 0 {
+        // The accepted reset ends detection and charges this TLS flow,
+        // but cannot acknowledge the peer for directional rules.
+        detection.tls_reset = true;
+        return
+    }
     if flow.tunnel && detection.current == Http && app == Http && !detection.tunnel_http {
         // A CONNECT tunnel can carry another HTTP connection. Its probes
         // complete independently, even when the protocol label is unchanged.
@@ -939,6 +955,11 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     }
     let upgraded = (flow.tunnel && detection.current == Http && app == Tls) ||
         matches!((detection.current, app), (Ldap | Pgsql | Imap | Pop3, Tls) | (Http, Http2 | Websocket) | (Http2, Doh2));
+    if upgraded && app == Websocket {
+        // Each direction needs its own WebSocket data to identify
+        // the new protocol. The old HTTP notification can still fire.
+        detection.sides = [Unknown; 2];
+    }
     if upgraded && app == Tls {
         // CONNECT and STARTTLS restart probes. No old direction identifies
         // the TLS peer or completes the new flow counter.
@@ -968,7 +989,7 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         } else { app };
         // A negotiated FTP data channel is identified by its expectation
         // in both directions, even for a unidirectional file transfer.
-        if matches!(app, Doh2 | Websocket | FtpData) { detection.sides = [app; 2]; }
+        if matches!(app, Doh2 | FtpData) { detection.sides = [app; 2]; }
         if immediate {
             detection.done = true;
             if detection.alien_response() { detection.raise(Event::Mismatch); }
@@ -1230,6 +1251,21 @@ mod tests {
         d.stop_counter(App::Tls);
         d.count_pending(&mut counts);
         assert_eq!(counts.smtp_flows, 1);
+    }
+
+    #[test]
+    fn tls_reset_counts_the_flow_without_identifying_the_peer() {
+        let mut counts = crate::driver::Stats::default();
+        let mut d = Detection { current: App::Tls, sides: [App::Tls, App::Unknown],
+            tls_reset: true, ..Default::default() };
+        d.defer_counter(App::Tls);
+        d.account_tcp(&mut counts);
+        assert_eq!(counts.tls, 1);
+        assert!(!d.side_complete(1));
+        assert_eq!(d.pending, [false; 2]);
+        d.account_tcp(&mut counts);
+        d.count_pending(&mut counts);
+        assert_eq!(counts.tls, 1);
     }
 
     #[test]
