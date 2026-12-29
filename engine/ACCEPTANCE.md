@@ -7024,3 +7024,52 @@ a difference in any selected field. See target/paired3465.log and
 target/admission3478-flow_memory.log. Two cases varied on one C run
 out of five. The full flow-memory check passed, including the 100,001
 ordered alerts.
+
+### Measure reference variation and limit AutoFP expiry · 2026-12-29
+
+- Linux x86_64 release reference 1699232e2e and SV 4419875ec.
+  Rust 3bc7615efd was built with rustc 1.101.0, the C reference with
+  rustc 1.100.1. target/clean3479.log passed 5,240 tests. The source
+  inventory counted 189,597 Rust lines, 241 C or header lines and
+  57 C test lines across 469 files. The installed and embedded checks
+  passed in target/{release,embed}3479.log. All 3,073 paired SV
+  cases on each side and all 2,208 application counter pairs passed.
+  The subsequent tests in target/paired3479.log are a separate stage.
+- target/stock3479rust.log passed 3,375 and skipped 96 with zero
+  failures. The reference remains target/survey.rtvrs3j9. There were
+  1,263,910 C and 1,263,914 Rust non-stats records. Of 170 strict
+  flags, 63 survived projection. Repeating those 63 twice on C and
+  repeating the unmatched 54 another six times yielded 16 cases where
+  a single run matched all projected records, relationships, ordering
+  and application counters. All 63 reproduced the application counters
+  in some run. Twenty-nine still had at least one unseen field
+  distribution, including 22 flow retirement counts and five HTTP
+  timestamp distributions. See target/{varstock,fullcheck}3479.json.
+  A fixed-seed single-worker diagnostic matched application counters
+  and alert delivery on the 63 cases, with 35 projected differences.
+  Keep this diagnostic separate from normal runs.
+- target/isolate3479-*.log passed the private live, affinity, ring,
+  recovery, offload, NFQ, socket, daemon, log sockets, multidevice and
+  packet copy checks. AF_XDP returned 77 on kernel setup denial.
+  target/livesuite3479{standardr,localr}.log repeated the previously
+  described 14 passes and 29 skips plus 12 local-service passes.
+  The ten staged comparisons under target/perf3479-*.log lost no
+  packets. With 10,000 flows the reference and Rust delivered 673,795
+  and 584,256 packets/s for one UDP rule, 532,685 and 568,932 for
+  1,024 rules and 134,549 and 126,315 for the simulated inline mixed
+  workload with three rules. Other suites ran concurrently.
+- Two 200-flow bursts with a 1,000-second jump and no intervening
+  second changes produced the same 44 timeouts on 14 C runs and
+  four Rust runs after the fix. See target/mgr3482b.json. In the
+  original eight-second batches, the C count varies. One work unit
+  per update with per-worker startup samples left 14 flows behind in
+  the longer check. A single dispatcher sample restored all 200
+  required timeouts. The manager's active row checks still vary.
+  target/rg18check3482.log identifies one fixed result and seventeen
+  unchanged. target/mgrrel3482-*.log matched 45 worker settings,
+  memory and startup reports, PCAP, FTP and threshold workers,
+  1,078 tcp.session alerts and 47 reassembly traces. The development
+  build passed 5,241 tests and strict Clippy. Its survey used the
+  scripts in an older clone, so the mismatched banner accounts for
+  52 flags in target/varstock3482.json. Retain the raw flags and use
+  a clean release at the same revision for comparison.

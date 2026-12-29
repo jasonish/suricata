@@ -250,6 +250,18 @@ See `target/paired3255.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Measure reference variation and limit AutoFP expiry
+
+- f802935f92 compares projected EVE contents and application counters
+  in the same C repeat. At 3bc7615efd, 16 of the 63 residual cases
+  reproduced both together in up to eight additional runs. See
+  engine/CI.md for separate field, ordering and counter evidence.
+- d218cb41ef limits offline clock jumps to one flow manager work unit
+  using shared memory pressure. The eighteenth fixed check reproduces
+  the exact set of 44 expired flows out of 400. The other seventeen
+  cases stayed unchanged. Continue checking manager scheduling on
+  sparse captures with large changes in packet time.
+
 ### 2026-12-28 · Live SV, tenant loaders, fragments and UDP detection
 
 - Linux x86_64, C release 1699232e2e and SV 4419875ec as above.
