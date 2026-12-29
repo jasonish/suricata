@@ -8307,3 +8307,50 @@ Same reference release 1699232e2e, SV 4419875ec and host as above.
   projected events matched. target/inspect3735-*.log covers 180 startup
   profiles including 91 failures, 48 randomized pairs and 76 replays.
   None of these diagnostic controls removes a survey difference.
+
+### Frame declarations, DNS responses and the v3735 stock survey · 2026-12-29
+
+- At 2a781be257 the clean archive passed 5,294 tests including 4,507
+  in the engine. The installed and embedded client suites passed.
+  See target/{clean,release,embed}3735.log. The paired SV section
+  passed 3,073 per build. The stock run passed 3,375 and skipped 96.
+  Against survey.rtvrs3j9 it had one more record (1,263,911), 170
+  strict and 59 projected differences. Eighteen matched one or more
+  of 12 additional C runs. Of the remaining 41, 18 had distributions
+  unseen on C. The projected differences included 34 flow timing
+  and five HTTP timestamp cases. Of 2,400 final stats trees, 2,243
+  differed over 35 fields. All three application counter differences
+  in 2,399 checks recurred on C. See target/stock3735rust.log,
+  target/{varstock,statsstock,pooled,changes}3735.json.
+- Relative to 540286f7bf, 3,312 stayed matched, 14 differed as before,
+  39 differences changed, four matches were gained and six lost.
+  The datasets transform, active FTP upload and SMB2 frame results
+  recurred in 7, 2 and 1 of 12 focused C runs. For each remaining
+  loss, replay the original command in UTC on C, 540286f7bf and
+  2a781be257. The initial local time run used the wrong timezone
+  and is excluded. In 64 runs per binary, active FTP download matched
+  the new stock result 15, 7 and 17 times, and NFS 11, 6 and 13 times.
+  DNP3 matched 0, 3 and 2 times. Each of six additional runs per
+  binary and case with --no-random and flow-timeouts.tcp.closed=10000
+  matched its C control. See target/repeatLoss3735UTC.log.
+  The expanded retirement check at bf2cf50e39 passed six controls
+  on af3d77fc68. Of 72 ordinary pairs, 64 agreed completely and
+  eight differed only on expiry after the configured deadline.
+- One TLS transaction policy comparison at 540286f7bf on ldap-starttls
+  had an extra C alert. Forty focused runs on each of C, 7774808557,
+  540286f7bf and the development build agreed. The repeated section
+  passed 324 TLS and 363 LDAP pairs. Keep the isolated failure open.
+  See target/paired3727.log and target/paired3727-repeat-hooks.log.
+- At 4369f2b53b all 278 fixed cases passed. Relative to the previous
+  executable 271 stayed matched and seven were fixed. An older build
+  rejecting a now-valid test rule is recorded explicitly. The current
+  binary must always load it. Six DNS and SIP groups passed 105 tests.
+  Of 268 targeted DNS, LLMNR and mDNS comparisons, 11 differed before
+  the changes and none afterwards. The expanded frame runs checked
+  948 DNS and 120 LLMNR pairs. See target/dnsFrame373{7,8}.json.
+- af3d77fc68 passed all 278 cases, 968 parser and transport settings
+  (580 rejections), 707 valid and 325 rejected declarations, and 176
+  header comparisons with 112,108 alerts across both sharing modes.
+  See target/fh3739.log. Of 1,892 separate combinations of application
+  headers with frame selectors, C accepted 30 that Rust rejected.
+  See target/transports3739apps.json.

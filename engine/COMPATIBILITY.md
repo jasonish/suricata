@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `7774808557` (v3723) builds without the retired C engine,
+The clean distribution at `2a781be257` (v3735) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,291 tests ran, including
-4,505 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,294 tests ran, including
+4,507 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 192,798 Rust lines, 241 C and header lines and
+The source audit counted 193,235 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3723.log`, `target/release3723.log` and `target/embed3723.log`
+See `target/clean3735.log`, `target/release3735.log` and `target/embed3735.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -157,7 +157,8 @@ done
   The broader comparisons then exposed two regressions outside
   those cases. The fixes at d31423f747 and 08b6f9e076 preserved
   all earlier outcomes. The 270 checks at aa84ffe9c2 include the
-  IMAP depth, GRE carrier and untracked IGMP cases. See
+  IMAP depth, GRE carrier and untracked IGMP cases. At af3d77fc68
+  all 278 agreed, including eight IP and DNS frame checks. See
   [the acceptance log](ACCEPTANCE.md) for the checkpoints.
   Keep these results separate from newly added tests and from the
   variable stock survey.
@@ -238,8 +239,8 @@ done
   Full comparisons at 9aa900a133 and b22dd8a9a0 passed 3,073 paired
   tests per build. See `target/paired3667.log` and `target/paired3674.log`.
 
-- The next five stock comparisons used the same C survey and
-  SV revision. All five passed 3,375 and skipped 96. The following
+- The next six stock comparisons used the same C survey and
+  SV revision. All six passed 3,375 and skipped 96. The following
   counts refer to cases, except for the column of Rust record totals.
   C emitted 1,263,910 non-stats records. A repeat match requires a
   complete projected event set and application counters from one C run.
@@ -251,6 +252,7 @@ done
 | 08b6f9e076 | v3720 | 1,263,910 | 164 | 57 | 19 | 38 |
 | 7774808557 | v3723 | 1,263,908 | 169 | 59 | 19 | 40 |
 | 540286f7bf | v3727 | 1,263,910 | 163 | 57 | 17 | 40 |
+| 2a781be257 | v3735 | 1,263,911 | 170 | 59 | 18 | 41 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -268,6 +270,13 @@ losses recurred on C in separate targeted runs. The controls in
 2a781be257 check ownership, PCAP bytes and timeout behavior. These
 checks leave the stock results above intact. See
 `target/changes3727.json` and the [repeat results](ACCEPTANCE.md).
+
+At v3735 the fixed comparison gained four matches and lost six.
+Three of the six results recurred in the focused C surveys. Separate
+UTC replays reproduced two more. The remaining DNP3 flow reason
+also occurred in the previous Rust build. All three programs agreed
+with long TCP deadlines. The survey still counts all six losses.
+See `target/changes3735.json` and [the controls](ACCEPTANCE.md).
 
 ## Installed binary swap
 
