@@ -2791,10 +2791,13 @@ scan is spread over up to 64 packets, or 1,024 for a table of compact
 datagrams. After startup the polling intervals are 256 and 1,024 packets
 respectively, limited by max-pending-packets. The walk accelerates under
 pressure and finishes outstanding startup work at EOF.
-In offline AutoFP the dispatcher sends a shared memory pressure sample
-on each clock update, including the final one. The sample includes the
-preallocated flow table before every worker has started. Managers run
-one work unit per due update even after a large jump in packet time.
+In offline AutoFP the dispatcher sends the clock to each queue at
+capture-second changes. It polls the manager on the first update in
+each file, then after two queue rotations (512 packets) or one pool
+(max-pending-packets), whichever comes first. The final clock always
+polls. Each poll shares one memory pressure sample across the workers,
+including the preallocated flow table at startup. Managers run one work
+unit per due poll even after a large jump in packet time.
 Other rows remain eligible for packet lookup or a later manager pass.
 Live clock updates continue to sweep deadlines directly. The reference polls on a wall-clock timer. Even with --no-random, a
 different poll can change the timeout reason or the packet logging a flow.

@@ -26,18 +26,31 @@ struct Stamp {
 pub(crate) struct Timeline {
     workers: Vec<Option<Stamp>>,
     next: usize,
+    next_manager: u64,
     last: Option<PacketTime>,
 }
 
 impl Timeline {
     pub(crate) fn new(workers: usize) -> Self {
-        Self { workers: vec![None; workers], next: 0, last: None }
+        Self { workers: vec![None; workers], next: 0, next_manager: 0, last: None }
     }
 
     pub(crate) fn initialize(&mut self, first: PacketTime) {
         self.last = None;
         self.next = 0;
+        self.next_manager = 0;
         self.workers.fill(Some(Stamp { packet: first, touched: None }));
+    }
+
+    // In a sparse file one packet can advance the clock by seconds.
+    // Approximate the independent manager timer by dispatch progress,
+    // allowing two queue rotations or one packet pool, whichever comes
+    // first. The final clock always gets a poll, even in a short file.
+    pub(super) fn poll_manager(&mut self, packets: u64, pool: u64) -> bool {
+        if packets < self.next_manager { return false }
+        let interval = pool.min(2 * super::DISPATCH_CAPACITY as u64);
+        self.next_manager = packets.saturating_add(interval);
+        true
     }
 
     // Autofp hashes packets that request a flow. Decoder-only packets
@@ -92,6 +105,19 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_polling_is_bounded_by_dispatch_progress_and_resets_per_file() {
+        let mut times = Timeline::new(4);
+        times.initialize(at(1));
+        assert!(times.poll_manager(0, 1024));
+        assert!(!times.poll_manager(511, 1024));
+        assert!(times.poll_manager(512, 1024));
+        times.initialize(at(2));
+        assert!(times.poll_manager(513, 64));
+        assert!(!times.poll_manager(576, 64));
+        assert!(times.poll_manager(577, 64));
+    }
 
     #[test]
     fn flowless_packets_advance_successive_queues() {

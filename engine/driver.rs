@@ -2037,7 +2037,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 clock.current = Some(stamp);
                 let time = stamp.time;
                 replay.ranges.tick(time);
-                if let Some(pressure) = pressure.filter(|_| flows.managed()) {
+                if !live && flows.managed() {
+                    let Some(pressure) = pressure else { continue };
                     // A jump in the offline clock schedules one work unit.
                     // Other rows remain available until their owner sees
                     // them again, the next manager pass or shutdown.

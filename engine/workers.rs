@@ -56,7 +56,9 @@ impl Usage {
 
 type Buffers = crate::pool::Pools<Vec<u8>>;
 
-fn queue_depth(workers: usize) -> usize { (256 / workers).max(1) }
+const DISPATCH_CAPACITY: usize = 256;
+
+fn queue_depth(workers: usize) -> usize { (DISPATCH_CAPACITY / workers).max(1) }
 
 pub enum Frame {
     Reused(crate::pool::Lease<Vec<u8>>),
@@ -465,8 +467,10 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
             }
             coordinator.transfers.flush(queues, time.timestamp())?;
             let current = times.minimum(stamp, std::time::Instant::now());
-            let pressure = policy.manager_pressure();
-            for q in &coordinator.queues { send(q, Job::Clock(current, Some(pressure)))?; }
+            // Range tracking still receives the clock between manager polls.
+            let pressure = times.poll_manager(counts.packets, policy.max_pending_packets)
+                .then(|| policy.manager_pressure());
+            for q in &coordinator.queues { send(q, Job::Clock(current, pressure))?; }
         }
         last = Some(time);
         fragments.tick(time);
