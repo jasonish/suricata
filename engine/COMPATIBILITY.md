@@ -126,6 +126,10 @@ done
   on the previous binary. Five more cases check shared and private
   matcher settings in HTTP/1, HTTP/2, TLS and QUIC. They distinguish
   `d888bddb6f` from `341e5b90fe`. All 72 matched at `5063973283`.
+  Subsequent checkpoints added EVE identity, common metadata switches,
+  packet variables, rule ordering and alert-scoped captures. The last
+  14 cases include two controls that already matched and 12 new fixes.
+  All 86 matched at `d7a3e4b833`, including the original 72.
   Keep these results separate from newly added tests and from the
   variable stock survey.
   A reference PCAP run reused a timestamp while

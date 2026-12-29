@@ -7859,3 +7859,68 @@ fix and its permanent cases are described above.
   The other saved 2.3% to 2.4% on 10,000 UDP flows but added 2.7% elapsed
   time on the smaller workload and made state ownership more complex.
   See target/bench3636.json and bench3638.json.
+
+### EVE identities, ordered variables and HTTP payloads · 2026-12-29
+
+Linux x86-64. C 1699232e2e release without ASAN and SV 4419875ec.
+The build features and toolchains are listed in COMPATIBILITY.md.
+
+- At 73fa284636 the last enabled sensor-id applies across EVE destinations
+  and file-store sidecars. Flow, netflow and stats omit it. The local
+  sensor-name overrides the global host with a deprecation notice.
+  Prefixes apply to stats too. Matched 40 startup settings (nine invalid),
+  68 replay pairs and 2,380 non-stats events. The secondary checks passed
+  156 IPv6 pairs and 11,856 events, 178 output module checks and 12 offline
+  worker configurations. See target/sensor3648-*.log. Two new cases
+  distinguished the old build and the negative ID control already matched.
+- At 84500ce0b3 the seed parser rejects out-of-range values even with
+  Community ID disabled. Disabling common metadata preserves the explicit
+  metadata event and rule metadata. The UDP fixture used to omit all 12
+  standalone packet variable events. See target/eve3650-*.log and
+  target/vars3650-*.log. Matched 76 seed settings (24 invalid), 70
+  metadata replays and 5,250 records, 72 HTTP XFF selections, 94 DNS
+  checks, 83 full logging sequences and 54 logging environment profiles.
+  The CLI and stock YAML inventory passed in target/cli3650.log.
+- At 9170497cea repeated packet variable names retain the value written
+  by each signature. Within a match the last write to a name wins.
+  Readers use the first committed write. An HTTP transaction cannot set
+  a packet variable early enough to match a preceding packet rule.
+  The fixture compares wire, stream and HTTP captures with both logger
+  orders in passive and simulated inline modes. All 76 pairs and 498
+  non-stats events matched. A packet retains at most 64 captures of
+  4 KiB each. Larger workloads are outside this comparison.
+- At d7a3e4b833 TCP payload captures on an HTTP header use ordinary
+  detection, including direction, flowbits, pass, drop and silent rules.
+  Alert-specific fields travel with the queued match on a later ACK.
+  In the three-request profile C and Rust selected each request in
+  passive mode and the first match in the inspection window inline.
+  All 92 pairs matched including split requests and 638 records.
+  The 199 focused SV cases (metadata, packet, payload, stream, cursor)
+  passed with no skips. Also matched 508 variable declarations and 353
+  file metadata pairs. See target/rawrel3656-*.log and sv3656-*.log.
+- The fixed suite grew from 72 to 75, 79, 83 and 86 cases. Each update
+  required three identical C results and unchanged earlier fingerprints.
+  The new cases fixed 2, 3, 4 and 3 differences respectively, with zero
+  losses in the earlier set. See target/rg23check{3648,3650,3653,3656}.log.
+- The e1753abca0 paired continuation passed the POP3 case on retry.
+  In target/paired3629-state-retry.log the AutoFP inline max-frags=1
+  replay had zero C manager expirations and 196,608 bytes charged versus
+  two and 197,040 on Rust. Both had two worker expirations, four exhausted
+  fragments and no alerts. In paired3629-fragment-retry.log the passive
+  single-worker hash-size=2 memcap=240 case had zero versus one manager
+  expiration. Both had one worker expiration, 240 bytes and two matching
+  alerts. The exact profiles ran 50 times on C, e1753abca0 and 84500ce0b3.
+  All 300 results agreed with the original Rust results. The unchanged
+  fragment suite passed 10 startup, 96 pool, six timed, 36 per-destination
+  and 32 clock checks. The remaining checks passed through all 431 keyword
+  definitions. See target/frag3653-repeats.json, frag3629-fragment_limits.log
+  and paired3629-after-fragments.log. Keep both original failures open
+  for reproducibility.
+- At 613fcf4206 live SV had 14 passes and 29 skips on the ordinary
+  selection and 12 passes in the separate adapted service run. See
+  target/livesuite3642standardr.log and livesuite3642localr.log.
+  In the isolated namespace checks the first C workers shutdown check
+  missed the last alert. The unchanged affinity retry passed on both
+  binaries. See target/isolate3642-affinity.log, isolate36421-affinity.log
+  and isolate3642-*.log. Host AF_XDP still lacks the locked memory for the
+  delivery test. Both engines passed in the separate guest.

@@ -250,6 +250,20 @@ See `target/paired3523.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · EVE identities, ordered variables and HTTP payloads
+
+- EVE now carries the configured sensor ID, validates Community ID
+  seeds and separates common metadata from explicit metadata records
+  and rule metadata (73fa284636 and 84500ce0b3).
+- At 9170497cea packet and stream captures follow signature order.
+  The packet reader sees the first write. HTTP contributes its captures
+  after the packet rule walk. d7a3e4b833 uses the ordinary payload
+  matcher for HTTP captures and retains per-alert fields on delayed ACKs.
+- Three runs of the reference agreed on 86 fixed cases. The preceding
+  72 stayed matched. The two fragment accounting failures on e1753abca0
+  did not recur across 50 additional replays per case and binary.
+  Keep the counter comparisons exact. See engine/ACCEPTANCE.md.
+
 ### 2026-12-29 · Track matcher sharing and live capture selection
 
 - Compare every PCAP input byte and account for synthetic CONNECT
