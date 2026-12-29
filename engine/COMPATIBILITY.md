@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `bc62ef4a3a` (v3783) builds without the retired C engine,
+The clean distribution at `1b25c3f83f` (v3785) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,298 tests ran, including
-4,508 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,300 tests ran, including
+4,510 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 193,623 Rust lines, 241 C and header lines and
+The source audit counted 193,700 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3783.log`, `target/release3783.log` and `target/embed3783.log`
+See `target/clean3785.log`, `target/release3785.log` and `target/embed3785.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -262,6 +262,7 @@ done
 | 5323b551b3 | v3747 | 1,263,910 | 161 | 60 | 20 | 40 |
 | 9a37044e9d | v3757 | 1,263,909 | 168 | 57 | 16 | 41 |
 | bc62ef4a3a | v3783 | 1,263,908 | 163 | 60 | 21 | 39 |
+| 1b25c3f83f | v3785 | 1,263,909 | 160 | 58 | 19 | 39 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -305,6 +306,17 @@ See `target/changes3783.json`, `target/pooled3783.json` and
 `target/statsstock3783.json`. The service swap with rollback and
 guest capture checks passed again in `target/vm3783-unit.log`
 and `target/vm3783-capture.log`.
+
+At v3785, 3,314 cases kept a match, three gained one and one lost
+one. The FTP active download order which no longer matched the
+fixed run occurred in 22 of 96 other C samples. Five SIP cases added
+two anomalies and omitted three. All five associated FTP data flow
+counter values recurred in C. Of 2,400 final statistics trees, 2,239
+differed across 34 fields. See `target/changes3785.json`,
+`target/historicalLoss3785.json`, `target/pooled3785.json` and
+`target/statsstock3785.json`. The offline and live firewall worker
+checks include per-worker alert delivery and rule replacement.
+The clean archive passed the service rollback and packet delivery checks.
 
 ## Installed binary swap
 

@@ -8499,3 +8499,44 @@ packet cursor and provisional verdict private when summing worker stats.
 - 5,300 Cargo tests, Clippy, 154 Python tests, 510 firewall SV tests
   and 396 frozen cases passed. See target/check3785again-firewall_workers.log,
   target/rg23check3785.log and target/sv3785-*.log.
+
+### TCP inspection and HTTP cleanup · 2026-12-29
+
+- In the 354 cases admitting single-worker replay from the focused 363
+  AutoFP tests, tcp.segment_from_pool differences against the same C
+  AutoFP sample fell from 28 at v3785 to 19 at v3788 with no new ones.
+  See target/fstats3783-fw3788-counters.json. At 41ab143b10 the paired
+  segment pool check matched 201 profiles, 2,550 TCP application
+  window pairs and 1,314,784 records in target/check3788-segment_pool.log.
+- A first change to third-ACK handling dropped six packets in
+  tcp-fastopen-10-syn-data-ignore where C dropped one. Separate
+  establishment for validation from packet matching. v3790 matched
+  drop-invalid comparisons on 31 captures and passed 596 SV tests.
+  The 33 added frozen profiles include Fast Open controls. See
+  target/check3790-tcp_counters.log and target/rgstage3790.log.
+- The TCP pickup comparison caught stream-async-8339-01 with both
+  asynchronous and midstream handling enabled in inline mode. v3768
+  matched C. An earlier cleanup in v3769 advanced the retirement cursor
+  before releasing an unanswered HTTP request. v3791 restored the second
+  transaction and both shutdown injections. Its 12 new frozen profiles
+  fixed three cases and preserved the other 438. See target/rgstage3791.log.
+- v3791 matched 408 pickup pairs, 2,112 shutdown pairs, 260 application
+  record pairs and 64 HTTP gap pairs. Five application record pairs had
+  variable flow retirement. The optimized range check matched 1,184 HTTP
+  lifecycle checks and 248 file-rule profiles among its checks. See
+  target/check3791-*.log and target/ranges3791-http_ranges.log.
+- With stream_size and TCP content, v3791 could miss split matches and
+  used the wrong segment pool counts in 32 of 32 synthetic comparisons.
+  v3792 still differed in six passive cases. v3793 matched 128 cases
+  including negation, explicit flow modes and four size comparisons.
+  Of these 44 entered the fixed suite after three identical C runs.
+  The optimized gate preserved 449 results and gained 36. See
+  target/sgsizeX3793.jsonl and target/rgstage3793.log. The four SV groups
+  passed 223 tests. 5,302 Cargo tests, Clippy and 154 Python tests passed.
+- Separately the v3783 paired run stopped on SSH timeout profile 33 of
+  check_transaction_hooks.py. In 40 repeats of ssh-hassh-reassembled,
+  Rust emitted 134 alerts every time. C emitted 134 on 39 runs and 135
+  once. Among 96 pairs of C runs, 94 matched and two differed by one
+  shutdown flush alert with SID 2201000, once in each direction.
+  Keep the strict comparison and the original failure. See
+  target/paired3783.log and target/ssh3783-stability.log.

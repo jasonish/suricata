@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | The bc62ef4a3a archive passed 5,298 Cargo tests, installation, migrated clients, a systemd swap with rollback and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 163 strict differences, 60 remained after projection and 21 of those matched more C runs. At 1b25c3f83f, all 396 frozen cases, 510 firewall SV tests, 5,300 Cargo tests and eight paired firewall worker profiles passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for the open cases. |
+| Last result | The 1b25c3f83f archive passed 5,300 Cargo tests, installation, migrated clients, a systemd swap with rollback and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 160 strict differences, 58 remained after projection and 19 of those matched more C runs. At 59e06db47c, all 485 frozen cases and 5,302 Cargo tests passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for the open cases. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,17 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · TCP inspection and HTTP cleanup
+
+- 41ab143b10 prunes TCP segments after pass and filtered decisions.
+  3c8603f4a9 permits established packet rules on data in the third ACK
+  without changing Fast Open window validation.
+- e743c75d7e fixes an HTTP cleanup regression first seen at v3769.
+  Keep the asynchronous midstream pickup and shutdown tests together.
+- 59e06db47c keeps TCP stream_size packet fallback and split content.
+  The fixed suite gained 44 profiles. All 485 now pass, with 36 newly
+  matching the saved outcomes compared with v3791.
 
 ### 2026-12-29 · Firewall flow ownership
 
