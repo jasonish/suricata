@@ -30,6 +30,25 @@ LIMITS = {
     "websocket": "max-payload-size max-ratio",
 }
 
+REPLAYS = {
+    "dnp3": "dnp3/dnp3-eve",
+    "enip": "enip-alert",
+    "ftp": "ftp-quit",
+    "http2": "http2-basic",
+    "imap": "imap",
+    "mqtt": "mqtt-connect-rules",
+    "pgsql": "pgsql/pgsql-query-keyword-01",
+    "pop3": "pop3",
+    "rfb": "rfb-frames",
+    "template": "app-layer-template",
+    "websocket": "websocket",
+}
+
+PORTS = {
+    "dnp3": "20000", "enip": "44818", "pgsql": "5432",
+    "pop3": "110", "rfb": "5900", "template": "7000",
+}
+
 MODES = ("no", "detection-only", "yes")
 
 
@@ -99,6 +118,24 @@ def runtime_messages(text):
             [m for m in messages if not m.startswith(start)])
 
 
+def runtime(programs):
+    # Compare normal processing, invalid values and the low end of
+    # each limit with the same input and the same parser registration.
+    for proto, inline in product(REPLAYS, (False, True)):
+        capture = capture_path(REPLAYS[proto])
+        base = ["enabled=yes"]
+        if proto in PORTS:
+            base.append("detection-ports.dp=" + PORTS[proto])
+        profiles = [(capture, base)]
+        for key, value in product(LIMITS[proto].split(), ("bad", "1")):
+            profiles.append((capture, [*base, f"{key}={value}"]))
+        outputs = "http2,http" if proto == "http2" else proto
+        with tempfile.TemporaryDirectory(dir="target", prefix=f"{proto}-limits.") as work:
+            check_limits(programs, Path(work).resolve(), proto, outputs, [], profiles,
+                         extra="stream:\n  reassembly:\n    randomize-chunk-size: no\n",
+                         inline=inline, messages=runtime_messages)
+
+
 def template(programs):
     trace = capture_path("app-layer-template")
     policies = ("auto", "ignore", "pass-packet", "pass-flow", "drop-packet", "drop-flow")
@@ -117,3 +154,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir="target", prefix="parser-limits.") as work:
         registration(programs, Path(work).resolve())
     template(programs)
+    runtime(programs)

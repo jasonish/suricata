@@ -92,6 +92,16 @@
       "links": "8abeb76bace2cd9764fa081bff1c23418cc26455f4b123cca60e06bb65543963",
       "order": "22b6609211c510861b1d07f428a931ded6436cc3a5650bd7f9bf92ee7a0cbf2e"
     },
+    "ftp-control-state": {
+      "counters": "32aedcb21682dd39038d25688fe6796cf6bd1b15636195dc64aadb20ff7c6026",
+      "counts": {
+        "flow": 1
+      },
+      "events": "70555d15e5792dc36a856ac6695dbf405efff1fdbcfb6b6c873280d44a43ed2e",
+      "inputs": "0e055dd45bad490a51d828baae011f0a3217df8f39fee89e8019364cbfa627a4",
+      "links": "01f2dd692c20570bc6d016354ff7395c5a05c38730a1f6dba0787319e5812c76",
+      "order": "61e61ab57846f2013affa2f1eb9f95bce469be54f9668500f986aa11d2ed830e"
+    },
     "ftp-data-first": {
       "counters": "87cbdbf10e4bc68415007e990073503ce5e4500ec04df73833ea1e160d5321ef",
       "counts": {
@@ -116,6 +126,31 @@
       "inputs": "1e290c2dedfe24250b2dae53da0a582091916eecc295957a7021f139efdbf728",
       "links": "5a93ddaabfa2a4007f62fc3a725a7022b48f436975cf4429d71281ea9fc4d8a2",
       "order": "83e586de656f2cc32dc05c7e36bf4d09b2767d0d99d2ce2fe8f5cd30c2ff97ec"
+    },
+    "ftp-file-append": {
+      "counters": "e1c6e664259bcda738f20034cf9292920891e1db52dbe4e64fbd73479e988e04",
+      "counts": {
+        "fileinfo": 1,
+        "flow": 2,
+        "ftp": 4,
+        "ftp_data": 1
+      },
+      "events": "141fc79a1754b33dd3699327b6d9ea13ca9fb570ba1e4a8e5d5f4910d970f20e",
+      "inputs": "ceb77ae80391019e451f39a50ce6d9d774ca37930319b0523c65ca2612c2c255",
+      "links": "0fc362250325fa84ebd3b38a38a60605d17fa90f0cae19890cc326b91049b366",
+      "order": "b6f03e7747c73071024000fbe69ebf1ecd63f6c6c655670f404265e9cc0b7202"
+    },
+    "ftp-file-open": {
+      "counters": "7cbca18cfcc08df8d2197389a2c7a231cb5af90f99ff8b0919684c887da401cd",
+      "counts": {
+        "flow": 2,
+        "ftp": 4,
+        "ftp_data": 1
+      },
+      "events": "0ac652460dff47381d60425881f5d66aa1256d2a08a144be63a51bd8160a2763",
+      "inputs": "50f0f4b42a54a2f08a6f8b8ed10dc3a2ee92f445bcba4e7693dafaa5256d2a52",
+      "links": "42a1c6f909f3a50ea378d05bf706c3df9234b027db36796a54e6c5553c1a0948",
+      "order": "9bfda2c5ebfcb60fab1600084a12ca3dae87662f66eaa698445ba3fae6de7894"
     },
     "ftp-http-download": {
       "counters": "c466a4c2a5b8f0211ef098051e58f9abe64b9d7e10f8278487a51400c4e65ad8",
@@ -178,6 +213,18 @@
       "links": "1feefef464eb9c1c34f9b36e72cabb3c92d71d1f25e564c70425fb0ff4e83826",
       "order": "62d47ca3e7d57af14abcf3bbd4d1a30f9099ae308cc215a0a7e65c267abd1787"
     },
+    "ftp-listing": {
+      "counters": "b13decc56601ae2460472b642a87ba57e7dc4f11e668e5d4afb2fca90a5f4bbd",
+      "counts": {
+        "drop": 5,
+        "flow": 2,
+        "ftp": 4
+      },
+      "events": "9ceb40609268b5d86ea9aa5271ae2879eaa76e0366e79c111302b14e88d835d0",
+      "inputs": "9731c44af810f27d14518c61a6f1f1e01d62e3c61c0810fb39e1abaa4f5f12ce",
+      "links": "ef44b7daf4c109a897ee06a54a21dbdb527713bdca689a77b78716c4c07dc48b",
+      "order": "159b4709e2cac95008220bc06076cfb6c789afda83cae73c56cc1c684d076f6a"
+    },
     "ftp-passive-ack": {
       "counters": "f4eaa6ff55aa6267218fc264057a44e929ea791aa7ca06fddcbf50a00b890eac",
       "counts": {
@@ -190,6 +237,17 @@
       "inputs": "2b70b7d0838ea31565cb448cd57701fbc737de6708d2871cb48694f25f02d5b0",
       "links": "6db433d29623144ddcdf516e96307fa12481f8c0eb2b34701be304ebb69959df",
       "order": "7fc2c099f4d297ab9aa49eb016ce82ddb25ecae338b1ed75eda364cdfe4b4f30"
+    },
+    "ftp-port-state": {
+      "counters": "886114c04ed31447ca4a249a4cee0847fdd362f6c37a3fc6411bf65c7a25904e",
+      "counts": {
+        "flow": 1,
+        "ftp": 7
+      },
+      "events": "e4713e3e9a29bd5942a9f9142a03d48bcfea3115805b5a4b9967280306ad1968",
+      "inputs": "558f637f291d2f5092641f47e0bbeaca21597c54661f083e0e1afd5ce9b68213",
+      "links": "8ff02f6289b8b168b7f5fdfd15475581f463da382b3c76bbd42fb2731fa7bd27",
+      "order": "18bacc6c5f10a8fa2bf0f4a080ddabca14e5433f9a965c442a5b03627e82a810"
     },
     "ftp-request-limit-0": {
       "counters": "a733929b96a07bca1b6d97f7f7fb2e3e1b762a482b333118251e11045cb77b42",
@@ -240,6 +298,29 @@
       "inputs": "80e8de26d3637f041e96d73835b4d7e210d6206f295e61686475cff42120c406",
       "links": "6b867e585f78f16bb016beef7854fefa4bc5b60888bf01d4cf0d4cd475e0e433",
       "order": "3d676ab28b5ada7dfa55f42bf5ff6d29ee91bee335ee12a78f37da174dfb7b9d"
+    },
+    "http2-continuation": {
+      "counters": "4a33950359d25c6dcda982e4dafe2dc27e13bb0032fd762de1da84d207aaa558",
+      "counts": {
+        "flow": 1,
+        "http": 3
+      },
+      "events": "6bfcae2ffd05d9354adc6937cf73850abf96a2f2562130eca5068bba7c0e5bd8",
+      "inputs": "aad3a6e31e9f848e1ae93c1133c788c1c5d74d96651d574eedf8451c569de3f7",
+      "links": "da79d773c9f0c69ba2d9b4aa5a3d7d88d1c17ffdba326b1a68065b1c400252fb",
+      "order": "0a785608165d4208eb42bd42c8630ced7ed24d8fe4f0a09ba85274022fe1b9c8"
+    },
+    "http2-header-table": {
+      "counters": "f38eb4e917056e34ae28d48a0f79fb76304c6a9ccbee2ce11a2bdf594ebe7e45",
+      "counts": {
+        "anomaly": 14,
+        "flow": 1,
+        "http": 10
+      },
+      "events": "59c17079a1f7e41d94c424267b6f8d5659bc053b8e82f9143b28aa8867fc74cb",
+      "inputs": "1c224165faddbf0c664ded8b6cb8d39850acf0b3a0887c07b6510ec8c225e7b7",
+      "links": "43dee358ec6fc93866fa3aeec67a7a617feb22f3ce8eab2323ac49f6b7776805",
+      "order": "398cb1b888d7efda827d1392571df9b5587808303d4810785708a0c0533a23ce"
     },
     "icmp-fragment-drops": {
       "counters": "4e1acd6ebade348f884beebd48dd40e84d45fa544e36c7dd1100e02194df2b22",
@@ -323,6 +404,29 @@
       "inputs": "129497c7d2675c09881ae763279176a3bc6297f651457a15676bc5c9e369c783",
       "links": "1691d21c8cd5a81b46908300c6a49c852ddd7371da7154cbf7eadc2b24b796c7",
       "order": "ae1a30d07458e0ac67308ff338f69a8db7656459e8f4998006630266c0794bfd"
+    },
+    "mqtt-first-message": {
+      "counters": "2631f9b1fb562d7b82cf797ed9b6df9892e99fd0311e8ac7967dc4987edf90e7",
+      "counts": {
+        "flow": 1,
+        "mqtt": 3
+      },
+      "events": "aa6ac0ba9c0b0269f44f80660d078888a0ea3269d2288ed26243b9cc9292d694",
+      "inputs": "9f475b32b490705cf24b3f875c53d465c9c3ee3a8eee4ad9a1b5cb194deb75bd",
+      "links": "a9efee4b4937eb2835ecc7f1be00a63f3f938661a04a409bb09d738ee29abb2e",
+      "order": "9bf235f8108818ac654302424ad6417d7d2d1dd27efc846dd51379ec6b0ccd22"
+    },
+    "mqtt-pubrel": {
+      "counters": "a156484f4a6682ae572d5a85c3252c722ade9a869beea267c0fbb00e3f680e25",
+      "counts": {
+        "anomaly": 1,
+        "flow": 1,
+        "mqtt": 3
+      },
+      "events": "a254644533d5b9cbd9a31e127cebc65ef5076dec8b1e5ecdb2af53d4a2fbeb2a",
+      "inputs": "a37a18809bcc33a5b5240a4c46bfcf9d8674c5225bcabf7e7888988b92a5fcbc",
+      "links": "9d8a5e4a9224f502fb30dfbcd6f4b37b60e7d85a3884390dde1ae6b4359b7ace",
+      "order": "a1f13cd6d2fe62b78d1bc7fcf82c974fe7f5d294545baa2459bb5b4b28c8db08"
     },
     "nfs-create-boundary": {
       "counters": "c830470eac001dd63fc94819b529888f15d218f987001748cef46e2aebcf2d85",
@@ -495,6 +599,18 @@
       "inputs": "3e0b3d95c8417811a38b19ed6b1a05fc214939dbfa373c34ed83b51e6fbe0c5a",
       "links": "14d0e00ca76130c59212c8642d2ee56098a077f55386662275043e056b2aba07",
       "order": "23a13e4b3e2e0e1305cd8e5275817c431728ee66e147274a6697090616b48275"
+    },
+    "template-admission": {
+      "counters": "d1015245c9859c8b4660c138a9df46225dc96b84996f16fe0393b4c99b515bff",
+      "counts": {
+        "anomaly": 1,
+        "flow": 1,
+        "template": 1
+      },
+      "events": "8bf0a67e5e9ab42398ffd8a0a31aa39271573097aa1b305529b50c6b7b4b6099",
+      "inputs": "4298a40400acdfd6a141c2fd18bed7dd83d7c073b936c14ae2072f47f5c15260",
+      "links": "f8896d4ba42b65deed8e69f69bb2e6169fc161debc0c9b5b4caae134b9dfbfe5",
+      "order": "3daef2858c8cd2ae0dcf4b467f100d407bf7267e197a4313068043084bbebceb"
     },
     "teredo-verdict": {
       "counts": {

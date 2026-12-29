@@ -60,7 +60,7 @@ surveys retain the full differences.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 46 cases in
+`engine/verify.sh --compare` first replays the 56 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -85,6 +85,11 @@ a discarded STARTTLS exchange, inline IMAP EOF, a PostgreSQL response
 at the final byte of the window and a partial multiline POP3 response.
 The independent check_parser_depth.py sweep compares TCP depth and gap
 counts as well as full records and application counters.
+Ten budget cases cover MQTT acknowledgements, template transaction
+admission, HTTP/2 header tables and continuations, FTP control and
+data state and allocation of an initial or larger file buffer.
+The FTP sweep also compares the shared allocation counters. The parser
+limit sweep checks startup messages separately from runtime effects.
 Use the pinned SV checkout for captures, configurations and rules.
 Run from the repository root.
 

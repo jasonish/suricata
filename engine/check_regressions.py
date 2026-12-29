@@ -240,6 +240,55 @@ stream:
             options.append("--simulate-ips")
         yield name + "-depth", options
 
+    # Parser budgets affect which records and error counters survive.
+    # Keep both initial file allocation failure and later growth failure.
+    (root / "test.rules").write_text("")
+    for name, proto, capture, setting, inline in (
+            ("mqtt-first-message", "mqtt", "mqtt-connect-rules/mqtt5_pub_jpeg.pcap", "max-messages=1", False),
+            ("mqtt-pubrel", "mqtt", "mqtt31-pub-qos2/input.pcap", "max-messages=2", True),
+            ("template-admission", "template", "app-layer-template/input.pcap", "max-tx=0", True),
+            ("http2-header-table", "http2", "http2-keywords/input.pcap", "max-table-size=1", False),
+            ("http2-continuation", "http2", "http2-continuation/input.pcap", "max-reassembly-size=1", True),
+            ("ftp-control-state", "ftp", "ftp-quit/input.pcap", "memcap=71", True),
+            ("ftp-port-state", "ftp", "ftp-port-memcap/input.pcap", "memcap=512", False)):
+        shutil.copyfile(tests / capture, root / "test.pcap")
+        outputs = {"http2": "http2,http", "ftp": "ftp,files"}.get(proto, proto)
+        (root / "test.yaml").write_text(f"""%YAML 1.1
+---
+unix-command: {{enabled: no}}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [{outputs},anomaly,flow,stats]
+stream:
+  reassembly:
+    randomize-chunk-size: no
+""")
+        options = ["-k", "none", "--no-random", "--set", f"app-layer.protocols.{proto}.{setting}"]
+        if proto == "template":
+            options += ["--set", "app-layer.protocols.template.enabled=yes",
+                        "--set", "app-layer.protocols.template.detection-ports.dp=7000"]
+        if inline:
+            options.append("--simulate-ips")
+        yield name, options
+
+    (root / "test.yaml").write_text(ERROR_CONFIG.replace(
+        "        - flow", "        - ftp\n        - files\n        - anomaly\n        - flow"))
+    for name, command, limit, blocks in (
+            ("listing", b"LIST", 200, [b"hi"]),
+            ("file-open", b"RETR", 4363, [b"hi"]),
+            ("file-append", b"STOR", 8427, [b"x" * 1024] * 5)):
+        side = int(command != b"STOR")
+        data = []
+        for block in blocks:
+            data.extend([(side, 24, block), (1 - side, 16, b"")])
+        data.extend([(side, 17, b""), (1 - side, 17, b""), (side, 16, b"")])
+        ftp_handoff(root / "test.pcap", command, data, retry=False)
+        options = ["-k", "none", "--no-random", "--set", f"app-layer.protocols.ftp.memcap={limit}"]
+        if command == b"LIST":
+            options.append("--simulate-ips")
+        yield "ftp-" + name, options
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
