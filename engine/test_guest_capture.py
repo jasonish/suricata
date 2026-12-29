@@ -55,3 +55,20 @@ class GuestCaptureTests(unittest.TestCase):
                     verify(filters[:i] + filters[i + 1:] + transcript, xdp_filter=True)
                 with self.assertRaises(ValueError):
                     verify(filters[:i] + [line] + filters[i:] + transcript, xdp_filter=True)
+
+        socket_cases = ["RUN socket_programs",
+                        "AF_PACKET flow-control delivery verified",
+                        "AF_PACKET flow-filter delivery verified",
+                        "AF_PACKET flow-vlan_filter delivery verified",
+                        "AF_PACKET fanout-control delivery verified",
+                        "AF_PACKET fanout-filter delivery verified",
+                        "AF_PACKET fanout-vlan_filter delivery verified",
+                        "DONE socket_programs"]
+        verify(socket_cases + transcript, sockets=True)
+        verify(socket_cases + filters + transcript, xdp_filter=True, sockets=True)
+        for i, line in enumerate(socket_cases):
+            with self.subTest(missing=line):
+                with self.assertRaises(ValueError):
+                    verify(socket_cases[:i] + socket_cases[i + 1:] + transcript, sockets=True)
+        with self.assertRaises(ValueError):
+            verify(filters + socket_cases + transcript, xdp_filter=True, sockets=True)

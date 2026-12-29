@@ -56,8 +56,7 @@ af-packet:
 
 
 @contextlib.contextmanager
-def running(binary, path, device, mode, group=21):
-    args = arguments(binary, path, device, mode, group)
+def capture(args, path):
     log = path / "log"
     with log.open("w") as messages, subprocess.Popen(args, stdout=messages, stderr=messages) as child:
         try:
@@ -66,10 +65,7 @@ def running(binary, path, device, mode, group=21):
                 if child.poll() is not None or time.monotonic() > deadline:
                     raise ValueError(f"failed to start {path}")
                 time.sleep(0.05)
-            program = current(device)
-            if not program:
-                raise ValueError(f"no active program for {path}")
-            yield program
+            yield
         finally:
             if child.poll() is None:
                 child.terminate()
@@ -81,6 +77,15 @@ def running(binary, path, device, mode, group=21):
                     raise
     if child.returncode:
         raise ValueError(f"failed shutdown for {path}")
+
+
+@contextlib.contextmanager
+def running(binary, path, device, mode, group=21):
+    with capture(arguments(binary, path, device, mode, group), path):
+        program = current(device)
+        if not program:
+            raise ValueError(f"no active program for {path}")
+        yield program
 
 
 def queues():
@@ -150,12 +155,16 @@ def ownership(native, root):
         raise ValueError("replacement program was left attached")
 
 
-def main():
-    if (not PROGRAM.is_file() or "suricata.test=1" not in Path("/proc/cmdline").read_text().split()
+def guest_only(program):
+    if (not program.is_file() or "suricata.test=1" not in Path("/proc/cmdline").read_text().split()
             or not os.environ.get("ORIGINAL_NET_NS")
             or os.environ["ORIGINAL_NET_NS"] == os.readlink("/proc/self/ns/net")
             or [name for _, name in socket.if_nameindex()] != ["lo"]):
         sys.exit("requires check_guest_capture in a fresh guest network namespace")
+
+
+def main():
+    guest_only(PROGRAM)
     reference, native = sys.argv[1:]
     root = Path("target/filters")
     root.mkdir()

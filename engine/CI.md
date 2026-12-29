@@ -399,7 +399,16 @@ TMPDIR="$HOME/scratch" python3 -B engine/check_guest_capture.py \
     --kernel "/usr/lib/modules/$(uname -r)/vmlinuz"
 ```
 
-To include AF_PACKET filters, add
+To compare socket filters and fanout, add
+`--socket-programs ../main/ebpf`. The directory must contain the
+trusted reference filter.bpf, vlan_filter.bpf and lb.bpf. The guest
+also needs the kernel 8021q module. Two workers receive the same
+four markers in separate runs with kernel flow hashing or eBPF
+fanout. The control and standard socket filter must deliver all
+four. The VLAN filter must deliver only tags 2 and 4. Both filter
+options can run together. The host only stages the objects.
+
+To include AF_PACKET XDP filters, add
 `--xdp-filter ../main/ebpf/xdp_filter.bpf` with the trusted object
 from the reference build. The guest uses another private namespace.
 It verifies that both builds install a program, log the same UDP
