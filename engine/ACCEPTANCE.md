@@ -7073,3 +7073,101 @@ ordered alerts.
   scripts in an older clone, so the mismatched banner accounts for
   52 flags in target/varstock3482.json. Retain the raw flags and use
   a clean release at the same revision for comparison.
+
+### Bound replay polls and restore live worker expiry · 2026-12-29
+
+- Same host and reference as the previous section. Rust 1.101.0,
+  C reference from 1699232e2e with rustc 1.100.1 and SV 4419875ec.
+  For d8f689539b, target/paired3453.log stopped in the C direct-1
+  tenant reload comparison after the 3,073 paired cases per release
+  and 2,208 counter comparisons. The remaining checks in the same
+  checkout passed on retry. See target/retry3453.log for 225 tenant
+  replies, 246 alerts, reload, flow query, placement, CLI, keyword
+  and inventory results. This was not an uninterrupted pass.
+- 5d2c5dc7e8 polls on the first packet of a file, at intervals of
+  at most two dispatch queues or one packet pool, and at the last
+  clock. The range trackers still see the changes in packet time.
+  For the 63 residual cases from 3bc7615efd with deterministic hashing,
+  two C replays expired 2,438 and 2,239 flows. The older Rust expired
+  4,327 twice and d218cb41ef expired 3,489 twice. With a 512-packet
+  bound Rust expired 2,218 and 2,217. The per-case absolute differences
+  fell from 1,221 and 1,392 to 770 and 472. The shorter and longer
+  bounds delivered 2,744 and 1,885 respectively. See target/fd3482.json
+  and target/fd3485.json through target/fd3487.json. This is a scheduling
+  approximation. For sip-via the count moved from 62 to 49 against 71.
+- The clean build at 5d2c5dc7e8, v3489, passed 5,242 tests including
+  4,456 engine tests. The audit reconciled 2,834 registered C tests
+  and 142 moved Rust tests. The ownership check counted 469 inputs and 99.84% Rust.
+  See target/clean3489.log, target/release3489.log and target/embed3489.log.
+  The stock survey passed 3,375 and skipped 96 at survey.3r6cd_zt.
+  target/varstock3489.json retained 175 strict and 62 projected flags.
+  See target/auditstock3489.json and target/statsstock3489.json for
+  application, delivery and counter details. The one-worker comparison
+  still had 45 projected flags. See target/reps3489out.json.
+- target/pooled3489.json uses identical reference binaries and inputs
+  from the repeat3479c and repeat3489c logs. For 50 cases there are ten
+  repeats, for seven there are four, and for five there are two. All 62
+  had matching application counters in at least one repeat. Only 22
+  had a full projected record and application counter match together.
+  Of 40 open cases, 25 had a differing field distribution absent from
+  all sampled C results. These include 17 flow end reasons and four HTTP
+  timestamps. No flag was cleared by this analysis.
+- All ten staged swaps in target/perf3489-*.log passed five samples per
+  build without packet loss. For 10,000 flows and one UDP rule the C
+  and Rust medians were 679,951 and 579,206 packets/s. With 1,024 rules
+  they were 645,290 and 596,163. Mixed traffic at that scale with three
+  rules delivered 124,533 and 135,131 in IDS and 135,439 and 133,391
+  in simulated IPS. Other comparisons were running. On CPU 3 the eight
+  alternating trials in target/side3491.json saw 260.3 and 287.9 ms
+  of CPU time in the one-rule UDP case. Thin LTO saved 1 to 3 percent
+  on five workloads and slowed the small UDP case. Retain the existing
+  Cargo settings pending stronger evidence.
+- QEMU 11.2.0 TCG, two vCPUs, 2 GiB RAM, Arch 7.3.9-arch1-1 kernel,
+  systemd 262.3. target/vm3502.log and target/vm3504.log point to the
+  systemd evidence directories. In both runs C, Rust and C each
+  processed 24 packets, 704 bytes and 16 alerts. Two ruleset queries,
+  two reload-time replies, PID continuity, socket cleanup, 18
+  non-stats EVE records, all fast alerts and final packet, byte and
+  alert totals matched. Options specified -l because offline USER mode
+  defaults to the working directory. Service files and inputs were
+  digest checked before each start.
+- The separate clock-jump case target/vm3503.log failed its strict
+  comparison. The C reference timed out the first flow at 1,104 s
+  and the C rollback at 1,101 s. Rust recorded shutdown at 1,107 s.
+  Three paired local continuous runs outside emulation recorded
+  shutdown on both binaries. Keep this difference visible.
+- In the separate capture guest with 128 MiB guest memlock, both
+  builds delivered UDP alerts in single loopback and veth workers
+  AF_XDP runs, and the modified NFQUEUE datagram on loopback.
+  All seven multi-queue and firewall comparisons passed along with
+  Rust firewall reload and rollback. See target/vm3507.log. Host user
+  namespaces still skip AF_XDP and replacement delivery. These guests
+  used no external NIC, disk, host mount or host limit change.
+  The inventory now links both settings to the guest checks.
+  target/cli3507.log matched 789 CLI cases and both dumps.
+- target/isolate3489-affinity.log first stopped when the C single
+  capture missed a final packet at immediate shutdown. On retry all
+  early checks passed. In target/isolate3506-affinity.log the Rust
+  workers-pcap case kept 24 idle flows active for all 15 samples.
+  A queued Source::Worker looked offline even for live traffic.
+  target/idle3508.log reproduces the pre-fix count of zero retirements
+  instead of one after a live tick. The explicit clock mode in
+  256c59dbf0 restored idle expiry in workers and AutoFP with both
+  pcap and AF_PACKET. See target/isolate3509-affinity.log. All 5,243
+  Cargo tests and strict Clippy passed. target/rg18check3509.log and
+  target/clock3509-*.log retain all 18 frozen outcomes, 45 manager
+  settings, two 400-flow replays, 100,001 alerts, 30 FTP worker cases,
+  four AutoFP PCAP replays and 22 threshold worker comparisons.
+
+- v3510 is a clean 256c59dbf0 checkout. Bare build and test,
+  installation, shared and static embedding, plugin failure cleanup
+  and tenant reload rollback passed. target/clean3510.log,
+  target/release3510.log and target/embed3510.log show 5,243 tests,
+  4,457 engine tests, 469 local inputs and 189,703 Rust lines.
+  The 241 C and header lines and 57 C test lines are unchanged.
+  The optimized v3509 host namespace run passed 11 checks. AF_XDP
+  returned 77 on both binaries and NFQUEUE skipped replacement delivery.
+  See target/isolate3509-*.log. target/livesuite3510standardr.log
+  passed 14 and skipped 29, and target/livesuite3510localr.log
+  passed 12 separately adapted cases. The same private ping group
+  and local service substitutions described for v3479 still apply.

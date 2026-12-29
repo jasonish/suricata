@@ -1,9 +1,9 @@
 # Rust release compatibility on Linux
 
-**2026-12-28 · Development build.** The staged binary swap passes the
+**2026-12-29 · Development build.** The staged binary swap passes the
 workloads below. Production replacement remains open. In particular,
 the large UDP run needs review, some EVE records differ, and
-several live paths require a host with different capabilities.
+some live deployments require additional capabilities.
 
 ## Compared installations
 
@@ -12,7 +12,7 @@ several live paths require a host with different capabilities.
 | Suricata 9 reference | `1699232e2e7565f30823dbc2964ce0639dc382a1` on `suricata/main` |
 | Suricata-Verify | `4419875ec20d86ac1291ff84addab489aa38870a` on `verify/master` |
 | Rust | Local `rust-rewrite/v1` on that Suricata revision. Keep the source archive with each build. |
-| Host | Linux 7.3.9-arch1-1 x86_64, Intel Core i7-12700KF, GCC 16.2.1, rustc 1.100.1 |
+| Host | Linux 7.3.9-arch1-1 x86_64, Intel Core i7-12700KF, GCC 16.2.1, rustc 1.100.1 for the C reference and rustc 1.101.0 for the current Cargo build |
 | Reference build | `scripts/build.sh release --no-asan` in a separate checkout. No sanitizer result is implied. |
 | Cargo build | Bare `cargo build`, default JA3 and JA4, optimization level 3, 16 codegen units, debug assertions, overflow checks and incremental compilation off |
 
@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `d8f689539b` (v3453) builds without the retired C engine,
+The clean distribution at `256c59dbf0` (v3510) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,240 tests ran, including
-4,454 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,243 tests ran, including
+4,457 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 189,169 Rust lines, 241 C and header lines and
+The source audit counted 189,703 Rust lines, 241 C and header lines and
 57 C test lines, or 99.84% Rust. This count excludes dependencies.
-See `target/clean3453.log`, `target/release3453.log` and `target/embed3453.log`
+See `target/clean3510.log`, `target/release3510.log` and `target/embed3510.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -100,48 +100,54 @@ done
   and SIP when other UDP parsers use the same port. The stock survey
   then caught a false DCE/RPC classification on a DNS reply. The fix
   in `6dadceaec8` added case 16. The bond test led to the seventeenth
-  case for untracked fragment drops in `7b90d6cd44`. All 17 match.
+  case for untracked fragment drops in `7b90d6cd44`. The eighteenth
+  checks which 44 flows expire when the replay clock jumps. All 18
+  matched at `256c59dbf0`. This revision also restored idle expiry
+  for queued live workers, which the offline tests cannot cover.
   Keep these results separate from newly added tests and from the
   variable stock survey.
   A reference PCAP run reused a timestamp while
   rotating files. Rust preserved all 1,600 packets. See the rotation
   comparison in [the history](ACCEPTANCE.md).
 - The active stock YAML has 629 nodes and 378 distinct settings. Of
-  these, 311 are wired, 60 inactive, six partial and one metadata. The
+  these, 313 are wired, 60 inactive, four partial and one metadata. The
   [setting inventory](config-coverage.tsv) also lists settings beyond
-  the active tree. The six partial entries cover AF_XDP, exception
-  policy, host mode, NFQ, plugins and Lua permissions. A path inventory
+  the active tree. The four partial entries cover exception policy,
+  host mode, plugins and Lua permissions. A path inventory
   is insufficient to establish every option's runtime effect.
   The smaller SV configuration has 195 nodes and 99 distinct settings.
-  At `03cd5a977b`, both dumps matched. Separate checks compared decoder
+  Both dumps matched in `target/cli3507.log`. Separate checks compared decoder
   anomaly settings and DNS and DoH2 directions, answer formats and
   question filters, including suppressed output and invalid values.
 - The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.
-  Rust `survey.843ktjx6` (`d8f689539b`, v3453) passed 3,375 and skipped 96.
+  Rust `survey.3r6cd_zt` (`5d2c5dc7e8`, v3489) passed 3,375 and skipped 96.
   Neither had failures among 3,471 tests. The 11 extra skips follow
   the LIBNET feature probe. Keep the survey output for per-test reasons.
 - `audit_records.py` compares parsed events, generated ID ownership,
   parent links, event multiplicity and emitter order per flow. It ignores
   JSON key order and interleaving of unrelated flows. Across 3,375 common
-  cases, 1,263,910 reference and 1,263,914 Rust records produced 174
+  cases, 1,263,910 reference and 1,263,914 Rust records produced 175
   strict flags. `audit_variation.py` retains those flags. Its separate
   projection accounts for generated paths, unordered IKE payload names,
   selected engine diagnostics, verified build stamps and synthetic clocks.
-  The 64 remaining flags include 40 flow retirement reasons and five
-  HTTP timestamps. See `target/varstock3453.json` for field and case
-  lists. Two additional C runs varied on 60 of the 64 cases. Eight
-  repeats of the other four reproduced variation in
-  `detection_filter-distinct-dstport`, `issue-9188-nfs-zero-count-boundary`
-  and `modbus-keywords-enum`. The remaining `smtp-errors` flow
-  retirement varied twice in 16 more C runs. See
-  `target/reps3453out.json`, `target/more3453out.json` and
-  `target/last3453out.json`. All 64 also ran with one worker.
-  Case overlap alone cannot establish the cause of each differing field.
-- `target/statsstock3453.json` compares 2,400 final statistics trees.
-  There were 2,252 differing pairs across 34 fields, including reload
+  Of 62 remaining cases, 36 had flow retirement reason differences
+  and five had HTTP timestamp differences. See `target/varstock3489.json`
+  for the complete field lists. A case also varying in two separate C
+  replays does not establish that the Rust outcome is valid.
+  In `target/pooled3489.json`, 22 cases matched the complete projected
+  record set and application counters of at least one additional C
+  replay. The other 40 remain open, including 25 with at least one
+  field distribution absent from all the sampled C outcomes. These
+  runs used between two and ten C repeats per case. See
+  [the comparison procedure](CI.md) for what is retained.
+- `target/statsstock3489.json` compares 2,400 final statistics trees.
+  There were 2,243 differing pairs across 34 fields, including reload
   times, scheduling and allocation counters. The application audit in
-  `target/auditstock3453.json` flagged four of 2,399 cases on one SIP
-  capture whose result also varies across C replays. Preserve both raw
+  `target/auditstock3489.json` flagged four of 2,399 cases on one SIP
+  capture whose result also varies across C replays. Six cases differed
+  in delivery, including a file metadata difference in `subslice-01`.
+  These six delivery differences disappeared with one worker. Other
+  event and application differences remained. Preserve both raw
   and projected reports when repeating these checks.
 
 ## Installed binary swap
@@ -238,14 +244,26 @@ No performance tolerance has been agreed.
   commands, EVE output, plugin failure cleanup and C, C++ and static
   clients. Existing native extensions require migration and recompilation.
   See [the API examples and lifecycle](INTEGRATIONS.md).
-- The isolated Linux v2295 runs in [the history](ACCEPTANCE.md) cover
-  live capture on temporary devices, idle expiry, filtering, verdicts,
-  counters, marks, control commands, reload success and rollback, reopen,
-  daemon PID handling and shutdown. Packet replacement in a user network
-  namespace and AF_XDP delivery above the host's locked-memory limit are
-  unverified. Hardware timestamps, physical NIC load, host service
-  integration and other operating systems need independent deployment
-  tests. No host interface, service or kernel limit was changed.
+- The [systemd guest](CI.md#installed-service-and-rollback-on-linux)
+  ran the installed Suricata unit under systemd 262.3 on Linux
+  7.3.9-arch1-1. The C to Rust to C swap used the same unit, drop-in,
+  packet captures, rules and YAML. Each stage verified the live PID,
+  USR2 rule change, four control responses and clean stop. All 16 fast
+  alerts and all 18 non-stats EVE records matched across the three
+  stages. A separate 1,000-second jump still differs on one flow's
+  final reason and timestamp. The two C stages disagreed on that
+  timestamp too. See `target/vm3502.log` and `target/vm3503.log`.
+- A [second guest](CI.md#guest-only-linux-packet-delivery) checked
+  AF_XDP delivery on loopback and veth, NFQUEUE payload replacement,
+  marks, firewall policies and verdicts. Both builds passed. The host
+  namespace still lacks the resources for these delivery checks.
+  The guest had its own 128 MiB memlock limit and no external network.
+  See `target/vm3507.log`. The [live SV runs](ACCEPTANCE.md) distinguish
+  ordinary and adapted service cases. Hardware timestamps, physical
+  NIC load, other operating systems and real deployment cutovers
+  remain untested. No host interface, service or kernel limit changed.
+- Active transmission for reject actions remains unavailable. The
+  offline LIBNET verdict checks do not demonstrate live transmission.
 - Keep the reference binaries, native libraries, plugins, configuration,
   rule files and persistent datasets together as one recoverable version.
   Verify path ownership, service options and output consumers in staging.

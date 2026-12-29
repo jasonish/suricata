@@ -14,14 +14,14 @@ deployments. Keep the independent ICMP baseline and paired SV checks.
 See the [compatibility report](engine/COMPATIBILITY.md) for release
 evidence, reproduction commands, performance and rollback.
 
-| Item | Last checked 2026-12-28 |
+| Item | Last checked 2026-12-29 |
 | --- | --- |
 | Worktree | `~/oisf/dev/suricata/rust-rewrite` on `rust-rewrite/v1` |
 | Base and reference source | `1699232e2e` |
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at d8f689539b. The clean release passed 5,240 tests, 3,375 stock cases with 96 skips, staged clients and ten swap workloads. There were 174 strict event differences and 64 after projection. All 64 cases also varied across repeated C runs. Field-level equivalence remains open. Seventeen fixed comparisons passed at 7b90d6cd44. The private live checks passed 14 cases with 29 skips and 12 separately adapted cases per build. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for later changes and limitations. |
+| Last result | Both builds passed 3,073 paired SV cases at d8f689539b. The 5d2c5dc7e8 distribution passed 5,242 tests, 3,375 stock SV cases with 96 skips, ten staged workloads and the systemd guest swap. There were 175 strict event differences and 62 after projection. Of these, 22 matched a repeated C outcome. AF_XDP and NFQUEUE delivery passed in an isolated guest. The live timer fix 256c59dbf0 passed 5,243 tests and all 18 fixed cases. Follow the remaining release gaps in engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,21 @@ complete comparison used `~/scratch/p3255.rZmZPs/s/r/target/compare.lhnllsN0/`.
 See `target/paired3255.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · Bound replay polls and restore live worker expiry
+
+- 5d2c5dc7e8 bounds offline AutoFP polling by dispatch progress.
+  The clean v3489 distribution and repeated C comparisons are recorded
+  in engine/ACCEPTANCE.md. Preserve all 62 residual cases in the
+  survey report, including the 22 whose result recurred on C.
+- 28c57f3aed and c8fee7e18d add diskless Linux guests for service
+  lifecycle and packet delivery checks. See engine/CI.md. The C and
+  Rust builds delivered AF_XDP alerts and NFQUEUE replacement bytes.
+- The isolated live run found that d218cb41ef suppressed idle expiry
+  on queued live workers. 256c59dbf0 distinguishes live from replay
+  ticks in the dispatcher. The new Cargo test fails without the fix.
+  All 24 flows expired on both builds in each live affinity check.
+  Keep the live and fixed offline checks together after clock changes.
 
 ### 2026-12-29 · Measure reference variation and limit AutoFP expiry
 
