@@ -1,5 +1,6 @@
 """Compare flow maintenance settings, thread ownership and shutdown records."""
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 import os
@@ -177,23 +178,13 @@ def ownership(reference, rust, root):
     return total
 
 
-def continuous(binary, folder, mode, *, paired=False):
+def replay_files(binary, folder, mode, files, settings=()):
     # Feed a new file only after the previous one has been processed.
-    # The first file fills the manager rows. A single packet in a new
-    # flow then advances the clock without refreshing the old tuples.
     from check_directory import wait_for
 
-    folder.mkdir()
     source = folder / "next"
     inputs = folder / "inputs"
     inputs.mkdir()
-    fixture(source, hosts=200, burst=True)
-    first = source.read_bytes()
-    fixture(source, hosts=1, batches=2, burst=True)
-    data = source.read_bytes()
-    # Use the first frame from the second batch for each clock update.
-    size = 16 + struct.unpack_from(">I", data, 32)[0]
-    packet = data[24 + size * 8:24 + size * 9]
     config = folder / "test.yaml"
     config.write_text("""%YAML 1.1
 ---
@@ -210,26 +201,21 @@ outputs:
             "--pcap-file-delete", "--set", "pcap-file.delay=1", "--set", "pcap-file.poll-interval=1",
             "--set", "threading.set-cpu-affinity=yes", "--set", "threading.cpu-affinity.worker-cpu-set.threads=4"]
 
+    for setting in settings:
+        args.extend(("--set", setting))
+
     def published():
         # Only complete lines can be compared while the logger is open.
         with eve.open("rb") as stream:
             return sum(json.loads(line)["event_type"] == "flow" for line in stream if line.endswith(b"\n"))
 
-    clock = [(100, 0), (1100, 44), (1100, 44), (1101, 87), (1102, 124), (1103, 165), (1104, 200)]
-    # The reference wakes on a timer. Use one packet per file there
-    # so the poll always sees each distinct clock. A Rust worker must
-    # also sample the first and last clocks of a short resumed batch.
-    batches = [clock[:1], clock[1:2], clock[2:3], clock[3:5], clock[5:]] if paired else [
-        [item] for item in clock]
     mtime = int(time.time()) - 60
     with (folder / "run.log").open("wb") as log:
         proc = subprocess.Popen(args, stdout=log, stderr=log)
         try:
             wait_for(proc, lambda: pid.exists() and pid.read_text().strip() == str(proc.pid))
-            for i, batch in enumerate(batches):
-                second, count = batch[-1]
-                source.write_bytes(first if not i else data[:24] + b"".join(
-                    struct.pack(">I", stamp) + packet[4:] for stamp, _ in batch))
+            for i, (second, count, data) in enumerate(files):
+                source.write_bytes(data)
                 os.utime(source, (mtime + i, mtime + i))
                 ready = inputs / f"{i}.pcap"
                 source.rename(ready)
@@ -244,9 +230,65 @@ outputs:
                 proc.wait()
     rows = list(map(json.loads, eve.read_bytes().splitlines()))
     stats = [row["stats"] for row in rows if row["event_type"] == "stats"][-1]
+    return stats, [row for row in rows if row["event_type"] == "flow"]
+
+
+def refreshed(binary, folder, kind):
+    # Use one row so every eligible poll visits the same flow. The
+    # deadline advances by one second on each packet. The previous
+    # deadline still prompts the next check. A reply makes the flow
+    # established, requiring an earlier check on the second packet.
+    folder.mkdir()
+    capture = folder / "sample"
+    fixture(capture, tcp=kind == "tcp", hosts=1, burst=True)
+    data = capture.read_bytes()
+    size = 16 + struct.unpack_from(">I", data, 32)[0]
+    files = []
+    for i in range(11):
+        start = 24 + (i % 2 if kind == "reply" else 0) * size
+        packet = struct.pack(">I", 100 + i) + data[start + 4:start + size]
+        files.append((100 + i, 0, data[:24] + packet))
+    settings = ("flow.hash-size=1", "flow-timeouts.udp.new=3", "flow-timeouts.tcp.new=3",
+                "flow-timeouts.udp.established=3")
+    stats, flows = replay_files(binary, folder, "single", files, settings)
+    assert stats["decoder"]["pkts"] == 11 and len(flows) == 1
+    assert flows[0]["flow"]["reason"] == "shutdown"
+    assert flows[0]["flow"]["state"] == ("established" if kind == "reply" else "new")
+    flows[0].pop("flow_id")
+    mgr = stats["flow"]["mgr"]
+    checks = 5 if kind == "reply" else 4
+    assert mgr["flows_checked"] == mgr["flows_notimeout"] == checks, (binary, kind, mgr)
+    assert mgr["flows_timeout"] == mgr["full_hash_pass"] == 0, (binary, kind, mgr)
+    assert mgr["rows_maxlen"] == mgr["rows_per_sec"] == 1
+    return flows[0], mgr
+
+
+def continuous(binary, folder, mode, *, paired=False):
+    # The first file fills the manager rows. A single packet in a new
+    # flow then advances the clock without refreshing the old tuples.
+    folder.mkdir()
+    source = folder / "next"
+    fixture(source, hosts=200, burst=True)
+    first = source.read_bytes()
+    fixture(source, hosts=1, batches=2, burst=True)
+    data = source.read_bytes()
+    # Use the first frame from the second batch for each clock update.
+    size = 16 + struct.unpack_from(">I", data, 32)[0]
+    packet = data[24 + size * 8:24 + size * 9]
+    clock = [(100, 0), (1100, 44), (1100, 44), (1101, 87), (1102, 124), (1103, 165), (1104, 200)]
+    # The reference wakes on a timer. Use one packet per file there
+    # so the poll always sees each distinct clock. A Rust worker must
+    # also sample the first and last clocks of a short resumed batch.
+    batches = [clock[:1], clock[1:2], clock[2:3], clock[3:5], clock[5:]] if paired else [
+        [item] for item in clock]
+    files = []
+    for i, batch in enumerate(batches):
+        contents = first if not i else data[:24] + b"".join(
+            struct.pack(">I", stamp) + packet[4:] for stamp, _ in batch)
+        files.append((*batch[-1], contents))
+    stats, flows = replay_files(binary, folder, mode, files)
     assert stats["decoder"]["pkts"] == 1600 + len(clock) - 1
     assert stats["flow"]["mgr"]["flows_timeout"] == 200
-    flows = [row for row in rows if row["event_type"] == "flow"]
     owners = {row.pop("flow_id") for row in flows}
     assert len(flows) == len(owners) == 201
     return sorted(flows, key=lambda row: row["src_port"])
@@ -285,6 +327,13 @@ def check(reference, rust):
             if mode == "single":
                 resumed = continuous(rust, root / "series-resumed", mode, paired=True)
                 assert resumed == expected, "replay skipped a clock after waiting for input"
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = {kind: [pool.submit(refreshed, binary, root / f"refresh-{kind}-{i}", kind)
+                              for i, binary in enumerate((reference, rust))]
+                       for kind in ("udp", "reply", "tcp")}
+            for kind, (before, after) in results.items():
+                assert before.result() == after.result(), kind
+        print("Matched deadline checks and shutdown on refreshed TCP and UDP flows")
         print("Matched idle timeouts over seven files and 201 flows in single and AutoFP")
         print("Matched the same timeout clocks with two short batches on resume in single mode")
     print(f"Matched thread ownership on {total} flows across unmapped tunnels, CONNECT and direct TLS")

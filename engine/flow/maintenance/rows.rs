@@ -21,7 +21,10 @@ impl Region {
 #[derive(Default)]
 struct Row {
     keys: Vec<Key>,
-    dirty: bool,
+    // A scan records the earliest deadline in whole seconds. A packet
+    // extending the deadline without changing state leaves this hint
+    // unchanged, so the next scan can count a still-active flow again.
+    next_check: i64,
 }
 
 #[derive(Default)]
@@ -83,7 +86,12 @@ impl Rows {
         let row = self.occupied.entry(index).or_default();
         if row.keys.is_empty() { row.keys.reserve_exact(1); }
         row.keys.push(key);
-        row.dirty = true;
+        row.next_check = 0;
+    }
+
+    pub(in crate::flow) fn invalidate(&mut self, public_id: u64) {
+        let index = public_id as u32 as usize % self.count;
+        self.occupied.get_mut(&index).expect("indexed flow row").next_check = 0;
     }
 
     pub(in crate::flow) fn head(&self, index: usize) -> Option<Key> {
@@ -150,25 +158,39 @@ impl Rows {
             (self.starting() || (emergency && !self.emergency) || self.next.is_none_or(|next| ms >= next))
     }
 
-    // Caller has checked the first deadline of both indexes. Every
-    // remaining entry is live. A row needs no further check until an
-    // insertion dirties it or the deadline index signals an expiry.
-    pub(super) fn walk(&mut self, ms: i64, pressure: u32, emergency: bool) {
-        self.walk_rows(ms, pressure, emergency, None);
+    // With nothing due, only the counters and next scan time change.
+    pub(super) fn walk(&mut self, ms: i64, pressure: u32, emergency: bool,
+                       mut deadline: impl FnMut(&Key) -> i64) {
+        self.walk_rows(ms, pressure, emergency, |_, row, stats| {
+            if row.next_check <= ms.div_euclid(1000) {
+                row.next_check = row.keys.iter().map(&mut deadline).min().unwrap();
+                stats.longest = stats.longest.max(row.keys.len() as u64);
+                stats.active += row.keys.len() as u64;
+            }
+        });
     }
 
     // The manager only needs the sparse index to select its rows.
     // Keep the keys in place so a long collision chain costs one index.
     pub(super) fn select(mut self, ms: i64, pressure: u32, emergency: bool) -> (Self, Vec<usize>) {
         let mut selected = Vec::new();
-        self.walk_rows(ms, pressure, emergency, Some(&mut selected));
+        self.walk_rows(ms, pressure, emergency, |index, _, _| selected.push(index));
         (self, selected)
     }
 
-    pub(super) fn check(&mut self, index: usize, mut expired: impl FnMut(&Key) -> bool) {
+    // The hint only affects sampling. Always consult the full deadline
+    // before releasing a flow, including a change to emergency timeouts.
+    pub(super) fn check(&mut self, index: usize, now: i64, mut inspect: impl FnMut(&Key) -> (i64, bool)) {
         let row = self.occupied.get_mut(&index).unwrap();
-        let live = row.keys.iter().rev().filter(|key| !expired(key)).count();
-        if std::mem::take(&mut row.dirty) || live < row.keys.len() {
+        let mut live = 0;
+        let mut next = i64::MAX;
+        for key in row.keys.iter().rev() {
+            let (deadline, expired) = inspect(key);
+            next = next.min(deadline);
+            live += usize::from(!expired);
+        }
+        if row.next_check <= now || live < row.keys.len() {
+            row.next_check = next;
             let owner = self.regions.partition_point(|r| r.end <= index);
             let stats = &mut self.regions[owner].counters;
             stats.longest = stats.longest.max(row.keys.len() as u64);
@@ -176,7 +198,8 @@ impl Rows {
         }
     }
 
-    fn walk_rows(&mut self, ms: i64, pressure: u32, emergency: bool, mut selected: Option<&mut Vec<usize>>) {
+    fn walk_rows(&mut self, ms: i64, pressure: u32, emergency: bool,
+                 mut visit: impl FnMut(usize, &mut Row, &mut Manager)) {
         if !self.ready(ms, emergency) {
             return
         }
@@ -199,23 +222,19 @@ impl Rows {
                 target.saturating_sub(region.cursor)
             } else { scheduled.min(width) };
             interval = interval.min(if emergency { 250 } else { 1000 - (rate / 1000).min(750) });
+            let start = region.cursor;
             while remaining > 0 {
                 let n = remaining.min(region.end - region.cursor);
                 for (&index, row) in self.occupied.range_mut(region.cursor..region.cursor + n) {
-                    if let Some(indices) = selected.as_mut() {
-                        indices.push(index);
-                    } else if std::mem::take(&mut row.dirty) {
-                        stats.longest = stats.longest.max(row.keys.len() as u64);
-                        stats.active += row.keys.len() as u64;
-                    }
+                    visit(index, row, stats);
                 }
                 region.cursor += n;
-                if region.cursor == region.end {
-                    region.cursor = region.start;
-                    stats.passes += 1;
-                }
+                if region.cursor == region.end { region.cursor = region.start; }
                 remaining -= n;
             }
+            // The reference counts a wrap only when the new cursor is
+            // below the previous one. Emergency walks always count.
+            if emergency || region.cursor < start { stats.passes += 1; }
         }
         if initial.is_none() || self.next.is_none() {
             self.next = Some(ms.saturating_add(interval as i64));
@@ -252,18 +271,35 @@ fn every_live_and_expired_prefix_keeps_row_order() {
 }
 
 #[test]
+fn active_rows_keep_the_first_deadline_until_due_or_invalidated() {
+    let mut rows = Rows::new(1, 1);
+    let key = Key::new(&super::super::tests::packet(), true, true);
+    rows.insert(0, key);
+    for t in 100..=110 {
+        if t == 101 { rows.invalidate(0); }
+        rows.walk(t * 1000, 20, false, |_| t + 3);
+    }
+    let stats = rows.sample(20)[0];
+    assert_eq!((stats.active, stats.passes, stats.longest), (5, 0, 1));
+    // An emergency timer can be shorter than the recorded deadline.
+    rows.check(0, 111, |_| (111, true));
+    rows.remove(0, &key, true, false);
+    assert_eq!(rows.sample(20)[0].expired, 1);
+}
+
+#[test]
 fn initial_clock_samples_share_one_walk_and_timer() {
     let mut rows = Rows::new(100, 2);
     let key = Key::new(&super::super::tests::packet(), true, true);
     for id in [0, 5, 10, 15, 50, 55, 60, 65] { rows.insert(id, key); }
     rows.progress(1, 2);
-    rows.walk(100, 40, false);
+    rows.walk(100, 40, false, |_| i64::MAX);
     assert!(rows.starting());
     assert!(rows.sample(40).iter().all(|s| s.active == 2));
     // Switching from full to compact flows can change the sampling
     // interval. Never move the cursor backwards or double-count a row.
     rows.progress(1, 4);
-    rows.walk(200, 80, false);
+    rows.walk(200, 80, false, |_| i64::MAX);
     assert!(rows.sample(40).iter().all(|s| s.active == 2));
     rows.progress(1, 1);
     let (rows, selected) = rows.select(500, 80, false);
@@ -279,13 +315,13 @@ fn partial_passes_and_emergency_cover_only_owned_rows() {
     let mut rows = Rows::new(11, 2);
     let key = Key::new(&super::super::tests::packet(), true, true);
     for id in [0, 1 << 47, 4, 5, 10] { rows.insert(id, key); }
-    rows.walk(0, 40, false);
+    rows.walk(0, 40, false, |_| i64::MAX);
     let first = rows.sample(40);
     assert_eq!((first[0].active, first[0].longest, first[1].active), (2, 2, 1));
-    rows.walk(250, 40, false);
+    rows.walk(250, 40, false, |_| i64::MAX);
     assert_eq!(rows.sample(40), first);
     rows.remove(4, &key, true, true);
-    rows.walk(300, 98, true);
+    rows.walk(300, 98, true, |_| i64::MAX);
     let last = rows.sample(98);
     assert_eq!((last[0].expired, last[0].pending, last[0].passes), (1, 1, 1));
     assert_eq!((last[1].active, last[1].expired, last[1].passes), (2, 0, 1));

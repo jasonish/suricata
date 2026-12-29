@@ -263,9 +263,9 @@ impl Index {
         Drain(self.flows)
     }
 
-    pub(super) fn expired(&self, key: &Key, now: DateTime<Utc>) -> bool {
+    pub(super) fn deadline(&self, key: &Key) -> DateTime<Utc> {
         let pair = Pair::from_key(key).expect("indexed compact key");
-        self.flows[&pair].as_ref().unwrap().deadline <= now
+        self.flows[&pair].as_ref().unwrap().deadline
     }
 
     pub(super) fn detach(&mut self, key: &Key, now: DateTime<Utc>) -> Option<Timeout> {

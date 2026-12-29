@@ -122,7 +122,9 @@ impl Table {
     pub(crate) fn maintain(&mut self, time: DateTime<Utc>, pressure: u32) {
         if self.work_due(time) && self.first().is_none_or(|(at, _)| at > time) {
             let pressure = self.manager_pressure(pressure);
-            self.rows.walk(time.timestamp_millis(), pressure, self.pressure.emergency);
+            self.rows.walk(time.timestamp_millis(), pressure, self.pressure.emergency, |key| {
+                self.flows.get(key).map_or_else(|| self.compact.deadline(key), |f| f.deadline).timestamp()
+            });
             self.manager_recover();
         }
     }
@@ -182,13 +184,10 @@ impl Table {
             // Only the owner can check current deadlines and release
             // state. Preserve manager order, newest first in each row.
             for index in selected {
-                self.rows.check(index, |key| {
-                    let due = match self.flows.get(key) {
-                        Some(flow) => flow.deadline <= time,
-                        None => self.compact.expired(key, time),
-                    };
-                    if due { self.retiring.push_back(*key); }
-                    due
+                self.rows.check(index, time.timestamp(), |key| {
+                    let at = self.flows.get(key).map_or_else(|| self.compact.deadline(key), |f| f.deadline);
+                    if at <= time { self.retiring.push_back(*key); }
+                    (at.timestamp(), at <= time)
                 });
             }
             self.manager_recover();

@@ -2891,8 +2891,15 @@ During continuous replay, single mode can enter an idle directory
 before processing a full packet batch. Finish any initial work and
 run a due manager pass on the latest packet clock then. Repeated
 polls without a new packet timestamp cannot advance the clock.
-After a wait, sample the first packet when input resumes. A short file
-may span several capture seconds before the next idle poll.
+After a wait, sample the clock after processing the first packet so
+the manager sees the refreshed deadline. A short file may span several
+capture seconds before the next idle poll. Each non-empty row remembers
+the earliest deadline in whole seconds from its previous check.
+Extending a deadline leaves the scheduled check in place. New entries
+and state changes force a fresh check. Release still uses the full
+deadline. A normal work unit counts a complete pass when its final
+cursor is below the initial one. A one-row table never meets this
+condition. Emergency scans always count a pass.
 check_flow_maintenance.py compares the records published before
 shutdown across seven files including two at the same time. The
 single-mode check also requires the same retirement clocks when the

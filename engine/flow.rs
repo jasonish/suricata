@@ -672,7 +672,7 @@ impl Flow {
 
 // Order matches the per-protocol timeout settings. Forced reuse has
 // separate idle thresholds and always leaves the exact boundary live.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum FlowState { New, Established, Closed, Bypassed }
 
 impl FlowState {
@@ -1499,6 +1499,7 @@ impl Table {
             }
             },
         };
+        let previous_state = flow.flow_state();
         if flow.awaiting_payload && !packet.is_ipv4_error() && (p.header[13] != 0x10 || !p.payload.is_empty()) {
             flow.awaiting_payload = false;
             if !flow.bypassed && self.policy.http && p.header[13] & 6 == 0 &&
@@ -1811,7 +1812,9 @@ impl Table {
             flow.awaiting_payload = false;
             false
         } else { reverse };
-        flow.deadline = self.policy.deadline(flow, self.pressure.emergency);
+        let state = flow.flow_state();
+        if state != previous_state { self.rows.invalidate(flow.public_id); }
+        flow.deadline = self.policy.expires(flow.proto, state, flow.end, self.pressure.emergency);
         // Shorter timeouts take effect immediately. Keep the exact
         // deadline while the table is using emergency timeouts.
         if location != Location::Pending && (location == Location::New || flow.deadline < flow.scheduled ||

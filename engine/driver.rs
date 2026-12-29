@@ -1951,6 +1951,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     crate::lua::take_counters();
     let mut last = None;
     let mut resume_replay = false;
+    let mut resumed_clock = None;
     let mut received = 0;
     let mut alerts = AlertQueue::new(alert_limit);
     let mut hooks = packet_hooks::PacketHooks::default();
@@ -1972,6 +1973,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         pending.finish(blocked_frame, counts.pending_mark, replacement.as_deref())?;
         capture.verdict(std::mem::take(&mut blocked_frame),
             std::mem::take(&mut counts.pending_mark), replacement.take(), counts.alerts)?;
+        if let Some(time) = resumed_clock.take() {
+            // A resumed worker publishes its clock after processing
+            // the packet. A row scan must see any refreshed deadline.
+            replay_boundary(time, single.then_some(counts.packets), &mut flows, &clock, &replay,
+                control, &mut counts, output)?;
+        }
         (counts.emerg_entered, counts.emerg_over) = flows.emergencies();
         if let Some(usage) = usage {
             usage.sample(&mut counts.memory, flows.usage().0, budget.usage().0);
@@ -2190,8 +2197,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let cursor = (batch_timeouts && single).then_some(counts.packets);
             let pending = sweep(time, cursor, &mut flows, &clock, &replay, control, &mut counts, output)?;
             counts.retired.wire_batch(pending);
-        } else if !worker && (std::mem::take(&mut resume_replay) || flows.manager_boundary(received)) &&
-                flows.work_due(time) {
+        } else if std::mem::take(&mut resume_replay) {
+            resumed_clock = Some(time);
+        } else if !worker && flows.manager_boundary(received) && flows.work_due(time) {
             // Use capture progress to keep replay independent of host load.
             let mut batch = flows.manager_pass(time, counts.memory.pressure)?;
             let pending = drain_timeouts(|| Ok(batch.next()), Some(counts.packets), &clock, &replay,
