@@ -62,6 +62,9 @@ to source files and related checks. A `#` component denotes a list index.
 `check_settings.py` rejects an unclassified leaf and writes
 `configuration-cases.tsv` for every concrete node, preserving its default
 and order. The verification dump has its own `verification/` directory.
+The same CLI check scans the reference src directory for direct, literal
+top-level SCConfGet calls, including settings absent from the active
+dump. See [CI.md](CI.md#replaying-a-local-comparison) for scope.
 A wired row identifies the implementation and a related test.
 A partial row has known limits. An inactive row depends on unavailable
 features in the reference profile. Open rows require implementation.

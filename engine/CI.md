@@ -408,6 +408,16 @@ python3 -B -m unittest discover -s engine
 python3 -B engine/check_log_sockets.py target/reference-release-1699232e2e/src/suricata target/debug/suricata
 ```
 
+The CLI check writes `configuration-lookups.tsv` alongside the effective
+configuration. It scans direct literal getters in the reference src
+directory's C sources and headers, ignoring comments and simple UNITTESTS
+branches. It retains both sides of other feature guards. A node with
+reviewed descendants can represent a section. A scalar getter for the
+same path needs its own row in `config-coverage.tsv`. Review new keys
+before extending the table. Constructed names, child lookups and Rust
+callers need separate checks. A source match alone cannot establish the
+runtime effect of a setting.
+
 For a broader run, `engine/survey.py --binary target/debug/suricata --strict`
 stages a standalone executable, YAML, EVE schema and SV precondition
 files. POSIX strict runs require active schema validation. Run the

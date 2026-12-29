@@ -158,11 +158,14 @@ done
 - The active stock YAML has 629 nodes and 378 distinct settings. Of
   these, 313 are wired, 60 inactive, four partial and one metadata. The
   [setting inventory](config-coverage.tsv) also lists settings beyond
-  the active tree. The four partial entries cover exception policy,
+  the active tree. The literal source check at 1699232e2e found 232
+  keys at 273 sites. Of those keys, 187 are wired, 30 sections, eight
+  inactive, six partial and one metadata. This count overlaps the
+  active tree. The four partial entries cover exception policy,
   host mode, plugins and Lua permissions. A path inventory
   is insufficient to establish every option's runtime effect.
   The smaller SV configuration has 195 nodes and 99 distinct settings.
-  Both dumps matched in `target/cli3645.log`. Separate checks compared decoder
+  Both dumps matched in `target/cli3701.log`. Separate checks compared decoder
   anomaly settings and DNS and DoH2 directions, answer formats and
   question filters, including suppressed output and invalid values.
 - The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.

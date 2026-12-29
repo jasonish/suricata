@@ -10,6 +10,7 @@ import tempfile
 
 import check_arguments
 import check_settings
+import config_source
 
 
 def dump_text(text):
@@ -53,7 +54,8 @@ def inventory(reference, rust, out, dump):
         rows.append(f"{option}\t{kind}\t{option in exposed}")
     (out / "options.tsv").write_text("\n".join(rows) + "\n")
     (out / "reference-config.txt").write_text(dump)
-    check_settings.inventory(dump, out)
+    index = check_settings.inventory(dump, out)
+    config_source.inventory(reference / "src", index, out)
     check_arguments.check([reference / "src/suricata", rust], options, out)
     print(f"Reference inventory: {len(options)} option forms, {len(dump.splitlines())} configuration nodes")
 

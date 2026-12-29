@@ -49,6 +49,7 @@ def inventory(dump, out):
             keys[key] = index[key]["state"]
     totals = Counter(keys.values())
     print(f"Classified {len(lines)} nodes and {len(keys)} distinct settings", dict(sorted(totals.items())))
+    return index
 
 
 def validation(binaries, root, rules):
