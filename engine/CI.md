@@ -79,6 +79,38 @@ python3 -B engine/check_regressions.py "$ref" --record "$TMPDIR/reference.json"
 diff -u engine/regressions.json "$TMPDIR/reference.json"
 ```
 
+## Live SV in private namespaces
+
+Run from the repository root as an unprivileged Linux user. Use a
+configured reference tree, including the reference suricatasc. Select
+a short work path on a filesystem with space for captures and logs.
+
+```sh
+work=$HOME/scratch
+ref=$PWD/target/reference-release-1699232e2e
+python3 -B engine/check_sv_live.py "$ref" --work "$work"
+python3 -B engine/check_sv_live.py "$ref" --work "$work" --bin-dir "$PWD/target/debug"
+python3 -B engine/check_sv_live.py "$ref" --work "$work" --local-services
+python3 -B engine/check_sv_live.py "$ref" --work "$work" --local-services --bin-dir "$PWD/target/debug"
+```
+
+Each invocation prints the retained directory, SV commit, executable
+version and case count. Append `--exact` and one or more names for a
+subset. The runner exports the committed SV tree and stages the same
+configuration, rules and support files on both sides. It runs with a
+private network, user, PID and mount namespace. Only loopback exists at
+entry. Private directories back `/run` and `/tmp`. In the exported
+runner, ping uses the sole mapped group 0. The full group range fails
+before either engine starts. The first pair keeps test definitions and
+their feature checks intact, excluding cases that build containers.
+
+The second pair covers those container cases separately. It uses
+installed Caddy, tshark, curl, wget and ping on the private client and
+server networks. It changes service launch and file paths in temporary
+copies, leaving engine arguments, rule files and expected checks intact.
+Keep these results separate from unmodified container runs. A skip or
+a failure on both builds still needs a recorded disposition.
+
 ## Replaying a local comparison
 
 Use a separately built reference at the recorded source revision and
