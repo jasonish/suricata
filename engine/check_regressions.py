@@ -22,6 +22,7 @@ from check_fragment_limits import spaced as spaced_fragments
 from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
+import check_iponly as iponly
 import check_mpm_sharing as mpm
 import check_overlays as overlays
 from check_message_hooks import STATES, debug_config, policy as hook_policy
@@ -784,6 +785,23 @@ outputs:
     for value in ("strict", "permissive"):
         yield f"vxlan-{value}", [
             "-k", "none", "--no-random", "--set", f"decoder.vxlan.reserved-bits-check={value}"]
+
+    # IP-only decisions follow flow direction across all tracked
+    # protocols. Compare explicit packet predicates on the same traffic.
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert,flow,netflow,stats]
+""")
+    for label, case in (("icmp", "decode-erspan-typeI-02"), ("icmp-error", "icmp-hdr-02"),
+                        ("quoted", "icmpv4-error-embedded-addr"), ("sctp", "sctp-keywords"),
+                        ("esp", "eve-flow-esp")):
+        shutil.copyfile(tests / case / "input.pcap", root / "test.pcap")
+        for name, rules in (("headers", iponly.HEADERS), ("direction", iponly.DIRECTIONS)):
+            (root / "test.rules").write_text(rules)
+            yield f"iponly-{label}-{name}", ["-k", "none", "--no-random", "--init-errors-fatal"]
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

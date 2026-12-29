@@ -124,7 +124,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 215 cases in
+then replays the 225 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -213,6 +213,11 @@ depends on the output directory. check_overlays.py runs each pair
 at the same path and checks capture bytes and file references.
 That suite also checks port groups, interval starts, parse diagnostics
 and the warning for the obsolete ERSPAN switch.
+Ten cases compare IP-only and directional rules on tracked and
+untracked packets including ICMP errors, SCTP and ESP. The ESP
+pair checks that only flow and netflow report the SPI. The quoted
+TCP connection checks the state seen by an ICMP error just after
+handshake completion.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

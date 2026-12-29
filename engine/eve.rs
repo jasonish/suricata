@@ -214,7 +214,8 @@ impl Flow {
             event["vlan"] = json!(self.context.vlan());
         }
         if let Some(spi) = self.spi {
-            event["spi"] = json!(spi);
+            // Only flow and its derived netflow records include the ESP index.
+            if event_type == "flow" { event["spi"] = json!(spi); }
         } else if self.proto.is_icmp() {
             event["icmp_type"] = json!(self.kind);
             event["icmp_code"] = json!(self.code);
@@ -415,11 +416,9 @@ fn packet_tuple(event: &mut Value, p: &crate::decode::Packet, compress: bool) {
         event["icmp_code"] = json!(p.header[1]);
         event.as_object_mut().unwrap().remove("src_port");
         event.as_object_mut().unwrap().remove("dest_port");
-    } else if let Some(spi) = p.spi() {
-        event["spi"] = json!(spi);
     } else if p.proto == Protocol::Igmp {
         crate::igmp::metadata(p, event);
-    } else if !matches!(p.proto, Protocol::Gre | Protocol::IpTunnel(_) | Protocol::Other(_)) && !matches!(p.proto, Protocol::Fragment(n) if !matches!(n, 6 | 17 | 132)) {
+    } else if !matches!(p.proto, Protocol::Gre | Protocol::IpTunnel(_) | Protocol::Other(_) | Protocol::Esp) && !matches!(p.proto, Protocol::Fragment(n) if !matches!(n, 6 | 17 | 132)) {
         if let Some(chunks) = &p.sctp { event["sctp"] = chunks.metadata(); }
         event["src_port"] = json!(p.ports[0]);
         event["dest_port"] = json!(p.ports[1]);
@@ -3343,7 +3342,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             let (src, dst) = if reverse { (p.dst, p.src) } else { (p.src, p.dst) };
             event["flow"]["src_ip"] = format_ip(src, self.compress_ipv6).into();
             event["flow"]["dest_ip"] = format_ip(dst, self.compress_ipv6).into();
-            if !p.proto.is_icmp() && !matches!(p.proto, Protocol::IpTunnel(_)) {
+            if matches!(p.proto, Protocol::Tcp | Protocol::Udp | Protocol::Sctp) {
                 event["flow"]["src_port"] = json!(flow.ports[usize::from(pickup)]);
                 event["flow"]["dest_port"] = json!(flow.ports[usize::from(!pickup)]);
             }

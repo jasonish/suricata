@@ -2926,7 +2926,7 @@ impl Rule {
 
     pub fn once_per_direction(&self, proto: Protocol) -> bool {
         self.packet_hook.is_none() && self.config == config::PostMatch::None && !self.header.flow.required() && self.script.is_none() && self.stream_events.empty() && self.header.sizes.is_empty() && self.header.protocols.is_empty() &&
-            (matches!(proto, Protocol::Tcp | Protocol::Udp | Protocol::IpTunnel(_)) || !self.header.reputation.is_empty()) &&
+            (proto.wants_flow() || !self.header.reputation.is_empty()) &&
             !self.app_protocol() &&
             !self.header.ether && !self.header.arp && !self.header.smb && self.conditions.is_empty() &&
             !self.header.complex_addresses() && self.vars.only_bit_sets() && self.scope.is_none()
@@ -5411,7 +5411,7 @@ impl Rule {
             Condition::Dns(field) => dns.is_some_and(|msg| field.matches(msg)),
             Condition::DnsAbsent(field) => dns.is_some_and(|msg| !field.matches(msg, |_| true)),
             Condition::Reverse(dir) => tracked.map_or(
-                HOOK || matches!(p.proto, Protocol::Fragment(_) | Protocol::Other(_)) && !*dir,
+                HOOK || !*dir && (!p.proto.wants_flow() || p.proto.is_icmp()),
                 |(_, reverse)| reverse == *dir),
             Condition::Session(mask) => tracked.is_some_and(|(f, _)|
                 session_matches(*mask, f.tcp_state, f.packet_established())),
@@ -6008,6 +6008,20 @@ mod packet_fields;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ip_only_rules_follow_tracked_directions() {
+        let ip = Rule::parse("alert ip any any -> any any (sid:1;)").unwrap();
+        let explicit = Rule::parse("alert ip any any -> any any (flow:to_server; sid:2;)").unwrap();
+        for proto in [Protocol::Icmp, Protocol::Icmp6, Protocol::Sctp, Protocol::Esp,
+                Protocol::Tcp, Protocol::Udp, Protocol::IpTunnel(4)] {
+            assert!(ip.once_per_direction(proto), "{proto:?}");
+            assert!(!explicit.once_per_direction(proto), "{proto:?}");
+        }
+        for proto in [Protocol::Gre, Protocol::Igmp, Protocol::Fragment(6), Protocol::Other(99)] {
+            assert!(!ip.once_per_direction(proto), "{proto:?}");
+        }
+    }
 
     #[test]
     fn transaction_stream_constraints_keep_the_application_inspector() {

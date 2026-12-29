@@ -1613,6 +1613,12 @@ impl Table {
         flow.session.ack_unseen = false;
         flow.session.packet_flags = Default::default();
         flow.session.events = Default::default();
+        // An ICMP error looks up the quoted flow but does not advance
+        // TCP. Read the current state, not the packet flag of the ACK
+        // that completed the handshake.
+        if embedded.is_some() && flow.proto == Protocol::Tcp {
+            flow.packet_setup = matches!(flow.tcp_state, "none" | "syn_sent" | "syn_recv");
+        }
         if !flow.bypassed && inspect(flow, reverse) && !packet.is_ipv4_error() {
             flow.seen[dir] = true;
             if p.proto == Protocol::Tcp && self.policy.urgent.early_drop(p.header[13], self.policy.inline) {
