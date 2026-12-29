@@ -7672,3 +7672,99 @@ described in [COMPATIBILITY.md](COMPATIBILITY.md). ASAN remains separate.
   option forms and combinations and 32 rule and threshold startup
   cases. See target/settings3623-*.log, cli3623.log, py3623.log and
   rg23check3623.log.
+
+### Flow storage, expiry and rate windows · 2026-12-29
+
+Linux x86_64, C 1699232e2e without ASAN and SV 4419875ec. The earlier
+e0e2167c51 comparison resumed after the FTP transaction hook failure
+and reached the final inventory in target/tailPaired3594.log. The FTP
+fix and its permanent cases are described above.
+
+- target/paired3613.log and target/paired3613-from-actions.log at
+  425496d7f8 stopped on two different IDS rules on enip-keywords.
+  A TCP flow ended in 2015. The C build logged timeout where Rust
+  logged shutdown. One identical C comparison repeated shutdown 32
+  times. The other reported 30 shutdowns and two timeouts. Both Rust
+  binaries reported shutdown in all 32 repetitions per comparison.
+  Event contents otherwise agreed.
+- 9017802332 changes packet and action checks for this one trace.
+  Replay C three times before Rust. Compare against complete runs,
+  retaining all reasons. An additional control with both timeouts
+  set to 410,000,000 seconds requires shutdown. The only reason
+  variation allowed relative to the control is timeout on flows
+  logged more than a year after their last packet.
+  Report the matching samples. This does not enable the excluded
+  ENIP frame policy. The 888 checks on the earlier binary matched
+  after remeasurement, including a case matching two of the three
+  samples (target/proto3613-protocol_actions.log). At e1753abca0
+  the same 5,979 alerts and 1,704 flows passed along with 622 packet
+  replays, 256,040 alerts and 1,186 flows (target/proto3629-*.log).
+- The strict hostbits comparison in target/paired3613-after-actions.log
+  differed again at packet five, with SID 18 on C and 13 on Rust at
+  the exact IP-pair expiry. The unchanged comparison passed all 129
+  declarations and 680 alerts on retry (target/host3613-hostbits.log).
+  This is the same boundary as in target/hosts1204.log.
+- The clean archives at 02901030e5 and e1753abca0 passed 5,264 and
+  5,266 tests respectively. The latter included 4,480 engine tests,
+  471 local release inputs and 99.84% Rust. The service swap in
+  target/vm3624.log and target/vm3629.log preserved 16 fast alerts,
+  18 non-stats EVE records, two flows, four control replies and rollback.
+  Both candidates and C passed 3,073 paired SV cases per executable.
+  These are results of the SV portion of the paired run.
+- Both Rust stock runs passed 3,375 and skipped 96. The C reference
+  passed 3,386 and skipped 85. The 11 additional skips on the Rust
+  side were offline LIBNET probes. target/varstock3624.json recorded
+  1,263,906 Rust records vs 1,263,910 C, 169 strict and 60 projected
+  differences. Of those, 22 matched a complete C repeat. Four previous
+  matches differed. All four recurred in C. On issue-9188-nfs-zero-count-boundary
+  10 of 24 C and five of 12 Rust runs expired the same flow. Other
+  runs logged shutdown. See target/spotmatch3624.json.
+- At e1753abca0, target/varstock3629.json recorded 1,263,912 Rust
+  records, 164 strict and 59 projected differences. Of those, 21
+  matched at least one whole C repeat. Of 38 outstanding, 19 included
+  a field distribution absent from all 14 to 34 additional C runs.
+  Of the 3,375 shared cases, 3,314 still matched, 18 differed the same
+  way, 40 changed without reaching equality, two gained and one lost
+  a match (target/changes3629.json). That case, issue-9194-nfs-xdr-pad-split,
+  differed in two flow reasons and matched a C repeat. All six differing
+  sets of application counters on the SIP capture recurred on C.
+  target/statsstock3629.json had 2,242 differing pairs of final stats
+  across 34 fields. See engine/COMPATIBILITY.md for the breakdown.
+- At a9abd57258 HTTP limits follow the configured server. In particular,
+  lzma-enabled takes a signed decimal prefix and the TCP randomization
+  percentage accepts hexadecimal input. Matched 180 startup settings
+  including 91 failures, with 48 additional comparisons checking the
+  bounds of randomized values in each direction.
+- Of 59 longer stock inputs with stats.log, eight showed extra scans and
+  none showed fewer in target/mgr3624.json. 2e6711c8d5 polls AutoFP
+  maintenance after a packet pool, capped at four queue rotations.
+  e1753abca0 keeps the earlier whole-second row hint on refresh. An
+  early check still consults the current flow deadline. A single row
+  no longer counts as a full hash traversal on every tick. In the
+  11-file replay, checked counts on refreshed TCP, unidirectional UDP
+  and bidirectional UDP went from 1/1/1 to the expected 4/4/5. All
+  three flows survived to shutdown. Seven-file idle, resume, eviction,
+  CONNECT and 984 NFS stream profiles passed (target/row3629-*.log).
+- For http-sticky-location and http-sticky-server the lower median
+  timeout counts over ten C runs were 200 and 184. The earlier Rust
+  counts over five runs were 291 and 255. At e1753abca0 eight runs
+  gave 236 and 190. The four long urgent-data cases still reported
+  22 to 23 full passes vs 16 to 20 on C, down from 45 to 46.
+  See target/scan3626c*.log, scan3626r*.log and scan3629r*.log.
+- At a3890f4be1 the worker drain returns the MAC and rate tracking
+  reservations before the final flow memory sample. Five affected
+  stock cases all reported 7,234,304 bytes in two C and four Rust runs
+  (target/flow3631*.log). The earlier Rust totals held an extra 56 or
+  240 bytes. The size and timing of spare pool refills can still
+  differ by blocks of 100 slots, particularly with small preallocation.
+- At fa076a7434 both binaries agreed on 69 rate settings including 44
+  failures. The traffic check preserves packet number, direction,
+  signature, flow ownership, ordered alerts, flow summaries and elephant
+  counters. Across 554 replays it matched 36,888 alerts. Cases include
+  a zero timestamp and a backwards jump after a complete seven-second
+  window. The latter distinguishes 44-bit capture seconds from a 64-bit
+  subtraction. Both cases repeated on C three times and failed at
+  a3890f4be1. The 65 earlier snapshots remained byte-identical. All 67
+  passed at fa076a7434. See target/rg23check3635.log, flow3635-*.log,
+  cli3635.log and py3635.log for the fixed cases, 112 MAC comparisons,
+  final memory, startup settings, CLI checks and 144 Python tests.

@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | At a280f42989 a clean archive passed 5,264 Cargo tests. Both engines passed 3,073 paired SV cases, including the 11 offline LIBNET cases. The Rust stock run passed 3,375 with 96 skips. Of 155 strict event differences, 57 remained after projection and 20 matched a C repeat. The systemd swap passed. AF_XDP and NFQUEUE delivery passed in isolated guests at 3c37e69b26. All 65 fixed cases passed at 02901030e5. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for outstanding gaps. |
+| Last result | At e1753abca0 a clean archive passed 5,266 Cargo tests. Both engines passed 3,073 paired SV cases, including the 11 offline LIBNET cases. The Rust stock run passed 3,375 with 96 skips. Of 164 strict event differences, 59 remained after projection and 21 matched a C repeat. The systemd swap passed. AF_XDP and NFQUEUE delivery passed in isolated guests at 3c37e69b26. All 67 fixed cases passed at fa076a7434. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for outstanding gaps. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,24 @@ complete comparison used `~/scratch/p3523.qOxJHc/s/r/target/compare.oxKHKw3X/`.
 See `target/paired3523.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · Flow storage, expiry and rate windows
+
+- Inspection limits and parser startup diagnostics now match the paired
+  HTTP and TCP settings in a9abd57258. Flow row checks in 2e6711c8d5 and
+  e1753abca0 revisit refreshed rows, with exact expiry still based on
+  the current deadline. Short replays can still differ in scan counts.
+- At 9017802332, a multi-year ENIP trace compares complete outcomes
+  from three C replays and a separate long-timeout control. Earlier
+  single-reference failures and the strict hostbits failure are in the
+  acceptance history. Continue tracking every unmatched outcome.
+- a3890f4be1 releases flow extension accounting after worker shutdown.
+  fa076a7434 matches rate tracking on zero and backwards capture clocks.
+  The new cases failed on the preceding binary. All 67 fixed cases
+  passed after the repair. 341e5b90fe links the options and tests.
+- The e1753abca0 stock replay lost one exact match against the fixed C
+  run. The two NFS termination reasons matched a complete C repeat.
+  Keep the fixed results, paired tests and stock surveys separate.
 
 ### 2026-12-29 · Continued replay and PCAP output errors
 
