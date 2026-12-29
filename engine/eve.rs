@@ -1301,6 +1301,11 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 event["pcap_cnt"] = json!(number);
             }
         }
+        if let Some(id) = self.origin.sensor_id {
+            if !matches!(event["event_type"].as_str(), Some("flow" | "netflow")) {
+                event["sensor_id"] = json!(id);
+            }
+        }
         if let Some(name) = &self.sensor { event["host"] = json!(name); }
         if let Some(path) = &self.filename {
             let number = if self.single {
@@ -3950,9 +3955,11 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if !self.stats || !self.stats_format.enabled { return Ok(()) }
         // EVE stats use the publication time, including on old captures.
         let mut event = self.stats_record(Utc::now(), counts);
+        if let Some(name) = &self.sensor { event["host"] = json!(name); }
         if let Some(path) = &self.filename { event["pcap_filename"] = json!(path); }
         self.hooks.enrich(&mut event)?;
-        writeln!(self.out, "{event}")
+        Self::encode(&mut self.record, &self.prefix, &event)?;
+        self.out.write_all(&self.record)
     }
 
     fn flush(&mut self) -> io::Result<()> {

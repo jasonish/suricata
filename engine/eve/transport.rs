@@ -71,6 +71,8 @@ struct Record<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     dns: Option<crate::dns_eve::Payload<'a>>,
     alert: Signature<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sensor_id: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -181,6 +183,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             pcap_cnt: (!self.origin.omit_pcap_count).then_some(item.number),
             pkt_src: "wire/pcap", application: &application, dns,
             alert: Signature::new(rule, item.blocked || flow.app_alerts.rate_drop(rule.rank)),
+            sensor_id: self.origin.sensor_id,
         };
         Self::encode(&mut self.record, &self.prefix, &record)?;
         // A plain transport packet has completed inspection. Only
@@ -306,6 +309,8 @@ mod tests {
                     if queued { cfg.insert("eve.types.1".into(), "stream".into()); }
                     let mut fast = Writer::new(Vec::new(), &cfg, "eve", false, Default::default()).ordered();
                     let mut full = Writer::with_hooks(Vec::new(), &cfg, "eve", false, Default::default(), Inspect).ordered();
+                    fast.origin.sensor_id = queued.then_some(0);
+                    full.origin.sensor_id = fast.origin.sensor_id;
                     fast.compress_ipv6 = queued;
                     full.compress_ipv6 = queued;
                     assert!(fast.transport_alert(item).unwrap());
@@ -314,7 +319,8 @@ mod tests {
                     assert_eq!(fast.out.is_empty(), queued);
                     fast.complete_packet().unwrap();
                     full.complete_packet().unwrap();
-                    assert!(!fast.out.is_empty());
+                    let record: Value = serde_json::from_slice(&fast.out).unwrap();
+                    assert_eq!(record.get("sensor_id"), queued.then_some(json!(0)).as_ref());
                     assert_eq!(String::from_utf8(fast.out).unwrap(), String::from_utf8(full.out).unwrap());
                 }
             }

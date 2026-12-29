@@ -1,0 +1,162 @@
+"""Compare EVE sensor identity, startup diagnostics and file-store sidecars."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from audit_records import compare
+from check_eve_addresses import capture
+from check_file_xff import fixture
+from check_regressions import normalize, stable_counters
+
+
+BASE = """%YAML 1.1
+---
+unix-command: {enabled: no}
+"""
+STORE = """  - file-store:
+      enabled: yes
+      version: 2
+      write-fileinfo: yes
+      force-filestore: yes
+"""
+VALUES = (
+    ("0", 0), ("+32", 32), ("007", 7), (" 5", 5), ("-0", 0), ("-1", None),
+    ("4294967296", 2**32), (str(2**63 - 1), 2**63 - 1), (str(2**63), None),
+    (str(2**64 - 1), None), (str(1 - 2**64), 1),
+)
+INVALID = ("", "bad", "0x42", "3.0", "7 ", "1x", "1_200", str(2**64), str(-(2**64)))
+
+
+def logger(index, types, number=None, name=None, prefix="", enabled=True):
+    lines = [f"  - eve-log:\n      enabled: {'yes' if enabled else 'no'}",
+             f"      filename: eve{index}.json", f"      types: [{types}]"]
+    for key, value in (("sensor-id", number), ("sensor-name", name), ("prefix", prefix or None)):
+        if value is not None:
+            lines.append(f"      {key}: '{value}'")
+    if prefix:
+        lines.extend(["      pcap-file: yes", "      suricata-version: yes"])
+    return "\n".join(lines) + "\n"
+
+
+def invoke(binary, root, out, source, options):
+    out.mkdir()
+    mode = ["-r", source] if source else ["-T"]
+    result = subprocess.run([binary, "-c", root / "test.yaml", "-l", out, *mode,
+                             "-S", root / "test.rules", "-k", "none", "--runmode", "single",
+                             "--no-random", *options], capture_output=True, text=True, timeout=30)
+    assert result.returncode in (0, 1), (binary, out, result.returncode)
+    messages = [line.split(" [", 1)[0] for line in (result.stdout + result.stderr).splitlines()
+                if line.startswith(("Error: output-json:", "Warning: output-json:", "Error: byte:",
+                                    "Info: output-json: Using prefix"))]
+    return result.returncode, messages, sorted(p.name for p in out.glob("eve*.json"))
+
+
+def records(out, destinations, sensor, sidecar):
+    # Compare the full events across all files. Keep the destination as
+    # part of each record and check the prefix before decoding the JSON.
+    files = [(out / f"eve{i}.json", *dest) for i, dest in enumerate(destinations)]
+    if sidecar:
+        path, = out.glob("filestore/*/*.json")
+        files.append((path, "", None))
+    kinds = set()
+    combined = out / "combined.json"
+    with combined.open("w") as output:
+        for index, (path, prefix, host) in enumerate(files):
+            lines = path.read_text().splitlines()
+            assert lines, path
+            for line in lines:
+                assert line.startswith(prefix + "{"), (path, prefix)
+                row = json.loads(line[len(prefix):])
+                kind = row["event_type"]
+                kinds.add(kind)
+                assert ("pcap_filename" in row) == bool(prefix)
+                assert ("suricata_version" in row) == (bool(prefix) and kind != "stats")
+                number = None if kind in {"flow", "netflow", "stats"} else sensor
+                for key, value in (("host", host), ("sensor_id", number)):
+                    if value is None:
+                        assert key not in row, (path, kind, key)
+                    else:
+                        assert type(row[key]) is type(value) and row[key] == value, (path, kind, key, value)
+                row["destination"] = index
+                output.write(json.dumps(row) + "\n")
+    assert {"alert", "stats", "flow", "netflow", "http", "fileinfo"} <= kinds, (out, kinds)
+    return combined, kinds
+
+
+def profiles():
+    for value, number in VALUES:
+        yield None, [(value, None, "")], number, []
+    for first, second, expected in ((7, None, 7), (None, 11, 11), (17, 19, 19), (21, -1, None),
+                                    (None, None, None)):
+        yield "central", [(first, "edge", "A: "), (second, None, "B: ")], expected, []
+    yield "central", [(3, None, ""), (5, "local", "eve ")], 9, [
+        "--set", "outputs.1.eve-log.sensor-id=9", "--set", "outputs.0.eve-log.sensor-name=first"]
+
+
+def check(reference, native):
+    failed = startup = pairs = total = 0
+    with tempfile.TemporaryDirectory(prefix="eve-identity.") as directory:
+        root = Path(directory)
+        cfg = root / "test.yaml"
+        (root / "test.rules").write_text("alert ip any any -> any any (sid:1;)\n")
+        web, mixed = root / "web.pcap", root / "mixed.pcap"
+        fixture(web, False)
+        capture(mixed)
+
+        def pair(label, body, options, source=None):
+            cfg.write_text(BASE + body)
+            outputs = [root / f"{label}-{i}" for i in range(2)]
+            a, b = [invoke(binary, root, out, source, options)
+                    for binary, out in zip((reference, native), outputs)]
+            assert a == b, (label, a, b)
+            return outputs, a
+
+        for value in [v for v, _ in VALUES] + list(INVALID):
+            for enabled in (False, True):
+                body = "outputs:\n" + logger(0, "flow", value, "site", "test ", enabled)
+                body += logger(1, "stats")
+                _, (status, warnings, files) = pair(f"start-{startup}", body, [])
+                assert status == int(enabled and value in INVALID), (value, status)
+                assert any("deprecated" in message for message in warnings) == enabled
+                assert files == (["eve0.json"] if status else
+                                 ["eve0.json", "eve1.json"] if enabled else ["eve1.json"])
+                failed += status
+                startup += 1
+
+        for global_name, writers, number, options in profiles():
+            body = f"sensor-name: {global_name}\n" if global_name else ""
+            body += "outputs:\n"
+            types = ["alert,flow,netflow", "stats,http,files,frame,dns,mdns,llmnr"]
+            if len(writers) == 1:
+                types = [",".join(types)]
+            for i, (value, name, prefix) in enumerate(writers):
+                if len(writers) == 2 and not options:
+                    # Enabled indices 2 and 10 sort differently as strings.
+                    body += logger(9, "alert", "ignored", enabled=False) * (2 if i == 0 else 7)
+                body += logger(i, types[i], value, name, prefix)
+            body += logger(9, "flow", "invalid", "disabled", enabled=False)
+            expected = [(prefix, name if name is not None else global_name) for _, name, prefix in writers]
+            if options:
+                expected[0] = "", "first"
+            for source in (web, mixed):
+                sidecar = source == web
+                cfg_text = body
+                if sidecar:
+                    cfg_text = body + STORE if options else body.replace("outputs:\n", "outputs:\n" + STORE)
+                for mode in ([], ["--simulate-ips"]):
+                    paths, (status, _, _) = pair(pairs, cfg_text, options + mode, source)
+                    assert status == 0, (pairs, source)
+                    (a, kinds), (b, other) = [records(out, expected, number, sidecar) for out in paths]
+                    assert kinds == other and (sidecar or "dns" in kinds), (pairs, kinds, other)
+                    diff, count, _ = compare(a, b, transform=normalize)
+                    assert not diff, (pairs, diff)
+                    assert stable_counters(a) == stable_counters(b), pairs
+                    pairs += 1
+                    total += count
+    print(f"Matched {startup} sensor settings ({failed} invalid), {pairs} replays and {total} non-stats records")
+
+
+if __name__ == "__main__":
+    check(*sys.argv[1:])

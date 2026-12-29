@@ -64,6 +64,7 @@ pub struct Origin {
     pub omit_pcap_count: bool,
     pub live: bool,
     pub iface: Option<String>,
+    pub sensor_id: Option<u64>,
 }
 
 // File-store v2 limits retained descriptors across all worker outputs.
@@ -240,13 +241,31 @@ impl<'a> Outputs<'a> {
         // Restore YAML list order before assigning packet loggers.
         let mut outputs: Vec<_> = config.iter().filter_map(|(key, kind)| {
             let index = key.strip_prefix("outputs.")?.parse::<usize>().ok()?;
-            Some((index, key, kind))
+            let prefix = format!("{key}.{kind}");
+            match config.get(&format!("{prefix}.enabled")).map(String::as_str) {
+                Some("false" | "no" | "0") => None,
+                _ => Some((index, prefix, kind)),
+            }
         }).collect();
         outputs.sort_by_key(|entry| entry.0);
-        for (index, key, kind) in outputs {
-            let prefix = format!("{key}.{kind}");
+        // Packet headers, including file-store sidecars, share the last
+        // enabled EVE sensor ID. Resolve it for this invocation only.
+        // Report invalid values at the destination's normal open step.
+        let mut origin = origin;
+        let mut invalid_sensor = None;
+        for (index, prefix, kind) in &outputs {
+            if *kind != "eve-log" { continue }
+            let Some(value) = config.get(&format!("{prefix}.sensor-id")) else { continue };
+            match crate::config::decimal_u64(value) {
+                Ok(id) => origin.sensor_id = (id <= i64::MAX as u64).then_some(id),
+                Err(error) => {
+                    invalid_sensor = Some((*index, value, error));
+                    break
+                }
+            }
+        }
+        for (index, prefix, kind) in outputs {
             let get = |name: &str| config.get(&format!("{prefix}.{name}")).map(String::as_str);
-            if matches!(get("enabled"), Some("false" | "no" | "0")) { continue }
             let target = crate::control::Target { kind, config, live: origin.live };
             crate::config::outputs::validate_module(config, kind)?;
             if kind == "tls-log" {
@@ -371,6 +390,12 @@ impl<'a> Outputs<'a> {
                 sinks.push(Box::new(output));
                 continue
             }
+            if get("sensor-name").is_some() {
+                crate::config::diagnostic(config, "Warning: output-json: Found deprecated eve-log setting \"sensor-name\". Please set sensor-name globally.")?;
+            }
+            if let Some(value) = get("prefix") {
+                crate::config::diagnostic(config, &format!("Info: output-json: Using prefix '{value}' for JSON messages"))?;
+            }
             // EVE opens its destination before initializing the individual
             // event types, even when a type subsequently rejects a setting.
             let file = if builtin {
@@ -380,6 +405,11 @@ impl<'a> Outputs<'a> {
                     .with_context(|| path.display().to_string())?)
             } else { None };
             {
+                if let Some((_, value, error)) = invalid_sensor.filter(|(i, _, _)| *i == index) {
+                    error.report(config)?;
+                    return crate::config::fatal(config, "output-json",
+                        &format!("Failed to initialize JSON output, invalid sensor-id: {value}"))
+                }
                 let types = format!("{prefix}.types.");
                 signals.eve_types.report(config, &prefix, &mut dns_notices)?;
                 thread_stats |= crate::stats::validate_eve(config, &types, interval.is_some())?;

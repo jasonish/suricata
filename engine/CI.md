@@ -96,7 +96,7 @@ own comparisons. See `test_protocol_packets.py` for counterexamples.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 72 cases in
+`engine/verify.sh --compare` first replays the 75 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -173,7 +173,11 @@ logs the victim. Two captures check the first eviction across a gap
 and the following evictions within that second. Ordinary packet times, alerts,
 verdicts and transaction contents remain exact. Counter hashes cover
 decoder packet and byte totals, alert count, application and IPS trees
-when stats are enabled. The tunnel fixture has no stats logger.
+when stats are enabled. The tunnel fixture has no stats logger. The three sensor cases
+write stats to a separate file. They check zero, a wide numeric ID
+and a later override that clears the ID on packet headers. The paired
+check_eve_identity.py compares prefixes, names, statistics, sidecars,
+invalid settings and output creation order.
 The AutoFP clock test holds two bursts in separate seconds and fixes
 the flow hash seed. It compares the exact set of 44 timed out flows
 among 400, alongside every alert and shutdown record.

@@ -20,6 +20,8 @@ struct Record<'a> {
     vlan: &'a [u16],
     dns: crate::dns_eve::Payload<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    sensor_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     host: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pcap_filename: Option<&'a str>,
@@ -48,6 +50,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             pkt_src: "wire/pcap", proto: p.proto.name(), ip_v: if p.src.is_ipv4() { 4 } else { 6 },
             src_ip: render(p.src), dest_ip: render(p.dst),
             src_port: p.ports[0], dest_port: p.ports[1], vlan: p.context.vlan(), dns,
+            sensor_id: self.origin.sensor_id,
             host: self.sensor.as_deref(),
             pcap_filename: self.filename.as_deref().map(|path|
                 Self::capture_filename(path, self.first_packet.as_ref(), self.single.then_some(tx.number))),
@@ -118,13 +121,19 @@ mod tests {
                 ]);
                 let mut fast = Writer::new(Vec::new(), &cfg, "eve", false, Default::default());
                 let mut full = Writer::with_hooks(Vec::new(), &cfg, "eve", false, Default::default(), Inspect);
-                if queued { fast = fast.ordered(); full = full.ordered(); }
+                if queued {
+                    fast.origin.sensor_id = Some(123);
+                    full.origin.sensor_id = Some(123);
+                    fast = fast.ordered();
+                    full = full.ordered();
+                }
                 compare(&mut fast, tx, queued);
                 compare(&mut full, tx, queued);
                 assert_eq!(String::from_utf8_lossy(&fast.out), String::from_utf8_lossy(&full.out));
                 let event: Value = serde_json::from_slice(&fast.out[5..]).unwrap();
                 assert_eq!(event["pcap_filename"], if queued { "last.pcap" } else { "unknown" });
                 assert_eq!(event["pcap_cnt"], 1);
+                assert_eq!(event.get("sensor_id"), queued.then_some(json!(123)).as_ref());
                 fast.origin.omit_pcap_count = true;
                 assert!(!fast.dns_record(tx).unwrap());
                 fast.out.clear();

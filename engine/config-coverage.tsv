@@ -346,6 +346,10 @@ outputs.#.eve-log.ethernet	wired	flow/macs.rs,flow.rs,workers.rs	check_mac_histo
 outputs.#.eve-log.filename	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.filetype	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.pcap-file	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.prefix	wired	output.rs,eve.rs	check_eve_identity.py	Full line prefix including statistics, per destination
+outputs.#.eve-log.sensor-id	wired	output.rs,eve.rs,eve/transport.rs,eve/dns_log.rs	check_eve_identity.py,check_regressions.py	Last enabled numeric ID for packet headers, including file-store sidecars
+outputs.#.eve-log.sensor-name	wired	output.rs,eve.rs	check_eve_identity.py	Legacy per-writer host and deprecation diagnostic
+outputs.#.eve-log.suricata-version	wired	eve.rs,eve/dns_log.rs	check_eve_identity.py	Version in EVE packet and flow headers
 outputs.#.eve-log.types.#	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.types.#.alert.tagged-packets	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.types.#.anomaly.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
@@ -463,6 +467,7 @@ security.landlock.directories.read.#	wired	sandbox.rs	check_sandbox.py	Landlock 
 security.landlock.enabled	wired	sandbox.rs	check_sandbox.py	Landlock file and directory permissions
 security.limit-noproc	wired	lib.rs	check_daemon.py	Apply process limit after startup
 security.lua	partial	lua.rs	check_lua_settings.py,check_observe.py	Permissions and limits on Lua rules and transforms, restricted host libraries
+sensor-name	wired	eve.rs,eve/dns_log.rs	check_eve_identity.py	Default EVE host inherited by each writer and its stats records
 spm-algo	wired	rules/settings.rs,rules/prefilter.rs,rules/spm.rs	check_settings.py	Search family and shared or per-group packet contexts
 stats.enabled	wired	stats.rs	check_stats.py	Statistics interval and global exception counters
 stats.exception-policy	wired	stats.rs	check_exceptions.py	Global and per-application exception counters

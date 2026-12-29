@@ -81,6 +81,45 @@
       "links": "ce3acd8e5253cdea71374003ecc582358aaf6fe0a65938f6feca352abff10443",
       "order": "b95d037faef7f81d37197e288879baa3b9ab76a614584b71abf16aab871506b5"
     },
+    "eve-sensor-unset": {
+      "counts": {
+        "alert": 2,
+        "fileinfo": 1,
+        "flow": 1,
+        "http": 1,
+        "netflow": 2
+      },
+      "events": "42f08d433a7ab77cdc98ca77e6040a91d08f429be3a03864c3cab0893926e19f",
+      "inputs": "8f2a33b793974280168f52f85cec7e532e12dbdb2649f42983348a366811b16d",
+      "links": "7f1a31972d69b2b7de9c53b52b02f6f73dc24b4d08f5bbfda9d861958e09839b",
+      "order": "9ca92b46b8086ffb505907cdd58dc9b531c639ffa1f174a0950523ed2bfb0c17"
+    },
+    "eve-sensor-wide": {
+      "counts": {
+        "alert": 2,
+        "fileinfo": 1,
+        "flow": 1,
+        "http": 1,
+        "netflow": 2
+      },
+      "events": "42add5f75fa16624d99499094300052b0f8f68958d6747f4f168491bfb0b125a",
+      "inputs": "e17d790b22cda6a6e35e20a668f10ce1b29d72991e82bd85dafe8eb9ec2b42cc",
+      "links": "8869850f8d8a6e2ef4cf8745ff2ce53c43111fbc5e702cff9d982310f5cf3673",
+      "order": "bd424640c320cada694a5fca0bc0c52d0ac6f0994cbbd196feefb96362a7c921"
+    },
+    "eve-sensor-zero": {
+      "counts": {
+        "alert": 2,
+        "fileinfo": 1,
+        "flow": 1,
+        "http": 1,
+        "netflow": 2
+      },
+      "events": "618c5ca38a32e107aa3b48be8d0c4456e399d1991ae429c9a1b86f93638f7f56",
+      "inputs": "8bbca8e2b78d5b4947e7f7768a44fb621eba2a93a666f7010f3b330d542963a7",
+      "links": "d4b481aac3006f10494c02751dd4149fb2faff93704aab57f1104b3a91de4b52",
+      "order": "e68f722d92c13104c056d19bde916b9fd3347f0d86831cc5bba482d0c46485aa"
+    },
     "flow-eviction-clock-2": {
       "counters": "7afca36c27538b9fbf158e4cf4351354af40963576b249438e5f641a45b0e38d",
       "counts": {

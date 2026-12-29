@@ -376,19 +376,40 @@ pub(crate) fn fatal<T>(config: &BTreeMap<String, String>, module: &str, reason: 
     Err(crate::Reported(reason.to_owned()).into())
 }
 
-/// StringParseUint32 uses the complete decimal scalar. Trailing bytes
-/// after a number get an extra diagnostic before the caller's error.
-pub(crate) fn decimal_u32(config: &BTreeMap<String, String>, value: &str) -> Result<Option<u32>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DecimalError {
+    Invalid,
+    Trailing,
+}
+
+impl DecimalError {
+    pub(crate) fn report(self, config: &BTreeMap<String, String>) -> Result<()> {
+        if self == Self::Trailing {
+            diagnostic(config, "Error: byte: Extra characters following numeric value")?;
+        }
+        Ok(())
+    }
+}
+
+/// StringParseUint64 converts a signed decimal scalar modulo 2^64
+/// after checking the magnitude. Trailing bytes get an extra diagnostic.
+pub(crate) fn decimal_u64(value: &str) -> Result<u64, DecimalError> {
     let text = value.trim_ascii_start();
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     let len = digits.bytes().take_while(u8::is_ascii_digit).count();
-    let Ok(n) = digits[..len].parse::<u64>() else { return Ok(None) };
-    if len != digits.len() {
-        diagnostic(config, "Error: byte: Extra characters following numeric value")?;
-        return Ok(None)
+    let n = digits[..len].parse::<u64>().map_err(|_| DecimalError::Invalid)?;
+    if len != digits.len() { return Err(DecimalError::Trailing) }
+    Ok(if text.starts_with('-') { n.wrapping_neg() } else { n })
+}
+
+pub(crate) fn decimal_u32(config: &BTreeMap<String, String>, value: &str) -> Result<Option<u32>> {
+    match decimal_u64(value) {
+        Ok(n) => Ok(n.try_into().ok()),
+        Err(error) => {
+            error.report(config)?;
+            Ok(None)
+        }
     }
-    let value = if text.starts_with('-') { n.wrapping_neg() } else { n };
-    Ok(value.try_into().ok())
 }
 
 pub(crate) fn settings(values: IndexMap<String, Option<String>>) -> BTreeMap<String, String> {

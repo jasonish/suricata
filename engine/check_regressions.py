@@ -423,6 +423,35 @@ outputs:
             "--set", f"detect.mpm.{setting}",
         ]
 
+    # A packet header uses the final enabled EVE sensor ID even when
+    # the later output only logs stats. Flow headers omit the ID.
+    web(root / "test.pcap")
+    (root / "test.rules").write_text("alert ip any any -> any any (sid:1;)\n")
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      sensor-id: 0
+      types: [alert,flow,netflow,http,files]
+  - eve-log:
+      enabled: yes
+      filename: stats.json
+      types: [stats]
+  - eve-log:
+      enabled: no
+      sensor-id: 7
+      types: [alert]
+""")
+    yield "eve-sensor-zero", ["-k", "none", "--no-random"]
+    for label, value in (("wide", 4294967297), ("unset", -1)):
+        yield "eve-sensor-" + label, [
+            "-k", "none", "--no-random", "--simulate-ips",
+            "--set", "sensor-name=central", "--set", "outputs.0.eve-log.sensor-name=edge",
+            "--set", f"outputs.1.eve-log.sensor-id={value}",
+        ]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

@@ -1019,7 +1019,8 @@ where
     let mut output = match prepared {
         Some(output) => output,
         None => output::Outputs::open(&config, source_id, &control.signals, control.firewall.is_some(),
-            output::Origin { ips, live: capture.live_source(), omit_pcap_count: capture.live_source() || args.erf_in.is_some(), iface },
+            output::Origin { ips, live: capture.live_source(), omit_pcap_count: capture.live_source() || args.erf_in.is_some(),
+                iface, ..Default::default() },
             Some(&mut plugins), None)?,
     };
     #[cfg(unix)]
