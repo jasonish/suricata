@@ -64,6 +64,8 @@ pub struct Context {
     pub tunnel_depth: u8,
     pub root_proto: u8,
     pub carrier: bool,
+    // The wire verdict can differ from the carrier's own rule actions.
+    pub child_dropped: bool,
     pub ip_parent_v6: Option<bool>,
     pub gre: Option<Gre>,
     pub tunnel_id: Option<u32>,

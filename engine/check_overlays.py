@@ -139,14 +139,19 @@ def check(reference, native):
     pairs = records = packets = 0
     early_samples = 0
 
-    def pair(paths, mode="single", inline=False, inner_v6=False, fragments=False, settings=(), config=""):
+    def pair(paths, mode="single", inline=False, inner_v6=False, fragments=False, settings=(),
+             config="", all_drops=False):
         nonlocal pairs, records, packets, early_samples
         if fragments:
             settings = (*settings, 'defrag.trackers=16', 'defrag.prealloc=yes')
-        case = (paths, mode, inline, inner_v6, fragments, settings, config)
+        case = (paths, mode, inline, inner_v6, fragments, settings, config, all_drops)
         with tempfile.TemporaryDirectory(prefix="overlay.", dir="target") as tmp:
             root = Path(tmp)
-            (root / "test.yaml").write_text(CONFIG + config)
+            outputs = CONFIG
+            if all_drops:
+                outputs = outputs.replace("packet: yes", "packet: yes\n            verdict: yes")
+                outputs = outputs.replace("- drop", "- drop: {flows: all, alerts: yes, verdict: yes}")
+            (root / "test.yaml").write_text(outputs + config)
             (root / "test.rules").write_text(RULES.format(action="drop" if inline else "alert"))
             n = capture(root / "input.pcap", paths, inner_v6, fragments)
             a, first, order, files = run(reference, root, "reference", mode, inline, settings)
@@ -154,6 +159,15 @@ def check(reference, native):
             diff, left, right = compare(a, b)
             assert not diff and left == right and left, (case, diff)
             assert order == other, (case, "child and carrier order")
+            if all_drops:
+                # Established inner flows skip rule evaluation on repeats.
+                # The intermediate carriers have no reason of their own.
+                assert all(e["verdict"]["action"] == "drop" for e in order), case
+                drops = [e for e in order if e["event_type"] == "drop"]
+                assert len(drops) == sum(1 + len(p.split()) for p in paths), case
+                outer = [e for e in drops if e.get("pcap_cnt")]
+                assert [e["pcap_cnt"] for e in outer] == list(range(1, n + 1)), case
+                assert all(e["drop"]["reason"] == "tunnel packet drop" for e in outer), case
             if fragments:
                 # No tuple is reused in this group. C can sample the manager
                 # during retirement. Rust sweeps all completed entries at EOF.
@@ -180,6 +194,10 @@ def check(reference, native):
         pair([route], inline=True)
         pair([route], fragments=True)
         pair([route], mode="autofp", inner_v6=True)
+    for route in ("vxlan", "geneve", "vxlan geneve", "geneve vxlan", "vxlan ip", "ip vxlan",
+                  "geneve geneve vxlan", "ip", "ip ip", "ip6 geneve", "geneve6 vxlan6"):
+        for v6 in (False, True):
+            pair([route] * 3, inline=True, inner_v6=v6, all_drops=True)
     mixed = ["", "vxlan", "vxlan vxlan", "geneve", "geneve geneve", "vxlan geneve"]
     for setting in ("yes", "no"):
         pair(mixed, settings=[f"decoder.recursion-level.use-for-tracking={setting}"])

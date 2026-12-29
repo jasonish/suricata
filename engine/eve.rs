@@ -3386,7 +3386,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         }
         if let Some((_, message)) = dns { rule.dns_context(message, &mut event); }
         if self.alert_verdict {
-            let action = if blocked { "drop" } else if self.firewall { "accept" } else {
+            let action = if blocked || p.context.child_dropped { "drop" } else if self.firewall { "accept" } else {
                 tracked.and_then(|(f, _)| f.verdict())
                     .filter(|&v| self.origin.ips || v != crate::rules::Action::Drop).unwrap_or_else(|| {
                     if rule.action == crate::rules::Action::Pass { rule.action } else { crate::rules::Action::Alert }
@@ -3673,10 +3673,11 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             }
             _ => {}
         }
-        // An intermediate tunnel header can inherit the drop without
-        // having a flow, a matching rule or a reason of its own.
+        // A child sets the drop reason on the root packet. Intermediate
+        // carriers may have a flow but no reason of their own.
+        let inherited = p.context.tunnel_depth != 0 && drop.reason == Some("tunnel packet drop");
         if let Some(reason) = drop.reason.or_else(|| drop.rule.map(|_| "rules"))
-                .or_else(|| drop.tracked.map(|_| "flow drop")) {
+                .or_else(|| drop.tracked.map(|_| "flow drop")).filter(|_| !inherited) {
             fields["reason"] = json!(reason);
         }
         event["drop"] = fields;

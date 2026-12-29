@@ -2396,7 +2396,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         } else { None };
         let carrier = packet;
         let udp_carrier = level.envelope && packet.proto == Protocol::Udp;
-        let carrier_drop = blocked_frame && ips && udp_carrier;
+        let carrier_drop = blocked_frame && ips && level.envelope;
         let mut children = outer.into_iter();
         let mut processed = false;
         loop {
@@ -2424,6 +2424,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             // carried over UDP. Only the root contributes an IPS verdict.
             let child = reassembled || inner || packet.context.gre.is_some();
             packet.context.carrier = level.envelope || matches!(packet.proto, Protocol::IpTunnel(_));
+            packet.context.child_dropped = carrier_drop;
             // Decapsulation and reassembly create separate packets. Only
             // the captured frame inherits the device's checksum override.
             packet.ignore_checksum = ignore_checksum && !reassembled && packet.context.tunnel.is_none();
@@ -3021,7 +3022,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if let Some(action) = child_reject { flow.packet_reject = Some(action); }
                 }
                 if let Some(fw) = firewall {
-                    if carrier_drop {
+                    if carrier_drop && udp_carrier {
                         // The child already decided the frame. The carrier
                         // still reaches the packet rules without a UDP probe.
                         flow.firewall.filter = crate::firewall::Filter::Carrier;
@@ -4437,6 +4438,16 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         counts.bypass_starts += 1;
                     }
                 }
+            }
+            // An inherited verdict is logged by each carrier, even when
+            // the inner flow was already blocked on an earlier packet.
+            // It does not drop the carrier flow or charge a second rule.
+            if carrier_drop && !app_drop && drop_rule.is_none() && !stream_drop {
+                output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry,
+                    reject: child_reject, time, number: counts.packets, packet: &packet,
+                    tracked: tracked.as_ref().map(|(f, r)| (&**f, *r)), rule: None,
+                    first: false, tx: None, reason: Some("tunnel packet drop"),
+                })?;
             }
             if app_drop || drop_rule.is_some() {
                 blocked_frame = true;
