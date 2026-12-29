@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+from check_pcap_history import packets
 from check_protocol import write_stream
 from check_shipped_rules import ROOT, TESTS
 
@@ -313,6 +314,41 @@ def upgrade_accounting(reference, rust):
     print(f"Matched {count} upgrade limits, HTTP allocation and parser counters, file sizes and flows")
 
 
+def capture_prefixes(path):
+    data = path.read_bytes()
+    end = 24
+    for index, (_, packet) in enumerate(packets(path), 1):
+        end += 16 + len(packet)
+        yield index, data[:end]
+
+
+def file_accounting(reference, rust):
+    # A failed open with files enabled keeps an ordinary transaction
+    # outstanding. Check both the completed flow and timeout delivery at
+    # each packet boundary, including the missing response segment.
+    limits = (0, 103, 104, 335, 336, 359, 363, 401, 432, 456, 502, 512, 565, 568, 571,
+              590, 591, 600, 618, 632, 633, 636, 672, 712, 750, 776, 898, 906, 972, 1024,
+              1200, 1824, 2432, 2600, 3000, 3060, 4096, 4321, 4592, 4711, 5052, 5400,
+              6500, 7291, 8192, 16384)
+    count = 0
+    for case in ("flowbit-oring", "http-gap-simple"):
+        capture = TESTS / case / "input.pcap"
+        for stop, data in capture_prefixes(capture):
+            if stop < 3:
+                continue
+            with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+                root = Path(work)
+                range_config(root)
+                (root / "sample.pcap").write_bytes(data)
+                for inline in (False, True):
+                    for cap in limits if len(data) == capture.stat().st_size else (336, 512, 672, 1024):
+                        a, b = (accounting(binary, root, f"file-{count}-{side}", f"memcap={cap}",
+                                           inline=inline) for side, binary in enumerate((reference, rust)))
+                        assert a == b, (case, stop, inline, cap, a, b)
+                        count += 1
+    print(f"Matched {count} HTTP file admission and timeout comparisons")
+
+
 def range_limits(reference, rust):
     # Account for one row, one entry and exactly one 20-byte buffered block.
     base = "byterange.hash-size=1 byterange.prealloc=1 byterange.memcap="
@@ -586,6 +622,7 @@ def range_owner(reference, rust):
 def main(reference, rust):
     range_owner(reference, rust)
     upgrade_accounting(reference, rust)
+    file_accounting(reference, rust)
     config = TESTS / "http2-range/suricata.yaml"
     inspect_ranges(reference, rust, config)
     range_limits(reference, rust)

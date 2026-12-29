@@ -353,6 +353,24 @@ mod tests {
     }
 
     #[test]
+    fn charge_post_gap_chunks_without_extending_inspection() {
+        let budget = Budget::new(0);
+        let mut session = Session::new("127.0.0.1:12345".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        assert!(budget.attach(&mut session, [PAGE; 2]));
+        session.feed_stream(false, b"GET /file HTTP/1.0\r\n\r\n");
+        session.feed_stream(true, b"HTTP/1.0 200 OK\r\nContent-Length: 12\r\n\r\nab");
+        session.gap(true, 4);
+        let before = budget.stats().0;
+        session.feed_stream(true, b"gh");
+        assert_eq!(budget.stats().0, before + CHUNK);
+        let tx = session.get(0).unwrap();
+        assert_eq!(tx.inspection_body(true, PAGE), b"ab");
+        assert_eq!(tx.response_gap_bytes(), 4);
+        drop(session);
+        assert_eq!(budget.stats().0, 0);
+    }
+
+    #[test]
     fn file_open_and_append_failures_have_different_lifetimes() {
         let budget = Budget::new(0);
         let mut session = Session::new("127.0.0.1:12345".parse().unwrap(), "127.0.0.1:80".parse().unwrap());

@@ -1079,11 +1079,22 @@ impl State {
         } else if flow.gap[dir] && !peer_reset {
             flow.streams[dir].as_ref().and_then(|s|
                 s.delivery_stream(flow.raw.as_deref(), dir).queued_end())
+        } else if !self.inline && dir == 1 && flow.tcp_state != "closed" {
+            // The peer can acknowledge a hole before the first segment
+            // beyond it arrives. At timeout release that run only when
+            // the ACK reaches into the gap. A queued segment alone leaves
+            // the pending file truncated at the last contiguous byte.
+            flow.streams[dir].as_ref().and_then(|s| s.delivery_stream(flow.raw.as_deref(), dir)
+                .inline_edge(flow.progress[1 - dir].last_ack()))
         } else { None };
-        self.process(flow, dir, end);
+        self.process_stream(flow, dir, end, true);
     }
 
     fn process(&mut self, flow: &mut Flow, dir: usize, ack: Option<u32>) {
+        self.process_stream(flow, dir, ack, false);
+    }
+
+    fn process_stream(&mut self, flow: &mut Flow, dir: usize, ack: Option<u32>, eof: bool) {
         if self.stopped || self.closed { return }
         // A short, unidentified prefix cannot start another request
         // after inline delivery has already logged an unmatched response.
@@ -1149,7 +1160,11 @@ impl State {
                 let state = self.parser.gap(dir != 0, length);
                 // A gap delivered at stream EOF closes the current HTTP
                 // response before the next captured run reaches HTP.
-                if self.inline && dir == 1 && flow.tcp_state == "closed" &&
+                if dir == 1 && !self.response_eof && eof && !self.inline &&
+                        flow.tcp_state != "closed" {
+                    self.parser.finish();
+                    self.response_eof = true;
+                } else if self.inline && dir == 1 && flow.tcp_state == "closed" &&
                         flow.flags[0] & 4 != 0 {
                     self.parser.finish();
                 }
@@ -1162,6 +1177,30 @@ impl State {
                 }
             }
         }
+    }
+
+    fn finish_delivered_request(&mut self) {
+        // A delivered response leaves two EOF notifications. The
+        // request-only close also runs before the connection close.
+        // This matters if HTP has no next request slot after a refusal.
+        if !self.closed && !self.response_eof && !self.reset_eof &&
+                !self.response_prefix.is_empty() && self.parser.transaction_refused() &&
+                !self.parser_error() {
+            self.parser.finish_request();
+        }
+    }
+
+    fn release_transaction(&mut self, id: usize) {
+        // A regular file open increments files_opened even if the file
+        // buffer was refused. The logger can never account for that file
+        // and the transaction stays charged until the connection ends.
+        // A range increments the counter only after a successful open.
+        if self.file_logging && self.parser.get(id).is_some_and(|tx|
+                !tx.file_available(false) || !tx.file_available(true) &&
+                    tx.response_header(b"content-range").and_then(crate::ranges::partial).is_none()) {
+            return
+        }
+        self.parser.release(id);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1242,10 +1281,10 @@ impl State {
                 if let Some(guesses) = &mut self.guesses {
                     if let Some(old) = self.previous.replace(id) {
                         guesses.alerts.remove(&old);
-                        self.parser.release(old);
+                        self.release_transaction(old);
                     }
                 } else {
-                    self.parser.release(id);
+                    self.release_transaction(id);
                 }
                 self.reported.remove(&id);
                 self.parts.remove(&id);
@@ -2143,6 +2182,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             // HTP only receives the first response EOF. Another close
             // would release buffered bytes on a resumed connection and
             // incorrectly complete a partial file.
+            state.finish_delivered_request();
             if !state.response_eof { state.parser.finish(); }
             state.response_eof = true;
             // HTP may complete a header block here, but an upload
@@ -2451,6 +2491,7 @@ pub fn drain(flow: &mut Flow, captures: bool) {
                 state.defer_response = true;
             }
         }
+        state.finish_delivered_request();
         if !state.closed && state.response_prefix.is_empty() && state.parser.count() > 0 {
             // A passive request line can end at EOF. Its anomalies
             // belong to the request packet, before the response EOF

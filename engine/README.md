@@ -3095,8 +3095,16 @@ flow summary even though the application counter only includes earlier
 deliveries. The HTTP range comparison checks HTTP/2, WebSocket and
 CONNECT at 20 memory limits in both passive and inline modes.
 
-Only an admitted inspection chunk consumes body depth. A file can still
-accept the write when inspection runs out of memory. A refused file
+Only an admitted inspection chunk consumes body depth. The memory
+budget includes chunks delivered after a response gap even when the
+inspection buffer must stop at the gap. At timeout a peer ACK reaching
+into the hole releases the following run. A queued segment by itself
+leaves the file truncated at the last contiguous byte.
+
+A file can still accept the write when inspection runs out of memory.
+With file logging enabled, a failed ordinary open leaves the transaction
+outstanding because the logger cannot report that file. A range charges
+an open only when it succeeds. A refused file
 stream is unavailable for inspection and storage. An append error after
 opening preserves the attempted length for the ERROR file record. PUT
 and POST can start a new file after a failed open. Ranged downloads

@@ -1554,6 +1554,11 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
     crate::websocket::finish(&mut flow, rules, counts, output)?;
     crate::http2::finish(&mut flow, selected, counts, output, &replay.ranges)?;
     if !http_finished { crate::http::finish(&mut flow, selected, counts, output, hosts, replay, &mut captures)?; }
+    // A final unacknowledged request can reach the parser for the
+    // first time on a timeout packet. Record the same exception policy.
+    if flow.app_error.is_none() && flow.http.as_ref().is_some_and(|s| s.parser_error()) {
+        flow.parser_failure(counts, "http");
+    }
     if let Some(after_first) = connect_reply_trace {
         trace_timeout(&mut flow, 1, after_first, output)?;
     }

@@ -743,10 +743,12 @@ impl Transaction {
             let captured = if dir == 0 { self.request_entity_len } else { self.response_entity_len };
             self.last_body_start[dir] = usize::try_from(captured).unwrap_or(usize::MAX);
         }
-        // A match must never span an unknown region.
-        if View(self, None).has_gap(dir != 0) {
+        // A match must never span an unknown region. The parser still
+        // offers later chunks to the inspection and file buffers even
+        // when no consumer needs to retain the discontiguous data.
+        let gap = View(self, None).has_gap(dir != 0);
+        if gap {
             self.contiguous[dir].get_or_insert(self.body_prefix[dir].len());
-            if !self.cfg.store_bodies { return }
         }
         let view = View(self, None);
         let file = if dir == 1 {
@@ -763,6 +765,7 @@ impl Transaction {
                 return
             }
         }
+        if gap && !self.cfg.store_bodies { return }
         let prefix = &mut self.body_prefix[dir];
         let limit: usize = if self.cfg.store_bodies { 1024 * 1024 } else { 64 * 1024 };
         let remaining = limit.saturating_sub(prefix.len());

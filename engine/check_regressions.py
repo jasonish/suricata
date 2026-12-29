@@ -21,6 +21,8 @@ from check_flow_rate import traffic as rate_capture
 from check_fragment_limits import spaced as spaced_fragments
 from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
+from check_http_config import unfinished_capture
+from check_http_ranges import capture_prefixes
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
 import check_iponly as iponly
 import check_mpm_sharing as mpm
@@ -1003,6 +1005,28 @@ outputs:
             args = ["-k", "none", "--no-random", "--set", f"app-layer.protocols.http.memcap={cap}"]
             yield f"http-connect-{name}-memcap-{cap}", args, *counters
             yield f"http-connect-{name}-memcap-{cap}-inline", [*args, "--simulate-ips"], *counters
+
+    # Keep refusals, failed delivery policy and the gapped response in
+    # the fixed suite. The shorter captures stop before the final ACK.
+    for case, prefixes in (("flowbit-oring", {10: (336,)}),
+                           ("http-gap-simple", {11: (512,), 18: (672, 1024), 24: (672,),
+                                                31: (336, 672, 4096)})):
+        for stop, data in capture_prefixes(tests / case / "input.pcap"):
+            for cap in prefixes.get(stop, ()):
+                (root / "test.pcap").write_bytes(data)
+                args = ["-k", "none", "--no-random", "--set", f"app-layer.protocols.http.memcap={cap}"]
+                yield f"http-file-{case}-{stop}-{cap}", args, *counters
+                if stop in (10, 31):
+                    yield f"http-file-{case}-{stop}-{cap}-inline", [*args, "--simulate-ips"], *counters
+
+    # A final out-of-order segment alone cannot confirm the hole.
+    # Preserve the contiguous file and the no-hole control in both
+    # fixed-length and EOF-delimited responses.
+    for label, header in (("length", b"Content-Length: 20\r\n"), ("eof", b"")):
+        for omit in (False, True):
+            unfinished_capture(root / "test.pcap", header, omit)
+            tail = "hole" if omit else "complete"
+            yield f"http-unconfirmed-{label}-{tail}", ["-k", "none", "--no-random"], *counters
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

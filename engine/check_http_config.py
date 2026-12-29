@@ -169,6 +169,23 @@ def overlapping_windows(binaries, root):
     print("Matched 32 HTTP body alerts over overlapping 6 KiB inspection windows")
 
 
+def unfinished_capture(path, length, omit):
+    reply = b"HTTP/1.1 200 OK\r\n" + length + b"\r\nfirst"
+    frames = [(0, 2, b""), (1, 18, b""), (0, 16, b""),
+              (0, 24, b"GET /part HTTP/1.1\r\nHost: a\r\n\r\n"),
+              (1, 24, reply), (0, 16, b""), (1, 24, b"extra"), (1, 24, b"bytes")]
+    packets = BytesIO()
+    write_stream(packets, 0, 80, frames)
+    packets.seek(0)
+    with path.open("wb") as out:
+        out.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 1500, 101))
+        for index in range(len(frames)):
+            header = packets.read(16)
+            body = packets.read(struct.unpack(">IIII", header)[2])
+            if not omit or index != len(frames) - 2:
+                out.write(header + body)
+
+
 def unfinished_responses(binaries, root):
     """EOF closes the parser, but a pending hole leaves the file truncated."""
     (root / "test.rules").write_text("")
@@ -177,20 +194,7 @@ def unfinished_responses(binaries, root):
             (b"", True, "TRUNCATED", 5),
             (b"Content-Length: 20\r\n", False, "CLOSED", 15),
             (b"", False, "CLOSED", 15)]):
-        reply = b"HTTP/1.1 200 OK\r\n" + length + b"\r\nfirst"
-        frames = [(0, 2, b""), (1, 18, b""), (0, 16, b""),
-                  (0, 24, b"GET /part HTTP/1.1\r\nHost: a\r\n\r\n"),
-                  (1, 24, reply), (0, 16, b""), (1, 24, b"extra"), (1, 24, b"bytes")]
-        packets = BytesIO()
-        write_stream(packets, 0, 80, frames)
-        packets.seek(0)
-        with (root / "input.pcap").open("wb") as out:
-            out.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 1500, 101))
-            for index in range(len(frames)):
-                header = packets.read(16)
-                body = packets.read(struct.unpack(">IIII", header)[2])
-                if not omit or index != len(frames) - 2:
-                    out.write(header + body)
+        unfinished_capture(root / "input.pcap", length, omit)
         results = []
         for j, binary in enumerate(binaries):
             folder = root / f"unfinished-{i}-{j}"
