@@ -1,5 +1,5 @@
 //! Per-engine stream inspection window sizes, indexed by direction.
-use anyhow::{ensure, Context, Result};
+use anyhow::Result;
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 
@@ -8,16 +8,21 @@ use crate::config::{boolean, size::size_u16};
 pub(super) fn load(config: &BTreeMap<String, String>, random: bool) -> Result<[usize; 2]> {
     let get = |key| config.get(&format!("stream.reassembly.{key}")).map(String::as_str);
     let parse = |key, fallback| -> Result<u16> {
-        get(key).map(size_u16).transpose()
-            .with_context(|| format!("error parsing stream.reassembly.{key}"))
-            .map(|n| n.unwrap_or(fallback))
+        let Some(value) = get(key) else { return Ok(fallback) };
+        if let Ok(n) = size_u16(value) { return Ok(n) }
+        crate::config::size::diagnose(config, value)?;
+        crate::config::fatal(config, "stream-tcp", &format!(
+            "Error parsing stream.reassembly.{key} from conf file - {value}.  Killing engine"))
     };
     // Choose two independent sizes at startup, shared by all workers.
     // --no-random makes RandomGet return zero in the reference, which
     // differs from disabling randomize-chunk-size altogether.
     let vary = get("randomize-chunk-size").map_or(!cfg!(test), |s| boolean(s) == Some(true));
     let range = if vary { parse("randomize-chunk-range", 10)? } else { 0 };
-    ensure!(range < 100, "stream.reassembly.randomize-chunk-range must be lower than 100");
+    if range >= 100 {
+        return crate::config::fatal(config, "stream-tcp",
+            "stream.reassembly.randomize-chunk-range must be lower than 100")
+    }
     let seed = (random && range > 0).then(RandomState::new);
     let chunk = |key| -> Result<usize> {
         let n = parse(key, 2560)?;

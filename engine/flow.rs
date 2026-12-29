@@ -970,7 +970,7 @@ impl Policy {
     #[cfg(test)]
     pub fn from_config(config: &BTreeMap<String, String>) -> Result<Self> {
         let settings = crate::http::policy::settings(config.iter().map(|(k, v)| (k, Some(v))));
-        let mut policy = Self::with_http(config, crate::http::policy::Profiles::load(&settings, false, false)?, false, false)?;
+        let mut policy = Self::with_http(config, crate::http::policy::Profiles::load(&settings, config, false, false)?, false, false)?;
         policy.tunnels = crate::tunnels::Settings::load(config, true, false, &[])?.0;
         Ok(policy)
     }

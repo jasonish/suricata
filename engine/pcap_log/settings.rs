@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex};
 type Config = BTreeMap<String, String>;
 
 pub(super) fn error<T>(cfg: &Config, reason: &str) -> Result<T> {
-    diagnostic(cfg, &format!("Error: log-pcap: {reason}"))?;
-    Err(crate::Reported(reason.to_owned()).into())
+    config::fatal(cfg, "log-pcap", reason)
 }
 
 fn size(cfg: &Config, value: Option<&str>) -> Result<usize> {
@@ -32,13 +31,7 @@ fn size(cfg: &Config, value: Option<&str>) -> Result<usize> {
 
 fn ring_limit(cfg: &Config, value: Option<&str>) -> Result<usize> {
     let Some(value) = value else { return Ok(0) };
-    let text = value.trim_ascii_start();
-    let Ok(count) = text.parse::<u32>() else {
-        let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
-        let len = digits.bytes().take_while(u8::is_ascii_digit).count();
-        if len != 0 && len < digits.len() {
-            diagnostic(cfg, "Error: byte: Extra characters following numeric value")?;
-        }
+    let Some(count) = config::decimal_u32(cfg, value)? else {
         return error(cfg, &format!("Failed to initialize pcap-log output, invalid number of files limit: {value}"))
     };
     if count == 0 {

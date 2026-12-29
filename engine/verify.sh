@@ -115,6 +115,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_flow_memory.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_exceptions.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_flow_report.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_inspection_sizes.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_reassembly.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_stream_content.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_etopen.py "$reference/src/suricata" target/debug/suricata

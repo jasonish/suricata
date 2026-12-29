@@ -25,10 +25,16 @@ fn parse_size(value: &str) -> Result<f64> {
     let fields = SIZE.captures(value).context("invalid size argument")?;
     let digits = &fields[1];
     ensure!(digits.len() < 128, "size argument too long");
-    let number = digits.parse::<f64>().or_else(|_| {
-        let n = digits.bytes().take_while(u8::is_ascii_digit).count();
-        digits[..n].parse()
-    })?;
+    // The single separator in the capture can also be the x in
+    // a hexadecimal integer. strtod recognizes that prefix.
+    let number = if let Some(hex) = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16)? as f64
+    } else {
+        digits.parse::<f64>().or_else(|_| {
+            let n = digits.bytes().take_while(u8::is_ascii_digit).count();
+            digits[..n].parse()
+        })?
+    };
     let unit = fields.get(2).map_or("", |m| m.as_str());
     let scale = match unit {
         "" => 1,
@@ -51,6 +57,12 @@ pub(crate) fn byte_size(value: &str) -> Result<usize> {
     let bytes = parse_size(value)?;
     ensure!(bytes < (usize::MAX as f64 + 1.0), "byte size overflow");
     Ok(bytes as usize)
+}
+
+pub(crate) fn size_u8(value: &str) -> Result<u8> {
+    let bytes = parse_size(value)?;
+    ensure!(bytes <= f64::from(u8::MAX), "byte size overflow");
+    Ok(bytes as u8)
 }
 
 pub(crate) fn size_u16(value: &str) -> Result<u16> {
@@ -129,6 +141,16 @@ mod tests {
         for (unit, multiplier) in [("KiB", 1024), ("MiB", 1 << 20), ("GiB", 1 << 30)] {
             assert_eq!(parse_size(&format!(" 10.5 {unit} ")).unwrap(), 10.5 * f64::from(multiplier));
         }
+    }
+
+    #[test]
+    fn size_capture_uses_the_numeric_prefix() {
+        assert_eq!(size_u8("0x10").unwrap(), 16);
+        assert_eq!(size_u16("0X10kb").unwrap(), 16384);
+        assert_eq!(size_u16("1e2").unwrap(), 100);
+        assert_eq!(size_u16("1x10").unwrap(), 1);
+        assert_eq!(size_u8("255").unwrap(), 255);
+        assert!(size_u8("255.01").is_err());
     }
 
     #[test]

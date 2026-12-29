@@ -1,10 +1,12 @@
 //! libhtp configurations are built once. A server entry uses libhtp's
 //! initial defaults, independent of the fallback profile.
-use anyhow::{ensure, Context, Result};
+mod limits;
+
+use anyhow::Result;
 use crate::radix::Tree;
 use ipnet::IpNet;
 use indexmap::IndexMap;
-use std::hash::{BuildHasher, RandomState};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 use suricata_htp::config::{Config, HtpServerPersonality as Personality, HtpUrlEncodingHandling};
@@ -89,12 +91,12 @@ pub(super) struct Server {
 }
 
 impl Profiles {
-    pub(crate) fn load(config: &Settings, ips: bool, random: bool) -> Result<Arc<Self>> {
+    pub(crate) fn load(config: &Settings, logging: &BTreeMap<String, String>, ips: bool, random: bool) -> Result<Arc<Self>> {
         let has = |key: &str| config.keys().any(|k| k == key ||
             k.strip_prefix(key).is_some_and(|s| s.starts_with('.')));
         let root = if has(CURRENT) { CURRENT } else { LEGACY };
         let mut startup = Vec::new();
-        let fallback = Server::load(config, &format!("{root}.default-config"), ips, random, "default", &mut startup)?;
+        let fallback = Server::load(config, logging, &format!("{root}.default-config"), ips, random, "default", &mut startup)?;
         let root = if has(&format!("{CURRENT}.server-config")) { CURRENT } else { LEGACY };
         let section = format!("{root}.server-config.");
         let mut servers = Vec::new();
@@ -108,7 +110,7 @@ impl Profiles {
         }
         entries.sort_unstable();
         for (_, prefix, name) in entries {
-            let server = Server::load(config, &prefix, ips, random, name, &mut startup)?;
+            let server = Server::load(config, logging, &prefix, ips, random, name, &mut startup)?;
             let addresses = format!("{prefix}.address.");
             for (_, addr) in config.iter().filter(|(k, _)| k.get(..addresses.len()).is_some_and(|s| s.eq_ignore_ascii_case(&addresses))) {
                 if let Ok(net) = addr.parse::<IpNet>().or_else(|_| addr.parse::<IpAddr>().map(IpNet::from)) {
@@ -149,7 +151,7 @@ fn personality(name: &str) -> Option<Personality> {
 }
 
 impl Server {
-    fn load(entries: &Settings, prefix: &str, ips: bool, random: bool, name: &str,
+    fn load(entries: &Settings, logging: &BTreeMap<String, String>, prefix: &str, ips: bool, random: bool, name: &str,
             startup: &mut Vec<String>) -> Result<Self> {
         let scope = format!("{prefix}.");
         let config: Settings = entries.iter().filter_map(|(key, value)| {
@@ -158,17 +160,7 @@ impl Server {
             Some((format!("{scope}{key}"), value.clone()))
         }).collect();
         let get = |key: &str| config.get(&format!("{prefix}.{key}")).map(String::as_str);
-        let size = |key: &str, default: u32| -> Result<u32> {
-            let Some(value) = get(key) else { return Ok(default) };
-            let bytes = crate::flow::byte_size(value)
-                .with_context(|| format!("failed to parse '{key}' from conf file - {value}"))?;
-            bytes.try_into().with_context(|| format!("failed to parse '{key}' from conf file - {value}"))
-        };
-        let positive = |key, default| -> Result<u32> {
-            let value = size(key, default)?;
-            ensure!(value > 0, "Error {key} from conf file cannot be 0");
-            Ok(value)
-        };
+        let mut limits = limits::Limits::default();
         let mut cfg = Config::default();
         cfg.set_allow_space_uri(true);
         cfg.set_plusspace_decode(false);
@@ -196,6 +188,8 @@ impl Server {
                 cfg.set_convert_lowercase(false);
             } else if let Some((_, apply)) = flags.iter().find(|(k, _)| *k == key) {
                 apply(&mut cfg, yes(value));
+            } else {
+                limits.parse(logging, key, value, startup)?;
             }
         }
         if let Some(value) = get("path-bestfit-replacement-char") {
@@ -214,17 +208,7 @@ impl Server {
                 _ => eprintln!("Error: Invalid entry for libhtp param path-url-encoding-invalid-handling"),
             }
         }
-        let range = get("randomize-inspection-range").unwrap_or("10").parse::<u8>()
-            .context("invalid randomize-inspection-range")?;
-        ensure!(range <= 100, "randomize-inspection-range must be between 0 and 100");
         let randomize = random && get("randomize-inspection-sizes").is_none_or(yes);
-        let seed = (randomize && range != 0).then(RandomState::new);
-        let inspect_size = |key: &str, default| -> Result<usize> {
-            let bytes = size(key, default)?;
-            let Some(seed) = &seed else { return Ok(bytes as usize) };
-            let scale = (seed.hash_one(key) as f64 / u64::MAX as f64 - 0.5) * f64::from(range) / 100.0;
-            Ok(bytes.saturating_add_signed((f64::from(bytes) * scale) as i32) as usize)
-        };
         let inline = match get("http-body-inline").map(str::to_ascii_lowercase).as_deref() {
             Some(s) if yes(s) => true,
             Some("no" | "false" | "0" | "off") | None => false,
@@ -234,51 +218,7 @@ impl Server {
                 ips
             }
         };
-        let body = |dir: &str| -> Result<Body> {
-            let limit = size(&format!("{dir}-body-limit"), 4096)?;
-            Ok(Body {
-                limit: if limit == 0 { usize::MAX } else { limit as usize },
-                minimum: inspect_size(&format!("{dir}-body-minimal-inspect-size"), 32768)?,
-                window: inspect_size(&format!("{dir}-body-inspect-window"), 4096)?,
-                inline,
-            })
-        };
-        let body = [body("request")?, body("response")?];
-        cfg.set_field_limit(positive("meta-field-limit", 18000)? as usize);
-        let transactions = size("max-tx", 512)?;
-        let headers = size("headers-limit", 1024)?;
-        cfg.set_transaction_limits(transactions, headers);
-        let layers = size("response-body-decompress-layer-limit", 2)?;
-        cfg.set_decompression_layer_limit((layers != 0).then_some(layers));
-        let lzma = match get("lzma-enabled").map(str::to_ascii_lowercase).as_deref() {
-            None | Some("no" | "off" | "false" | "0") => 0,
-            Some("yes" | "on" | "true" | "1") => 1,
-            Some(s) => s.parse::<i8>().context("invalid lzma-enabled")?.max(0) as u32,
-        };
-        let memory = positive("lzma-memlimit", 1 << 20)?;
-        cfg.set_lzma_limits(memory as usize, lzma);
-        let micros = get("decompression-time-limit").map_or(Ok(100000), str::parse::<u32>)
-            .context("invalid decompression-time-limit")?;
-        ensure!((1..=1_000_000).contains(&micros), "invalid decompression-time-limit");
-        let count = positive("compression-bomb-count", 3)?.try_into()
-            .context("invalid compression-bomb-count")?;
-        let bomb = positive("compression-bomb-limit", 1 << 20)?;
-        cfg.set_decompression_limits(u64::from(bomb), count, micros);
-        // Preserve YAML order and use the values installed on the parser.
-        for (key, value) in &config {
-            let message = match &key[scope.len()..] {
-                "lzma-memlimit" => format!("LZMA memory limit to {memory} bytes"),
-                "lzma-enabled" if crate::config::boolean(value).is_none() =>
-                    format!("LZMA decompression layers to {}", value.parse::<i8>()? as u32),
-                "compression-bomb-count" => format!("compression bomb count limit to {count}"),
-                "compression-bomb-limit" => format!("compression bomb limit to {bomb} bytes"),
-                "decompression-time-limit" => format!("decompression time limit to {micros} usec"),
-                "max-tx" => format!("max-tx limit to {transactions} bytes"),
-                "headers-limit" => format!("headers limit to {headers}"),
-                _ => continue,
-            };
-            startup.push(format!("Config: app-layer-htp: Setting HTTP {message}"));
-        }
+        let body = limits.apply(&mut cfg, inline, randomize);
         if randomize {
             for (dir, entry) in ["request", "response"].into_iter().zip(&body) {
                 startup.push(format!("Config: app-layer-htp: '{name}' server has '{dir}-body-minimal-inspect-size' set to {} and '{dir}-body-inspect-window' set to {} after randomization.", entry.minimum, entry.window));
@@ -315,7 +255,7 @@ mod tests {
             ("server-config.1.host.personality", "IDS"),
             ("server-config.1.host.query-plusspace-decode", "on"),
         ]);
-        let profiles = Profiles::load(&settings, false, false).unwrap();
+        let profiles = Profiles::load(&settings, &BTreeMap::new(), false, false).unwrap();
         let mut sessions = Vec::new();
         for (dst, expected, limits) in [
             ("203.0.113.3:80", "/a/b?a+b", [1024, 4096]),
@@ -377,11 +317,11 @@ mod tests {
             ("default-config.request-body-inspect-window", "1000"),
             ("default-config.randomize-inspection-range", "20"),
         ]);
-        let ids = Profiles::load(&settings, false, false).unwrap();
+        let ids = Profiles::load(&settings, &BTreeMap::new(), false, false).unwrap();
         let body = ids.fallback.body[0];
         assert_eq!((body.minimum, body.window), (10000, 1000));
         assert_eq!(body.start(false, 0, 1, false), None);
-        let ips = Profiles::load(&settings, true, true).unwrap();
+        let ips = Profiles::load(&settings, &BTreeMap::new(), true, true).unwrap();
         let body = ips.fallback.body[0];
         assert!((9000..=11000).contains(&body.minimum));
         assert!((900..=1100).contains(&body.window));
@@ -399,7 +339,7 @@ mod tests {
             ("compression-bomb-count", "256"), ("randomize-inspection-range", "101"),
         ] {
             let settings = options(&[(&format!("default-config.{name}"), value)]);
-            assert!(Profiles::load(&settings, false, false).is_err(), "{name}");
+            assert!(Profiles::load(&settings, &BTreeMap::new(), false, false).is_err(), "{name}");
         }
     }
 }

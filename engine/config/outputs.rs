@@ -79,8 +79,7 @@ fn registered(config: &BTreeMap<String, String>, name: &str) -> anyhow::Result<b
 }
 
 fn fatal(config: &BTreeMap<String, String>, message: &str) -> anyhow::Result<()> {
-    super::diagnostic(config, &format!("Error: runmodes: {message}"))?;
-    Err(crate::Reported(message.to_owned()).into())
+    super::fatal(config, "runmodes", message)
 }
 
 fn missing(config: &BTreeMap<String, String>, name: &str) -> anyhow::Result<()> {

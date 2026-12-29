@@ -369,6 +369,28 @@ pub fn diagnostic(config: &BTreeMap<String, String>, message: &str) -> Result<()
     crate::rules::log_load(config, message)
 }
 
+/// Preserve the diagnostic for embedding clients and report it once
+/// through the configured loggers for the standalone command.
+pub(crate) fn fatal<T>(config: &BTreeMap<String, String>, module: &str, reason: &str) -> Result<T> {
+    diagnostic(config, &format!("Error: {module}: {reason}"))?;
+    Err(crate::Reported(reason.to_owned()).into())
+}
+
+/// StringParseUint32 uses the complete decimal scalar. Trailing bytes
+/// after a number get an extra diagnostic before the caller's error.
+pub(crate) fn decimal_u32(config: &BTreeMap<String, String>, value: &str) -> Result<Option<u32>> {
+    let text = value.trim_ascii_start();
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let len = digits.bytes().take_while(u8::is_ascii_digit).count();
+    let Ok(n) = digits[..len].parse::<u64>() else { return Ok(None) };
+    if len != digits.len() {
+        diagnostic(config, "Error: byte: Extra characters following numeric value")?;
+        return Ok(None)
+    }
+    let value = if text.starts_with('-') { n.wrapping_neg() } else { n };
+    Ok(value.try_into().ok())
+}
+
 pub(crate) fn settings(values: IndexMap<String, Option<String>>) -> BTreeMap<String, String> {
     values.into_iter().filter_map(|(mut key, value)| {
         // SMTP checks the names inside inspected-tracker without

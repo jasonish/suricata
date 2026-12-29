@@ -719,7 +719,7 @@ where
     if config::transports(&config, "http")?[1] != config::ParserMode::Parse {
         http_settings.clear();
     }
-    let profiles = http::policy::Profiles::load(&http_settings, ips, !args.no_random)?;
+    let profiles = http::policy::Profiles::load(&http_settings, &config, ips, !args.no_random)?;
     if args.disable_detection {
         config.insert("engine.disable-detection".into(), "yes".into());
     }
