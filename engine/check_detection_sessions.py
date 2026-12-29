@@ -4,6 +4,7 @@ import struct
 import sys
 import tempfile
 
+from audit_records import compare as compare_records
 from check_protocol import write_stream
 from check_reassembly import replay, setup
 
@@ -132,6 +133,56 @@ def pickup(root, binaries, name, config):
     return left
 
 
+def datagrams(root, binaries):
+    query = b"\0\1\1\0\0\1\0\0\0\0\0\0\x07example\0\0\1\0\1"
+    answer = query[:2] + b"\x81\x80" + query[4:]
+    # Lowercase denotes the request direction, uppercase the reply.
+    # A valid reply can identify DNS after a failed request. Two failures
+    # exhaust the probes even if valid questions and answers follow.
+    bodies = {"q": query, "R": answer, "a": b"sample", "B": b"reply"}
+    sequences = ["a", "aa", "aaaa", "aBaBaBaB", "aaaRRqq", "aqR", "aRqR", "aBqR",
+                 "qRqR", "qBqR", "aRqRqRqR", "qRqRqRqR", "qqqqRRRR", "aBaB"]
+    with (root / "test.pcap").open("wb") as out:
+        out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+        n = 0
+        for port, sequence in enumerate(sequences, 20000):
+            for message in sequence:
+                src, dst = (0xc0000201, port), (0xc6336401, 53)
+                if message.isupper():
+                    src, dst = dst, src
+                data = bodies[message]
+                udp = struct.pack(">HHHH", src[1], dst[1], 8 + len(data), 0) + data
+                packet = struct.pack(">BBHHHBBHII", 0x45, 0, 20 + len(udp), n, 0, 64, 17, 0,
+                                     src[0], dst[0]) + udp
+                out.write(struct.pack(">IIII", 100, n, len(packet), len(packet)) + packet)
+                n += 1
+    yaml = root / "test.yaml"
+    yaml.write_text(yaml.read_text().replace("        - http", "        - dns"))
+    modes = ["failed", "unknown", "dns", "failed,to_server", "failed,to_client", "failed,final",
+             "!dns", "dns,final", "dns,either"]
+    total = 0
+    for inline in (False, True):
+        for size in ("", "dsize:>0; "):
+            (root / "test.rules").write_text("alert udp any any -> any any (dsize:>0; sid:11;)\n" +
+                "".join(f"alert udp any any -> any any ({size}app-layer-protocol:{mode}; sid:{sid};)\n"
+                        for sid, mode in enumerate(modes, 1)))
+            logs, results = [], []
+            for i, binary in enumerate(binaries):
+                label = f"udp-{inline}-{bool(size)}-{i}"
+                rows = replay(binary, root, label, [], inline=inline)
+                logs.append(root / label / "eve.json")
+                ordered = [(e["pcap_cnt"], e["alert"]["signature_id"]) for e in rows
+                           if e["event_type"] == "alert"]
+                stats = rows[-1]["stats"]
+                results.append((ordered, stats["detect"]["alert"], stats["app_layer"]))
+            diff, left, right = compare_records(*logs)
+            assert not diff and left == right and left > n, (inline, size, diff)
+            assert results[0] == results[1], (inline, size)
+            assert results[0][2]["flow"]["failed_udp"] == sum(s.startswith("a") for s in sequences)
+            total += left
+    print(f"Matched {4 * len(sequences)} UDP sessions, {total} records and directional probe counters")
+
+
 def check(reference, native):
     with tempfile.TemporaryDirectory(prefix="app-probes-", dir="target") as tmp:
         root = Path(tmp)
@@ -180,6 +231,7 @@ def check(reference, native):
         print(f"Matched {2 * len(baseline[0])} one-sided captures and protocol flow counters")
         yaml.write_text(config)
         terminal_replies(root, binaries)
+        datagrams(root, binaries)
         print(f"Matched 13 sessions, {len(methods)} method probes and {2 * len(traces)} port probes")
 
 

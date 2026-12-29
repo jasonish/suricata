@@ -457,14 +457,22 @@ impl Detection {
 
     pub fn failed_response(&self) -> bool { self.sides[1] == App::Failed }
 
+    // Each direction gets one datagram to identify the protocol. If the
+    // peer succeeds later, resume delivery in both directions.
+    pub(crate) fn inspect_datagram(&self, dir: usize) -> bool {
+        match self.current {
+            App::Unknown | App::Failed => !self.side_complete(dir),
+            _ => true,
+        }
+    }
+
     // A UDP probe failure is directional. The peer may subsequently
     // identify the protocol without a stream detection anomaly.
     pub fn fail_datagram(&mut self, dir: usize) {
         self.sides[dir] = App::Failed;
-        if self.sides == [App::Failed; 2] {
-            self.current = App::Failed;
-            self.done = true;
-        }
+        self.current = App::Failed;
+        self.done = true;
+        self.pending = [true; 2];
     }
 
     pub fn other_http_reply(&mut self, app: App) {
@@ -641,7 +649,11 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         detection.pending[0] = true;
         detection.done |= inline;
     }
-    if detection.failed() { return }
+    if detection.failed() {
+        if packet.proto != Protocol::Udp || detection.side_complete(dir) { return }
+        // The first datagram failed. A reply may still select a parser.
+        detection.current = Unknown;
+    }
     detection.data[dir] |= !data.is_empty() && !flow.progress[dir].at_depth();
     let side = if immediate { dir } else { 1 - dir };
     if (tunnel_eof || tunnel_limit) && detection.current == Http {
@@ -787,6 +799,11 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     }
     if starttls.is_some() { return }
     if app == Unknown {
+        if packet.proto == Protocol::Udp && !flow.firewall.skipped_udp_probe &&
+                detection.current == Unknown {
+            detection.fail_datagram(side);
+            return
+        }
         // Progress includes the cleartext exchange before STARTTLS. Those
         // bytes cannot exhaust the probes for the next protocol.
         if detection.upgrading() { return }
@@ -906,9 +923,10 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         if immediate {
             detection.done = true;
             if detection.alien_response() { detection.raise(Event::Mismatch); }
-            // UDP and inline TCP mark both the detecting packet and
-            // the next packet in the same direction (FlagPacketFlow).
-            detection.pending[dir] = true;
+            // UDP notifies both directions after each new probe.
+            // Inline TCP only notifies the direction that was detected.
+            if packet.proto == Protocol::Udp { detection.pending = [true; 2]; }
+            else { detection.pending[dir] = true; }
         } else if detection.original == Http && app == Http2 {
             // h2c switches after the 101 response. The peer's next response
             // confirms the upgrade, independently of the client preface.
@@ -1229,8 +1247,13 @@ mod tests {
         assert!(detection.failed_request());
         assert!(!detection.failed_response());
         assert!(!detection.has_events());
-        assert!(!detection.failed());
+        assert_eq!(detection.name(), Some("failed"));
+        assert!(detection.done);
+        assert!(!detection.inspect_datagram(0));
+        assert!(detection.inspect_datagram(1));
         detection.fail_datagram(1);
+        assert!(!detection.inspect_datagram(0));
+        assert!(!detection.inspect_datagram(1));
         assert!(detection.failed());
         assert!(detection.done);
     }

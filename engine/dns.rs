@@ -218,13 +218,9 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
     }
     let transport = usize::from(packet.proto == Protocol::Tcp);
     let counter = kind.counter(transport);
-    if kind == Kind::Dns && transport == 0 && flow.dns.is_none() {
-        let failed = if reverse { flow.detection.failed_response() } else { flow.detection.failed_request() };
-        if failed { return Ok(false) }
-        if !probe::probe(packet.payload, packet.payload.len()).0 {
-            flow.detection.fail_datagram(usize::from(reverse));
-            return Ok(false)
-        }
+    if kind == Kind::Dns && transport == 0 && flow.dns.is_none() &&
+            !probe::probe(packet.payload, packet.payload.len()).0 {
+        return Ok(false)
     }
     let streams = &mut flow.streams;
     let direction = reverse ^ (packet.proto == Protocol::Tcp && !inline);
@@ -260,7 +256,9 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
             let id = flow.transactions;
             flow.transactions += 1;
             messages.push((id, message));
-        } else {
+        } else if transport == 1 {
+            // The DNS, mDNS and LLMNR datagram adapters consume an
+            // unparseable message without failing the parser callback.
             counts.dns_errors[counter] += 1;
         }
         Ok(())

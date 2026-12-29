@@ -2959,8 +2959,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let selected = if passed { crate::rules::Selection::from(&[][..]) } else { selected };
                 let rules = selected.rules;
                 let firewall = firewall.filter(|_| !passed);
-                let probe = !udp_carrier && (packet.proto != Protocol::Udp || udp_ports.possible(flow.ports));
-                let candidate = if !udp_carrier && valid_transport && packet.proto == Protocol::Udp {
+                let udp = !udp_carrier && valid_transport && packet.proto == Protocol::Udp &&
+                    flow.detection.inspect_datagram(usize::from(*reverse));
+                let probe = packet.proto != Protocol::Udp || udp && udp_ports.possible(flow.ports);
+                let candidate = if udp {
                     datagram.select(flow, packet.payload, probe)
                 } else { None };
                 let mut parsed_datagram = None;
@@ -3320,7 +3322,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let mut blocked_message = false;
                 // Test the packet protocol, not the flow's. An ICMP
                 // error can be associated with a UDP or TCP flow.
-                let udp = !udp_carrier && valid_transport && packet.proto == Protocol::Udp;
                 let transport = usize::from(packet.proto == Protocol::Tcp);
                 let nfs = nfs[transport].as_ref();
                 let enip = enip[transport].as_ref();
@@ -3982,7 +3983,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // UDP registers the first probe result even if the reply
                 // later identifies a protocol. TCP waits for probe exhaustion.
                 if packet.proto == Protocol::Udp && !flow.firewall.skipped_udp_probe &&
-                        flow.packets.iter().sum::<u64>() == 1 && flow.detection.name().is_none() {
+                        flow.packets.iter().sum::<u64>() == 1 &&
+                        matches!(flow.detection.current(), Application::Unknown | Application::Failed) {
                     counts.failed_udp += 1;
                 } else if packet.proto == Protocol::Tcp {
                     flow.detection.account_tcp(&mut counts);
