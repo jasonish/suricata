@@ -95,7 +95,7 @@ impl Firewall {
             let disabled = matches!(protocol, Protocol::Message(_)) &&
                 !crate::config::transports(config, name)?.iter().any(|mode| mode.enabled());
             for dir in 0..2 {
-                for (index, state) in protocol.names(dir).iter().enumerate() {
+                for (index, state) in protocol.registered(dir).enumerate() {
                     if disabled && index > 0 { continue }
                     let key = format!("{name}:{state}");
                     let matches = entries.iter().filter_map(|entry| {
@@ -113,7 +113,9 @@ impl Firewall {
                             pos > 2 && words[2..pos] != words[pos + 1..]);
                         std::iter::repeat_n(source, 1 + usize::from(both))
                     }).collect();
-                    let label = if matches!(protocol, Protocol::Message(_) | Protocol::HttpAny | Protocol::Ftp | Protocol::Transfer) { format!("{name}:{}", state.replace('_', "-")) } else { key.clone() };
+                    let generic = matches!(protocol, Protocol::Message(_) | Protocol::HttpAny | Protocol::Ftp | Protocol::Transfer) ||
+                        protocol == Protocol::Ssh && index == super::SSH[dir].len();
+                    let label = if generic { format!("{name}:{}", state.replace('_', "-")) } else { key.clone() };
                     tables[group][format!("app:{label}")] = table(&self.defaults[&key].text, matches, false);
                 }
             }
@@ -127,7 +129,6 @@ impl Firewall {
         };
         for dir in 0..2 {
             let side = ["request", "response"][dir];
-            register("ssh", &format!("{side}-complete"))?;
             for name in ["jabber", "irc"] {
                 register(name, &format!("{side}-started"))?;
             }

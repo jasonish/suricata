@@ -5,7 +5,7 @@ use std::io::{self, Write};
 
 const APPS: &[&str] = &["http", "ftp", "smtp", "tls", "ssh", "imap", "smb", "dcerpc", "dns", "modbus", "enip", "dnp3", "nfs", "ntp",
     "ftp-data", "tftp", "ike", "krb5", "quic", "dhcp", "sip", "rfb", "mqtt", "pgsql", "telnet", "websocket", "ldap", "doh2", "template", "rdp", "http2", "bittorrent-dht", "pop3", "mdns", "llmnr", "snmp"];
-const PACKET: &[&str] = &["tcp", "tcp-pkt", "tcp-stream", "udp", "icmpv4",
+pub(crate) const PACKET: &[&str] = &["tcp", "tcp-pkt", "tcp-stream", "udp", "icmpv4",
     "icmpv6", "icmp", "igmp", "sctp", "ipv4", "ip4", "ipv6", "ip6", "ip", "pkthdr", "ether", "arp"];
 
 pub fn reserved(name: &str) -> bool {

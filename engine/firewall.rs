@@ -126,6 +126,12 @@ impl Protocol {
             Self::H2Stream | Self::DohStream => &H2_STREAM[dir], Self::Ftp | Self::Transfer | Self::Message(_) | Self::H2Global | Self::DohGlobal => &H2_GLOBAL[dir] }
     }
 
+    // SSH registers completion one past its final attainable phase.
+    // It has a policy table but ordinary session updates never reach it.
+    fn registered(self, dir: usize) -> impl Iterator<Item = &'static str> {
+        self.names(dir).iter().copied().chain((self == Self::Ssh).then_some(H2_GLOBAL[dir][1]))
+    }
+
     fn name(self) -> &'static str {
         match self { Self::Ftp => "ftp", Self::Transfer => "ftp-data", Self::Message(app) => app.name(), Self::Smtp => "smtp", Self::Imap => "imap", Self::Http => "http", Self::HttpAny => "http_any", Self::Tls => "tls", Self::Ssh => "ssh",
             Self::H2Stream => "http2:stream", Self::H2Global => "http2:global",
@@ -224,11 +230,64 @@ struct Entry {
     rule: Rule,
 }
 
+// Packet hooks and transaction progress names occupy different
+// namespaces. In particular, packet:filter is a policy name in the
+// configuration and in logs, not an explicit hook in rule syntax.
+fn hook_selector<'a>(selector: &'a str, tail: &str) -> Result<(&'a str, &'a str)> {
+    let Some((proto, hook)) = selector.split_once(':') else {
+        let sid = tail.split_once('(').and_then(|(_, opts)| crate::rules::rule_options(opts)
+            .filter_map(|o| o.split_once(':')).find(|(k, _)| k.trim() == "sid"))
+            .and_then(|(_, v)| crate::rules::signature_number(v.trim()).ok()).unwrap_or(0);
+        bail!("rule {sid} is loaded as a firewall rule, but does not specify an explicit hook");
+    };
+    let unsupported = |why: &str| anyhow::anyhow!(
+        "{why}\nError: detect-parse: protocol \"{proto}\" does not support hook \"{hook}\"");
+    if crate::inventory::PACKET.iter().any(|p| p.eq_ignore_ascii_case(proto)) {
+        if !matches!(hook, "pre_stream" | "pre_flow" | "flow_start" | "all") {
+            return Err(unsupported(&format!("unknown pkt hook {hook}")))
+        }
+        return Ok((proto, hook))
+    }
+    ensure!(!hook.is_empty(), "invalid protocol specification '{proto}'");
+    let substate = matches!(proto, "http2" | "doh2");
+    let (name, progress) = if let Some((kind, state)) = hook.split_once(':') {
+        if state.is_empty() {
+            return Err(unsupported(&format!("invalid hook specification '{kind}'")))
+        }
+        if !substate {
+            return Err(unsupported("sub states currently only supported for http2 and doh2"))
+        }
+        if !matches!(kind, "stream" | "global") {
+            return Err(unsupported(&format!(
+                "unknown {proto} tx type specification '{kind}': valid values are 'stream' and 'global'")))
+        }
+        (&selector[..proto.len() + 1 + kind.len()], state)
+    } else if substate {
+        return Err(unsupported(&format!(
+            "protocol {proto} requires a substate specification: {proto}:<sub_state>:{hook}")))
+    } else { (proto, hook) };
+    ensure!(!matches!(progress, "pre_stream" | "pre_flow" | "flow_start" | "all"),
+        "protocol \"{proto}\" does not support hook \"{hook}\"");
+    Ok((name, progress))
+}
+
+#[test]
+fn packet_filter_policy_is_not_a_rule_hook() {
+    let opts = r#"any any -> any any (msg:"ignore sid:8;"; sid:42;)"#;
+    assert!(hook_selector("tcp", opts).unwrap_err().to_string().contains("rule 42 "));
+    assert_eq!(hook_selector("TCP:all", opts).unwrap(), ("TCP", "all"));
+    assert_eq!(hook_selector("http2:stream:<request_headers", opts).unwrap(),
+        ("http2:stream", "<request_headers"));
+    for invalid in ["tcp:filter", "tcp:request_started", "tls:all", "http2:stream:flow_start"] {
+        assert!(hook_selector(invalid, opts).is_err(), "{invalid}");
+    }
+}
+
 impl Entry {
     fn parse(line: &str, config: &Config, analysis: bool, dir: &Path, catalog: &mut crate::rules::Catalog) -> Result<Self> {
         let (action, rest) = line.split_once(char::is_whitespace).context("missing firewall action")?;
         let (selector, tail) = rest.trim_start().split_once(char::is_whitespace).context("missing rule header")?;
-        let (name, hook) = selector.rsplit_once(':').context("expected explicit firewall hook")?;
+        let (name, hook) = hook_selector(selector, tail)?;
         let (action, alert) = if let Some(action) = action.strip_suffix(",alert") {
             (action, true)
         } else {
@@ -321,26 +380,22 @@ impl Entry {
         let mut hook = match hook {
             "pre_flow" => Hook::PreFlow,
             "pre_stream" => Hook::PreStream,
-            "flow_start" | "all" | "filter" => Hook::Packet { first: hook == "flow_start" },
+            "flow_start" | "all" => Hook::Packet { first: hook == "flow_start" },
             state => {
                 if name == "http_any" { crate::config::protocols::validate(config, name)?; }
                 let protocol = Protocol::parse(name)?;
                 let prior = state.starts_with('<');
                 let state = state.strip_prefix('<').unwrap_or(state);
-                let state = match (protocol, state) {
-                    // Generic HTTP has a single progress value. Its
-                    // signatures are distinct from HTTP/1 parser hooks.
-                    (Protocol::HttpAny, "request_complete") => "request_started",
-                    (Protocol::HttpAny, "response_complete") => "response_started",
-                    (Protocol::Imap, "request_started") => "request_in_progress",
-                    (Protocol::Imap, "response_started") => "response_in_progress",
-                    (Protocol::Ssh, "request_started") => "request_banner",
-                    (Protocol::Ssh, "response_started") => "response_banner",
-                    _ => state,
-                };
-                let (dir, index) = (0..2).find_map(|dir| protocol.names(dir).iter()
-                    .position(|s| *s != "unknown" && *s == state).map(|i| (dir, i))).with_context(||
-                        format!("protocol \"{name}\" does not support hook \"{state}\""))?;
+                // Every protocol accepts the generic start and completion
+                // names, even when the parser names its phases differently.
+                let (dir, index) = (0..2).find_map(|dir| {
+                    if state == H2_GLOBAL[dir][0] { return Some((dir, 0)) }
+                    if state == H2_GLOBAL[dir][1] { return Some((dir, protocol.registered(dir).count() - 1)) }
+                    protocol.names(dir).iter().position(|s| *s != "unknown" && *s == state).map(|i| (dir, i))
+                }).with_context(|| {
+                    let (proto, hook) = selector.split_once(':').unwrap();
+                    format!("protocol \"{proto}\" does not support hook \"{hook}\"")
+                })?;
                 if let Some((_, opts)) = parts {
                     for value in crate::rules::rule_options(opts).filter_map(|o| o.strip_prefix("app-layer-state:")) {
                         // These parsers provide generic hook names but
@@ -1036,7 +1091,7 @@ impl Firewall {
                 _ => protocol.name(),
             };
             for dir in 0..2 {
-                for state in protocol.names(dir) {
+                for state in protocol.registered(dir) {
                     let key = format!("{}:{state}", protocol.name());
                     let legacy = state.replace("_in_progress", "_started").replace("client_", "request_").replace("server_", "response_").replace("_finished", "_complete");
                     let section = if matches!(protocol, Protocol::Http | Protocol::HttpAny) { name.to_string() }
@@ -1757,7 +1812,7 @@ impl Firewall {
                 for entry in &self.entries {
                     let Hook::App { protocol: Protocol::Ssh, dir: side, index, .. } = entry.hook else { continue };
                     let rule = &entry.rule;
-                    if side != dir || !state.firewall_frames.contains_key(&(rule.gid, rule.sid)) ||
+                    if side != dir || index >= SSH[dir].len() || !state.firewall_frames.contains_key(&(rule.gid, rule.sid)) ||
                             !rule.matches_ssh(flow, dir) || !rule.application_hosts(flow, reverse) { continue }
                     let decision = Decision { applied: false, policy: &entry.policy, rule, message: None,
                         imap: None, hook: format!("ssh:{}", SSH[dir][index]), tx: Some(0), default: false };

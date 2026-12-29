@@ -629,7 +629,7 @@ pub(crate) fn rule_options(input: &str) -> impl Iterator<Item = &str> {
 
 // ByteExtractStringUint32 accepts a decimal prefix up to 23 bytes
 // including the sign and trailing text. SID and rev also reject zero.
-fn signature_number(value: &str) -> Result<u32> {
+pub(crate) fn signature_number(value: &str) -> Result<u32> {
     ensure!(value.len() <= 23, "signature number too long");
     let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
     let len = unsigned.bytes().take_while(u8::is_ascii_digit).count();

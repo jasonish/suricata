@@ -36,6 +36,23 @@ def declarations():
             for sid, (hook, condition) in enumerate(((h, c) for h in hooks for c in conditions), 1)]
 
 
+def hook_declarations():
+    transport = ("ip", "ip4", "ip6", "ipv4", "ipv6", "tcp", "tcp-pkt", "tcp-stream",
+                 "udp", "icmp", "icmpv4", "icmpv6", "igmp", "sctp", "ether", "arp", "pkthdr")
+    selectors = [proto + suffix for proto in transport
+                 for suffix in ("", ":all", ":filter", ":unknown", ":filter:late", ":request_started")]
+    selectors += [proto + suffix for proto in ("dns", "tls", "ssh", "http1", "http2", "doh2")
+                  for suffix in ("", ":pre_stream", ":pre_flow", ":all", ":flow_start", ":filter",
+                                 ":request_started", ":stream:request_started", ":other:request_started",
+                                 ":request_complete", ":response_started", ":response_complete",
+                                 ":<request_started", ":<response_complete", ":<unknown")]
+    selectors += [proto + suffix for proto in ("tcp", "tls", "http2", "doh2")
+                  for suffix in (":", ":stream:", ":stream:all", ":stream:pre_flow", ":global:flow_start",
+                                 ":stream:unknown", ":stream:request_headers", ":global:request_complete")]
+    return [f"accept:hook {selector} any any -> any any (sid:{sid};)"
+            for sid, selector in enumerate(selectors, 1)]
+
+
 def packet_rule(proto, hook, condition, sid):
     action = "hook" if hook.startswith("pre") else "packet"
     options = condition + "; " if condition else ""
@@ -94,6 +111,14 @@ def transaction_cases():
         ("smtp", "smtp-ehlo-reset/input.pcap", "request_started", "request_complete", "response_complete"),
     )
     for app, sample, start, request, response in samples:
+        # Generic bounds refer to the first and last progress values.
+        # TLS, SSH and IMAP also expose parser-specific names.
+        if app in ("tls", "ssh", "imap", "http1"):
+            for bound in ("", "<"):
+                for phase in ("request_started", "request_complete", "response_started", "response_complete"):
+                    source = header + f"accept:hook {app}:{bound}{phase} any any -> any any (alert; sid:201;)\n"
+                    yield sample, (source, default)
+
         for bit in (HOST, PAIR):
             write, flip, test, absent = map(bit.format, ("set", "toggle", "isset", "isnotset"))
             peer = test.replace("src", "dst")
@@ -170,6 +195,7 @@ def check(programs):
     root = Path(tempfile.mkdtemp(prefix="firewall-state.", dir="target")).resolve()
     print(root, flush=True)
     check_declarations(programs, root, declarations(), options=OPTIONS)
+    check_declarations(programs, root, hook_declarations(), options=OPTIONS)
     shared_state(programs[1], root)
     for name, cases in (("packet", packet_cases), ("transaction", transaction_cases)):
         directory = root / name
