@@ -832,6 +832,32 @@ def http2_frames(reference, rust, root):
     print(f"HTTP/2 and DoH2 matched {matched} replays, {total} records and {alerts} frame alerts")
 
 
+def registration_cases(frames):
+    """A message frame requires a parser. Detection alone can provide a stream."""
+    selectors = sorted({(name, value) for wire, value in frames
+                        for name in ("ip", wire, value.split(".", 1)[0])})
+    for name, value in selectors:
+        app, kind = value.split(".", 1)
+        if app in ("http2", "doh2"):
+            continue
+        config = "app-layer.protocols." + ("http" if app == "http1" else app)
+        for mode in ("no", "detection-only"):
+            yield name, value, config + ".enabled=" + mode, kind != "stream" or mode == "no"
+            if app not in ("dns", "dcerpc", "ldap", "llmnr", "sip", "nfs"):
+                continue
+            for wire, other in (("udp", "tcp"), ("tcp", "udp")):
+                if kind == "stream":
+                    # A TCP or IP header selects the generic stream even
+                    # when only the UDP side of a protocol is registered.
+                    rejected = name == app and wire == "tcp" and mode == "no"
+                else:
+                    rejected = name != other and (name == wire or (other, value) not in frames)
+                yield name, value, f"{config}.{wire}.enabled={mode}", rejected
+    for app in ("mdns", "ntp", "dhcp", "ike", "tftp", "snmp", "quic", "bittorrent-dht"):
+        for name in ("ip", "tcp", "udp", app):
+            yield name, app + ".stream", "", name in ("udp", app)
+
+
 def header_frames(reference, rust, root, frames, captures):
     """The first frame buffer binds a parser without losing IP version."""
     families = ("ip", "ip4", "ip6", "ipv4", "ipv6")
@@ -851,23 +877,28 @@ def header_frames(reference, rust, root, frames, captures):
         return f"alert {name} any any -> any any (frame:{value}; {test} sid:{sid};)\n"
 
     def load(args):
-        index, rules, expected = args
+        index, rules, expected, setting = args
+        options = ["--set", setting] if setting else []
         out = root / f"decl-{index}"
         out.mkdir()
         (out / "test.rules").write_text(rules)
         for binary in (reference, rust):
             result = subprocess.run([binary, "-T", "--init-errors-fatal", "-c", root / "check.yaml",
-                                     "-l", out, "-S", out / "test.rules"],
+                                     "-l", out, "-S", out / "test.rules", *options],
                                     capture_output=True, text=True, timeout=30)
             if result.returncode != expected:
-                raise AssertionError((binary, rules[:120], result.returncode, result.stderr[-250:]))
+                raise AssertionError((binary, rules[:120], options, result.returncode, result.stderr[-250:]))
 
     content = 'content:"|00|";'
     group = "".join(source(name, value, i, content) for i, (name, value) in labels.items())
     with ThreadPoolExecutor(max_workers=4) as pool:
-        jobs = [(0, group, 0)] + [(i, source(name, value, 1, content), 1)
-                                  for i, (name, value) in enumerate(invalid, 1)]
+        jobs = [(0, group, 0, "")] + [(i, source(name, value, 1, content), 1, "")
+                                      for i, (name, value) in enumerate(invalid, 1)]
         list(pool.map(load, jobs))
+        modes = [(i, source(name, value, 1, content), int(rejected), setting)
+                 for i, (name, value, setting, rejected) in enumerate(registration_cases(frames), len(jobs))]
+        list(pool.map(load, modes))
+    print(f"Matched {len(modes)} parser and transport settings including {sum(m[2] for m in modes)} rejections")
     print(f"Matched {len(labels)} frame header declarations and {len(invalid)} rejections")
 
     pairs = alerts = 0

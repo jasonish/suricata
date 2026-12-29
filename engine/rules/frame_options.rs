@@ -14,71 +14,61 @@ pub(super) fn bind(parsed: &mut Header, name: &str, header: &str, options: &str,
         let (keyword, arg) = option.split_once(':')?;
         keyword.trim().eq_ignore_ascii_case("frame").then_some(arg.trim())
     }) else { return Ok(None) };
-    let (_, endpoints) = header.trim_start().split_once(char::is_whitespace).context("missing endpoints")?;
-    // A qualified selector can supply the application for an IP rule.
-    // Use the application header's normal buffer setup, retaining the
-    // original address family even when the selector needs a TCP stream.
-    let family = parsed.ipv6;
-    let mut name = name;
-    if let Some((app, kind)) = value.split_once('.') {
-        let key = if app == "http1" { "http" } else { app };
-        if crate::inventory::frame_types(key).contains(&kind) {
-            ensure!(!matches!(name, "icmp" | "icmpv4" | "icmpv6" | "igmp" | "sctp" | "tcp-pkt"),
-                "frame requires TCP or UDP");
-            if name == "udp" {
-                ensure!(kind != "stream" && key != "dcerpc" &&
-                    crate::inventory::registered(vars, key)?[0] == crate::config::ParserMode::Parse,
-                    "unknown frame '{kind}' for protocol '{app}'");
-            }
-            if matches!(name, "ip" | "ip4" | "ip6" | "ipv4" | "ipv6") {
-                name = app;
-                *parsed = Header::parse(&format!("{name} {endpoints}"), vars)?;
-            } else if name == "tcp-stream" {
-                name = "tcp";
-                *parsed = Header::parse(&format!("tcp {endpoints}"), vars)?;
-            }
-        }
+    // An application can be known through a carrier even if its own
+    // parser is disabled. A named frame requires a registered parser on
+    // a transport available to this rule. The built-in TCP stream exists
+    // even if only detection is enabled for that application.
+    let ip = matches!(name, "ip" | "ip4" | "ip6" | "ipv4" | "ipv6");
+    let transport = matches!(name, "tcp" | "tcp-stream" | "udp");
+    let qualified = value.split_once('.').filter(|(app, _)|
+        *app == "http1" || crate::inventory::frame_protocol(app).is_some());
+    ensure!(qualified.is_some() || !(transport || ip), "frame requires an application protocol");
+    let (app, kind) = qualified.unwrap_or((name, value));
+    let key = if app == "http1" { "http" } else { app };
+    let Some(protocol) = crate::inventory::frame_protocol(key) else { return Ok(None) };
+    let Some(&kind) = crate::inventory::frame_types(key).iter().find(|&&s| s == kind)
+        else { return Ok(None) };
+    ensure!(!matches!(name, "icmp" | "icmpv4" | "icmpv6" | "igmp" | "sctp" | "tcp-pkt"),
+        "frame requires TCP or UDP");
+    if !ip && !transport && app != name && !matches!((name, app),
+            ("http", "http1" | "http2") | ("dcerpc", "smb") | ("dns" | "http2", "doh2") |
+            ("doh2", "http" | "http2" | "dns")) {
+        bail!("frame '{value}' protocol mismatch with rule protocol '{name}'")
     }
-    let selector = resolve(parsed, name, endpoints, value, vars)?;
+    let modes = crate::inventory::registered(vars, key)?;
+    let available = if kind == "stream" {
+        name != "udp" && (modes[1].enabled() || ((ip || transport) && modes[0].enabled()))
+    } else {
+        use crate::config::ParserMode;
+        ensure!(app != "http", "HTTP frames require a version");
+        (parsed.proto != Some(Protocol::Udp) && modes[1] == ParserMode::Parse) ||
+            (parsed.proto != Some(Protocol::Tcp) && key != "dcerpc" && modes[0] == ParserMode::Parse)
+    };
+    ensure!(available, "unknown frame '{kind}' for protocol '{app}'");
+    let (_, endpoints) = header.trim_start().split_once(char::is_whitespace).context("missing endpoints")?;
+    let family = parsed.ipv6;
+    let selector = if kind == "stream" && !matches!(protocol, "tls" | "smtp" | "http") {
+        if !transport && !ip && name != app { return Ok(None) }
+        *parsed = Header::parse(&format!("tcp {endpoints}"), vars)?;
+        Some(Selector { protocol, kind })
+    } else if protocol == "ldap" && kind == "pdu" {
+        if !transport { *parsed = Header::parse(&format!("ip {endpoints}"), vars)?; }
+        Some(Selector { protocol, kind })
+    } else {
+        // A qualified IP selector supplies the normal application
+        // header. Keep explicit transport and address family constraints.
+        if ip || (transport && matches!(protocol, "smtp" | "ssh" | "dcerpc" | "enip" |
+                "sip" | "rfb" | "mqtt" | "http2" | "doh2" | "nfs")) {
+            let mut selected = Header::parse(&format!("{app} {endpoints}"), vars)?;
+            if transport { selected.proto = parsed.proto; }
+            *parsed = selected;
+        } else if name == "tcp-stream" {
+            *parsed = Header::parse(&format!("tcp {endpoints}"), vars)?;
+        }
+        None
+    };
     parsed.ipv6 = family;
     Ok(selector)
-}
-
-fn resolve(parsed: &mut Header, name: &str, endpoints: &str, value: &str,
-           vars: &BTreeMap<String, String>) -> Result<Option<Selector>> {
-    let transport = matches!(name, "tcp" | "udp");
-    let (proto, kind) = value.split_once('.').filter(|(p, _)|
-        !crate::inventory::frame_types(p).is_empty()).unwrap_or((name, value));
-    let Some(protocol) = crate::inventory::frame_protocol(proto) else { return Ok(None) };
-    if !transport && proto != name { return Ok(None) }
-    let Some(&kind) = crate::inventory::frame_types(proto).iter().find(|&&s| s == kind)
-        else { return Ok(None) };
-    let wire = parsed.proto;
-    if kind == "stream" && (crate::inventory::frame_types(protocol) == ["stream"] ||
-            matches!(protocol, "ssh" | "imap" | "dcerpc" | "dns" | "llmnr" |
-            "enip" | "sip" | "rfb" | "mqtt" | "websocket" | "ldap" | "doh2" | "http2" | "telnet" | "nfs" | "smb")) {
-        let app = if protocol == "ftp-data" { "ftp" } else { protocol };
-        ensure!(crate::config::transports(vars, app)?.iter().any(|m| m.enabled()),
-            "protocol {protocol} is disabled");
-        ensure!(wire != Some(Protocol::Udp) && (transport || !matches!(protocol,
-            "dnp3" | "ntp" | "tftp" | "ike" | "quic" | "dhcp" | "snmp" | "bittorrent-dht")),
-            "stream frames require TCP");
-        *parsed = Header::parse(&format!("tcp {endpoints}"), vars)?;
-        return Ok(Some(Selector { protocol, kind }))
-    }
-    if protocol == "ldap" && kind == "pdu" {
-        if !transport { *parsed = Header::parse(&format!("ip {endpoints}"), vars)?; }
-        return Ok(Some(Selector { protocol, kind }))
-    }
-    if transport && matches!(protocol, "smtp" | "ssh" | "dcerpc" | "enip" | "sip" | "rfb" |
-            "mqtt" | "http2" | "doh2" | "nfs") {
-        let mut app = Header::parse(&format!("{protocol} {endpoints}"), vars)?;
-        ensure!(app.proto.is_none_or(|p| Some(p) == wire) &&
-            !(protocol == "dcerpc" && wire == Some(Protocol::Udp)), "frame transport mismatch");
-        app.proto = wire;
-        *parsed = app;
-    }
-    Ok(None)
 }
 
 impl Buffer {
