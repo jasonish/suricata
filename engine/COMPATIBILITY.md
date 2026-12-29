@@ -161,7 +161,10 @@ done
   all 278 agreed, including eight IP and DNS frame checks. Related
   protocols and HTTP upgrades took the gate to 300 cases. At 483034956f
   all 330 passed, including proxy handoff, failed file opens and
-  acknowledgement of gaps at timeout. See
+  acknowledgement of gaps at timeout. The 396 cases at bc62ef4a3a
+  also verify HTTP transaction cleanup and file inspection. Of those,
+  344 matched at both 483034956f and bc62ef4a3a. All 52 changes were
+  gains among the new cases. See
   [the acceptance log](ACCEPTANCE.md) for the checkpoints.
   Keep these results separate from newly added tests and from the
   variable stock survey.

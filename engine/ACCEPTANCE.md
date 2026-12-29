@@ -8425,3 +8425,43 @@ Same reference release 1699232e2e, SV 4419875ec and host as above.
   in target/alloc3764-flow_memory.log. The broader matrix at v3763 had
   364 matches in 380 pairs, up from 252 at v3751. Five http-range-file and eleven
   http1-connect-second-9201 pairs still differed. See target/multi3763con.json.
+
+### HTTP cleanup, file inspection and alert metadata · 2026-12-29
+
+- df20224130 (v3772), ea6bd69327 (v3778) and bc62ef4a3a (v3783) use
+  1699232e2e and SV 4419875ec on the Linux host above. At v3772 all
+  380 mixed HTTP budget cases and 144 CONNECT capture prefixes matched.
+  The ten differences at v3771 in 672 rule and logger comparisons fell to six
+  when the final ACK stopped forcing an extra EOF after opposite-side
+  inspection. The remaining six involved a synthetic request when
+  file logging was off. See target/multi3772{con,rc,profiles}.json.
+- An early release in v3774 moved the packet number and timestamp
+  of the file in eve-sensor-zero and two repeated CONNECT profiles.
+  v3777 then lost INVALID_GAP on packet 10288 of http-sticky-location
+  under two rule profiles. Restrict early completion to an absent
+  request or failed file allocation. v3778 matched all 81,256 EVE
+  records in 64 gap comparisons and 1,184 transaction and file profiles.
+  See target/rg23check3774.log, target/log3777-http_gaps.log and
+  target/tests3778-*.log. Retain the 86400 second fixture timeout for
+  both late gap cases. The earlier CONNECT and range retirement fixtures
+  use extended flow timeouts to isolate memory accounting after C
+  returned different terminal reasons on one repeated capture.
+- Enabling alert checks exposed retained body data after file admission
+  failed and responses without a usable file name. At v3778, 214 of
+  992 individual file rule checks and 397 of 864 size comparisons
+  still differed. v3781 matched both sets and all 248 combined rule
+  profiles for the selected fields. The full fixed comparison still
+  differed for 83 passive and five inline alert records at the 8160
+  byte limit. C attaches the failed file without range offsets. Keep
+  this separate from logging a standalone file record. See
+  target/multi37{78,81}{rich,sizes,combo}.json and target/rg23check3781.log.
+- v3782 matched those two controls and 799 focused SV tests. The
+  353 metadata and 268 selection pairs also passed. See
+  target/test3782-*.log. At v3783 the rule checks matched 864 size
+  comparisons and 248 profiles including complete file and alert
+  metadata. Cargo passed 5,298 tests and clippy with warnings denied.
+  The CLI comparison also passed in target/cli3783.log. The optimized
+  fixed suite compared against v3764 matched 344 cases in both builds,
+  gained 52 and lost none. All previous 330 inputs and expectations
+  were preserved when adding 66 C controls. See target/rgstage3783.log.
+  Keep the memory, event association and counter checks independent.
