@@ -29,22 +29,32 @@ app-layer.protocols.ftp.max-preliminary-responses	wired	ftp.rs	check_parser_limi
 app-layer.protocols.ftp.max-tx	wired	ftp.rs	check_parser_limits.py,check_ftp_limits.py	Parser registration, transaction retirement and error policy
 app-layer.protocols.ftp.memcap	wired	ftp.rs,ftp/data.rs,memory.rs	check_parser_limits.py,check_ftp_limits.py	Share control, negotiated data and file buffer charges across workers
 app-layer.protocols.http.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
+app-layer.protocols.http.libhtp.default-config.compression-bomb-count	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	Parse decompression limits and configure the HTTP decoder
+app-layer.protocols.http.libhtp.default-config.compression-bomb-limit	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	Parse decompression limits and configure the HTTP decoder
+app-layer.protocols.http.libhtp.default-config.decompression-time-limit	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	Parse decompression limits and configure the HTTP decoder
 app-layer.protocols.http.libhtp.default-config.double-decode-path	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
 app-layer.protocols.http.libhtp.default-config.double-decode-query	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.headers-limit	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	Configure parser limits independently for each server
 app-layer.protocols.http.libhtp.default-config.http-body-inline	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.lzma-enabled	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	Parse decompression limits and configure the HTTP decoder
+app-layer.protocols.http.libhtp.default-config.lzma-memlimit	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	Parse decompression limits and configure the HTTP decoder
+app-layer.protocols.http.libhtp.default-config.max-tx	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	Configure parser limits independently for each server
+app-layer.protocols.http.libhtp.default-config.meta-field-limit	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	Configure parser limits independently for each server
 app-layer.protocols.http.libhtp.default-config.personality	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
-app-layer.protocols.http.libhtp.default-config.request-body-inspect-window	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
-app-layer.protocols.http.libhtp.default-config.request-body-limit	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
-app-layer.protocols.http.libhtp.default-config.request-body-minimal-inspect-size	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
-app-layer.protocols.http.libhtp.default-config.response-body-decompress-layer-limit	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
-app-layer.protocols.http.libhtp.default-config.response-body-inspect-window	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
-app-layer.protocols.http.libhtp.default-config.response-body-limit	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
-app-layer.protocols.http.libhtp.default-config.response-body-minimal-inspect-size	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.randomize-inspection-range	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	Choose per-server HTTP body inspection sizes and validate the range
+app-layer.protocols.http.libhtp.default-config.randomize-inspection-sizes	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	Choose per-server HTTP body inspection sizes and validate the range
+app-layer.protocols.http.libhtp.default-config.request-body-inspect-window	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.request-body-limit	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.request-body-minimal-inspect-size	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.response-body-decompress-layer-limit	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.response-body-inspect-window	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.response-body-limit	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.default-config.response-body-minimal-inspect-size	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	HTTP profiles, normalization and inspection limits
 app-layer.protocols.http.libhtp.default-config.swf-decompression.compress-depth	wired	http/swf.rs	check_http_config.py	SWF compression and expansion bounds
 app-layer.protocols.http.libhtp.default-config.swf-decompression.decompress-depth	wired	http/swf.rs	check_http_config.py	SWF compression and expansion bounds
 app-layer.protocols.http.libhtp.default-config.swf-decompression.enabled	wired	http/swf.rs	check_http_config.py	SWF compression and expansion bounds
 app-layer.protocols.http.libhtp.default-config.swf-decompression.type	wired	http/swf.rs	check_http_config.py	SWF compression and expansion bounds
-app-layer.protocols.http.libhtp.server-config	wired	http/policy.rs	check_http_config.py	HTTP profiles, normalization and inspection limits
+app-layer.protocols.http.libhtp.server-config	wired	http/policy.rs,http/policy/limits.rs	check_http_config.py,check_inspection_sizes.py	HTTP profiles, normalization and inspection limits
 app-layer.protocols.http2.brotli-memcap	wired	http2.rs	check_parser_limits.py	Parser registration, accepted units and diagnostics
 app-layer.protocols.http2.compression-bomb-limit	wired	http2.rs	check_parser_limits.py	Parser registration, accepted units and diagnostics
 app-layer.protocols.http2.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
@@ -237,10 +247,12 @@ flow-timeouts.udp.emergency-new	wired	flow.rs	check_flow.py	State and protocol t
 flow-timeouts.udp.established	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
 flow-timeouts.udp.new	wired	flow.rs	check_flow.py	State and protocol timeouts including emergency mode
 flow.emergency-recovery	wired	flow/memory.rs	check_flow_memory.py	Hash rows, reserve, pressure and recovery
-flow.hash-size	wired	flow/memory.rs	check_flow_memory.py	Hash rows, reserve, pressure and recovery
-flow.managers	wired	flow/maintenance.rs,driver.rs	check_flow_maintenance.py	Expiry indexes and shutdown ordering
-flow.memcap	wired	flow/memory.rs	check_flow_memory.py	Hash rows, reserve, pressure and recovery
+flow.hash-size	wired	flow/memory.rs,flow/maintenance/rows.rs	check_flow_memory.py,check_flow_maintenance.py	Hash rows, reserve, pressure and recovery
+flow.managers	wired	flow/maintenance.rs,driver.rs,flow/maintenance/rows.rs,workers/timeline.rs	check_flow_maintenance.py	Expiry indexes and shutdown ordering
+flow.memcap	wired	flow/memory.rs,flow/rate.rs,flow/macs.rs,workers.rs	check_flow_memory.py,check_mac_history.py,check_flow_rate.py	Hash rows, reserve, extension storage, pressure and recovery
 flow.prealloc	wired	flow/memory.rs	check_flow_memory.py	Hash rows, reserve, pressure and recovery
+flow.rate-tracking.bytes	wired	flow/rate.rs,flow.rs,config.rs	check_flow_rate.py,check_flow_memory.py	Directional flow byte counts, window boundaries and storage
+flow.rate-tracking.interval	wired	flow/rate.rs,flow.rs,config.rs	check_flow_rate.py,check_flow_memory.py	Directional flow byte counts, window boundaries and storage
 flow.recyclers	wired	output/recycle.rs,flow/maintenance.rs	check_flow_maintenance.py	Shutdown records and per-thread accounting
 heartbeat	wired	control/log/heartbeat.rs	check_log_rotation.py	Output flush schedule
 host-mode	partial	config.rs	check_host.py	Select host role for action handling
@@ -293,6 +305,7 @@ outputs.#.alert-debug.filename	wired	output.rs,output/debug.rs	check_log_rotatio
 outputs.#.eve-log.community-id	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.community-id-seed	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.ethernet	wired	flow/macs.rs,flow.rs,workers.rs	check_mac_history.py	Per-flow Ethernet address history and storage
 outputs.#.eve-log.filename	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.filetype	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.pcap-file	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
@@ -420,9 +433,10 @@ stream.checksum-validation	wired	lib.rs,flow/report.rs,driver.rs	check_flow_repo
 stream.inline	wired	flow.rs,stream.rs	check_stream_settings.py,check_flow_report.py	Inline TCP delivery and inspection windows
 stream.memcap	wired	flow.rs,flow/sessions.rs,memory.rs	check_exceptions.py	Per-worker TCP session reserves, shared cap and allocation failure policies
 stream.reassembly.memcap	wired	flow.rs,stream.rs,stream/segments.rs	check_reassembly.py,check_segment_pool.py	Per-worker TCP segment slots and shared reassembly memory
-stream.reassembly.randomize-chunk-size	wired	flow/chunks.rs	check_settings.py,check_reassembly.py,check_stream_settings.py	Parse sizes per direction and randomize once on startup
-stream.reassembly.toclient-chunk-size	wired	flow/chunks.rs	check_settings.py,check_reassembly.py	Parse sizes per direction and randomize once on startup
-stream.reassembly.toserver-chunk-size	wired	flow/chunks.rs	check_settings.py,check_reassembly.py	Parse sizes per direction and randomize once on startup
+stream.reassembly.randomize-chunk-range	wired	flow/chunks.rs	check_inspection_sizes.py	Choose independent inspection chunks within the configured TCP range
+stream.reassembly.randomize-chunk-size	wired	flow/chunks.rs	check_settings.py,check_reassembly.py,check_stream_settings.py,check_inspection_sizes.py	Parse sizes per direction and randomize once on startup
+stream.reassembly.toclient-chunk-size	wired	flow/chunks.rs	check_settings.py,check_reassembly.py,check_inspection_sizes.py	Parse sizes per direction and randomize once on startup
+stream.reassembly.toserver-chunk-size	wired	flow/chunks.rs	check_settings.py,check_reassembly.py,check_inspection_sizes.py	Parse sizes per direction and randomize once on startup
 stream.reassembly.urgent.oob-limit-policy	wired	urgent.rs	check_reassembly.py	Urgent data and over-limit policy
 stream.reassembly.urgent.policy	wired	urgent.rs	check_reassembly.py	Urgent data and over-limit policy
 suricata-version	metadata	config.rs	check_yaml.py	Release marker, kept in the configuration dump
