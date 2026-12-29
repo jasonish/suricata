@@ -197,6 +197,19 @@ def check(programs):
                 if left[key] != right[key]:
                     raise AssertionError(("mid", ips, options, key, left[key], right[key]))
             warned += 1
+
+        # The unsupported pass-packet value suppresses detection when
+        # fatal initialization errors are off. It cannot override a TCP
+        # stream error. Check the wire verdict and the absence of alerts.
+        (root / "empty.rules").write_text("alert tcp any any -> any any (ttl:>0; sid:1;)\n")
+        options = ["stream.midstream=yes", "stream.midstream-policy=pass-packet"]
+        runs = [replay(program, root, root / f"header-{side}", "mid", True, options, False)
+                for side, program in enumerate(programs)]
+        assert decisions(runs[0]) == decisions(runs[1])
+        for events in runs:
+            assert not any(e["event_type"] == "alert" for e in events)
+            assert [e["pcap_cnt"] for e in events if e["event_type"] == "drop"] == [7, 8]
+        warned += 1
     assert passed and rejected
     print(f"Exception policies matched {passed + warned} replays and {rejected} startup rejections")
 

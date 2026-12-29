@@ -2824,7 +2824,22 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // An invalid pickup still permits header inspection.
                 // Apply the stream verdict with the other TCP errors.
                 if no_stream { valid_transport = false; }
-                if flow.midstream == Some(Midstream::PassPacket) { continue }
+                if flow.midstream == Some(Midstream::PassPacket) {
+                    // Suppress detection, but the stream engine can still
+                    // reject a FIN or RST without an established session.
+                    if ips && drop_invalid &&
+                            (flow.invalid_fin || stream_events.contains(StreamEvents::RST_BUT_NO_SESSION)) {
+                        inherited_drop |= child;
+                        counts.tunnel_stream_drops += u64::from(child);
+                        counts.stream_drops += 1;
+                        if firewall.is_some() { counts.firewall.stream_error(); }
+                        blocked_frame = true;
+                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None,
+                            time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
+                            rule: None, first: true, tx: None, reason: Some("stream error") })?;
+                    }
+                    continue
+                }
                 if !ips {
                     if flow.app_error == Some(ParserPolicy::DropFlow) { continue }
                     match flow.reassembly_error {
