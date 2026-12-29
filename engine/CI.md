@@ -144,6 +144,36 @@ private mount namespace. Preserve `versions.txt`, `results.tsv`,
 surveys. Inspect exclusions as well as shared passes. Protocol field,
 ordering and identity checks live in the paired tests.
 
+Use independent C repeats to investigate the residual cases from the
+record comparison. Preserve the input report. Example from the same
+working directory used to create the reports, with each argument
+pointing to a survey directory.
+
+```sh
+python3 -B engine/audit_variation.py "$reference" "$rust" --out "$TMPDIR/variation.json"
+python3 -B engine/audit_repeats.py "$TMPDIR/variation.json" "$repeat1" "$repeat2" --out "$TMPDIR/repeats.json"
+```
+
+Repeats can use `survey.py --focus` with a file of residual test names,
+one per line. Keep the same reference executable, default YAML, SV
+revision, platform and replay settings. The recorded compiler on PATH
+can change if the binary fingerprint and build information still match.
+Run single-worker and fixed-seed diagnostics separately.
+
+Each case lists the zero-based repeat indices that passed (`checked`).
+An empty list leaves the case untested. A `matched` index means one C
+run reproduced both the final application counters and the Rust
+projection of all non-stats EVE records. This includes multiplicity,
+flow relationships, ordering within each flow, parent and reused ID,
+and per-thread engine message order. See the projection in
+`audit_variation.py` for path, banner, IKE list and clock handling.
+Other statistics need `audit_counters.py`. The separate indices
+`matching_records` and `matching_app` help diagnose splits. Among fields
+flagged by the first comparison, `unseen_fields` lists those whose Rust
+value distributions did not recur in any passing repeat. A field match
+alone says nothing about which records held those values. Neither this
+report nor a recurring outcome clears the original flags.
+
 For installed release checks, see [INTEGRATIONS.md](INTEGRATIONS.md).
 The RPM job expects `rpmbuild`, native development libraries and the
 Python interpreter selected by `PYTHON`. Its outputs are below
