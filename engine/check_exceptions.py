@@ -23,6 +23,19 @@ CASES = {
     "snmp": ("firewall/ruletype-firewall-54-snmp-v1-trap/"
              "public-wiresharkwiki-c06-snmpv1-trap-app-r1-1-12.pcap"),
 }
+# Existing SV inputs that reach the parser error path with the
+# standalone configuration. Keep the complete memory matrix above.
+PARSER_CASES = {
+    **CASES,
+    "dht": "bittorrent-dht/input.pcap",
+    "ssh": "ssh-eve-invalid-banner/input.pcap",
+    "http": "bug-8224-01/example-s0.pcap",
+    "http2": "issue-9104-http2-max-streams-default/input.pcap",
+    "nfs": "issue-9190-nfs-partial-reply-error/input.pcap",
+    "ike": "issue-8961-ike-app-layer-result/input.pcap",
+    "sip": "sip-body-frames/public-cloudshark-sip-s0.pcap",
+    "smtp-alt": "smtp-bug-6053/input.pcap",
+}
 POLICIES = ("auto", "ignore", "pass-flow", "bypass", "drop-flow", "pass-packet",
             "drop-packet", "reject", "rejectboth", "reject-both")
 SETTINGS = """%YAML 1.1
@@ -57,7 +70,7 @@ app-layer:
 def replay(binary, work, directory, name, ips, options, fatal=True):
     directory.mkdir()
     args = [binary, "-l", directory, "--runmode=single", "-k", "none",
-            "-S", work / "empty.rules", "-r", TESTS / CASES[name],
+            "-S", work / "empty.rules", "-r", TESTS / PARSER_CASES[name],
             "-c", work / "config.yaml"]
     if fatal:
         args.append("--init-errors-fatal")
@@ -106,7 +119,7 @@ def decisions(events):
 
 
 def cases():
-    for name, ips, policy in itertools.product(CASES, (False, True), POLICIES):
+    for name, ips, policy in itertools.product(PARSER_CASES, (False, True), POLICIES):
         key = "stream.midstream-policy" if name == "mid" else "app-layer.error-policy"
         yield name, ips, [key + "=" + policy, "stats.exception-policy.per-app-proto-errors=yes"]
     for name, ips, policy in itertools.product(("mid", "snmp", "dcerpc"), (False, True), POLICIES):

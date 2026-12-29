@@ -3148,7 +3148,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 }
                             } else if parsed_datagram.is_none() && flow.datagram.is_some() {
                                 counts.datagram_errors[proto as usize] += 1;
-                                flow.parser_failure(&mut counts, proto.name());
+                                flow.parser_failure(&mut counts, proto.eve_name());
                                 if let Some(blocked) = handle_parser_failure(flow, &packet, *reverse,
                                         inner, wire, stream_events, &mut counts, output)? {
                                     blocked_frame |= blocked;

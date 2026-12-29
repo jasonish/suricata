@@ -271,7 +271,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, mut rules: c
             // freed. Count the parser failure without recreating that tx.
             if firewall.is_none() {
                 counts.datagram_errors[index] += 1;
-                flow.parser_failure(counts, proto.name());
+                flow.parser_failure(counts, proto.eve_name());
             }
         }
         return Ok(false)
@@ -284,7 +284,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, mut rules: c
     flow.transactions += 1;
     if proto == Protocol::Snmp { tx.track_version(&mut flow.snmp_version); }
     if malformed {
-        flow.parser_failure(counts, proto.name());
+        flow.parser_failure(counts, proto.eve_name());
         counts.datagram_errors[index] += 1;
         tx.record(ParseEvent::MalformedPacket);
     } else {
