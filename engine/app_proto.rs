@@ -962,6 +962,24 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         detection.data[dir] = !immediate && !data.is_empty();
         return
     }
+    if !inline && app == Http2 && flow.http2.as_ref().is_some_and(|s| s.preface_on_switch) {
+        // If the response ACK carried the preface the HTTP flush
+        // already selected HTTP/2 in the response direction. Keep
+        // that notification, and wait for a real client delivery
+        // before arming the opposite direction.
+        if detection.retiring && detection.current == Http {
+            detection.current = Http2;
+            detection.original = Http;
+            detection.retiring = false;
+            detection.sides = [Unknown, Http2];
+            if detection.probe_only == Some(Http2) {
+                flow.http2 = None;
+                flow.transactions = 0;
+                return
+            }
+        }
+        if side == 0 && flow.http2.as_ref().is_some_and(|s| s.awaiting_client_delivery()) { return }
+    }
     if app == Http2 && detection.current == Http && detection.retiring && side == 1 &&
             flow.http2.as_ref().is_some_and(|s| s.upgrade_pending) {
         return
@@ -982,7 +1000,7 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         detection.tunnel_http = true;
     }
     let upgraded = (flow.tunnel && detection.current == Http && app == Tls) ||
-        matches!((detection.current, app), (Ldap | Pgsql | Imap | Pop3, Tls) | (Http, Http2 | Websocket) | (Http2, Doh2));
+        matches!((detection.current, app), (Ldap | Pgsql | Imap | Pop3, Tls) | (Http, Http2 | Doh2 | Websocket) | (Http2, Doh2));
     if upgraded { detection.retiring = false; }
     if upgraded && matches!(app, Websocket | Http2) {
         // Each direction needs its own bytes to identify the new
@@ -1015,7 +1033,13 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     if detection.sides[side] == Unknown || upgraded {
         if detection.current == Unknown || upgraded {
             if app == Doh2 {
-                if detection.original == Unknown { detection.original = Http2; }
+                // The first acknowledged h2c request can already be
+                // DNS. Keep the HTTP origin even when no packet ever
+                // carried an intermediate HTTP/2 notification.
+                if detection.original == Unknown {
+                    detection.original = if detection.current == Http { Http } else { Http2 };
+                }
+                if detection.expected == Http2 { detection.expected = Unknown; }
             } else if detection.current != Unknown {
                 detection.original = detection.current;
             }

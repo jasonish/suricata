@@ -23,7 +23,7 @@ from check_ftp_channels import handoff as ftp_handoff
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
 import check_mpm_sharing as mpm
 from check_message_hooks import STATES, debug_config, policy as hook_policy
-from check_protocol_notifications import declarations as notifications
+from check_protocol_notifications import declarations as notifications, upgrade_rules
 from check_reassembly import setup
 from check_tcp_pickup import protocol_rules
 from check_transaction_hooks import tls_streams
@@ -662,6 +662,33 @@ outputs:
                    "--set", f"app-layer.protocols.{app}.enabled={mode}"]
         yield "notify-starttls-" + name, options
         yield "notify-starttls-" + name + "-inline", [*options, "--simulate-ips"]
+
+    # Compare the same original/final combination with and without
+    # prefilter. The 101 response ACK itself can carry the preface.
+    shutil.copyfile(tests / "http2-keywords2/input.pcap", root / "test.pcap")
+    shutil.copyfile(tests / "detect-app-layer-protocol-04/test.rules", root / "test.rules")
+    pickup = ["-k", "none", "--no-random", "--set", "stream.midstream=true"]
+    yield "h2c-prefilter", pickup
+    for name, path in (("ack", "http2-keywords2/input.pcap"), ("later", "http2-range/http2-range.pcap")):
+        shutil.copyfile(tests / path, root / "test.pcap")
+        (root / "test.rules").write_text(upgrade_rules())
+        for mode in ("yes", "detection-only"):
+            options = [*pickup, "--set", "app-layer.protocols.http2.enabled=" + mode]
+            yield f"h2c-{name}-{mode}", options
+            yield f"h2c-{name}-{mode}-inline", [*options, "--simulate-ips"]
+
+    # The first post-upgrade delivery can already force the protocol
+    # to DoH2. Preserve HTTP as its origin, including the flow record.
+    doh = tests / "http2-h2c-doh2-force-proto-change"
+    shutil.copyfile(doh / "input.pcap", root / "test.pcap")
+    shutil.copyfile(doh / "suricata.yaml", root / "test.yaml")
+    (root / "test.rules").write_text("")
+    yield "h2c-doh2-flow", ["-k", "none", "--no-random", "--disable-detection"]
+    config = (doh / "suricata.yaml").read_text().replace("        - flow", "        - alert\n        - flow")
+    (root / "test.yaml").write_text(config)
+    (root / "test.rules").write_text(upgrade_rules())
+    yield "h2c-doh2-alerts", ["-k", "none", "--no-random", "--init-errors-fatal"]
+    yield "h2c-doh2-alerts-inline", ["-k", "none", "--no-random", "--init-errors-fatal", "--simulate-ips"]
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

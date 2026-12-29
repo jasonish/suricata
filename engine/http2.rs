@@ -511,6 +511,7 @@ pub(crate) struct State {
     decoders: [Decoder; 2],
     count: usize,
     pub prefaced: bool,
+    pub(crate) preface_on_switch: bool,
     pub upgrade_pending: bool,
     server_probe: bool,
     frames: FrameConfig,
@@ -661,9 +662,14 @@ impl State {
         else { None }
     }
 
+    pub(crate) fn awaiting_client_delivery(&self) -> bool {
+        self.preface_on_switch && !self.seen[0]
+    }
+
     pub fn preface(&mut self, data: &[u8]) -> usize {
         if !self.prefaced && data.starts_with(PREFACE) {
             self.prefaced = true;
+            self.preface_on_switch = true;
             PREFACE.len()
         } else { 0 }
     }

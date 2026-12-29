@@ -52,6 +52,19 @@ def declarations(app, transport):
                             for sid, value in enumerate(fields, 3))
 
 
+def upgrade_rules():
+    rules = declarations("http2", "tcp")
+    for sid, prefilter in enumerate(("", "prefilter; "), 13):
+        rules += signature("tcp", f"app-layer-protocol:http1,original; {prefilter}"
+                          "app-layer-protocol:http2,final;", sid)
+    # Unlike detection-only rules, packet rules observe the directional
+    # labels on every payload, even between two probe notifications.
+    fields = ("http2,to_server", "http2,to_client", "http2,final", "http1,original",
+              "http1,final", "http1,to_server", "http1,to_client", "unknown")
+    return rules + "".join(signature("tcp", f"app-layer-protocol:{field}; dsize:>0;", sid)
+                           for sid, field in enumerate(fields, 15))
+
+
 def replay(binary, root, spec, mode, inline):
     app, transport, path = spec
     capture = root / path

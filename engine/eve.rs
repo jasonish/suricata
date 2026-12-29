@@ -1175,7 +1175,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 } else if state.packet_version().is_some() {
                     event["app_proto"] = json!(if state.doh2 { "doh2" } else { "http2" });
                     if flow.tunnel { event["app_proto_orig"] = json!("http"); }
-                    if state.doh2 { event["app_proto_orig"] = json!("http2"); }
+                    else if state.doh2 { event["app_proto_orig"] = json!("http2"); }
                 }
             }
             if flow.tunnel && flow.tls.is_some() {

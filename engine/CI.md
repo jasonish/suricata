@@ -124,7 +124,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 145 cases in
+then replays the 157 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -183,6 +183,15 @@ The transport comparison also varies HTTP/2, DoH2 and DNS independently
 across 27 combinations of enabled, disabled and detection-only modes.
 Fourteen STARTTLS runs check PostgreSQL, IMAP, LDAP and SMTP. They
 include detection-only TLS and a switch that ends before any TLS bytes.
+Nine h2c cases retain the stock combined original and final rule,
+compare it with and without prefilter, and check protocol labels on
+payload packets when the upgrade ACK carries the client preface.
+They enable midstream pickup for the short HTTP/2 capture.
+Three DoH2 cases compare the immediate transition from HTTP through
+HTTP/2 to DoH2. The request and response labels, packet alerts and
+flow records must preserve the HTTP origin. Use the normal DoH2 parser
+for this capture. The C comparison stopped on an unexpected signal
+with DoH2 set to detection-only. Keep that configuration excluded.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,
