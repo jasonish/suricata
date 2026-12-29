@@ -618,6 +618,17 @@ impl<'a> View<'a> {
     pub fn path(self) -> Option<&'a [u8]> {
         bytes(&self.0.parsed_uri.as_ref()?.path)
     }
+    /// HTTP/1 response files prefer Content-Disposition. An authority
+    /// alone, as in CONNECT, has no path to use as a fallback.
+    pub fn file_name(self, response: bool) -> Option<&'a [u8]> {
+        if response {
+            if let Some(name) = self.response_header(b"content-disposition").and_then(disposition_filename) {
+                return Some(name)
+            }
+        }
+        self.path()
+    }
+
     /// Path from the original request target, without authority or query.
     pub fn raw_path(self) -> Option<&'a [u8]> {
         // A response without a request gets a synthetic path and
@@ -701,6 +712,30 @@ impl<'a> View<'a> {
     }
 }
 
+// The HTTP/1 response handler uses its own Content-Disposition grammar.
+// Unlike MIME it looks for a literal filename= parameter, keeps escapes,
+// and includes a final semicolon in the last token.
+fn disposition_filename(header: &[u8]) -> Option<&[u8]> {
+    const KEY: &[u8] = b"filename=";
+    let line = header.trim_ascii_start();
+    let mut start = 0;
+    let mut quoted = false;
+    for (i, &byte) in line.iter().enumerate().skip(1) {
+        let escaped = line[i - 1] == b'\\';
+        if !escaped && byte == b'"' { quoted = !quoted; }
+        let last = i + 1 == line.len();
+        if quoted || (!last && (escaped || byte != b';')) { continue }
+        let token = line[start..i + usize::from(last)].trim_ascii_start();
+        start = i + 1;
+        if token.len() > KEY.len() && token[..KEY.len()].eq_ignore_ascii_case(KEY) {
+            let value = &token[KEY.len()..];
+            let value = value.strip_prefix(b"\"").unwrap_or(value);
+            return Some(value.strip_suffix(b"\"").unwrap_or(value))
+        }
+    }
+    None
+}
+
 #[cfg(feature = "native-only")]
 impl Transaction {
     pub(crate) fn retain_body(&mut self, dir: usize, data: &[u8]) {
@@ -713,10 +748,16 @@ impl Transaction {
             self.contiguous[dir].get_or_insert(self.body_prefix[dir].len());
             if !self.cfg.store_bodies { return }
         }
+        let view = View(self, None);
+        let file = if dir == 1 {
+            view.path().is_some() || view.file_name(true).is_some()
+        } else {
+            matches!(view.method_number(), crate::request::HtpMethod::POST | crate::request::HtpMethod::PUT)
+        };
         if let Some(memory) = &mut self.memory {
             let offset = self.last_body_start[dir];
             if !data.is_empty() { self.last_body_start[dir] = memory.inspected[dir]; }
-            if !memory.body(dir, offset, data.len(), self.file_omitted[dir].is_some()) {
+            if !memory.body(dir, offset, data.len(), self.file_omitted[dir].is_some(), file) {
                 self.contiguous[dir].get_or_insert(self.body_prefix[dir].len());
                 self.overflow[dir] = true;
                 return

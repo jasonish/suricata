@@ -374,38 +374,8 @@ pub fn filename(tx: View<'_>, reverse: bool) -> Option<std::borrow::Cow<'_, [u8]
     Some(name)
 }
 
-// The HTTP/1 response handler uses its own Content-Disposition grammar.
-// Unlike MIME it looks for a literal filename= parameter, keeps escapes,
-// and includes a final semicolon in the last token.
-fn disposition_filename(header: &[u8]) -> Option<&[u8]> {
-    const KEY: &[u8] = b"filename=";
-    let line = header.trim_ascii_start();
-    let mut start = 0;
-    let mut quoted = false;
-    for (i, &byte) in line.iter().enumerate().skip(1) {
-        let escaped = line[i - 1] == b'\\';
-        if !escaped && byte == b'"' { quoted = !quoted; }
-        let last = i + 1 == line.len();
-        if quoted || (!last && (escaped || byte != b';')) { continue }
-        let token = line[start..i + usize::from(last)].trim_ascii_start();
-        start = i + 1;
-        if token.len() > KEY.len() && token[..KEY.len()].eq_ignore_ascii_case(KEY) {
-            let value = &token[KEY.len()..];
-            let value = value.strip_prefix(b"\"").unwrap_or(value);
-            return Some(value.strip_suffix(b"\"").unwrap_or(value))
-        }
-    }
-    None
-}
-
 fn original_filename(tx: View<'_>, reverse: bool) -> Option<std::borrow::Cow<'_, [u8]>> {
-    if let Some(name) = tx.response_header(b"content-disposition").filter(|_| reverse)
-        .and_then(disposition_filename) {
-        return Some(std::borrow::Cow::Borrowed(name));
-    }
-    // Use the same parsed path as htp_tx_parsed_uri. The configured
-    // decoder already applied path transformations and percent decoding.
-    tx.path().map(std::borrow::Cow::Borrowed)
+    tx.file_name(reverse).map(std::borrow::Cow::Borrowed)
 }
 
 #[derive(Clone, Copy)]
@@ -643,6 +613,7 @@ enum RuleMatch {
 pub struct State {
     pub swf: Option<swf::Settings>,
     guesses: Option<Box<Guesses>>,
+    pub(crate) connect_h2: Option<Box<crate::http2::State>>,
     previous: Option<usize>,
     alert_limit: usize,
     stream_logged: [bool; 2],
@@ -711,11 +682,19 @@ pub struct State {
     response_eof: bool,
     closed: bool,
     stopped: bool,
-    pub parser_error: bool,
+    // The flow can expose a transaction even when the delivery that
+    // created it failed before the application counter was updated.
+    tx_before_error: Option<u64>,
     pub alloc_error: bool,
 }
 
 impl State {
+    pub(crate) fn parser_error(&self) -> bool { self.tx_before_error.is_some() }
+
+    pub(crate) fn counted_transactions(&self, total: u64) -> u64 {
+        self.tx_before_error.unwrap_or(total)
+    }
+
     pub(crate) fn triggered(&self, dir: usize) -> bool { self.raw_complete[dir] != 0 }
 
     pub fn pending(&self, dir: usize) -> std::ops::Range<usize> {
@@ -824,7 +803,7 @@ impl State {
         // Reaching stream depth also completes the affected direction,
         // even though HTP may never have received the response header.
         if (!self.closed || flow.progress.iter().any(|side| side.at_depth())) &&
-                !self.parser_error && !self.initial_request_gap && self.logged == self.parser.count() {
+                !self.parser_error() && !self.initial_request_gap && self.logged == self.parser.count() {
             return false
         }
         self.transactions().any(|tx| {
@@ -1059,7 +1038,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, parser_error: false }
+        Self { body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1128,6 +1107,7 @@ impl State {
             loop {
                 let mut wait_for_peer = false;
                 stream.feed_delivery(flow.raw.as_deref(), dir, ack, |data| {
+                    let before = self.parser.count();
                     let (result, consumed) = self.parser.feed_stream(dir != 0, data);
                     if consumed != 0 { self.parsed = Some(dir); }
                     if let Some(batch) = &mut self.frames { batch.sides[dir].updated |= consumed != 0; }
@@ -1143,10 +1123,10 @@ impl State {
                         let len = consumed.min(16 - self.response_prefix.len());
                         self.response_prefix.extend_from_slice(&data[..len]);
                     }
-                    self.parser_error |= result == HtpStreamState::ERROR;
+                    if result == HtpStreamState::ERROR { self.tx_before_error.get_or_insert(before as u64); }
                     // A failed transaction creation has already stopped
                     // the parser. Do not retry it with synthetic EOF.
-                    if self.parser_error && self.parser.transaction_refused() { self.closed = true; }
+                    if self.parser_error() && self.parser.transaction_refused() { self.closed = true; }
                     self.stopped = matches!(result, HtpStreamState::ERROR | HtpStreamState::TUNNEL | HtpStreamState::STOP);
                     consumed
                 });
@@ -1165,6 +1145,7 @@ impl State {
                 flow.gap_count[dir] += 1;
                 if let Some(batch) = &mut self.frames { batch.sides[dir].updated = true; }
                 self.parsed = Some(dir);
+                let before = self.parser.count();
                 let state = self.parser.gap(dir != 0, length);
                 // A gap delivered at stream EOF closes the current HTTP
                 // response before the next captured run reaches HTP.
@@ -1175,7 +1156,7 @@ impl State {
                 // HTP can return CLOSED after completing the gapped body.
                 // A subsequent segment may start the next transaction.
                 if matches!(state, HtpStreamState::ERROR | HtpStreamState::STOP | HtpStreamState::TUNNEL) {
-                    self.parser_error |= state == HtpStreamState::ERROR;
+                    if state == HtpStreamState::ERROR { self.tx_before_error.get_or_insert(before as u64); }
                     self.stopped = true;
                     break;
                 }
@@ -1746,7 +1727,7 @@ impl State {
             }
             // File logging follows response inspection, or connection close
             // for bodies whose only delimiter is EOF.
-            let closing = self.closed || self.parser_error || (number.is_none() && !self.defer_response);
+            let closing = self.closed || self.parser_error() || (number.is_none() && !self.defer_response);
             let upload_depth = flow.streams[0].as_ref().is_some_and(|stream| stream.at_depth());
             // In passive mode the peer ACK feeds the parser first. Keep
             // newly closed parts until detection runs on the request side.
@@ -1864,7 +1845,7 @@ impl State {
             // A fatal parsing error sets EOF on both sides. The logger
             // must see the partial transaction even if the exception
             // policy suppresses all later packets on this connection.
-            if self.logged <= id && (self.parser_error || !unanswered && (done || log_at_eof)) {
+            if self.logged <= id && (self.parser_error() || !unanswered && (done || log_at_eof)) {
                 self.logged = id + 1;
                 if done && one_sided && self.inline {
                     self.one_sided_log = true;
@@ -1924,7 +1905,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
     // before replaying any buffered client data from the protocol change.
     let first_tunnel = flow.tunnel && flow.http.is_none();
     let response_first = first_tunnel && reverse;
-    let failed = flow.http.as_ref().is_some_and(|s| s.alloc_error || s.parser_error);
+    let failed = flow.http.as_ref().is_some_and(|s| s.alloc_error || s.parser_error());
     let mut state = flow.http.take().unwrap_or_else(|| {
         flow.file_magic = [false, true].map(|reverse| rules.http_magic(flow.ports[1], reverse, 1)
             .or_else(|| replay.firewall_magic[usize::from(reverse)].clone()));
@@ -2188,9 +2169,9 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             flow.detection.other_http_reply(app);
         }
     }
-    if !failed && (state.alloc_error || state.parser_error) {
+    if !failed && (state.alloc_error || state.parser_error()) {
         flow.parser_failure(counts, "http");
-        if state.frames.is_some() && state.parser_error && !state.inline {
+        if state.frames.is_some() && state.parser_error() && !state.inline {
             // A delivery failure on the opposite stream still runs this
             // packet's logger before disabling application inspection.
             if let Some(view) = crate::frames::inspect_stream_end(flow, dir, "http",
@@ -2211,7 +2192,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         // HTTP/1 request just as h2c does. Keep the bounded headers until
         // the tunneled protocol is known, without selecting it yet.
         if let Some(tx) = connect {
-            flow.connect_h2 = Some(Box::new(crate::http2::State::connect(tx)));
+            state.connect_h2 = Some(Box::new(crate::http2::State::connect(tx)));
         }
     }
     let upgraded = if replay.http2 {
@@ -2233,10 +2214,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
     if connected || upgraded.is_some() || websocket.is_some() {
         counts.http_flows += 1;
         counts.http_tx += state.parser.count() as u64;
-        // A 101 handoff retires HTP without delivering a TCP EOF.
-        // Feeding EOF here can allocate another transaction in each
-        // direction after the parser handed control to the new protocol.
-        if connected { state.parser.finish(); }
+        // Retire HTP without feeding a TCP EOF on protocol handoff.
         // If both sides already sent FIN, the final ACK can hand
         // the stream to a tunnel without a further HTTP logger pass.
         let final_connect = connected && flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0);
@@ -2362,7 +2340,10 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
                 flow.transactions = 0;
             }
             flow.connect_pending = true;
-            if replay.guess_tx { flow.switch_connect(state); }
+            // The old HTTP connection is still charged while detection
+            // invokes the first parser inside the tunnel.
+            flow.connect_http = Some(state);
+            if replay.guess_tx { flow.switch_connect(); }
         }
     } else {
         if replay.firewall && flow.action.is_none() {

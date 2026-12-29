@@ -1667,6 +1667,146 @@
       "links": "1e9cb1fca1affdb0e0d647b64d7ce7272da8c627df8328c7116218541077ad0d",
       "order": "d2beb39cddeb123db0cd82a2afafec51b39e06e59938286a452e5c714171601a"
     },
+    "http-connect-fail-memcap-672": {
+      "counters": "d65c453ccb9ad9c4bd2896d038c700d0a537578535688a55ea7dbd2bba5b0657",
+      "counts": {
+        "flow": 1
+      },
+      "events": "0a47f24e4e4bf72c495a45a34c26629d3e8d32012993b2553666e4c13021a40f",
+      "inputs": "df80c55ce62426a0d5857520a211d685023e9f47b9920fc5255cd73fd9edb6eb",
+      "links": "ca10222f8321e33c0846201400fbc8ee8bf504d68bb5aa055abc20aa9cd45641",
+      "order": "2dbaa90b0bad2c18d0a1076a46d461d96e9532f2d688bdbcad9b5a5af65e7270"
+    },
+    "http-connect-fail-memcap-672-inline": {
+      "counters": "82630639a84fe41c4804ded208a8b56ad42d24a1a5ffc9b2cabfef118626611c",
+      "counts": {
+        "flow": 1
+      },
+      "events": "0a47f24e4e4bf72c495a45a34c26629d3e8d32012993b2553666e4c13021a40f",
+      "inputs": "f8f5342a14a0c5f86467ebcb04840768c987f03d7e4df909a0669f587ae1e6db",
+      "links": "ca10222f8321e33c0846201400fbc8ee8bf504d68bb5aa055abc20aa9cd45641",
+      "order": "2dbaa90b0bad2c18d0a1076a46d461d96e9532f2d688bdbcad9b5a5af65e7270"
+    },
+    "http-connect-fragmented-memcap-776": {
+      "counters": "d04b61cf8f9f6ae68e7b654fe9ae4599f5f82ea72c2c10237e42cbbce8c8cef7",
+      "counts": {
+        "flow": 1
+      },
+      "events": "80caa7a808f16fa8cd06d30c35dcd17ce6d83769d2e5dc3933e5a6e227a7d76c",
+      "inputs": "db1596f23cc98e3b6acb4628f18e39a26151439d8d1b47aadf4b62a1a597663c",
+      "links": "9da6375c6f371927dd8f4ff0451fe68d46057862f96d840fd37cb658fc4bdba8",
+      "order": "cfc16694f90253f77b326ad045c3d82e068eddfab135e455049ae4f0b54aedee"
+    },
+    "http-connect-fragmented-memcap-776-inline": {
+      "counters": "c9897c43a022de1a7dbc72a3d6168ac6d44c3373645420683448344dad1a44ff",
+      "counts": {
+        "flow": 1
+      },
+      "events": "58266a6957abe4b7415c406109ede4ede55ff58fe3665665862d93407ae944fc",
+      "inputs": "4a0f7fe34a2c80f452ee4c47a538e7740e9f39574a23cd853fa8a2192becb533",
+      "links": "d465dfdd4834636aac8fdb8d53217c6d6582e8eadec82e09e027707f450edbc3",
+      "order": "13dc014e75a0df58d6d4eb2c72de178ff054823768f59c64d0d324a7c12604bc"
+    },
+    "http-connect-simple-memcap-1024": {
+      "counters": "bb32f76d02ebcf240db04feb4ef6e46a4a709dc100044a56964be45e0fe2ee42",
+      "counts": {
+        "flow": 1
+      },
+      "events": "fc9df52ad9aadf13c4b169571f14a7845c1cf61828bf36b17665477b3692b230",
+      "inputs": "a1f542062f981d551e339aa8ddb6b212c2bf1e7de9a33afd664afe89045ef4a5",
+      "links": "ae980447a28007e076b17278d7969e8735f54c05761138c6694e50237c8ecb1f",
+      "order": "5cac2f4867320e9bfc943833685f8bb8a6ce788d0054bc89b53afbc43181adba"
+    },
+    "http-connect-simple-memcap-1024-inline": {
+      "counters": "668de04d1aa9f7a99b3d18d3886b6739ffe8dc16c0d8558924d16905b0af1dfa",
+      "counts": {
+        "flow": 1
+      },
+      "events": "0a766fb89f73be0dbdb94d1a23dbc064a5bfbf0d5e2caed90e2155e6bad78962",
+      "inputs": "34a6946504b9402303d101718e2f5f1210f0d8ecce99adcce0d7d5427ccd90b9",
+      "links": "709f54e855b125d7873769e254a9a929ccbdc1ae8c4e268be19a02e22658c036",
+      "order": "522c10f3dc0b2ad86dd0e82416c36a090eeff71c3af32ad4a094105519ca410c"
+    },
+    "http-connect-simple-memcap-2600": {
+      "counters": "fed78f60615f5b8e36f1e10363808e318e0e7e433fd09c727695a6706f7b9fdc",
+      "counts": {
+        "flow": 1
+      },
+      "events": "f7c4a06495212bc2f599fd981d7b4494a762a2447b0fd6ae101890b1e53e1b95",
+      "inputs": "3fa3f7ebc666cf5c00be0ab311855ad98678ee0cb9d40c69dd99950c84fb95d4",
+      "links": "2103feb51ccf53d06e5c1bf51e2d68e574a1aa34a4a9d905791260790cbfcd35",
+      "order": "b4af4e3b6220145749c5d8e6695db4ae14217392e5d584f3526953b84021d224"
+    },
+    "http-connect-simple-memcap-2600-inline": {
+      "counters": "c1dfd31f857259863acfbaec0ed24a84563fab4289a816476f77beafebde2bd6",
+      "counts": {
+        "flow": 1
+      },
+      "events": "d7f7be39bbfe76d0148f2ff417cfb750fe8c1b921b72f46734213b26b8bdbb45",
+      "inputs": "c7a81a71d96d10d635273438481d636fdfde80c8134ecfd3ee9226a00a5d5773",
+      "links": "241e3cf2b6f415669c35ee3755c0dcb0696bd5822c09405e60bc9fefded3db8f",
+      "order": "db188b4b5c20543c25594dc149da2f8abf92c08c055e39ca937e8f79e861eb04"
+    },
+    "http-connect-simple-memcap-336": {
+      "counters": "01dc5fb5e89ae615e4134f533b4b520ad1a4c1749d92b58909a75a13f0bbd976",
+      "counts": {
+        "flow": 1
+      },
+      "events": "f7c4a06495212bc2f599fd981d7b4494a762a2447b0fd6ae101890b1e53e1b95",
+      "inputs": "7dade4c06f1ebdac77358ffadda9c6e4b3883b930733fd387b82a023bd676b23",
+      "links": "2103feb51ccf53d06e5c1bf51e2d68e574a1aa34a4a9d905791260790cbfcd35",
+      "order": "b4af4e3b6220145749c5d8e6695db4ae14217392e5d584f3526953b84021d224"
+    },
+    "http-connect-simple-memcap-336-inline": {
+      "counters": "5abc77ac67345d74bf7ceb47164d91a17c77f8489b899b559816f3c5fe73fdc6",
+      "counts": {
+        "flow": 1
+      },
+      "events": "d7f7be39bbfe76d0148f2ff417cfb750fe8c1b921b72f46734213b26b8bdbb45",
+      "inputs": "b30d96c694a5178c7718c0dca4d4161407057fac235de7456c773c2f9ae05526",
+      "links": "241e3cf2b6f415669c35ee3755c0dcb0696bd5822c09405e60bc9fefded3db8f",
+      "order": "db188b4b5c20543c25594dc149da2f8abf92c08c055e39ca937e8f79e861eb04"
+    },
+    "http-connect-simple-memcap-672": {
+      "counters": "fed78f60615f5b8e36f1e10363808e318e0e7e433fd09c727695a6706f7b9fdc",
+      "counts": {
+        "flow": 1
+      },
+      "events": "f7c4a06495212bc2f599fd981d7b4494a762a2447b0fd6ae101890b1e53e1b95",
+      "inputs": "1f6d068d706263c338a2b8c8a3230a53aa97723006daa710fb653300abcfc439",
+      "links": "2103feb51ccf53d06e5c1bf51e2d68e574a1aa34a4a9d905791260790cbfcd35",
+      "order": "b4af4e3b6220145749c5d8e6695db4ae14217392e5d584f3526953b84021d224"
+    },
+    "http-connect-simple-memcap-672-inline": {
+      "counters": "c1dfd31f857259863acfbaec0ed24a84563fab4289a816476f77beafebde2bd6",
+      "counts": {
+        "flow": 1
+      },
+      "events": "d7f7be39bbfe76d0148f2ff417cfb750fe8c1b921b72f46734213b26b8bdbb45",
+      "inputs": "3582e25da5a492916e58609d6fde643ff2525539070df8131506784396f21a17",
+      "links": "241e3cf2b6f415669c35ee3755c0dcb0696bd5822c09405e60bc9fefded3db8f",
+      "order": "db188b4b5c20543c25594dc149da2f8abf92c08c055e39ca937e8f79e861eb04"
+    },
+    "http-connect-tls-memcap-4096": {
+      "counters": "78a6496dc60819144da5a36ae2a0b03a0e5c75aac178accd6356505a5a6878d1",
+      "counts": {
+        "flow": 1
+      },
+      "events": "da6586e6a2f4e7a834a48589a245825a5ba84eb6acf30a574ad26055f587c963",
+      "inputs": "1bbb6fbf7320fc28d75647a91a108bcd7072371f0c7ebc1b2c7f434e81a2255a",
+      "links": "02cb13b9aa407c51c0e9be9ddeb558269270b56b6605ac32a029ea2f04761708",
+      "order": "a51e3c8b9e4c9e0c89a401afd410bda8dfb165d63ffa6a643985b8b2833bb9ac"
+    },
+    "http-connect-tls-memcap-4096-inline": {
+      "counters": "cccc6bdf3ace7730637be55e8a3ccf42db47316cc4f13c25d841b0b5813b1240",
+      "counts": {
+        "flow": 1
+      },
+      "events": "7ebe3e32fe5567b122c75407ea2282d259effc9247497fc203322a65dba0ad5a",
+      "inputs": "291da97b5c172a9c0710a58e92ccfd8fddf7282fe576cc93881500f3fb538610",
+      "links": "ad5cea1d481a14162b901dfcf94859ab614340cd951098126e20b80c54814067",
+      "order": "3150edd78c39e80cd0b64235c1b8508a643dad354d482d464ebadd0346200b11"
+    },
     "http-upgrade-memcap-1024": {
       "counters": "cb5d098a1c1887e585343ac8f934d6954d06bd542a0c3e3f830ac8c4875874db",
       "counts": {

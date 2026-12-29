@@ -276,11 +276,13 @@ def range_config(root):
 
 
 def upgrade_accounting(reference, rust):
-    """A 101 switch retires the HTTP parser without two additional EOF callbacks."""
+    """Upgrades and CONNECT retire HTTP after the final delivery without a synthetic EOF."""
     from check_frames import capture_path
 
     cases = ("http2-range", "http2-frames", "http-upgrade-h2c-case-insensitve",
-             "websocket", "websocket-compressed", "websocket-control-frag", "websocket-ping")
+             "websocket", "websocket-compressed", "websocket-control-frag", "websocket-ping",
+             "http-connect/http-connect-simple", "http-connect/http-connect-fragmented",
+             "http-connect/http-connect-fail", "http-connect/http-connect-tls")
     limits = (0, 1, 103, 104, 335, 336, 440, 512, 672, 776, 1024, 1200, 1824, 2096,
               2432, 2600, 4096, 6432, 8160, 16384)
     count = 0
@@ -294,6 +296,14 @@ def upgrade_accounting(reference, rust):
                     a, b = (accounting(binary, root, f"upgrade-{count}-{side}", f"memcap={limit}",
                                        inline=inline) for side, binary in enumerate((reference, rust)))
                     assert a == b, (case, inline, limit, a, b)
+                    if case == "http-connect/http-connect-simple" and struct.calcsize("P") == 8:
+                        if limit == 672:
+                            # The retiring connection prevents allocation of the new one.
+                            assert a[1][4]["alloc"] == 1 and a[3][0][2] is None, a
+                        if limit == 1024:
+                            # The failed delivery creates a transaction visible to the
+                            # flow logger without incrementing the HTTP counter.
+                            assert a[1][2] == a[1][4]["parser"] == a[3][0][2] == 1, a
                     if case == "http2-range":
                         if limit == 0:
                             assert sorted(a[2]) == [11, 11, 11, 11, 29, 69], a

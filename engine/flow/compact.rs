@@ -178,7 +178,7 @@ pub(super) fn eligible(f: &Flow) -> bool {
                 f.mqtt.is_some() || f.pgsql.is_some() || f.rdp.is_some() || f.rfb.is_some() ||
                 f.modbus.is_some() || f.dnp3.is_some() || f.imap.is_some() || f.websocket.is_some() ||
                 f.telnet.is_some() || f.pop3.is_some() || f.ssh.is_some() || f.tls.is_some() ||
-                f.http.is_some() || f.http2.is_some() || f.connect_h2.is_some() || f.tunnel ||
+                f.http.is_some() || f.http2.is_some() || f.connect_http.is_some() || f.tunnel ||
                 f.connect_pending || f.protocol_switching || f.pgsql_tls || f.pop3_tls ||
                 f.ldap_tls || f.imap_tls { return false }
     } else if f.proto != Protocol::Udp { return false }

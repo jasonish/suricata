@@ -1423,7 +1423,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     if flow.http2.is_none() {
         // CONNECT has already consumed the HTTP/1 stream frames.
         // Start both tunnel frames at the current reassembly offsets.
-        if flow.connect_h2.is_some() {
+        if flow.connect_http.is_some() {
             for stream in flow.streams.iter_mut().flatten() {
                 stream.observe_from_here("http2", replay, rules.rules);
             }
@@ -1431,7 +1431,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
         flow.file_magic = [false, true].map(|reverse| rules.http_magic(flow.ports[1], reverse, 2));
         flow.file_hashes = rules.http_hashes();
     }
-    let mut state = flow.http2.take().or_else(|| flow.connect_h2.take()).unwrap_or_default();
+    let mut state = flow.http2.take().or_else(|| flow.connect_http.as_mut()?.connect_h2.take()).unwrap_or_default();
     state.tx_logging = output.transaction_logs().http2;
     state.file_logging = output.file_logging() || output.storing();
     state.disable_doh2 = !replay.doh2;

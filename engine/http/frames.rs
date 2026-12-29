@@ -192,12 +192,12 @@ impl State {
         if retired && closed && number.is_some() { return Ok(()) }
         // A parser error can leave the entire opposite direction
         // undelivered. The pending TCP bytes never opened HTTP frames.
-        if self.parser_error && (stream.consumed == side.base || !self.inline && !side.updated) {
+        if self.tx_before_error.is_some() && (stream.consumed == side.base || !self.inline && !side.updated) {
             return Ok(())
         }
         // A parser failure disables new frame matches even if HTP
         // consumed the last input. Previously opened logs still flush.
-        let rules = if self.parser_error { Selection::default() } else { rules };
+        let rules = if self.tx_before_error.is_some() { Selection::default() } else { rules };
         let consumed = stream.consumed;
         if let Some(history) = flow.payloads.as_mut().filter(|_| batch.stream) {
             history.frame_progress(dir, consumed, Some(side.base));

@@ -3086,11 +3086,14 @@ refused connection and a refused transaction have distinct application
 error counters. The limit excludes libhtp's parser allocations, Rust
 allocator overhead and frame capture. Body pruning and file storage
 can retain different amounts at intermediate delivery points.
-An HTTP 101 handoff retires the HTTP/1 parser without sending a
-second end of stream. Reopening the parser at this point can charge
-extra allocation attempts for the upgraded connection. The HTTP range
-comparison checks HTTP/2 and WebSocket handoffs at 20 memory limits in
-both passive and inline modes.
+An HTTP 101 or CONNECT handoff retires HTTP/1 without a synthetic
+end of stream. During CONNECT, keep the retiring parser charged through
+the first delivery to the protocol inside the tunnel. A response with
+no filename or request path can use the body buffer without opening a
+file. A transaction started by a failed delivery can be visible in the
+flow summary even though the application counter only includes earlier
+deliveries. The HTTP range comparison checks HTTP/2, WebSocket and
+CONNECT at 20 memory limits in both passive and inline modes.
 
 Only an admitted inspection chunk consumes body depth. A file can still
 accept the write when inspection runs out of memory. A refused file

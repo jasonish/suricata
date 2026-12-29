@@ -149,7 +149,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 300 cases in
+then replays the 314 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -283,6 +283,10 @@ pairs include counters with frame logging disabled to distinguish
 a missing alert from a run without any output.
 Eight further cases verify HTTP allocation refusal counters, flow
 and file records at four memory limits during an HTTP/2 upgrade.
+Fourteen cases freeze allocation failures, parser errors and transaction
+counts across successful, fragmented and rejected CONNECT exchanges and
+a TLS handoff. check_http_ranges.py compares all eleven upgrade and
+proxy captures at twenty memory limits in both inspection modes.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

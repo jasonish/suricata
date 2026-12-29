@@ -272,7 +272,7 @@ impl Transfer {
         if len != 0 && !self.charge.add(len) { self.headers_lost[dir] = true; }
     }
 
-    pub(super) fn body(&mut self, dir: usize, offset: usize, len: usize, selected: bool) -> bool {
+    pub(super) fn body(&mut self, dir: usize, offset: usize, len: usize, selected: bool, open_file: bool) -> bool {
         let limit = if selected { usize::MAX } else { self.limits[dir] };
         // Only bytes accepted for body inspection consume its depth.
         // A file can still accept the same write after a chunk refusal.
@@ -282,6 +282,8 @@ impl Transfer {
         let end = start.saturating_add(len);
         let inspect = self.append_body(dir, end);
         if inspect { self.inspected[dir] = end; }
+        // Body inspection can be active without a file handler.
+        if !open_file { return inspect }
         // Subsequent callbacks write the range before the individual
         // response file. They compete for the same HTTP budget.
         let ranged = dir == 1 && self.range.as_mut().is_some_and(|w| w.append(len, 0));

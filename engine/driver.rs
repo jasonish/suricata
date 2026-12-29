@@ -1591,17 +1591,17 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         if http.alloc_error {
             counts.http_alloc += 1;
         } else if !failed_change && !late_response && !reset_response && !lost_response && !lost_request &&
-                (detected || !(stopped || http.parser_error)) {
+                (detected || !(stopped || http.parser_error())) {
             counts.http_flows += http.flow_count(&flow);
         }
-        counts.http_tx += flow.transactions;
+        counts.http_tx += http.counted_transactions(flow.transactions);
         // When depth retires both inline streams before HTP closes,
         // the unresolved transaction contributes to stats but is no
         // longer attached to the flow logger.
         if failed_change || replay.inline && lost_response && flow.progress[0].at_depth() && !http.closed() {
             flow.transactions = 0;
         }
-        counts.http_errors += u64::from(http.parser_error);
+        counts.http_errors += u64::from(http.parser_error());
     }
     if !reassembly_drop {
         crate::mqtt::finish(&mut flow, selected, counts, output)?;
@@ -4236,9 +4236,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                     continue;
                 }
-                if flow.connect_h2.is_some() && flow.tunnel && !flow.connect_pending &&
-                        (flow.tls.is_some() || flow.ssh.is_some() || flow.http.is_some()) {
-                    flow.connect_h2 = None;
+                if !replay.guess_tx && flow.session.change_at.is_none() {
+                    flow.connect_http = None;
                 }
                 if valid_transport && packet.proto == Protocol::Tcp && packet.header[13] & 0x14 == 0x10 &&
                         flow.transactions == 0 && flow.detection.name().is_none() {
@@ -4351,7 +4350,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     alerts.emit_app_logs(flow, rules, output, &mut counts)?;
                     continue;
                 }
-                if ignore_app_errors && flow.http.as_ref().is_some_and(|s| s.parser_error) {
+                if ignore_app_errors && flow.http.as_ref().is_some_and(|s| s.parser_error()) {
                     flow.app_error = Some(ParserPolicy::Ignore);
                 }
                 if let Some(fw) = firewall {

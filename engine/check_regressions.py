@@ -993,6 +993,17 @@ outputs:
         yield f"http-upgrade-memcap-{cap}", args, *counters
         yield f"http-upgrade-memcap-{cap}-inline", [*args, "--simulate-ips"], *counters
 
+    # Keep the proxy charged until the next protocol's first delivery.
+    # At 1024 the inner parser can start a transaction and still fail
+    # before that delivery publishes the transaction counter.
+    for name, limits in (("simple", (336, 672, 1024, 2600)), ("fragmented", (776,)),
+                         ("tls", (4096,)), ("fail", (672,))):
+        shutil.copyfile(tests / "http-connect" / f"http-connect-{name}" / "input.pcap", root / "test.pcap")
+        for cap in limits:
+            args = ["-k", "none", "--no-random", "--set", f"app-layer.protocols.http.memcap={cap}"]
+            yield f"http-connect-{name}-memcap-{cap}", args, *counters
+            yield f"http-connect-{name}-memcap-{cap}-inline", [*args, "--simulate-ips"], *counters
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

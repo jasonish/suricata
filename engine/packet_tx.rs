@@ -74,7 +74,6 @@ pub(crate) struct Cursor {
     http2: Option<usize>,
     packet: Option<u64>,
     imap: Option<Box<crate::imap::ImapTransaction>>,
-    connect: Option<Box<crate::http::State>>,
 }
 
 impl Cursor {
@@ -133,13 +132,14 @@ impl Flow {
         cursor.imap = Some(Box::new(tx));
     }
 
-    pub(crate) fn switch_connect(&mut self, http: Box<crate::http::State>) {
+    pub(crate) fn switch_connect(&mut self) {
         let cursor = self.packet_guess.get_or_insert_with(Default::default);
-        **cursor = Cursor { app: App::Http, connect: Some(http), ..Default::default() };
+        **cursor = Cursor { app: App::Http, ..Default::default() };
     }
 
     pub(crate) fn connect_guess(&self) -> Option<&crate::http::State> {
-        self.packet_guess.as_ref()?.connect.as_deref()
+        self.packet_guess.as_ref()?;
+        self.connect_http.as_deref()
     }
 
     pub(crate) fn http_guess(&self) -> Option<&crate::http::State> {
@@ -148,7 +148,7 @@ impl Flow {
     }
 
     pub(crate) fn prepare_flush_guess(&mut self, dir: usize) {
-        if let Some(http) = self.http.as_mut().or_else(|| self.packet_guess.as_mut().and_then(|c| c.connect.as_mut())) {
+        if let Some(http) = self.http.as_mut().or(self.connect_http.as_mut()) {
             http.prepare_connect_guess(dir);
         }
         if let Some(http) = self.websocket.as_mut().and_then(|ws| ws.previous.as_mut()) {
@@ -218,10 +218,10 @@ impl Flow {
     }
 
     pub(crate) fn prepare_packet_guess(&mut self, dir: usize, eof: bool, can_start: bool) {
-        if let Some(cursor) = self.packet_guess.as_mut().filter(|c| c.connect.is_some()) {
+        if let Some(http) = self.connect_http.as_mut() {
             if self.session.change_at.is_none() || self.detection.current() != App::Http {
-                cursor.connect = None;
-            } else if let Some(http) = cursor.connect.as_mut() {
+                self.connect_http = None;
+            } else {
                 http.prepare_connect_guess(dir);
                 return
             }
@@ -327,7 +327,7 @@ impl Flow {
                 return
             }
         }
-        if let Some(http) = self.packet_guess.as_mut().and_then(|c| c.connect.as_mut()) {
+        if let Some(http) = self.connect_http.as_mut() {
             http.record_guess(None);
             return
         }
