@@ -888,12 +888,13 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   responses from the same origin. The default timeout is 60 seconds.
   The range table stores a contiguous prefix and sparse delayed blocks.
   Body inspection uses
-  the configured depth up to the first hole or 1 MiB of retained data.
-  The short body view for other consumers remains limited to 64 KiB.
+  the configured depth up to the first hole. The short body view for
+  other consumers remains limited to 64 KiB.
   Acknowledged holes with later bytes are signaled to HTP. Forced version
   2 file storage respects the body limit unless a filestore rule selects
-  the file. The retention cap is 1 MiB per body including data after gaps. Missing bytes contribute to logical size only. Larger files are
-  omitted from storage. HTTP filename, extension and file.name rules can
+  the file. HTTP/1 sessions retain the additional bytes admitted by
+  the HTTP memory budget. Missing bytes contribute to logical size
+  only. HTTP filename, extension and file.name rules can
   select files for storage. File IDs and metadata are per store instance.
   HTTP/1 and HTTP/2 range output uses a shared bounded table across
   workers. Versions, hashes, IDs and sidecars are tested with EVE both
@@ -902,11 +903,13 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   retained prefix and the configured request limit. MD5, SHA1, SHA256
   and size conditions must hold on the same completed file. A file.name
   or file.data selector can match another visible part. See the file
-  selection comparison below. The retention cap also limits unbounded
-  streaming and classification beyond that prefix.
-  The stock example sets both body limits to 100 KiB. With the settings
-  omitted, the parser defaults to 4 KiB. Zero removes the configured
-  limit and leaves the retention cap in place.
+  selection comparison below. The stock example sets both body limits
+  to 100 KiB. With the settings omitted, the parser defaults to 4 KiB.
+  Zero removes the configured limit. A session can keep an entire entity
+  in memory when body depth, stream depth and HTTP memcap are all
+  unlimited. Standalone HTP sessions without attached accounting retain
+  the 1 MiB storage cap. check_http_ranges.py verifies stored bytes,
+  hashes and both file reports for PUT and GET around that boundary.
 - `http/policy.rs` builds a fallback libhtp configuration and independent
   per-server profiles for the current or legacy configuration section.
   The most specific IPv4 or IPv6 prefix selects the server. Each session
@@ -919,7 +922,7 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   numbers, transaction links and directions on three destinations. It
   checks both spellings of the request body limit, legacy configuration,
   narrow and wide windows, immediate inspection, an override and ten
-  invalid values. The body retention cap above still applies.
+  invalid values.
 - HTTP `=>` rules inspect both sides of one transaction. Fields such as
   http.connection and file.data require a direction. An inline body may
   match before completion. HTTP/1 inspection retains a bounded prefix and

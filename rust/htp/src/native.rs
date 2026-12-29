@@ -756,21 +756,37 @@ impl Transaction {
         } else {
             matches!(view.method_number(), crate::request::HtpMethod::POST | crate::request::HtpMethod::PUT)
         };
-        if let Some(memory) = &mut self.memory {
+        let prefix = &mut self.body_prefix[dir];
+        let admitted = if let Some(memory) = &mut self.memory {
             let offset = self.last_body_start[dir];
             if !data.is_empty() { self.last_body_start[dir] = memory.inspected[dir]; }
-            if !memory.body(dir, offset, data.len(), self.file_omitted[dir].is_some(), file) {
-                self.contiguous[dir].get_or_insert(self.body_prefix[dir].len());
+            let Some(len) = memory.body(dir, offset, data.len(), self.file_omitted[dir].is_some(), file) else {
+                self.contiguous[dir].get_or_insert(prefix.len());
                 self.overflow[dir] = true;
                 return
-            }
-        }
+            };
+            Some(len)
+        } else { None };
         if gap && !self.cfg.store_bodies { return }
-        let prefix = &mut self.body_prefix[dir];
-        let limit: usize = if self.cfg.store_bodies { 1024 * 1024 } else { 64 * 1024 };
-        let remaining = limit.saturating_sub(prefix.len());
-        self.overflow[dir] |= data.len() > remaining;
-        prefix.extend_from_slice(&data[..data.len().min(remaining)]);
+        // The short view survives a lower inspection depth. Engine
+        // sessions retain additional bytes only after budget admission.
+        // Standalone sessions without a budget retain their original cap.
+        let short = (64usize * 1024).saturating_sub(prefix.len());
+        let len = if let Some(bytes) = admitted.filter(|_| self.cfg.store_bodies) {
+            data.len().min(short.max(bytes))
+        } else {
+            let remaining = if self.cfg.store_bodies {
+                (1024usize * 1024).saturating_sub(prefix.len())
+            } else { short };
+            self.overflow[dir] |= data.len() > remaining;
+            data.len().min(remaining)
+        };
+        if prefix.try_reserve(len).is_err() {
+            self.contiguous[dir].get_or_insert(prefix.len());
+            self.overflow[dir] = true;
+            return
+        }
+        prefix.extend_from_slice(&data[..len]);
     }
 }
 
@@ -1037,6 +1053,27 @@ mod event_tests {
         assert_eq!(accepted, request.len());
         assert_eq!(parser.stream_frame(false).unwrap().data, request);
         assert_eq!(parser.get(0).unwrap().frame(false).unwrap().data, request);
+    }
+
+    #[test]
+    fn accounted_bodies_follow_admitted_depth_across_one_mib() {
+        let budget = memory::Budget::new(0);
+        let length = 1024 * 1024 + 8192;
+        for limit in [100_000, 1024 * 1024 + 1, usize::MAX] {
+            let mut parser = Session::with_storage("127.0.0.1:1234".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+            assert!(budget.attach(&mut parser, [limit; 2]));
+            parser.feed_stream(false, b"GET /plain HTTP/1.0\r\n\r\n");
+            parser.feed_stream(true, format!("HTTP/1.0 200 OK\r\nContent-Length: {length}\r\n\r\n").as_bytes());
+            for _ in 0..length / 8192 {
+                parser.feed_stream(true, &[b'x'; 8192]);
+            }
+            let tx = parser.get(0).unwrap();
+            assert_eq!(tx.body(true).len(), 65536);
+            assert_eq!(tx.inspection_body(true, limit).len(), length.min(limit));
+            assert_eq!(tx.file_data(true).unwrap().len(), length.min(limit));
+            assert_eq!(tx.length(), length as u64);
+        }
+        assert_eq!(budget.stats(), (0, 0, 0));
     }
 
     #[test]

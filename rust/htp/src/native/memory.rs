@@ -272,18 +272,21 @@ impl Transfer {
         if len != 0 && !self.charge.add(len) { self.headers_lost[dir] = true; }
     }
 
-    pub(super) fn body(&mut self, dir: usize, offset: usize, len: usize, selected: bool, open_file: bool) -> bool {
+    // Return the length admitted to at least one consumer. Hitting
+    // configured depth is a successful short write, not an allocation
+    // failure. The captured prefix uses the same decision as accounting.
+    pub(super) fn body(&mut self, dir: usize, offset: usize, len: usize, selected: bool, open_file: bool) -> Option<usize> {
         let limit = if selected { usize::MAX } else { self.limits[dir] };
         // Only bytes accepted for body inspection consume its depth.
         // A file can still accept the same write after a chunk refusal.
         let start = self.inspected[dir];
         let len = len.min(limit.saturating_sub(start));
-        if len == 0 { return true }
+        if len == 0 { return Some(0) }
         let end = start.saturating_add(len);
         let inspect = self.append_body(dir, end);
         if inspect { self.inspected[dir] = end; }
         // Body inspection can be active without a file handler.
-        if !open_file { return inspect }
+        if !open_file { return inspect.then_some(len) }
         // Subsequent callbacks write the range before the individual
         // response file. They compete for the same HTTP budget.
         let ranged = dir == 1 && self.range.as_mut().is_some_and(|w| w.append(len, 0));
@@ -299,7 +302,7 @@ impl Transfer {
         if dir == 1 && file.error && !file.reported() {
             file.size = file.size.saturating_add(len);
         }
-        file.append(&mut self.charge, len) || inspect || ranged
+        (file.append(&mut self.charge, len) || inspect || ranged).then_some(len)
     }
 
     pub(super) fn start_range(&mut self, mut writer: RangeWriter) {

@@ -551,6 +551,48 @@ def streamed_upload(path, total, chunk):
         write_stream(out, 0, 80, frames)
 
 
+def large_transfers(reference, rust):
+    """Compare stored bytes and both file reports at and above one MiB."""
+    count = 0
+    config = """%YAML 1.1
+---
+unix-command: {enabled: no}
+stream:
+  reassembly:
+    depth: 0
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert, files, flow, stats]
+  - file-store:
+      enabled: yes
+      version: 2
+      force-filestore: yes
+      write-fileinfo: yes
+      stream-depth: 0
+"""
+    for direction, fixture in (("request", streamed_upload), ("response", streamed_download)):
+        for total in (1048575, 1048576, 1048577, 1555555):
+            with tempfile.TemporaryDirectory(dir=ROOT / "target") as work:
+                root = Path(work)
+                (root / "test.yaml").write_text(config)
+                (root / "test.rules").touch()
+                fixture(root / "sample.pcap", total, 1400)
+                for depth in (0, 100000, 1200000):
+                    expected = min(total, depth or total)
+                    opts = f"libhtp.default-config.{direction}-body-limit={depth}"
+                    outcomes = []
+                    for name, prog in (("left", reference), ("right", rust)):
+                        run = f"{name}-{depth}"
+                        counters = accounting(prog, root, run, opts)
+                        objects, events = records(root / run, 1, True)
+                        assert list(objects.values()) == [b"x" * expected], (direction, total, depth, name)
+                        outcomes.append((counters, normalize(events, "single", expected)))
+                    assert outcomes[0] == outcomes[1], (direction, total, depth, outcomes)
+                    count += 1
+    print(f"Matched {count} HTTP storage depths, file hashes, sidecars and transfer lengths")
+
+
 def stream_growth(reference, rust):
     cases = [(12100, chunk, 0, depth) for chunk in (600, 1400, 4600, 14000)
              for depth in (6000, 7100, 9999, 12100, 0)]
@@ -715,6 +757,7 @@ def main(reference, rust):
     inspect_ranges(reference, rust, config)
     range_limits(reference, rust)
     stream_growth(reference, rust)
+    large_transfers(reference, rust)
     file_pressure(reference, rust, "response", streamed_download)
     file_pressure(reference, rust, "request", streamed_upload)
     for start in (0, 12100):
