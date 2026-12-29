@@ -2978,8 +2978,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                     continue
                 }
+                let passive_parser_drop = !ips && flow.app_error == Some(ParserPolicy::DropFlow);
                 if !ips {
-                    if flow.app_error == Some(ParserPolicy::DropFlow) { continue }
+                    if passive_parser_drop && packet.proto != Protocol::Tcp { continue }
                     match flow.reassembly_error {
                         Some(ParserPolicy::DropFlow) => continue,
                         Some(ParserPolicy::Reject | ParserPolicy::RejectBoth) => valid_transport = false,
@@ -2987,18 +2988,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     }
                 }
                 match flow.action {
-                    // Region and parser failures can stop delivery.
-                    // A pass alone still allows transaction logging.
-                    Some(Action::Pass) if packet.proto == Protocol::Tcp &&
-                            flow.app_error == Some(ParserPolicy::PassFlow) => {
-                        // Pass-flow ends application delivery. The packet
-                        // table is still evaluated on subsequent packets.
-                        if let Some(fw) = firewall {
-                            blocked_frame |= fw.packet(flow, &packet, *reverse, Some(&wire), &mut counts, output)?;
-                            finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
-                        }
-                        continue
-                    }
                     Some(Action::Pass) if flow.reassembly_error == Some(ParserPolicy::PassFlow) && flow.skip_payload => continue,
                     Some(Action::Drop) if flow.firewall.app_error => {
                         inherited_drop |= child;
@@ -3047,7 +3036,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let groups = selected;
                 let selected = if passed { crate::rules::Selection::from(&[][..]) } else { selected };
                 let rules = selected.rules;
-                let firewall = firewall.filter(|_| !passed);
                 let udp = !udp_carrier && valid_transport && packet.proto == Protocol::Udp &&
                     flow.detection.inspect_datagram(usize::from(*reverse));
                 // Keep delivering to the parser selected for the flow.
@@ -3117,6 +3105,19 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                     }
                 }
+                // A parser verdict stops application delivery. TCP
+                // still accounts for ACKs and closes the connection.
+                if passive_parser_drop { continue }
+                if packet.proto == Protocol::Tcp && flow.action == Some(Action::Pass) &&
+                        flow.app_error == Some(ParserPolicy::PassFlow) {
+                    // A pass-flow exception still reaches the packet table.
+                    if let Some(fw) = firewall {
+                        blocked_frame |= fw.packet(flow, &packet, *reverse, Some(&wire), &mut counts, output)?;
+                        finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
+                    }
+                    continue
+                }
+                let firewall = firewall.filter(|_| !passed);
                 if udp_carrier {
                     if !carrier_drop { flow.firewall.skipped_udp_probe = false; }
                     else if flow.packets.iter().sum::<u64>() == 1 { flow.firewall.skipped_udp_probe = true; }
@@ -3835,10 +3836,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if let Some(name) = parser_error { flow.parser_failure(&mut counts, name); }
                 if flow.parser_failed {
-                    // A conflicting responder is a detector event on the
-                    // packet which terminates DCE/RPC parsing. Its open
-                    // calls are logged after the exception verdict.
-                    let rpc_mismatch = !ignore_app_errors && !flow.detection.side_complete(1) &&
+                    // Report a conflicting DCE/RPC response before a
+                    // verdict ends inspection. A passive reject still
+                    // reaches the regular detector logger below.
+                    let passive_reject = !ips && matches!(parser_policy, ParserPolicy::Reject | ParserPolicy::RejectBoth);
+                    let rpc_mismatch = !ignore_app_errors && !passive_reject && !flow.detection.side_complete(1) &&
                         flow.dcerpc.as_ref().is_some_and(|s| s.http_response);
                     if rpc_mismatch {
                         output.packet_anomaly(flow, counts.packets, *reverse, "dcerpc",
@@ -4699,7 +4701,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 output.packet_anomaly(flow, counts.packets, *reverse, app, name)?;
                             }
                             if event == Event::Mismatch && flow.dcerpc.is_some() {
-                                flow.app_error = ignore_app_errors.then_some(ParserPolicy::Ignore);
+                                if ignore_app_errors { flow.app_error = Some(ParserPolicy::Ignore); }
                                 crate::dcerpc::mismatch(flow, counts.packets, output)?;
                             }
                         }

@@ -32,10 +32,23 @@ pub(crate) fn apply(flow: &mut Flow, policy: ParserPolicy, ips: bool, why: super
     decide(flow, policy, ips)
 }
 
+// EOF delivery can still set the final flow action. It has no wire
+// packet to block and cannot transfer the flow to capture bypass.
+pub(crate) fn flow_action(flow: &mut Flow, policy: ParserPolicy, ips: bool) {
+    use ParserPolicy as P;
+    match policy {
+        P::PassFlow | P::Bypass => flow.action = Some(Action::Pass),
+        P::DropFlow | P::Reject | P::RejectBoth if ips => flow.action = Some(Action::Drop),
+        P::DropFlow => flow.passive_drop = true,
+        _ => (),
+    }
+}
+
 // Parser delivery failures share the packet/flow verdict semantics of
 // reassembly failures, but are accounted under a separate policy.
 pub(crate) fn decide(flow: &mut Flow, policy: ParserPolicy, ips: bool) -> Decision {
     use ParserPolicy as P;
+    flow_action(flow, policy, ips);
     if matches!(policy, P::PassFlow | P::DropFlow | P::Bypass) ||
             (ips && matches!(policy, P::Reject | P::RejectBoth)) {
         flow.skip_payload = true;
@@ -43,14 +56,12 @@ pub(crate) fn decide(flow: &mut Flow, policy: ParserPolicy, ips: bool) -> Decisi
     match policy {
         P::PassPacket => Decision::Skip,
         P::PassFlow | P::Bypass => {
-            flow.action = Some(Action::Pass);
             flow.bypassed = policy == P::Bypass;
             Decision::Skip
         }
         P::DropPacket | P::DropFlow | P::Reject | P::RejectBoth if ips => {
             if policy != P::DropPacket {
                 flow.firewall.app_error = true;
-                flow.action = Some(Action::Drop);
             }
             let reject = match policy {
                 P::Reject => Some(Reject::Source),
@@ -60,11 +71,7 @@ pub(crate) fn decide(flow: &mut Flow, policy: ParserPolicy, ips: bool) -> Decisi
             flow.packet_reject = reject;
             Decision::Block(reject)
         }
-        P::DropPacket => Decision::Skip,
-        P::DropFlow => {
-            flow.passive_drop = true;
-            Decision::Skip
-        }
+        P::DropPacket | P::DropFlow => Decision::Skip,
         _ => Decision::Inspect,
     }
 }

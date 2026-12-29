@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from audit_records import compare as compare_records
+
 
 TESTS = Path("../../verify/master/tests").resolve()
 CASES = {
@@ -35,6 +37,9 @@ PARSER_CASES = {
     "ike": "issue-8961-ike-app-layer-result/input.pcap",
     "sip": "sip-body-frames/public-cloudshark-sip-s0.pcap",
     "smtp-alt": "smtp-bug-6053/input.pcap",
+    "dce-http": "dcerpc-request-http-response/input.pcap",
+    "tls-smtp": "smtp-tls-protodetect/input.pcap",
+    "tls-quic": "http-sticky-location/http-sticky-location.pcap",
 }
 POLICIES = ("auto", "ignore", "pass-flow", "bypass", "drop-flow", "pass-packet",
             "drop-packet", "reject", "rejectboth", "reject-both")
@@ -67,12 +72,12 @@ app-layer:
 """
 
 
-def replay(binary, work, directory, name, ips, options, fatal=True, *, rules="empty.rules"):
+def replay(binary, work, directory, name, ips, options, fatal=True, *, rules="empty.rules", config="config.yaml"):
     directory.mkdir()
     pcap = name if isinstance(name, Path) else PARSER_CASES[name]
     args = [binary, "-l", directory, "--runmode=single", "-k", "none",
             "-S", work / rules, "-r", TESTS / pcap,
-            "-c", work / "config.yaml"]
+            "-c", work / config]
     if fatal:
         args.append("--init-errors-fatal")
     if ips:
@@ -122,7 +127,19 @@ def decisions(events):
 def cases():
     for name, ips, policy in itertools.product(PARSER_CASES, (False, True), POLICIES):
         key = "stream.midstream-policy" if name == "mid" else "app-layer.error-policy"
-        yield name, ips, [key + "=" + policy, "stats.exception-policy.per-app-proto-errors=yes"]
+        options = [key + "=" + policy, "stats.exception-policy.per-app-proto-errors=yes"]
+        if name == "tls-quic":
+            # Keep all 633 connections until shutdown. The C flow pool
+            # can otherwise recycle a policy onto an unrelated connection.
+            options.extend(f"flow-timeouts.{proto}.{state}=315360000"
+                           for proto in ("tcp", "udp", "icmp", "default")
+                           for state in ("new", "established", "closed", "bypassed"))
+        yield name, ips, options
+        if name in ("dce-http", "tls-smtp"):
+            # With acknowledged delivery the conflicting reply may
+            # first reach the parser at EOF, after the final reset.
+            yield name, ips, [*options, "stream.inline=" + ("no" if ips else "yes")]
+            yield name, ips, ["exception-policy=" + policy, options[1]]
     for name, ips, policy in itertools.product(("mid", "snmp", "dcerpc"), (False, True), POLICIES):
         yield name, ips, ["exception-policy=" + policy]
     # Inherited policies are checked before allocating a midstream session.
@@ -196,12 +213,17 @@ def check(programs):
     with tempfile.TemporaryDirectory(prefix="exceptions-", dir="target") as tmp:
         root = Path(tmp).resolve()
         (root / "config.yaml").write_text(SETTINGS)
+        (root / "mismatch.yaml").write_text(SETTINGS.replace(
+            "        - flow", "        - anomaly\n        - dcerpc\n        - flow"))
         (root / "empty.rules").touch()
 
         def compare(item):
             index, (name, ips, options, fatal, expected) = item
-            a, b = [replay(program, root, root / f"{index}-{side}", name, ips, options, fatal)
-                    for side, program in enumerate(programs)]
+            paths = [root / f"{index}-{side}" for side in range(2)]
+            mismatch = name in ("dce-http", "tls-smtp")
+            config = "mismatch.yaml" if mismatch else "config.yaml"
+            a, b = [replay(program, root, dest, name, ips, options, fatal, config=config)
+                    for program, dest in zip(programs, paths)]
             if expected is not None:
                 assert (a is not None) == expected, (name, ips, options, fatal, "startup", expected)
             if a is None or b is None:
@@ -211,6 +233,11 @@ def check(programs):
             for key in left:
                 if left[key] != right[key]:
                     raise AssertionError((name, ips, options, key, left[key], right[key]))
+            if mismatch or name == "tls-quic":
+                # Catch duplicated diagnostics and changes to delivery
+                # order even when the counters and verdicts still agree.
+                delta, total, _ = compare_records(*(dest / "eve.json" for dest in paths))
+                assert not delta and total, (name, ips, options, delta)
             return True
 
         jobs = [(name, ips, options, True, None) for name, ips, options in cases()]

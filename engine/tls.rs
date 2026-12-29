@@ -1794,7 +1794,11 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             output.detection_anomaly(flow, None, true, "tls", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
         }
         for dir in 0..2 {
+            let previous = flow.app_error;
             state.inspect(flow, dir, None, rules, counts, output, hosts)?;
+            if let (None, Some(policy)) = (previous, flow.app_error) {
+                crate::stream::exception::flow_action(flow, policy, counts.ips);
+            }
             // The two synthetic packets can share the last wire cursor.
             // Commit their verdicts independently, before draining each.
             if let Some(action) = flow.app_alerts.rate_verdict(counts.ips) {
