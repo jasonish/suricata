@@ -452,6 +452,34 @@ outputs:
             "--set", f"outputs.1.eve-log.sensor-id={value}",
         ]
 
+    web(root / "test.pcap")
+    (root / "test.rules").write_text("alert tcp any any -> any any (flowbits:set,seen; metadata:service sample; sid:1;)\n")
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert,flow,netflow,http,stats]
+""")
+    yield "eve-common-metadata", ["-k", "none", "--no-random", "--set", "outputs.0.eve-log.metadata=no"]
+    yield "eve-community-seed", [
+        "-k", "none", "--no-random", "--set", "outputs.0.eve-log.community-id=yes",
+        "--set", "outputs.0.eve-log.community-id-seed= 42",
+    ]
+    shutil.copyfile(tests / "alert-drop-pcre-capture/input.pcap", root / "test.pcap")
+    (root / "test.rules").write_text('alert udp any any -> any 9999 (pcre:"/q=([a-z0-9]+)/, pkt:q"; sid:1;)\n')
+    for order in ("alert,metadata", "metadata,alert"):
+        (root / "test.yaml").write_text(f"""%YAML 1.1
+---
+unix-command: {{enabled: no}}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [{order},flow,stats]
+""")
+        yield "eve-udp-" + order.replace(",", "-"), ["-k", "none", "--no-random"]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

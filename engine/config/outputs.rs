@@ -142,6 +142,24 @@ impl EveTypes {
 
     pub(crate) fn report(&self, config: &BTreeMap<String, String>, prefix: &str,
                          dns: &mut crate::dns_eve::VersionNotices) -> anyhow::Result<()> {
+        let get = |name: &str| config.get(&format!("{prefix}.{name}")).map(String::as_str);
+        for (option, value, notice) in [
+            ("metadata", false, "Disabling eve metadata logging."),
+            ("ethernet", true, "Enabling Ethernet MAC address logging."),
+            ("suricata-version", true, "Enabling Suricata version logging."),
+            ("community-id", true, "Enabling eve community_id logging."),
+        ] {
+            if get(option).and_then(super::boolean) == Some(value) {
+                super::diagnostic(config, &format!("Config: output-json: {notice}"))?;
+            }
+        }
+        // The seed is checked even if the community ID itself is off.
+        if let Some(value) = get("community-id-seed") {
+            if super::decimal_u32(config, value)?.is_none_or(|n| n > u16::MAX.into()) {
+                return super::fatal(config, "output-json",
+                    &format!("Failed to initialize JSON output, invalid community-id-seed: {value}"))
+            }
+        }
         // The registration diagnostic precedes the enabled check.
         // Nested options and disabled loggers never become event types.
         if self.invalid_lists.contains(prefix) {

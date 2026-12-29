@@ -393,13 +393,19 @@ impl<'a> Outputs<'a> {
             if get("sensor-name").is_some() {
                 crate::config::diagnostic(config, "Warning: output-json: Found deprecated eve-log setting \"sensor-name\". Please set sensor-name globally.")?;
             }
+            if get("ipv6-compress").and_then(crate::config::boolean) == Some(true) {
+                crate::config::diagnostic(config, "Config: output-json: Will compress IPv6 addresses in EVE output per RFC 5952")?;
+            }
             if let Some(value) = get("prefix") {
                 crate::config::diagnostic(config, &format!("Info: output-json: Using prefix '{value}' for JSON messages"))?;
+            }
+            let threaded = get("threaded").and_then(crate::config::boolean) == Some(true);
+            if threaded {
+                crate::config::diagnostic(config, "Config: output-json: Threaded EVE logging configured")?;
             }
             // EVE opens its destination before initializing the individual
             // event types, even when a type subsequently rejects a setting.
             let file = if builtin {
-                let threaded = matches!(get("threaded"), Some("yes" | "true" | "1" | "on"));
                 threaded_files |= threaded;
                 Some(crate::control::EveLog::open(path.clone(), input.clone(), signals, threaded, get, &heartbeat, target)
                     .with_context(|| path.display().to_string())?)

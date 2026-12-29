@@ -706,6 +706,16 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   still awaits bytes. Preserve the on-wire length and inspect an inline
   prefix immediately. check_frames.py checks stream and PDU rules with
   logging on and off, alert limits, name truncation and stream depth.
+- EVE uses the last enabled writer's numeric sensor-id for packet
+  headers across writers, including file-store sidecars. Flow, netflow
+  and stats records omit it. A local sensor-name overrides the global
+  host name with a deprecation warning. Each EVE writer keeps its own
+  prefix, including on stats records. Community ID seeds are decimal
+  16-bit values checked even when the field is off. Top-level EVE
+  metadata controls variables on ordinary events. The explicit
+  metadata logger still includes packet variables, even if metadata
+  is disabled elsewhere. Alert rule metadata has separate controls.
+  See check_eve_identity.py for the dual-writer and sidecar comparisons.
 - Flow output tracks directional TTL extrema, TCP flags and the first
   Ethernet address pair. NetFlow emits one record per active direction.
   ESP flow keys include the SPI and preserve endpoint order. IPv6

@@ -493,6 +493,7 @@ pub struct Writer<W, H = ()> {
     drop_alerts: bool,
     out: W,
     alerts: bool,
+    common_metadata: bool,
     metadata: bool,
     alert_flow: bool,
     alert_app: bool,
@@ -1301,6 +1302,12 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 event["pcap_cnt"] = json!(number);
             }
         }
+        // The common metadata flag controls packet and flow variables.
+        // Explicit metadata events still log them. Rule metadata lives
+        // inside the alert and has its own set of switches.
+        if !self.common_metadata && event["event_type"] != "metadata" {
+            event.as_object_mut().unwrap().remove("metadata");
+        }
         if let Some(id) = self.origin.sensor_id {
             if !matches!(event["event_type"].as_str(), Some("flow" | "netflow")) {
                 event["sensor_id"] = json!(id);
@@ -1603,16 +1610,17 @@ struct PacketOrder {
     anomaly: usize,
     drop: usize,
     frame: usize,
+    metadata: usize,
 }
 
 impl PacketOrder {
     fn configured(config: &Settings, types: &str) -> Option<Self> {
-        let order = ["stream", "alert", "anomaly", "drop", "frame"]
+        let order = ["stream", "alert", "anomaly", "drop", "frame", "metadata"]
             .map(|name| logger_index(config, types, name).unwrap_or(usize::MAX));
         // A single packet logger needs no cross-logger ordering.
         if order.iter().filter(|&&index| index != usize::MAX).count() < 2 { return None }
-        let [stream, alert, anomaly, drop, frame] = order;
-        Some(Self { stream, alert, anomaly, drop, frame })
+        let [stream, alert, anomaly, drop, frame, metadata] = order;
+        Some(Self { stream, alert, anomaly, drop, frame, metadata })
     }
 
     fn logger(&self, event: &Value) -> Option<usize> {
@@ -1621,6 +1629,7 @@ impl PacketOrder {
             "drop" => Some(self.drop),
             "alert" => Some(self.alert),
             "frame" => Some(self.frame),
+            "metadata" => Some(self.metadata),
             "anomaly" if event.get("tx_id").is_none() => Some(self.anomaly),
             _ => None,
         }
@@ -1704,6 +1713,9 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
             firewall, pending_hooks: Vec::new(), origin, single: config.get("runmode").is_some_and(|mode| mode == "single"),
             guess_limit: crate::packet_tx::log_limit(config),
             guess_tx: crate::config::flag(config, "detect.guess-applayer-tx", false),
+            // File-store sidecars have no EVE common settings.
+            common_metadata: !prefix.is_empty() && config.get(&format!("{prefix}.metadata"))
+                .and_then(|v| crate::config::boolean(v)) != Some(false),
             metadata,
             alert_flow: metadata && type_option(".alert.metadata.flow", true),
             alert_app: metadata && type_option(".alert.metadata.app-layer", true),
@@ -1730,7 +1742,8 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
                 ((k.ends_with(".frame.enabled") && matches!(v.as_str(), "yes" | "true")) ||
                 (v == "frame" && !config.contains_key(&format!("{k}.frame.enabled"))))),
             community_seed: flag("community-id").then(|| config.get(&format!("{prefix}.community-id-seed"))
-                    .and_then(|seed| seed.parse().ok()).unwrap_or(0)),
+                    .and_then(|seed| crate::config::decimal_u64(seed).ok())
+                    .and_then(|seed| u16::try_from(seed).ok()).unwrap_or(0)),
             smb: enabled("smb"),
             smb_types: crate::smb::LogTypes::load(config.iter()
                 .filter(|(k, _)| k.starts_with(&types) && k.contains(".smb.types."))

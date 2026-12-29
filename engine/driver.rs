@@ -4609,6 +4609,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         rule, tracked, dns, blocked, packet_vars: Some(&packet_vars) })?;
                 }
             }
+            if !packet_vars.is_empty() {
+                if let Some((flow, reverse)) = &tracked {
+                    output.packet_vars(flow, *reverse, Some(counts.packets), &packet_vars)?;
+                }
+            }
             if let Some(order) = order { output.order_alerts(&order)?; }
             // Debug output groups the final, ranked alerts under one wire
             // header. Borrow the packet and the post-inspection flow here.

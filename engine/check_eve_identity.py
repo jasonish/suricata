@@ -8,12 +8,17 @@ import tempfile
 from audit_records import compare
 from check_eve_addresses import capture
 from check_file_xff import fixture
+from check_packets import VARIABLES
 from check_regressions import normalize, stable_counters
 
 
 BASE = """%YAML 1.1
 ---
 unix-command: {enabled: no}
+logging:
+  default-log-level: config
+  outputs:
+    - console: {enabled: yes, level: config}
 """
 STORE = """  - file-store:
       enabled: yes
@@ -49,7 +54,8 @@ def invoke(binary, root, out, source, options):
     assert result.returncode in (0, 1), (binary, out, result.returncode)
     messages = [line.split(" [", 1)[0] for line in (result.stdout + result.stderr).splitlines()
                 if line.startswith(("Error: output-json:", "Warning: output-json:", "Error: byte:",
-                                    "Info: output-json: Using prefix"))]
+                                    "Info: output-json: Using prefix", "Config: output-json:",
+                                    "Config: runmodes: enabling 'eve-log'"))]
     return result.returncode, messages, sorted(p.name for p in out.glob("eve*.json"))
 
 
@@ -93,6 +99,59 @@ def profiles():
         yield "central", [(first, "edge", "A: "), (second, None, "B: ")], expected, []
     yield "central", [(3, None, ""), (5, "local", "eve ")], 9, [
         "--set", "outputs.1.eve-log.sensor-id=9", "--set", "outputs.0.eve-log.sensor-name=first"]
+
+
+def common(root, pair, web):
+    count = errors = replays = total = 0
+    values = ["0", "+9", " 42", "007", "65535", "-0", str(1 - 2**64)]
+    invalid = [*INVALID, "-1", "65536", "9223372036854775808"]
+    for seed in values + invalid:
+        for enabled in ("yes", "no"):
+            for active in (True, False):
+                body = "outputs:\n" + logger(0, "flow", "5", "test", "name ", active)
+                body += f"      community-id: {enabled}\n      community-id-seed: '{seed}'\n"
+                body += "      metadata: off\n      ethernet: On\n      ipv6-compress: 1\n"
+                body += logger(1, "stats")
+                _, (status, _, files) = pair(f"seed-{count}", body, [])
+                assert status == int(active and seed in invalid), (seed, enabled, active)
+                if status:
+                    assert files == ["eve0.json"]
+                errors += status
+                count += 1
+
+    variables = Path("../../verify/master/tests/alert-drop-pcre-capture/input.pcap")
+    data = "alert tcp any any -> any any (flowbits:set,seen; metadata:service sample; sid:1;)\n"
+    for source in (web, variables):
+        http = source == web
+        (root / "test.rules").write_text(data if http else VARIABLES)
+        for setting in ("on", "no", "0", "Off", "other"):
+            for seed in values:
+                body = "outputs:\n" + logger(0, "alert,metadata,flow,netflow,http,files,stats")
+                body += f"      community-id: yes\n      community-id-seed: '{seed}'\n      metadata: {setting}\n"
+                body += logger(1, "alert,flow")
+                if http:
+                    body += STORE
+                paths, (status, _, _) = pair(f"vars-{replays}", body, [], source)
+                assert status == 0
+                for i in range(2 + int(http)):
+                    left, right = [out / f"eve{i}.json" if i < 2 else next(out.glob("filestore/*/*.json"))
+                                   for out in paths]
+                    diff, n, _ = compare(left, right, transform=normalize)
+                    assert n > 0 and not diff, (source, setting, seed, i, diff)
+                    assert stable_counters(left) == stable_counters(right)
+                    rows = list(map(json.loads, left.read_text().splitlines()))
+                    if i == 0:
+                        assert any("community_id" in row for row in rows)
+                        assert http or any(row["event_type"] == "metadata" and "metadata" in row for row in rows)
+                    else:
+                        assert all("community_id" not in row for row in rows)
+                    common_fields = any("metadata" in row for row in rows if row["event_type"] != "metadata")
+                    assert common_fields == (i == 1 or i == 0 and setting in ("on", "other")), (source, i, setting)
+                    if http and i != 2:
+                        assert any("metadata" in row.get("alert", {}) for row in rows)
+                    total += n
+                replays += 1
+    print(f"Matched {count} seed settings ({errors} invalid), {replays} metadata replays and {total} records")
 
 
 def check(reference, native):
@@ -155,6 +214,7 @@ def check(reference, native):
                     assert stable_counters(a) == stable_counters(b), pairs
                     pairs += 1
                     total += count
+        common(root, pair, web)
     print(f"Matched {startup} sensor settings ({failed} invalid), {pairs} replays and {total} non-stats records")
 
 
