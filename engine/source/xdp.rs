@@ -151,7 +151,7 @@ impl Settings {
             }
             let capture = Socket::Xdp(Receiver { queue, filter, _tuning: tuning.clone(), empty: 0 });
             readers.push_back(Reader { capture, index: readers.len(), number: n + 1, packets: 0,
-                poll: Default::default(), buffered: false, interface: interface.clone() });
+                poll: Default::default(), buffered: false, final_batch: None, interface: interface.clone() });
         }
         Ok(())
     }

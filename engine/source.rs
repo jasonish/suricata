@@ -47,6 +47,7 @@ pub struct Reader {
     packets: u64,
     poll: crate::stats::Poll,
     buffered: bool,
+    final_batch: Option<(std::time::Instant, u64)>,
 }
 
 // Thread names have room for ten device bytes after "W#01-". Keep
@@ -68,6 +69,7 @@ fn worker_name(number: usize, name: &str) -> String {
 
 // The AF_PACKET maintenance timeout in source-af-packet.c.
 const RING_POLL_MS: u16 = 100;
+const PCAP_TIMEOUT_MS: u32 = 50;
 
 impl Reader {
     fn ring(&self) -> bool {
@@ -120,6 +122,22 @@ impl Reader {
                 Err(error.into())
             }
         }
+    }
+
+    // The blocking pcap_dispatch loop can finish its current batch of
+    // 64 packets after a signal. Our nonblocking reader may still be
+    // waiting for the kernel to retire that block. Allow one buffer
+    // timeout plus scheduling leeway, bounded even on a busy interface.
+    fn drain(&mut self) -> Result<Input<'_>> {
+        if self.interface.packet || !matches!(self.capture, Socket::Pcap(_)) {
+            return Ok(Input::End)
+        }
+        let (start, first) = *self.final_batch.get_or_insert_with(|| (std::time::Instant::now(), self.packets));
+        let limit = std::time::Duration::from_millis(2 * u64::from(PCAP_TIMEOUT_MS));
+        if self.packets - first >= 64 || start.elapsed() >= limit || (self.packets > first && !self.buffered) {
+            return Ok(Input::End)
+        }
+        self.next(0)
     }
 
     fn next(&mut self, _timeout: u16) -> Result<Input<'_>> {
@@ -382,7 +400,7 @@ impl<'a> PacketDevice<'a> {
 
     fn open(&self, _programs: &SocketPrograms) -> Result<Capture<Active>> {
         let name = self.name;
-        let mut builder = Capture::from_device(name)?.snaplen(self.snaplen).promisc(self.promisc).timeout(50);
+        let mut builder = Capture::from_device(name)?.snaplen(self.snaplen).promisc(self.promisc).timeout(PCAP_TIMEOUT_MS as i32);
         if let Some(size) = self.buffer { builder = builder.buffer_size(size); }
         #[cfg(target_os = "linux")]
         if self.immediate { builder = builder.immediate_mode(true); }
@@ -526,7 +544,7 @@ impl Source<BufReader<File>> {
             });
             for (n, capture) in sockets.into_iter().enumerate() {
                 readers.push_back(Reader { capture, index: readers.len(), number: n + 1, packets: 0,
-                    poll: Default::default(), buffered: false, interface: Arc::clone(&interface) });
+                    poll: Default::default(), buffered: false, final_batch: None, interface: Arc::clone(&interface) });
             }
         }
         #[cfg(target_os = "linux")]
@@ -591,7 +609,7 @@ impl Source<BufReader<File>> {
             let interface = Arc::new(Interface { name: format!("NFQ#{id}").into(), link: 101,
                 tracking: 0, ignore_checksums: false, packet: false, forward: None });
             readers.push_back(Reader { capture: Socket::Queue(queue), interface, index, number: index + 1,
-                packets: 0, poll: Default::default(), buffered: false });
+                packets: 0, poll: Default::default(), buffered: false, final_batch: None });
         }
         Ok(Self::Readers(readers))
     }
@@ -705,6 +723,22 @@ impl<R: BufRead> Source<R> {
         }
     }
 
+    pub(crate) fn receive(&mut self, running: bool) -> Result<Input<'_>> {
+        if running { return self.next() }
+        let Self::Readers(sockets) = self else { return Ok(Input::End) };
+        if sockets.is_empty() { return Ok(Input::End) }
+        sockets.rotate_left(1);
+        let mut idle = false;
+        for reader in sockets {
+            match reader.drain()? {
+                Input::End => continue,
+                Input::Idle => idle = true,
+                frame => return Ok(frame),
+            }
+        }
+        Ok(if idle { Input::Idle } else { Input::End })
+    }
+
     pub fn next(&mut self) -> Result<Input<'_>> {
         match self {
             Self::Host(worker) => Ok(worker.next()),
@@ -751,7 +785,7 @@ impl<R: BufRead> Source<R> {
                 } else { command };
                 match command {
                     Ok(job) => Ok(Input::Job(job)),
-                    Err(TryRecvError::Disconnected) => Ok(Input::End),
+                    Err(TryRecvError::Disconnected) => reader.drain(),
                     Err(TryRecvError::Empty) => reader.next(5),
                 }
             }

@@ -1941,17 +1941,18 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             counts.memory.sample(flows.usage(), budget.usage());
         }
         counts.memory.include(stream_memory.used(), stream_memory.limit());
-        if !control.running()? { break }
+        let running = control.running()?;
         #[cfg(unix)]
-        if (live || series || counts.packets.is_multiple_of(64)) &&
-                !crate::socket::poll(control, &mut |query| match query {
+        let running = running && (!(live || series || counts.packets.is_multiple_of(64)) ||
+                crate::socket::poll(control, &mut |query| match query {
                     crate::socket::Query::Flow(id) => flows.lookup_id(id),
                     crate::socket::Query::Interface(iface) => {
                         capture.sample(&mut counts.capture);
                         Some(crate::socket::InterfaceStats::read(&counts, iface).json())
                     }
-                })? { break }
-        if !worker && (live || series || received % 64 == 0) && schedule.due() {
+                })?);
+        if !running && !live { break }
+        if running && !worker && (live || series || received % 64 == 0) && schedule.due() {
             capture.sample(&mut counts.capture);
             let mut current = snapshot(&counts, received, &flows, &replay, &fragments, control);
             current.store_hits = output.store_hits();
@@ -1974,7 +1975,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             decode_rules = control.rules.iter().any(|r| r.needs_decoder_events());
             generation = std::sync::Arc::downgrade(&control.rules);
         }
-        let input = match capture.next() {
+        let input = match capture.receive(running) {
             Ok(input) => input,
             // Offline dispatch logs a bad trailing record and drains earlier flows.
             Err(e) if counts.packets > 0 && crate::pcap::incomplete_record(&e) => {

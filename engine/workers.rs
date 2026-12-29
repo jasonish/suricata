@@ -391,11 +391,11 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
         // Fragments that do not complete a datagram have no worker job.
         // Return their verdict before another read or a shutdown barrier.
         pending.finish(false, std::mem::take(&mut counts.pending_mark), None)?;
-        if !coordinator.poll(control, output, counts, last,
-                |stats| capture.sample(&mut stats.capture), Some(&fragments.counters))? { break }
+        let running = coordinator.poll(control, output, counts, last,
+                |stats| capture.sample(&mut stats.capture), Some(&fragments.counters))?;
         let queues = &coordinator.queues;
         let rules = coordinator.rules.select(None).rules;
-        let (time, frame, ingress, reader, interface) = match capture.next() {
+        let (time, frame, ingress, reader, interface) = match capture.receive(running) {
             Ok(Input::Frame(time, frame, ingress)) => (time, frame, ingress, 0, None),
             #[cfg(target_os = "linux")]
             Ok(Input::Repeated) => {

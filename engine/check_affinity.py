@@ -202,6 +202,8 @@ unix-command:
                 time.sleep(0.02)
             assert counters["pkts"] == 1 and counters["drop"] == 0, counters
             assert '"event_type":"stats"' not in (out / "eve.json").read_text()
+            # Stop immediately, before libpcap retires the last block.
+            sock.sendto(b"final", sock.getsockname())
             proc.terminate()
             assert proc.wait(timeout=5) == 0
         finally:
@@ -209,9 +211,9 @@ unix-command:
                 proc.kill()
                 proc.wait()
     events = list(map(json.loads, (out / "eve.json").read_text().splitlines()))
-    assert sum(e["event_type"] == "alert" for e in events) == 1
-    assert events[-1]["stats"]["decoder"]["pkts"] == 1
-    print(binary, mode, "iface-stat before first report verified", flush=True)
+    assert sum(e["event_type"] == "alert" for e in events) == 2
+    assert events[-1]["stats"]["decoder"]["pkts"] == 2
+    print(binary, mode, "early iface-stat and final capture batch verified", flush=True)
 
 
 def main():
