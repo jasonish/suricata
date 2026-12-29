@@ -465,6 +465,19 @@ impl Flow {
     fn reverse_pickup(&mut self) {
         self.session.reversed_detection = !self.session.reversed_detection;
         self.session.reversed_tuple = !self.session.reversed_tuple;
+        self.swap_endpoints();
+    }
+
+    // A datagram can establish the orientation after a failed probe
+    // from the other endpoint. Keep its counters and probe result on
+    // that endpoint, including the packet already accounted for here.
+    pub(crate) fn reverse_datagram(&mut self) {
+        self.swap_endpoints();
+        self.detection.reverse_datagram();
+        if let Some(matches) = &mut self.payload_matches { matches.swap(0, 1); }
+    }
+
+    fn swap_endpoints(&mut self) {
         std::mem::swap(&mut self.src, &mut self.dst);
         self.ports.swap(0, 1);
         self.ttl.swap(0, 1);

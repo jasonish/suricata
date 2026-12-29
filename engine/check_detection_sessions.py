@@ -145,7 +145,8 @@ def datagrams(root, binaries):
         # Keep completed requests while the other signature group
         # still needs to inspect them. Exercise repeated message IDs.
         ("ldap", 389, BIND, REPLY, common + ["qBRqR", "qBBqRR", "qRaRR", "qaR",
-                                            "qRRq", "qqRR", "qqRqRR", "qqRRuR"]),
+                                            "qRRq", "qqRR", "qqRqRR", "qqRRuR",
+                                            "aQ", "aQrQ", "aQrQr", "rQrQ"]),
         ("enip", 44818, list_services, list_services, common + ["qBRqR", "qBBqRR", "qRaRR", "qaR"]),
         ("dns", 53, query, answer, dns),
         ("ntp", 123, b"\x23" + bytes(47), b"\x24" + bytes(47), common),
@@ -164,7 +165,8 @@ def udp_sessions(root, binaries, app, service, query, answer, sequences):
     # A valid reply can identify the protocol after a failed request.
     # Two failures exhaust both probes. After identification, the padded
     # datagram from the worker rotation test must stay with the parser.
-    bodies = {"q": query, "R": answer, "a": b"sample", "B": b"reply", "u": b"\x04" + bytes(1000)}
+    bodies = {"q": query, "R": answer, "Q": query, "r": answer, "a": b"sample",
+              "B": b"reply", "u": b"\x04" + bytes(1000)}
     with (root / "test.pcap").open("wb") as out:
         out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
         n = 0

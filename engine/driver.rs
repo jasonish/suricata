@@ -3331,6 +3331,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let transport = usize::from(packet.proto == Protocol::Tcp);
                 let nfs = nfs[transport].as_ref();
                 let enip = enip[transport].as_ref();
+                let cldap = if udp_probe && probe {
+                    ldap.datagram_direction(flow, packet.payload)
+                } else { None };
                 let dcerpc = dcerpc[transport].enabled();
                 let sip = sip[transport].enabled();
                 let kind = if udp && !udp_probe {
@@ -3371,8 +3374,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 } else if let Some(settings) = enip.filter(|s| udp &&
                         (flow.enip.is_some() || probe && s.detect(flow, packet.payload))) {
                     blocked_message = crate::enip::packet(flow, input, settings, &replay, selected, &mut counts, output)?;
-                } else if udp &&
-                        (flow.ldap.is_some() || probe && ldap.detect(false, flow, packet.payload, *reverse)) {
+                } else if udp && (flow.ldap.is_some() || cldap.is_some()) {
+                    if cldap.is_some_and(|response| response != *reverse) {
+                        flow.reverse_datagram();
+                        *reverse = !*reverse;
+                    }
+                    let input = MessagePacket { reverse: *reverse, ..input };
                     let tx = (guess_tx || selected.packet_app(Application::Ldap)).then_some(&mut alerts);
                     blocked_message = crate::ldap::packet(flow, input, &ldap, &replay, selected, &mut counts, output, tx)?;
                 } else if udp &&

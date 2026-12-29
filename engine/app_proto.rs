@@ -463,6 +463,12 @@ impl Detection {
         self.sides == [App::Unknown; 2]
     }
 
+    pub(crate) fn reverse_datagram(&mut self) {
+        self.sides.swap(0, 1);
+        self.data.swap(0, 1);
+        self.pending.swap(0, 1);
+    }
+
     // Each direction gets one datagram to identify the protocol. If the
     // peer succeeds later, resume delivery in both directions.
     pub(crate) fn inspect_datagram(&self, dir: usize) -> bool {
