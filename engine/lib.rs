@@ -861,14 +861,18 @@ where
         (Vec::new(), vec![rules::Report::default()])
     } else { load_rules(false, &[])? };
     if !delayed { policy.tunnels.loaded(&reports); }
-    let load = |active: &[rules::Report]| load_rules(true, active);
-    let firewall = firewall_enabled.then(|| {
-        ensure!(args.test || args.engine_analysis || args.read.is_some() || queue.is_some(),
-            "firewall hooks require offline replay or an inline queue");
-        let paths = config::firewall_paths(&config, args.firewall_rules_exclusive)?;
+    ensure!(!firewall_enabled || args.test || args.engine_analysis || args.read.is_some() || queue.is_some() || packet_ips,
+        "firewall hooks require offline replay or inline capture");
+    let load_firewall = || firewall_enabled.then(|| {
+        let paths = config::firewall_paths(&config, args.firewall_rules_exclusive.clone())?;
         firewall::Firewall::load(&paths, &config, args.engine_analysis, args.strict_rule_keywords.as_deref(),
             &packet_keywords, &hosts)
-    }).transpose()?;
+    }).transpose();
+    let load = |active: &[rules::Report]| {
+        let (rules, reports) = load_rules(true, active)?;
+        Ok((rules, reports, load_firewall()?))
+    };
+    let firewall = load_firewall()?;
     if let Some(fw) = &firewall {
         reports[0].loaded += fw.len();
         fw.report(&config, &rules)?;
@@ -953,7 +957,7 @@ where
         #[cfg(unix)]
         readiness,
         rules: rules::Compiled::with_hosts(rules, args.qa_skip_prefilter, hosts.clone()),
-        hosts, firewall, reports: reports.into(), load: &load, signals,
+        hosts: hosts.clone(), firewall, reports: reports.into(), load: &load, signals,
     };
     #[cfg(unix)]
     if let Some(original) = original {

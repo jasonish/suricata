@@ -1114,6 +1114,11 @@ impl Firewall {
         Ok(())
     }
 
+    pub(crate) fn reuse_datasets(&mut self, previous: &Self) {
+        crate::rules::reuse_datasets(previous.entries.iter().map(|e| &e.rule),
+            self.entries.iter_mut().map(|e| &mut e.rule));
+    }
+
     pub fn save_datasets(&self, no_random: bool) -> Result<()> {
         crate::rules::save_datasets(self.entries.iter().map(|e| &e.rule), no_random)
     }

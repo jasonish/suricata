@@ -51,7 +51,8 @@ impl Drop for Signals {
 
 pub(crate) mod delayed;
 
-type Reload<'a> = dyn Fn(&[Report]) -> Result<(Vec<Rule>, Vec<Report>)> + 'a;
+type Loaded = (Vec<Rule>, Vec<Report>, Option<crate::firewall::Firewall>);
+type Reload<'a> = dyn Fn(&[Report]) -> Result<Loaded> + 'a;
 
 pub struct Control<'a> {
     pub(crate) delayed: Option<delayed::Pending>,
@@ -93,7 +94,7 @@ impl Control<'_> {
     pub fn reload(&mut self) -> Result<()> {
         anyhow::ensure!(self.delayed.is_none(), "initial rule load is in progress");
         if self.reports.iter().any(|r| r.stub) { return Ok(()) }
-        let (mut rules, mut reports) = (self.load)(&self.reports)?;
+        let (mut rules, mut reports, mut firewall) = (self.load)(&self.reports)?;
         for report in &reports {
             if let Some(previous) = self.reports.iter().find(|r| r.id == report.id) {
                 report.datasets.reuse(&previous.datasets)?;
@@ -101,11 +102,18 @@ impl Control<'_> {
         }
         crate::rules::reuse_datasets(self.rules.iter(), &mut rules);
         reports.extend(self.reports.iter().filter(|r| r.id != 0).cloned());
-        self.activate(self.rules.reload(rules), reports)
+        if let (Some(next), Some(previous)) = (&mut firewall, &self.firewall) {
+            next.reuse_datasets(previous);
+        }
+        self.activate(self.rules.reload(rules), reports, firewall)
     }
 
-    fn activate(&mut self, rules: Arc<crate::rules::Compiled>, mut reports: Vec<crate::rules::Report>) -> Result<()> {
+    fn activate(&mut self, rules: Arc<crate::rules::Compiled>, mut reports: Vec<crate::rules::Report>,
+                firewall: Option<crate::firewall::Firewall>) -> Result<()> {
+        // Publish neither generation until both have loaded and dataset
+        // publication succeeds. Delayed detection keeps the startup firewall.
         self.signals.output_datasets.publish(&reports)?;
+        if firewall.is_some() { self.firewall = firewall; }
         self.rules = rules;
         self.last_reload = Some(chrono::Utc::now());
         if let (Some(report), Some(fw)) = (reports.first_mut(), &self.firewall) {
@@ -119,7 +127,7 @@ impl Control<'_> {
         if self.signals.stop.load(Ordering::Relaxed) { return Ok(false) }
         if let Some(loader) = &self.delayed {
             let Some((rules, reports)) = loader.poll()? else { return Ok(true) };
-            self.activate(rules, reports)?;
+            self.activate(rules, reports, None)?;
             self.delayed.take().unwrap().activated()?;
         }
         if self.signals.reload.swap(false, Ordering::Relaxed) {
@@ -133,7 +141,8 @@ impl Control<'_> {
         match self.reload() {
             Ok(()) => {
                 let _ = crate::logging::write(&self.signals.diagnostics, "Notice: detect: rule reload complete");
-                eprintln!("Reloaded {} rules", self.rules.len());
+                let count = self.rules.len() + self.firewall.as_ref().map_or(0, |fw| fw.len());
+                eprintln!("Reloaded {count} rules");
             }
             Err(err) => eprintln!("Rule reload failed, retaining previous rules: {err:#}"),
         }
@@ -179,7 +188,7 @@ mod tests {
             Rule::parse("alert pkthdr any any -> any any (decode-event:ipv4.pkt_too_small; sid:9;)")?,
             Rule::parse("alert udp any any -> any any (xbits:set,flag,track ip_pair; sid:10;)")?,
             Rule::parse("alert tcp any any -> any any (tag:session,3,packets; sid:11;)")?,
-        ], vec![crate::rules::Report { loaded: 6, ..Default::default() }]));
+        ], vec![crate::rules::Report { loaded: 6, ..Default::default() }], None));
         control.reload().unwrap();
         assert_eq!(control.rules.select(None).rules[0].sid, 6);
         assert_eq!(control.reports[0].loaded, 6);
@@ -190,7 +199,7 @@ mod tests {
         assert!(Arc::ptr_eq(&active, &control.rules));
         assert_eq!(control.reports[0].loaded, 6);
         assert_eq!(control.last_reload, Some(time));
-        control.load = &|_| Ok((Vec::new(), vec![Default::default()]));
+        control.load = &|_| Ok((Vec::new(), vec![Default::default()], None));
         control.signals.reload.store(true, Ordering::Relaxed);
         assert!(control.running().unwrap());
         assert!(control.rules.is_empty());

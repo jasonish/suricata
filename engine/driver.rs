@@ -1896,7 +1896,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let live = capture.live_source();
     let waits = capture.waits_for_input();
     let tags = usage.map_or_else(crate::tag::Table::default, |shared| crate::tag::Table::new(shared.tags.clone()));
-    let replay = Replay { probes, detect_only, dcerpc, dcerpc_settings, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, ftp_failures, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_ref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, ssh_handling, bypass_tls, inspect_encrypted, chunk, budget: &budget };
+    let mut replay = Replay { probes, detect_only, dcerpc, dcerpc_settings, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, ftp_failures, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_ref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, ssh_handling, bypass_tls, inspect_encrypted, chunk, budget: &budget };
     let worker = usage.is_some();
     // A worker receives explicit clock barriers from the dispatcher.
     // One packet's timestamp can jump ahead of the other queues. Only
@@ -1982,6 +1982,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             budget.frame_rules(&control.rules);
             smtp_frames = smtp && control.rules.iter().any(|r| r.smtp_frame.is_some());
             decode_rules = control.rules.iter().any(|r| r.needs_decoder_events());
+            if let Some(fw) = &control.firewall {
+                replay.firewall_headers = fw.http_raw_headers();
+                replay.firewall_magic = [false, true].map(|reverse| fw.http_magic(reverse));
+                replay.firewall_ja3 = fw.uses_ja3();
+            }
             generation = std::sync::Arc::downgrade(&control.rules);
         }
         let input = match capture.receive(running) {
@@ -4857,7 +4862,7 @@ pub(crate) fn test_run(capture: crate::pcap::Capture<impl BufRead>, rules: Vec<R
 #[cfg(test)]
 pub(crate) fn test_control(rules: Vec<Rule>) -> crate::control::Control<'static> {
     static EMPTY: crate::keywords::Extensions = crate::keywords::Extensions::new();
-    crate::control::Control { delayed: None, keywords: &EMPTY, no_random: false, runmode: "single", last_reload: None, #[cfg(unix)] server: None, #[cfg(unix)] readiness: None, hosts: Default::default(), firewall: None, signals: Default::default(), reports: vec![crate::rules::Report { loaded: rules.len(), ..Default::default() }].into(), rules: crate::rules::Compiled::new(rules), load: &|_| Ok((Vec::new(), Vec::new())) }
+    crate::control::Control { delayed: None, keywords: &EMPTY, no_random: false, runmode: "single", last_reload: None, #[cfg(unix)] server: None, #[cfg(unix)] readiness: None, hosts: Default::default(), firewall: None, signals: Default::default(), reports: vec![crate::rules::Report { loaded: rules.len(), ..Default::default() }].into(), rules: crate::rules::Compiled::new(rules), load: &|_| Ok((Vec::new(), Vec::new(), None)) }
 }
 
 #[cfg(test)]

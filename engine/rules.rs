@@ -5483,7 +5483,8 @@ impl Rule {
     }
 }
 
-pub fn reuse_datasets<'a>(old: impl IntoIterator<Item = &'a Rule>, new: &mut [Rule]) {
+pub fn reuse_datasets<'a, 'b>(old: impl IntoIterator<Item = &'a Rule>,
+                              new: impl IntoIterator<Item = &'b mut Rule>) {
     let previous: BTreeMap<_, _> = old.into_iter().flat_map(|r| r.conditions.iter().filter_map(move |c| match c {
         Condition::Dataset(_, test) => Some(((r.tenant, test.name()), test)),
         _ => None,

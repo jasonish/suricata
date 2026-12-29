@@ -190,6 +190,26 @@ def firewall(binary, out):
     return firewall_result(out)
 
 
+def reload_firewall(binary, out):
+    from check_live import wait_for
+
+    policy = "accept:packet udp:all any any -> any 42557 (alert; sid:28;)\n"
+    with running(binary, out, ["-q", "15"], "", [], policy) as proc:
+        datagrams(42557, 42810, 1, [0])
+        path = out / "firewall.rules"
+        path.write_text("invalid policy\n")
+        proc.send_signal(signal.SIGUSR2)
+        wait_for(proc, out / "log", "Rule reload failed, retaining previous rules")
+        datagrams(42557, 42811, 1, [0])
+        path.write_text("drop:packet udp:all any any -> any 42557 (alert; sid:29;)\n")
+        proc.send_signal(signal.SIGUSR2)
+        wait_for(proc, out / "log", "rule reload complete")
+        datagrams(42557, 42812, 1, [])
+    rows, _, _ = firewall_result(out)
+    assert [(port, alert["signature_id"]) for port, kind, alert, *_ in rows if kind == "alert"] == [
+        (42810, 28), (42811, 28), (42812, 29)], rows
+
+
 def dns_firewall(binary, out):
     rules = """accept:hook udp:all any any -> any any (sid:101;)
 accept:hook dns:request_started any any -> any any (sid:102;)
@@ -278,6 +298,8 @@ table ip suricata_test {
                 oracle = test(reference, out / f"{name}-ref", *params)
                 assert native == oracle, (name, native, oracle)
             print(name, "delivery, marks, actions and counters verified", flush=True)
+        reload_firewall(binary, out / "reload-rust")
+        print("Firewall reload and rollback verified", flush=True)
     finally:
         subprocess.run(["nft", "delete", "table", "ip", "suricata_test"], check=True)
 
