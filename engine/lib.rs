@@ -1018,7 +1018,7 @@ where
         #[cfg(unix)]
         readiness,
         rules: rules::Compiled::with_hosts(rules, args.qa_skip_prefilter, hosts.clone()),
-        hosts: hosts.clone(), firewall, reports: reports.into(), load: &load, signals,
+        hosts: hosts.clone(), firewall: firewall.map(std::sync::Arc::new), reports: reports.into(), load: &load, signals,
     };
     #[cfg(unix)]
     if let Some(original) = original {
@@ -1096,7 +1096,7 @@ where
     }
     // Without recursion tracking, a tunnel child can share state with
     // an unrelated carrier's child or a directly captured packet.
-    let parallel = policy.recursion && workers::eligible(&control, &output);
+    let parallel = policy.recursion && workers::eligible(&output);
     let plan = match (mode, &capture) {
         // A packet socket can own state when the kernel distributes
         // each tracked tuple to just one reader. If multiple interfaces

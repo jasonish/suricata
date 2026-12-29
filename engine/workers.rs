@@ -123,13 +123,15 @@ pub enum Job {
     Lookup(u64, mpsc::Sender<serde_json::Value>),
     #[cfg(unix)]
     Interface(Arc<str>, mpsc::Sender<crate::socket::InterfaceStats>),
-    Rules(Arc<crate::rules::Compiled>),
+    // Publish the two rule sets together, in packet order. Per-flow
+    // state and pending packet verdicts stay with their worker.
+    Rules(Arc<crate::rules::Compiled>, Option<Arc<crate::firewall::Firewall>>),
 }
 
 // Stateful detection tables are shared. Decoder events from fragments
 // that do not reach a flow worker are inspected on the receiving queue.
-pub fn eligible(control: &Control, output: &Outputs) -> bool {
-    control.firewall.is_none() && output.share().is_some()
+pub fn eligible(output: &Outputs) -> bool {
+    output.share().is_some()
 }
 
 pub fn count(policy: &Policy, placement: &crate::affinity::Settings) -> usize {
@@ -174,6 +176,7 @@ fn merge(total: &mut Stats, part: Stats) {
     total.pcap_enabled |= part.pcap_enabled;
     total.memory.merge(&part.memory);
     total.defrag.merge(&part.defrag);
+    total.firewall.merge(&part.firewall);
     for index in 0..2 {
         total.fragments[index] += part.fragments[index];
         total.reassembled[index] += part.reassembled[index];
@@ -359,7 +362,9 @@ impl Coordinator<'_> {
             // Control validates the replacement before publishing it.
             // The queue order is also each worker's reload order.
             self.rules = Arc::clone(&control.rules);
-            for q in &self.queues { send(q, Job::Rules(Arc::clone(&self.rules)))?; }
+            for q in &self.queues {
+                send(q, Job::Rules(Arc::clone(&self.rules), control.firewall.clone()))?;
+            }
         }
         let tick = self.live && std::time::Instant::now() >= self.next_tick;
         if tick {
@@ -718,6 +723,7 @@ pub fn run(capture: Source<impl BufRead>, control: &mut Control, verify: bool,
         let barrier = files.threaded || !keywords.is_empty() || captures.len() != 0;
         for (i, (tx, rx)) in worker_queues(n).enumerate() {
             let rules = Arc::clone(&control.rules);
+            let firewall = control.firewall.clone();
             let no_random = control.no_random;
             let hosts = control.hosts.clone();
             let files = files.clone();
@@ -756,7 +762,7 @@ pub fn run(capture: Source<impl BufRead>, control: &mut Control, verify: bool,
                     server: None,
                     #[cfg(unix)]
                     readiness: None,
-                    rules, reports: Default::default(), hosts, signals: Default::default(), firewall: None,
+                    rules, reports: Default::default(), hosts, signals: Default::default(), firewall,
                     load: &|_| anyhow::bail!("only the dispatcher can load signatures"),
                 };
                 let source: Source<std::io::Empty> = match socket {
@@ -815,6 +821,7 @@ pub fn run(capture: Source<impl BufRead>, control: &mut Control, verify: bool,
         // Persist the active generation once, only after the workers
         // have delivered every pending transaction and released rules.
         crate::rules::save_loaded_datasets(control.rules.iter(), &control.reports, control.no_random)?;
+        if let Some(fw) = &control.firewall { fw.save_datasets(control.no_random)?; }
         counts.memory.include(counts.sessions.bytes, usage.stream_memory.limit());
         driver::report(control, end, &mut counts, output)?;
         if let (Some(Source::Files(files)), Some(previous)) = (&input, coordinator.file_alerts) {

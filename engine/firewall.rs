@@ -773,6 +773,19 @@ impl Decision<'_> {
 }
 
 impl Counters {
+    // Worker frames have independent packet cursors. Only verdict
+    // totals and their reasons belong in a combined sample.
+    pub(crate) fn merge(&mut self, part: &Self) {
+        self.accepted += part.accepted;
+        self.blocked += part.blocked;
+        self.rejected += part.rejected;
+        self.preempted += part.preempted;
+        self.discarded_alerts += part.discarded_alerts;
+        for (&reason, count) in &part.drop_reason {
+            *self.drop_reason.entry(reason).or_default() += count;
+        }
+    }
+
     pub fn blocked(&self) -> u64 { self.blocked + self.rejected + self.preempted }
 
     // A synthetic flow drop prevents dispatch of the wire packet.
@@ -2126,4 +2139,23 @@ fn secondary_pass_preserves_firewall_scope() {
     for invalid in ["drop:packet,pass:flow", "accept:hook,pass", "accept:flow,pass,pass:packet"] {
         assert!(Policy::parse(invalid, false).is_err());
     }
+}
+
+#[test]
+fn aggregate_verdicts_without_inheriting_a_worker_cursor() {
+    let part = Counters {
+        accepted: 5, blocked: 2, rejected: 1, preempted: 1, discarded_alerts: 3,
+        drop_reason: BTreeMap::from([("rules", 2), ("pre_flow_hook", 1)]),
+        logged: 1, frame: Some((7, Some("rules"))), pre_flow_match: Some((7, 3)),
+        stream_alert: Some(6),
+    };
+    let mut total = Counters::default();
+    total.merge(&part);
+    total.merge(&part);
+    assert_eq!(total.blocked(), 8);
+    assert_eq!(total, Counters {
+        accepted: 10, blocked: 4, rejected: 2, preempted: 2, discarded_alerts: 6,
+        drop_reason: BTreeMap::from([("rules", 4), ("pre_flow_hook", 2)]),
+        ..Default::default()
+    });
 }

@@ -235,7 +235,7 @@ pub(crate) fn prepare_rule_magic<'a>(config: &BTreeMap<String, String>,
 
 impl<'a> Outputs<'a> {
     pub(crate) fn prepare_magic(&self, config: &BTreeMap<String, String>, control: &crate::control::Control) -> Result<()> {
-        prepare_rule_magic(config, control.rules.iter(), control.firewall.as_ref())?;
+        prepare_rule_magic(config, control.rules.iter(), control.firewall.as_deref())?;
         // A configured database is opened by each active file logger even
         // without force-magic. Keep the library optional for ordinary
         // logging when neither the database nor identification was requested.

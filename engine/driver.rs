@@ -1215,7 +1215,7 @@ fn drain_timeouts(mut next: impl FnMut() -> io::Result<Option<Flow>>, cursor: Op
         if let Some(number) = cursor { flow.last_packet = number; }
         expired += 1;
         pending += u64::from(!flow.recycle);
-        finish(flow, clock.timestamp(), replay, control.firewall.as_ref(), &mut control.hosts, &control.rules, counts, output)?;
+        finish(flow, clock.timestamp(), replay, control.firewall.as_deref(), &mut control.hosts, &control.rules, counts, output)?;
     }
     // The next packet may reuse an expired tuple and its public ID.
     if expired > 0 { counts.retired.sweep(expired, pending); }
@@ -1979,8 +1979,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let chunk = policy.chunk;
     let disable_ja3 = policy.disable_ja3;
     let firewall_magic = [false, true].map(|reverse|
-        control.firewall.as_ref().and_then(|fw| fw.http_magic(reverse)));
-    let firewall_ja3 = control.firewall.as_ref().is_some_and(crate::firewall::Firewall::uses_ja3);
+        control.firewall.as_deref().and_then(|fw| fw.http_magic(reverse)));
+    let firewall_ja3 = control.firewall.as_deref().is_some_and(crate::firewall::Firewall::uses_ja3);
     let depth = policy.depth;
     let urgent = policy.urgent;
     let stream_memory = policy.stream_memory.clone();
@@ -2026,7 +2026,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let live = capture.live_source();
     let waits = capture.waits_for_input();
     let tags = usage.map_or_else(crate::tag::Table::default, |shared| crate::tag::Table::new(shared.tags.clone()));
-    let mut replay = Replay { probes, detect_only, dcerpc, dcerpc_settings, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_ref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, ssh_handling, bypass_tls, inspect_encrypted, chunk, budget: &budget };
+    let mut replay = Replay { probes, detect_only, dcerpc, dcerpc_settings, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_deref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, ssh_handling, bypass_tls, inspect_encrypted, chunk, budget: &budget };
     let worker = usage.is_some();
     // A live socket and a capture file can both feed queued workers.
     // The dispatcher selects the replay clock before its first frame.
@@ -2196,11 +2196,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 continue;
             }
-            Input::Job(crate::workers::Job::Rules(updated)) => {
+            Input::Job(crate::workers::Job::Rules(updated, firewall)) => {
                 // Only a successful activation enqueues this job. All earlier
                 // packets have now finished with the old classification data.
                 suricata_magic::reset();
                 control.rules = updated;
+                control.firewall = firewall;
                 continue;
             }
             Input::File { link: kind, path } => {
@@ -2453,7 +2454,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         frame: inner, link: gre.link, ingress: Default::default(), ..wire
                     });
                     let blocked = crate::arp::inspect(child, context, data, early_rules(context),
-                        control.firewall.as_ref(), alert_limit, &mut counts, output)?;
+                        control.firewall.as_deref(), alert_limit, &mut counts, output)?;
                     blocked_frame |= blocked;
                     inherited_drop |= blocked && parent.is_some();
                     if counts.firewall.pre_flow_drop(counts.packets) {
@@ -2506,7 +2507,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // A short IP datagram still reaches the pre-flow hook before
                 // decoder events are delivered, even without a usable tuple.
                 if matches!(event, "ipv4.trunc_pkt" | "ipv6.trunc_pkt" | "ipv4.pkt_too_small" | "ipv6.pkt_too_small") {
-                    if let Some(fw) = control.firewall.as_ref().filter(|fw| fw.has_pre_flow) {
+                    if let Some(fw) = control.firewall.as_deref().filter(|fw| fw.has_pre_flow) {
                         let context = crate::decode::link_layer(link, frame).map(|t| t.0).unwrap_or_default();
                         let item = LinkEvent { wire, context, arp: None, rule: None, firewall_drop: None };
                         if fw.pre_flow_drop_link(item, &[event], &mut counts, output)? {
@@ -2528,7 +2529,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if let Some(outer) = parent { break 'decode_error outer; }
                 // A short IP packet may not have a flow or transport tuple.
                 // It still needs a verdict under the default packet policy.
-                if let Some(fw) = control.firewall.as_ref().filter(|_| !blocked_frame) {
+                if let Some(fw) = control.firewall.as_deref().filter(|_| !blocked_frame) {
                     counts.firewall.start(counts.packets);
                     if fw.default_packet_drop() {
                         counts.firewall.block("default_packet_policy");
@@ -2634,7 +2635,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 for _ in 0..2 {
                     let Some(mut flow) = flows.local_timeout() else { break };
                     if single { flow.last_packet = counts.packets; }
-                    finish(flow, clock.timestamp(), &replay, control.firewall.as_ref(), &mut control.hosts, all_rules, &mut counts, output)?;
+                    finish(flow, clock.timestamp(), &replay, control.firewall.as_deref(), &mut control.hosts, all_rules, &mut counts, output)?;
                 }
             }
             // The common single-packet path needs no iterator slot
@@ -2795,7 +2796,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 } else {
                     clock.timestamp()
                 };
-                finish(evicted, stamp, &replay, control.firewall.as_ref(), &mut control.hosts, all_rules, &mut counts, output)?;
+                finish(evicted, stamp, &replay, control.firewall.as_deref(), &mut control.hosts, all_rules, &mut counts, output)?;
             }
             let mut reject = None;
             if !admitted {
@@ -2816,7 +2817,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     continue
                 }
             }
-            let firewall = control.firewall.as_ref();
+            let firewall = control.firewall.as_deref();
             let mut pre_stream = None;
             let mut addresses = if ethernet && !reassembled {
                 packet.context.ethernet(link, frame).map(crate::flow::macs::Observation::from_header)
@@ -4992,7 +4993,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let parent = Packet::gre_header(wire.link, wire.frame).or_else(||
                 crate::fragment::Piece::parse(wire.link, wire.frame).ok().map(|p| p.packet(ignore_checksum)));
             if let Some(packet) = parent {
-                if let Some(fw) = control.firewall.as_ref().filter(|fw| fw.has_pre_flow && packet.proto == Protocol::Gre) {
+                if let Some(fw) = control.firewall.as_deref().filter(|fw| fw.has_pre_flow && packet.proto == Protocol::Gre) {
                     if fw.pre_flow(&packet, &wire, false, &mut counts, output,
                             early_rules(packet.context), &mut replay.tags.borrow_mut())?.is_some() {
                         output.complete_packet()?;
@@ -5010,7 +5011,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     if let Source::Plugin(source) = &mut capture { source.shutdown()?; }
     while let Some(mut flow) = flows.local_timeout() {
         if single { flow.last_packet = counts.packets; }
-        finish(flow, clock.timestamp(), &replay, control.firewall.as_ref(), &mut control.hosts, &control.rules, &mut counts, output)?;
+        finish(flow, clock.timestamp(), &replay, control.firewall.as_deref(), &mut control.hosts, &control.rules, &mut counts, output)?;
     }
     counts.reports = control.reports.clone();
     counts.last_reload = control.last_reload;
@@ -5038,7 +5039,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let flow_usage = flows.usage();
     let slots = flows.slot_usage();
     counts.protocols = flows.protocols;
-    let mut flush = control.firewall.as_ref();
+    let mut flush = control.firewall.as_deref();
     let (remaining, sessions) = flows.shutdown(Flow::needs_reassembly)?;
     counts.sessions = sessions;
     for mut flow in remaining {
@@ -5049,7 +5050,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             }
         }
         if single { flow.last_packet = counts.packets; }
-        finish(flow, clock.timestamp(), &replay, control.firewall.as_ref(), &mut control.hosts, rules, &mut counts, output)?;
+        finish(flow, clock.timestamp(), &replay, control.firewall.as_deref(), &mut control.hosts, rules, &mut counts, output)?;
     }
     if single { output.shutdown_cursor(None)?; }
     // Preserve the last flow-table allocation and high-water mark, but

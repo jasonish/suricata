@@ -65,7 +65,7 @@ pub struct Control<'a> {
     #[cfg(unix)]
     pub readiness: Option<crate::daemon::Readiness>,
     pub hosts: crate::hostbits::Table,
-    pub firewall: Option<crate::firewall::Firewall>,
+    pub firewall: Option<Arc<crate::firewall::Firewall>>,
     pub signals: Signals,
     pub rules: Arc<crate::rules::Compiled>,
     pub reports: Arc<[Report]>,
@@ -113,7 +113,7 @@ impl Control<'_> {
         // Publish neither generation until both have loaded and dataset
         // publication succeeds. Delayed detection keeps the startup firewall.
         self.signals.output_datasets.publish(&reports)?;
-        if firewall.is_some() { self.firewall = firewall; }
+        if let Some(firewall) = firewall { self.firewall = Some(Arc::new(firewall)); }
         self.rules = rules;
         self.last_reload = Some(chrono::Utc::now());
         if let (Some(report), Some(fw)) = (reports.first_mut(), &self.firewall) {

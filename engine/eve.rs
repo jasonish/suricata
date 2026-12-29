@@ -500,7 +500,9 @@ pub struct Writer<W, H = ()> {
     alert_references: bool,
     alert_raw: bool,
     firewall: bool,
-    pending_hooks: Vec<Value>,
+    // Shared destinations interleave calls from different workers. Keep
+    // tentative hook metadata with the worker that owns the verdict.
+    pending_hooks: std::collections::HashMap<std::thread::ThreadId, Vec<Value>>,
     guess_tx: bool,
     guess_limit: u8,
     tls_fields: Vec<String>,
@@ -864,7 +866,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
 
     fn drain_hooks(&mut self, last: Option<&Value>) -> io::Result<()> {
         if self.pending_hooks.is_empty() { return Ok(()) }
-        let mut pending = std::mem::take(&mut self.pending_hooks);
+        let id = crate::output::thread_id();
+        let Some(hooks) = self.pending_hooks.get_mut(&id) else { return Ok(()) };
+        if hooks.is_empty() { return Ok(()) }
+        let mut pending = std::mem::take(hooks);
         // A packet can have many matching hooks. Resolve the final values
         // once, before serializing in the original order.
         let events = || last.into_iter().chain(pending.iter().rev());
@@ -894,7 +899,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             }
             self.serialize(&mut hook, None)?;
         }
-        self.pending_hooks = pending;
+        self.pending_hooks.insert(id, pending);
         Ok(())
     }
 
@@ -907,17 +912,19 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             // The packet filter runs before application hooks. Serialize
             // their alerts together so earlier hooks see final flowbits
             // and any active response chosen by the later verdict.
+            let id = crate::output::thread_id();
+            let pending = self.pending_hooks.get(&id).map_or(&[][..], Vec::as_slice);
             let hook = event.get("pcap_cnt").is_some() &&
-                (event.get("firewall").is_some() || event["event_type"] == "alert" && !self.pending_hooks.is_empty());
-            if let Some(first) = self.pending_hooks.first() {
+                (event.get("firewall").is_some() || event["event_type"] == "alert" && !pending.is_empty());
+            if let Some(first) = pending.first() {
                 let same = first.get("pcap_cnt") == event.get("pcap_cnt") &&
                     first.get("flow_id") == event.get("flow_id");
-                if !same || !hook || self.pending_hooks.len() >= 256 {
+                if !same || !hook || pending.len() >= 256 {
                     self.drain_hooks(same.then_some(&*event))?;
                 }
             }
             if hook {
-                self.pending_hooks.push(event.take());
+                self.pending_hooks.entry(id).or_default().push(event.take());
                 return Ok(())
             }
         }
@@ -1716,7 +1723,7 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
         Self {
             hooks, open_thread: None, worker_log, shutdown_cursor: None,
             ja3: matches!(config.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("yes" | "true")),
-            firewall, pending_hooks: Vec::new(), origin, single: config.get("runmode").is_some_and(|mode| mode == "single"),
+            firewall, pending_hooks: Default::default(), origin, single: config.get("runmode").is_some_and(|mode| mode == "single"),
             guess_limit: crate::packet_tx::log_limit(config),
             guess_tx: crate::config::flag(config, "detect.guess-applayer-tx", false),
             // File-store sidecars have no EVE common settings.
@@ -1906,7 +1913,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
     fn has_pending(&self) -> bool {
         // A firewall accept can finish inspection before any transaction
         // or threat detection logger queues a serialized record.
-        !self.pending_hooks.is_empty() || self.delivery.as_ref().is_some_and(delivery::Delivery::pending)
+        self.firewall && self.pending_hooks.get(&crate::output::thread_id()).is_some_and(|v| !v.is_empty()) ||
+            self.delivery.as_ref().is_some_and(delivery::Delivery::pending)
     }
 
     fn order_alerts(&mut self, order: &crate::driver::AlertOrder) -> io::Result<()> {
@@ -4003,5 +4011,34 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
 
     pub(crate) fn stats_record(&mut self, time: DateTime<Utc>, counts: &Stats) -> Value {
         self.stats_format.record(time, counts)
+    }
+}
+
+#[cfg(test)]
+mod hook_tests {
+    use super::*;
+
+    #[test]
+    fn pending_firewall_alerts_belong_to_the_packet_worker() {
+        let mut writer = Writer::new(Vec::new(), &Settings::new(), "", true, Default::default()).ordered();
+        let hook = |n: u64| json!({"event_type":"alert", "pcap_cnt":n, "flow_id":n,
+            "firewall":{"hook":"packet:pre_flow"}, "alert":{"gid":1, "signature_id":42}});
+        writer.write_event(&mut hook(1)).unwrap();
+        assert!(writer.has_pending());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Another worker can finish an unrelated packet between
+                // the first worker's pre-flow hook and its final verdict.
+                assert!(!writer.has_pending());
+                writer.write_event(&mut hook(2)).unwrap();
+                writer.complete_packet().unwrap();
+                assert!(!writer.has_pending());
+            }).join().unwrap();
+        });
+        assert!(writer.has_pending());
+        writer.complete_packet().unwrap();
+        let rows = serde_json::Deserializer::from_slice(&writer.out).into_iter::<Value>()
+            .map(|row| row.unwrap()["pcap_cnt"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(rows, [2, 1]);
     }
 }
