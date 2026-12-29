@@ -204,6 +204,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_fragment_limits.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_yaml.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_dataset_limits.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_dataset_workers.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_user_dirs.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_capture_diagnostics.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_engine_logging.py "$reference/src/suricata" target/debug/suricata

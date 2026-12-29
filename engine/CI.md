@@ -58,6 +58,19 @@ number from this second comparison. Count every such omission and
 reject any index on the corresponding Rust records. Both stock
 surveys retain the full differences.
 
+### Lua dataset ownership
+
+Run check_dataset_workers.py with the two binary paths. Optionally
+append paths to saved datasets-lua-01 eve.json files from UTC surveys.
+A control omits the Lua claim and retains the one-alert-per-flow rule.
+Both serial controls must agree on every eligible packet and all alert
+fields after checking the flow ID against the corresponding flow.
+Single and one-worker AutoFP must choose the first packet in capture
+order for each of 43 keys. With two, four or eight workers any eligible
+flow can reach the shared add first. Require one winner per key and
+compare its complete alert to that packet in the serial control. The
+stock comparison still reports any difference in packet selection.
+
 ### CONNECT and PCAP rotation
 
 `check_pcap_history.py` replays the 13,675 original Ethernet packets
