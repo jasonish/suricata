@@ -1621,6 +1621,7 @@ pub(crate) fn deliver(flow: &mut Flow, reverse: bool, trigger: Trigger<'_>, rule
 }
 
 pub struct Segment<'a> {
+    pub firewall: Option<&'a crate::firewall::Firewall>,
     pub packet: &'a Packet<'a>,
     pub reverse: bool,
     pub wire: crate::decoder_events::Wire<'a>,
@@ -1667,7 +1668,7 @@ pub(crate) fn record_payload(flow: &mut Flow, packet: &Packet, reverse: bool, re
 
 pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
                rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink, alerts: &mut AlertQueue) -> io::Result<bool> {
-    let Segment { packet, reverse, wire, normalized } = segment;
+    let Segment { packet, reverse, wire, normalized, firewall } = segment;
     let flags = packet.header[13];
     // Once both halves are closed, further packets on this tuple
     // aren't added to the old stream. They remain eligible for packet
@@ -1676,10 +1677,13 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
     if flow.session.previous == Some("closed") && flow.tcp_state == "closed" {
         return Ok(false)
     }
+    let policy = if flow.raw.is_none() || flags & 2 != 0 {
+        firewall.map_or([false; 2], |fw| fw.streams.enabled(flow.ports[1]))
+    } else { [false; 2] };
     if flow.raw.is_none() {
         // Streaming output needs a byte queue, but does not keep raw
         // inspection enabled once both protocol probes are finished.
-        let disabled = !rules.has_stream(counts.ips);
+        let disabled = !rules.has_stream(counts.ips) && !policy.contains(&true);
         // Configuration and --disable-detection affect both sides
         // from the SYN. Rule groups disable inspection per direction
         // once the corresponding stream has been initialized.
@@ -1697,7 +1701,8 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
     let start = |flow: &Flow| {
         let mut raw = Box::new(Inspection::new(replay.budget, replay.inline, replay.chunk));
         if !flow.session.raw_disabled_at_start && !flow.session.disable_raw {
-            raw.raw_group = [false, true].map(|side| rules.raw_group(flow.ports[1], side, ips));
+            raw.raw_group = [false, true].map(|side|
+                policy[usize::from(side)] || rules.raw_group(flow.ports[1], side, ips));
         }
         raw
     };

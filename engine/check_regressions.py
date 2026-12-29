@@ -1225,6 +1225,32 @@ outputs:
                     yield (f"stream-size-{value.replace(' ', '-')}-{flag}-{size}-{mode}", opts,
                            "tcp.segment_from_pool", "tcp.segment_from_cache", "tcp.reassembly_memuse")
 
+    # Application policies with ordinary content also register a raw
+    # TCP group. Direction and server port still constrain registration.
+    for number, app, pcap in (
+            (283, "tls", "tls/tls-client-hello-frag-01/dump_mtu300.pcap"),
+            (284, "http1", "firewall/lte-matrix-data/http1.pcap")):
+        src = tests / "firewall" / f"ruletype-firewall-{number}-lte-mixed-proto-{app}-flow"
+        shutil.copyfile(tests / pcap, root / "test.pcap")
+        shutil.copyfile(src / "suricata.yaml", root / "test.yaml")
+        lines = (src / "firewall.rules").read_text().splitlines()
+        base = [line for line in lines if "sid:20" not in line]
+        extras = [line for line in lines if "sid:20" in line]
+        assert len(extras) == 4
+        for label, rules in (
+                ("full", extras), ("base", []), ("request", extras[:1]),
+                ("other-address", extras[1:2]), ("smtp", extras[2:3]), ("http2", extras[3:]),
+                ("other-port", [line.replace(" any (content:", " 8118 (content:") for line in extras]),
+                ("partial", [line.replace(" any (content:", " [80,443] (content:") for line in extras]),
+                ("reverse", ['accept:hook smtp:<response_data any any -> any any (content:"never"; sid:211;)']),
+                ("negated", [extras[0].replace("content:", "content:!")]),
+                ("response", ['accept:hook http1:<response_headers any any -> any any (content:"never"; sid:209;)'])):
+            (root / "test.rules").write_text("\n".join([*base, *rules]) + "\n")
+            yield (f"firewall-group-{app}-{label}", [
+                "-k", "none", "--no-random", "--init-errors-fatal", "--simulate-ips",
+                "--firewall-rules-exclusive", "test.rules"],
+                "tcp.segment_from_pool", "tcp.segment_from_cache", "tcp.reassembly_memuse")
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

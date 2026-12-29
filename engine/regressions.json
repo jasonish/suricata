@@ -841,6 +841,270 @@
       "links": "eecc08e126f14f5aa29919a0c84f4dd0e25a115852543ce75d6dcbfa8bbbba22",
       "order": "58afc34ceb42e87cb56c111dc932020bff6324d0cfcc474f96f25c24afcc4d85"
     },
+    "firewall-group-http1-base": {
+      "counters": "3350ced7bae9d48c46c834015412e0996147874f0d1ae91c8d1766a511103a43",
+      "counts": {
+        "alert": 2,
+        "drop": 16,
+        "flow": 1
+      },
+      "events": "5a393a1ccd73879331dab22706f1037a64edf1ec8408c4d57eb2baabfc0d5a3f",
+      "inputs": "65184359f16c978025e19d5ad04a4adcf7f58e9ff176711097c15ebb7c56bb04",
+      "links": "c7468155911bdcc5f0603b3fb08017128e1cc9d204d8d5362bae0435fd949139",
+      "order": "0d41c3f806d46359cb377c155295f3e591d05be708d6ccf8e090f593ec2bb848"
+    },
+    "firewall-group-http1-full": {
+      "counters": "c9e2dfc4fe094789c441a932e7b6d857d0956144b8d000fbd26597f70fcf4feb",
+      "counts": {
+        "alert": 2,
+        "drop": 16,
+        "flow": 1
+      },
+      "events": "5a393a1ccd73879331dab22706f1037a64edf1ec8408c4d57eb2baabfc0d5a3f",
+      "inputs": "4bb052c8b526d91399d538cc35fbffe2a4a587b7995506eba6663302ccbdaf74",
+      "links": "c7468155911bdcc5f0603b3fb08017128e1cc9d204d8d5362bae0435fd949139",
+      "order": "0d41c3f806d46359cb377c155295f3e591d05be708d6ccf8e090f593ec2bb848"
+    },
+    "firewall-group-http1-http2": {
+      "counters": "c9e2dfc4fe094789c441a932e7b6d857d0956144b8d000fbd26597f70fcf4feb",
+      "counts": {
+        "alert": 2,
+        "drop": 16,
+        "flow": 1
+      },
+      "events": "5a393a1ccd73879331dab22706f1037a64edf1ec8408c4d57eb2baabfc0d5a3f",
+      "inputs": "a2e0bc6b173022ab6e22fb097e87740deb0a16d6c18162c37d98b0633a42d566",
+      "links": "c7468155911bdcc5f0603b3fb08017128e1cc9d204d8d5362bae0435fd949139",
+      "order": "0d41c3f806d46359cb377c155295f3e591d05be708d6ccf8e090f593ec2bb848"
+    },
+    "firewall-group-http1-negated": {
+      "counters": "c9e2dfc4fe094789c441a932e7b6d857d0956144b8d000fbd26597f70fcf4feb",
+      "counts": {
+        "alert": 2,
+        "drop": 16,
+        "flow": 1
+      },
+      "events": "5a393a1ccd73879331dab22706f1037a64edf1ec8408c4d57eb2baabfc0d5a3f",
+      "inputs": "dc87a9bd31853955750c949e3ecde1304b31e13a619998cb3a04631854ace682",
+      "links": "c7468155911bdcc5f0603b3fb08017128e1cc9d204d8d5362bae0435fd949139",
+      "order": "0d41c3f806d46359cb377c155295f3e591d05be708d6ccf8e090f593ec2bb848"
+    },
+    "firewall-group-http1-other-address": {
+      "counters": "c9e2dfc4fe094789c441a932e7b6d857d0956144b8d000fbd26597f70fcf4feb",
+      "counts": {
+        "alert": 2,
+        "drop": 16,
+        "flow": 1
+      },
+      "events": "5a393a1ccd73879331dab22706f1037a64edf1ec8408c4d57eb2baabfc0d5a3f",
+      "inputs": "0a48048f88fa34ae5d23c75143eb7908e63a1068bd5c5df14a7d2b509deb8199",
+      "links": "c7468155911bdcc5f0603b3fb08017128e1cc9d204d8d5362bae0435fd949139",
+      "order": "0d41c3f806d46359cb377c155295f3e591d05be708d6ccf8e090f593ec2bb848"
+    },
+    "firewall-group-http1-other-port": {
+      "counters": "3350ced7bae9d48c46c834015412e0996147874f0d1ae91c8d1766a511103a43",
+      "counts": {
+        "alert": 2,
+        "drop": 16,
+        "flow": 1
+      },
+      "events": "5a393a1ccd73879331dab22706f1037a64edf1ec8408c4d57eb2baabfc0d5a3f",
+      "inputs": "b163902d0d24b35ea7641f4a4e1619cfd692faba4a147f87b951ef3d12551d86",
+      "links": "c7468155911bdcc5f0603b3fb08017128e1cc9d204d8d5362bae0435fd949139",
+      "order": "0d41c3f806d46359cb377c155295f3e591d05be708d6ccf8e090f593ec2bb848"
+    },
+    "firewall-group-http1-partial": {
+      "counters": "c9e2dfc4fe094789c441a932e7b6d857d0956144b8d000fbd26597f70fcf4feb",
+      "counts": {
+        "alert": 2,
+        "drop": 16,
+        "flow": 1
+      },
+      "events": "5a393a1ccd73879331dab22706f1037a64edf1ec8408c4d57eb2baabfc0d5a3f",
+      "inputs": "db9c840dc6736d8343d32edfc9849f310877acff28d64350bc26c9d2e63c9bc4",
+      "links": "c7468155911bdcc5f0603b3fb08017128e1cc9d204d8d5362bae0435fd949139",
+      "order": "0d41c3f806d46359cb377c155295f3e591d05be708d6ccf8e090f593ec2bb848"
+    },
+    "firewall-group-http1-request": {
+      "counters": "c9e2dfc4fe094789c441a932e7b6d857d0956144b8d000fbd26597f70fcf4feb",
+      "counts": {
+        "alert": 2,
+        "drop": 16,
+        "flow": 1
+      },
+      "events": "5a393a1ccd73879331dab22706f1037a64edf1ec8408c4d57eb2baabfc0d5a3f",
+      "inputs": "ecf556b6e1b3334849fb65b3c964ff48f354a64fafb296be551ed1bfccb4d2e4",
+      "links": "c7468155911bdcc5f0603b3fb08017128e1cc9d204d8d5362bae0435fd949139",
+      "order": "0d41c3f806d46359cb377c155295f3e591d05be708d6ccf8e090f593ec2bb848"
+    },
+    "firewall-group-http1-response": {
+      "counters": "3350ced7bae9d48c46c834015412e0996147874f0d1ae91c8d1766a511103a43",
+      "counts": {
+        "alert": 2,
+        "drop": 16,
+        "flow": 1
+      },
+      "events": "5a393a1ccd73879331dab22706f1037a64edf1ec8408c4d57eb2baabfc0d5a3f",
+      "inputs": "b4c6ef845461c2d940a81109dd7dfc51f3e95e559af6e94ef77bd368dbc6ab79",
+      "links": "c7468155911bdcc5f0603b3fb08017128e1cc9d204d8d5362bae0435fd949139",
+      "order": "0d41c3f806d46359cb377c155295f3e591d05be708d6ccf8e090f593ec2bb848"
+    },
+    "firewall-group-http1-reverse": {
+      "counters": "3350ced7bae9d48c46c834015412e0996147874f0d1ae91c8d1766a511103a43",
+      "counts": {
+        "alert": 2,
+        "drop": 16,
+        "flow": 1
+      },
+      "events": "5a393a1ccd73879331dab22706f1037a64edf1ec8408c4d57eb2baabfc0d5a3f",
+      "inputs": "aebd3c507ad06181d02435d4f51a53d6f3ee88dcf005c5aa2d27f7f20ce3d744",
+      "links": "c7468155911bdcc5f0603b3fb08017128e1cc9d204d8d5362bae0435fd949139",
+      "order": "0d41c3f806d46359cb377c155295f3e591d05be708d6ccf8e090f593ec2bb848"
+    },
+    "firewall-group-http1-smtp": {
+      "counters": "c9e2dfc4fe094789c441a932e7b6d857d0956144b8d000fbd26597f70fcf4feb",
+      "counts": {
+        "alert": 2,
+        "drop": 16,
+        "flow": 1
+      },
+      "events": "5a393a1ccd73879331dab22706f1037a64edf1ec8408c4d57eb2baabfc0d5a3f",
+      "inputs": "a36988030e92bf92812fe3d968df09148ab7926dfad14d60ae37ba8f2ab3587a",
+      "links": "c7468155911bdcc5f0603b3fb08017128e1cc9d204d8d5362bae0435fd949139",
+      "order": "0d41c3f806d46359cb377c155295f3e591d05be708d6ccf8e090f593ec2bb848"
+    },
+    "firewall-group-tls-base": {
+      "counters": "09aa08dd632d1ec028cca1cf4419a06563e7a148de5e771e6c93fd64945bf3d1",
+      "counts": {
+        "alert": 2,
+        "drop": 41,
+        "flow": 1
+      },
+      "events": "f24c332bb2d6b52b773a385aff1e8c0e6a4190ac781172a67f7624f8d6c8ac2b",
+      "inputs": "7f405ec4ab7065621982418d7cb3e80b876884acb19c40c248df41ef3d4578ad",
+      "links": "a0cb2ce95715c4c0b7f9b8b8ba743849e519e8d28e03bdb9b23866fd3259ab3e",
+      "order": "10df9669ae33e32ca92cba961a9755e1373675896856c2e254f65e027bb7f5df"
+    },
+    "firewall-group-tls-full": {
+      "counters": "e955692c68ef5c0eaa0cb159f809d3b19398e907345bce530d0d6694bb7bf66f",
+      "counts": {
+        "alert": 2,
+        "drop": 41,
+        "flow": 1
+      },
+      "events": "f24c332bb2d6b52b773a385aff1e8c0e6a4190ac781172a67f7624f8d6c8ac2b",
+      "inputs": "b2e96e39d2072ca64e87dea18ad47af9fb2e3df8e3836cab359681012092df4f",
+      "links": "a0cb2ce95715c4c0b7f9b8b8ba743849e519e8d28e03bdb9b23866fd3259ab3e",
+      "order": "10df9669ae33e32ca92cba961a9755e1373675896856c2e254f65e027bb7f5df"
+    },
+    "firewall-group-tls-http2": {
+      "counters": "e955692c68ef5c0eaa0cb159f809d3b19398e907345bce530d0d6694bb7bf66f",
+      "counts": {
+        "alert": 2,
+        "drop": 41,
+        "flow": 1
+      },
+      "events": "f24c332bb2d6b52b773a385aff1e8c0e6a4190ac781172a67f7624f8d6c8ac2b",
+      "inputs": "ddd7e51eb881bb2f4646cfe001dde3190dba98a0b448bc62a1bd737d0771a602",
+      "links": "a0cb2ce95715c4c0b7f9b8b8ba743849e519e8d28e03bdb9b23866fd3259ab3e",
+      "order": "10df9669ae33e32ca92cba961a9755e1373675896856c2e254f65e027bb7f5df"
+    },
+    "firewall-group-tls-negated": {
+      "counters": "e955692c68ef5c0eaa0cb159f809d3b19398e907345bce530d0d6694bb7bf66f",
+      "counts": {
+        "alert": 2,
+        "drop": 41,
+        "flow": 1
+      },
+      "events": "f24c332bb2d6b52b773a385aff1e8c0e6a4190ac781172a67f7624f8d6c8ac2b",
+      "inputs": "8a12b3ff648ea27219192d4c4b9feeefc983e134e84dbfc016c04760f07fc85e",
+      "links": "a0cb2ce95715c4c0b7f9b8b8ba743849e519e8d28e03bdb9b23866fd3259ab3e",
+      "order": "10df9669ae33e32ca92cba961a9755e1373675896856c2e254f65e027bb7f5df"
+    },
+    "firewall-group-tls-other-address": {
+      "counters": "e955692c68ef5c0eaa0cb159f809d3b19398e907345bce530d0d6694bb7bf66f",
+      "counts": {
+        "alert": 2,
+        "drop": 41,
+        "flow": 1
+      },
+      "events": "f24c332bb2d6b52b773a385aff1e8c0e6a4190ac781172a67f7624f8d6c8ac2b",
+      "inputs": "2b8214f7ba539e3b79cf6f80192b68a2aa3192f2e9148c73c796670937dadfe0",
+      "links": "a0cb2ce95715c4c0b7f9b8b8ba743849e519e8d28e03bdb9b23866fd3259ab3e",
+      "order": "10df9669ae33e32ca92cba961a9755e1373675896856c2e254f65e027bb7f5df"
+    },
+    "firewall-group-tls-other-port": {
+      "counters": "09aa08dd632d1ec028cca1cf4419a06563e7a148de5e771e6c93fd64945bf3d1",
+      "counts": {
+        "alert": 2,
+        "drop": 41,
+        "flow": 1
+      },
+      "events": "f24c332bb2d6b52b773a385aff1e8c0e6a4190ac781172a67f7624f8d6c8ac2b",
+      "inputs": "e4effd538202b26f22cc6b5b5d98254bfa1adbdedcde44c85305a031e45900fd",
+      "links": "a0cb2ce95715c4c0b7f9b8b8ba743849e519e8d28e03bdb9b23866fd3259ab3e",
+      "order": "10df9669ae33e32ca92cba961a9755e1373675896856c2e254f65e027bb7f5df"
+    },
+    "firewall-group-tls-partial": {
+      "counters": "e955692c68ef5c0eaa0cb159f809d3b19398e907345bce530d0d6694bb7bf66f",
+      "counts": {
+        "alert": 2,
+        "drop": 41,
+        "flow": 1
+      },
+      "events": "f24c332bb2d6b52b773a385aff1e8c0e6a4190ac781172a67f7624f8d6c8ac2b",
+      "inputs": "3b7e444889c44037f07e3c8511d73ba6491f0858424d5eb0d1ec3513f3c1b9f5",
+      "links": "a0cb2ce95715c4c0b7f9b8b8ba743849e519e8d28e03bdb9b23866fd3259ab3e",
+      "order": "10df9669ae33e32ca92cba961a9755e1373675896856c2e254f65e027bb7f5df"
+    },
+    "firewall-group-tls-request": {
+      "counters": "e955692c68ef5c0eaa0cb159f809d3b19398e907345bce530d0d6694bb7bf66f",
+      "counts": {
+        "alert": 2,
+        "drop": 41,
+        "flow": 1
+      },
+      "events": "f24c332bb2d6b52b773a385aff1e8c0e6a4190ac781172a67f7624f8d6c8ac2b",
+      "inputs": "d78271c1c597817e21db9141f38069628527c0f0f77b94ccae5e7668e1db413b",
+      "links": "a0cb2ce95715c4c0b7f9b8b8ba743849e519e8d28e03bdb9b23866fd3259ab3e",
+      "order": "10df9669ae33e32ca92cba961a9755e1373675896856c2e254f65e027bb7f5df"
+    },
+    "firewall-group-tls-response": {
+      "counters": "09aa08dd632d1ec028cca1cf4419a06563e7a148de5e771e6c93fd64945bf3d1",
+      "counts": {
+        "alert": 2,
+        "drop": 41,
+        "flow": 1
+      },
+      "events": "f24c332bb2d6b52b773a385aff1e8c0e6a4190ac781172a67f7624f8d6c8ac2b",
+      "inputs": "680960bf118f80e0b5be6d438553d2e7ca2ffa8ceef4ba5cf6aa8b9916455c18",
+      "links": "a0cb2ce95715c4c0b7f9b8b8ba743849e519e8d28e03bdb9b23866fd3259ab3e",
+      "order": "10df9669ae33e32ca92cba961a9755e1373675896856c2e254f65e027bb7f5df"
+    },
+    "firewall-group-tls-reverse": {
+      "counters": "09aa08dd632d1ec028cca1cf4419a06563e7a148de5e771e6c93fd64945bf3d1",
+      "counts": {
+        "alert": 2,
+        "drop": 41,
+        "flow": 1
+      },
+      "events": "f24c332bb2d6b52b773a385aff1e8c0e6a4190ac781172a67f7624f8d6c8ac2b",
+      "inputs": "d5532ed127922566d5edd00f69b95f45a9afd3e8522aef1373c76700a584479b",
+      "links": "a0cb2ce95715c4c0b7f9b8b8ba743849e519e8d28e03bdb9b23866fd3259ab3e",
+      "order": "10df9669ae33e32ca92cba961a9755e1373675896856c2e254f65e027bb7f5df"
+    },
+    "firewall-group-tls-smtp": {
+      "counters": "e955692c68ef5c0eaa0cb159f809d3b19398e907345bce530d0d6694bb7bf66f",
+      "counts": {
+        "alert": 2,
+        "drop": 41,
+        "flow": 1
+      },
+      "events": "f24c332bb2d6b52b773a385aff1e8c0e6a4190ac781172a67f7624f8d6c8ac2b",
+      "inputs": "e31a2225b39ebc797d4c694e88d95414cd144e23e18d1244a5faca55f08140a1",
+      "links": "a0cb2ce95715c4c0b7f9b8b8ba743849e519e8d28e03bdb9b23866fd3259ab3e",
+      "order": "10df9669ae33e32ca92cba961a9755e1373675896856c2e254f65e027bb7f5df"
+    },
     "flow-eviction-clock-2": {
       "counters": "7afca36c27538b9fbf158e4cf4351354af40963576b249438e5f641a45b0e38d",
       "counts": {

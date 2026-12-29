@@ -19,7 +19,7 @@ pub(crate) use catalog::Catalog;
 pub(crate) mod dataset;
 pub(crate) mod analysis;
 mod groups;
-pub(crate) use groups::startup as report_groups;
+pub(crate) use groups::{startup as report_groups, FirewallStreams};
 mod prefilter;
 mod payload;
 mod plugin;

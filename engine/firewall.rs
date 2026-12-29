@@ -455,6 +455,7 @@ pub struct Firewall {
     h2_order: Vec<usize>,
     missing_hooks: [Vec<usize>; 2],
     pub(crate) imap_groups: [bool; 2],
+    pub(crate) streams: crate::rules::FirewallStreams,
     packet: Policy,
     defaults: BTreeMap<String, Policy>,
     app_alert: Rule,
@@ -1121,9 +1122,11 @@ impl Firewall {
         // directional packet group. The packet default then applies.
         let mut missing_hooks: [Vec<usize>; 2] = Default::default();
         let mut imap_groups = [false; 2];
+        let mut streams = crate::rules::FirewallStreams::default();
         for (id, entry) in entries.iter().enumerate() {
-            if let Hook::App { protocol: Protocol::Imap, dir, .. } = entry.hook {
-                imap_groups[dir] = true;
+            if let Hook::App { protocol, dir, .. } = entry.hook {
+                if protocol == Protocol::Imap { imap_groups[dir] = true; }
+                streams.add(&entry.rule, dir);
             }
             if let Hook::App { prior: true, protocol, dir, index } = entry.hook {
                 if protocol.names(dir)[..index].contains(&"unknown") {
@@ -1145,7 +1148,7 @@ impl Firewall {
         }).collect();
         h2_order.sort_unstable();
         let h2_order = h2_order.into_iter().map(|(_, _, id)| id).collect();
-        Ok(Self { after_detection, has_pre_flow, pre_stream, entries, h2_order, missing_hooks, imap_groups, packet, defaults, packet_alert: default_rule("packet", 2201000)?,
+        Ok(Self { after_detection, has_pre_flow, pre_stream, entries, h2_order, missing_hooks, imap_groups, streams, packet, defaults, packet_alert: default_rule("packet", 2201000)?,
             app_alert: default_rule("app", 2201001)? })
     }
 

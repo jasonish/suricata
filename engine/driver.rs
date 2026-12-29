@@ -3639,7 +3639,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             flow.session.acknowledges_response(&packet, *reverse, flow.syn_ack) {
                         crate::http::release_fast_open(flow, &packet);
                     }
-                    let segment = crate::stream::Segment { packet: &packet, reverse: *reverse, wire, normalized: normalized.is_some() };
+                    let segment = crate::stream::Segment { packet: &packet, reverse: *reverse, wire,
+                        firewall, normalized: normalized.is_some() };
                     // HTTP frame loggers run before detection emits a raw
                     // alert on the same packet. Preserve the borrowed frame.
                     let final_ack = flow.state() == "closed" && packet.header[13] & 0x17 == 0x10;

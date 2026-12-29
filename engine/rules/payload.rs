@@ -20,7 +20,7 @@ pub(super) struct Payload {
     pattern: Pattern,
 }
 
-fn payload(condition: &Condition) -> bool {
+pub(super) fn payload(condition: &Condition) -> bool {
     matches!(condition, Condition::Content(Content { buffer: Buffer::Payload, .. }))
 }
 

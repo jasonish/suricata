@@ -126,6 +126,12 @@ impl Coverage {
         if let Self::Ports(ports) = self { ports.include(endpoint); }
     }
 
+    fn include_rule(&mut self, rule: &Rule, reverse: bool) {
+        let (src, dst, both) = rule.header.endpoints();
+        if reverse || both { self.include(src); }
+        if !reverse || both { self.include(dst); }
+    }
+
     fn contains(&self, port: u16) -> bool {
         match self {
             Self::Empty => false,
@@ -133,6 +139,45 @@ impl Coverage {
             Self::Ports(mask) => mask.contains(port),
         }
     }
+}
+
+// Application policy rules participate in TCP group selection even
+// though the firewall evaluates them separately from detection rules.
+#[derive(Default)]
+pub(crate) struct FirewallStreams([Coverage; 2]);
+
+impl FirewallStreams {
+    pub(crate) fn add(&mut self, rule: &Rule, dir: usize) {
+        if rule.header.stream == Some(false) || !rule.transport_inspection(Protocol::Tcp) ||
+                !rule.group_direction(dir != 0) { return }
+        if !rule.frame_rule && rule.conditions.iter().any(super::payload::payload) {
+            self.0[dir].include_rule(rule, dir != 0);
+        }
+    }
+
+    pub(crate) fn enabled(&self, port: u16) -> [bool; 2] {
+        self.0.each_ref().map(|side| side.contains(port))
+    }
+}
+
+#[test]
+fn policy_streams_use_the_hook_direction_and_server_ports() {
+    let mut raw = FirewallStreams::default();
+    for text in [
+        r#"alert http any any -> any any (http.uri; content:"/"; sid:1;)"#,
+        r#"alert udp any any -> any any (content:"a"; sid:2;)"#,
+        r#"alert tcp any any -> any any (flow:no_stream; content:"a"; sid:3;)"#,
+    ] {
+        raw.add(&Rule::parse(text).unwrap(), 0);
+    }
+    assert_eq!(raw.enabled(80), [false, false]);
+    let request = Rule::parse(r#"alert tcp any any -> any [80,443] (content:"a"; sid:4;)"#).unwrap();
+    let response = Rule::parse(r#"alert tcp any 80 -> any any (content:"b"; sid:5;)"#).unwrap();
+    raw.add(&request, 0);
+    raw.add(&response, 1);
+    assert_eq!(raw.enabled(80), [true, true]);
+    assert_eq!(raw.enabled(443), [true, false]);
+    assert_eq!(raw.enabled(81), [false, false]);
 }
 
 #[derive(Default)]
@@ -147,13 +192,9 @@ impl TransportGroups {
         let tcp = rule.transport_inspection(Protocol::Tcp);
         let udp = rule.transport_inspection(Protocol::Udp);
         if !tcp && !udp { return }
-        let (src, dst, both) = rule.header.endpoints();
         for (dir, reverse) in [false, true].into_iter().enumerate() {
             if !rule.group_direction(reverse) { continue }
-            let include = |ports: &mut Coverage| {
-                if reverse || both { ports.include(src); }
-                if !reverse || both { ports.include(dst); }
-            };
+            let include = |ports: &mut Coverage| ports.include_rule(rule, reverse);
             if udp { include(&mut self.udp[dir]); }
             if !tcp { continue }
             include(&mut self.tcp[dir]);
