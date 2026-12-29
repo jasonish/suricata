@@ -1076,8 +1076,8 @@ impl State {
                     // A negated stream pattern can run again on DATA
                     // after HEADERS. Another stream sharing the same
                     // connection cannot reopen this transaction.
-                    if rule.negated_payload() && !payload_updated { continue }
-                    if rule.payload_prefilter() && (!payload_updated || !rule.group_direction(dir == 1) ||
+                    if rule.transaction_payload() && !payload_updated { continue }
+                    if rule.payload_prefilter() && (!rule.group_direction(dir == 1) ||
                             !payload_ready || tx.stream == 0 && tx.origin != dir) { continue }
                     if rule.h2_event() && (tx.stream == 0 && tx.origin != dir ||
                             delivery.is_some_and(|d| !d.can_start && !d.end_ack)) { continue }

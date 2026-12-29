@@ -14,8 +14,8 @@ enum Pattern {
 #[derive(Default)]
 pub(super) struct Payload {
     tests: Box<[Content]>,
-    // HTTP/1 applies payload tests to the request or response frame.
-    // Keep their position in its cursor chain for generic HTTP rules.
+    // Keep the raw tests in the HTTP/1 cursor chain. Generic HTTP
+    // signatures also need the same list when dispatched to HTTP/2.
     shared_http: bool,
     pattern: Pattern,
 }
@@ -44,7 +44,7 @@ impl Rule {
                 !self.conditions.iter().any(payload) { return positions }
         let split = self.header.http_version == Some(2) ||
             self.conditions.iter().any(transaction_field);
-        self.payload.shared_http = self.header.http && self.header.http_version.is_none() &&
+        self.payload.shared_http = self.header.http && self.header.http_version != Some(2) &&
             self.conditions.iter().any(|c| matches!(c,
                 Condition::Content(Content { buffer: Buffer::Http(_), .. }) |
                 Condition::BufferSize(..) | Condition::HttpAbsent(_)));

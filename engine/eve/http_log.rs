@@ -295,7 +295,7 @@ impl<W: std::io::Write, H: crate::observe::Enrich> super::Writer<W, H> {
         if !self.plain_signature(rule) || self.http_log.body || self.http_log.printable ||
                 self.http_log.alert_xff.is_some() || item.file || item.frame.is_some() ||
                 rule.action != Action::Alert || rule.http_frame() || rule.has_application_context() ||
-                protocol_metadata(item) {
+                flow.protocol_switching || protocol_metadata(item) {
             return Ok(false)
         }
         let client = super::format_ip(flow.src, self.compress_ipv6);

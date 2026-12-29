@@ -868,7 +868,8 @@ impl AlertQueue {
         Ok(())
     }
 
-    pub fn emit_http(&mut self, flow: &Flow, state: &crate::http::State, files: Option<(usize, &[Vec<u32>; 2])>,
+    pub fn emit_http(&mut self, flow: &Flow, state: &crate::http::State,
+                     upgrade: Option<crate::stream::Trigger<'_>>, files: Option<(usize, &[Vec<u32>; 2])>,
                      rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
         self.limit -= self.items.len();
         for item in self.items.drain(..) {
@@ -876,9 +877,12 @@ impl AlertQueue {
                 let tx = state.transaction(id).ok_or_else(|| io::Error::other("missing HTTP alert transaction"))?;
                 let file_sids = files.filter(|(txid, _)| *txid == id)
                     .map_or(&[][..], |(_, sids)| sids[usize::from(reverse)].as_slice());
-                output.http(crate::http::Event { frame: None, flow, tx, id, reverse, rule: Some(&rules[item.rank]),
-                    number: None, part: None, file: false, file_expired: state.file_expired(id, None),
-                    file_sids, stored: None, whole: state.whole(id), payload: None, wire: None })?;
+                let rule = &rules[item.rank];
+                let trigger = upgrade.filter(|_| reverse && rule.transaction_payload());
+                output.http(crate::http::Event { frame: None, flow, tx, id, reverse, rule: Some(rule),
+                    number: trigger.map(|t| t.number), part: None, file: false, file_expired: state.file_expired(id, None),
+                    file_sids, stored: None, whole: state.whole(id), payload: trigger.map(|t| t.payload),
+                    wire: trigger.and_then(|t| t.wire) })?;
             }
         }
         Ok(())

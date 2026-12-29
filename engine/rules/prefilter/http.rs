@@ -87,7 +87,7 @@ impl Index {
             let bit = 1u64 << (rank % 64);
             if h.http && h.http_version != Some(2) && rule.inspection_width(false).is_none() {
                 always[0][rank / 64] |= bit;
-                if h.paired || rule.http_ready() >= 4 {
+                if h.paired || rule.transaction_payload() || rule.http_ready() >= 4 {
                     after_headers[rank / 64] |= bit;
                 }
             }

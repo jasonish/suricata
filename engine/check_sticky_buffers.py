@@ -80,6 +80,19 @@ HTTP2_CASES = (
     "http2-keywords", "http2-multi-headers",
     "detect-bidir-http2-filedata-directions", "http2-long-frame",
 )
+HTTP1_CASES = (
+    "websocket/basic_websockets.pcap",
+    "http-connect/http-connect-simple/input.pcap",
+    "http-connect/http-connect-fragmented/input.pcap",
+    "http-connect/http-connect-tls/input.pcap",
+    "alert-distance-within-1/input.pcap",
+    "http1-connect-second-9201/input.pcap",
+    "http-close-headers/input.pcap",
+)
+HTTP_TARGET = [
+    "", "flow:established;", "flow:only_stream;", 'content:"CONNECT";',
+    'content:"GET";', 'content:"HTTP/1";', 'content:!"ZZPROBE";',
+]
 MIDSTREAM = ("--set", "stream.midstream=true")
 MAIL_CASES = [
     "smtp-bdat-multichunk-inspection", "smtp-bdat-multichunk-next-mail",
@@ -244,6 +257,23 @@ def combinations():
                 yield proto, field, case, "payload", PAYLOAD, ()
         for field in ("http.uri", "http.stat_code"):
             yield "http", field, case, "patterns", PATTERNS, ()
+    for proto in ("http", "http2"):
+        case = "http2-keywords2/input.pcap"
+        for field in HTTP_FIELDS:
+            yield proto, field, case, "payload", PAYLOAD, MIDSTREAM
+        for field in ("http.uri", "http.stat_code"):
+            yield proto, field, case, "patterns", PATTERNS, MIDSTREAM
+    for field in ("http.uri", "http.method", "http.request_header"):
+        yield "http", field, "http-request-line/input.pcap", "payload", PAYLOAD, MIDSTREAM
+    for case in HTTP1_CASES:
+        for field in HTTP_FIELDS:
+            yield "http", field, case, "payload", PAYLOAD, ()
+        if case.startswith("http-connect/"):
+            for field in ("http.uri", "http.uri.raw"):
+                yield "http", field, case, "target", HTTP_TARGET, ()
+        if case.startswith(("http-close-", "http1-connect-", "alert-distance-")):
+            for field in ("http.uri", "http.stat_code", "http.response_header"):
+                yield "http", field, case, "patterns", PATTERNS, ()
     for directory in MAIL_CASES:
         yield "smtp", "email.subject", f"{directory}/input.pcap", "mail", MAIL, ()
 
@@ -300,6 +330,8 @@ def check(reference, native):
                 # inspector. Keep those alerts in the negative control.
                 empty = ((kind == "oversized" and proto != "http2") or
                          case in ("tls/tls-random/input.pcap", "quic-v2-ja3/input.pcap") or
+                         # A CONNECT target is available only as a raw URI.
+                         (case == "http-connect/http-connect-tls/input.pcap" and field == "http.uri") or
                          (kind == "pkt_data" and proto == "smb" and not inline))
                 assert (rows == 0) == empty, label
                 pairs += 1

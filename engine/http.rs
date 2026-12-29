@@ -132,7 +132,7 @@ impl Buffer {
             (Self::Method, false) => tx.method(),
             (Self::Host, false) => tx.host(),
             (Self::HostRaw, false) => tx.raw_host(),
-            (Self::Uri, false) => tx.uri().or_else(|| tx.raw_uri()),
+            (Self::Uri, false) => tx.uri(),
             (Self::RawUri, false) => tx.raw_uri(),
             (Self::UserAgent, false) => tx.request_header(b"user-agent"),
             (Self::Cookie, false) => tx.request_header(b"cookie"),
@@ -592,6 +592,7 @@ impl Digests {
 
 enum Delivery<'a> {
     Packet(crate::stream::Trigger<'a>, bool),
+    Upgrade(crate::stream::Trigger<'a>),
     RequestEof,
     ResponseEof,
 }
@@ -1223,9 +1224,10 @@ impl State {
                counts: &mut Stats, output: &mut impl Sink, queue: Option<&mut AlertQueue>, hosts: &mut crate::hostbits::Table) -> io::Result<()> {
         let (trigger, reverse) = match delivery {
             Delivery::Packet(trigger, reverse) => (Some(trigger), reverse),
-            Delivery::RequestEof => (None, flow.packets[0] == 0),
+            Delivery::RequestEof | Delivery::Upgrade(_) => (None, flow.packets[0] == 0),
             Delivery::ResponseEof => (None, true),
         };
+        let upgrade = if let Delivery::Upgrade(t) = delivery { Some(t) } else { None };
         let packet = trigger.map(|t| (t.number, reverse, t.payload));
         // A final packet from the peer can still advance inspection
         // after both FINs, without feeding the closed parser again.
@@ -1441,7 +1443,7 @@ impl State {
                 // before the response packet runs detection and files.
                 if dir == 1 && deferred && !self.inline && !reverse &&
                         id < self.logged && self.next_file <= id && !queue.http_anomalies.is_empty() {
-                    queue.emit_http(flow, self, Some((id, &file_sids)), rules.rules, output)?;
+                    queue.emit_http(flow, self, upgrade, Some((id, &file_sids)), rules.rules, output)?;
                     for (txid, side, name) in queue.http_anomalies.drain(..) {
                         output.anomaly(flow, number, side, "http", name, txid)?;
                     }
@@ -1601,7 +1603,27 @@ impl State {
                             self.inline && !tx.body(reverse).is_empty()
                         } else { start.is_some() }) ||
                         magic_ready);
-                    let ready = match rule.http_hook() {
+                    // Raw inspection in IPS needs the actual data packet.
+                    // On a 101 response, the line has already passed the
+                    // negated stream prefilter on the synthetic packet.
+                    let raw = rule.transaction_payload();
+                    if raw && self.inline && flow.protocol_switching &&
+                            (!reverse || upgrade.is_none() || rule.negated_payload() && rule.http_ready() < 3) {
+                        continue
+                    }
+                    // An empty ACK cannot start raw inspection. A stream
+                    // pattern from an earlier line can still be waiting
+                    // for the header block to close on this packet.
+                    if raw && self.inline && packet.is_some_and(|p| p.2.is_empty()) &&
+                            (line || !(rule.payload_prefilter() || rule.negated_payload())) {
+                        continue
+                    }
+                    // HTP can publish a line or headers before the raw TCP
+                    // chunk becomes available. Non-prefiltered checks keep
+                    // their transaction open until a later delivery.
+                    let retry = raw && after_headers && advanced && rule.http_ready() < 4 &&
+                        !rule.negated_payload();
+                    let ready = retry || match rule.http_hook() {
                         Some(1 | 2) => line,
                         Some(3) => headers || self.inline && advanced && progress == 2,
                         // Reaching stream depth triggers the remaining
@@ -1672,7 +1694,8 @@ impl State {
                         if !hosts.evaluate_ips(&rule.hosts, src, dst, flow.end.timestamp_micros()) { continue }
                         // A split trailer exposes the combined header block
                         // again, but the last file bytes were already tested.
-                        if !rule.tx_required.is_empty() || streaming || interim || early_header || event_ready || rule.header.paired ||
+                        if !rule.tx_required.is_empty() || (raw && !rule.payload_prefilter()) ||
+                                streaming || interim || early_header || event_ready || rule.header.paired ||
                                 (in_trailer && !rule.http_trailer()) {
                             let count = uploads.as_ref().map_or(0, |(p, _)| p.len());
                             self.matched.insert(key, RuleMatch::Complete(count));
@@ -1745,7 +1768,7 @@ impl State {
             if deferred && (self.logged <= id || self.next_file <= id ||
                     self.next_upload <= id && (multipart || tx.request_length() > 0) ||
                     !queue.http_anomalies.is_empty() || file_sids.iter().any(|s| !s.is_empty())) {
-                queue.emit_http(flow, self, Some((id, &file_sids)), rules.rules, output)?;
+                queue.emit_http(flow, self, upgrade, Some((id, &file_sids)), rules.rules, output)?;
             }
             if event_only {
                 if deferred {
@@ -1896,7 +1919,7 @@ impl State {
             if failed { self.parser.release_file(id, true); }
             if release_upload { self.parser.release_file(id, false); }
         }
-        if deferred { queue.emit_http(flow, self, None, rules.rules, output)?; }
+        if deferred { queue.emit_http(flow, self, upgrade, None, rules.rules, output)?; }
         if packet.is_some() && self.updates.packet(usize::from(reverse), self.parsed.take()).cleanup {
             self.cleanup = self.logged;
         }
@@ -2286,7 +2309,11 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             // Keep the synthetic packet context for every handoff,
             // including a WebSocket response with an outstanding request.
             if connected && !final_connect { state.deliver_frames(flow, 0, None, rules, counts, output)?; }
-            state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
+            let delivery = if replay.inline && reverse && !packet.payload.is_empty() &&
+                    (websocket.is_some() || upgraded.is_some()) {
+                Delivery::Upgrade(wire.trigger(packet.payload))
+            } else { Delivery::RequestEof };
+            state.inspect(flow, delivery, rules, counts, output, None, hosts)?;
             if state.frames.is_some() {
                 if connected && !final_connect {
                     if trace_connect {

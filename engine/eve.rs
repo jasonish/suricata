@@ -3159,17 +3159,19 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             http_progress(&mut event, tx);
             // The parser handoff flushes HTTP/1 inspection at the end of
             // response headers, before the new protocol consumes data.
-            if number.is_none() {
+            if number.is_none() || flow.protocol_switching {
                 let next = if crate::http::h2c(tx) {
                     Some("http2")
                 } else if flow.protocol_switching && crate::http::websocket_upgrade(tx) {
                     Some("websocket")
                 } else { None };
                 if let Some(protocol) = next {
-                    event["pkt_src"] = json!("stream (detect/log)");
+                    if number.is_none() {
+                        event["pkt_src"] = json!("stream (detect/log)");
+                        event.as_object_mut().unwrap().remove("pcap_cnt");
+                    }
                     event["tc_progress"] = json!("response_headers");
                     event["app_proto_expected"] = json!(protocol);
-                    event.as_object_mut().unwrap().remove("pcap_cnt");
                 }
             }
         }

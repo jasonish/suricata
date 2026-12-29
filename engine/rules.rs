@@ -3550,6 +3550,7 @@ impl Rule {
         let mut individual = false;
         for condition in &self.conditions {
             match condition {
+                Condition::Content(Content { buffer: Buffer::Payload, .. }) => continue,
                 Condition::HttpAbsent(_) |
                 Condition::Content(Content { negative: true, .. } | Content { or_absent: true, .. }) |
                 Condition::Content(Content { buffer: Buffer::Http(Names | Headers | RawHeaders), .. }) |
@@ -5155,6 +5156,17 @@ impl Rule {
             Condition::Content(content) => {
                 if matches!(content.buffer, Buffer::Payload) {
                     if self.header.stream != Some(false) && !content.rawbytes {
+                        if self.transaction_payload() {
+                            let dir = usize::from(reverse);
+                            if flow.session.disable_raw { return false }
+                            if let Some(raw) = &flow.raw {
+                                let data = raw.transaction_data(dir);
+                                return (flow.protocol_switching || raw.transaction_ready(dir)) &&
+                                    !data.is_empty() && content.matches_with_bytes(data, values)
+                            }
+                            // A final raw inspection can precede HTP at EOF.
+                            return self.transaction_data_matches(flow, dir)
+                        }
                         if let Some(frame) = tx.frame(reverse) { return content.matches_frame(frame, values) }
                     }
                     return payload.is_some_and(|data| content.matches_with_bytes(data, values));
