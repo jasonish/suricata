@@ -2664,7 +2664,7 @@ impl Rule {
             if rule.inspection_width(true).is_some() {
                 rule.packet_hook = None;
             } else {
-                ensure!(rule.hosts.is_empty() && rule.header.protocols.is_empty() && !rule.bypass &&
+                ensure!(rule.header.protocols.is_empty() && !rule.bypass &&
                     rule.conditions.iter().all(|c| c.requires_packet() || matches!(c,
                         Condition::Established(_) | Condition::Reverse(_) |
                         Condition::Content(Content { buffer: Buffer::Payload | Buffer::IpHeader(_) |

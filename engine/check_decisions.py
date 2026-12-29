@@ -190,6 +190,32 @@ def packet_rules(transport):
                     f"alert {transport} any any -> any any (dsize:>0; sid:2;)"]
     if transport != "tcp":
         return
+    # The normal packet pass can read or update the same state used
+    # by earlier hooks. Only the pre-stream hook has a flow.
+    host_bits = (
+        ("ttl:>0; hostbits:set,foo;", "hostbits:isset,foo;"),
+        ("dsize:>0; hostbits:toggle,foo;", "hostbits:isset,foo;"),
+        ("ttl:>0; hostbits:isnotset,foo; hostbits:set,foo; noalert;", "hostbits:isset,foo;"),
+        ("dsize:>0; xbits:set,foo,track ip_pair;", "xbits:isset,foo,track ip_pair;"),
+        ("ttl:>0; xbits:toggle,foo,track ip_dst; noalert;", "xbits:isset,foo,track ip_src;"),
+        ("flow:to_server; hostbits:set,foo; noalert;", "hostbits:isset,foo;"),
+        ("ttl:>0; hostbits:isnotset,foo;", "hostbits:set,foo;"),
+    )
+    flow_vars = (
+        ("dsize:>0; flowbits:set,foo;", "flowbits:isset,foo;"),
+        ("dsize:>0; flowint:it,+,1;", "flowint:it,>,0;"),
+        ("ttl:>0; flowint:it,+,1; noalert;", "flowint:it,>,1;"),
+        ("ttl:>0; flowbits:isnotset,foo; flowbits:set,foo;", "flowbits:isset,foo;"),
+        ("dsize:>0; flowbits:isnotset,foo;", "flowbits:set,foo;"),
+        ("ttl:>0; flowint:it,>,1;", "flowint:it,+,1;"),
+    )
+    for header in ("tcp:pre_stream", "tcp:pre_flow", "tcp:all", "tcp"):
+        checks = host_bits if header == "tcp:pre_flow" else host_bits + flow_vars
+        for action in ("alert", "drop:flow", "pass:packet"):
+            for i, (options, follow) in enumerate(checks):
+                yield f"state-{header}-{action}-{i}", [
+                    f"{action} {header} any any -> any any ({options} sid:1;)",
+                    f"alert tcp any any -> any any (ttl:>0; {follow} sid:2;)"]
     pairs = (("alert", "alert"), ("alert", "pass"), ("alert", "pass:flow"),
              ("alert", "drop"), ("alert", "drop:flow"), ("alert", "reject"),
              ("pass", "alert"), ("pass:flow", "alert"), ("drop", "alert"),
@@ -234,7 +260,7 @@ def packet_hooks(root, reference, rust):
     cases = len(jobs)
     with ThreadPoolExecutor(max_workers=3) as pool:
         records = sum(pool.map(compare, jobs))
-    assert (cases, records) == (1502, 10162), (cases, records)
+    assert (cases, records) == (1778, 12486), (cases, records)
     print(f"Matched {cases} packet decisions, {records} ordered records and detection and IPS counters")
 
 

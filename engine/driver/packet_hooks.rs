@@ -40,7 +40,11 @@ impl PacketHooks {
         let before = stats.suppressed;
         for (rank, rule) in rules {
             let state = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
-            if !rule.matches_early_packet(packet, state) { continue }
+            // Host and IP-pair conditions use the wire addresses even
+            // before flow lookup. Apply writes before thresholding so
+            // later rules and inspection stages see the updated bits.
+            if !rule.matches_early_packet(packet, state) ||
+                    !rule.packet_hosts(packet, time.timestamp_micros()) { continue }
             if rule.action == Action::Drop { self.drop_candidate.get_or_insert(rank); }
             let decision = match state {
                 Some(_) => rule.decide(state, stats),
