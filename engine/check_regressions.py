@@ -1167,6 +1167,30 @@ outputs:
             "--disable-detection", "--set", f"stream.drop-invalid={drop}",
         ]
 
+    # A response can arrive after an asynchronous request has already
+    # been logged. Keep the transaction count and worker shutdown work
+    # even when there is only one HTTP event in both runs.
+    shutil.copyfile(tests / "alert-testmyids-midstream3/input.pcap", root / "test.pcap")
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert, flow, http, anomaly, stats]
+""")
+    for name, rules in (("empty", ""), ("protocol", protocol_rules()),
+                        ("request", "alert http any any -> any any (http.method; bsize:>0; sid:1;)\n")):
+        (root / "test.rules").write_text(rules)
+        for flag in ("yes", "no"):
+            for mode in ("ids", "ips"):
+                opts = ["-k", "none", "--no-random", "--init-errors-fatal", "--set", "stream.midstream=yes",
+                        "--set", f"stream.async-oneside={flag}"]
+                if mode == "ips":
+                    opts.append("--simulate-ips")
+                yield (f"http-returning-peer-{name}-{flag}-{mode}", opts, "flow.wrk.flows_evicted_needs_work",
+                       "flow.wrk.flows_evicted_pkt_inject", "flow.wrk.flows_injected")
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

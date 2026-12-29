@@ -2613,6 +2613,146 @@
       "links": "e3c5779035b49ad7861d06ba4259e6e0c2b13c070899713a364285e8ed041ecc",
       "order": "264aa8d2d352a748ff05dd418205ca0c6861e7681dabb0720da0044815e2a3a4"
     },
+    "http-returning-peer-empty-no-ids": {
+      "counters": "b21b424964f24ee3546d7d17401ee6b1287e5b4fb933ee9d69cc80941eaa5086",
+      "counts": {
+        "flow": 1,
+        "http": 1
+      },
+      "events": "7f04b27a68b7d5f06f09ab424a5612d9aab32fae52128fe0aead8cd270676d26",
+      "inputs": "9866f59012d004d40c8643df586439966e8f1a7b549309164b6676c37166bb28",
+      "links": "9ce5405b1565f1cdfd3414ba26ad6234468a724b5162aa0030783c854ce74e06",
+      "order": "bba0f627be00d7b42790ce080b982ca4e1203af49d1ae2f8d73ef555e07f682b"
+    },
+    "http-returning-peer-empty-no-ips": {
+      "counters": "a82ad45c9fc89e9db07a345e8bbf88a7e668051658881721ca4f0388e516b420",
+      "counts": {
+        "flow": 1,
+        "http": 1
+      },
+      "events": "98b3d8c08d4ad191af91d39bfdefa5045d53bda17e899d15e5b2609d1e9e3441",
+      "inputs": "bd31e41b91719384f163fe0a85a62c12004bbb6a7e8e6fa1b0d6dc711acb9e78",
+      "links": "fb39224e603fe10556c141d024b4aa6cfa3e66642749478ec72055814468cab5",
+      "order": "636668caa091f79c82b1433f87ec6242b513b7af6fb963966ff831ba488a56df"
+    },
+    "http-returning-peer-empty-yes-ids": {
+      "counters": "b21b424964f24ee3546d7d17401ee6b1287e5b4fb933ee9d69cc80941eaa5086",
+      "counts": {
+        "flow": 1,
+        "http": 1
+      },
+      "events": "7f04b27a68b7d5f06f09ab424a5612d9aab32fae52128fe0aead8cd270676d26",
+      "inputs": "0b5a0539e4940a3a7baf07ebd69bae32e1333eb00874ad0cde84d456bf40946a",
+      "links": "9ce5405b1565f1cdfd3414ba26ad6234468a724b5162aa0030783c854ce74e06",
+      "order": "bba0f627be00d7b42790ce080b982ca4e1203af49d1ae2f8d73ef555e07f682b"
+    },
+    "http-returning-peer-empty-yes-ips": {
+      "counters": "1f87ec748e0c94ba686c8ee8be2398832f3b6332e075248ba50cc3e5783811e2",
+      "counts": {
+        "flow": 1,
+        "http": 1
+      },
+      "events": "85377c2a44f40a2e4a7ba0d7923fd51c4861741729f4936eaab5f40d2d506c9c",
+      "inputs": "a04a4eb679a5fdda0033e1abc24b505701f2f1b995705afa758ff2f6563a8426",
+      "links": "0db8a881cf472caa91118ffed476cb5334aface63a5520424de620a00561070e",
+      "order": "e91749b21a4fe3987dbf6c1edd4c02e5adc395f2878804d469b26e38ac61d2ab"
+    },
+    "http-returning-peer-protocol-no-ids": {
+      "counters": "2424b7990731c2ea9732a7c6969a8bf857275bb8610dbdf4250db73425f6fab9",
+      "counts": {
+        "alert": 21,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "4629d3b955f45f6eb7a355dd9c6cdb2ef67c214921bc7fef5c9386bcc43e9415",
+      "inputs": "65b47f2b90e951bfa92ef6d1a4391f445adf9824e4f14d580ded913dfbf9196d",
+      "links": "11438dc393b73a374e3048e5073fbcbeb27f2536bf837870ed3b0c708bb2c06c",
+      "order": "f832485dfd8541be3e73d4f7588361d69f3baa92e895d41c4e01a3dc9bee5f6d"
+    },
+    "http-returning-peer-protocol-no-ips": {
+      "counters": "65d1b9faacdc82114a7df7778ec14e9e818abd60ae8314355f83e1c63e2c31e2",
+      "counts": {
+        "alert": 34,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "e9f965c545f2c411f6c3ae3b99c2696b613f9da0b606daa1c5d20b0a8b868e2b",
+      "inputs": "d9f728cd2cfad2f531f97312c7db77f113a75f03a13cfdec1402e3a836c56221",
+      "links": "f6da81d85313fb84bcac271ff91efb8b2ee8d3d4fbd2fb10daeaef66f4d5a7b1",
+      "order": "e178e08c4aaec75705c816790ad9cf9cbeaef9f94b7c2254713d701d002cf6d1"
+    },
+    "http-returning-peer-protocol-yes-ids": {
+      "counters": "2424b7990731c2ea9732a7c6969a8bf857275bb8610dbdf4250db73425f6fab9",
+      "counts": {
+        "alert": 21,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "4629d3b955f45f6eb7a355dd9c6cdb2ef67c214921bc7fef5c9386bcc43e9415",
+      "inputs": "17bc63cd5891b4d1852bd4e7a3e37aa746565e47e615a3f105631556ba4fbe88",
+      "links": "11438dc393b73a374e3048e5073fbcbeb27f2536bf837870ed3b0c708bb2c06c",
+      "order": "f832485dfd8541be3e73d4f7588361d69f3baa92e895d41c4e01a3dc9bee5f6d"
+    },
+    "http-returning-peer-protocol-yes-ips": {
+      "counters": "dba8ea6c6336ca4620e5e054ae9d71336467d581a941a8bfd3d5c35d215f5475",
+      "counts": {
+        "alert": 34,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "08787a110d2346cde546b7da18a8951a7750331210ecf8fd141b1647db9fc855",
+      "inputs": "1116dd289cd443abb6697c9d2a93a69071f18e839ac8a0d320861efce86bba8a",
+      "links": "fd05d1dd04c5bf52cc9169534578fa63e3e4a12b74c296c516955e1be94b902a",
+      "order": "effe0be8ca2568d77219d73d3c221d82a698ebd750865b9c016b8060f264916c"
+    },
+    "http-returning-peer-request-no-ids": {
+      "counters": "3869be313780d6a3ac078ddafd8060cc9615405e21971a27455bd9e6f0d37d26",
+      "counts": {
+        "alert": 1,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "66ae311fc7c6ba11df8a807ccae1f4fa21958d5ef7d0252e7e1eca83483acf40",
+      "inputs": "ca4e1b44a76c0de24db3c0c0a4c45484e1bbd61b93704402298f216a80ac3204",
+      "links": "423eebd8d414bdfb3753636171628d581ea421a17b2003819604737f03691953",
+      "order": "7dabdd5de8fe36e5db3131525dfba756f383d24944d63636bc5f375810016b0a"
+    },
+    "http-returning-peer-request-no-ips": {
+      "counters": "9f774cee62f2bb6e8ef18e7d1ae149187c0d2c7ecd62bcc7e7e747322d6dcb7a",
+      "counts": {
+        "alert": 1,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "443f5004f61a5faf95b6318d93ae44ce581a32a70157fc5ec4b84a1fb8c33bf6",
+      "inputs": "359c1671e45f2c2a6177132cee9654735bcb7a444dfafb6a2130cf9c8dac275a",
+      "links": "bad153ee87c56962b82317da2536856759a50fd8b4499a342558fb46fe215c65",
+      "order": "fe3ca492e69cb149d2d0b1212ec0de400871a2e2e02cc28f93a32a422d21a48a"
+    },
+    "http-returning-peer-request-yes-ids": {
+      "counters": "3869be313780d6a3ac078ddafd8060cc9615405e21971a27455bd9e6f0d37d26",
+      "counts": {
+        "alert": 1,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "66ae311fc7c6ba11df8a807ccae1f4fa21958d5ef7d0252e7e1eca83483acf40",
+      "inputs": "bd44b14833d8a549e8862762750dab175407838e443a5c9a3afffea82085d295",
+      "links": "423eebd8d414bdfb3753636171628d581ea421a17b2003819604737f03691953",
+      "order": "7dabdd5de8fe36e5db3131525dfba756f383d24944d63636bc5f375810016b0a"
+    },
+    "http-returning-peer-request-yes-ips": {
+      "counters": "f96ca4860cab831975d01399ca2041b2e3f45805c7a8f4905aafef237282cf51",
+      "counts": {
+        "alert": 1,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "76b3628eb5838d536717879d76a8f511f9384c0931ddc2f8d7e9a856dac672ab",
+      "inputs": "2cb0374492780082889ce4e9c02515ee8c00aeebeb85a2a5fd164400a80df3e3",
+      "links": "d4e729c59c4d2948048fbed3f60606b7497c9c1858cd8d64acf7b6dc757ea3fb",
+      "order": "b74bae5b479c662accd435f156327ba99824a5aa281a453d6033f1e3b024a3f9"
+    },
     "http-unconfirmed-eof-complete": {
       "counters": "88d5f9490e052b0252b6f7c20247d5f6cb05ff3c8ef405639bd57d7cf213042a",
       "counts": {

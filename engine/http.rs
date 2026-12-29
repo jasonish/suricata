@@ -2019,11 +2019,9 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         Box::new(state)
     });
     let dir = usize::from(reverse);
-    // Release completed work before HTP allocates for the new
-    // delivery. The previous packet's pending loggers have drained.
-    state.retire_inspected(flow, state.cleanup);
-    // The prior packet's queued events retained the completed request.
-    // Release it before a returning peer can supply a late response.
+    // A one-sided request has been logged but the response cursor
+    // has not advanced. Release it before ordinary cleanup advances
+    // state.next, so a returning peer starts a new transaction.
     if std::mem::take(&mut state.one_sided_log) {
         for id in state.next..state.logged {
             if state.frames.as_ref().is_some_and(|batch| batch.sides[0].pending(id)) {
@@ -2032,6 +2030,9 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             state.parser.release_unanswered(id);
         }
     }
+    // The previous packet's loggers have drained. Release completed
+    // work before HTP allocates for the new delivery.
+    state.retire_inspected(flow, state.cleanup);
     // If only the response matched a probe, the short client prefix
     // stays in reassembly until more request bytes arrive or timeout
     // flushes that side. A pure ACK cannot make the probe conclusive.
