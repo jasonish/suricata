@@ -214,6 +214,24 @@ private mount namespace. Preserve `versions.txt`, `results.tsv`,
 surveys. Inspect exclusions as well as shared passes. Protocol field,
 ordering and identity checks live in the paired tests.
 
+Compare consecutive stock Rust surveys against one fixed C survey to
+track gains and losses separately. Keep the same platform, SV revision,
+case inventory, default YAML and replay options.
+
+```sh
+python3 -B engine/audit_changes.py "$reference" "$previous" "$rust" --out "$TMPDIR/changes.json"
+```
+
+The report compares projected records including their order and flow
+relationships, application counters and the combination. `lost` means the
+older run matched that C result and the current one differs. `gained`
+means the reverse. `changed` covers two different departures and
+`different` covers an unchanged departure. A case can gain a match in
+one event type or counter and lose another. Tests without three passing
+runs are listed separately in reference, previous and current order.
+Check a newly lost match for timing variation before calling it a
+regression. This diagnostic leaves the fixed regression checks intact.
+
 Use independent C repeats to investigate the residual cases from the
 record comparison. Preserve the input report. Example from the same
 working directory used to create the reports, with each argument
