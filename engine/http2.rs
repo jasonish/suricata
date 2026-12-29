@@ -604,7 +604,8 @@ impl State {
         // Without the request there is no stream 1 to seed from HTTP/1.
         if view.method().is_none() { return Self { missing_request: true, upgrade_pending: true, ..Default::default() } }
         let mut state = Self { count: 1, upgrade_pending: true, ..Default::default() };
-        let mut tx = Transaction { stream: 1, upgraded: true, ..Default::default() };
+        let mut tx = Transaction { stream: 1, upgraded: true,
+            payload_updated: [true, false], ..Default::default() };
         let side = &mut tx.sides[0];
         side.frames.push(FrameFields { kind: HTTP2FrameType::Headers as u8, ..Default::default() });
         side.progress = 3;
@@ -1063,6 +1064,7 @@ impl State {
                 let updated = hook_delivery && !std::mem::replace(&mut tx.hook_seen[dir], true);
                 let changed = hook_delivery && std::mem::take(&mut tx.new_bits[dir]);
                 let payload_updated = hook_delivery && std::mem::take(&mut tx.payload_updated[dir]);
+                let payload_ready = delivery.map_or(eof_dir.is_some() && !tx.inspected[dir], |d| d.can_start);
                 // A bare inline ACK cannot start a new inspection pass.
                 // The final ACK carries EOF for the sender and can
                 // advance its cursor even when there is no more data.
@@ -1071,8 +1073,12 @@ impl State {
                 }
                 for (rank, rule) in rules.http2(tx, dir, flow, &mut candidates) {
                     if rule.frame.is_some() { continue }
+                    // A negated stream pattern can run again on DATA
+                    // after HEADERS. Another stream sharing the same
+                    // connection cannot reopen this transaction.
+                    if rule.negated_payload() && !payload_updated { continue }
                     if rule.payload_prefilter() && (!payload_updated || !rule.group_direction(dir == 1) ||
-                            delivery.is_none_or(|d| !d.can_start) || tx.stream == 0 && tx.origin != dir) { continue }
+                            !payload_ready || tx.stream == 0 && tx.origin != dir) { continue }
                     if rule.h2_event() && (tx.stream == 0 && tx.origin != dir ||
                             delivery.is_some_and(|d| !d.can_start && !d.end_ack)) { continue }
                     let hook = rule.header.http_version == Some(2) && rule.plain_hook();
@@ -1102,7 +1108,7 @@ impl State {
                     }
                     let matched = rule.matches_h2(flow, tx, dir, self.doh2);
                     if !matched || !rule.application_hosts(flow, dir == 1) {
-                        if (rule.negated_payload() && payload_updated && tx.sides[dir].progress >= 3) ||
+                        if (rule.negated_payload() && tx.sides[dir].progress >= 2) ||
                                 (tx.complete() && rule.h2_event()) ||
                                 (tx.sides[dir].progress >= 3 && (matched || !rule.matches_variables(flow))) ||
                                 (hook && !rule.header.doh2 && rule.missed_bit_hook(tx.sides[dir].progress)) {
@@ -1113,7 +1119,8 @@ impl State {
                     // Do not invoke the same Lua hook again on every ACK
                     // after the transaction reached its inspection phase.
                     let progress = tx.sides[dir].progress;
-                    if !rule.payload_prefilter() && (!hook || !rule.tx_required.is_empty() || tx.complete() ||
+                    if !rule.payload_prefilter() && (!rule.negated_payload() || progress >= 2) &&
+                            (!hook || !rule.tx_required.is_empty() || tx.complete() ||
                             (!rule.header.doh2 && rule.hook() != Some(progress))) {
                         tx.sides[dir].alerted.insert((rule.gid, rule.sid));
                     }

@@ -4894,6 +4894,7 @@ impl Rule {
             if !self.range_properties(&side.body, whole) { return false }
         }
         let inspect = |object: Option<&[u8]>| self.conditions.iter().all(|c| match c {
+            Condition::Content(Content { buffer: Buffer::Payload, .. }) => self.transaction_payload(),
             Condition::Content(Content { buffer: Buffer::Http(_), .. }) | Condition::BufferSize(..)
                 if self.payload_prefilter() && tx.stream == 0 && tx.origin == dir => true,
             Condition::Content(Content { buffer: Buffer::Http(crate::http::Buffer::Frame(_)), .. }) |

@@ -72,6 +72,15 @@ MAIL = [
     'content:!"|09|";', 'content:"|0d 0a|"; startswith;', 'content:"|0d 0a|"; endswith;',
     'content:".";', 'content:!".";', 'pcre:"/./s";', 'pcre:!"/ZZPROBE/";', "isdataat:1;",
 ]
+HTTP_FIELDS = (
+    "http.uri", "http.method", "http.host", "http.stat_code",
+    "http.request_header", "http.response_header",
+)
+HTTP2_CASES = (
+    "http2-keywords", "http2-multi-headers",
+    "detect-bidir-http2-filedata-directions", "http2-long-frame",
+)
+MIDSTREAM = ("--set", "stream.midstream=true")
 MAIL_CASES = [
     "smtp-bdat-multichunk-inspection", "smtp-bdat-multichunk-next-mail",
     "smtp-bdat-last-next-mail", "smtp-file-data-01",
@@ -226,6 +235,15 @@ def combinations():
         yield proto, field, case, "oversized", PATTERNS, ()
         if proto in ("smtp", "tls", "http2", "http", "smb", "dns"):
             yield proto, field, case, "patterns", PATTERNS, ()
+    # A generic HTTP rule uses the same raw stream on both HTTP versions.
+    # Include connection frames, concurrent streams, DATA and the final ACK.
+    for directory in HTTP2_CASES:
+        case = f"{directory}/input.pcap"
+        for proto in ("http", "http2"):
+            for field in HTTP_FIELDS:
+                yield proto, field, case, "payload", PAYLOAD, ()
+        for field in ("http.uri", "http.stat_code"):
+            yield "http", field, case, "patterns", PATTERNS, ()
     for directory in MAIL_CASES:
         yield "smtp", "email.subject", f"{directory}/input.pcap", "mail", MAIL, ()
 
@@ -273,7 +291,7 @@ def check(reference, native):
                 signature(proto, f"{test} pkt_data; {opt}" if kind == "pkt_data" else f"{opt} {test}", sid)
                 for sid, opt in enumerate(options, 1)))
             for inline in (False, True):
-                label = field, case, kind, extra, inline
+                label = proto, field, case, kind, extra, inline
                 a, b = (replay(binary, root, proto, pcap, inline, extra) for binary in (reference, native))
                 assert a[2] == b[2], label
                 compare_order(label, a, b)

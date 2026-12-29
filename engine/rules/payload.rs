@@ -14,6 +14,9 @@ enum Pattern {
 #[derive(Default)]
 pub(super) struct Payload {
     tests: Box<[Content]>,
+    // HTTP/1 applies payload tests to the request or response frame.
+    // Keep their position in its cursor chain for generic HTTP rules.
+    shared_http: bool,
     pattern: Pattern,
 }
 
@@ -41,7 +44,11 @@ impl Rule {
                 !self.conditions.iter().any(payload) { return positions }
         let split = self.header.http_version == Some(2) ||
             self.conditions.iter().any(transaction_field);
-        if !split && !self.header.tls { return positions }
+        self.payload.shared_http = self.header.http && self.header.http_version.is_none() &&
+            self.conditions.iter().any(|c| matches!(c,
+                Condition::Content(Content { buffer: Buffer::Http(_), .. }) |
+                Condition::BufferSize(..) | Condition::HttpAbsent(_)));
+        if !split && !self.header.tls && !self.payload.shared_http { return positions }
 
         // Choose the fast pattern with all lists visible. TLS already
         // supplies its own payload list from the record decoder.
@@ -70,7 +77,9 @@ impl Rule {
 
     pub(crate) fn payload_prefilter(&self) -> bool { self.payload.pattern == Pattern::Positive }
     pub(crate) fn negated_payload(&self) -> bool { self.payload.pattern == Pattern::Negated }
-    pub(crate) fn transaction_payload(&self) -> bool { !self.payload.tests.is_empty() }
+    pub(crate) fn transaction_payload(&self) -> bool {
+        self.payload.shared_http || !self.payload.tests.is_empty()
+    }
 
     pub(super) fn transaction_stream(&self) -> bool {
         (self.transaction_payload() || self.payload_prefilter()) &&
@@ -83,8 +92,15 @@ impl Rule {
 
     pub(super) fn payload_list_matches(&self, data: &[u8]) -> bool {
         let mut values = ByteValues::default();
-        !data.is_empty() && self.payload.tests.iter().all(|content|
-            content.matches_with_bytes(data, &mut values))
+        if data.is_empty() { return false }
+        if self.payload.shared_http {
+            return self.conditions.iter().all(|condition| match condition {
+                Condition::Content(content) if matches!(content.buffer, Buffer::Payload) =>
+                    content.matches_with_bytes(data, &mut values),
+                _ => true,
+            });
+        }
+        self.payload.tests.iter().all(|content| content.matches_with_bytes(data, &mut values))
     }
 
     pub(super) fn transaction_matches(&self, flow: &Flow, reverse: bool) -> bool {
@@ -132,6 +148,22 @@ mod tests {
                 _ => None,
             }).collect();
             assert_eq!(lists, [!field_first, field_first]);
+        }
+    }
+
+    #[test]
+    fn generic_http_uses_the_stream_for_http2() {
+        for proto in ["http", "http2"] {
+            let rule = Rule::parse(&format!(
+                r#"alert {proto} any any -> any any (content:"prefix"; http.uri; bsize:>0; sid:1;)"#,
+            )).unwrap();
+            assert!(rule.payload_prefilter());
+            assert!(rule.transaction_payload());
+            assert!(!rule.payload_list_matches(b""));
+            assert!(!rule.payload_list_matches(b"unrelated"));
+            assert!(rule.payload_list_matches(b"prefix"));
+            // Generic rules retain their list for HTTP/1 too.
+            assert_eq!(rule.conditions.iter().any(payload), proto == "http");
         }
     }
 
