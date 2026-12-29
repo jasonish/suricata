@@ -250,6 +250,15 @@ See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Application tags and packets without flows
+
+- 4d500f8ffe and 9e0c803eec share host and session tags across inspection,
+  flow shutdown and untracked delivery. Keep the per-tenant key and the
+  association between alerts and packet records when testing these paths.
+- All 5,236 unit tests and strict Clippy passed. The extended comparison
+  matched all 2,208 application counter pairs after the 54 SV group runs.
+  Repeat the full paired run from the clean checkout.
+
 ### 2026-12-28 · Mixed application rules and HTTP handoffs
 
 - 426b1969ff and fe8fdf9bc2 keep raw payload constraints on application

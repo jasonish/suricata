@@ -1636,13 +1636,17 @@ once per second, even without another range request. A deadline uses
 the full microsecond timestamp. Completed data stays charged until
 the last consumer releases it.
 
-The seven tag cases compare EVE alerts and packet records including
-packet bytes, link type and flow associations. The engine supports
-tracked packet and DNS alerts. Tags count the triggering packet and
-emit later packets once even if both endpoints and the session match.
-The implementation uses up to 65,536 active host or session keys per
-replay with a periodic expiry sweep. Tags across workers, untracked
-packets, other transaction rules and full lifecycle parity are open.
+Host and session tags count the triggering packet and emit each later
+packet once even if both endpoints and the session match. Packet, stream,
+frame and transaction matches install tags at alert processing time.
+Flow shutdown can emit a tagged synthetic packet. Workers and the capture
+dispatcher share a table partitioned by tenant. Packets without a flow
+can install and consume host tags, including when flow allocation fails.
+The table holds up to 65,536 active host or session keys per replay with a
+periodic expiry sweep. See `check_tags.py` for alert ordering, packet bytes,
+link types and flow associations. `check_shared_hosts.py` covers sharing
+between workers. Full eviction and lifecycle parity remain open.
+
 TCP MSS and window checks reuse the unsigned integer parser and the
 analysis output includes comparisons, ranges and bit masks.
 

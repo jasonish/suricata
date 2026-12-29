@@ -6632,3 +6632,24 @@ The comparison commands use the same settings on both binaries.
   those directories on paired3176 and runs compare.py --extended.
   It matched all application counters in 2,208 pairs. Other groups
   still use the earlier Rust logs. A fresh full run remains required.
+
+### Application tags and packets without flows · 2026-12-28
+
+- 9e0c803eec against 1699232e2e on Linux. `check_tags.py` matched 28
+  declarations, 30 metric replays with 64 tagged records, 16 host tag pairs
+  under memory pressure and 426 action pairs with 3,200 ordered alerts
+  and 3,736 packet records. These include 12 synthetic and 1,528 untracked
+  records. Shared host checks matched 257 alerts and 128 tagged packets in
+  single mode and with four workers. Flow memory checks matched 100,001
+  alerts with 2,433 packets without flows.
+- The 54 refreshed SV groups passed against 4419875ec. The repository
+  comparator matched the extended set including 2,208 pairs of application
+  counters. A separate group runner requested unavailable reference log
+  types for some packet-only groups. Use the suite comparator for these.
+- One single-worker IPS comparison in `check_fragment_limits.py` saw one
+  C worker timeout and two Rust worker timeouts. Both reported one manager
+  timeout and three reassemblies. The full rerun passed on both Rust
+  snapshots. All 50 additional runs per build reported two worker and one
+  manager timeout. Keep comparing this counter exactly. See local
+  `target/fr3376-fragment_limits.log`, `fr3377-fragment_limits.log`,
+  `ftime3378.json`, `ut3379-tags.log` and `cmpag3379.log`.
