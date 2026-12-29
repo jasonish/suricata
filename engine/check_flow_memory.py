@@ -223,7 +223,17 @@ outputs:
         base = root / f"admission-{rows}"
         base.mkdir()
         pool_capture(base / "pool.pcap", [(i, 0 if i <= 4 else 3) for i in range(1, 10)])
-        a, b = [pool_replay(binary, base, str(i), rows, 0, 4) for i, binary in enumerate(binaries)]
+        # The C flow manager can hold a bucket during the packet
+        # thread's try-lock, changing the busy/rejected split or
+        # even the victim. Select a strict majority of complete C
+        # outcomes independently of the candidate. Retain every run.
+        reference, rust = binaries
+        runs = [pool_replay(reference, base, f"ref-{i}", rows, 0, 4) for i in range(5)]
+        a = max(runs, key=runs.count)
+        if runs.count(a) != len(runs):
+            print("Variable admission reference", base, runs.count(a), "of", len(runs), flush=True)
+        assert 2 * runs.count(a) > len(runs), (base, runs)
+        b = pool_replay(rust, base, "rust", rows, 0, 4)
         assert a["active"] == len(forced) and a["end"]["state"]["new"] == 4, (base, a)
         assert a["forced"] == forced and a["get_used_failed"] == 5 - len(forced), (base, a)
         assert a == b, (base, a, b)

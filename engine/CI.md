@@ -79,6 +79,15 @@ python3 -B engine/check_regressions.py "$ref" --record "$TMPDIR/reference.json"
 diff -u engine/regressions.json "$TMPDIR/reference.json"
 ```
 
+The separate flow-memory comparison has three forced-admission cases
+where the reference flow manager can hold a bucket lock at lookup.
+For each case `check_flow_memory.py` takes five C samples before
+running Rust. It requires a strict majority of identical complete
+outcomes, reports variation and compares every selected field against
+that majority, including victim order and the busy and rejected counts.
+It keeps each replay in its own directory. No reference majority or
+a different Rust outcome fails the comparison.
+
 ## Live SV in private namespaces
 
 Run from the repository root as an unprivileged Linux user. Use a
