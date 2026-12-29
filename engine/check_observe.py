@@ -10,15 +10,19 @@ def check(program, lib, root, config="engine/suricata.yaml"):
     out.mkdir()
     rules = out / "empty.rules"
     rules.write_text("")
-    args = [program, "-l", out, "-c", config, "-S", rules, "-k", "none",
+    # The installed YAML explicitly selects regular files. Only the
+    # legacy test needs a copy without the higher-priority setting.
+    legacy = out / "legacy.yaml"
+    legacy.write_text(Path(config).read_text().replace("      filetype: regular", "      #filetype: regular", 1))
+    args = [program, "-l", out, "-S", rules, "-k", "none",
             "--plugin", root / "capture.so", "--capture-plugin", "ci-capture",
             "--plugin", root / "loggers.so", "--plugin", lib / "libsuricata_rust_plugin.so"]
     module = ["--plugin", root / "example.so", "--set", "logging.outputs.0.console.enabled=no"]
-    for name, extra in (("regular", []),
-                        ("module", [*module, "--set", "outputs.1.eve-log.filetype=example",
+    for name, path, extra in (("regular", config, []),
+                        ("module", config, [*module, "--set", "outputs.1.eve-log.filetype=example",
                                     "--set", "outputs.1.eve-log.type=invalid"]),
-                        ("legacy", [*module, "--set", "outputs.1.eve-log.type=example"])):
-        result = subprocess.run([*args, *extra], text=True, capture_output=True, timeout=15)
+                        ("legacy", legacy, [*module, "--set", "outputs.1.eve-log.type=example"])):
+        result = subprocess.run([*args, "-c", path, *extra], text=True, capture_output=True, timeout=15)
         (out / f"{name}.log").write_text(result.stderr)
         assert result.returncode == 0, result.stderr
         assert "Packet 10.16.1.11 -> 10.16.1.1 (94 bytes)" in result.stderr, result.stderr
@@ -43,7 +47,7 @@ def check(program, lib, root, config="engine/suricata.yaml"):
         assert not stats["rust_wrapped"]["has_flow"]
     # Two independent enrichers attempt to add the same fields. The failure
     # must reach the caller and both contexts must still close exactly once.
-    fail = subprocess.run([*args, "--plugin", lib / "libsuricata_rust_plugin.so"],
+    fail = subprocess.run([*args, "-c", config, "--plugin", lib / "libsuricata_rust_plugin.so"],
                           capture_output=True, text=True, timeout=15)
     assert fail.returncode == 1 and "would overwrite EVE field" in fail.stderr, fail.stderr
     assert fail.stderr.count("Flows started=1") == 2, fail.stderr
