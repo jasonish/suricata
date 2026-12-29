@@ -3312,7 +3312,7 @@ impl Rule {
     // detection predicate. Endpoint and transport checks still apply.
     fn select_packet_protocol(&mut self, vars: &BTreeMap<String, String>, raw: bool) {
         use crate::app_proto::App;
-        if self.header.paired || self.app_phase.is_some() || self.reject.is_some() ||
+        if self.header.paired || self.app_phase.is_some() ||
                 self.script.is_some() || self.frame_filter.is_some() || self.ftp_command.is_some() ||
                 self.ftp_bounce || self.smb_event.is_some() || self.smb_version.is_some() ||
                 self.ssh_frame.is_some() || self.nfs_frame.is_some() || self.smtp_frame.is_some() ||

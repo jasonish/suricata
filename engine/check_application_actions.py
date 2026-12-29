@@ -119,7 +119,7 @@ FRAMES = (
 )
 
 
-def signatures(proto, predicate, companion, rejects=False):
+def signatures(proto, predicate, companion, actions=None):
     action_options = (("alert", ""), ("pass", ""), ("drop", ""), ("drop:packet", ""), ("pass:packet", ""))
     if companion == "transaction":
         # Give both signatures the same predicate. Silent drops, explicit
@@ -133,9 +133,8 @@ def signatures(proto, predicate, companion, rejects=False):
         extra = "alert ip any any -> any any (sid:1000;)"
     if companion == "frames":
         action_options = (("alert", ""),)
-    if rejects:
-        action_options = (("reject", ""), ("rejectsrc", ""), ("rejectdst", ""),
-                          ("rejectboth", ""), ("rejectboth", "noalert;"))
+    if actions is not None:
+        action_options = actions
     for action, options in action_options:
         label = action.replace(":", "-") + options.rstrip(";")
         yield label, f"{action} {proto} any any -> any any ({predicate} {options} sid:1;)\n{extra}\n"
@@ -153,7 +152,7 @@ def replay(binary, out, pcap, rules, inline, *, loaded=2):
     return ordered(events), detect, stats.get("ips"), len(events)
 
 
-def check_cases(reference, native, root, captures, cases, companions, *, rejects=False):
+def check_cases(reference, native, root, captures, cases, companions, *, actions=None):
     count = total = 0
     for companion in companions:
         verdict = "yes" if companion in ("verdict", "transaction", "frames") else "no"
@@ -162,7 +161,7 @@ def check_cases(reference, native, root, captures, cases, companions, *, rejects
             config = config.replace("        - flow", "        - frame\n        - flow")
         for proto, label, predicates in cases:
             for i, predicate in enumerate(predicates):
-                for action, text in signatures(proto, predicate, companion, rejects):
+                for action, text in signatures(proto, predicate, companion, actions):
                     case = f"{proto}-{label}-{i}-{companion}-{action}".replace(":", "-")
                     directory = root / case
                     directory.mkdir(parents=True)
@@ -189,15 +188,28 @@ def check_rejects(reference, native, root, captures):
     # same delivery must both see the selected response, including
     # when the rule choosing the response is silent.
     count = total = 0
+    targets = (("reject", ""), ("rejectsrc", ""), ("rejectdst", ""),
+               ("rejectboth", ""), ("rejectboth", "noalert;"))
+    packets = {}
     for group, cases in (("http", HTTP), ("app", APPLICATIONS), ("hooks", HOOKS),
                          ("frames", FRAMES), ("data", FTP_DATA)):
         probes = [(proto, label, fields[:1]) for proto, label, fields in cases]
+        for proto, label, _ in cases:
+            if ":" not in proto:
+                packets[proto, label] = ("dsize:>0;",)
         n, records = check_cases(reference, native, root / group, captures, probes,
-                                 ("transaction", "verdict"), rejects=True)
+                                 ("transaction", "verdict"), actions=targets)
         count += n
         total += records
     assert (count, total) == (1360, 48901), (count, total)
     print(f"Matched {count} offline application reject decisions and {total} ordered records")
+    # Packet predicates on an application header must remain packet
+    # rules. Compare the corresponding ordinary drop on each input.
+    cases = [(proto, label, fields) for (proto, label), fields in packets.items()]
+    count, total = check_cases(reference, native, root / "packet", captures, cases,
+                               ("transaction", "verdict"), actions=(("reject", ""), ("drop", "")))
+    assert (count, total) == (320, 10464), (count, total)
+    print(f"Matched {count} protocol packet decisions and {total} ordered records")
 
 
 def check(reference, native):
