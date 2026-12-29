@@ -291,6 +291,64 @@
       "links": "1691d21c8cd5a81b46908300c6a49c852ddd7371da7154cbf7eadc2b24b796c7",
       "order": "ae1a30d07458e0ac67308ff338f69a8db7656459e8f4998006630266c0794bfd"
     },
+    "nfs-create-boundary": {
+      "counters": "c830470eac001dd63fc94819b529888f15d218f987001748cef46e2aebcf2d85",
+      "counts": {
+        "flow": 1,
+        "nfs": 2
+      },
+      "events": "94b1989220f658f2ef1cd9ef70c7cb048a5c61db30ab1509dfb41a13c4331d15",
+      "inputs": "c1c87cfb42c64936a09c9c9f07aaacbe9f2e9ba33e42f5690e00f8020df14619",
+      "links": "3d09af6b745e667364de648b429054d094445023ebed23896727f0ebed962002",
+      "order": "79692ae5a6d47f4007898b7f35c71883f835450d29c93be92549376686e93f39"
+    },
+    "nfs-inline-depth": {
+      "counters": "17e158e1484a03167dcf7ed5e846df87ec63ae046f9b6a90b4dccffb8fdcb61a",
+      "counts": {
+        "fileinfo": 2,
+        "flow": 2,
+        "nfs": 2
+      },
+      "events": "5d35ccfe8c5ee14af52b6af114828644a9eb0a7578fdbfceac2106c112e01274",
+      "inputs": "f5aa42ef2baad950f617438b470b3a40f65014203596244208879c71a8b74c83",
+      "links": "45be5f4e807b90b0266d88348d87fe078c4b87d0561db1cdffbdc92cef409806",
+      "order": "64e2a8452b8a46f377c6455092f99734d87c7ebfc61f0b4258e3e2f6b8018529"
+    },
+    "nfs-name-eviction": {
+      "counters": "25d3072f8fc06d80ab8fb96341d952abf8b7ec77a971160c9d211cf50851a2ad",
+      "counts": {
+        "fileinfo": 1,
+        "flow": 8,
+        "nfs": 48
+      },
+      "events": "8afd88ca5feaaf5d728c74e7d0d945a57a9246f8e90dbf4390964d4c881936f3",
+      "inputs": "53c622e351950d23c2efac4101ab45c0b96220ef47ce084cce671156b6911b15",
+      "links": "1ea2ed039bdbb489dfe45756520b4d74bda053ba9f9bff68de47817ffc63ea45",
+      "order": "0375cfbf3564463c0b809f8cc4eda8b559dc118770e906123a6b9b1a55aa1b45"
+    },
+    "nfs-passive-depth": {
+      "counters": "cdaba0a369fa031f3887419c45e5465fa18cd2e4c4aa42d51503e9d0029ce0bf",
+      "counts": {
+        "flow": 2,
+        "nfs": 2
+      },
+      "events": "e3afff22762d96c28f434f93736e3e14c919e265988b1f37a4bc834b42512593",
+      "inputs": "b3b98acf0a0d1b8f875610d76fe294bc53e6927cb5075948dd9589279ec52551",
+      "links": "350f118ce61dbd469a1db2946528e7242d92783ffa8afc49356888fd463c5c4d",
+      "order": "8ead3bcf670e5d69db4a51d3876d8c4ee155522153861e03534b511766e91f30"
+    },
+    "nfs-v2-rejected-read": {
+      "counters": "cc340bd36bfca7a98258347ca27e3e0c28992c69467e8a0048a2e55d3e9873ed",
+      "counts": {
+        "anomaly": 1,
+        "flow": 7,
+        "nfs": 54
+      },
+      "events": "d71df88a3ccc3e2105b88a9cd0a579731bf84dce40401da094716da9ff74a3d5",
+      "inputs": "c9232d3dbd7ee3e8b51b9b0b15812592b8aafa636c970c0b5b362bc4201bdde9",
+      "links": "1699656863025402aef9d6377f83864805f442d061d918e6e68ca28b677c9ede",
+      "order": "a2a96300135cff6ac990af1d2133198a352fe08746e4d6db0af5c1b836fcd28d"
+    },
     "ntp-late-reply": {
       "counters": "f8fdfd4307d17575e6c6812226b5ca0ed8becaf27a918f0cba66be2451ec32c4",
       "counts": {

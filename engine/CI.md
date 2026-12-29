@@ -60,7 +60,7 @@ surveys retain the full differences.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 36 cases in
+`engine/verify.sh --compare` first replays the 41 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -75,6 +75,11 @@ reject, a bypass at EOF and an inline reject with acknowledged stream
 delivery. A mixed capture checks that 633 flows retain the correct
 TCP state after pass-flow. It holds flows until shutdown to prevent
 policy reuse by the reference flow pool.
+The NFS cases exercise filename eviction, a segmented CREATE at the
+metadata limit, an oversized NFSv2 READ and partial responses at 4 KiB
+of stream depth in passive and simulated inline modes. The larger
+`check_nfs_delivery.py` sweep also compares stream events, file state,
+application counters and transaction fields across delivery profiles.
 Use the pinned SV checkout for captures, configurations and rules.
 Run from the repository root.
 

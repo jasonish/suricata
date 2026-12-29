@@ -186,6 +186,30 @@ outputs:
         "--set", "stream.midstream=true",
     ]
 
+    # Exercise real file metadata as well as the application counters.
+    # A missing handle, an interrupted reply and a rejected first read
+    # all affect transactions beyond the initial request.
+    (root / "test.rules").write_text("")
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [nfs,files,anomaly,flow,stats]
+""")
+    for name, capture, setting in (
+            ("name-eviction", "nfs3-01/input.pcap", "max-names=2"),
+            ("create-boundary", "nfs3-create-segmented/input.pcap", "max-metadata-size=7"),
+            ("v2-rejected-read", "issue-3277-nfsv2-filestore/nfsv2.pcap", "max-read-size=1")):
+        shutil.copyfile(tests / capture, root / "test.pcap")
+        yield "nfs-" + name, ["-k", "none", "--no-random", "--set", "app-layer.protocols.nfs." + setting]
+    shutil.copyfile(tests / "nfs3-ooo-read-queue/input.pcap", root / "test.pcap")
+    for name, options in (("passive", []), ("inline", ["--simulate-ips"])):
+        yield f"nfs-{name}-depth", [
+            "-k", "none", "--no-random", "--set", "stream.reassembly.depth=4kb", *options,
+        ]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
