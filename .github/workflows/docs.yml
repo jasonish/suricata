@@ -3,8 +3,14 @@ name: docs
 on:
   push:
     paths:
-      # Something has to change in doc/ for this workflow to be run.
       - "doc/**"
+      - "scripts/evedoc.py"
+      - "engine/suricata-rust.h"
+      - "engine/flow.rs"
+      - "engine/frames.rs"
+      - "engine/midstream.rs"
+      - "engine/sip.rs"
+      - "examples/**"
       - "etc/schema.json"
       - "Cargo.toml"
       - "scripts/check-doc-rules.py"
@@ -74,7 +80,7 @@ jobs:
           test -s doc/userguide/_build/man/suricata.1
           sphinx-build -M latexpdf doc/userguide doc/userguide/_build
           test -s doc/userguide/_build/latex/Suricata.pdf
-          sphinx-build -M html doc/userguide doc/userguide/_build
+          sphinx-build -M html doc/userguide doc/userguide/_build -W --keep-going
       - name: Check EVE schema ordering
         run: ./scripts/schema-sort.py --check ./etc/schema.json
       - name: Check EVE schema has all additionalProperties

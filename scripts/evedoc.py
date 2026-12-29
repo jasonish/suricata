@@ -24,24 +24,23 @@ def find_ref(schema: dict, ref: str) -> dict:
     return schema
 
 
-def get_type(props: dict, name: str) -> str:
-    prop_type = props["type"]
-    if isinstance(prop_type, list):
-        prop_type = " or ".join(prop_type)
-    elif prop_type == "array":
-        try:
-            array_type = props["items"]["type"]
-            if isinstance(array_type, list):
-                array_type = " or ".join(array_type)
-        except KeyError:
-            errprint("warning: array property without items: {}".format(name))
-            array_type = "unknown"
-        prop_type = "array of {}s".format(array_type)
-    return prop_type
+def array_items(root: dict, props: dict) -> dict:
+    items = props.get("items", {})
+    if "$ref" in items:
+        items = find_ref(root, items["$ref"])
+    # For example, mDNS flags are a choice of named string constants.
+    choices = items.get("oneOf")
+    if choices and all(isinstance(choice.get("const"), str) for choice in choices):
+        return {"type": "string"}
+    return items
 
 
-def render_flat(schema: dict):
-    stack = [(schema, [])]
+def type_name(value):
+    return " or ".join(value) if isinstance(value, list) else value
+
+
+def render_flat(schema: dict, current: dict):
+    stack = [(current, [])]
 
     while stack:
         (current, path) = stack.pop(0)
@@ -68,36 +67,20 @@ def render_flat(schema: dict):
                         )
                     )
             elif props["type"] == "array":
-                if "items" in props and "type" in props["items"]:
-                    item_type = props["items"]["type"]
-                    if isinstance(item_type, list):
-                        item_type = " or ".join(item_type)
-                    print(
-                        "{}: {}[]".format(
-                            ".".join(path + [name]), item_type
-                        )
-                    )
-                    if "properties" in props["items"]:
-                        stack.insert(
-                            0,
-                            (
-                                props["items"],
-                                path + ["{}[]".format(name)],
-                            ),
-                        )
+                items = array_items(schema, props)
+                field = ".".join(path + [name])
+                if "type" in items:
+                    print("{}: {}[]".format(field, type_name(items["type"])))
+                    if "properties" in items:
+                        stack.insert(0, (items, path + [name + "[]"]))
                 else:
-                    errprint(
-                        "warning: undocumented array: {}".format(
-                            ".".join(path + [name])
-                        )
-                    )
-                    print("{}: array".format(".".join(path + [name])))
+                    print("{}: array".format(field))
             else:
                 raise Exception("Unsupported type: {}".format(props["type"]))
 
 
-def render_rst(schema: dict):
-    stack = [(schema, [], "object")]
+def render_rst(schema: dict, current: dict):
+    stack = [(current, [], "object")]
 
     while stack:
         (current, path, type) = stack.pop(0)
@@ -112,7 +95,13 @@ def render_rst(schema: dict):
                         "Reference not found: {}".format(props["$ref"])
                     )
                 props = ref
-            prop_type = get_type(props, name)
+            prop_type = type_name(props["type"])
+            if props["type"] == "array":
+                element = array_items(schema, props)
+                if "type" in element:
+                    prop_type = "array of {}s".format(type_name(element["type"]))
+                if "properties" in element:
+                    stack.insert(0, (element, path + [name], prop_type))
             description = props.get("description", "")
 
             items.append(
@@ -121,23 +110,6 @@ def render_rst(schema: dict):
 
             if not isinstance(props["type"], list) and props["type"] == "object" and "properties" in props:
                 stack.insert(0, (props, path + [name], "object"))
-            elif (
-                not isinstance(props["type"], list)
-                and props["type"] == "array"
-                and "items" in props
-                and "properties" in props["items"]
-            ):
-                array_type = props["items"]["type"]
-                if isinstance(array_type, list):
-                    array_type = " or ".join(array_type)
-                stack.insert(
-                    0,
-                    (
-                        props["items"],
-                        path + ["{}".format(name)],
-                        "array of {}s".format(array_type),
-                    ),
-                )
 
         render_rst_table(items, path, type)
 
@@ -209,14 +181,16 @@ def main():
 
     if args.object:
         schema = schema["properties"][args.object]
+        if "$ref" in schema:
+            schema = find_ref(root, schema["$ref"])
 
     if args.output:
         sys.stdout = open(args.output, "w")
 
     if args.flat:
-        render_flat(schema)
+        render_flat(root, schema)
     else:
-        render_rst(schema)
+        render_rst(root, schema)
 
 
 if __name__ == "__main__":
