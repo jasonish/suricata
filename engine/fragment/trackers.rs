@@ -127,7 +127,7 @@ impl Fragments {
     }
 
     // Ordinary lookups expire only trackers in the selected row.
-    // The manager visits every row on its own clock and again at EOF.
+    // The manager visits every row when its own clock advances.
     pub(crate) fn sweep(&mut self, time: DateTime<Utc>) {
         while let Some(&(deadline, key)) = self.deadlines.first() {
             if deadline > time { break }
@@ -145,6 +145,35 @@ impl Fragments {
             self.trackers.occupied -= retired;
         }
         self.next_sweep = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    }
+
+    // On replay, the manager checks for a new capture second even
+    // when the entire file is read in less than a second of wall time.
+    // Sample after a bounded batch, including unrelated packets. A
+    // lookup in the same row can still expire its tracker immediately.
+    pub(crate) fn replay_due(&self, received: u64, pool: u64) -> bool {
+        self.trackers.occupied != 0 && received != 0 &&
+            received.is_multiple_of(pool.min(2 * crate::flow::maintenance::BATCH as u64))
+    }
+
+    pub(crate) fn replay_tick(&mut self, time: DateTime<Utc>) {
+        let second = time.timestamp();
+        if self.trackers.occupied == 0 { return }
+        if self.replay_sample.is_some_and(|(prev, _)| prev != 0 && second <= prev) { return }
+        self.replay_sample = Some((second, self.counters.memuse));
+        self.sweep(time);
+    }
+
+    pub(crate) fn finish_replay(&mut self, time: DateTime<Utc>) {
+        // A manager that already visited this second does not report
+        // allocations made later in the same second or run an extra pass.
+        if let Some((prev, bytes)) = self.replay_sample {
+            if prev != 0 && time.timestamp() <= prev {
+                self.counters.memuse = bytes;
+                return
+            }
+        }
+        self.sweep(time);
     }
 
     pub(crate) fn tick(&mut self, time: DateTime<Utc>) {

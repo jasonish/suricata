@@ -15,6 +15,7 @@ from check_app_protocol import web
 from check_application_actions import CONFIG as VERDICT_CONFIG
 from check_detection_sessions import udp_capture, udp_profiles, udp_rules
 from check_exceptions import SETTINGS as ERROR_CONFIG
+from check_fragment_limits import spaced as spaced_fragments
 from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
@@ -288,6 +289,33 @@ stream:
         if command == b"LIST":
             options.append("--simulate-ips")
         yield "ftp-" + name, options
+
+    # A single old fragment occupies one of two slots. Clock progress
+    # during unrelated traffic must free the slot before the next pair.
+    (root / "test.rules").write_text('alert udp any any -> any 9901 (content:"abcdefgh"; sid:34;)\n')
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert,flow,stats]
+""")
+    pool = ["-k", "none", "--no-random", "--set", "defrag.hash-size=4096",
+            "--set", "defrag.timeout=2", "--set", "defrag.max-frags=2"]
+    spaced_fragments(root / "test.pcap", 32768, shift=3)
+    yield "fragment-clock-single", pool
+    spaced_fragments(root / "test.pcap", 32768, ipv6=True, shift=6)
+    yield "fragment-clock-inline", [*pool, "--simulate-ips"]
+    # AutoFP reassembly can inherit a varying pcap_cnt from an earlier
+    # buffer. Freeze the receiver delay here and compare the eventual
+    # alert and tracker counters separately in check_fragment_limits.
+    spaced_fragments(root / "test.pcap", 32768, ipv6=True, shift=3)
+    yield "fragment-clock-autofp", [
+        *pool, "--simulate-ips", "--runmode", "autofp",
+        "--set", "threading.set-cpu-affinity=yes",
+        "--set", "threading.cpu-affinity.worker-cpu-set.threads=1",
+    ]
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

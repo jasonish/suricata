@@ -1075,7 +1075,7 @@ struct ReplayClock {
 impl ReplayClock {
     fn new(queues: usize) -> Self {
         Self {
-            ordered: (queues > 1).then(|| Box::new(crate::workers::Timeline::new(queues))),
+            ordered: (queues != 0).then(|| Box::new(crate::workers::Timeline::new(queues))),
             ..Default::default()
         }
     }
@@ -1903,6 +1903,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let tags = usage.map_or_else(crate::tag::Table::default, |shared| crate::tag::Table::new(shared.tags.clone()));
     let mut replay = Replay { probes, detect_only, dcerpc, dcerpc_settings, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_ref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, ssh_handling, bypass_tls, inspect_encrypted, chunk, budget: &budget };
     let worker = usage.is_some();
+    // A live socket and a capture file can both feed queued workers.
+    // The dispatcher selects the replay clock before its first frame.
+    let mut replay_fragments = !live && !worker;
     // A worker receives explicit clock barriers from the dispatcher.
     // One packet's timestamp can jump ahead of the other queues. Only
     // expire its matching flow until the next shared clock update.
@@ -2042,6 +2045,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 clock.current = Some(stamp);
                 let time = stamp.time;
                 replay.ranges.tick(time);
+                replay_fragments = matches!(expiry, crate::workers::Expiry::Replay(_));
+                if !replay_fragments { fragments.tick(time); }
                 match expiry {
                     crate::workers::Expiry::Replay(pressure) if flows.managed() => {
                         let Some(pressure) = pressure else { continue };
@@ -2118,8 +2123,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         if !worker && last.is_none_or(|prev| time.timestamp() > prev.timestamp()) {
             replay.ranges.tick(time);
         }
+        if !replay_fragments {
+            fragments.tick(time);
+        } else if fragments.replay_due(received, max_pending_packets) {
+            if let Some(previous) = clock.timestamp() { fragments.replay_tick(previous.time); }
+        }
         last = Some(time);
-        fragments.tick(time);
         if counts.bitmap_memuse != 0 && bitmap_epoch != Some(time.timestamp()) {
             bitmap_epoch = Some(time.timestamp());
             for filter in control.rules.iter().filter_map(|r| r.threshold.as_ref()) {
@@ -4808,7 +4817,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     }
     counts.reports = control.reports.clone();
     counts.last_reload = control.last_reload;
-    if let Some(time) = last { fragments.sweep(time); }
+    if let Some(time) = last {
+        if !replay_fragments { fragments.sweep(time); }
+        else { fragments.finish_replay(clock.timestamp().map_or(time, |stamp| stamp.time)); }
+    }
     counts.defrag.merge(&fragments.counters);
     counts.flows = flows.total;
     if single { output.shutdown_cursor(Some(counts.packets))?; }
@@ -5045,7 +5057,7 @@ mod tests {
     fn unset_clock_reuses_this_files_last_sample() {
         let epoch = DateTime::UNIX_EPOCH;
         let tick = |us| epoch + chrono::TimeDelta::microseconds(us);
-        let mut clock = ReplayClock::new(1);
+        let mut clock = ReplayClock::new(0);
         clock.observe(tick(200));
         clock.observe(tick(400));
         clock.observe(epoch);
@@ -5065,7 +5077,7 @@ mod tests {
 
     #[test]
     fn timeout_at_epoch_reuses_the_raw_fraction_of_the_sample() {
-        let mut clock = ReplayClock::new(1);
+        let mut clock = ReplayClock::new(0);
         let sample = PacketTime { time: DateTime::from_timestamp(3, 15_000).unwrap(), carry: true };
         clock.observe(sample);
         clock.observe(DateTime::UNIX_EPOCH);
@@ -5087,7 +5099,7 @@ mod tests {
         clock.observe(next);
         clock.record(None, &table);
         assert_eq!(clock.timestamp().map(|s| s.time), Some(start + chrono::TimeDelta::seconds(5)));
-        let mut single = ReplayClock::new(1);
+        let mut single = ReplayClock::new(0);
         single.observe(start);
         single.observe(next);
         assert_eq!(single.timestamp(), Some(next.into()));

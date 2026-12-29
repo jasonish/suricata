@@ -60,7 +60,7 @@ surveys retain the full differences.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 56 cases in
+`engine/verify.sh --compare` first replays the 59 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -88,6 +88,10 @@ counts as well as full records and application counters.
 Ten budget cases cover MQTT acknowledgements, template transaction
 admission, HTTP/2 header tables and continuations, FTP control and
 data state and allocation of an initial or larger file buffer.
+Three fragment cases hold one of two fragment slots across unrelated
+traffic. They check expiry before a second datagram in single mode
+and the initial receiver delay in AutoFP. check_fragment_limits.py
+also compares flow times, alerts and tracker counters after a rewind.
 The FTP sweep also compares the shared allocation counters. The parser
 limit sweep checks startup messages separately from runtime effects.
 Use the pinned SV checkout for captures, configurations and rules.

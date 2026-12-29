@@ -403,6 +403,7 @@ pub struct Fragments {
     deadlines: BTreeSet<(DateTime<Utc>, Key)>,
     trackers: trackers::Trackers,
     next_sweep: std::time::Instant,
+    replay_sample: Option<(i64, usize)>,
 }
 
 impl Fragments {
@@ -412,7 +413,7 @@ impl Fragments {
             policy: (action != ParserPolicy::Ignore).then_some(action), ..Counters::default() };
         Self { memory: None, settings, hosts: Default::default(), pending: Default::default(), deadlines: Default::default(),
             pieces: 0, trackers: Default::default(), counters,
-            next_sweep: std::time::Instant::now() + std::time::Duration::from_secs(1) }
+            replay_sample: None, next_sweep: std::time::Instant::now() + std::time::Duration::from_secs(1) }
     }
 
     pub(crate) fn with_memory(mut self, pool: &crate::memory::Pool) -> Self {
@@ -521,6 +522,36 @@ mod tests {
         assert!(fragments.push(Piece::parse(228, &first).unwrap(), now).unwrap().blocked);
         assert_eq!(fragments.pieces, 0);
         assert_eq!(fragments.counters.max_trackers, 1);
+    }
+
+    #[test]
+    fn offline_sweeps_wait_for_a_batch_and_an_advancing_capture_second() {
+        let config = BTreeMap::from([("defrag.timeout".into(), "2".into())]);
+        let mut fragments = Fragments::new(Settings::load(&config).unwrap());
+        let piece = [0x45,0,0,28,0,1,32,0,64,17,0,0,127,0,0,1,127,0,0,2,1,2,3,4,5,6,7,8];
+        let start = DateTime::from_timestamp(10, 0).unwrap();
+        assert!(!fragments.replay_due(8, 8));
+        fragments.push(Piece::parse(228, &piece).unwrap(), start).unwrap();
+        assert!(!fragments.replay_due(0, 8));
+        assert!(!fragments.replay_due(7, 8));
+        assert!(fragments.replay_due(8, 8));
+        assert!(fragments.replay_due(512, 1024));
+        fragments.replay_tick(start + TimeDelta::seconds(1));
+        assert_eq!(fragments.pieces, 1);
+        fragments.replay_tick(start + TimeDelta::seconds(2));
+        assert_eq!(fragments.pieces, 0);
+        assert_eq!(fragments.counters.manager_timeouts, 1);
+        assert!(!fragments.replay_due(16, 8));
+        let sampled = fragments.counters.memuse;
+        for id in [1, 2] {
+            let mut next = piece;
+            next[5] = id;
+            fragments.push(Piece::parse(228, &next).unwrap(), start + TimeDelta::seconds(2)).unwrap();
+        }
+        assert!(fragments.counters.memuse > sampled);
+        fragments.finish_replay(start + TimeDelta::seconds(2));
+        assert_eq!(fragments.counters.memuse, sampled);
+        assert_eq!(fragments.pieces, 2);
     }
 
     #[test]

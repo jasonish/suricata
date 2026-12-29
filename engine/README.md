@@ -720,7 +720,12 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   timeout is 60 seconds. The 64-bit Linux accounting charges 48 bytes
   per row and 144 per tracker. Retired trackers become reusable on row
   lookup or pruning. `check_fragment_limits.py` exercises both budgets,
-  admission policy, counters and timed reclamation. Under the default BSD
+  admission policy, counters and timed reclamation. During replay the
+  manager samples capture seconds after at most 512 packets, bounded
+  by max-pending-packets. A same-row lookup checks expiry immediately.
+  Replaying a short burst can finish before C schedules a manager pass.
+  If the sampled second has not advanced by EOF, keep its memory report.
+  Live mode keeps the wall timer. Under the default BSD
   policy the lower original offset wins. Ordinary ties keep earlier
   data. A predecessor can move a new range to the right of an older
   entry whose left edge was clipped. BSD can trim several later parts.
@@ -2848,7 +2853,11 @@ scan is spread over up to 64 packets, or 1,024 for a table of compact
 datagrams. After startup the polling intervals are 256 and 1,024 packets
 respectively, limited by max-pending-packets. The walk accelerates under
 pressure and finishes outstanding startup work at EOF.
-In offline AutoFP the dispatcher sends the clock to each queue at
+In offline AutoFP the receive thread retains the first packet time.
+It contributes to the minimum, even with just one worker, until the
+newest active packet is more than five seconds ahead. A rewind can
+bring the receiver back into the minimum. Zero timestamps are unset.
+The dispatcher sends the clock to each queue at
 capture-second changes. It polls the manager on the first update in
 each file, then after two queue rotations (512 packets) or one pool
 (max-pending-packets), whichever comes first. The final clock always

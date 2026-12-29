@@ -29,7 +29,32 @@ def capture(path, ids=(1, 2, -1, -2, 3, -3), *, timed=False, ipv6=False):
             f.write(struct.pack(">IIII", second, micros, size, size) + ip + body)
 
 
-def run(binary, root, options, *, mode=None, ips=False, config="engine/suricata.yaml"):
+def spaced(path, count, *, ipv6=False, shift=3, rewind=False):
+    # A single incomplete datagram holds the first fragment slot.
+    # Let the capture clock advance during unrelated UDP traffic on
+    # a different port. A second datagram uses a different hash row.
+    capture(path, ids=(1, 2, -2), ipv6=ipv6)
+    data = path.read_bytes()
+    end = 24 + 16 + struct.unpack_from(">I", data, 32)[0]
+    udp = struct.pack(">HHHH", 9033, 9077, 8, 0)
+    header = struct.pack(">BBHHHBBHII", 0x45, 0, 20 + len(udp), 0, 0,
+                         64, 17, 0, 0xc0000202, 0xc6336402)
+    wire = header + udp
+    start = 1700000000 + shift
+    with path.open("wb") as out:
+        out.write(data[:end])
+        for index in range(count):
+            out.write(struct.pack(">IIII", start, index, len(wire), len(wire)) + wire)
+        for index in range(2):
+            length = 16 + struct.unpack_from(">I", data, end + 8)[0]
+            out.write(struct.pack(">II", start, count + index) + data[end + 8:end + length])
+            end += length
+        final = 1700000001 if rewind else start + 1
+        out.write(struct.pack(">IIII", final, 0, len(wire), len(wire)) + wire)
+
+
+
+def run(binary, root, options, *, mode=None, ips=False, clock=False, config="engine/suricata.yaml"):
     with tempfile.TemporaryDirectory(dir=root) as out:
         cmd = [binary, "-c", config, "-l", out, "-S", root / "test.rules",
                "-k", "none", "--no-random"]
@@ -38,6 +63,9 @@ def run(binary, root, options, *, mode=None, ips=False, config="engine/suricata.
                         "--set", "threading.detect-thread-ratio=0.02"])
         else:
             cmd.append("-T")
+        if clock and mode == "autofp":
+            cmd.extend(["--set", "threading.set-cpu-affinity=yes",
+                        "--set", "threading.cpu-affinity.worker-cpu-set.threads=1"])
         if ips:
             cmd.append("--simulate-ips")
         for option in options:
@@ -50,8 +78,35 @@ def run(binary, root, options, *, mode=None, ips=False, config="engine/suricata.
         stats = [e["stats"] for e in events if e["event_type"] == "stats"][-1]
         alerts = sorted((e["src_port"], e["alert"]["signature_id"]) for e in events if e["event_type"] == "alert")
         verdict = stats.get("ips", {})
-        return (alerts, stats["defrag"], verdict.get("accepted"), verdict.get("blocked"),
-                verdict.get("drop_reason", {}).get("defrag_memcap"), stats.get("exception_policy", {}).get("defrag"))
+        result = (alerts, stats["defrag"], verdict.get("accepted"), verdict.get("blocked"),
+                  verdict.get("drop_reason", {}).get("defrag_memcap"), stats.get("exception_policy", {}).get("defrag"))
+        if clock:
+            flows = sorted((e["timestamp"], e["flow"]["end"], e["dest_port"])
+                           for e in events if e["event_type"] == "flow")
+            return (*result, flows)
+        return result
+
+
+def replay_clock(binaries, root):
+    # Revisit the manager over many unrelated frames so that the C
+    # thread can sample the gap even during a fast offline replay.
+    options = ["hash-size=4096", "timeout=2", "max-frags=2"]
+    cases = 0
+    for ipv6 in (False, True):
+        for shift, rewind in ((1, False), (3, False), (6, False), (6, True)):
+            spaced(root / "input.pcap", 32768, ipv6=ipv6, shift=shift, rewind=rewind)
+            for mode in ("single", "autofp"):
+                for ips in (False, True):
+                    left, right = [run(binary, root, options, mode=mode, ips=ips, clock=True)
+                                   for binary in binaries]
+                    context = (ipv6, shift, rewind, mode, ips)
+                    assert left == right, (context, left, right)
+                    # The AutoFP receiver participates in the minimum for
+                    # the first five seconds. A rewind can bring it back.
+                    expired = shift >= 2 and (mode == "single" or shift > 5)
+                    assert left[0] == ([(9012, 34)] if expired else []), (context, left)
+                    cases += 1
+    print(f"Matched {cases} fragment clock replays including flow end and log times")
 
 
 def host_timeouts(binaries, root):
@@ -144,6 +199,7 @@ def check(*binaries):
         print(f"Matched {len(startup)} defrag startup cases, {4 * len(cases)} tracker and fragment "
               "pool replays and six timed lookups")
         host_timeouts(binaries, root)
+        replay_clock(binaries, root)
 
 
 if __name__ == "__main__":

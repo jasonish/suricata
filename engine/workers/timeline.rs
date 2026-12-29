@@ -25,6 +25,10 @@ struct Stamp {
 
 pub(crate) struct Timeline {
     workers: Vec<Option<Stamp>>,
+    // The receive thread is initialized with the workers but never
+    // executes FlowWorker. It participates in the minimum until the
+    // capture moves past the unused-thread window, even with one worker.
+    receiver: Option<Stamp>,
     next: usize,
     next_manager: u64,
     last: Option<PacketTime>,
@@ -32,14 +36,15 @@ pub(crate) struct Timeline {
 
 impl Timeline {
     pub(crate) fn new(workers: usize) -> Self {
-        Self { workers: vec![None; workers], next: 0, next_manager: 0, last: None }
+        Self { workers: vec![None; workers], receiver: None, next: 0, next_manager: 0, last: None }
     }
 
     pub(crate) fn initialize(&mut self, first: PacketTime) {
         self.last = None;
         self.next = 0;
         self.next_manager = 0;
-        self.workers.fill(Some(Stamp { packet: first, touched: None }));
+        self.receiver = Some(Stamp { packet: first, touched: None });
+        self.workers.fill(self.receiver);
     }
 
     // In a sparse file one packet can advance the clock by seconds.
@@ -76,7 +81,7 @@ impl Timeline {
         // TmThreadsGetMinimalTimestamp uses an all-zero SCTime_t as
         // its unset marker. A capture starting at the epoch must not
         // leave idle queues pinning the clock after the first packet.
-        let stamps = self.workers.iter().flatten().filter(|s| s.packet.time != DateTime::UNIX_EPOCH);
+        let stamps = self.workers.iter().flatten().chain(&self.receiver).filter(|s| s.packet.time != DateTime::UNIX_EPOCH);
         let newest = stamps.clone().map(|s| s.packet).max().unwrap_or(ceiling).max(ceiling);
         let mut active = None;
         let mut fallback = None;
@@ -159,16 +164,18 @@ mod tests {
         clock.record(0, raw, now);
         assert_eq!(clock.minimum(at(13), now), at(10));
         clock.record(1, at(13), now);
-        assert_eq!(clock.minimum(at(13), now), raw);
-        clock.record(0, at(15), now);
-        assert_eq!(clock.minimum(at(15), now), at(13));
+        assert_eq!(clock.minimum(at(13), now), at(10));
+        clock.record(1, at(16), now);
+        assert_eq!(clock.minimum(at(16), now), raw);
+        clock.record(0, at(17), now);
+        assert_eq!(clock.minimum(at(17), now), at(16));
     }
 
     #[test]
     fn zero_tail_preserves_the_last_minimum_until_the_next_file() {
         let now = Instant::now();
         let mut clock = Timeline::new(2);
-        clock.initialize(at(11));
+        clock.initialize(at(0));
         clock.record(0, at(12), now);
         clock.record(1, at(0), now);
         assert_eq!(clock.minimum(at(0), now), at(12));
@@ -176,6 +183,25 @@ mod tests {
         assert_eq!(clock.minimum(at(0), now), at(12));
         clock.initialize(at(0));
         assert_eq!(clock.minimum(at(0), now), at(0));
+    }
+
+    #[test]
+    fn initialized_receiver_is_idle_after_five_seconds_of_packet_time() {
+        let now = Instant::now();
+        let mut clock = Timeline::new(1);
+        clock.initialize(at(10));
+        clock.record(0, at(15), now);
+        assert_eq!(clock.minimum(at(15), now), at(10));
+        let later = (at(15).time + chrono::TimeDelta::microseconds(1)).into();
+        clock.record(0, later, now);
+        assert_eq!(clock.minimum(later, now), later);
+        // No worker now has a nonzero time. The receiver again
+        // supplies the minimum, just as for a nonzero rewind.
+        clock.record(0, at(0), now);
+        assert_eq!(clock.minimum(at(0), now), at(10));
+        clock.initialize(at(20));
+        clock.record(0, at(21), now);
+        assert_eq!(clock.minimum(at(21), now), at(20));
     }
 
     #[test]

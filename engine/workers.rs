@@ -482,8 +482,13 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
                 .then(|| policy.manager_pressure());
             for q in &coordinator.queues { send(q, Job::Clock(current, Expiry::Replay(pressure)))?; }
         }
+        if live {
+            fragments.tick(time);
+        } else if fragments.replay_due(counts.packets, policy.max_pending_packets) {
+            let current = times.timestamp(stamp, std::time::Instant::now());
+            fragments.replay_tick(current.time);
+        }
         last = Some(time);
-        fragments.tick(time);
         counts.packets += 1;
         counts.bytes += frame.len() as u64;
         counts.max_pkt_size = counts.max_pkt_size.max(frame.len());
@@ -637,12 +642,12 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
         let current = if live { Utc::now().into() } else {
             times.minimum(PacketTime { time: end, carry: last_carry }, std::time::Instant::now())
         };
+        if live { fragments.sweep(end); } else { fragments.finish_replay(current.time); }
         let expiry = if live { Expiry::Live } else { Expiry::Replay(Some(policy.manager_pressure())) };
         for q in &coordinator.queues { send(q, Job::Clock(current, expiry))?; }
     }
     capture.sample(&mut counts.capture);
     counts.checksum_failures = sample.failures();
-    if let Some(time) = last { fragments.sweep(time); }
     counts.defrag.merge(&fragments.counters);
     Ok(last.unwrap_or_else(Utc::now))
 }
@@ -841,7 +846,9 @@ mod tests {
         assert_eq!(times.minimum(at(10), now), at(2));
         times.record(0, at(1), now);
         times.record(1, at(1), now);
-        assert_eq!(times.minimum(at(1), now), at(1));
+        // The newest packet is back inside the receive thread's
+        // window. Re-evaluate the minimum on each sample.
+        assert_eq!(times.minimum(at(1), now), start);
         times.initialize(start);
         assert_eq!(times.minimum(at(8), now), at(8));
     }
