@@ -140,7 +140,7 @@ app-layer.protocols.smtp.raw-extraction	wired	smtp.rs	check_smtp_rules.py,check_
 app-layer.protocols.snmp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,datagram.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes, transport selection and initial probes
 app-layer.protocols.ssh.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,ssh.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes, transport selection and initial probes
 app-layer.protocols.telnet.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,telnet.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes, transport selection and initial probes
-app-layer.protocols.template.max-tx	partial	template.rs	check_parser_limits.py	Registration and diagnostics checked, runtime delivery differs
+app-layer.protocols.template.max-tx	wired	template.rs	check_parser_limits.py	Registration, transaction limits, notices and exception policies
 app-layer.protocols.tftp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,driver.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes, transport selection and initial probes
 app-layer.protocols.tls.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
 app-layer.protocols.tls.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes

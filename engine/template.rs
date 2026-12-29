@@ -24,9 +24,12 @@ pub struct Registration {
     limit: usize,
 }
 
+type Diagnostics = Arc<BTreeMap<String, String>>;
+
 #[derive(Clone, Default)]
 pub struct Settings {
     probe: Probe,
+    diagnostics: Option<Diagnostics>,
     limit: usize,
     pub extensions: Vec<Arc<Registration>>,
 }
@@ -70,7 +73,8 @@ impl Settings {
         let probe = Probe::load(config, "template", "tcp", "7000")?;
         let limit = crate::config::protocols::max_transactions(config, "template", 256)?;
         crate::rules::log_load(config, "Notice: template: Rust template parser registered.")?;
-        Ok(Self { probe, limit, extensions: Vec::new() })
+        let diagnostics = Some(Arc::new(crate::logging::settings(config)));
+        Ok(Self { probe, limit, diagnostics, extensions: Vec::new() })
     }
 
     pub fn interested(&self, flow: &Flow, bytes: &[u8]) -> bool {
@@ -165,8 +169,16 @@ impl State {
         }
         flow.transactions = self.next;
         let counters = self.counters(counts);
-        counters.tx += flow.transactions - before;
-        if self.stopped { counters.errors += 1; }
+        // A failed call still owns the transaction for logging and
+        // detection. Only successful calls add to the tx counter.
+        if self.stopped && self.extension.is_none() {
+            counters.errors += 1;
+            flow.detection.stop_counter(crate::app_proto::App::Template);
+            flow.parser_failure(counts, "template");
+        } else {
+            counters.tx += flow.transactions - before;
+            if self.stopped { counters.errors += 1; }
+        }
     }
 
     fn inspect(&mut self, flow: &mut Flow, packet: Option<(bool, u64)>, rules: &[Rule],
@@ -210,6 +222,9 @@ impl State {
             }
             if !tx.logged {
                 let reverse = packet.is_some_and(|(side, _)| side);
+                if tx.over_limit && self.extension.is_none() {
+                    output.anomaly(flow, number, reverse, name, "too_many_transactions", tx.id as usize)?;
+                }
                 output.template(Event { flow, tx, name, number, reverse, rule: None })?;
                 tx.logged = true;
             }
@@ -235,6 +250,10 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &S
     let mut state = flow.template.take().unwrap_or_else(|| {
         let mut state = State::new();
         state.extension = selected.0;
+        if state.extension.is_none() && settings.probe.parse {
+            state.diagnostics = settings.diagnostics.clone();
+            flow.detection.defer_counter(crate::app_proto::App::Template);
+        }
         state.next = flow.transactions;
         state.limit = state.extension.as_ref().map_or(settings.limit, |ext| ext.limit);
         Box::new(state)
@@ -265,7 +284,9 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &S
     } else {
         state.stopped = true;
     }
-    if new_flow && !flow.firewall.blocked { state.counters(counts).flows += 1; }
+    if new_flow && !flow.firewall.blocked && (state.extension.is_some() || !settings.probe.parse) {
+        state.counters(counts).flows += 1;
+    }
     flow.template = Some(state);
     Ok(blocked)
 }

@@ -56,6 +56,7 @@ pub struct TemplateState {
     pub(super) stopped: bool,
     needed: [usize; 2],
     pub(super) extension: Option<std::sync::Arc<super::Registration>>,
+    pub(super) diagnostics: Option<super::Diagnostics>,
     pub(super) parser_error: Option<std::io::Error>,
 }
 
@@ -63,7 +64,7 @@ impl TemplateState {
     pub(super) fn new() -> Self {
         Self { pending: VecDeque::new(), retired: None, updates: Default::default(),
             parsed: None, active: false, gaps: [false; 2], next: 0, limit: 256,
-            retained: 0, stopped: false, needed: [0; 2], extension: None, parser_error: None }
+            retained: 0, stopped: false, needed: [0; 2], extension: None, diagnostics: None, parser_error: None }
     }
 
     pub(super) fn feed(&mut self, dir: usize, bytes: &[u8]) -> usize {
@@ -118,6 +119,9 @@ impl TemplateState {
                 break;
             }
             if dir == 0 {
+                if let Some(log) = &self.diagnostics {
+                    let _ = crate::logging::write_record(log, &format!("Notice: template: Request: {message}"));
+                }
                 self.retained += message.len();
                 self.pending.push_back(Transaction { id: self.next, bits: Default::default(),
                     policy: Default::default(), request: message, response: None,
@@ -128,6 +132,11 @@ impl TemplateState {
             } else if let Some(tx) = self.pending.iter_mut().find(|tx| tx.response.is_none()) {
                 self.retained += message.len();
                 tx.response = Some(message);
+                if let Some(log) = &self.diagnostics {
+                    let _ = crate::logging::write_record(log, "Notice: template: Found response for request:");
+                    let _ = crate::logging::write_record(log, &format!("Notice: template: - Request: {:?}", Some(&tx.request)));
+                    let _ = crate::logging::write_record(log, &format!("Notice: template: - Response: {:?}", tx.response));
+                }
             }
         }
         if self.stopped { AppLayerResult { status: -1, consumed: 0, needed: 0 } }

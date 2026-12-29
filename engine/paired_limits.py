@@ -8,7 +8,7 @@ from check_shipped_rules import TESTS
 
 
 def check_limits(programs, root, protocol, outputs, startup, replays, *, extra="", inline=False,
-                 tcp_counters=(), rules_text=""):
+                 tcp_counters=(), rules_text="", messages=None):
     """Run (options, diagnostic count) startup checks and (capture, options) replays."""
     config = root / "limits.yaml"
     config.write_text(f"""%YAML 1.1
@@ -35,13 +35,18 @@ outputs:
             if fatal:
                 args.append("--init-errors-fatal")
             for option in options:
-                key = option if option.startswith("stream.") else f"app-layer.protocols.{protocol}.{option}"
+                key = option if option.startswith(("stream.", "app-layer.")) else (
+                    f"app-layer.protocols.{protocol}.{option}")
                 args.extend(["--set", key])
             args += ["-r", TESTS / capture] if capture else ["-T"]
             task = subprocess.run(args, cwd=dest, capture_output=True, text=True, timeout=30, check=True)
             # Preserve order and output channel, ignoring source locations.
-            results.append([[line.split(" [")[0] for line in text.splitlines()
-                             if "Invalid " in line] for text in (task.stdout, task.stderr)])
+            streams = (task.stdout, task.stderr)
+            if messages:
+                results.append([messages(text) for text in streams])
+            else:
+                results.append([[line.split(" [")[0] for line in text.splitlines()
+                                 if "Invalid " in line] for text in streams])
             paths.append(dest / "eve.json")
         assert results[0] == results[1], (name, options, results)
         if not capture:

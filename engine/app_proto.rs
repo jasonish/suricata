@@ -405,6 +405,7 @@ impl Detection {
             App::Enip => counts.enip_flows[1] += 1,
             App::Modbus => counts.modbus_flows += 1,
             App::Pop3 => counts.pop3_flows += 1,
+            App::Template => counts.message_protocols.entry("template".into()).or_default().flows += 1,
             App::Krb => counts.krb_flows[1] += 1,
             App::Dns => counts.dns_flows[crate::dns::Kind::Dns.counter(1)] += 1,
             App::Llmnr => counts.dns_flows[crate::dns::Kind::Llmnr.counter(1)] += 1,

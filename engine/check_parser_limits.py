@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 
+from check_frames import capture_path
+from paired_limits import check_limits
+
 
 LIMITS = {
     "dcerpc": "max-tx max-stub-size",
@@ -87,8 +90,30 @@ outputs:
     print(f"Matched {count} parser limit startup comparisons", flush=True)
 
 
+def runtime_messages(text):
+    # The workers can process a short input before the main thread
+    # announces startup. Check that announcement separately.
+    messages = diagnostics(text)
+    start = "Notice: threads: Threads created"
+    return ([m for m in messages if m.startswith(start)],
+            [m for m in messages if not m.startswith(start)])
+
+
+def template(programs):
+    trace = capture_path("app-layer-template")
+    policies = ("auto", "ignore", "pass-packet", "pass-flow", "drop-packet", "drop-flow")
+    cases = [(trace, ["enabled=yes", "detection-ports.dp=7000", "max-tx=" + value,
+                      "app-layer.error-policy=" + policy])
+             for value, policy in product(("0", "1", "2", "10", "bad"), policies)]
+    for inline in (False, True):
+        with tempfile.TemporaryDirectory(dir="target", prefix="template-limits.") as work:
+            check_limits(programs, Path(work).resolve(), "template", "template", [], cases,
+                         inline=inline, messages=runtime_messages)
+
+
 if __name__ == "__main__":
     reference, rust = sys.argv[1:]
     programs = [Path(p).resolve() for p in (reference, rust)]
     with tempfile.TemporaryDirectory(dir="target", prefix="parser-limits.") as work:
         registration(programs, Path(work).resolve())
+    template(programs)
