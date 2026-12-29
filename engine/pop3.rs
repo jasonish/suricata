@@ -19,8 +19,11 @@ pub struct Settings {
 impl Settings {
     pub fn load(config: &BTreeMap<String, String>) -> Result<Self> {
         let ports = crate::app_proto::Probe::load(config, "pop3", "tcp", "110")?;
-        let limit = config.get("app-layer.protocols.pop3.max-tx").map(|s| s.parse()).transpose()?.unwrap_or(256);
-        let depth = crate::config::size::parser_depth(config, "pop3")?;
+        let (depth, limit) = if crate::config::transports(config, "pop3")?[1].enabled() {
+            let depth = crate::config::size::parser_depth(config, "pop3")?;
+            let limit = crate::config::protocols::max_transactions(config, "pop3", 256)?;
+            (depth, limit)
+        } else { (None, 256) };
         Ok(Self { ports, limit, depth })
     }
 

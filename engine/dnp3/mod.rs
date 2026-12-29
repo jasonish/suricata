@@ -57,16 +57,23 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(config: &std::collections::BTreeMap<String, String>) -> Result<Option<Self>> {
-        let get = |key| config.get(&format!("app-layer.protocols.dnp3.{key}")).map(String::as_str);
         // The reference registers the fallback 20000 only in unit-test
         // mode. A production detector requires explicit configured ports.
-        if !crate::config::transports(config, "dnp3")?[1].enabled() { return Ok(None) }
+        let mode = crate::config::transports(config, "dnp3")?[1];
+        if !mode.enabled() { return Ok(None) }
         let ports = crate::app_proto::Probe::load(config, "dnp3", "tcp", "")?;
         if !ports.enabled() { return Ok(None) }
         let mut limits = Limits::default();
-        for (key, value) in [("max-tx", &mut limits.tx), ("max-objects", &mut limits.objects),
-                ("max-points", &mut limits.points)] {
-            if let Some(v) = get(key) { *value = v.parse()?; }
+        if mode == crate::config::ParserMode::Parse {
+            // Only the transaction budget accepts zero and signed values.
+            // Port registration must succeed before these settings are read.
+            limits.tx = crate::config::integer_or(config,
+                "app-layer.protocols.dnp3.max-tx", limits.tx as i64)? as u64;
+            for (key, value) in [("max-points", &mut limits.points), ("max-objects", &mut limits.objects)] {
+                let n = crate::config::integer_or(config,
+                    &format!("app-layer.protocols.dnp3.{key}"), *value as i64)?;
+                if n > 0 { *value = n as u64; }
+            }
         }
         Ok(Some(Self { ports, limits }))
     }

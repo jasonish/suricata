@@ -24,22 +24,27 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<Self> {
+        let mode = crate::config::transports(config, "ftp")?[1];
         let read = |key: &str, default: usize| -> anyhow::Result<usize> {
+            if mode != crate::config::ParserMode::Parse { return Ok(default) }
             let Some(value) = config.get(&format!("app-layer.protocols.ftp.{key}")) else { return Ok(default) };
             let parsed = match key {
                 "memcap" => crate::conf::get_memval(value).ok().and_then(|n| n.try_into().ok()),
                 "max-line-length" => crate::conf::get_memval(value).ok().map(|n| n as u32 as usize),
                 _ => value.parse::<u32>().ok().map(|n| n as usize),
             };
-            if let Some(n) = parsed.filter(|&n| n > 0 || key == "max-tx") { return Ok(n) }
+            if let Some(n) = parsed.filter(|&n| n > 0 || key != "max-preliminary-responses") { return Ok(n) }
             crate::rules::log_load(config, &format!("Warning: ftp: Invalid value {value} for ftp.{key}; defaulting to {default}"))?;
             Ok(default)
         };
-        let detection_only = config.get("app-layer.protocols.ftp.enabled").is_some_and(|v| v == "detection-only");
-        Ok(Self { detection_only, line: read("max-line-length", 4096)?.min(262144),
+        let cap = read("memcap", 67108864)?;
+        Ok(Self {
+            detection_only: mode == crate::config::ParserMode::Detect,
             max_tx: read("max-tx", 1024)?.min(4096),
+            line: read("max-line-length", 4096)?.min(262144),
             preliminary: read("max-preliminary-responses", 16)?,
-            cap: read("memcap", 67108864)?.min(2097152) })
+            cap: if cap == 0 { 2097152 } else { cap.min(2097152) },
+        })
     }
 }
 

@@ -81,25 +81,44 @@ impl Default for Limits {
 }
 
 impl Limits {
-    pub fn load(config: &BTreeMap<String, String>) -> Self {
-        let get = |key| config.get(&format!("app-layer.protocols.http2.{key}")).map(String::as_str);
+    pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<Self> {
+        use crate::config::{protocols::count, ParserMode};
+        use std::num::NonZeroUsize;
+
         let mut limits = Self::default();
-        if let Some(n) = get("brotli-memcap").and_then(|s| crate::conf::get_memval(s).ok())
-                .and_then(|n| usize::try_from(n).ok()) {
-            limits.brotli = n;
+        let mode = crate::config::transports(config, "http2")?[1];
+        if !mode.enabled() { return Ok(limits) }
+        limits.streams = count(config, "http2", "max-streams", limits.streams)?;
+        limits.frames = count(config, "http2", "max-frames", limits.frames)?;
+        limits.table = count(config, "http2", "max-table-size", limits.table)?;
+        limits.reassembly = count(config, "http2", "max-reassembly-size", limits.reassembly as u32)? as usize;
+        limits.headers = count(config, "http2", "max-header-count", NonZeroUsize::new(limits.headers).unwrap())?.get();
+        if let Some(value) = config.get("app-layer.protocols.http2.compression-bomb-limit") {
+            match crate::conf::get_memval(value) {
+                Ok(n) => limits.bomb = n,
+                Err(_) => crate::rules::log_load(config, "Warning: http2: Invalid value for http2.compression-bomb-limit")?,
+            }
         }
-        if let Some(n) = get("compression-bomb-limit").and_then(|s| crate::conf::get_memval(s).ok()) {
-            limits.bomb = n;
+        if let Some(value) = config.get("app-layer.protocols.http2.brotli-memcap") {
+            match crate::conf::get_memval(value) {
+                Ok(n) => match usize::try_from(n) {
+                    Ok(size) => limits.brotli = size,
+                    Err(_) => crate::rules::log_load(config, "Warning: http2: Too big value for http2.brotli-memcap")?,
+                },
+                Err(_) => crate::rules::log_load(config, "Warning: http2: Invalid value for http2.brotli-memcap")?,
+            }
+        }
+        match crate::config::transports(config, "doh2")?[1] {
+            ParserMode::Parse if mode == ParserMode::Detect =>
+                crate::rules::log_load(config, "Warning: http2: DOH2 cannot be enabled if http2 is disabled")?,
+            ParserMode::Detect => crate::rules::log_load(config, "Warning: http2: DOH2 is not meant to be detection-only.")?,
+            ParserMode::Disabled => crate::rules::log_load(config, "Notice: http2: Protocol detector and parser disabled for DOH2.")?,
+            _ => {}
         }
         let files = crate::config::outputs::FileOptions::from_config(config);
         limits.sha1 = files.hashes.sha1;
         limits.sha256 = files.hashes.sha256;
-        if let Some(n) = get("max-streams").and_then(|s| s.parse().ok()) { limits.streams = n; }
-        if let Some(n) = get("max-frames").and_then(|s| s.parse().ok()) { limits.frames = n; }
-        if let Some(n) = get("max-table-size").and_then(|s| s.parse().ok()) { limits.table = n; }
-        if let Some(n) = get("max-reassembly-size").and_then(|s| s.parse::<u32>().ok()) { limits.reassembly = n as usize; }
-        if let Some(n) = get("max-header-count").and_then(|s| s.parse().ok()).filter(|&n| n > 0) { limits.headers = n; }
-        limits
+        Ok(limits)
     }
 }
 

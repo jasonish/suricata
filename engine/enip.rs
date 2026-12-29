@@ -114,14 +114,18 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn load_for(config: &BTreeMap<String, String>, tcp: bool) -> anyhow::Result<Option<Self>> {
-        let mode = crate::config::transports(config, "enip")?[usize::from(tcp)];
-        if !mode.enabled() { return Ok(None) }
-        let detect_only = mode == crate::config::ParserMode::Detect;
-        let transport = if tcp { "tcp" } else { "udp" };
-        let get = |key| config.get(&format!("app-layer.protocols.enip.{key}")).map(String::as_str);
-        let ports = crate::app_proto::Probe::load(config, "enip", transport, "44818")?;
-        Ok(Some(Self { ports, limit: get("max-tx").unwrap_or("1024").parse()?, detect_only }))
+    pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<[Option<Self>; 2]> {
+        // Both transports share this limit. It is read before either
+        // detection switch, even when both are disabled.
+        let limit = crate::config::protocols::max_transactions(config, "enip", 1024)?;
+        let [udp, tcp] = crate::config::transports(config, "enip")?;
+        let register = |mode: crate::config::ParserMode, transport| -> anyhow::Result<Option<Self>> {
+            if !mode.enabled() { return Ok(None) }
+            let detect_only = mode == crate::config::ParserMode::Detect;
+            let ports = crate::app_proto::Probe::load(config, "enip", transport, "44818")?;
+            Ok(Some(Self { ports, limit, detect_only }))
+        };
+        Ok([register(udp, "udp")?, register(tcp, "tcp")?])
     }
 
     pub fn detect(&self, flow: &Flow, data: &[u8]) -> bool {

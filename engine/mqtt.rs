@@ -66,6 +66,40 @@ impl Default for Limits {
     fn default() -> Self { Self { length: 1024 * 1024, transactions: 1024, messages: 1024, subscribe: 100, unsubscribe: 100 } }
 }
 
+impl Limits {
+    pub fn load(config: &std::collections::BTreeMap<String, String>) -> anyhow::Result<Option<Self>> {
+        let mut limits = Self::default();
+        let enabled = crate::config::transports(config, "mqtt")?[1].enabled();
+        if enabled {
+            limits.transactions = crate::config::protocols::max_transactions(config, "mqtt", limits.transactions)?;
+            if let Some(value) = config.get("app-layer.protocols.mqtt.max-messages") {
+                match value.parse::<usize>() {
+                    Ok(n) => limits.messages = n,
+                    Err(_) => crate::rules::log_load(config, "Warning: mqtt: Invalid value for mqtt.max-messages")?,
+                }
+            }
+            if let Some(value) = config.get("app-layer.protocols.mqtt.max-msg-length") {
+                match crate::conf::get_memval(value) {
+                    Ok(n) => limits.length = n as u32,
+                    Err(_) => crate::rules::log_load(config,
+                        &format!("Error: mqtt: Invalid value for mqtt.max-msg-length: {value}"))?,
+                }
+            }
+        }
+        // The detection keywords register independently of the parser.
+        for (name, limit) in [("unsubscribe", &mut limits.unsubscribe), ("subscribe", &mut limits.subscribe)] {
+            let key = format!("app-layer.protocols.mqtt.{name}-topic-match-limit");
+            if let Some(value) = config.get(&key) {
+                match value.parse::<isize>() {
+                    Ok(n) => *limit = if n > 0 { n as usize } else { usize::MAX },
+                    Err(_) => crate::rules::log_load(config, &format!("Error: Invalid value for {key}"))?,
+                }
+            }
+        }
+        Ok(enabled.then_some(limits))
+    }
+}
+
 pub(crate) fn probe(data: &[u8]) -> bool {
     parser::parse_fixed_header(data).is_ok_and(|(_, h)|
         h.message_type != mqtt_message::MQTTTypeCode::UNASSIGNED && h.qos_level <= 2)

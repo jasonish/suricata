@@ -73,17 +73,26 @@ pub(crate) fn parser_depth(config: &BTreeMap<String, String>, name: &str) -> Res
     if let Ok(n) = crate::conf::get_memval(value) {
         return Ok(Some(n as u32 as usize))
     }
-    crate::rules::log_load(config, "Error: Invalid depth value")?;
+    crate::rules::log_load(config, &format!("Error: {name}: Invalid depth value"))?;
     Ok(None)
 }
 
 /// Parser limits with a checked u32 conversion keep their default on error.
 pub(crate) fn protocol_limit(config: &BTreeMap<String, String>, key: &str, default: u32) -> Result<u32> {
     let Some(value) = config.get(&format!("app-layer.protocols.{key}")) else { return Ok(default) };
-    if let Some(n) = crate::conf::get_memval(value).ok().and_then(|v| v.try_into().ok()) {
-        return Ok(n)
-    }
-    crate::rules::log_load(config, &format!("Warning: Invalid value for {key}: {value}"))?;
+    let parsed = crate::conf::get_memval(value);
+    if let Some(n) = parsed.ok().and_then(|v| v.try_into().ok()) { return Ok(n) }
+    let message = match (key, parsed.is_ok()) {
+        ("rfb.max-string-length", true) => format!("Warning: rfb: {key} max is {}", u32::MAX),
+        ("rfb.max-string-length", false) => format!("Warning: rfb: Invalid value for {key}: {value}"),
+        ("websocket.max-payload-size", true) =>
+            format!("Error: websocket: Too big value for {key}: max is {}.", u32::MAX),
+        _ => {
+            let protocol = key.split('.').next().unwrap();
+            format!("Error: {protocol}: Invalid value for {key}")
+        }
+    };
+    crate::rules::log_load(config, &message)?;
     Ok(default)
 }
 

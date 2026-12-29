@@ -32,14 +32,23 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<Option<Self>> {
-        let get = |key| config.get(&format!("app-layer.protocols.pgsql.{key}")).map(String::as_str);
         let mode = crate::config::transports(config, "pgsql")?[1];
         if !mode.enabled() { return Ok(None) }
+        let depth = crate::config::size::parser_depth(config, "pgsql")?.unwrap_or(0);
+        let max_tx = crate::config::protocols::max_transactions(config, "pgsql", 1024)?;
+        let mut max_responses = 64;
+        if let Some(value) = config.get("app-layer.protocols.pgsql.max-responses") {
+            match value.parse::<usize>() {
+                Ok(n @ 21..=64) => max_responses = n,
+                other => {
+                    let detail = other.map(|n| format!(" of {n}")).unwrap_or_default();
+                    crate::rules::log_load(config, &format!(
+                        "Warning: pgsql: Invalid value{detail} for pgsql.max-responses, keeping default of {max_responses}"))?;
+                }
+            }
+        }
         Ok(Some(Self {
-            max_tx: get("max-tx").unwrap_or("1024").parse::<u32>()? as usize,
-            max_responses: get("max-responses").and_then(|v| v.parse().ok())
-                .filter(|v| (21..=64).contains(v)).unwrap_or(64),
-            depth: crate::config::size::parser_depth(config, "pgsql")?.unwrap_or(0),
+            depth, max_tx, max_responses,
             detect_only: mode == crate::config::ParserMode::Detect,
         }))
     }

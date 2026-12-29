@@ -63,8 +63,13 @@ pub fn register(modules: &[suricata_plugin::Module], config: &mut BTreeMap<Strin
 impl Settings {
     pub fn load(config: &BTreeMap<String, String>) -> anyhow::Result<Self> {
         if !config.contains_key("app-layer.protocols.template.enabled") { return Ok(Self::default()) }
+        if !crate::config::transports(config, "template")?[1].enabled() {
+            crate::rules::log_load(config, "Notice: template: Protocol detector and parser disabled for TEMPLATE.")?;
+            return Ok(Self::default())
+        }
         let probe = Probe::load(config, "template", "tcp", "7000")?;
-        let limit = config.get("app-layer.protocols.template.max-tx").map_or(Ok(256), |v| v.parse())?;
+        let limit = crate::config::protocols::max_transactions(config, "template", 256)?;
+        crate::rules::log_load(config, "Notice: template: Rust template parser registered.")?;
         Ok(Self { probe, limit, extensions: Vec::new() })
     }
 

@@ -1023,37 +1023,7 @@ impl Policy {
         let log_frames = config.iter().any(|(k,v)| k.contains(".eve-log.types.") &&
             ((k.ends_with(".frame.enabled") && matches!(v.as_str(), "yes" | "true")) ||
                 (v == "frame" && !config.contains_key(&format!("{k}.frame.enabled")))));
-        let mqtt_limit = if crate::config::transports(config, "mqtt")?[1].enabled() {
-            let length = match config.get("app-layer.protocols.mqtt.max-msg-length") {
-                Some(value) => match crate::conf::get_memval(value) {
-                    Ok(n) => n as u32,
-                    Err(_) => {
-                        crate::rules::log_load(config, &format!("Error: Invalid value for mqtt.max-msg-length: {value}"))?;
-                        1 << 20
-                    }
-                },
-                None => 1 << 20,
-            };
-            let topic_limit = |name| -> Result<usize> {
-                let key = format!("app-layer.protocols.mqtt.{name}-topic-match-limit");
-                match config.get(&key).map(|v| v.parse::<isize>()) {
-                    None => Ok(100),
-                    Some(Ok(n)) if n > 0 => Ok(n as usize),
-                    Some(Ok(_)) => Ok(usize::MAX),
-                    Some(Err(_)) => {
-                        crate::rules::log_load(config, &format!("Error: Invalid value for {key}"))?;
-                        Ok(100)
-                    }
-                }
-            };
-            Some(crate::mqtt::Limits {
-                subscribe: topic_limit("subscribe")?,
-                unsubscribe: topic_limit("unsubscribe")?,
-                length,
-                transactions: config.get("app-layer.protocols.mqtt.max-tx").map_or(Ok(1024), |v| v.parse())?,
-                messages: config.get("app-layer.protocols.mqtt.max-messages").map_or(Ok(1024), |v| v.parse())?,
-            })
-        } else { None };
+        let mqtt_limit = crate::mqtt::Limits::load(config)?;
         let midstream = flag(config, "stream.midstream", false);
         let probes = crate::app_proto::TcpProbes::load(config, &dns[1], midstream)?;
         let asynchronous = flag(config, "stream.async-oneside", false);
@@ -1121,8 +1091,8 @@ impl Policy {
             flow_memory: crate::memory::Pool::new(bytes), partition: None,
             defrag_memory: crate::memory::Pool::new(defrag.limit()),
             ftp_failures: Default::default(),
-            hash_seed, managers: Default::default(), spares: capacity.spares(), ethernet, session_policy, reassembly_policy, stream_limits: crate::stream::Limits::load(config)?, stream_memory, session_prealloc, segment_prealloc, detect_only, max_pending_packets, packet_size, max_syn, max_synack, check_overlap, raw_enabled, detection_enabled: !flag(config, "engine.disable-detection", false), drop_invalid, host_policies: crate::stream::Policies::load(config)?, liberal_timestamps, parser_policy, memcap_policy, ike, pop3, telnet, websocket, krb, quic: crate::quic::Settings::load(config)?, urgent: crate::urgent::Policy::load(config)?, tunnels: Default::default(), pgsql: crate::pgsql::Settings::load(config)?, rdp: crate::rdp::Settings::load(config)?, rfb: crate::rfb::Settings::load(config)?, dcerpc, dcerpc_settings, nfs: crate::nfs::Registration::load(config, midstream)?, ldap: crate::ldap::Settings::load(config)?, enip: [crate::enip::Settings::load_for(config, false)?, crate::enip::Settings::load_for(config, true)?], modbus: crate::modbus::Settings::load(config)?, dnp3: crate::dnp3::Settings::load(config)?, template: crate::template::Settings::load(config)?, imap: crate::imap::Settings::load(config)?, datagram, llmnr, mdns, teredo: crate::decode::Teredo::load(config)?, overlay: crate::overlay::Settings::load(config)?, alert_limit, depth, stream_cap, midstream_policy: Default::default(), sample_checksums: false, ignore_checksums: false, ips, inspect_encrypted, bypass_tls, http_profiles, max_layers, defrag, single, replay_queues: 0, scheduler, guess_tx, chunk, thresholds, bypass_depth, ssh_handling, ftp: crate::ftp::Settings::load(config)?, smb_enabled: enabled("smb"), smb_settings, rpc_diagnostics, ftp_enabled: enabled("ftp"), tftp, mime: crate::smtp::Settings::load(config), smtp: enabled("smtp"), log_frames, mqtt_limit, dhcp, sip: crate::config::transports(config, "sip")?, ssh: enabled("ssh"), hassh, midstream, asynchronous, tls: enabled("tls"),
-            disable_ja3: matches!(config.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("no" | "false" | "0")), http: enabled("http"), http2: enabled("http2"), probes, doh2: enabled("doh2"), h2_limits: crate::http2::Limits::load(config), rate, capacity, vlan, recursion, timeouts, inline, dns })
+            hash_seed, managers: Default::default(), spares: capacity.spares(), ethernet, session_policy, reassembly_policy, stream_limits: crate::stream::Limits::load(config)?, stream_memory, session_prealloc, segment_prealloc, detect_only, max_pending_packets, packet_size, max_syn, max_synack, check_overlap, raw_enabled, detection_enabled: !flag(config, "engine.disable-detection", false), drop_invalid, host_policies: crate::stream::Policies::load(config)?, liberal_timestamps, parser_policy, memcap_policy, ike, pop3, telnet, websocket, krb, quic: crate::quic::Settings::load(config)?, urgent: crate::urgent::Policy::load(config)?, tunnels: Default::default(), pgsql: crate::pgsql::Settings::load(config)?, rdp: crate::rdp::Settings::load(config)?, rfb: crate::rfb::Settings::load(config)?, dcerpc, dcerpc_settings, nfs: crate::nfs::Registration::load(config, midstream)?, ldap: crate::ldap::Settings::load(config)?, enip: crate::enip::Settings::load(config)?, modbus: crate::modbus::Settings::load(config)?, dnp3: crate::dnp3::Settings::load(config)?, template: crate::template::Settings::load(config)?, imap: crate::imap::Settings::load(config)?, datagram, llmnr, mdns, teredo: crate::decode::Teredo::load(config)?, overlay: crate::overlay::Settings::load(config)?, alert_limit, depth, stream_cap, midstream_policy: Default::default(), sample_checksums: false, ignore_checksums: false, ips, inspect_encrypted, bypass_tls, http_profiles, max_layers, defrag, single, replay_queues: 0, scheduler, guess_tx, chunk, thresholds, bypass_depth, ssh_handling, ftp: crate::ftp::Settings::load(config)?, smb_enabled: enabled("smb"), smb_settings, rpc_diagnostics, ftp_enabled: enabled("ftp"), tftp, mime: crate::smtp::Settings::load(config), smtp: enabled("smtp"), log_frames, mqtt_limit, dhcp, sip: crate::config::transports(config, "sip")?, ssh: enabled("ssh"), hassh, midstream, asynchronous, tls: enabled("tls"),
+            disable_ja3: matches!(config.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("no" | "false" | "0")), http: enabled("http"), http2: enabled("http2"), probes, doh2: enabled("doh2"), h2_limits: crate::http2::Limits::load(config)?, rate, capacity, vlan, recursion, timeouts, inline, dns })
     }
 
     fn deadline(&self, flow: &Flow, emergency: bool) -> DateTime<Utc> {

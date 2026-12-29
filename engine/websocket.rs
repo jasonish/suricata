@@ -27,7 +27,9 @@ impl Settings {
         if let Some(value) = config.get("app-layer.protocols.websocket.max-ratio") {
             match crate::conf::get_memval(value) {
                 Ok(n @ 0..=1032) => ratio = n,
-                _ => crate::rules::log_load(config, "Error: Invalid value for websocket.max-ratio")?,
+                Ok(_) => crate::rules::log_load(config,
+                    "Error: websocket: Invalid value for websocket.max-ratio: must be less than or equal to 1032")?,
+                Err(_) => crate::rules::log_load(config, "Error: websocket: Invalid value for websocket.max-ratio")?,
             }
         }
         let detect_only = crate::config::transports(config, "websocket")?[1] == crate::config::ParserMode::Detect;

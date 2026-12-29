@@ -24,6 +24,21 @@ fn default_mode(config: &Config, name: &str) -> ParserMode {
     }
 }
 
+/// A malformed numeric setting leaves the parser default in effect.
+/// Use a nonzero target type when zero is invalid for this option.
+pub(crate) fn count<T: std::str::FromStr>(config: &Config, name: &str, key: &str, default: T) -> Result<T> {
+    let Some(value) = config.get(&format!("app-layer.protocols.{name}.{key}")) else {
+        return Ok(default)
+    };
+    if let Ok(n) = value.parse::<T>() { return Ok(n) }
+    crate::rules::log_load(config, &format!("Error: {name}: Invalid value for {name}.{key}"))?;
+    Ok(default)
+}
+
+pub(crate) fn max_transactions(config: &Config, name: &str, default: usize) -> Result<usize> {
+    count(config, name, "max-tx", default)
+}
+
 /// Transport switches take precedence over the global value. Validate
 /// both, including the global value when both transports override it.
 pub fn transports(config: &Config, name: &str) -> Result<[ParserMode; 2]> {

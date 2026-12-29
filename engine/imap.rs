@@ -165,16 +165,26 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(config: &std::collections::BTreeMap<String, String>) -> anyhow::Result<Self> {
-        let get = |key| config.get(&format!("app-layer.protocols.imap.{key}")).map(String::as_str);
-        let value = |key, default| get(key).and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(default);
+        use crate::config::{protocols::count, ParserMode};
+        use std::num::NonZeroUsize;
+
         let mode = crate::config::transports(config, "imap")?[1];
-        Ok(Self {
-            detection_only: mode == crate::config::ParserMode::Detect,
+        let mut settings = Self {
+            detection_only: mode == ParserMode::Detect,
             enabled: mode.enabled(),
-            depth: crate::config::size::protocol_limit(config, "imap.stream-depth", 0)? as usize,
-            max_tx: value("max-tx", IMAP_MAX_TX_DEFAULT),
-            max_responses: value("max-responses", IMAP_MAX_RESPONSES_DEFAULT),
-        })
+            depth: 0,
+            max_tx: IMAP_MAX_TX_DEFAULT,
+            max_responses: IMAP_MAX_RESPONSES_DEFAULT,
+        };
+        if mode == ParserMode::Parse {
+            settings.depth = crate::config::size::protocol_limit(config, "imap.stream-depth", 0)? as usize;
+        }
+        if mode.enabled() {
+            settings.max_tx = count(config, "imap", "max-tx", NonZeroUsize::new(settings.max_tx).unwrap())?.get();
+            settings.max_responses = count(config, "imap", "max-responses",
+                NonZeroUsize::new(settings.max_responses).unwrap())?.get();
+        }
+        Ok(settings)
     }
 }
 
