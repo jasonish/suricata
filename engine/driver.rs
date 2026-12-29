@@ -2553,9 +2553,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 // A pre-stream table sees an existing flow drop before
                 // TCP accounts the current packet flags.
-                let stopped = flow.firewall.blocked && packet.proto == Protocol::Tcp &&
-                    firewall.is_some_and(crate::firewall::Firewall::has_pre_stream);
-                valid_transport && !stopped && !(ips && early_drop.is_some()) &&
+                let stopped = packet.proto == Protocol::Tcp &&
+                    ((flow.firewall.blocked && firewall.is_some_and(crate::firewall::Firewall::has_pre_stream)) ||
+                     (pre_stream_rules && (flow.action == Some(Action::Drop) || flow.passive_drop)));
+                valid_transport && !stopped && early_drop.is_none() &&
                     pre_stream.as_ref().is_none_or(|d| !d.stops_stream())
             }).unwrap_or_else(|event| {
                 counts.events.increment(event);
@@ -2761,21 +2762,26 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None, pre_flow: None, packet_vars: None, time, reassembled, frame, link, packet: &packet,
                             number: counts.packets, rule, tracked: Some((flow, *reverse)), dns: None, blocked: ips })?;
                     }
+                    // The flow verdict precedes stream processing in both
+                    // modes. Only inline mode counts a blocked packet.
                     if ips {
-                        // A pre-stream rule still runs on a dropped flow.
-                        // Preserve the first verdict reason on that packet.
                         let dropped = flow.action == Some(Action::Drop);
-                        if dropped { counts.flow_drops += 1; } else { counts.rule_drops += 1; }
                         flow.action = Some(Action::Drop);
-                        blocked_frame = true;
                         crate::ssh::flush(flow, Some(counts.packets), output)?;
+                        if dropped { counts.flow_drops += 1; } else { counts.rule_drops += 1; }
+                        blocked_frame = true;
                         let first = !std::mem::replace(&mut flow.drop_logged[usize::from(*reverse)], true);
                         output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
                             tracked: Some((flow, *reverse)), rule: Some(rule), first, tx: None,
                             reason: dropped.then_some("flow drop") })?;
-                        continue
+                    } else {
+                        // Passive EOF can still drain bytes accepted before the hook.
+                        flow.passive_drop = true;
                     }
+                    finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
+                    continue
                 }
+                if pre_stream_rules && packet.proto == Protocol::Tcp && flow.passive_drop { continue }
                 if flow.inspection_dropped(ips) && packet.proto == Protocol::Tcp && checksum_ok {
                     // Stream cleanup returns descriptors on a previously
                     // dropped flow. Its buffers stay until flow recycling.

@@ -2652,8 +2652,9 @@ impl Rule {
         if rule.pre_stream {
             ensure!(action == Action::Drop && scope == Some(true) && rule.threshold.is_none() &&
                 rule.hosts.is_empty() && rule.header.protocols.is_empty() && !rule.bypass &&
-                rule.conditions.iter().all(|c| matches!(c, Condition::Size(_) |
-                    Condition::Established(_) | Condition::Reverse(_))), "unsupported TCP pre-stream rule");
+                rule.conditions.iter().all(|c| matches!(c, Condition::Size(_) | Condition::Ttl(_) |
+                    Condition::Flags(_) | Condition::Established(_) | Condition::Reverse(_))),
+                "unsupported TCP pre-stream rule");
         }
         if rule.bypass {
             ensure!(!rule.filestore, "filestore can't work with bypass keyword");

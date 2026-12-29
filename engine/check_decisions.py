@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 
+from check_app_protocol import web
+from check_application_actions import CONFIG, replay
+from check_protocol_packets import compare_order
 from replay_corpus import SETTINGS
 
 
@@ -131,9 +134,39 @@ def tls_legacy_settings(binaries, root, config):
     print(f"Matched {len(modes)} TLS handling settings including legacy aliases")
 
 
+def packet_hooks(root, reference, rust):
+    # Follow a hook with an ordinary packet alert. A flow-scoped verdict
+    # stops later detection. A packet verdict can still reach the normal
+    # rule group on the same packet.
+    pcap = root / "web.pcap"
+    web(pcap)
+    cases = records = 0
+    for hook in ("tcp:pre_stream",):
+        for action in ("drop:flow",):
+            for i, options in enumerate(("flow:to_server; dsize:>0;", "tcp.flags:S;",
+                                         "ttl:>0;", "flow:established; dsize:0;")):
+                directory = root / f"{hook}-{action}-{i}".replace(":", "-")
+                directory.mkdir()
+                (directory / "test.yaml").write_text(CONFIG.replace("VERDICT", "yes"))
+                rules = directory / "test.rules"
+                rules.write_text(f"{action} {hook} any any -> any any ({options} sid:1;)\n"
+                                 "alert tcp any any -> any any (dsize:>0; sid:2;)\n")
+                for inline in (False, True):
+                    label = f"{directory.name}-{'ips' if inline else 'ids'}"
+                    a, b = (replay(binary, directory / f"{int(inline)}-{side}", pcap, rules, inline)
+                            for side, binary in (("reference", reference), ("rust", rust)))
+                    compare_order(label, a[0], b[0])
+                    assert a[1:] == b[1:], (label, a[1:], b[1:])
+                    cases += 1
+                    records += a[3]
+    assert (cases, records) == (8, 77), (cases, records)
+    print(f"Matched {cases} packet hook decisions, {records} ordered records and detection and IPS counters")
+
+
 def check(reference, rust):
     root = Path(tempfile.mkdtemp(dir="target", prefix="decisions.")).resolve()
     print(root, flush=True)
+    packet_hooks(root, reference, rust)
     filestore(root, (reference, rust))
     config = root / "detection.yaml"
     config.write_text(SETTINGS.replace("threaded: yes", "threaded: no").replace(
