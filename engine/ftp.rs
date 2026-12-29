@@ -31,7 +31,7 @@ impl Settings {
                 "max-line-length" => crate::conf::get_memval(value).ok().map(|n| n as u32 as usize),
                 _ => value.parse::<u32>().ok().map(|n| n as usize),
             };
-            if let Some(n) = parsed.filter(|&n| n > 0) { return Ok(n) }
+            if let Some(n) = parsed.filter(|&n| n > 0 || key == "max-tx") { return Ok(n) }
             crate::rules::log_load(config, &format!("Warning: ftp: Invalid value {value} for ftp.{key}; defaulting to {default}"))?;
             Ok(default)
         };
@@ -61,6 +61,7 @@ pub struct State {
     retained: usize,
     stopped: bool,
     tx_limit: bool,
+    wait_response_inspection: bool,
     port: Option<(u16, bool)>,
     active_request: Option<Option<u16>>,
     settings: Option<Settings>,
@@ -283,8 +284,12 @@ impl State {
             let size = if dir == 1 && self.active_request == Some(None) { 0 } else {
                 line.len() + port_payload.len() + 16 + usize::from(index == self.pending.len()) * 96
             };
-            if index == self.pending.len() && self.pending.len() >= settings.max_tx &&
-                    self.pending.iter().filter(|tx| !tx.finished).count() >= settings.max_tx {
+            // The reference tests the existing transaction span
+            // before creating the new entry. Passive response rules
+            // keep a completed reply in that span until inspection.
+            if index == self.pending.len() && self.pending.len() > settings.max_tx &&
+                    (self.wait_response_inspection ||
+                     self.pending.iter().filter(|tx| !tx.finished).count() > settings.max_tx) {
                 if let Some(first) = self.pending.iter_mut().find(|tx| !tx.finished) {
                     first.events.push("too_many_transactions");
                     first.updated = true;
@@ -355,8 +360,13 @@ impl State {
         // FTP marks the updated direction explicitly. A greeting has
         // only a response, and a preliminary reply can be inspected
         // before the command receives its final completion code.
+        // After a terminal parser error, a packet exception can
+        // leave the alert for the EOF pass. A later wire ACK has
+        // no new transactions to inspect. Logging still runs.
+        let skip = self.tx_limit && number.is_some() && counts.ips &&
+            counts.app_error_policy.is_some();
         let hooks = rules.ftp().any(|r| r.header.ftp && r.hook().is_some());
-        if hooks {
+        if hooks && !skip {
             for dir in 0..2 {
                 if side.is_some_and(|v| v != dir) { continue }
                 for rule in rules.ftp().filter(|r| r.header.ftp && r.hook().is_some()) {
@@ -372,7 +382,7 @@ impl State {
             }
         }
         for dir in 0..2 {
-            if side.is_some_and(|v| v != dir) { continue }
+            if skip || side.is_some_and(|v| v != dir) { continue }
             // One packet can complete several replies. Alert order is
             // by signature, then newest matching transaction first.
             for rule in rules.ftp().filter(|r| r.hook().is_none()) {
@@ -398,7 +408,7 @@ impl State {
                 output.anomaly(flow, number, side == Some(1), "ftp", name, tx.id)?;
             }
             tx.reported = tx.events.len();
-            if !tx.logged && (tx.finished || side.is_none() || self.response_eof) {
+            if !tx.logged && (tx.finished || side.is_none() || self.response_eof || self.tx_limit) {
                 tx.logged = true;
                 if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Ftp, tx.id as u64) {
                     output.ftp(Event { flow, tx, number, alert: None })?;
@@ -438,6 +448,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
     if replay.ftp.detection_only { return Ok(()) }
     let mut state = std::mem::take(state.as_mut());
     state.guess_tx = replay.guess_tx;
+    state.wait_response_inspection = !replay.inline && rules.tcp_group(flow.ports[1], true);
     if state.settings.is_none() {
         if let Some((fw, _, _)) = input.firewall {
             // A standalone greeting needs only response inspection.
@@ -674,6 +685,35 @@ pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut 
 
 #[cfg(test)]
 mod legacy;
+
+#[test]
+fn transaction_limit_counts_replies_awaiting_inspection() {
+    for wait_response_inspection in [false, true] {
+        let config = BTreeMap::from([("app-layer.protocols.ftp.max-tx".into(), "1".into())]);
+        let settings = Settings::load(&config).unwrap();
+        let mut state = State { wait_response_inspection, ..State::default() };
+        let mut next = 0;
+        state.feed(0, b"NOOP\r\n", settings, &mut next);
+        state.feed(1, b"200 OK\r\n", settings, &mut next);
+        state.feed(0, b"PWD\r\nPWD\r\n", settings, &mut next);
+        assert_eq!(state.tx_limit, wait_response_inspection);
+        assert_eq!(next, if wait_response_inspection { 2 } else { 3 });
+        assert_eq!(state.pending[1].events.contains(&"too_many_transactions"), wait_response_inspection);
+        assert!(state.pending[0].events.is_empty());
+    }
+}
+
+#[test]
+fn zero_transaction_limit_admits_the_first_command() {
+    let config = BTreeMap::from([("app-layer.protocols.ftp.max-tx".into(), "0".into())]);
+    let settings = Settings::load(&config).unwrap();
+    assert_eq!(settings.max_tx, 0);
+    let mut state = State::default();
+    let mut next = 0;
+    state.feed(0, b"NOOP\r\nPWD\r\n", settings, &mut next);
+    assert_eq!(next, 1);
+    assert!(state.tx_limit && state.pending[0].finished);
+}
 
 #[test]
 fn paired_reply_stays_with_its_command_and_uses_request_endpoints() {

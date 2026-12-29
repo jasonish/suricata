@@ -67,10 +67,11 @@ app-layer:
 """
 
 
-def replay(binary, work, directory, name, ips, options, fatal=True):
+def replay(binary, work, directory, name, ips, options, fatal=True, *, rules="empty.rules"):
     directory.mkdir()
+    pcap = name if isinstance(name, Path) else PARSER_CASES[name]
     args = [binary, "-l", directory, "--runmode=single", "-k", "none",
-            "-S", work / "empty.rules", "-r", TESTS / PARSER_CASES[name],
+            "-S", work / rules, "-r", TESTS / pcap,
             "-c", work / "config.yaml"]
     if fatal:
         args.append("--init-errors-fatal")

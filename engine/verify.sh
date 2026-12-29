@@ -180,6 +180,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_enip_limits.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_http2_limits.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_ftp_replies.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_ftp_limits.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_ftp_upgrade.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_ftp_probes.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_paired_transactions.py "$reference/src/suricata" target/debug/suricata
