@@ -366,12 +366,13 @@ impl Transaction {
 
     // Keep only the acknowledged prefix of an interrupted reply. A
     // later continuation must never append to another transaction.
-    fn evict_read(&mut self, xid: u32, bytes: &[u8], settings: Settings, retained: &mut usize) {
+    fn evict_read(&mut self, xid: u32, bytes: &[u8], deliveries: u32, settings: Settings,
+                  retained: &mut usize) {
         let Ok((_, reply)) = parse_rpc_reply(bytes, false) else { return };
         if reply.hdr.xid != xid { return }
         let Ok((_, read)) = parse_nfs3_reply_read(reply.prog_data, false) else { return };
         let offset = self.read_offsets.get(&xid).copied().unwrap_or(self.offset);
-        if self.append(offset, read.data, settings, retained).is_ok() { self.chunks += 1; }
+        if self.append(offset, read.data, settings, retained).is_ok() { self.chunks += deliveries.max(1); }
         self.last = read.eof;
         self.last_xid = Some(xid);
     }
@@ -1222,13 +1223,16 @@ impl State {
 
     pub(crate) fn closed_probe(&self) -> bool { self.passive && self.detected }
 
-    // A peer that reached depth without delivering a probe cannot
-    // contribute the normal EOF counter at shutdown.
     pub(crate) fn response_pending(&self) -> bool {
         !self.response_probed && self.payload[1].is_empty()
     }
 
-    pub(crate) fn pending_at_depth(&self) -> bool { self.at_depth[1] && self.response_pending() }
+    // EOF cannot complete a pending response probe if its stream
+    // reached depth, or if depth cut off the very first RPC request.
+    pub(crate) fn pending_at_depth(&self) -> bool {
+        self.response_pending() && (self.at_depth[1] ||
+            self.at_depth[0] && self.id == 0 && self.requests.is_empty())
+    }
 
     pub(crate) fn file_progress(&self, dir: usize) -> usize {
         self.partial_len[dir]
@@ -1499,7 +1503,7 @@ impl State {
                     if let (Some(stream), Some(settings)) = (&flow.streams[1], self.settings) {
                         let pending = stream.pending_data(flow.raw.as_deref(), 1);
                         let bytes = &pending[..self.partial_len[1].min(pending.len())];
-                        tx.evict_read(xid, bytes, settings, &mut self.retained);
+                        tx.evict_read(xid, bytes, self.deliveries[1], settings, &mut self.retained);
                         tx.truncated |= self.at_depth[1];
                     }
                     self.partial[1] = None;
@@ -1526,15 +1530,14 @@ impl State {
                     output.anomaly(flow, number, reverse, "nfs", error, tx.id as usize - 1)?;
                 }
             }
-            // Only passive ACKs flush the opposing direction. Inline
-            // keeps pending RPCs for the synthetic flow end packet.
-            let flush_reply = self.closing && self.passive;
-            // A depth flush logs an open file, but further READs
-            // of the same handle still belong to its RPC transaction.
-            let depth_done = self.at_depth[1] && !(tx.is_read() && tx.truncated && tx.has_file());
-            let metadata_done = self.at_depth[1] && !tx.write() && !tx.is_read();
-            if metadata_done || (flush_reply || depth_done) && !self.payload[1].is_empty() &&
-                    (tx.last || tx.queued.is_empty()) {
+            // Only passive ACKs flush the opposing direction on close.
+            // After one stream reaches depth, additional RPCs on the
+            // other stream still belong to the same file.
+            let flush_reply = self.closing && self.passive && self.at_depth == [false; 2];
+            if self.at_depth == [true; 2] ||
+                    self.at_depth[1] && !tx.write() && !tx.is_read() ||
+                    flush_reply && !self.payload[1].is_empty() &&
+                        (tx.is_read() || tx.last || tx.queued.is_empty()) {
                 tx.done = true;
             }
             let finish = number.is_none() || tx.done;
@@ -1713,6 +1716,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: Wire<'
     state.release_reads = packet.proto == Protocol::Tcp && (replay.inline || !replay.inspect_files ||
         !rules.tcp_group(flow.ports[1], false) && !output.file_logging() && !output.storing());
     let detected = state.detected;
+    let mut truncated = None;
     if packet.proto == Protocol::Udp {
         state.payload[usize::from(reverse)] = packet.payload.to_vec();
         if !detected && (reverse || packet.payload.len() < 48) { return Ok(false) }
@@ -1746,12 +1750,16 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: Wire<'
         stream.accept_delivery(flow.raw.as_deref(), dir, packet, share);
         state.at_depth[dir] = stream.at_depth();
         let depth_flush = !reached && stream.at_depth();
+        if depth_flush { truncated = Some(dir); }
         if replay.inline || packet.header[13] & 16 != 0 {
             let ack = if replay.inline { stream.inline_edge(flow.progress[1-dir].last_ack()) }
                 else { Some(u32::from_be_bytes(packet.header[8..12].try_into().unwrap())) };
             let side = if replay.inline { dir } else { 1-dir };
             let mut failed_response = false;
-            if let Some(stream) = &mut flow.streams[side] {
+            // A later ACK cannot expose more bytes after depth. In
+            // inline mode keep the last accepted prefix for inspection
+            // before releasing the receive buffer below.
+            if let Some(stream) = flow.streams[side].as_mut().filter(|s| !s.at_depth()) {
                 state.at_depth[side] = stream.at_depth();
                 if side == 1 && !state.response_probed && (state.detected || state.at_depth[0]) {
                     let pending = stream.pending_data(flow.raw.as_deref(), side);
@@ -1818,6 +1826,11 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: Wire<'
         state = flow.nfs.take().unwrap();
     }
     let blocked = state.inspect(flow, Inspection::Packet(input, wire, blocked), rules, counts, output)?;
+    if let Some(stream) = truncated.and_then(|dir| flow.streams[dir].as_mut()) {
+        // The prefix has now been accounted for. It must not schedule
+        // another stream delivery at flow timeout.
+        stream.stop();
+    }
     flow.nfs = Some(state);
     Ok(blocked)
 }
@@ -1831,6 +1844,7 @@ pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
             for (dir, stream) in flow.streams.iter_mut().enumerate() {
                 if let Some(stream) = stream {
                     state.at_depth[dir] = stream.at_depth();
+                    if state.at_depth[dir] { continue }
                     let offset = stream.consumed;
                     stream.feed_record(flow.raw.as_deref(), dir, None,
                         |data| state.stream(dir, offset, data, settings));

@@ -7,7 +7,7 @@ from audit_records import compare
 from check_shipped_rules import TESTS
 
 
-def check_limits(programs, root, protocol, outputs, startup, replays):
+def check_limits(programs, root, protocol, outputs, startup, replays, *, extra="", inline=False):
     """Run (options, diagnostic count) startup checks and (capture, options) replays."""
     config = root / "limits.yaml"
     config.write_text(f"""%YAML 1.1
@@ -17,7 +17,7 @@ outputs:
   - eve-log:
       enabled: yes
       types: [{outputs},anomaly,flow,stats]
-""")
+""" + extra)
     rules = root / "empty.rules"
     rules.touch()
     programs = [Path(p).resolve() for p in programs]
@@ -29,10 +29,13 @@ outputs:
             dest = root / f"{name}-{side}"
             dest.mkdir()
             args = [binary, "-c", config, "-l", dest, "--runmode=single", "-k", "none", "-S", rules]
+            if inline:
+                args.append("--simulate-ips")
             if fatal:
                 args.append("--init-errors-fatal")
             for option in options:
-                args.extend(["--set", f"app-layer.protocols.{protocol}.{option}"])
+                key = option if option.startswith("stream.") else f"app-layer.protocols.{protocol}.{option}"
+                args.extend(["--set", key])
             args += ["-r", TESTS / capture] if capture else ["-T"]
             task = subprocess.run(args, cwd=dest, capture_output=True, text=True, timeout=30, check=True)
             # Preserve order and output channel, ignoring source locations.
@@ -53,5 +56,7 @@ outputs:
             assert count == expected, (protocol, options, fatal, count, expected)
     total = sum(run(f"limits-{index}", opts, True, capture)
                 for index, (capture, opts) in enumerate(replays))
-    print(f"Matched {len(startup) * 2} {protocol.upper()} startup checks and "
-          f"{len(replays)} limit replays with {total} records", flush=True)
+    mode = "inline" if inline else "passive"
+    label = f"{len(startup) * 2} startup checks and " if startup else ""
+    print(f"Matched {protocol.upper()} {mode} {label}{len(replays)} limit replays with "
+          f"{total} records", flush=True)

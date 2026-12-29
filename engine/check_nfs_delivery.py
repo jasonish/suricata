@@ -9,7 +9,7 @@ import tempfile
 from audit_events import events
 from audit_records import compare
 from audit_variation import project
-from check_frames import nfs_cases
+from check_frames import capture_path, nfs_cases
 from check_message_hooks import STATES, check_declarations, compare_logs, debug_config
 from check_shipped_rules import TESTS
 from paired_limits import check_limits
@@ -110,6 +110,25 @@ def limits(programs, root):
     assert [named(first + i) for i in range(4)] == [2, 1, 1, 2]
 
 
+def windows(programs, root, inline):
+    # nfs3-procedure spans 19 years. Keep even its earliest flows
+    # alive so the comparison includes timestamps and final reasons.
+    extra = "\nflow-timeouts:\n" + "".join(
+        f"  {p}: {{new: 1261440000, established: 1261440000, closed: 1261440000}}\n"
+        for p in ("tcp", "udp", "icmp", "default"))
+    depths = ("4kb", "8kb", "16kb", "64kb", "1mb")
+    replays = [(capture_path(case), [f"stream.reassembly.depth={depth}"])
+               for case in nfs_cases() for depth in depths]
+    # Reject each response before opening a file. Another read can
+    # extend a transaction even when no response data can be delivered.
+    for case in ("nfs3-ooo-read-queue", "nfs4-ooo-read-queue"):
+        for depth in (*depths, "0"):
+            replays.append((capture_path(case), [f"stream.reassembly.depth={depth}", "max-read-size=1"]))
+    dest = root / ("inline" if inline else "passive")
+    dest.mkdir()
+    check_limits(programs, dest, "nfs", "nfs,files", [], replays, extra=extra, inline=inline)
+
+
 def reassembled(programs, root):
     case = TESTS / "nfs2-ooo-read-queue"
     capture = case / "input.pcap"
@@ -160,6 +179,8 @@ def check(programs):
     root = Path(tempfile.mkdtemp(prefix="nfs-delivery.", dir="target")).resolve()
     print(root, flush=True)
     limits(programs, root)
+    for inline in (False, True):
+        windows(programs, root, inline)
     reassembled(programs, root)
     declarations_with_sid = [f"{line} sid:{sid};)" for sid, line in enumerate(declarations(), 1)]
     check_declarations(programs, root, declarations_with_sid, firewall=False, options=ENABLE)
