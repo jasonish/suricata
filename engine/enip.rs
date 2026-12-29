@@ -413,8 +413,11 @@ impl State {
                 tx.frames[side].clear();
             }
         }
-        let both_closed = !self.inline && self.offset.iter().all(|n| *n != 0) &&
-            matches!(end, Some(crate::frames::End::Ack(_)));
+        // Parser failure marks both sides at EOF even if the policy
+        // continues parsing subsequent datagrams.
+        let both_closed = transport == 0 && flow.app_error.is_some() ||
+            !self.inline && self.offset.iter().all(|n| *n != 0) &&
+                matches!(end, Some(crate::frames::End::Ack(_)));
         for tx in &mut self.transactions {
             // Invalid PDUs are reported on delivery, including UDP
             // requests which never acquire a matching response.
@@ -494,7 +497,12 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &S
                 }
             }
         } else {
-            state.feed(dir, packet.payload, false);
+            // UDP delivers one PDU per datagram. A short header or body
+            // cannot be completed by bytes from the following datagram.
+            if state.feed(dir, packet.payload, false) == 0 && !packet.payload.is_empty() {
+                state.errors += 1;
+            }
+            if state.errors != 0 { flow.parser_failure(counts, "enip_udp"); }
         }
         let delivery = (counts.packets, tcp && crate::frames::closes(flow, packet), before != state.offset);
         if input.firewall.is_some() && state.transactions.iter().any(|tx| tx.pending(dir)) {

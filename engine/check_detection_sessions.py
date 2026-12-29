@@ -5,6 +5,7 @@ import sys
 import tempfile
 
 from audit_records import compare as compare_records
+from check_ldap import BIND, REPLY
 from check_protocol import write_stream
 from check_reassembly import replay, setup
 
@@ -139,7 +140,10 @@ def datagrams(root, binaries):
     common = ["a", "aq", "aR", "aBqR", "aRqR", "qBqR", "qRqR", "qRuR"]
     dns = ["a", "aa", "aaaa", "aBaBaBaB", "aaaRRqq", "aqR", "aRqR", "aBqR",
            "qRqR", "qBqR", "aRqRqRqR", "qRqRqRqR", "qqqqRRRR", "aBaB"]
+    list_services = struct.pack("<H", 4) + bytes(22)
     profiles = [
+        ("ldap", 389, BIND, REPLY, common + ["qBRqR", "qBBqRR", "qRaRR", "qaR"]),
+        ("enip", 44818, list_services, list_services, common + ["qBRqR", "qBBqRR", "qRaRR", "qaR"]),
         ("dns", 53, query, answer, dns),
         ("ntp", 123, b"\x23" + bytes(47), b"\x24" + bytes(47), common),
         ("sip", 5060, b"OPTIONS sip:example.org SIP/2.0\r\nContent-Length: 0\r\n\r\n",

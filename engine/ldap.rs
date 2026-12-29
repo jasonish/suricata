@@ -423,7 +423,7 @@ impl State {
             let size = bytes.len() - rest.len();
             if size == 0 || self.retained.saturating_add(size) > 16 * 1024 * 1024 { return input.len() }
             let response = dir == 1;
-            if response != ldap_is_response(&msg) { return input.len() }
+            if !udp && response != ldap_is_response(&msg) { return input.len() }
             let existing = if response {
                 self.transactions.iter().position(|tx| !tx.complete &&
                     tx.request.as_ref().is_some_and(|req| req.message_id == msg.message_id))
@@ -461,6 +461,8 @@ impl State {
             }
             let id = (!udp || response).then_some(tx.id);
             self.save_frame(dir, input.len() - bytes.len(), &bytes[..size], id, udp, true);
+            // CLDAP receives a single request or a sequence of responses.
+            if udp && !response { return input.len() }
             bytes = rest;
         }
         input.len() - bytes.len()
@@ -588,8 +590,10 @@ impl State {
             // gets a synthetic stream end to flush partial transactions.
             // Give both directions a chance to inspect their remaining
             // frames before declaring an unanswered request final.
-            // A fatal TCP parse error also closes both directions.
-            let last = self.invalid || self.response_eof || number.is_none() && reverse && flow.proto == Protocol::Tcp;
+            // Parser failure closes both directions for logging, even
+            // when later datagrams can still be parsed.
+            let last = self.invalid || self.response_eof || flow.proto == Protocol::Udp && flow.app_error.is_some() ||
+                number.is_none() && reverse && flow.proto == Protocol::Tcp;
             if !tx.logged && (tx.complete || last) {
                 if tx.bits.log_enabled() && flow.log_tx(crate::app_proto::App::Ldap, tx.id as u64) {
                     output.ldap(Event { flow, number, reverse: false, tx, frame: None, rule: None })?;
