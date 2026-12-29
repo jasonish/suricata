@@ -8465,3 +8465,37 @@ Same reference release 1699232e2e, SV 4419875ec and host as above.
   gained 52 and lost none. All previous 330 inputs and expectations
   were preserved when adding 66 C controls. See target/rgstage3783.log.
   Keep the memory, event association and counter checks independent.
+
+### Firewall flow ownership · 2026-12-29
+
+At bc62ef4a3a, the clean source archive, clients and guest replays passed.
+The clean survey left 39 projected comparisons open after 12 to 24
+further reference runs per case. Twenty cases had at least one field
+distribution unseen in those runs. See engine/COMPATIBILITY.md for totals
+and the comparison with 9a37044e9d.
+
+1b25c3f83f enables the worker path for firewalls with shareable outputs
+and recursion tracking. The dispatcher publishes the validated rule pair
+in one queue entry and saves datasets after all workers stop. Keep the
+packet cursor and provisional verdict private when summing worker stats.
+
+- Of 363 selected offline cases, 354 allowed a single-worker override.
+  With their normal run modes and --no-random, flow.wrk.spare_sync differed
+  in 56 of these before and 20 after. The 36 differences cleared were all
+  firewall tests. tcp.segment_from_pool differences fell from 47 to 28.
+  The same C log is used for both comparisons. See target/fstats3783-auto-*
+  and target/fstats3783-fw3785-*.
+- The first attempt had 27 IMAP detections but 26 EVE alerts in
+  ruletype-firewall-imap-count-limits. A worker could drain another
+  worker's pending hook into the wrong packet. The Rust test now forces
+  this ordering. The rerun matched the reference signature counts on
+  all 363 cases. SIP anomaly and FTP data counts still vary.
+- check_firewall_workers.py compared 14,400 non-stats EVE records and
+  each worker's verdict totals, IPS counters, flows and alerts for one,
+  two, four and eight workers. The Rust-only directory replay checked
+  both active signatures on every packet for 200 flows through failed
+  and successful reloads. No C run combined the UDP policies with the
+  second detection ruleset in this check.
+- 5,300 Cargo tests, Clippy, 154 Python tests, 510 firewall SV tests
+  and 396 frozen cases passed. See target/check3785again-firewall_workers.log,
+  target/rg23check3785.log and target/sv3785-*.log.

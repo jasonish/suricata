@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `9a37044e9d` (v3757) builds without the retired C engine,
+The clean distribution at `bc62ef4a3a` (v3783) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,294 tests ran, including
-4,507 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,298 tests ran, including
+4,508 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 193,418 Rust lines, 241 C and header lines and
+The source audit counted 193,623 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3757.log`, `target/release3757.log` and `target/embed3757.log`
+See `target/clean3783.log`, `target/release3783.log` and `target/embed3783.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -245,8 +245,8 @@ done
   Full comparisons at 9aa900a133 and b22dd8a9a0 passed 3,073 paired
   tests per build. See `target/paired3667.log` and `target/paired3674.log`.
 
-- The next six stock comparisons used the same C survey and
-  SV revision. All six passed 3,375 and skipped 96. The following
+- Subsequent stock comparisons used the same C survey and
+  SV revision. All passed 3,375 and skipped 96. The following
   counts refer to cases, except for the column of Rust record totals.
   C emitted 1,263,910 non-stats records. A repeat match requires a
   complete projected event set and application counters from one C run.
@@ -261,6 +261,7 @@ done
 | 2a781be257 | v3735 | 1,263,911 | 170 | 59 | 18 | 41 |
 | 5323b551b3 | v3747 | 1,263,910 | 161 | 60 | 20 | 40 |
 | 9a37044e9d | v3757 | 1,263,909 | 168 | 57 | 16 | 41 |
+| bc62ef4a3a | v3783 | 1,263,908 | 163 | 60 | 21 | 39 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -293,6 +294,17 @@ SIP cases accounted for the net difference of one record. Rust emitted
 two extra anomalies and omitted three. All five sets of application
 counters recurred in C. That does not establish full record equivalence.
 See `target/changes3757.json` and `target/pooled3757.json`.
+
+At v3783, 3,313 cases kept a match, two gained one and five lost
+one. Four losses recurred on C, including both FTP upload orders.
+The Modbus flow retirement reason remained open. Ten SIP cases
+produced four additional and six missing anomalies. Each of the ten
+associated FTP data flow counters occurred in additional C runs.
+Of 2,400 final statistics trees, 2,237 differed across 35 fields.
+See `target/changes3783.json`, `target/pooled3783.json` and
+`target/statsstock3783.json`. The service swap with rollback and
+guest capture checks passed again in `target/vm3783-unit.log`
+and `target/vm3783-capture.log`.
 
 ## Installed binary swap
 

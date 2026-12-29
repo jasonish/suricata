@@ -537,8 +537,10 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   against that cap and consuming or dropping a stream releases space.
   Rules reload in queue order. Detection workers share host bits,
   IP pairs, tag entries, datasets and threshold windows. Each replay
-  saves its datasets after all workers have drained. Firewall,
-  disabled recursion tracking and unshareable output destinations use
+  saves its datasets after all workers have drained. Firewall workers
+  receive detection and policy changes together. Each owns the hook
+  records awaiting a final verdict, including on shared EVE outputs.
+  Disabled recursion tracking and unshareable output destinations use
   the single path. The receiver inspects decoder events on fragments
   that finish processing before dispatch.
   Live pcap defaults to autofp. Multiple pcap handles on one device
