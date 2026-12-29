@@ -3870,3 +3870,24 @@ wait for a further update. A returning peer resumes ordinary window
 validation. In inline mode a completed request can be
 logged before its response arrives. The later response cannot rewrite
 the logged transaction or transfer its warnings to an empty slot.
+
+### HTTP/1 storage and reassembly limits
+
+An upload or download can cross the configured body limit during a
+callback. The callback clips that chunk. The next callback truncates
+the file if it is still open. A normal close in the same callback is
+observable in filesize comparisons and fileinfo records.
+
+Forcing storage alone uses the configured TCP and HTTP limits. A
+matching storage rule switches the current message side to file
+inspection depth. The file-store.stream-depth override takes effect
+only when it exceeds stream.reassembly.depth. The default or zero
+override leaves the TCP depth in effect. A zero TCP depth with a
+positive store override can acquire a finite limit.
+
+An engine session can retain more than one MiB of decoded data when
+the HTTP budget admits it. The short parser view still exposes at most
+64 KiB. With unlimited body, stream and memory settings, storage can
+retain a complete entity in memory. These limits do not bound process
+RSS. The standalone parser without a memory budget retains its one
+MiB storage cap. See check_http_depth.py and check_http_ranges.py.

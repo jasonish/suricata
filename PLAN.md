@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | The e743c75d7e archive passed 5,301 Cargo tests, installation, migrated clients, a systemd swap with rollback and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 162 strict differences, 60 remained after projection and 20 of those matched more C runs. At e058e5a2a6 all 507 frozen cases and 5,304 Cargo tests passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for the open cases. |
+| Last result | Archive 72c55eff5d passed 5,305 Cargo tests, installation, migrated clients, a systemd swap with rollback and guest packet checks. All 547 frozen cases passed. Rust passed 3,375 stock tests with 96 skips. Of 169 strict differences, 59 remained after projection and 21 of those matched more C runs. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for the open cases. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,18 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · File retention, transfer limits and the archive survey
+
+- 6d904b4da3 admits larger HTTP/1 files under the HTTP memory budget.
+  72c55eff5d applies the configured file stream depth to selected
+  transfers and checks upload and download size at the callback boundary.
+- v3803 matched 448 depth profiles and 26 configuration forms. All
+  547 frozen profiles passed, including 40 new ones. Keep the older
+  snapshots unchanged when extending coverage.
+- The new archive passed 5,305 Cargo tests and the guest checks. Its
+  one lost record match and two lost application counter matches were
+  observed on further C runs. There are still 38 projected cases open.
 
 ### 2026-12-29 · Firewall hook names and raw stream groups
 

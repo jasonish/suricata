@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `e743c75d7e` (v3791) builds without the retired C engine,
+The clean distribution at `72c55eff5d` (v3803) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,301 tests ran, including
-4,511 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,305 tests ran, including
+4,514 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 193,739 Rust lines, 241 C and header lines and
+The source audit counted 193,933 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3791.log`, `target/release3791.log` and `target/embed3791.log`
+See `target/clean3803.log`, `target/release3803.log` and `target/embed3803.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -264,6 +264,7 @@ done
 | bc62ef4a3a | v3783 | 1,263,908 | 163 | 60 | 21 | 39 |
 | 1b25c3f83f | v3785 | 1,263,909 | 160 | 58 | 19 | 39 |
 | e743c75d7e | v3791 | 1,263,913 | 162 | 60 | 20 | 40 |
+| 72c55eff5d | v3803 | 1,263,908 | 169 | 59 | 21 | 38 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -330,6 +331,18 @@ See `target/changes3791.json`, `target/historicalLoss3791.json`,
 The archive passed both isolated VM checks including the service swap
 and rollback, AF_PACKET fanout, XDP filter ownership, AF_XDP and
 NFQUEUE delivery. See `target/vm3791-{unit,capture}.log`.
+
+The v3803 survey kept 3,314 joint matches and gained two. Its single
+loss, detection_filter-distinct-srcport, matched eight of twelve
+additional C runs. The sip-from and sip-request-line application
+counters lost agreement with the fixed reference but matched four
+and eight of 24 additional C runs. Full records still differed on
+both SIP cases. The expanded sample reproduced 21 of 59 projected
+differences as complete cases. Of 2,400 final statistics trees,
+2,245 differed across 34 fields. See `target/changes3803.json`,
+`target/pooled3803.json` and `target/statsstock3803.json`. The archive
+passed systemd swap and rollback and both guest delivery paths.
+See `target/vm3803-{unit,capture}.log`.
 
 ## Installed binary swap
 

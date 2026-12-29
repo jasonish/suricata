@@ -8573,3 +8573,38 @@ packet cursor and provisional verdict private when summing worker stats.
   this gained 14 and preserved 493. Cargo ran 5,304 tests. Clippy,
   154 Python tests and the CLI comparison passed. See
   target/fwrawX3798.jsonl, target/rgstage3798.log and target/cli3798.log.
+
+### File retention, transfer limits and the archive survey · 2026-12-29
+
+- In target/httpLarge3798.log, eight of 24 ordinary requests and
+  responses did not retain the expected file above one MiB. v3799 at
+  6d904b4da3 matched all 24, with 561 selected SV tests passing.
+  Engine sessions account for admission against the HTTP budget.
+  Unlimited limits can retain an entire decoded entity in memory.
+- v3803 at 72c55eff5d matched 26 file-store settings including the
+  diagnostic channels and 448 transfer profiles. The comparator
+  checks stored bytes, SHA256 object names, JSON sidecars, full EVE,
+  HTTP memory, alert and TCP depth counters. All 507 existing
+  reference outcomes were preserved. Of 40 added cases, 34 gained
+  a match relative to e058e5a2a6. See target/check3803-http_depth.log,
+  target/rgstage3803.log and target/replay3803-*.log.
+- 703 selected SV invocations passed across eight groups. Separate
+  comparisons matched 2,550 TCP application windows, 4,620 stream
+  actions, 1,430 FTP limits, 192 FTP handoffs, 72 address selections,
+  27 SMB profiles, 353 file metadata pairs and the parser depth cases.
+  See target/segment3803-*.log, target/files3803-*.log and
+  target/sv3803-*.log. The Python suite passed all 154 tests.
+- C TLS transaction hook case 126 on ruletype-firewall-157 emitted
+  an extra SID 2201000 on shutdown in target/paired3791.log. One
+  of 120 further C runs repeated it. In 20 runs each, v3791 and
+  v3803 matched the other 119 C runs. Keep the strict check. See
+  target/tls126-3791.txt and target/paired3791-retry-message.log.
+  The v3785 paired run stopped at the same stream-async-8339-01
+  regression as v3783. e743c75d7e fixed it. Later checks resumed in
+  target/paired3785-after-pickup.log.
+- The clean checkout passed 5,305 tests. The stock survey passed
+  3,375 and skipped 96. The original reference returned 1,263,910
+  records and Rust returned 1,263,908. Of 169 strict differences,
+  59 remained after projection. Extra C runs matched 21 whole cases.
+  See engine/COMPATIBILITY.md for the fixed reference comparison,
+  counters and isolated guest checks.
