@@ -1135,6 +1135,116 @@
       "links": "6a7442621ce1a3d652b8bbe0823374022046219e89717a2c8a34ebb9f7e7fc82",
       "order": "ee338993477777fa524ffed3145c2eec16b7656c6788255882e6f4af8d8fe33b"
     },
+    "notify-http-h2c": {
+      "counters": "5cd5c62038c899917b99a463d5a604a2cdb5334a9ab0ce82cc654edaddde748b",
+      "counts": {
+        "alert": 171,
+        "flow": 5
+      },
+      "events": "c3feaf6873f6c8b2fe92e6be05fcc374ace228c0844443f82809840ae58cd500",
+      "inputs": "66a82c1c30a568b42c0fa199f33b39ac992f8c8b2b1fd79fc881b2fb4a3c725e",
+      "links": "0fa9577845349b5d58c1744c87c310023d7a4ed80e953008067921d528ab1b1b",
+      "order": "b0d69804c2242cf3048ee5f6b975ada4cfc9f415050a3c32b7b935fb08c539a5"
+    },
+    "notify-http-h2c-inline": {
+      "counters": "c6b0f971542408b9b376938cd10971af4c435c0da43a14ac0be8b78ad4cfa2e3",
+      "counts": {
+        "alert": 216,
+        "flow": 5
+      },
+      "events": "ee87006477bbf0b0184ccfdaa518423ecb1639bd8af328f8f430b165a13caff5",
+      "inputs": "c7cad87d9d772e3ec7896ffdf5be265e7519e844033a392f257d4097f733c512",
+      "links": "57c8ce4c0d13ab4b1ccacad770c9bbade9d4b9bf7efa64194108419f3b891a46",
+      "order": "4b4e61a20c56b05cec0b0d3f4ab73141ae9326f98515c99e73f307ecdca2fa65"
+    },
+    "notify-http-h2c-probe": {
+      "counters": "af2dbf1b13763955dc830e0a6e8072f781453f200ae8d39e3c65266717653877",
+      "counts": {
+        "alert": 154,
+        "flow": 5
+      },
+      "events": "0867479e12b86bf0c1a9fcb3369c5aa723e5b60f919231f7fd20d6a3846da4ec",
+      "inputs": "9a9cc72fba7dae9ff417fe948db3c96fb2f7c034ea60deb58313278453d42da7",
+      "links": "6b0f4fe707ae0a24b729cc362b796fd9df1123c8789aad583f2b9b502cd2e67b",
+      "order": "262c0b71c0842ba2e7adc41b06cbc31d32f5fb696bdacf6c05e20f7767585239"
+    },
+    "notify-http-h2c-probe-inline": {
+      "counters": "d35d5f02b2476c1b76a59304a3e0fced006e39e2307c9a71a76b55cc1b82652b",
+      "counts": {
+        "alert": 186,
+        "flow": 5
+      },
+      "events": "7f26a3aa4855ba65b5dc0fa4cf8ea3bc81161f6cdfc292f1c795e3a9ae42a040",
+      "inputs": "e51c81c3c3420c8fc95e53d2963a359444192e34557210210aa55b59c51029d8",
+      "links": "4fa70833e700f5e41844f715311098fbbb3a68d2c6b5cf20768c0b9b5e04ca2d",
+      "order": "9069a9be85fcbd4b398b6c72f0340f7ace994136cc0f77daccd6fa3104b77170"
+    },
+    "notify-http-server-probe": {
+      "counters": "38dd8dc0d3688bf8df16d166e79202a5260bfd2be12f122819f09aa1d8bea960",
+      "counts": {
+        "alert": 66,
+        "flow": 1
+      },
+      "events": "9f4ac42b42fd9e13d9447b25620ed7787fb5ec4d5dac9c648f3cb2a5c3e3685a",
+      "inputs": "eb5070c77a199c4bc39cfe56e574859e39e0e248260807a9f8dd7a03832e2ed7",
+      "links": "b2c3c2f4625d7041a408d85d38e671bc01812becead2c69a7188abdd4caa4726",
+      "order": "078272a3c9f8cd8f1a35b3e5fd130d4d405a20b5e47bf28ef3ef191b0edff811"
+    },
+    "notify-http-server-probe-inline": {
+      "counters": "7180119dece20fe2e83363a0f869b19fd23e1fc61f1ccf4b926f2296bb366274",
+      "counts": {
+        "alert": 71,
+        "flow": 1
+      },
+      "events": "8bb5c432cb1892a19f8795e93d50c185297a559e4fe9628b830a4a7b5c2823b1",
+      "inputs": "db69230b0cb7a660e4cd115e88a6d77077e7d405e2334ab4aa4434cbffbbc466",
+      "links": "914b78ab1c74818840f182b67b1e2e47cecb33f068d07b9848358e971affb523",
+      "order": "54854ec701fdcc9b52c5feb03c3fbd82a21c7ab167ee10bd252004cfca8e1ef9"
+    },
+    "notify-http-server-settings": {
+      "counters": "0ce412633818427e272f500c8028b4905e5aff63264dfec2f7f705b55165364a",
+      "counts": {
+        "alert": 66,
+        "flow": 1
+      },
+      "events": "576e74536c7b8893281f986fb9d12a4252fe51c9dfce587141113b17df322c28",
+      "inputs": "da3e2d2f3813a2210b704b58ed4bbad3f80fa36f3ee77c3a3e564a231828c185",
+      "links": "0840f93d011ce62c0d01e424ecceb81a4ac0cabbd9dc5c83cffc74674b0f8598",
+      "order": "7930a3af115b40c159d329a8086f7055d43a321ae3f2ce4ee3f22a4241f9f034"
+    },
+    "notify-http-server-settings-inline": {
+      "counters": "cbeaa02c8a8618733d6161db613bb647b1261552402daf29c66360d456dd7c69",
+      "counts": {
+        "alert": 71,
+        "flow": 1
+      },
+      "events": "ee92813b39924992b0e2355aaff4f6a127d99db4fb2953e0490f9914ca0919e1",
+      "inputs": "4b2706aa419f4c2a2d220c2348bc2350693df6a2fd33f735be8b0dd68041a8b0",
+      "links": "c36c29725ac0bcb2395250a506437e9d852e487bc06acd58ee77024f4f0cabbe",
+      "order": "49ffff60d20b5b68044238e4e61c053234962ce09d86488e824a88f8c332e26e"
+    },
+    "notify-http-websocket": {
+      "counters": "31e09226af32b2fd14eb6a71629cd8cca37e9bf1d241509302b0a19d6ae5d05f",
+      "counts": {
+        "alert": 34,
+        "flow": 2
+      },
+      "events": "d36a3ab74e2c4b031e2c65a581b21efe71446270d66ffe5a5496cece2b7e7e28",
+      "inputs": "6d3a2fa4fa1abf54d4c74f8f360d763675d36fb3da2718d6c8344daa5c853946",
+      "links": "7fac6ad96de20486815470a9fbcf0c1c3b9b57c1c7ffb040269c8e1d374f2967",
+      "order": "61c54050dc255c3b882cd1cc5802b2529a1cd7eea355374362137c868633b03f"
+    },
+    "notify-http-websocket-inline": {
+      "counters": "75184d03c5d5586b2359e3bc4e61e6138c12c9ca38bba02a7efd9275dcf28638",
+      "counts": {
+        "alert": 47,
+        "flow": 2
+      },
+      "events": "9e4b3d97b4d1d434c741c9873291dd5b71b833157d4fd207cd82b23096619e04",
+      "inputs": "32c840c2cc013238334000dfdfdaae55b0ac4f25bb170e7c6b11e1d370bf52bc",
+      "links": "7a674b415f3911517044579e38ca187965cc392b2234b5552b40401351103875",
+      "order": "1e4975c3811581fbcbd0ed37273963166be2de9a995238c86bd3d233fc62dec3"
+    },
     "notify-llmnr-tcp": {
       "counters": "e4697c9f3764da7c2c294b36e91f7ddf1413f955363af416eb6e0619fe719f30",
       "counts": {

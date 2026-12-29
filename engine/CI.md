@@ -124,7 +124,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 121 cases in
+then replays the 131 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -177,6 +177,10 @@ Six more check exact and family protocol matches for DNS, SMB and
 a split TCP LLMNR response in passive and inline modes.
 Four one-sided SMB runs compare detection on and off in both modes.
 All 45 transactions survive even when the flow counter remains zero.
+Ten HTTP runs check the retiring HTTP direction during a switch to
+WebSocket or HTTP/2 and an HTTP/2 preface following server SETTINGS.
+The transport comparison also varies HTTP/2, DoH2 and DNS independently
+across 27 combinations of enabled, disabled and detection-only modes.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

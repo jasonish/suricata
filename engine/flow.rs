@@ -391,7 +391,10 @@ impl Flow {
     }
 
     pub(crate) fn unidentified_tunnel(&self) -> bool {
-        self.tunnel && self.transactions == 0 && self.http.is_none() &&
+        // An upgraded detection-only stream can have neither a
+        // transaction nor a parser, even after a successful probe.
+        self.tunnel && self.transactions == 0 && !self.detection.identified_without_parser() &&
+            self.http.is_none() &&
             self.http2.is_none() && self.websocket.is_none() && self.ssh.is_none() && self.tls.is_none()
     }
 

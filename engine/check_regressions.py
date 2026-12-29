@@ -631,6 +631,20 @@ outputs:
         yield "smb-async-" + name, options
         yield "smb-async-" + name + "-inline", [*options, "--simulate-ips"]
 
+    for name, app, path, mode in (
+        ("websocket", "http", "websocket-ping/input.pcap", "yes"),
+        ("h2c", "http2", "http2-range/http2-range.pcap", "yes"),
+        ("h2c-probe", "http2", "http2-range/http2-range.pcap", "detection-only"),
+        ("server-settings", "http2", "http2-keywords/input.pcap", "yes"),
+        ("server-probe", "http2", "http2-keywords/input.pcap", "detection-only"),
+    ):
+        shutil.copyfile(tests / path, root / "test.pcap")
+        (root / "test.rules").write_text(notifications(app, "tcp"))
+        options = ["-k", "none", "--no-random", "--init-errors-fatal",
+                   "--set", f"app-layer.protocols.{app}.enabled={mode}"]
+        yield "notify-http-" + name, options
+        yield "notify-http-" + name + "-inline", [*options, "--simulate-ips"]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

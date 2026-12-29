@@ -18,6 +18,18 @@ websocket tcp websocket-compressed/example_websocket.pcap
 websocket tcp websocket-ping/input.pcap
 dcerpc tcp smb-named-pipe-ascii/input.pcap
 llmnr tcp llmnr/llmnr-tcp-reassembly/input.pcap
+http tcp http2-range/http2-range.pcap
+http2 tcp http2-range/http2-range.pcap
+http tcp http2-keywords2/input.pcap
+http2 tcp http2-keywords2/input.pcap
+http tcp http2-keywords/input.pcap
+http2 tcp http2-keywords/input.pcap
+http tcp http2-continuation/input.pcap
+http2 tcp http2-continuation/input.pcap
+http tcp websocket-ping/input.pcap
+http tcp websocket-compressed/example_websocket.pcap
+http tcp websocket-control-frag/input.pcap
+http tcp websocket/basic_websockets.pcap
 """
 
 

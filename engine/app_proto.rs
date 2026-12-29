@@ -186,7 +186,7 @@ pub struct Detection {
     pending_counter: App,
     current: App,
     probe_only: Option<App>,
-    websocket_wait: bool,
+    http_upgrade_wait: bool,
     tunnel_http: bool,
     deferred_tls_request: bool,
     tls_reset: bool,
@@ -240,6 +240,10 @@ impl DetectionOnly {
 
 impl Detection {
     pub fn probe_only(&self) -> bool { self.probe_only.is_some() }
+
+    pub(crate) fn identified_without_parser(&self) -> bool {
+        self.probe_only == Some(self.current)
+    }
 
     // When depth rejected the entire request, the response can still
     // identify its own direction. A request-first parser cannot start.
@@ -923,19 +927,25 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     if packet.proto == Protocol::Tcp && detection.current == app && replay.detect_only.0.contains(&app) {
         return
     }
-    if app == Websocket && detection.current == Http && !detection.websocket_wait {
-        // The response ACK still reports HTTP. Wait for WebSocket bytes
-        // before selecting the new protocol in the acknowledged direction.
-        detection.websocket_wait = true;
+    if matches!(app, Websocket | Http2) && detection.current == Http && !detection.http_upgrade_wait &&
+            (app == Websocket || flow.http2.as_ref().is_some_and(|s| s.upgrade_pending)) {
+        // The response ACK still reports HTTP. Wait for the new protocol
+        // before changing either directional label. The HTTP probe can
+        // notify on both the switch packet and the next data delivery.
+        detection.http_upgrade_wait = true;
+        detection.expected = app;
         if detection.sides[1] == Unknown {
             detection.sides[1] = Http;
             detection.pending[1] = true;
             detection.done |= immediate;
         }
         detection.data = [false; 2];
-        // A client can carry the first WebSocket message on the
-        // same ACK which delivered the HTTP upgrade response.
+        // The first client data can travel with the response ACK.
         detection.data[dir] = !immediate && !data.is_empty();
+        return
+    }
+    if app == Http2 && detection.current == Http && detection.http_upgrade_wait && side == 1 &&
+            flow.http2.as_ref().is_some_and(|s| s.upgrade_pending) {
         return
     }
     let side = if ssh { dir } else { side };
@@ -955,16 +965,33 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
     }
     let upgraded = (flow.tunnel && detection.current == Http && app == Tls) ||
         matches!((detection.current, app), (Ldap | Pgsql | Imap | Pop3, Tls) | (Http, Http2 | Websocket) | (Http2, Doh2));
-    if upgraded && app == Websocket {
-        // Each direction needs its own WebSocket data to identify
-        // the new protocol. The old HTTP notification can still fire.
+    if upgraded && matches!(app, Websocket | Http2) {
+        // Each direction needs its own bytes to identify the new
+        // protocol. The old HTTP notification can still fire.
         detection.sides = [Unknown; 2];
+    }
+    if upgraded && app == Http2 && detection.probe_only == Some(Http2) {
+        // The h2c handshake kept the old HTTP transaction alive
+        // through the switch. A detector has no HTTP/2 parser to
+        // drain, or transactions of its own to report at shutdown.
+        flow.http2 = None;
+        flow.transactions = 0;
     }
     if upgraded && app == Tls {
         // CONNECT and STARTTLS restart probes. No old direction identifies
         // the TLS peer or completes the new flow counter.
         detection.sides = [Unknown; 2];
         if flow.progress[1 - side].at_depth() { detection.stop_counter(Tls); }
+    }
+    if app == Http2 && detection.current == Unknown &&
+            !replay.probes.http2.direction(flow.src, flow.dst, flow.ports) {
+        // Off the registered ports the server SETTINGS cannot select
+        // HTTP/2. Deliver the buffered server probe with the client preface.
+        if side == 1 { return }
+        if flow.progress[1].detection_bytes(&flow.progress[0], inline) != 0 {
+            detection.sides[1] = Http2;
+            detection.pending[1] = true;
+        }
     }
     if detection.sides[side] == Unknown || upgraded {
         if detection.current == Unknown || upgraded {
@@ -997,12 +1024,6 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             // Inline TCP only notifies the direction that was detected.
             if packet.proto == Protocol::Udp { detection.pending = [true; 2]; }
             else { detection.pending[dir] = true; }
-        } else if detection.original == Http && app == Http2 {
-            // h2c switches after the 101 response. The peer's next response
-            // confirms the upgrade, independently of the client preface.
-            detection.done = false;
-            detection.pending = [false, true];
-            detection.sides = [Http2; 2];
         } else if app != Tls || packet.header[13] & 4 == 0 {
             // A passive reset can end protocol detection and count the
             // flow. It does not acknowledge the peer's last TLS data or
@@ -1117,11 +1138,12 @@ impl Test {
                 sides[1 - dir] == App::Unknown && d.data[1 - dir] && d.probe_only.is_none() {
             sides[1 - dir] = current;
         }
+        let original = if d.http_upgrade_wait && current == App::Http { current } else { d.original };
         let values = match self.mode {
             "either" => &sides[..],
             "to_server" => &sides[..1],
             "to_client" => &sides[1..],
-            "original" => std::slice::from_ref(&d.original),
+            "original" => std::slice::from_ref(&original),
             "final" => std::slice::from_ref(&current),
             _ => std::slice::from_ref(&sides[dir]),
         };

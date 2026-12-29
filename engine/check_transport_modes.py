@@ -1,5 +1,6 @@
 """Compare transport selection, flow ownership and protocol-detection alerts."""
 from collections import Counter, defaultdict
+from itertools import product
 import json
 from pathlib import Path
 import struct
@@ -204,6 +205,48 @@ def check_tls_ports(reference, native, root):
     return total
 
 
+def check_http2_modes(reference, native, root):
+    # The registration of DoH2 counters depends on both HTTP/2
+    # switches. A successful h2c probe has no parser transactions.
+    from audit_events import app_layer, application_differences
+    from check_frames import records
+
+    (root / "check.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [flow,stats]
+""")
+    (root / "test.rules").write_text("")
+
+    def run(binary, out, options):
+        flows = Counter()
+        counters = None
+        for event in records(binary, root, "http2-range", out, options):
+            if event["event_type"] == "flow":
+                flows[endpoint(event), event.get("app_proto"), event.get("app_proto_orig"),
+                      event["flow"].get("tx_cnt")] += 1
+            elif event["event_type"] == "stats":
+                counters = app_layer(event)
+        assert flows and counters
+        return flows, counters
+
+    total = 0
+    for modes in product(("yes", "detection-only", "no"), repeat=3):
+        options = ["--no-random"]
+        for name, value in zip(("http2", "doh2", "dns"), modes):
+            options.extend(("--set", f"app-layer.protocols.{name}.enabled={value}"))
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            a, before = run(reference, Path(tmp) / "c", options)
+            b, after = run(native, Path(tmp) / "rust", options)
+            assert a == b, (modes, a - b, b - a)
+            assert before == after, (modes, application_differences(before, after))
+        total += 1
+    return total
+
+
 def main(reference, native):
     total = 0
     with tempfile.TemporaryDirectory(dir="target") as tmp:
@@ -211,6 +254,7 @@ def main(reference, native):
         prepare(root)
         total += check_modbus_ports(reference, native, root)
         total += check_tls_ports(reference, native, root)
+        total += check_http2_modes(reference, native, root)
         for line in CASES.splitlines():
             key = line.split()
             config = "template.yaml" if key[0] == "template" else "config.yaml"

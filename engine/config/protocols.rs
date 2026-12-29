@@ -90,6 +90,13 @@ pub(crate) fn counter_modes(config: &Config) -> Vec<(String, bool, ParserMode)> 
                     crate::app_proto::Probe::port_node(config, name, "tcp").is_none() {
                 ParserMode::Detect
             } else { mode };
+            // DoH2 has a separate switch, but shares its detector
+            // and parser implementation with HTTP/2.
+            let mode = if name == "doh2" && mode.enabled() {
+                let Ok(parent) = transports(config, "http2") else { continue };
+                let parent = parent[index];
+                if parent == ParserMode::Parse { mode } else { parent }
+            } else { mode };
             entries.push((key, tcp, mode));
             if name == "ftp" { entries.push(("ftp_data".into(), tcp, mode)); }
         }
@@ -219,6 +226,23 @@ mod tests {
         config.insert("app-layer.protocols.dnp3.detection-ports.dp".into(), "20000".into());
         assert_eq!(mode(&config), Parse);
         config.insert("app-layer.protocols.dnp3.tcp.enabled".into(), "detection-only".into());
+        assert_eq!(mode(&config), Detect);
+    }
+
+    #[test]
+    fn doh2_counters_require_http2_registration() {
+        let mut config = Config::new();
+        let mode = |cfg: &Config| counter_modes(cfg).into_iter()
+            .find(|(name, _, _)| name == "doh2").unwrap().2;
+        config.insert("app-layer.protocols.doh2.enabled".into(), "yes".into());
+        config.insert("app-layer.protocols.http2.enabled".into(), "no".into());
+        assert_eq!(mode(&config), Disabled);
+        config.insert("app-layer.protocols.http2.tcp.enabled".into(), "detection-only".into());
+        assert_eq!(mode(&config), Detect);
+        config.insert("app-layer.protocols.doh2.enabled".into(), "no".into());
+        assert_eq!(mode(&config), Disabled);
+        config.insert("app-layer.protocols.http2.tcp.enabled".into(), "yes".into());
+        config.insert("app-layer.protocols.doh2.enabled".into(), "detection-only".into());
         assert_eq!(mode(&config), Detect);
     }
 
