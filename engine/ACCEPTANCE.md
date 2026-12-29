@@ -7449,3 +7449,145 @@ target/{stats,audit,var}stock3581.json.
   fixes and 47 matches, with all previous 46 expectations identical.
   See target/parserFull3593-*.log, target/reference3594.json and
   target/rg23check3593.log.
+
+### Keep transaction policies and check replay clocks · 2026-12-29
+
+The Linux baseline, Cargo profile and SV revisions are listed in
+[COMPATIBILITY.md](COMPATIBILITY.md). C stayed at 1699232e2e and SV
+at 4419875ec. No comparison used ASAN.
+
+- The complete paired run at 4fc90caf4d (target/paired3568.log)
+  passed 3,073 SV tests on each engine and ran through CLI inventory.
+  The 3,073 also passed at e0e2167c51 (target/paired3594.log) before
+  the transaction policy failure below. Repeating that check on its
+  original checkout failed with the same two missing FTP alerts.
+- At e0e2167c51, stock survey.xaptxmit passed 3,375 and skipped 96.
+  Of 1,263,910 C and 1,263,911 Rust non-stats records, 171 cases
+  differed, 57 remained after projection and 18 matched an additional
+  C run. All five matches lost since v3581 recurred in C. The records
+  were in datasets-pcrexform, detection_filter-distinct-dstport and
+  three FTP policies. See target/changes3594.json and target/pooled3594.json.
+- 0f1a0acc3a keeps a bounded log line allocation per writer and caches
+  the current thread ID on that thread. The logging checks include
+  3,266 transaction pairs with 155,258 records across 192 hooks,
+  4,640 alert-queue pairs with 82,233 overflows and 169,083 fast lines,
+  36 rotation settings and seven heartbeat intervals. See the
+  flush3596, queue3596, threads3596 and worker3596 logs in target.
+  5d378a4848 stores compact IPv4 key comparisons in two words. The
+  randomized table hash is unchanged. See target/lookup3597-*.log.
+  Median instructions on six local workloads fell 2.6 to 4.1 percent
+  after the logging change. The key change saved about 0.4 percent
+  more on the two large UDP tables. Times varied during concurrent
+  testing. Both comparisons use Rust builds. They establish no release target.
+  See target/stat3596.json, stat3597.json, side3597.json and side35971.json.
+- 542912d7b5 adds an optional control for ordinary flow retirement on
+  1,829 distinct SV captures with detection disabled. At v3597 there were
+  174,656 passive and 191,888 inline records on both sides. Holding flows
+  reduced the 25 and 26 differing cases to three and four. A forced flow
+  on threshold-cache-bounded still logged at second 1003 instead of 1000.
+  At 3c37e69b26 the ordinary profiles produced 174,655 and 191,887 C
+  records, one fewer than Rust in each run. The difference in counts
+  was a wrong-direction anomaly on an FTP data flow in sip-method. C
+  emitted it in the previous runs and both long-timeout controls.
+  The ordinary profiles flagged 20 passive and 25 inline cases. With
+  --hold-flows, 174,517 passive and 191,720 inline records per side
+  differed only in IKE payload order and a trailing zero-time SMB clock
+  (four and three cases). Both normal and control runs rejected the same
+  empty input. No unexpected exits occurred. The controls had 139 and
+  142 differing stats pairs across 14 fields, including defrag manager
+  and worker attribution and memory. None differed in decoder, app_layer,
+  ips or tcp.reassembly_gap. See target/corpus3597-*, corpus3598-*,
+  corpus3606-* and corpus3607-*.
+- 32e40857b5 repairs a missed UDP alert when an old datagram held one of
+  two fragment slots. The offline manager now checks the capture clock
+  during unrelated packets. C includes the initial receive time in
+  AutoFP, even after a rewind back into the five-second interval.
+  The two IP families and both IPS modes matched in 32 new replays,
+  including the endpoint and log times. The fixed set grew to 59. Two
+  fixed cases failed before the change. C can reuse an unrelated packet
+  number for a reassembled AutoFP datagram, so the fixed set checks
+  the waiting interval there and keeps the positive case in the
+  separate alert, timing and counter comparison.
+  One v3606 six-packet run with two rows and a 240-byte cap differed
+  by one worker tracker timeout. All 144 further C runs and both Rust
+  builds produced the original count. The unchanged check passed again.
+- 581740a025 fixes the FTP upgrade regression in c72d2cf5aa. The response
+  policy lost two alerts after the request flush retired the transaction.
+  In 24 runs each the old C release logged eight and v3594 logged six.
+  Both acknowledgement variants now join the fixed set. The FTP checks
+  passed 1,430 memory and line cases, 168 upgrade flows and 192 retry
+  and negotiation profiles. See target/ctl3605-*.log. The transaction
+  policy run then exposed a separate MQTT regression.
+- 3c37e69b26 logs the flow victim on the clock before packet admission.
+  C repeated four short eviction scenarios 36 times each. The fixed
+  comparator originally projected this timestamp as a synthetic clock,
+  hiding the failure. It now checks forced times exactly. Two cases
+  failed at 581740a025 and passed after the change with the previous 61
+  expectations intact. The pool comparator checks both log time and
+  the victim's own last packet. See target/rg23check3606.log and
+  target/flow3606-flow_memory.log.
+- 4269f20ae0 verifies Lua dataset alerts against their owning flow,
+  Ethernet packet and timestamp before comparing insertion keys. Eight
+  saved surveys each had 43 winners across 262 TCP flows. Single mode
+  chose the same 43 packets. Two extra C AutoFP runs chose 11 and nine
+  different packets from the first C run. The full survey keeps those
+  differences. The updated check passed three saved paired runs.
+- 425496d7f8 retains MQTT replies through explicit and default firewall
+  policies. cd412945eb lost a request alert in each of two new cases.
+  The 176 ordinary policy checks matched 872 events. Another 280 limit
+  profiles matched 1,984 records, 1,423,598 text log bytes and counters,
+  including pending shutdown work after an unsubscribe. All earlier
+  550 profiles passed. The fixed set now has 65 cases. All matched and
+  the old 63 reference outcomes were unchanged. See target/mq3612-*.log,
+  target/rg23check3612.log and target/rg23check3614.log.
+- 82e3e34c7e polls the replay manager while waiting for a file in an
+  empty directory. Before this change single mode published no timeouts
+  before shutdown and expired only 44 of 200 flows at EOF. The new
+  seven-file test holds time steady for one file. Both builds and both
+  modes delivered cumulative counts of 0, 44, 44, 87, 124, 165 and 200,
+  with the same 201 final flow records. The 45 preceding maintenance
+  checks and the 348-flow ownership comparison passed. See
+  target/series3614-flow_maintenance.log.
+
+- The earlier full paired run at 7088f26a8f passed through the
+  CLI inventory (target/paired3581.log). At both 3c37e69b26 and
+  425496d7f8 the paired SV stage passed all 3,073 cases per build,
+  including 11 with LIBNET enabled for offline comparison. See
+  target/paired3608.log and target/paired3613.log.
+- At 3c37e69b26 stock survey.qvklsn2t passed 3,375 tests and skipped
+  96. Of 1,263,910 C and 1,263,907 Rust non-stats events there were
+  166 strict differences by case and 57 projected. Flow reasons
+  differed in 33 cases and HTTP timestamps in five. Nineteen matched
+  a repeat including all application counters. Of the 38 unmatched,
+  16 had field distributions absent from the two to 26 C repeats.
+  All seven flagged application counter results on the shared SIP
+  input recurred in C. Final statistics differed in 2,239 of 2,400
+  logs across 34 fields. See target/{audit,stats,var}stock3608.json
+  and target/pooled3608.json. In target/changes3608.json, four cases
+  gained agreement and four lost it relative to e0e2167c51. Of the
+  latter, detection_filter-ids-by-flow-vs-by-src and
+  transform-strip-pseudo-headers matched repeats. The two remaining
+  changes on issue-8980-dnp3-framing-recovery and
+  issue-9194-nfs-xdr-pad-split were flow reasons only.
+- At 3c37e69b26 the isolated Linux live, ring, recovery, placement,
+  socket, daemon, offload and copy checks passed. Host limits still
+  excluded AF_XDP and NFQUEUE packet replacement. Both worked in the
+  diskless guest, including loopback, veth, marks, reload and rollback.
+  See target/isolate3608-*.log and target/vm3609.log. The normal live
+  SV run passed 14 and skipped 29. The separate adapted local service
+  run passed 12. See target/livesuite3608*.log and the scope and
+  environment changes in the live SV section above.
+- At 3c37e69b26 and 82e3e34c7e fresh archives without the C engine
+  passed all 5,263 Cargo tests including 4,477 engine tests and the
+  inventory of 2,834 C registrations and 142 moved tests. The audit
+  counted 190,811 and 190,840 Rust lines respectively, 241 C and
+  header lines and 57 C test lines for 99.84% Rust. Bare Cargo
+  produced the four expected programs. The installed CLI, plugins,
+  static and shared clients, C++ and rollback checks passed. See
+  target/{clean,release,embed}{3608,3615}.log. Both systemd swaps
+  matched all 18 non-stats EVE records, 16 fast alerts, 24 packets,
+  704 bytes and four control responses at all three stages. See
+  target/vm3608.log and target/vm3615.log. A separate replay with a
+  large clock jump remained different at 82e3e34c7e. In the guest
+  Rust published a shutdown record for a flow that the C manager
+  expired while processing the last file. See target/vm3614a.log.
