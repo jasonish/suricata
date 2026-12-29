@@ -129,6 +129,31 @@ between stages may differ. Add `--clock-jump` for a separate timing
 diagnostic using the original two-burst fixture. It applies the same
 checks even when the reference disagrees with its own rollback.
 
+## Guest-only Linux packet delivery
+
+The following optional check uses the same diskless QEMU setup as the
+service exercise. It boots its own init script and runs the existing
+`check_xdp.py` and `check_nfq.py` comparisons in separate network
+namespaces inside the guest. Use the installed kernel matching
+`/usr/lib/modules/RELEASE` and its veth, nfnetlink_queue and nft_queue
+modules, Arch's Python 3 installation, kmod, ip, nft, unshare and
+libxdp. The host resolves the module list with
+`modprobe --show-depends`. Only the guest loads modules, sets a 128 MiB
+locked-memory limit or configures packet handling. It can communicate
+only with its own loopback and veth devices.
+
+```sh
+TMPDIR="$HOME/scratch" python3 -B engine/check_guest_capture.py \
+    target/reference-release-1699232e2e/src/suricata target/debug/suricata \
+    --kernel "/usr/lib/modules/$(uname -r)/vmlinuz"
+```
+
+The check requires actual XDP alerts in both modes and receipt of
+the modified NFQUEUE datagram in both builds. A skip or incomplete
+test fails the comparison. The printed evidence directory contains
+the captured serial log and input digests. These tests exercise
+software delivery. They do not measure physical NIC capacity.
+
 ## Live SV in private namespaces
 
 Run from the repository root as an unprivileged Linux user. Use a

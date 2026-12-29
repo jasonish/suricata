@@ -3,7 +3,7 @@ af-packet.#.cluster-id	wired	source.rs	check_live.py,check_packet_copy.py	Select
 af-packet.#.cluster-type	wired	source.rs	check_live.py,check_packet_copy.py	Select interfaces, fanout and defragmentation
 af-packet.#.defrag	wired	source.rs	check_live.py,check_packet_copy.py	Select interfaces, fanout and defragmentation
 af-packet.#.interface	wired	source.rs	check_live.py,check_packet_copy.py	Select interfaces, fanout and defragmentation
-af-xdp.#.interface	partial	source/xdp.rs	check_xdp.py	Interface and XSK setup, full delivery needs a sufficient locked memory limit
+af-xdp.#.interface	wired	source/xdp.rs	check_xdp.py,check_guest_capture.py	Select interface and XSK queues, verify loopback and veth delivery
 app-layer.protocols.bittorrent-dht.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
 app-layer.protocols.dcerpc.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
 app-layer.protocols.dhcp.enabled	wired	config/protocols.rs,app_proto/udp.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py,check_probe_ports.py	Parser modes and directional UDP probes
@@ -228,7 +228,7 @@ nflog.#.group	inactive	-	check_inventory.py	Unavailable in the paired Linux rele
 nflog.#.max-size	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
 nflog.#.qthreshold	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
 nflog.#.qtimeout	inactive	-	check_inventory.py	Unavailable in the paired Linux release build
-nfq	partial	lib.rs	check_nfq.py	Queue, mark and verdict settings, kernel limits on replacement in a user namespace
+nfq	wired	lib.rs,nfq.rs	check_nfq.py,check_guest_capture.py	Queue, mark, verdict and replacement delivery on guest loopback
 outputs.#.alert-debug.append	wired	output.rs,output/debug.rs	check_log_rotation.py,check_alert_debug.py	Debug record grouping, paths, enable, append and rotation
 outputs.#.alert-debug.enabled	wired	output.rs,output/debug.rs	check_log_rotation.py,check_alert_debug.py	Debug record grouping, paths, enable, append and rotation
 outputs.#.alert-debug.filename	wired	output.rs,output/debug.rs	check_log_rotation.py,check_alert_debug.py	Debug record grouping, paths, enable, append and rotation

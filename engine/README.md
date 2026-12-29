@@ -1347,7 +1347,7 @@ The multi-queue runs cover autofp, workers, partial batches, repeat and
 route. Sort alerts on independent flows by source and destination ports,
 signature and action. Check unique flow IDs, decoder counts, IPS counters
 and datagrams delivered to the application after mark filtering. Keep
-live replacement, reject responses, live firewall hooks, offload metadata,
+reject responses, live firewall hooks, offload metadata,
 overload behavior and performance under traffic separate from these checks.
 
 ### Linux AF_XDP
@@ -1368,6 +1368,11 @@ by libsuricata-config. check_xdp.py uses private interfaces and reports
 exit 77 when both builds lack the same kernel resource. An initialization
 failure cannot verify packet delivery. AF_PACKET XDP filter attachment
 and the separate AF_XDP receive backend have distinct support labels.
+
+[The guest delivery test](CI.md#guest-only-linux-packet-delivery) runs
+both checks in a diskless guest, with a sufficient guest memlock limit
+and no host user namespace restrictions on guest NFQUEUE replacements.
+It fails if either build skips AF_XDP or replacement delivery.
 
 ## Linux installation checks
 
