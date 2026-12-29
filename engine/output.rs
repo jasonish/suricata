@@ -791,7 +791,9 @@ impl Lines {
             None => "",
         };
         fn text(s: &str) -> &str { if s.is_empty() { "(null)" } else { s } }
-        let mut line = Vec::new();
+        // Packet delivery takes ownership of the whole line. Leave room
+        // for the usual prefix, signature fields and endpoint pair.
+        let mut line = Vec::with_capacity((160 + rule.message.len() + rule.category.len()).min(2048));
         if self.fast() { write!(line, "{}  ", crate::eve::fast_time(time))?; }
         let marker = if self.fast() { "[**] " } else { "" };
         write!(&mut line, "{action}{marker}[{}:{}:{}] {} {marker}[Classification: {}] [Priority: {}]",
@@ -809,10 +811,15 @@ impl Lines {
 
     fn write(&mut self, time: DateTime<Utc>, rule: &Rule, drop: Option<bool>, proto: &str,
              addresses: [IpAddr; 2], ports: [u16; 2]) -> io::Result<()> {
-        let print = |ip| crate::eve::format_ip(ip, self.compress);
         let mut line = self.start(time, rule, drop)?;
-        write!(&mut line, " {{{proto}}} {}:{} -> {}:{}",
-            print(addresses[0]), ports[0], print(addresses[1]), ports[1])?;
+        let [src, dst] = addresses;
+        let [sp, dp] = ports;
+        if self.compress || src.is_ipv4() && dst.is_ipv4() {
+            write!(&mut line, " {{{proto}}} {src}:{sp} -> {dst}:{dp}")?;
+        } else {
+            write!(&mut line, " {{{proto}}} {}:{sp} -> {}:{dp}",
+                crate::eve::format_ip(src, false), crate::eve::format_ip(dst, false))?;
+        }
         self.finish(rule, line)
     }
 
