@@ -1118,8 +1118,8 @@ pub struct Table {
     reservation: crate::memory::Charge,
     storage: Option<crate::memory::Pool>,
     active: Option<Key>,
-    // A packet can borrow a compact record without installing a
-    // temporary full-table entry. Its key is always the active key.
+    // New IPv4 UDP tuples and borrowed compact records use the active
+    // key until we know which index needs to keep the inspected flow.
     pending: Option<Flow>,
     cached: usize,
     compact: compact::Index,
@@ -1400,11 +1400,12 @@ impl Table {
         let key = Key::new(p, self.policy.vlan, self.policy.recursion);
         self.prepare_packet(&key);
         let storage = self.storage.as_ref().map(|pool| (pool, self.storage_room(&key)));
-        let temporary = self.pending.is_some();
-        let (flow, indexed) = match self.pending.as_mut() {
-            Some(flow) => (flow, false),
-            None => match self.flows.entry(key) {
-            std::collections::btree_map::Entry::Occupied(entry) => (entry.into_mut().as_mut(), true),
+        #[derive(PartialEq)]
+        enum Location { Pending, New, Indexed }
+        let (flow, location) = match &mut self.pending {
+            Some(flow) => (flow, Location::Pending),
+            slot @ None => match self.flows.entry(key) {
+            std::collections::btree_map::Entry::Occupied(entry) => (entry.into_mut().as_mut(), Location::Indexed),
             std::collections::btree_map::Entry::Vacant(_) if packet.is_ipv4_error() => return Ok(None),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 self.pressure.acquire(&self.policy.spares, time.timestamp());
@@ -1476,7 +1477,14 @@ impl Table {
                 flow.awaiting_payload = self.policy.midstream && self.policy.midstream_policy.permits_pickup() &&
                     p.proto == Protocol::Tcp &&
                     p.header[13] == 0x10 && p.payload.is_empty();
-                (entry.insert(Box::new(flow)).as_mut(), false)
+                // Ordinary datagrams can enter the compact table directly
+                // after inspection. Skip a short-lived allocation and both
+                // tree insertions, even if the packet is the flow's last.
+                if p.proto == Protocol::Udp && self.active.is_some() {
+                    (slot.insert(flow), Location::Pending)
+                } else {
+                    (entry.insert(Box::new(flow)).as_mut(), Location::New)
+                }
             }
             },
         };
@@ -1512,7 +1520,7 @@ impl Table {
         if p.proto == Protocol::Tcp && !p.payload.is_empty() {
             flow.had_payload = true;
         }
-        if !temporary && flow.had_payload { self.active = None; }
+        if location != Location::Pending && flow.had_payload { self.active = None; }
         flow.packets[dir] += 1;
         if let (Some(policy), Some(rate)) = (self.policy.rate, &mut flow.rate) {
             rate.update(policy, dir, time.timestamp(), size as u64);
@@ -1794,9 +1802,9 @@ impl Table {
         flow.deadline = self.policy.deadline(flow, self.pressure.emergency);
         // Shorter timeouts take effect immediately. Keep the exact
         // deadline while the table is using emergency timeouts.
-        if !temporary && (!indexed || flow.deadline < flow.scheduled ||
+        if location != Location::Pending && (location == Location::New || flow.deadline < flow.scheduled ||
                 (self.pressure.emergency && flow.scheduled != flow.deadline)) {
-            if indexed { self.deadlines.remove(&(flow.scheduled, key)); }
+            if location == Location::Indexed { self.deadlines.remove(&(flow.scheduled, key)); }
             flow.scheduled = flow.deadline;
             self.deadlines.insert((flow.scheduled, key));
         }
@@ -2572,6 +2580,9 @@ mod tests {
         assert!(reverse);
         assert_eq!(flow.bytes, [42, 64]);
         assert_eq!(flow.state(), "established");
+        // The first query indexes the pending flow at the updated
+        // deadline, without leaving an older timer for the request.
+        assert_eq!(flows.first().unwrap().0, time + TimeDelta::seconds(310));
         assert_eq!(flows.deadlines.len(), 1);
         assert!(flows.expire(time + TimeDelta::seconds(309)).is_none());
         assert_eq!(flows.expire(time + TimeDelta::seconds(310)).unwrap().reason, "timeout");
@@ -2737,6 +2748,43 @@ mod tests {
         let remaining = table.into_flows().map(|f| (f.id, f.bytes[0])).collect::<Vec<_>>();
         // Both survivors occupy the same row, newest entry first.
         assert_eq!(remaining, [(4, 166), (3, 104)]);
+    }
+
+    #[test]
+    fn first_datagram_is_visible_before_settlement() {
+        let start = DateTime::UNIX_EPOCH;
+        let deadline = start + TimeDelta::seconds(30);
+        let config = BTreeMap::from([("flow-timeouts.udp.new".into(), "30".into())]);
+        let p = packet();
+        for end in ["shutdown", "expiry", "carrier", "sample", "promotion"] {
+            let mut table = Table::new(Policy::from_config(&config).unwrap());
+            let id = table.track(&p, start, 1, 48).unwrap().unwrap().0.public_id;
+            assert_eq!((table.len(), table.flows.len(), table.compact.len()), (1, 0, 0));
+            assert!(table.pending.is_some());
+            #[cfg(unix)]
+            assert_eq!(table.lookup_id(id).unwrap()["bytes_toserver"], 48);
+            let flow = match end {
+                "shutdown" => table.into_flows().next().unwrap(),
+                "expiry" => table.expire_matching(&p, deadline).unwrap(),
+                "carrier" => {
+                    assert_eq!(table.carrier(&p).unwrap().0.public_id, id);
+                    table.expire(deadline).unwrap()
+                }
+                _ => {
+                    if end == "promotion" {
+                        table.pending.as_mut().unwrap().vars.named_mut().bits.insert("held".into());
+                    }
+                    table.usage();
+                    assert_eq!(table.compact.len(), usize::from(end == "sample"));
+                    assert_eq!(table.deadlines.len(), usize::from(end == "promotion"));
+                    let f = table.expire(deadline).unwrap();
+                    assert_eq!(f.vars.named().bits.contains("held"), end == "promotion");
+                    assert_eq!(table.len(), 0);
+                    f
+                }
+            };
+            assert_eq!((flow.public_id, flow.bytes, flow.packets), (id, [48, 0], [1, 0]));
+        }
     }
 
     #[test]

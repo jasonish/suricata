@@ -320,7 +320,8 @@ impl Index {
         flow.state.evictable(flow.end, now)
     }
 
-    fn insert(&mut self, key: Key, flow: &mut Flow, returning: bool, emergency: bool) {
+    fn insert(&mut self, key: Key, flow: &mut Flow, emergency: bool) {
+        let returning = self.borrowed.is_some();
         let pair = Pair::from_key(&key).unwrap();
         // Keep the lower bound already in the tree on an ordinary
         // extension. Under pressure the eviction scan needs exact dates.
@@ -423,32 +424,32 @@ impl Table {
                 let flow = self.pending.take().unwrap();
                 self.promote(last, flow);
             } else {
-                self.compact.insert(last, flow, true, self.pressure.emergency);
+                self.compact.insert(last, flow, self.pressure.emergency);
                 self.pending = None;
             }
         } else if let std::collections::btree_map::Entry::Occupied(mut entry) = self.flows.entry(last) {
             if !retain(entry.get_mut()) {
                 let mut flow = entry.remove();
                 self.deadlines.remove(&(flow.scheduled, last));
-                self.compact.insert(last, &mut flow, false, self.pressure.emergency);
+                self.compact.insert(last, &mut flow, self.pressure.emergency);
             }
         }
     }
 
     fn promote(&mut self, key: Key, mut flow: Flow) {
-        let pair = Pair::from_key(&key).unwrap();
-        let index = self.compact.borrowed.take().unwrap();
-        let (old, slot) = self.compact.flows.swap_remove_index(index).unwrap();
-        self.compact.tcp -= usize::from(old.0 == Protocol::Tcp);
-        debug_assert!(old == pair && slot.is_none());
-        self.compact.deadlines.remove(&(flow.scheduled, pair));
+        if let Some(index) = self.compact.borrowed.take() {
+            let (pair, slot) = self.compact.flows.swap_remove_index(index).unwrap();
+            self.compact.tcp -= usize::from(pair.0 == Protocol::Tcp);
+            debug_assert!(Some(pair) == Pair::from_key(&key) && slot.is_none());
+            self.compact.deadlines.remove(&(flow.scheduled, pair));
+        }
         flow.scheduled = flow.deadline;
         self.deadlines.insert((flow.scheduled, key));
         self.flows.insert(key, Box::new(flow));
     }
 
-    // During inspection the borrowed tuple still has its compact timer.
-    // Transfer it before a sweep, pressure check, carrier lookup or drain.
+    // A new tuple has no timer yet. A borrowed one still has its compact
+    // timer. Index both before a sweep, pressure check, lookup or drain.
     pub(super) fn index_pending(&mut self) {
         if let Some(flow) = self.pending.take() {
             let key = self.active.expect("temporary flow has an active key");
