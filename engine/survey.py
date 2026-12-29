@@ -1,6 +1,7 @@
 """Inventory SV using a private fixture tree and reviewed offline hooks."""
 import argparse
 from collections import Counter
+from datetime import datetime
 import hashlib
 import os
 from pathlib import Path
@@ -11,6 +12,19 @@ import sys
 import tempfile
 
 import yaml
+
+
+def matching_banner(revision, banner):
+    if not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", revision):
+        return None
+    match = re.fullmatch(r"(This is Suricata version \S+) \(([0-9a-f]{10}) (\d{4}-\d\d-\d\d)\)", banner)
+    if not match or not revision.startswith(match[2]):
+        return None
+    try:
+        datetime.strptime(match[3], "%Y-%m-%d")
+    except ValueError:
+        return None
+    return banner, match[1]
 
 
 def offline_hook(case, config, directory, private_tmp):
@@ -135,7 +149,8 @@ def stage_reference(run):
 
 def stage(source, binary, run, config=None):
     (run / "src").mkdir(parents=True)
-    shutil.copy2(binary, run / "src" / ("suricata.exe" if os.name == "nt" else "suricata"))
+    staged = run / "src" / ("suricata.exe" if os.name == "nt" else "suricata")
+    shutil.copy2(binary, staged)
     rust = (source / "engine/suricata.yaml").is_file()
     default = "engine/suricata.yaml" if rust else "suricata.yaml"
     shutil.copy2(config or source / default, run / "suricata.yaml")
@@ -150,6 +165,7 @@ def stage(source, binary, run, config=None):
         if (source / path).is_file():
             (run / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source / path, run / path)
+    return staged
 
 
 def single_replay(config):
@@ -193,8 +209,7 @@ def main():
     rust = (source / "engine/suricata.yaml").is_file()
     default = "target/debug/suricata" if rust else "src/suricata"
     binary = args.binary.resolve() if args.binary else source / default
-    build_info = subprocess.check_output([binary, "--build-info"], text=True)
-    features = set(next(line for line in build_info.splitlines() if line.startswith("Features:")).split()[1:])
+    revision = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
     sv = args.verify.resolve()
     Path("target").mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="survey.", dir=Path("target").resolve()))
@@ -202,7 +217,15 @@ def main():
     run_dir = source
     if rust or args.binary or args.config:
         run_dir = out / "run"
-        stage(source, binary, run_dir, args.config)
+        binary = stage(source, binary, run_dir, args.config)
+    # Capture metadata from the executable that SV will run. The original
+    # build may be replaced while the test tree is being prepared.
+    build_info = subprocess.check_output([binary, "--build-info"], text=True)
+    banner = build_info.splitlines()[0]
+    if not matching_banner(revision, banner):
+        print(f"Warning: cannot associate {banner!r} with checkout {revision}. "
+              "This survey cannot be used for audit_changes.py.", file=sys.stderr, flush=True)
+    features = set(next(line for line in build_info.splitlines() if line.startswith("Features:")).split()[1:])
     tests = out / "tests"
     shutil.copytree(sv / "tests", tests, symlinks=True, ignore=shutil.ignore_patterns("output"))
     for sibling in ["etc", "pcaps"]:
@@ -261,9 +284,11 @@ def main():
             for case in batch.values():
                 print(case, index, sep="\t", file=report)
     with (out / "versions.txt").open("w") as log:
-        for cmd in [["uname", "-smr"], ["rustc", "-V"], ["git", "-C", source, "rev-parse", "HEAD"],
-                     ["git", "-C", sv, "rev-parse", "HEAD"], [binary, "--build-info"]]:
+        for cmd in [["uname", "-smr"], ["rustc", "-V"]]:
             subprocess.run(cmd, stdout=log, check=True)
+        print(revision, file=log)
+        print(subprocess.check_output(["git", "-C", sv, "rev-parse", "HEAD"], text=True).strip(), file=log)
+        print(build_info.rstrip("\n"), file=log)
         config = run_dir / "suricata.yaml"
         print("Engine SHA256", hashlib.sha256(binary.read_bytes()).hexdigest(), file=log)
         print("Default YAML SHA256", hashlib.sha256(config.read_bytes()).hexdigest(), file=log)

@@ -12,6 +12,7 @@ import re
 
 from audit_events import paired_outputs
 from audit_records import compare
+from survey import matching_banner
 
 
 def recorded_banner(root):
@@ -21,16 +22,7 @@ def recorded_banner(root):
     if not path.is_file():
         return None
     lines = path.read_text().splitlines()
-    if len(lines) < 5 or not re.fullmatch("[0-9a-f]{40}", lines[2]):
-        return None
-    match = re.fullmatch(r"(This is Suricata version \S+) \(([0-9a-f]{10}) (\d{4}-\d\d-\d\d)\)", lines[4])
-    if not match or not lines[2].startswith(match[2]):
-        return None
-    try:
-        datetime.strptime(match[3], "%Y-%m-%d")
-    except ValueError:
-        return None
-    return lines[4], match[1]
+    return matching_banner(lines[2], lines[4]) if len(lines) >= 5 else None
 
 
 def project(event, root, banner=None):

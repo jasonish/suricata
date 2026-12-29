@@ -495,7 +495,14 @@ ordering and identity checks live in the paired tests.
 
 Compare consecutive stock Rust surveys against one fixed C survey to
 track gains and losses separately. Keep the same platform, SV revision,
-case inventory, default YAML and replay options.
+case inventory, default YAML and replay options. Use a separate checkout
+at each revision, including when staging a binary with `--binary`.
+The survey records the staged executable's build information and hash.
+If its banner cannot be verified against the checkout, the survey warns
+and still collects raw results. The three-way comparison rejects that
+survey before counting transitions. Its report includes all three
+source revisions and executable hashes. Matching build stamps do not
+establish that the source tree was clean.
 
 ```sh
 python3 -B engine/audit_changes.py "$reference" "$previous" "$rust" --out "$TMPDIR/changes.json"

@@ -47,7 +47,9 @@ class SummaryTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as d:
             run = Path(d)
-            stage(source, Path(__file__), run)
+            staged = stage(source, Path(__file__), run)
+            self.assertEqual(staged.parent, run / "src")
+            self.assertEqual(staged.read_bytes(), Path(__file__).read_bytes())
             for path in ("etc/classification.config", "etc/reference.config", "etc/schema.json", "threshold.config",
                          "doc/userguide/lua/libs/hashlib.rst"):
                 self.assertEqual((source / path).read_bytes(), (run / path).read_bytes())

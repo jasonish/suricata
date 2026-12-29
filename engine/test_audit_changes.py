@@ -13,8 +13,10 @@ class ChangesTests(unittest.TestCase):
         self.roots = [Path(work.name) / role for role in ("base", "old", "new")]
         for i, root in enumerate(self.roots):
             (root / "0" / "one" / "output").mkdir(parents=True)
-            (root / "versions.txt").write_text(f"host\ncompiler\nhead{i}\nrev\nbanner\n"
-                                               f"Engine SHA256 {i}\nDefault YAML SHA256 abc\n")
+            revision = str(i) * 40
+            banner = f"This is Suricata version 9.0.0-dev ({revision[:10]} 2026-12-29)"
+            (root / "versions.txt").write_text(f"host\ncompiler\n{revision}\nrev\n{banner}\n"
+                                               f"Engine SHA256 {str(i) * 64}\nDefault YAML SHA256 abc\n")
             (root / "results.tsv").write_text("test\tstatus\treason\n/one\tpassed\tOK\n")
             (root / "batches.tsv").write_text("test\tbatch\n/one\t0\n")
             self.write(i)
@@ -31,6 +33,17 @@ class ChangesTests(unittest.TestCase):
         self.assertEqual([transition(1, a, b) for a, b in [(1, 1), (1, 2), (2, 1), (2, 2), (2, 3)]],
                          ["matched", "lost", "gained", "different", "changed"])
         self.assertEqual(audit(*self.roots)["summary"]["joint"], {"matched": 1})
+
+    def test_check_each_survey_stamp(self):
+        builds = audit(*self.roots)["builds"]
+        for i, role in enumerate(("reference", "previous", "current")):
+            self.assertEqual(builds[role], {"revision": str(i) * 40, "sha256": str(i) * 64})
+            path = self.roots[i] / "versions.txt"
+            original = path.read_text()
+            path.write_text(original.replace(f"({str(i) * 10} ", "(fedcba9876 "))
+            with self.assertRaisesRegex(ValueError, role + " survey"):
+                audit(*self.roots)
+            path.write_text(original)
 
     def test_one_fix_does_not_hide_another_loss(self):
         self.write(1, reason="timeout", count=1)

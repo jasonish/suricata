@@ -6,6 +6,7 @@ from pathlib import Path
 
 from audit_events import paired_outputs
 from audit_repeats import identity, outcome
+from audit_variation import recorded_banner
 
 
 def transition(reference, previous, current):
@@ -42,6 +43,16 @@ def audit(reference, previous, current):
     versions = [identity(root) for root in roots]
     if len({version[0] for version in versions}) != 1:
         raise ValueError("survey platforms differ")
+    # Unverified banners stay literal in the raw record comparison.
+    # Counting those as progress would reward changing only a build stamp.
+    builds = {}
+    for role, root, version in zip(("reference", "previous", "current"), roots, versions):
+        if not recorded_banner(root):
+            raise ValueError(f"{role} survey {root}: cannot associate {version[3]!r} "
+                             f"with checkout {version[1]}. Rerun from the matching revision.")
+        builds[role] = {"revision": version[1],
+                        "sha256": next(line.removeprefix("Engine SHA256 ") for line in version
+                                       if line.startswith("Engine SHA256 "))}
     rows, base, old_rows, old, sv = paired_outputs(reference, previous)
     _, _, new_rows, new, _ = paired_outputs(reference, current)
     totals = defaultdict(Counter)
@@ -60,7 +71,7 @@ def audit(reference, previous, current):
         if result["joint"] != "matched":
             cases[case] = result
     return {"reference": str(reference), "previous": str(previous), "current": str(current),
-            "sv": sv, "total": len(rows), "shared": len(rows) - len(excluded),
+            "sv": sv, "builds": builds, "total": len(rows), "shared": len(rows) - len(excluded),
             "summary": totals, "cases": cases, "excluded": excluded}
 
 
