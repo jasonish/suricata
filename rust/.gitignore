@@ -1,8 +1,5 @@
-!Cargo.toml.in
-!Cargo.lock.in
 Cargo.toml
 /.cargo/config.toml
-!/.cargo/config.toml.in
 /Cargo.lock
 /target
 /vendor
