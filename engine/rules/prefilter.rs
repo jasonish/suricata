@@ -362,6 +362,7 @@ struct Indexes {
 
 struct RuleGroup {
     rules: Vec<Rule>,
+    pre_flow: Vec<usize>,
     pre_stream: Vec<usize>,
     indexes: Option<Indexes>,
     slots: crate::threshold::Slots,
@@ -442,8 +443,16 @@ impl Compiled {
             });
         // Early hooks have their own groups even without a pattern
         // index. Save the ranks for this tenant on load and reload.
-        let pre_stream = rules.iter().enumerate().filter_map(|(rank, r)| r.pre_stream.then_some(rank)).collect();
-        self.groups.insert(tenant, Arc::new(RuleGroup { rules, pre_stream, indexes, slots }));
+        let mut pre_flow = Vec::new();
+        let mut pre_stream = Vec::new();
+        for (rank, rule) in rules.iter().enumerate() {
+            match rule.packet_hook {
+                Some(super::PacketHook::PreFlow) => pre_flow.push(rank),
+                Some(super::PacketHook::PreStream) => pre_stream.push(rank),
+                None => (),
+            }
+        }
+        self.groups.insert(tenant, Arc::new(RuleGroup { rules, pre_flow, pre_stream, indexes, slots }));
     }
 
     pub(crate) fn reload(&self, rules: Vec<Rule>) -> Arc<Self> {
@@ -474,8 +483,11 @@ impl Compiled {
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool { self.len() == 0 }
 
-    pub(crate) fn pre_stream(&self, tenant: Option<u32>) -> &[usize] {
-        self.groups.get(&tenant).map_or(&[], |group| &group.pre_stream)
+    pub(crate) fn packet_hooks(&self, tenant: Option<u32>) -> (&[usize], &[usize]) {
+        match self.groups.get(&tenant) {
+            Some(group) => (&group.pre_flow, &group.pre_stream),
+            None => (&[], &[]),
+        }
     }
 
     pub(crate) fn select(&self, tenant: Option<u32>) -> Selection<'_> {

@@ -15,6 +15,9 @@ pub struct Alert<'a> {
     pub timestamp_carry: bool,
     pub reject: Option<crate::verdict::Reject>,
     pub pre_flow: Option<(&'a str, &'a str)>,
+    // An alert queued before normal detection inherits the final
+    // packet action independently of its signature's own action.
+    pub packet_verdict: Option<Action>,
     pub packet_vars: Option<&'a crate::variables::PacketVars>,
     pub time: DateTime<Utc>,
     pub reassembled: bool,
@@ -1733,7 +1736,7 @@ pub(crate) fn untracked(packet: &Packet, wire: crate::decoder_events::Wire, rule
         drop |= blocked;
         if rule.noalert || decision == Decision::Silent { continue }
         counts.alerts += 1;
-        output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None, pre_flow: None, packet_vars: None, time: wire.time, blocked, dns: None, reassembled: false,
+        output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None, pre_flow: None, packet_verdict: None, packet_vars: None, time: wire.time, blocked, dns: None, reassembled: false,
             frame: wire.frame, link: wire.link, packet, number: wire.number, rule, tracked: None })?;
     }
     if tags.charge(None, packet, wire.frame.len(), wire.time.timestamp()) {
@@ -1879,7 +1882,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     };
     let mut payload_candidates = Vec::new();
     let mut packet_scripts = control.rules.iter().any(|r| r.script.is_some() && r.protocol_only());
-    let mut has_pre_stream = control.rules.iter().any(|r| r.pre_stream);
+    let mut has_packet_hooks = control.rules.iter().any(|r| r.packet_hook.is_some());
     budget.frame_rules(&control.rules);
     let mut smtp_frames = smtp && control.rules.iter().any(|r| r.smtp_frame.is_some());
     let mut decode_rules = control.rules.iter().any(|r| r.needs_decoder_events());
@@ -1965,7 +1968,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             control.rules.thresholds.sample(&mut counts);
             counts.thresholds.reset_cache();
             packet_scripts = control.rules.iter().any(|r| r.script.is_some() && r.protocol_only());
-            has_pre_stream = control.rules.iter().any(|r| r.pre_stream);
+            has_packet_hooks = control.rules.iter().any(|r| r.packet_hook.is_some());
             budget.frame_rules(&control.rules);
             smtp_frames = smtp && control.rules.iter().any(|r| r.smtp_frame.is_some());
             decode_rules = control.rules.iter().any(|r| r.needs_decoder_events());
@@ -2514,6 +2517,33 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     continue
                 }
             }
+            hooks.clear();
+            let (pre_flow_rules, pre_stream_rules) = if has_packet_hooks {
+                all_rules.packet_hooks(packet.context.tenant_id)
+            } else { Default::default() };
+            if !pre_flow_rules.is_empty() {
+                let group = pre_flow_rules.iter().map(|&rank| (rank, &rules[rank]));
+                hooks.inspect(group, &packet, None, time, &mut counts, alert_limit);
+                if let Some(rank) = hooks.drop {
+                    // A drop here precedes flow admission and does not
+                    // advance the worker's flow clock, even in IDS.
+                    clock.current = before_pre_flow;
+                    hooks.emit(rules, wire, &packet, reassembled, None, output)?;
+                    if ips {
+                        let rule = &rules[rank];
+                        counts.rule_drops += 1;
+                        counts.rule_rejects += u64::from(rule.reject.is_some());
+                        blocked_frame = true;
+                        output.dropped(DropEvent { timestamp_carry: wire.ingress.timestamp_carry,
+                            reject: rule.reject, time, number: counts.packets, packet: &packet,
+                            tracked: None, rule: Some(rule), first: true, tx: None, reason: Some("rules") })?;
+                    }
+                    if output.alert_debug() {
+                        output.alert_context(&packet, wire, None, &Default::default())?;
+                    }
+                    continue
+                }
+            }
             let ip_events = crate::decoder_events::ip_events(&packet, reassembled, &mut counts);
             if batch_timeouts { flows.expire_row(&packet, time); }
             let reused = flows.defer_reuse(&packet);
@@ -2544,18 +2574,14 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             }
             let firewall = control.firewall.as_ref();
             let mut pre_stream = None;
-            hooks.clear();
-            let pre_stream_rules = if has_pre_stream && packet.proto == Protocol::Tcp {
-                all_rules.pre_stream(packet.context.tenant_id)
-            } else { &[] };
             let mut addresses = if ethernet && !reassembled {
                 crate::flow::macs::Observation::from_frame(link, frame)
             } else { None };
             let mut tracked = admitted.then(|| flows.track_filtered(&packet, time, flow_number, frame.len(), addresses.as_mut(), |flow, reverse| {
                 pre_stream = firewall.and_then(|fw| fw.before_stream(flow, &packet, reverse));
-                if !pre_stream_rules.is_empty() {
+                if packet.proto == Protocol::Tcp && !pre_stream_rules.is_empty() {
                     let group = pre_stream_rules.iter().map(|&rank| (rank, &rules[rank]));
-                    hooks.before_stream(group, &packet, flow, reverse, &mut counts, alert_limit);
+                    hooks.inspect(group, &packet, Some((flow, reverse)), time, &mut counts, alert_limit);
                 }
                 // A pre-stream table sees an existing flow drop before
                 // TCP accounts the current packet flags.
@@ -2795,10 +2821,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                     continue
                 }
-                if !pre_stream_rules.is_empty() &&
-                        (flow.passive_drop || flow.action == Some(Action::Drop)) {
+                if has_packet_hooks && (flow.passive_drop || flow.action == Some(Action::Drop)) {
                     hooks.emit(rules, wire, &packet, reassembled, Some((flow, *reverse)), output)?;
-                    if flow.passive_drop { continue }
+                    if flow.passive_drop && packet.proto == Protocol::Tcp && !pre_stream_rules.is_empty() { continue }
                 }
                 if flow.inspection_dropped(ips) && packet.proto == Protocol::Tcp && checksum_ok {
                     // Stream cleanup returns descriptors on a previously
@@ -4352,8 +4377,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 order
             });
             let mut drop_tx = alerts.app_drop.and_then(|(_, id)| id).map(DropTransaction::Matched);
-            hooks.emit(rules, wire, &packet, reassembled,
-                tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse)), output)?;
+            if hooks.len() != 0 {
+                hooks.finalize(&alerts, packet_pass.filter(|&i| !rules[i].noalert), ips && drop_rule.is_some());
+                hooks.emit(rules, wire, &packet, reassembled,
+                    tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse)), output)?;
+            }
             alerts.include_silent();
             for QueuedAlert { rank: index, blocked, source } in alerts.items.drain(..) {
                 let rule = &rules[index];
@@ -4433,7 +4461,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // its transaction and packet matches in signature order.
                     let dns = alerts.dns_logs.first().filter(|_| source == AlertSource::Dns)
                         .map(|(id, message, _)| (*id, message));
-                    output.alert(Alert { datagram, timestamp_carry: wire.ingress.timestamp_carry, reject, pre_flow: None, time, reassembled, frame, link, packet: &packet, number: counts.packets,
+                    output.alert(Alert { datagram, timestamp_carry: wire.ingress.timestamp_carry, reject, pre_flow: None, packet_verdict: None, time, reassembled, frame, link, packet: &packet, number: counts.packets,
                         rule, tracked, dns, blocked, packet_vars: Some(&packet_vars) })?;
                 }
             }

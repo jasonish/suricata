@@ -81,7 +81,7 @@ impl Rule {
     }
 
     pub(super) fn decoder_only(&self) -> bool {
-        !self.header.ether && !self.header.arp && !self.pre_stream &&
+        !self.header.ether && !self.header.arp && self.packet_hook.is_none() &&
             self.conditions.iter().any(|c| matches!(c, Condition::DecodeEvent(_))) &&
             self.stream_events.empty() && self.script.is_none() &&
             !self.app_protocol() && !self.header.smb && self.header.protocols.is_empty() &&

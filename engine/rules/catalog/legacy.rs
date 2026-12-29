@@ -261,7 +261,7 @@ fn fast_log_output() {
         Default::default(), None, None).unwrap();
     out.alert(Alert { datagram: None, timestamp_carry: false, time: chrono::DateTime::UNIX_EPOCH, number: 1, link: 101,
         packet: &packet, frame: &bytes, rule: &rule, tracked: None, dns: None,
-        blocked: false, reject: None, pre_flow: None, packet_vars: None, reassembled: false }).unwrap();
+        blocked: false, reject: None, pre_flow: None, packet_verdict: None, packet_vars: None, reassembled: false }).unwrap();
     out.flush().unwrap();
     drop(out);
     drop(file);

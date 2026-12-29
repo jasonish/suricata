@@ -1,6 +1,6 @@
-//! Ordinary packet signatures can run before TCP and again during
-//! normal detection. Preserve both deliveries. The first alert belongs
-//! to the packet, so its metadata reflects the final packet state.
+//! Ordinary packet signatures can run before flow lookup, before TCP
+//! and again during normal detection. Each delivery is counted, but
+//! alert metadata always reflects the final packet state.
 use super::{Action, Alert, Decision, Flow, Packet, Rule, Sink, Stats};
 use crate::decoder_events::Wire;
 use std::io;
@@ -9,6 +9,8 @@ use std::io;
 pub(super) struct PacketHooks {
     alerts: Vec<(usize, bool)>,
     silent: u64,
+    last_pass: bool,
+    blocked: bool,
     suppressed: u64,
     discarded: u64,
     pub(super) drop: Option<usize>,
@@ -19,24 +21,34 @@ impl PacketHooks {
     pub(super) fn clear(&mut self) {
         self.alerts.clear();
         self.silent = 0;
+        self.last_pass = false;
+        self.blocked = false;
         self.suppressed = 0;
         self.discarded = 0;
         self.drop = None;
         self.pass_flow = false;
     }
 
-    pub(super) fn before_stream<'a>(&mut self, rules: impl Iterator<Item = (usize, &'a Rule)>,
-                                    packet: &Packet, flow: &mut Flow, reverse: bool,
-                                    stats: &mut Stats, limit: usize) {
+    pub(super) fn inspect<'a>(&mut self, rules: impl Iterator<Item = (usize, &'a Rule)>,
+                              packet: &Packet, mut tracked: Option<(&mut Flow, bool)>,
+                              time: chrono::DateTime<chrono::Utc>, stats: &mut Stats, limit: usize) {
+        self.recount(stats);
         let before = stats.suppressed;
         for (rank, rule) in rules {
-            if !rule.matches_early_packet(packet, Some((flow, reverse))) { continue }
-            let decision = rule.decide(Some((flow, reverse)), stats);
+            let state = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
+            if !rule.matches_early_packet(packet, state) { continue }
+            let decision = match state {
+                Some(_) => rule.decide(state, stats),
+                None => rule.decide_untracked(packet, time, stats),
+            };
             if decision == Decision::Skip { continue }
-            rule.vars.apply(&mut flow.vars);
+            if let Some((flow, _)) = &mut tracked {
+                rule.vars.apply(&mut flow.vars);
+                flow.record_reject(rule.reject);
+            }
             if rule.action == Action::Drop {
                 self.drop.get_or_insert(rank);
-                flow.record_reject(rule.reject);
+                self.blocked = stats.ips;
             }
             if !rule.noalert && decision != Decision::Silent {
                 if self.len() == limit {
@@ -44,21 +56,22 @@ impl PacketHooks {
                     stats.overflow += 1;
                 } else {
                     stats.alerts += 1;
+                    self.last_pass = rule.action == Action::Pass;
                     if rule.action == Action::Pass && !rule.explicit_alert {
                         self.silent += 1;
                         stats.silent_pass += 1;
                     } else {
                         self.alerts.push((rank, stats.ips && rule.action == Action::Drop));
-                        flow.alerted = true;
+                        if let Some((flow, _)) = &mut tracked { flow.alerted = true; }
                     }
                 }
             }
             if rule.action == Action::Pass {
-                self.pass_flow = rule.packet_flow_action(false);
+                self.pass_flow = tracked.is_some() && rule.packet_flow_action(false);
                 break
             }
         }
-        self.suppressed = stats.suppressed - before;
+        self.suppressed += stats.suppressed - before;
     }
 
     pub(super) fn len(&self) -> usize {
@@ -74,12 +87,23 @@ impl PacketHooks {
         stats.overflow += self.discarded;
     }
 
+    // The last queued alert, including a silent pass, determines the
+    // pass verdict for every alert. A previous flow pass does not.
+    pub(super) fn finalize(&mut self, queue: &super::AlertQueue, pass: Option<usize>, blocked: bool) {
+        self.blocked |= blocked;
+        if pass.is_some() || !queue.items.is_empty() { self.last_pass = pass.is_some(); }
+    }
+
     pub(super) fn emit(&self, rules: &[Rule], wire: Wire, packet: &Packet, reassembled: bool,
                       tracked: Option<(&Flow, bool)>, output: &mut impl Sink) -> io::Result<()> {
+        let verdict = if self.blocked || tracked.is_some_and(|(flow, _)| flow.action == Some(Action::Drop)) {
+            Action::Drop
+        } else if self.last_pass { Action::Pass } else { Action::Alert };
         for &(rank, blocked) in &self.alerts {
             let rule = &rules[rank];
             output.alert(Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry,
-                reject: rule.reject, pre_flow: None, packet_vars: None, time: wire.time, reassembled,
+                reject: rule.reject, pre_flow: None, packet_verdict: Some(verdict),
+                packet_vars: None, time: wire.time, reassembled,
                 frame: wire.frame, link: wire.link, packet, number: wire.number, rule, tracked,
                 dns: None, blocked })?;
         }

@@ -50,7 +50,7 @@ pub(super) fn deliver(flow: &mut Flow, dir: usize, kind: Kind, ready: &[(u64, Me
         if let Some((packet, wire, reassembled)) = wire {
             let action = flow.app_alerts.rate_action(rank, None).unwrap_or(rule.action);
             output.alert(super::Alert { datagram: None, timestamp_carry: flow.packet_carry,
-                reject: None, pre_flow: None, packet_vars: None, time: wire.time,
+                reject: None, pre_flow: None, packet_verdict: None, packet_vars: None, time: wire.time,
                 frame: wire.frame, link: wire.link, reassembled, packet, number: counts.packets,
                 rule, blocked: counts.ips && action == crate::rules::Action::Drop,
                 tracked: Some((flow, reverse)), dns: Some((*id, message)) })?;

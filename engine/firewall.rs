@@ -1144,7 +1144,7 @@ impl Firewall {
             output.alert(crate::driver::Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                 time: wire.time, frame: wire.frame, link: wire.link, number: wire.number,
                 packet, reassembled, dns: None, blocked: entry.policy.block, rule: &entry.rule, tracked: None,
-                pre_flow: Some(("packet:pre_flow", &entry.policy.text)), packet_vars: None,
+                packet_verdict: None, pre_flow: Some(("packet:pre_flow", &entry.policy.text)), packet_vars: None,
             })?;
         }
         if entry.is_some_and(|e| e.rule.config_action) && !carrier {
@@ -1230,7 +1230,7 @@ impl Firewall {
             output.alert(crate::driver::Alert { datagram: None, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
                 time: wire.time, frame: wire.frame, link: wire.link, number: wire.number,
                 packet, reassembled, dns: None, blocked: policy.block, rule, tracked: None,
-                pre_flow: Some(("packet:filter", &policy.text)), packet_vars: None,
+                packet_verdict: None, pre_flow: Some(("packet:filter", &policy.text)), packet_vars: None,
             })?;
         }
         if policy.block {

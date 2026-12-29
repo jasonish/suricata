@@ -145,46 +145,70 @@ def packet_cases(transport):
     if transport == "tcp":
         yield "tcp", scoped, tcp
         yield "ip", scoped, (*basic, "")
-        yield "tcp:pre_stream", packets, (request, "tcp.flags:S;", "ttl:>0;", "flow:established; dsize:0;")
-        yield "tcp:pre_stream", early, (udp[0], "dsize:>0; noalert;", "dsize:>0;", "flow:to_server;", "")
-        yield "ip:pre_stream", packets, (request,)
-        yield "ip:pre_stream", early, (*basic, "")
-        yield "udp:pre_stream", early, basic
     else:
         yield "ip", scoped, udp
         yield "udp", scoped, udp
+    for hook in ("pre_flow", "pre_stream"):
+        if transport == "tcp":
+            yield f"tcp:{hook}", packets, (request, "tcp.flags:S;", "ttl:>0;", "flow:established; dsize:0;")
+            yield f"tcp:{hook}", early, (udp[0], "dsize:>0; noalert;", "dsize:>0;", "flow:to_server;", "")
+            yield f"ip:{hook}", packets, (request,)
+            yield f"ip:{hook}", early, (*basic, "")
+            yield f"udp:{hook}", early, basic
+        else:
+            for proto in ("ip", "tcp", "udp"):
+                yield f"{proto}:{hook}", early, udp
         for proto in ("ip", "tcp", "udp"):
-            yield f"{proto}:pre_stream", early, udp
-    for proto in ("ip", "tcp", "udp"):
-        yield f"{proto}:pre_stream", ("reject", "reject:flow", "reject:packet", "rejectboth:flow"), basic
+            yield f"{proto}:{hook}", ("reject", "reject:flow", "reject:packet", "rejectboth:flow"), basic
+
+
+def packet_rules(transport):
+    for hook, actions, predicates in packet_cases(transport):
+        for action in actions:
+            for i, options in enumerate(predicates):
+                yield f"{hook}-{action}-{i}", [
+                    f"{action} {hook} any any -> any any ({options} sid:1;)",
+                    f"alert {transport} any any -> any any (dsize:>0; sid:2;)"]
+    if transport != "tcp":
+        return
+    pairs = (("alert", "alert"), ("alert", "pass"), ("alert", "pass:flow"),
+             ("alert", "drop"), ("alert", "drop:flow"), ("alert", "reject"),
+             ("pass", "alert"), ("pass:flow", "alert"), ("drop", "alert"),
+             ("drop:flow", "drop:flow"), ("reject", "drop"), ("pass", "drop"))
+    for proto in ("tcp", "ip"):
+        for first, second in pairs:
+            for i, options in enumerate(("dsize:>0;", "flow:to_server; dsize:>0;", "ttl:>0;", "dsize:>0; noalert;")):
+                yield f"{proto}-{first}-{second}-{i}", [
+                    f"{first} {proto}:pre_flow any any -> any any ({options} sid:1;)",
+                    f"{second} {proto}:pre_stream any any -> any any ({options} sid:2;)",
+                    "alert tcp any any -> any any (dsize:>0; sid:3;)"]
 
 
 def packet_hooks(root, reference, rust):
-    # Follow a scoped action with a second packet rule to check both
-    # the current packet and later deliveries on the same flow.
+    # Check the current packet and later deliveries on the same flow.
+    # The early tables are shared across transport groups. The normal
+    # packet pass still checks the rule's configured header protocol.
     http = root / "web.pcap"
     web(http)
     dns = Path("../../verify/master/tests/dns/dns-udp-double-request-response/dns-udp-double-request-response.pcap")
     cases = records = 0
     for transport, pcap in (("tcp", http), ("udp", dns)):
-        for hook, actions, predicates in packet_cases(transport):
-            for action in actions:
-                for i, options in enumerate(predicates):
-                    directory = root / f"{cases}-{transport}-{hook}-{action}-{i}".replace(":", "-")
-                    directory.mkdir()
-                    (directory / "test.yaml").write_text(CONFIG.replace("VERDICT", "yes"))
-                    rules = directory / "test.rules"
-                    rules.write_text(f"{action} {hook} any any -> any any ({options} sid:1;)\n"
-                                     f"alert {transport} any any -> any any (dsize:>0; sid:2;)\n")
-                    for inline in (False, True):
-                        label = f"{directory.name}-{'ips' if inline else 'ids'}"
-                        a, b = (replay(binary, directory / f"{int(inline)}-{side}", pcap, rules, inline)
-                                for side, binary in (("reference", reference), ("rust", rust)))
-                        compare_order(label, a[0], b[0])
-                        assert a[1:] == b[1:], (label, a[1:], b[1:])
-                        cases += 1
-                        records += a[3]
-    assert (cases, records) == (538, 3596), (cases, records)
+        for name, signatures in packet_rules(transport):
+            directory = root / f"{cases}-{transport}-{name}".replace(":", "-")
+            directory.mkdir()
+            (directory / "test.yaml").write_text(CONFIG.replace("VERDICT", "yes"))
+            rules = directory / "test.rules"
+            rules.write_text("\n".join(signatures) + "\n")
+            for inline in (False, True):
+                label = f"{directory.name}-{'ips' if inline else 'ids'}"
+                a, b = (replay(binary, directory / f"{int(inline)}-{side}", pcap, rules, inline,
+                               loaded=len(signatures))
+                        for side, binary in (("reference", reference), ("rust", rust)))
+                compare_order(label, a[0], b[0])
+                assert a[1:] == b[1:], (label, a[1:], b[1:])
+                cases += 1
+                records += a[3]
+    assert (cases, records) == (1116, 7826), (cases, records)
     print(f"Matched {cases} packet decisions, {records} ordered records and detection and IPS counters")
 
 

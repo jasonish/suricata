@@ -512,6 +512,9 @@ enum Condition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action { Pass, Drop, Alert }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PacketHook { PreFlow, PreStream }
+
 impl Action {
     pub fn name(self) -> &'static str {
         match self {
@@ -562,7 +565,7 @@ pub struct Rule {
     pub explicit_alert: bool,
     pub noalert: bool,
     pub bypass: bool,
-    pub pre_stream: bool,
+    pub(crate) packet_hook: Option<PacketHook>,
     pub suppress: Vec<crate::threshold::Suppress>,
     pub threshold: Option<crate::threshold::Filter>,
     pub scope: Option<bool>,
@@ -747,14 +750,18 @@ impl Rule {
         };
         let smtp_port = header.split_whitespace().next() == Some("tcp") &&
             matches!(header.split_whitespace().last(), Some("25" | "587" | "2525"));
+        let mut packet_hook = None;
+        let mut flow_start = false;
         let hook = header.trim_start().split_once(char::is_whitespace).and_then(|(name, rest)| {
-            let proto = name.strip_suffix(":pre_stream")?;
-            matches!(proto, "tcp" | "ip" | "udp" | "icmp" | "icmpv6" | "sctp").then(|| format!("{proto} {rest}"))
-        });
-        let pre_stream = hook.is_some();
-        let flow_start = header.trim_start().split_once(char::is_whitespace).and_then(|(name, rest)| {
-            let proto = name.strip_suffix(":flow_start")?;
-            matches!(proto, "tcp" | "ip" | "udp" | "icmp" | "icmpv6" | "sctp").then(|| format!("{proto} {rest}"))
+            let (proto, stage) = name.split_once(':')?;
+            if !matches!(proto, "tcp" | "ip" | "udp" | "icmp" | "icmpv6" | "sctp") { return None }
+            match stage {
+                "pre_flow" => packet_hook = Some(PacketHook::PreFlow),
+                "pre_stream" => packet_hook = Some(PacketHook::PreStream),
+                "flow_start" => flow_start = true,
+                _ => return None,
+            }
+            Some(format!("{proto} {rest}"))
         });
         let mut app_phase = None;
         let mut h2_global = None;
@@ -794,8 +801,7 @@ impl Rule {
                 Some((name, dir == 1, rest))
             }
         });
-        let normalized = hook.or_else(|| flow_start.clone())
-            .or_else(|| phase.map(|(name, _, rest)| format!("{name} {rest}")));
+        let normalized = hook.or_else(|| phase.map(|(name, _, rest)| format!("{name} {rest}")));
         let header = normalized.as_deref().unwrap_or(header);
         let name = header.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
         let generic_ip = matches!(name.as_str(), "ip" | "ip4" | "ip6" | "ipv4" | "ipv6");
@@ -830,8 +836,8 @@ impl Rule {
                 !body.ends_with('\\')) {
             return Err(content::invalid("detect-parse", r#"no terminating ";" found"#))
         }
-        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, pre_stream, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
-        if flow_start.is_some() { rule.conditions.push(Condition::FlowStart); }
+        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, packet_hook, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
+        if flow_start { rule.conditions.push(Condition::FlowStart); }
         if let Some((_, reverse, _)) = phase { rule.conditions.push(Condition::Reverse(reverse)); }
         if rule.header.pkthdr && action == Action::Pass { rule.noalert = true; }
         let mut explicit_message = false;
@@ -1550,7 +1556,7 @@ impl Rule {
             match name.trim() {
                 "tag" => rule.tags.push(crate::tag::Tag::parse(v)?),
                 "lua" => {
-                    ensure!(rule.script.is_none() && !pre_stream && !pending && action != Action::Pass,
+                    ensure!(rule.script.is_none() && packet_hook.is_none() && !pending && action != Action::Pass,
                         "unsupported lua rule placement");
                     rule.script = Some(crate::lua::Script::detection(v, vars, dir, &mut catalog.sets, &byte_names)?);
                 }
@@ -2651,12 +2657,12 @@ impl Rule {
                     Condition::SipEvent(_) | Condition::Reverse(_) | Condition::Established(_))),
                 "unsupported SIP condition");
         }
-        if rule.pre_stream {
+        if rule.packet_hook.is_some() {
             ensure!(rule.threshold.is_none() &&
                 rule.hosts.is_empty() && rule.header.protocols.is_empty() && !rule.bypass &&
                 rule.conditions.iter().all(|c| matches!(c, Condition::Size(_) | Condition::Ttl(_) |
                     Condition::Flags(_) | Condition::Established(_) | Condition::Reverse(_))),
-                "unsupported TCP pre-stream rule");
+                "unsupported early packet rule");
         }
         if rule.bypass {
             ensure!(!rule.filestore, "filestore can't work with bypass keyword");
@@ -2911,7 +2917,7 @@ impl Rule {
     }
 
     pub fn once_per_direction(&self, proto: Protocol) -> bool {
-        !self.pre_stream && self.config == config::PostMatch::None && !self.header.flow.required() && self.script.is_none() && self.stream_events.empty() && self.header.sizes.is_empty() && self.header.protocols.is_empty() &&
+        self.packet_hook.is_none() && self.config == config::PostMatch::None && !self.header.flow.required() && self.script.is_none() && self.stream_events.empty() && self.header.sizes.is_empty() && self.header.protocols.is_empty() &&
             (matches!(proto, Protocol::Tcp | Protocol::Udp | Protocol::IpTunnel(_)) || !self.header.reputation.is_empty()) &&
             !self.app_protocol() &&
             !self.header.ether && !self.header.arp && !self.header.smb && self.conditions.is_empty() &&
@@ -2919,7 +2925,7 @@ impl Rule {
     }
 
     pub fn packet_flow_action(&self, stream: bool) -> bool {
-        if self.pre_stream { return self.scope.unwrap_or(false) }
+        if self.packet_hook.is_some() { return self.scope.unwrap_or(false) }
         // A protocol header with wire-only predicates is still a
         // packet signature, even after detection selects its parser.
         if self.tls_packet() || (self.packet_app.is_some() && !self.app_payload) || self.protocol_only() {
@@ -3410,7 +3416,7 @@ impl Rule {
 
     pub(crate) fn protocol_flush(&self) -> bool {
         let tcp = self.header.proto == Some(Protocol::Tcp) && !self.app_protocol() &&
-            (!self.conditions.is_empty() || self.vars.reads_flow()) && self.stream_events.empty() && !self.pre_stream &&
+            (!self.conditions.is_empty() || self.vars.reads_flow()) && self.stream_events.empty() && self.packet_hook.is_none() &&
             self.header.reputation.is_empty() && self.action == Action::Alert;
         (tcp || self.config_timeout() || self.packet_app.is_some() || self.tls_packet() || self.protocol_only() && self.header.http_version != Some(2)) &&
             (self.action == Action::Alert || !self.packet_flow_action(true)) &&
@@ -3430,7 +3436,7 @@ impl Rule {
         (self.protocol_only() || self.tls_packet() || self.packet_app.is_some() || self.config_timeout()) &&
             self.header.stream != Some(false) &&
             !self.header.flow.required() && self.header.sizes.is_empty() &&
-            self.header.reputation.is_empty() && self.script.is_none() && !self.pre_stream &&
+            self.header.reputation.is_empty() && self.script.is_none() && self.packet_hook.is_none() &&
             self.stream_events.empty() && self.header.protocols.is_empty() &&
             self.conditions.iter().all(|c| matches!(c, Condition::Reverse(_)))
     }

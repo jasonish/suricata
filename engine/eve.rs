@@ -3393,7 +3393,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if let Some((_, message)) = dns { rule.dns_context(message, &mut event); }
         if self.alert_verdict {
             let action = if blocked || p.context.child_dropped { "drop" } else if self.firewall { "accept" } else {
-                tracked.and_then(|(f, _)| f.verdict())
+                alert.packet_verdict.or_else(|| tracked.and_then(|(f, _)| f.verdict()))
                     .filter(|&v| self.origin.ips || v != crate::rules::Action::Drop).unwrap_or_else(|| {
                     if rule.action == crate::rules::Action::Pass { rule.action } else { crate::rules::Action::Alert }
                 }).name()

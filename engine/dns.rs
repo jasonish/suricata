@@ -409,7 +409,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
                 flow.app_alerts.defer(rank);
                 continue
             }
-            output.alert(Alert { datagram: None, timestamp_carry: flow.packet_carry, reject: None, pre_flow: None, packet_vars: None, time, frame, link, reassembled, packet: &packet, number: counts.packets,
+            output.alert(Alert { datagram: None, timestamp_carry: flow.packet_carry, reject: None, pre_flow: None, packet_verdict: None, packet_vars: None, time, frame, link, reassembled, packet: &packet, number: counts.packets,
                 rule, blocked: drop,
                 tracked: Some((flow, reverse)), dns: Some((*id, message)) })?;
         }
