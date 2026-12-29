@@ -3031,6 +3031,13 @@ The default threaded profile writes separate EVE files for each worker
 and uses audit_flow_files.py. The two profiles have different output
 and file inspection settings. Always compare runs of the same profile.
 
+To isolate ordinary flow expiry, repeat both application runs with
+`--hold-flows`. This sets the normal TCP, UDP, ICMP and default flow
+timeouts to 40 years, longer than the spans of the current captures.
+It leaves emergency timeouts, forced evictions and fragment expiry
+unchanged. The profile records the extra option. Keep the original
+runs alongside this control when assessing compatibility.
+
 ### Application delivery checks
 
 Run check_application_records.py with the reference binary followed by

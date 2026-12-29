@@ -308,3 +308,20 @@ For installed release checks, see [INTEGRATIONS.md](INTEGRATIONS.md).
 The RPM job expects `rpmbuild`, native development libraries and the
 Python interpreter selected by `PYTHON`. Its outputs are below
 `target/rpm.*/RPMS/`.
+
+
+## Application replay control
+
+For a survey of the individual captures without detection, start from
+the C survey directory. Keep both sets of results for each mode.
+
+```sh
+for flags in '' '--simulate-ips'; do
+    python3 -B engine/replay_corpus.py "$survey" "$ref" "$rust" --applications $flags
+    python3 -B engine/replay_corpus.py "$survey" "$ref" "$rust" --applications $flags --hold-flows
+done
+```
+
+Run audit_records.py and audit_counters.py on each output directory.
+Compare default and extended timeouts separately. A match on extended
+timeouts alone leaves ordinary flow retirement unverified.

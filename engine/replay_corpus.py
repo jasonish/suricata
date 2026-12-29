@@ -163,8 +163,12 @@ def main():
     parser.add_argument("--simulate-ips", action="store_true", help="use the offline IPS path on both engines")
     parser.add_argument("--applications", action="store_true",
                         help="log application transactions and decisions for audit_records.py")
+    parser.add_argument("--hold-flows", action="store_true",
+                        help="keep flows through capture clock jumps in the application control run")
     parser.add_argument("--focus", type=Path, help="exact input paths, one per line")
     args = parser.parse_args()
+    if args.hold_flows and not args.applications:
+        parser.error("--hold-flows requires --applications")
     survey = args.survey.resolve()
     entries = inventory(survey)
     if args.focus:
@@ -177,8 +181,13 @@ def main():
     folder = Path(tempfile.mkdtemp(prefix="flows.", dir="target")).resolve()
     print(folder, flush=True)
     cfg = folder / "suricata.yaml"
-    cfg.write_text(APPLICATIONS if args.applications else SETTINGS)
+    settings = APPLICATIONS if args.applications else SETTINGS
+    if args.hold_flows:
+        settings = window_config("default", hold_flows=True)
+    cfg.write_text(settings)
     profile = {"simulate_ips": args.simulate_ips, "applications": args.applications, "no_random": True}
+    if args.hold_flows:
+        profile["hold_flows"] = True
     (folder / "profile.json").write_text(json.dumps(profile) + "\n")
     builds = {}
     for name, binary in (("reference", args.reference), ("rust", args.rust)):
