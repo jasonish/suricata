@@ -2283,7 +2283,8 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
                 flow.detection.replace_expected(expected);
                 flush?;
             }
-            flow.protocol_switching = connected || upgraded.is_some();
+            // Keep the synthetic packet context for every handoff,
+            // including a WebSocket response with an outstanding request.
             if connected && !final_connect { state.deliver_frames(flow, 0, None, rules, counts, output)?; }
             state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
             if state.frames.is_some() {
