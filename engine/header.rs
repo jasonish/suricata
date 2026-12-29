@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 mod ranges;
+pub(crate) use ranges::decoder_ports;
 
 pub(crate) fn singleton_ports(input: &str, vars: &Variables) -> Result<Option<std::collections::BTreeSet<u16>>> {
     Ok(ranges::ports(input, vars)?.iter()

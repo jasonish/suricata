@@ -124,7 +124,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 205 cases in
+then replays the 215 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -206,6 +206,13 @@ matches in both directions of precedence. Compare the complete alert
 and flow records, visible and silent passes, drop records, IPS and
 detection counters, and the rejection of invalid lists. No live
 traffic or reject signature is involved.
+Ten cases exercise VXLAN, Geneve and Teredo boolean settings,
+port limits, duplicate entries and both VXLAN reserved-bit modes.
+The fixed settings fixtures omit the PCAP logger because its path
+depends on the output directory. check_overlays.py runs each pair
+at the same path and checks capture bytes and file references.
+That suite also checks port groups, interval starts, parse diagnostics
+and the warning for the obsolete ERSPAN switch.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

@@ -472,6 +472,7 @@ pub fn startup(config: &mut BTreeMap<String, String>, verbosity: u8, smtp_tracke
         }
         diagnostic(config, &format!("Info: suricata: Running with verbose level {level}"))?;
     }
+    crate::overlay::startup(config)?;
     if config.contains_key("decoder.erspan.typeI.enabled") {
         diagnostic(config, "Warning: decode-erspan: ERSPAN Type I is no longer configurable and it is always enabled; ignoring configuration setting.")?;
     }

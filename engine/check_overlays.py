@@ -2,6 +2,8 @@
 from ipaddress import IPv6Address
 import json
 from pathlib import Path
+import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -69,6 +71,9 @@ def network(index, proto, data, v6=False, fragment=0, ident=8):
 def encapsulate(kind, index, data):
     v6 = kind.endswith("6")
     kind = kind.removesuffix("6")
+    if kind == "teredo":
+        assert data[0] >> 4 == 6
+        return network(index, 17, udp(4000 + index, 3544, data), v6)
     if kind == "ip":
         return network(index, 4 if data[0] >> 4 == 4 else 41, data, v6)
     code = 0x0800 if data[0] >> 4 == 4 else 0x86dd
@@ -132,7 +137,11 @@ def run(binary, root, name, mode, inline, settings):
                 event.pop("flow_id", None)
                 ordered.append(event)
     captures = {p.name: p.read_bytes() for p in out.glob("trace.pcap*")}
-    return log, counters, ordered, captures
+    # Strip compiler source locations only. Retain the severity, module,
+    # text and order, including nonfatal errors in port expressions.
+    messages = [re.sub(r" \[[^\]]+:\d+\]$", "", line) for line in (proc.stderr + proc.stdout).splitlines()
+                if line.startswith(("Error: ", "Warning: "))]
+    return log, counters, ordered, captures, messages
 
 
 def check(reference, native):
@@ -153,9 +162,14 @@ def check(reference, native):
                 outputs = outputs.replace("- drop", "- drop: {flows: all, alerts: yes, verdict: yes}")
             (root / "test.yaml").write_text(outputs + config)
             (root / "test.rules").write_text(RULES.format(action="drop" if inline else "alert"))
-            n = capture(root / "input.pcap", paths, inner_v6, fragments)
-            a, first, order, files = run(reference, root, "reference", mode, inline, settings)
-            b, second, other, logs = run(native, root, "native", mode, inline, settings)
+            if isinstance(paths, str):
+                shutil.copyfile(Path("../../verify/master/tests") / paths / "input.pcap", root / "input.pcap")
+                n = None
+            else:
+                n = capture(root / "input.pcap", paths, inner_v6, fragments)
+            a, first, order, files, messages = run(reference, root, "reference", mode, inline, settings)
+            b, second, other, logs, actual_messages = run(native, root, "native", mode, inline, settings)
+            assert messages == actual_messages, (case, messages, actual_messages)
             diff, left, right = compare(a, b)
             assert not diff and left == right and left, (case, diff)
             assert order == other, (case, "child and carrier order")
@@ -179,6 +193,9 @@ def check(reference, native):
                 assert 0 <= observed <= completed and actual == completed, (case, observed, actual)
                 early_samples += observed != actual
             assert first == second, (case, {k: (v, second[k]) for k, v in first.items() if second[k] != v})
+            if n is None:
+                n = first["decoder"]["pkts"]
+                assert n > 0
             assert first["decoder"]["pkts"] == n
             assert files and files == logs, (case, "captured bytes", files.keys(), logs.keys())
             pairs += 1
@@ -212,6 +229,24 @@ def check(reference, native):
     for setting in ("decoder.vxlan.enabled=no", "decoder.geneve.enabled=no", "decoder.teredo.enabled=no",
                     "decoder.vxlan.ports=4790", "decoder.geneve.ports=6082", "decoder.teredo.ports=3544"):
         pair(["vxlan geneve", "geneve vxlan6"], settings=[setting])
+    # The decoders select the first four sorted interval starts after
+    # resolving groups. A bad expression can leave earlier ports active.
+    groups = 'vars:\n  port-groups:\n    CARRIER: "[4789,6081]"\n'
+    for name, port in (("vxlan", 4789), ("geneve", 6081)):
+        for value in ("OFF", "True", "invalid"):
+            pair([name], settings=[f"decoder.{name}.enabled={value}"])
+        for value in ("any", "$CARRIER", "[$CARRIER,6201]", "bad", "$MISSING", "65536",
+                      f"{port}:6200", f"1000:{port}", f"[{port},1,2,3,4]", f"[{port},bad]",
+                      f"[bad,{port}]", f"[{port},!{port}]", f"[{port},1,1,2,3]"):
+            pair([name], settings=[f"decoder.{name}.ports={value}"], config=groups)
+    for value in ("no", "yes", "other"):
+        pair(["vxlan"], settings=[f"decoder.erspan.typeI.enabled={value}"])
+    for value in ("strict", "PerMissive", "invalid"):
+        pair("vxlan-non-zero-reserved-fields", settings=[f"decoder.vxlan.reserved-bits-check={value}"])
+    pair(["vxlan"], settings=["decoder.vxlan.enabled=no", "decoder.vxlan.reserved-bits-check=invalid"])
+    for value in ("any", "3544", "3544:3681", "[3544,2,4,6,8]", "bad"):
+        pair(["teredo"], inner_v6=True, settings=[f"decoder.teredo.ports={value}"])
+    pair(["teredo"], inner_v6=True, settings=["decoder.teredo.enabled=off"])
     print(f"C sampled the fragment manager before final retirement on {early_samples} pairs")
     print(f"Matched {pairs} overlay pairs, {records} EVE records, counters and PCAP bytes for {packets} packets")
 

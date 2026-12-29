@@ -1047,6 +1047,39 @@
       "links": "6b867e585f78f16bb016beef7854fefa4bc5b60888bf01d4cf0d4cd475e0e433",
       "order": "3d676ab28b5ada7dfa55f42bf5ff6d29ee91bee335ee12a78f37da174dfb7b9d"
     },
+    "geneve-duplicate": {
+      "counters": "2a25f708d4295d0ab14fba46965e191eb1b9c72f0b2383f4434ea0d9692640c6",
+      "counts": {
+        "alert": 8,
+        "flow": 2
+      },
+      "events": "efec9a6e9c4f3bad7d780fafa586e7c29dd76e974d24be3a2bdf31758ec3e5e8",
+      "inputs": "04e7f7452deac124954083d0fb35554361b7e55aab83c12a01dd2b1408ef8a33",
+      "links": "083ab09d5459ba5cda375482d68777fa7b3c1d14e9aaa4fd34360eff7673ffb5",
+      "order": "3ba49c36f9a0121aaf18834fe7761f798b4dd481046e2ba628d63fddf4f48457"
+    },
+    "geneve-limit": {
+      "counters": "d4f962b27a359b186b2c256badd4e07964e66b8fee89e44ad34176e93e638f22",
+      "counts": {
+        "alert": 5,
+        "flow": 1
+      },
+      "events": "981fac15528d7df72c8e519a3ead740c53e03447401965c74eab212f649c50f7",
+      "inputs": "46a21f0c49d510ffa8358dfa3c8005461e7645fce20ca7a745942b3222dc895c",
+      "links": "6f4640222187174bedd64ab53f37659bd50a7bae8834607d05254bee5b78812e",
+      "order": "47e1d34c6e9160b9840a87202e0664e1e34fbe8c642929290b608a16bc3be934"
+    },
+    "geneve-off": {
+      "counters": "d4f962b27a359b186b2c256badd4e07964e66b8fee89e44ad34176e93e638f22",
+      "counts": {
+        "alert": 5,
+        "flow": 1
+      },
+      "events": "981fac15528d7df72c8e519a3ead740c53e03447401965c74eab212f649c50f7",
+      "inputs": "86c3d09dc93f209234227af64fdeb950e9de009856524d16df6d9b7c02a3dc39",
+      "links": "6f4640222187174bedd64ab53f37659bd50a7bae8834607d05254bee5b78812e",
+      "order": "47e1d34c6e9160b9840a87202e0664e1e34fbe8c642929290b608a16bc3be934"
+    },
     "h2c-ack-detection-only": {
       "counters": "45195981a9bc3a5a7cc52aa31beb9ebe4cd86d0d43916d4353d34b297048f4ce",
       "counts": {
@@ -2311,6 +2344,28 @@
       "links": "f8896d4ba42b65deed8e69f69bb2e6169fc161debc0c9b5b4caae134b9dfbfe5",
       "order": "3daef2858c8cd2ae0dcf4b467f100d407bf7267e197a4313068043084bbebceb"
     },
+    "teredo-off": {
+      "counters": "63cfef9e5a6f38ab9b9e81568ab3858e04cd89d05fcdadbb970b39b7faf5cd2f",
+      "counts": {
+        "alert": 5,
+        "flow": 1
+      },
+      "events": "2c884140e73f1716026204464877cf0f73a0ad169cf9d49a0a5a233174bc5794",
+      "inputs": "9285832a6d8b44bb7a1a1ec6aa1fa1af2648e097fb2cc63582486814d3e3f125",
+      "links": "60d592bd760216f384e4f2ca18b8055b2a899e5a36e5e9b4792f1cd1aa213241",
+      "order": "28bfaae0a082b28874ec7772392247e9c2802322723fe4ac0ceee739ed507729"
+    },
+    "teredo-true": {
+      "counters": "c6af782428af24764af387781ffe50e2df1c86ccc38016685ac0c0597ba1c6e2",
+      "counts": {
+        "alert": 8,
+        "flow": 2
+      },
+      "events": "c673a48599957457c586b08476e4e98a38454406da7deb3437fa99e5959093ce",
+      "inputs": "64aa62ca706eb65bfde374ccd708b736511f9a8e711952dc5efdb30bd50004ee",
+      "links": "0f0b07958d6864fa7cae57e3b3e5379596781b69d0757cb9f1bf2deef0d5916d",
+      "order": "c3278f544d9597411f66e6ae1b5b115eb3922ac8b6ce5e920b7c8276110e13be"
+    },
     "teredo-verdict": {
       "counts": {
         "alert": 7,
@@ -2352,6 +2407,61 @@
       "inputs": "dacc3d3c532d1796c266e17229cec738ad3e288515c54226ba9af1b745dbee94",
       "links": "7349413908cb4f436172e7e053d0f058ccf228c342205a24e6da6632b08f44d5",
       "order": "9778e7900d2583f07a63413653c7b5370dfaca1e7cb2c7465b23008364ae7fc4"
+    },
+    "vxlan-duplicate": {
+      "counters": "404073cea036bf5d8653e576feac4c262eb1d443a3bf96bec3bd90504bb5b2b9",
+      "counts": {
+        "alert": 8,
+        "flow": 2
+      },
+      "events": "e204852774dccb4273371cb03758308ff6e2266a57cc8a9f33667cd4f9af7b2c",
+      "inputs": "c01e13c71ff61ae3336ba6bcd0c5d2d35aa661dbc1267e704fff7632d6f0d673",
+      "links": "76bd6a123c843b474c5b0af2d06be05ce6dac35b067c99d092851de289719903",
+      "order": "96d4ca6888eae2acc3cb57b60249027a4fccecd931ca7da03237cd8d544ca992"
+    },
+    "vxlan-limit": {
+      "counters": "37edbdf76b76fcc81c1bc99a152b1b135a946be5e73e83aa8189f25ad0667063",
+      "counts": {
+        "alert": 5,
+        "flow": 1
+      },
+      "events": "f1dd66ee2091790283de7dd9b2a493cfd0f46625206cae5bdbf376cb48041e49",
+      "inputs": "5f10b8c4460604b2cb5fda7866fb3fc778a05161c9a38b04996e30e20e7aa59b",
+      "links": "dcc6439ddbdd51dea95c8bc2e14a64f06c61bcd4ce7106bd7272c815bf57ea89",
+      "order": "9e8279d1af976e5cbe5626553920547bdb28236ff6862610c0cd856c1fc4e1fb"
+    },
+    "vxlan-off": {
+      "counters": "37edbdf76b76fcc81c1bc99a152b1b135a946be5e73e83aa8189f25ad0667063",
+      "counts": {
+        "alert": 5,
+        "flow": 1
+      },
+      "events": "f1dd66ee2091790283de7dd9b2a493cfd0f46625206cae5bdbf376cb48041e49",
+      "inputs": "1ef31b42aa853b334f6d17d7ac5937f0b54b739f7a5d094fc0bebd548c84dbf9",
+      "links": "dcc6439ddbdd51dea95c8bc2e14a64f06c61bcd4ce7106bd7272c815bf57ea89",
+      "order": "9e8279d1af976e5cbe5626553920547bdb28236ff6862610c0cd856c1fc4e1fb"
+    },
+    "vxlan-permissive": {
+      "counters": "678a4016f398df2b996d6d078e3ee570df084eba98c377a20c38aa33cfdd8819",
+      "counts": {
+        "alert": 11,
+        "flow": 2
+      },
+      "events": "13bd6f3a8ed2129e80e490c02bfa44df7af72008ce490a6cd5ea2f372e0b847c",
+      "inputs": "15e0767556b6fa6e220c9832673350e9089e51d52ca3cde3e4c0e44e043963a8",
+      "links": "51afc9d76d656a3ceceba9afd7ee8cd703ab17d69de356e6a286bba037b0044e",
+      "order": "4cff06f4136c375c7fee4f72648a10877bd53220b230ed96f1db317d6ef55653"
+    },
+    "vxlan-strict": {
+      "counters": "dbf44e80ca357054480c7ce45d520f052d90cf870c1959095008b3dc2b94c726",
+      "counts": {
+        "alert": 21,
+        "flow": 1
+      },
+      "events": "4ba9c485c1313976f6127a0a60dc5c64c29f05a81563968dbda1df6411f41326",
+      "inputs": "2cf430f515dfd152340e525bf2f1914dfc64a9ad5ac4d9b5966593cfdeca79e3",
+      "links": "2071bf1b4daa6ff86e05b17764b1a6bf0d2b0a9ca7db4e85fdd055882e29412b",
+      "order": "5730d6337419335ea1619246a5a06549c202ad7863a876d16acb84182823238f"
     }
   },
   "reference": "This is Suricata version 9.0.0-dev (1699232e2e 2026-12-18)",

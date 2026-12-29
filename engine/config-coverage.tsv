@@ -187,7 +187,7 @@ datasets.limits.total-hashsizes	wired	rules/dataset.rs	check_dataset_limits.py	P
 datasets.rules	wired	rules/dataset.rs	check_dataset_limits.py	Data set bounds and rule resource policy
 datasets.rules.allow-absolute-filenames	wired	rules/dataset.rs	check_dataset_limits.py	Allow or refuse absolute dataset paths in rules
 datasets.rules.allow-write	wired	rules/dataset.rs	check_dataset_limits.py	Control rule access to persistent datasets
-decoder.erspan.typeI.enabled	wired	config.rs	check_flow_maintenance.py	Control recognition of ERSPAN type I
+decoder.erspan.typeI.enabled	metadata	config.rs	check_overlays.py	Obsolete setting warning. Type I is always enabled
 decoder.geneve.enabled	wired	overlay.rs	check_overlays.py	UDP tunnel decode and port selection
 decoder.geneve.ports	wired	overlay.rs	check_overlays.py	UDP tunnel decode and port selection
 decoder.max-layers	wired	decode.rs,decode/link.rs,driver.rs	check_overlays.py	Shared link and tunnel decoder budget

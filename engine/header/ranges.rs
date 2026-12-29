@@ -268,6 +268,27 @@ impl Ranges<u16> {
     }
 }
 
+// The UDP tunnel decoders use the start of each compiled interval.
+// Unlike a signature, a decoder keeps earlier entries on a parse error.
+// Keep this recovery out of the rule and application port parsers.
+pub(crate) fn decoder_ports(input: &str, vars: &Variables) -> (Intervals<u16>, Option<String>) {
+    let mut ranges = Ranges::default();
+    let issue = ranges.add(input, &mut Expression::new(vars), 0, false).err();
+    let message = issue.map(|error| {
+        let reason = error.to_string();
+        if let Some(name) = reason.strip_prefix("unknown port variable ") {
+            format!(r#"Error: rule-vars: Variable "{name}" is not defined in configuration file"#)
+        } else {
+            format!("Error: detect:  {reason}")
+        }
+    });
+    let ports = ranges.compile(false).unwrap_or_default();
+    if ports.is_empty() && message.is_none() {
+        return (ports, Some("Error: detect: no ports left after merging ports with negated ports".into()));
+    }
+    (ports, message)
+}
+
 pub(super) fn ports(input: &str, vars: &Variables) -> Result<Intervals<u16>> {
     let mut ranges = Ranges::default();
     ranges.add(input, &mut Expression::new(vars), 0, false)?;

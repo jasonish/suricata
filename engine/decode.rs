@@ -282,44 +282,28 @@ fn ipv6(ip: &[u8]) -> Result<Network<'_>> {
 
 #[derive(Clone, Copy)]
 pub struct Teredo {
-    enabled: bool,
-    ports: [Option<u16>; 4],
+    ports: crate::overlay::Ports,
 }
 
 impl Teredo {
     pub fn load(config: &std::collections::BTreeMap<String, String>) -> anyhow::Result<Self> {
-        let enabled = !matches!(config.get("decoder.teredo.enabled").map(String::as_str),
-            Some("false" | "no" | "0"));
-        let mut ports = [None; 4];
-        if enabled {
-            let mut value = config.get("decoder.teredo.ports").map_or("any", String::as_str);
-            if let Some(name) = value.strip_prefix('$') {
-                value = config.get(&format!("vars.port-groups.{name}"))
-                    .ok_or_else(|| anyhow::anyhow!("unknown Teredo port group {name}"))?;
-            }
-            if value != "any" {
-                for (slot, part) in ports.iter_mut().zip(value.trim_matches(['[', ']']).split(',')) {
-                    *slot = Some(part.trim().parse()?);
-                }
-            }
-        }
-        Ok(Self { enabled, ports })
+        Ok(Self { ports: crate::overlay::Kind::Teredo.ports(config, false)? })
     }
 
     // A Teredo client can receive the reply to a tunneled request
     // through a different relay. Keep the service's control traffic
     // with its data even when an indication carries no decodable child.
     pub(crate) fn shared_owner(&self, outer: &Packet) -> bool {
-        if !self.enabled || outer.proto != Protocol::Udp { return false }
-        if self.ports[0].is_some() {
-            return outer.ports.iter().any(|p| self.ports.contains(&Some(*p)));
+        if outer.proto != Protocol::Udp { return false }
+        if !matches!(self.ports, crate::overlay::Ports::Any) {
+            return outer.ports.iter().any(|p| self.ports.contains(*p));
         }
         outer.ports.contains(&3544) || Self::datagram(outer).is_some()
     }
 
     pub fn inner<'a>(&self, outer: &Packet<'a>) -> Option<&'a [u8]> {
-        if !self.enabled || outer.proto != Protocol::Udp ||
-            (self.ports[0].is_some() && !outer.ports.iter().any(|p| self.ports.contains(&Some(*p)))) {
+        if outer.proto != Protocol::Udp ||
+            !outer.ports.iter().any(|p| self.ports.contains(*p)) {
             return None;
         }
         Self::datagram(outer).filter(|ip| ip[7] != 0)

@@ -172,3 +172,12 @@ vars:
     validate(&vars, true).unwrap();
     assert_eq!(Networks::parse("$HOME_NET", &vars).unwrap().v6.len(), 6);
 }
+
+#[test]
+fn decoder_recovery_does_not_change_rules() {
+    let input = "[4789,bad,6081]";
+    let (intervals, error) = decoder_ports(input, &Variables::new());
+    assert_eq!(&*intervals, &[(4789, 4789)]);
+    assert_eq!(error.as_deref(), Some(r#"Error: detect:  failed to parse port "bad""#));
+    assert!(ports(input, &Variables::new()).is_err());
+}

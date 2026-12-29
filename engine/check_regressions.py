@@ -23,6 +23,7 @@ from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
 import check_mpm_sharing as mpm
+import check_overlays as overlays
 from check_message_hooks import STATES, debug_config, policy as hook_policy
 from check_protocol_notifications import declarations as notifications, upgrade_rules
 from check_protocol_packets import PREDICATES, configuration as packet_config
@@ -763,6 +764,26 @@ outputs:
             options.extend(["--set", "app-layer.protocols.modbus.enabled=true"])
         yield f"action-order-{app}", options
         yield f"action-order-{app}-inline", [*options, "--simulate-ips"]
+
+    # Keep controls for both active and disabled tunnel ports. The
+    # four-port cap applies after sorting and removing duplicate entries.
+    # PCAP paths depend on the per-run output directory. The paired overlay
+    # checks compare the actual files and their alert references.
+    (root / "test.yaml").write_text(overlays.CONFIG.split("  - pcap-log:", 1)[0])
+    (root / "test.rules").write_text(overlays.RULES.format(action="alert"))
+    for name, port in (("vxlan", 4789), ("geneve", 6081)):
+        overlays.capture(root / "test.pcap", [name], False, False)
+        for case, setting in (("off", "enabled=OFF"), ("limit", f"ports=[{port},1,2,3,4]"),
+                              ("duplicate", f"ports=[1,1,2,3,{port}]")):
+            yield f"{name}-{case}", [
+                "-k", "none", "--no-random", "--set", f"decoder.{name}.{setting}"]
+    overlays.capture(root / "test.pcap", ["teredo"], True, False)
+    for value in ("true", "off"):
+        yield f"teredo-{value}", ["-k", "none", "--no-random", "--set", f"decoder.teredo.enabled={value}"]
+    shutil.copyfile(tests / "vxlan-non-zero-reserved-fields/input.pcap", root / "test.pcap")
+    for value in ("strict", "permissive"):
+        yield f"vxlan-{value}", [
+            "-k", "none", "--no-random", "--set", f"decoder.vxlan.reserved-bits-check={value}"]
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

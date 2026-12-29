@@ -159,8 +159,8 @@ done
   these, 313 are wired, 60 inactive, four partial and one metadata. The
   [setting inventory](config-coverage.tsv) also lists settings beyond
   the active tree. The literal source check at 1699232e2e found 232
-  keys at 273 sites. Of those keys, 187 are wired, 30 sections, eight
-  inactive, six partial and one metadata. This count overlaps the
+  keys at 273 sites. Of those keys, 186 are wired, 30 sections, eight
+  inactive, six partial and two metadata. This count overlaps the
   active tree. The four partial entries cover exception policy,
   host mode, plugins and Lua permissions. A path inventory
   is insufficient to establish every option's runtime effect.
