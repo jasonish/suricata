@@ -84,9 +84,12 @@ fn fatal(config: &BTreeMap<String, String>, message: &str) -> anyhow::Result<()>
 }
 
 fn missing(config: &BTreeMap<String, String>, name: &str) -> anyhow::Result<()> {
-    let message = format!("No output module named {name}");
+    init_failure(config, &format!("No output module named {name}"))
+}
+
+pub(crate) fn init_failure(config: &BTreeMap<String, String>, message: &str) -> anyhow::Result<()> {
     if super::flag(config, "engine.init-failure-fatal", false) {
-        return fatal(config, &message)
+        return fatal(config, message)
     }
     super::diagnostic(config, &format!("Warning: runmodes: {message}"))
 }

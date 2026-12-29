@@ -2,7 +2,7 @@
 //! window of TCP payload segments for the first alert on a flow.
 use crate::decoder_events::Wire;
 use crate::driver::Stats;
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use chrono::{DateTime, Utc};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -14,6 +14,7 @@ use writer::Writer;
 
 mod profile;
 mod ring;
+mod settings;
 mod writer;
 
 const MAX_COLLISIONS: u32 = 10_000;
@@ -69,6 +70,7 @@ pub(crate) struct Worker {
     // opening a file publishes its name to that thread's alert loggers.
     active: Option<String>,
     opened: Option<String>,
+    failure: Option<String>,
     mode: Mode,
     use_stream_depth: bool,
     honor_pass_rules: bool,
@@ -117,13 +119,25 @@ impl Worker {
     // link type halfway through.
     fn batch(&mut self, link: Option<u32>, write: impl FnOnce(&mut Writer) -> io::Result<()>) -> io::Result<()> {
         let link = link.ok_or_else(|| io::Error::other("PCAP batch without a packet"))?;
-        let opened = self.access(|writer| -> io::Result<_> {
-            // Another input can have changed the link since this worker's begin.
-            writer.begin(link).map_err(io::Error::other)?;
+        if self.failure.is_some() { return Ok(()) }
+        let result = self.access(|writer| -> io::Result<_> {
+            // Compile the filter on the first packet actually selected
+            // for logging. Earlier outputs still receive this packet if
+            // the program fails to compile.
+            if let Err(error) = writer.begin(link) {
+                return match error.downcast::<crate::Reported>() {
+                    Ok(problem) => Ok(Err(problem.0)),
+                    Err(other) => Err(io::Error::other(other)),
+                }
+            }
             write(writer)?;
-            Ok(writer.opened.take())
+            Ok(Ok(writer.opened.take()))
         })?;
-        if opened.is_some() { self.opened = opened; }
+        match result {
+            Ok(Some(path)) => self.opened = Some(path),
+            Ok(None) => {}
+            Err(message) => self.failure = Some(message),
+        }
         Ok(())
     }
 }
@@ -162,80 +176,9 @@ struct History {
 }
 
 impl Logger {
-    pub fn new<'a>(dir: &Path, get: impl Fn(&str) -> Option<&'a str>) -> Result<Self> {
-        let multi = match get("mode").unwrap_or("normal").to_ascii_lowercase().as_str() {
-            "multi" => true, "normal" => false, _ => anyhow::bail!("invalid pcap-log mode"),
-        };
-        let micros = match get("ts-format").unwrap_or("sec").to_ascii_lowercase().as_str() {
-            "usec" => true, "sec" => false, _ => anyhow::bail!("invalid pcap-log ts-format"),
-        };
-        let compressed = match get("compression").unwrap_or("none").to_ascii_lowercase().as_str() {
-            "none" => false, "lz4" => true,
-            _ => anyhow::bail!("unsupported pcap-log compression"),
-        };
-        ensure!(!compressed || suricata_lz4::available(), "pcap-log requires liblz4 for compression");
-        let flag = |key| -> Result<bool> {
-            match get(key).unwrap_or("no").to_ascii_lowercase().as_str() {
-                "no" | "false" | "0" | "off" => Ok(false),
-                "yes" | "true" | "1" | "on" => Ok(true),
-                _ => anyhow::bail!("log-pcap {} specified is invalid",
-                    if key == "use-stream-depth" { "use_stream_depth" } else { key }),
-            }
-        };
-        let use_stream_depth = flag("use-stream-depth")?;
-        let honor_pass_rules = flag("honor-pass-rules")?;
-        let mode = match get("conditional").unwrap_or("all").to_ascii_lowercase().as_str() {
-            "all" => Mode::All,
-            "alerts" => Mode::Alerts,
-            "tag" => Mode::Tag,
-            _ => anyhow::bail!("invalid pcap-log conditional mode"),
-        };
-        let dir = dir.join(get("dir").unwrap_or(""));
-        ensure!(dir.is_dir(), "pcap-log directory {} does not exist", dir.display());
-        let name = get("filename").unwrap_or("pcaplog");
-        ensure!(name.len() <= 512, "invalid filename option. Max filename-length: 512");
-        let basename = dir.join(name);
-        ensure!(basename.file_name().is_some(), "missing pcap-log filename");
-        ensure!(!multi || name.contains('%'), "Invalid filename for multimode. Need at least one %-sign option");
-        // ParseFilename stores a literal and an expansion per option, then
-        // one optional trailing literal, in an array of nine parts.
-        for (i, token) in name.split('%').skip(1).enumerate() {
-            ensure!(i < 4, "invalid filename option. Max 2 %-sign options");
-            ensure!(token.starts_with(['n', 't', 'i']), "invalid filename option. Valid %-sign options: %n, %i and %t");
-        }
-        let limit = crate::flow::byte_size(get("limit").unwrap_or("100mb"))?;
-        // Values below 4096 use the original megabyte convention.
-        let limit = if limit < 4096 { limit * 1024 * 1024 } else {
-            ensure!(limit >= 4 * 1024 * 1024, "pcap-log limit below minimum of 4mb");
-            limit
-        };
-        let max_files = match get("max-files") {
-            None => 0,
-            Some(limit) => {
-                let n: u32 = limit.parse().map_err(|_| anyhow::anyhow!(
-                    "Failed to initialize pcap-log output, invalid number of files limit: {limit}"))?;
-                ensure!(n != 0, "Failed to initialize pcap-log output, limit less than allowed minimum.");
-                n as usize
-            }
-        };
-        let writer = Writer::new(basename, multi, compressed, micros, limit, max_files,
-            get("bpf-filter").map(str::to_owned));
-        Ok(Worker { writer: Arc::new(Mutex::new(writer)), use_stream_depth,
-            honor_pass_rules, mode, timing: None, order: 0, active: None, opened: None }.start())
-    }
-
     pub fn configure(&mut self, dir: &Path, config: &BTreeMap<String, String>,
-                     input: Option<Arc<same_file::Handle>>, order: usize) -> Result<()> {
-        self.worker.order = order;
+                     input: Option<Arc<same_file::Handle>>) -> Result<()> {
         let mut writer = lock(&self.worker.writer)?;
-        let directory = writer.basename.parent().unwrap_or(dir);
-        let compression = if writer.compressed { "lz4" } else { "none" };
-        let conditional = match self.worker.mode { Mode::All => "all", Mode::Tag => "tag", Mode::Alerts => "alerts" };
-        let mode = if writer.multi { "multi" } else { "normal" };
-        crate::logging::write(config, &format!("Info: log-pcap: Using log dir {}\n\
-            Info: log-pcap: Selected pcap-log compression method: {compression}\n\
-            Info: log-pcap: Selected pcap-log conditional logging: {conditional}\n\
-            Info: log-pcap: using {mode} logging", crate::input_files::name(directory)))?;
         writer.profile = profile::Profile::open(dir, config, input.as_deref())?;
         if writer.profile.is_some() && !writer.multi {
             self.worker.timing = Some(Arc::default());
@@ -276,14 +219,16 @@ impl Logger {
         if let Some(name) = self.worker.opened.take() { self.worker.active = Some(name); }
     }
 
-    pub fn begin(&mut self, wire: Wire<'_>) -> Result<()> {
+    pub(crate) fn take_failure(&mut self) -> Option<crate::Reported> {
+        self.worker.failure.take().map(crate::Reported)
+    }
+
+    pub fn begin(&mut self, wire: Wire<'_>) {
         self.skip_packet = false;
         if self.link != Some(wire.link) {
-            lock(&self.worker.writer)?.begin(wire.link)?;
             self.history = Default::default();
             self.link = Some(wire.link);
         }
-        Ok(())
     }
 
     /// A bypassed flow leaves the flow worker before packet output.
@@ -446,12 +391,17 @@ fn dump_segments(flow: &crate::flow::Flow, out: &mut Writer, counts: &mut Stats)
 mod tests {
     use super::*;
 
+    fn logger(dir: &Path, options: &[(&str, &str)]) -> Result<Logger> {
+        let cfg = options.iter().map(|(k, v)| (format!("outputs.0.pcap-log.{k}"), v.to_string())).collect();
+        Ok(Logger::load(dir, &cfg, 0)?.unwrap())
+    }
+
     fn conditional_storage(limit: usize, expected: usize) -> Result<()> {
-        let mut log = Logger::new(Path::new("."), |key| (key == "conditional").then_some("alerts"))?;
+        let mut log = logger(Path::new("."), &[("conditional", "alerts")])?;
         let budget = crate::stream::Budget::new(0, limit);
         let frame = &crate::legacy::tcp_exchange(80, &[(false, b"abc")])[3];
         let wire = Wire { interface: None, ingress: Default::default(), time: DateTime::UNIX_EPOCH, link: 101, frame, number: 1 };
-        log.begin(wire)?;
+        log.begin(wire);
         let slot = log.save(wire, b"abc", &budget);
         assert_eq!(log.history.borrow().pending.len(), expected);
         assert_eq!(log.history.borrow().retained, expected * frame.len());
@@ -474,12 +424,12 @@ mod tests {
 
     #[test]
     fn conditional_history_follows_segment_ownership() -> Result<()> {
-        let mut log = Logger::new(Path::new("."), |key| (key == "conditional").then_some("alerts"))?;
+        let mut log = logger(Path::new("."), &[("conditional", "alerts")])?;
         let budget = crate::stream::Budget::new(0, 8192);
         let frame = &crate::legacy::tcp_exchange(80, &[(false, b"abc")])[3];
         let packet = crate::decode::Packet::decode(101, frame, false).unwrap();
         let wire = Wire { interface: None, ingress: Default::default(), time: DateTime::UNIX_EPOCH, link: 101, frame, number: 1 };
-        log.begin(wire)?;
+        log.begin(wire);
         let mut flow = crate::legacy::established_tcp(80);
         assert!(budget.track_segment(&mut flow, 0, &packet, 0, false, &mut Stats::default()));
         let window = flow.session.segments.as_mut().unwrap();
@@ -500,18 +450,18 @@ mod tests {
 
     #[test]
     fn conditional_history_handles_capture_boundaries() -> Result<()> {
-        let mut log = Logger::new(Path::new("."), |key| (key == "conditional").then_some("alerts"))?;
+        let mut log = logger(Path::new("."), &[("conditional", "alerts")])?;
         let budget = crate::stream::Budget::new(0, 8192);
         let wire = Wire { interface: None, ingress: Default::default(), time: DateTime::UNIX_EPOCH,
             link: 101, frame: b"headabc", number: 1 };
-        log.begin(wire)?;
+        log.begin(wire);
         let first = log.save(wire, b"abc", &budget).unwrap();
         let next = log.save(wire, b"xyz", &budget).unwrap();
         assert_eq!(log.history.borrow().retained, 14);
         assert_eq!(next.take().unwrap().retained(2).bytes, b"headyz");
         assert!(next.take().is_none());
         assert_eq!(log.history.borrow().retained, 7);
-        log.begin(Wire { link: 1, ..wire })?;
+        log.begin(Wire { link: 1, ..wire });
         assert_eq!(budget.usage().0, 0);
         let latest = log.save(wire, b"abc", &budget).unwrap();
         assert!(first.take().is_none());
@@ -562,19 +512,14 @@ mod tests {
         std::fs::create_dir(&dir)?;
         let existing = dir.join("log.pcap.123");
         std::fs::write(&existing, b"existing")?;
-        let mut log = Logger::new(&dir, |name| match name {
-            "filename" => Some("log.pcap"),
-            "limit" => Some("44"),
-            "max-files" => Some("2"),
-            _ => None,
-        })?;
+        let mut log = logger(&dir, &[("filename", "log.pcap"), ("limit", "44"), ("max-files", "2")])?;
         assert_eq!(lock(&log.worker.writer)?.limit, 44 * 1024 * 1024);
         lock(&log.worker.writer)?.limit = 20;
         let mut counts = Stats::default();
         let time = DateTime::from_timestamp(123, 456000).unwrap();
         for number in 1..=3 {
             let wire = Wire { interface: None, ingress: Default::default(), time, link: 1, frame: &[number as u8; 4], number };
-            log.begin(wire)?;
+            log.begin(wire);
             log.record(wire, &mut counts)?;
             let names = log.captures();
             let path = |n| dir.join(format!("log.pcap.123.{n}"));

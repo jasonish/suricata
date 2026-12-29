@@ -392,7 +392,8 @@ impl std::error::Error for Reported {}
 pub fn command_exit() -> std::process::ExitCode {
     use std::process::{ExitCode, Termination};
     match main_entry() {
-        Err(error) if error.is::<Reported>() => ExitCode::FAILURE,
+        Err(error) if error.is::<Reported>() || error.downcast_ref::<std::io::Error>()
+            .and_then(|e| e.get_ref()).is_some_and(|e| e.is::<Reported>()) => ExitCode::FAILURE,
         result => result.report(),
     }
 }

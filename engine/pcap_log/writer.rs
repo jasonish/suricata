@@ -2,7 +2,7 @@
 //! compressor, filter, byte counter and restart ring.
 use super::{profile, ring, MAX_COLLISIONS};
 use crate::driver::Stats;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
@@ -90,7 +90,11 @@ impl Writer {
         self.close()?;
         if let Some(expr) = &self.filter {
             let dead = pcap::Capture::dead(pcap::Linktype(crate::pcap::datalink(link) as i32))?;
-            self.program = Some(dead.compile(expr, true).context("pcap-log bpf-filter")?);
+            self.program = Some(match dead.compile(expr, false) {
+                Ok(program) => program,
+                Err(e) => return super::settings::error(&self.diagnostics, &format!(
+                    "Failed to compile BPF filter, aborting: {expr}: {}", crate::pcap::read_error(&e.into()))),
+            });
         }
         self.link = Some(link);
         Ok(())
@@ -204,7 +208,7 @@ impl Writer {
         // when the BPF filter excludes it from the file.
         // The reference rotates before filtering and excludes the global
         // header from its byte limit.
-        if self.file.is_none() || (self.limit != 0 && self.size != 0 && self.size + 16 + length > self.limit) {
+        if self.file.is_none() || self.size + 16 + length > self.limit {
             self.rotate(time)?;
         }
         Ok(())

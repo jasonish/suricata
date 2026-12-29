@@ -39,6 +39,7 @@ pub(crate) struct Files {
     ranges: crate::ranges::Shared,
     expectations: crate::ftp::data::Shared,
     sinks: SharedSinks,
+    before_pcap: (usize, usize),
     recyclers: Option<Arc<recycle::Recyclers>>,
     counters: Option<Arc<crate::flow::maintenance::Pool>>,
     pub(crate) threaded: bool,
@@ -217,6 +218,7 @@ impl<'a> Outputs<'a> {
             None => (None, None),
         };
         let mut pcap = None;
+        let mut before_pcap = (0, 0);
         let mut thread_stats = false;
         let mut threaded_files = false;
         let interval = crate::stats::interval(config);
@@ -234,8 +236,14 @@ impl<'a> Outputs<'a> {
         let dir = Path::new(config.get("default-log-dir").map_or(".", String::as_str));
         let input = input.map(Arc::new);
         let heartbeat = heartbeat.unwrap_or_else(|| Arc::new(Heartbeat::new(config.get("heartbeat.output-flush-interval"))));
-        for (key, kind) in config {
-            let Some(index) = key.strip_prefix("outputs.").and_then(|s| s.parse::<usize>().ok()) else { continue };
+        // The flattened map orders outputs.10 before outputs.2.
+        // Restore YAML list order before assigning packet loggers.
+        let mut outputs: Vec<_> = config.iter().filter_map(|(key, kind)| {
+            let index = key.strip_prefix("outputs.")?.parse::<usize>().ok()?;
+            Some((index, key, kind))
+        }).collect();
+        outputs.sort_by_key(|entry| entry.0);
+        for (index, key, kind) in outputs {
             let prefix = format!("{key}.{kind}");
             let get = |name: &str| config.get(&format!("{prefix}.{name}")).map(String::as_str);
             if matches!(get("enabled"), Some("false" | "no" | "0")) { continue }
@@ -321,8 +329,9 @@ impl<'a> Outputs<'a> {
             }
             if kind == "pcap-log" {
                 ensure!(pcap.is_none(), "duplicate pcap-log output");
-                let mut logger = crate::pcap_log::Logger::new(dir, get)?;
-                logger.configure(dir, config, input.clone(), index)?;
+                let Some(mut logger) = crate::pcap_log::Logger::load(dir, config, index)? else { continue };
+                logger.configure(dir, config, input.clone())?;
+                before_pcap = (sinks.len(), plugins.len());
                 pcap = Some(logger);
                 continue;
             }
@@ -444,7 +453,7 @@ impl<'a> Outputs<'a> {
         let payload_limit = sinks.iter().map(|s| s.payload_limit())
             .chain(plugins.iter().map(|s| s.payload_limit())).max().unwrap_or(0);
         let file_options = crate::config::outputs::FileOptions::from_config(config);
-        let files = Files { file_options, threaded: threaded_files && plugins.is_empty(), counters: None, recyclers: None, ranges: crate::ranges::Shared::load(config)?, expectations: Default::default(), heartbeat, payload_limit, tcp_trace, alert_debug, file_logging, tx_logs, thread_stats, interface: origin.iface, interval, sinks: Arc::new(std::sync::Mutex::new(sinks)), store, packet_logger, packet_data, streaming };
+        let files = Files { before_pcap, file_options, threaded: threaded_files && plugins.is_empty(), counters: None, recyclers: None, ranges: crate::ranges::Shared::load(config)?, expectations: Default::default(), heartbeat, payload_limit, tcp_trace, alert_debug, file_logging, tx_logs, thread_stats, interface: origin.iface, interval, sinks: Arc::new(std::sync::Mutex::new(sinks)), store, packet_logger, packet_data, streaming };
         Ok(Self { files, plugins, pcap, pending: false, store_hits: 0 })
     }
 }
@@ -490,13 +499,18 @@ impl Sink for Outputs<'_> {
     dispatch!(rate_verdict, flow_id: u64, number: u64, action: crate::rules::Action);
 
     fn complete_packet(&mut self) -> io::Result<()> {
+        let failed = self.pcap.as_mut().and_then(crate::pcap_log::Logger::take_failure);
         if std::mem::take(&mut self.pending) {
             let capture = self.pcap.as_ref().map(crate::pcap_log::Logger::captures);
+            // An invalid capture filter stops dispatch at the configured
+            // PCAP logger. Commit alerts for the preceding outputs only.
+            let end = if failed.is_some() { self.files.before_pcap } else { (usize::MAX, usize::MAX) };
             let mut files = self.files.sinks.lock().map_err(|_| io::Error::other("output worker failed"))?;
-            for output in files.iter_mut() { output.complete_capture(capture)?; }
+            for output in files.iter_mut().take(end.0) { output.complete_capture(capture)?; }
             drop(files);
-            for plugin in &mut self.plugins { plugin.complete_capture(capture)?; }
+            for plugin in self.plugins.iter_mut().take(end.1) { plugin.complete_capture(capture)?; }
         }
+        if let Some(error) = failed { return Err(io::Error::other(error)) }
         if let Some(log) = self.pcap.as_mut() { log.commit_capture(); }
         Ok(())
     }

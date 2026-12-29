@@ -351,14 +351,20 @@ outputs.#.http-body-data.filename	wired	output/data.rs	check_data.py	Payload and
 outputs.#.http-body-data.type	wired	output/data.rs	check_data.py	Payload and body sink selection
 outputs.#.lua.enabled	wired	output.rs,lua.rs	check_observe.py	Output script selection
 outputs.#.lua.scripts	wired	output.rs,lua.rs	check_observe.py	Output script selection
-outputs.#.pcap-log.compression	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
-outputs.#.pcap-log.enabled	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
-outputs.#.pcap-log.filename	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
-outputs.#.pcap-log.honor-pass-rules	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
-outputs.#.pcap-log.limit	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
-outputs.#.pcap-log.max-files	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
-outputs.#.pcap-log.mode	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
-outputs.#.pcap-log.use-stream-depth	wired	pcap_log.rs	check_pcap_ring.py	Capture output, rotation, compression and exclusions
+outputs.#.pcap-log.bpf-filter	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py,check_pcap_workers.py	Compile on first selected packet and count exclusions
+outputs.#.pcap-log.compression	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py,check_pcap_workers.py	Case-sensitive method selection and initialization failure policy
+outputs.#.pcap-log.conditional	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py,check_pcap_history.py	Select all packets, alerts or tags before filtering
+outputs.#.pcap-log.dir	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py,check_pcap_workers.py	Directory and per-writer open failure recovery
+outputs.#.pcap-log.enabled	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py,check_pcap_ring.py	Enable the capture destination
+outputs.#.pcap-log.filename	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py,check_pcap_ring.py	Validate template and substitutions before opening
+outputs.#.pcap-log.honor-pass-rules	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py,check_data.py	Packet exclusion after a pass rule
+outputs.#.pcap-log.limit	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py	Legacy megabyte values, minimum and zero-limit rotations
+outputs.#.pcap-log.lz4-checksum	inactive	pcap_log/settings.rs,lz4/lib.rs	check_pcap_settings.py	Reference starts the LZ4 frame with default preferences
+outputs.#.pcap-log.lz4-level	wired	pcap_log/settings.rs,lz4/lib.rs	check_pcap_settings.py	Parse the integer and retain default frame preferences
+outputs.#.pcap-log.max-files	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py,check_pcap_ring.py	Validate ring length and preserve the newest captures
+outputs.#.pcap-log.mode	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py,check_pcap_workers.py	Shared and per-worker recording
+outputs.#.pcap-log.ts-format	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py,check_pcap_ring.py	Second and microsecond filenames
+outputs.#.pcap-log.use-stream-depth	wired	pcap_log/settings.rs,pcap_log/writer.rs	check_pcap_settings.py,check_data.py	Stop logging beyond stream depth
 outputs.#.stats.append	wired	stats.rs	check_stats.py	Periodic text counters and append mode
 outputs.#.stats.enabled	wired	stats.rs	check_stats.py	Periodic text counters and append mode
 outputs.#.stats.filename	wired	stats.rs	check_stats.py	Periodic text counters and append mode

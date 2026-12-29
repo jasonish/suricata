@@ -2208,7 +2208,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         let link = assembled.and_then(|c| c.gre).map_or(link, |g| g.link);
         let wire = crate::decoder_events::Wire { ingress, interface: interface.map(|d| d.name.as_ref()),
             time, frame, link, number: counts.packets };
-        if let Some(log) = output.pcap_log() { log.begin(wire)?; }
+        if let Some(log) = output.pcap_log() { log.begin(wire); }
         if !worker && auto_checksums {
             verify = crate::input_files::sample_checksums(&mut sample, counts.packets, verify, &control.signals.diagnostics)?;
         }

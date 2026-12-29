@@ -1879,6 +1879,17 @@ The profile uses nanoseconds per tick on Rust. The use-stream-depth and
 honor-pass-rules options follow the worker's depth and inspection flags.
 Run check_data.py for packet selection and validation.
 
+PCAP compression names are case sensitive. An unsupported method
+disables that output and reports a setup error. A fatal initialization
+policy, including the usual -T setting, stops startup. The first packet
+selected for logging triggers BPF compilation. A bad filter stops
+dispatch at the PCAP logger. Earlier loggers keep that packet's alerts.
+Use numeric output list order even across entries 9 and 10. At limit
+zero rotate on every packet. check_pcap_settings.py compares startup
+and replay diagnostics, alert counts, file bytes and conditional logging
+with fast and EVE on either side of PCAP. It strips source locations
+and replaces each private log directory with the same marker.
+
 An open failure leaves inspection running. Retain the selected filename
 for the alert's capture_file field and retry the same path on the next
 selected packet. A filename alone does not guarantee a saved capture.
