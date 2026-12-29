@@ -91,6 +91,44 @@ that majority, including victim order and the busy and rejected counts.
 It keeps each replay in its own directory. No reference majority or
 a different Rust outcome fails the comparison.
 
+## Installed service and rollback on Linux
+
+Run this separate comparison from the project root with trusted local
+binaries. It uses x86-64 Linux, QEMU with software emulation, cpio, ldd,
+libmagic data, the Arch systemd layout and a kernel with initramfs, proc,
+devtmpfs, cgroups and serial console support built in. No host service
+or interface is touched. The guest has a RAM filesystem, no disk, no
+shared directories and no network adapter.
+
+```sh
+export TMPDIR="$HOME/scratch"
+ref=target/reference-release-1699232e2e
+python3 -B engine/check_systemd.py "$ref/src/suricata" target/debug \
+    --reference-client "$ref/rust/target/release/suricatasc" \
+    --kernel "/usr/lib/modules/$(uname -r)/vmlinuz"
+```
+
+The service manager starts the installed unit three times. Only
+`suricata` and `suricatasc` change, from C to Rust and back. A shared
+drop-in sets `OPTIONS` for single-threaded continuous replay with an
+explicit log directory, deterministic flow IDs and a Unix socket.
+The guest checks digests of the unit, drop-in, YAML, both rule files and
+three captures before each start. It checks the PID file, control
+responses, USR2 reload via systemctl, stop result and socket cleanup.
+The middle capture advances the worker during reload without matching
+either rule.
+
+The script prints an evidence directory with `serial.log`,
+`inputs.sha256` and `results.json`. It requires the same 16 fast alerts,
+non-stats EVE fields, 24 packets, 704 bytes and two flows each time.
+It compares EVE by flow ID, preserving order within each flow, the
+mapping of packet numbers to rule IDs and all timestamps. PIDs and
+reload times must be consistent within a stage. Only the order of
+unrelated flows, JSON key order and the actual PID and reload times
+between stages may differ. Add `--clock-jump` for a separate timing
+diagnostic using the original two-burst fixture. It applies the same
+checks even when the reference disagrees with its own rollback.
+
 ## Live SV in private namespaces
 
 Run from the repository root as an unprivileged Linux user. Use a
