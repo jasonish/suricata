@@ -5,7 +5,9 @@ use crate::dns::{detect::Buffer as Field, Kind, Message};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Requirements {
-    pub(crate) frames: bool,
+    frames: bool,
+    dns_pdu: bool,
+    related: bool,
     pub(crate) payload: bool,
     pub(crate) history: bool,
     kinds: [bool; 3],
@@ -17,6 +19,8 @@ impl Requirements {
         let mut result = Self::default();
         for rule in rules {
             result.frames |= rule.dns_frame;
+            result.dns_pdu |= rule.dns_frame && rule.header.dns == Some(Kind::Dns);
+            result.related |= rule.related_frame("dns") == Some("pdu");
             match rule.stream_frame() {
                 Some("dns") => result.streams[Kind::Dns as usize] = true,
                 Some("llmnr") => result.streams[Kind::Llmnr as usize] = true,
@@ -31,6 +35,14 @@ impl Requirements {
             if let Some(kind) = rule.header.dns { result.kinds[kind as usize] = true; }
         }
         result
+    }
+
+    pub(crate) fn related(self, kind: Kind, log: bool) -> bool {
+        self.related && kind == Kind::Dns && (self.dns_pdu || log)
+    }
+
+    pub(crate) fn frames(self, kind: Kind, log: bool) -> bool {
+        self.frames || self.related(kind, log)
     }
 
     pub(crate) fn stream(self, kind: Kind) -> bool { self.streams[kind as usize] }
@@ -54,7 +66,7 @@ impl Index {
     pub(super) fn build(rules: &[Rule]) -> Self {
         let mut always = vec![0; rules.len().div_ceil(64)];
         for (rank, rule) in rules.iter().enumerate() {
-            if rule.header.dns.is_some() {
+            if rule.header.dns.is_some() || rule.dns_pdu() {
                 always[rank / 64] |= 1 << (rank % 64);
             }
         }

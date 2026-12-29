@@ -297,7 +297,8 @@ impl Scopes {
             }
             if rule.protocol_timeout() { scopes.timeout.push(rank); }
             if rule.early_hosts() { scopes.ip_hosts.push(rank); }
-            if rule.frame.is_some() || matches!(rule.stream_frame(), Some("http2" | "doh2")) {
+            if rule.frame.is_some() || matches!(rule.stream_frame(), Some("http2" | "doh2")) ||
+                    rule.related_frame("http2").is_some() || rule.related_frame("doh2").is_some() {
                 scopes.h2_frames.push(rank);
             }
             if rule.header.nfs || rule.generic_magic() || rule.nfs_event() { scopes.nfs.push(rank); }
@@ -312,11 +313,11 @@ impl Scopes {
             if rule.header.sip || rule.sip_frame().is_some() || rule.stream_frame() == Some("sip") {
                 scopes.sip.push(rank);
             }
-            if rule.header.smb || rule.smb_file() || rule.smb_event.is_some() { scopes.smb.push(rank); }
+            if rule.header.smb || rule.related_frame("smb").is_some() || rule.smb_file() || rule.smb_event.is_some() { scopes.smb.push(rank); }
             if rule.inspect_ssh() || rule.ssh_frame.is_some() || rule.hassh() || rule.stream_frame() == Some("ssh") {
                 scopes.ssh.push(rank);
             }
-            if rule.http_frame() { scopes.http_frames.push(rank); }
+            if rule.http_frame() || rule.related_frame("http").is_some() { scopes.http_frames.push(rank); }
         }
         scopes
     }

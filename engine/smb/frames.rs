@@ -321,7 +321,8 @@ impl Frames {
                 continue
             };
             let report = &side.pending[i];
-            let Some(rule) = packet.rules.rules.get(index).filter(|r| r.smb_frame() == Some(report.kind)) else { continue };
+            let Some(rule) = packet.rules.rules.get(index).filter(|r|
+                r.smb_frame() == Some(report.kind) || r.related_frame("smb") == Some(report.kind)) else { continue };
             if !rule.frame_alert(packet.flow, reverse, packet.counts) { continue }
             let frame = Frame { kind: report.kind, id: report.id, offset: report.offset, length: report.length,
                 complete: report.complete, tx: None, bytes: &report.data };

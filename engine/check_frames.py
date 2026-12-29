@@ -933,6 +933,53 @@ def header_frames(reference, rust, root, frames, captures):
     print(f"Matched {pairs} frame header pairs with {alerts} alerts under both sharing modes")
 
 
+def related_frames(reference, rust, root, frames):
+    """Test frame lookup across compatible application headers and upgrades."""
+    headers = {
+        "dns": ("dns", "doh2"),
+        "http1": ("http", "http1"),
+        "http2": ("doh2", "http", "http2"),
+        "doh2": ("dns", "doh2", "http2"),
+        "smb": ("dcerpc", "smb"),
+        "dcerpc": ("dcerpc",),
+    }
+    selectors = {
+        app: sorted({(name, value) for _, value in frames if value.startswith(app + ".")
+                     for name in names}) for app, names in headers.items()
+    }
+    selectors["http"] = [(name, "http.stream") for name in ("http", "doh2", "tcp")]
+    http = ("dns/dns-frames", "http2-frames", "dns-over-http2", "alert-testmyids-frames")
+    smb = ("dcerpc/dcerpc-frames", "smb-eicar-file-frames")
+    terms = ("bsize:>1;", 'content:"|00|";', 'content:!"|ed df be ef 71 56|";',
+             "bsize:<15;", "bsize:>15;", 'pcre:"/./s";')
+
+    def compare(case):
+        app, name, test, log, inline = case
+        args = ["--no-random", "--init-errors-fatal", "--set", "packet-alert-max=255",
+                "--set", "stream.midstream=true"]
+        if inline:
+            args.append("--simulate-ips")
+        with tempfile.TemporaryDirectory(dir=root) as d:
+            folder = Path(d)
+            config = CONFIG if log else CONFIG.replace("        - frame\n", "")
+            (folder / "check.yaml").write_text(config)
+            (folder / "test.rules").write_text("".join(
+                f"alert {header} any any -> any any (frame:{value}; {test} sid:{i};)\n"
+                for i, (header, value) in enumerate(selectors[app], 1)))
+            a, b = (list(replay(binary, folder, name, folder / side, args))
+                    for binary, side in ((reference, "reference"), (rust, "rust")))
+            if frame_order(a) != frame_order(b):
+                raise AssertionError((case, len(a), len(b)))
+            return len(a), sum(e["event_type"] == "alert" for e in a)
+
+    cases = [(app, *case) for app in selectors for case in product(
+        smb if app in ("smb", "dcerpc") else http, terms, (False, True), (False, True))]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        events, alerts = zip(*pool.map(compare, cases))
+    assert sum(alerts)
+    print(f"Matched {len(cases)} related protocol frame pairs, {sum(events)} records and {sum(alerts)} alerts")
+
+
 def size_frames(reference, rust, root):
     """Exercise each registered frame as a sticky buffer, with and without content."""
     (root / "check.yaml").write_text(CONFIG)
@@ -998,6 +1045,7 @@ def size_frames(reference, rust, root):
         "ldap": ["ldap-bind"],
     }
     header_frames(reference, rust, root, frames, captures)
+    related_frames(reference, rust, root, frames)
     if set(captures) != set(variants):
         sys.exit(f"Frame bsize coverage changed for {set(captures) ^ set(variants)}")
     for protocol, cases in captures.items():

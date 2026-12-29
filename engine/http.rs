@@ -716,42 +716,6 @@ pub struct State {
 }
 
 impl State {
-    // A protocol upgrade hands both directions to the new parser.
-    // Deliver open HTTP streams and their pending message before the
-    // switch, using the packet time and the current ACK edge.
-    fn upgrade_frames(&mut self, flow: &Flow, output: &mut impl Sink) -> io::Result<()> {
-        for (dir, reverse) in [false, true].into_iter().enumerate() {
-            if self.stream_logged[dir] { continue }
-            let Some(stream) = self.parser.stream_frame(reverse) else { continue };
-            if stream.length == 0 { continue }
-            // The upgraded protocol can already be present beyond
-            // HTP's consumed prefix. The stream's open length covers
-            // the receive edge even if the bytes are not yet ACKed.
-            let tail = flow.streams[dir].as_ref().map_or(&[][..], |s| s.pending());
-            let extend = |data: &[u8]| data.iter().chain(tail).copied().take(4095).collect::<Vec<_>>();
-            let mut preview = Vec::new();
-            let bytes = extend(&stream.data);
-            let frame = crate::frames::Frame { kind: "stream", id: 1, offset: stream.offset as u64,
-                length: (stream.length + tail.len()) as u64, bytes: &bytes, complete: false, tx: None }
-                .acknowledged(flow, dir, &mut preview);
-            output.application_frame(crate::frames::Event { flow, protocol: "http",
-                number: None, reverse, frame, rule: None })?;
-            self.stream_logged[dir] = true;
-            for id in self.bodies[dir]..self.parser.count() {
-                let Some(message) = self.parser.get(id).and_then(|tx| tx.frame(reverse)) else { continue };
-                let extended = reverse && id + 1 == self.parser.count() && !tail.is_empty();
-                let bytes = extended.then(|| extend(&message.data));
-                let length = message.length + if extended { tail.len() } else { 0 };
-                let frame = crate::frames::Frame { kind: if reverse { "response" } else { "request" },
-                    id: id as u64 + 2, offset: message.offset as u64, length: length as u64,
-                    bytes: bytes.as_deref().unwrap_or(&message.data), complete: !reverse && message.complete, tx: Some(id as u64) };
-                output.application_frame(crate::frames::Event { flow, protocol: "http",
-                    number: None, reverse, frame, rule: None })?;
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn triggered(&self, dir: usize) -> bool { self.raw_complete[dir] != 0 }
 
     pub fn pending(&self, dir: usize) -> std::ops::Range<usize> {
@@ -2292,8 +2256,13 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         let trace_connect = connected && !final_connect && flow.tcp_state != "closed" &&
             state.frames.is_some() && !flow.protocol_change() && output.tcp_trace_enabled();
         flow.with_protocol_flush(|flow| {
-            if replay.log_frames && (websocket.is_some() || upgraded.is_some()) {
-                state.upgrade_frames(flow, output)?;
+            if state.frames.is_some() && (websocket.is_some() || upgraded.is_some()) {
+                let next = if websocket.is_some() { App::Websocket } else { App::Http2 };
+                let expected = flow.detection.replace_expected(next);
+                state.deliver_frames(flow, 0, None, rules, counts, output)?;
+                output.complete_packet()?;
+                state.deliver_frames(flow, 1, None, rules, counts, output)?;
+                flow.detection.replace_expected(expected);
             }
             flow.configure_http_flush(rules);
             if flow.raw.is_some() && rules.rules.iter().any(|r| r.disables_tx_log() && r.stream_width().is_some()) {

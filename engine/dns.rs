@@ -230,6 +230,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
     let mut inspect = std::mem::take(&mut state.pending[dir]);
     state.retained[dir] = 0;
     let requirements = selected.dns_requirements();
+    let frame_rules = requirements.frames(kind, replay.log_frames);
     let payload = replay.log_frames || output.dns_bytes() || requirements.payload;
     state.log_frames = replay.log_frames;
     let stream_frame = transport == 1 && (replay.log_frames || requirements.stream(kind));
@@ -307,7 +308,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
     if transport == 0 && !messages.is_empty() { flow.detection.select_datagram(app); }
     let packet_rules = selected.packet_app(app) || replay.guess_tx && !selected.rules.is_empty();
     let mixed = packet.proto == Protocol::Udp && packet_rules;
-    if transport == 1 && requirements.frames {
+    if transport == 1 && frame_rules {
         if passive { frames::link(&mut inspect, messages.first()); }
         else { frames::link(&mut messages, None); }
     }
@@ -374,15 +375,20 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
         for (rank, rule) in selected.dns(message, history, &mut candidates) {
             if inspect_rules.passed(rank) { break }
             let mut current = packet;
-            current.payload = if history.is_empty() || rule.dns_frame { &message.bytes } else { history };
-            if !rule.matches(&current, Some((flow, reverse)), Some(message)) { continue }
+            if rule.related_frame("dns") == Some("pdu") {
+                if !requirements.related(kind, replay.log_frames) ||
+                        !rule.matches_frame(flow, reverse, &message.bytes) { continue }
+            } else {
+                current.payload = if history.is_empty() || rule.dns_frame { &message.bytes } else { history };
+                if !rule.matches(&current, Some((flow, reverse)), Some(message)) { continue }
+            }
             if let Some(script) = &rule.script {
                 let event = if rule.dns_packet_script() {
                     crate::lua::Event::DnsPacket(message, &packet, wire)
                 } else { crate::lua::Event::Dns(message) };
                 if !script.matches(rule, Some(flow), event) { continue }
             }
-            let defer_frame = transport == 1 && rule.dns_frame;
+            let defer_frame = transport == 1 && rule.dns_pdu();
             if !defer_frame && !inspect_rules.publish(rule, rank, flow, reverse, Some(&bits)) { continue }
             if rule.disables_tx_log() {
                 disabled.insert(*id);
@@ -394,9 +400,9 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
                 hits.push((rank, Some(index)));
                 continue
             }
-            let alert_id = *id as usize + usize::from(rule.dns_frame);
+            let alert_id = *id as usize + usize::from(rule.dns_pdu());
             if !inspect_rules.matched(rule, rank, alert_id, flow, reverse, counts) { continue }
-            if !rule.dns_frame && rule.guess_dns_transaction() {
+            if !rule.dns_pdu() && rule.guess_dns_transaction() {
                 message.packet_alerts = message.packet_alerts.saturating_add(1);
             }
             let action = flow.app_alerts.rate_action(rank, None).unwrap_or(rule.action);
@@ -411,7 +417,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
                 tracked: Some((flow, reverse)), dns: Some((*id, message)) })?;
         }
     }
-    if transport == 1 && (stream_frame || requirements.frames) &&
+    if transport == 1 && (stream_frame || frame_rules) &&
             (!ready.is_empty() || crate::frames::closes(flow, &packet)) {
         frames::deliver(flow, dir, kind, ready, hits, Some((&packet, wire, reassembled)),
             rules, inspect_rules, counts, output)?;
@@ -482,16 +488,23 @@ pub(crate) fn finish(flow: &mut Flow, selected: Selection<'_>, counts: &mut Stat
         flow.detection.finish_unknown(false);
     }
     let log_frames = state.log_frames;
+    let requirements = selected.dns_requirements();
     let kind = state.kind;
     let mut candidates = Vec::new();
     for (dir, mut pending) in std::mem::take(&mut state.pending).into_iter().enumerate() {
         let mut hits = Vec::new();
-        if !pending.is_empty() && selected.dns_requirements().frames {
+        if !pending.is_empty() && requirements.frames(kind, log_frames) {
             frames::link(&mut pending, None);
         }
         for (index, (id, msg)) in pending.iter().enumerate() {
             let bits = crate::hooks::Bits::default();
             for (rank, rule) in selected.dns(msg, &[], &mut candidates) {
+                if rule.related_frame("dns") == Some("pdu") {
+                    if requirements.related(kind, log_frames) && rule.matches_frame(flow, dir == 1, &msg.bytes) {
+                        hits.push((rank, Some(index)));
+                    }
+                    continue
+                }
                 if !rule.dns_timeout(flow, dir == 1, msg) { continue }
                 if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Dns(msg))) { continue }
                 if rule.dns_frame {

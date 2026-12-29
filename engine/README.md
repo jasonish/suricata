@@ -3282,6 +3282,16 @@ smtp_frames also checks file.data and raw stream rules, both orders of
 combined frame rules, packet-alert-max, and passive and inline delivery
 with frame logging enabled and disabled.
 
+For compatible application headers, the selector names the parser
+that enables the frame and nominates literal patterns. A scalar test
+such as bsize can also inspect an already enabled frame with the same
+numeric type on a compatible flow. This includes DCE/RPC on SMB and
+DNS on DoH2. Logging frames can enable those additional buffers.
+The related_frames comparison exercises both settings and both
+inspection modes. A 101 upgrade inspects each retiring HTTP direction
+before switching parsers. The alert preview uses the acknowledged
+bytes even when inline inspection has reached the receive edge.
+
 ### Linux signal diagnostics
 
 The standalone binary enables `logging.stacktrace-on-signal` by default

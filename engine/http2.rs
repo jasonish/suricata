@@ -1030,6 +1030,8 @@ impl State {
         self.decoders[dir].pending.first().map(|frame| frame.offset)
     }
 
+    pub(crate) fn stream_enabled(&self) -> bool { self.frames.stream[usize::from(self.doh2)] }
+
     pub fn matches_frame(&self, rule: &Rule, dir: usize, tx: usize) -> bool {
         self.decoders[dir].pending.iter().any(|f| f.tx == Some(tx) && rule.matches_h2_frame(f))
     }
@@ -1104,7 +1106,7 @@ impl State {
                     tx.inspected[dir] = !empty;
                 }
                 for (rank, rule) in rules.http2(tx, dir, flow, &mut candidates) {
-                    if rule.frame.is_some() { continue }
+                    if rule.frame.is_some() || rule.dns_frame { continue }
                     // A negated stream pattern can run again on DATA
                     // after HEADERS. Another stream sharing the same
                     // connection cannot reopen this transaction.
@@ -1200,16 +1202,23 @@ impl State {
             let pending = &self.decoders[dir].pending;
             let mut order: Vec<_> = (0..pending.len()).collect();
             order.sort_by_key(|&i| std::cmp::Reverse(pending[i].tx));
-            for (rank, rule) in rules.h2_frames().filter(|(_, r)| r.frame.is_some()) {
+            for (rank, rule) in rules.h2_frames() {
+                let Some(section) = rule.h2_section(self.doh2) else { continue };
                 if flow.transaction_passed(rank) || !rule.http_candidate(rules.rules, flow.ports[1], dir == 1, 2) { continue }
                 for &index in &order {
                     if flow.transaction_passed(rank) { break }
                     let frame = &pending[index];
-                    if !frame.ready(rule.frame.unwrap(), self.inline, finished) { continue }
+                    if !frame.ready(section, self.inline, finished) { continue }
                     let tx = frame.tx.and_then(|n| self.transactions.get(&n)).unwrap_or(&empty);
-                    if !rule.matches_h2_frame(frame) || !rule.matches_h2(flow, tx, dir, self.doh2) { continue }
+                    let (bytes, offset) = frame.inspection(section);
+                    if bytes.is_empty() { continue }
+                    if rule.frame.is_some() && rule.header.doh2 == self.doh2 {
+                        if !rule.matches_h2_frame(frame) || !rule.matches_h2(flow, tx, dir, self.doh2) { continue }
+                    } else if !rule.matches_frame_window(flow, dir == 1, bytes, offset) {
+                        continue
+                    }
                     let id = frame.tx.map(|n| n + 1);
-                    let index_id = frame.ids[rule.frame.unwrap() as usize] as usize;
+                    let index_id = frame.ids[section as usize] as usize;
                     if !rule.apply_indexed(flow, dir == 1, counts, id, Some(index_id)) { continue }
                     flow.alerted = true;
                     queue((rank, std::cmp::Reverse(id.unwrap_or(0)), dir, Source::Section(index)), counts);
@@ -1249,8 +1258,15 @@ impl State {
             let rule = &rules.rules[rank];
             let frame = match source {
                 Source::Transaction => None,
-                Source::Section(n) => Some(self.decoders[dir].pending[n].view(rule.frame.unwrap())),
-                Source::Stream => Some(preview.as_ref().unwrap().frame()),
+                Source::Section(n) => Some(self.decoders[dir].pending[n].view(rule.h2_section(self.doh2).unwrap())),
+                Source::Stream => {
+                    let mut frame = preview.as_ref().unwrap().frame();
+                    // An HTTP/2 stream opened before a DoH2 handoff
+                    // has no end update if the new parser did not
+                    // register stream frames.
+                    frame.complete &= self.stream_enabled();
+                    Some(frame)
+                }
             };
             if let Some(frame) = frame.filter(|f| f.tx.is_none() || !self.transactions.contains_key(&id)) {
                 output.application_frame(crate::frames::Event { flow, protocol, number, reverse: dir == 1,
@@ -1483,7 +1499,13 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     if !state.decoders[inspect].stopped && (replay.inline || packet.header[13] & 16 != 0) {
         let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
         if let Some(stream) = &mut flow.streams[inspect] {
-            stream.observe(protocol, replay, rules.rules);
+            // A peer ACK can arrive before the first delivery. The parser
+            // selects the stream frame using the protocol at delivery.
+            if state.decoders[inspect].next_frame.is_none() && !state.frames.stream[usize::from(state.doh2)] {
+                stream.take_frame();
+            } else {
+                stream.observe(protocol, replay, rules.rules);
+            }
             // A request can force DNS before the first server delivery.
             // This bypasses protocol detection on the peer, preserving
             // its prefix. Passive delivery runs on the other side's ACK.

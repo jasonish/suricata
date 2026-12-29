@@ -592,6 +592,7 @@ pub struct Rule {
     smtp_base64: bool,
     pub(crate) frame_rule: bool,
     frame_filter: Option<frame_options::Selector>,
+    related: frame_options::Related,
     pub dns_frame: bool,
     pub frame: Option<crate::http2::Section>,
     pub(crate) rank: usize,
@@ -824,7 +825,7 @@ impl Rule {
                 parsed.protocols.push(test);
             }
         }
-        let frame_filter = frame_options::bind(&mut parsed, &name, header, options, vars)?;
+        let (frame_filter, related) = frame_options::bind(&mut parsed, &name, header, options, vars)?;
         let mut events = app_events::resolve(&mut parsed, header, &name, options, vars, catalog.strict_events, analysis)?;
         let inferred_at = inference::infer(&mut parsed, &name, generic_ip, options)?
             .into_iter().chain(events.first).min();
@@ -838,7 +839,7 @@ impl Rule {
                 !body.ends_with('\\')) {
             return Err(content::invalid("detect-parse", r#"no terminating ";" found"#))
         }
-        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, packet_hook, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
+        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_filter, related, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, protocol_prefilter: false, stream_prefilter: false, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, packet_hook, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
         if flow_start { rule.conditions.push(Condition::FlowStart); }
         if let Some((_, reverse, _)) = phase { rule.conditions.push(Condition::Reverse(reverse)); }
         if rule.header.pkthdr && action == Action::Pass { rule.noalert = true; }
@@ -2824,6 +2825,9 @@ impl Rule {
         if analysis { rule.restore_payload(payload_positions); }
         // The reference prepends each metadata value to its key's list.
         for values in rule.metadata.values_mut() { values.reverse(); }
+        if rule.frame_rule && prefilter::pattern(&rule).is_some_and(|p| !p.negative) {
+            rule.related = frame_options::Related::default();
+        }
         Ok(rule)
     }
 
@@ -3200,6 +3204,9 @@ impl Rule {
 
     pub fn matches_smb_frame(&self, flow: &crate::flow::Flow, reverse: bool, kind: &str,
                              data: crate::smb::frames::Span<'_>, complete: bool, cursor: usize) -> bool {
+        if self.related_frame("smb") == Some(kind) {
+            return self.matches_frame_window(flow, reverse, data.head, cursor)
+        }
         self.smb_frame() == Some(kind) && self.matches_variables(flow) && self.header.flow_matches(flow, reverse) &&
             self.conditions.iter().all(|c| match c {
                 Condition::FrameSize(Buffer::Smb(field), size) => *field == kind &&
@@ -3476,6 +3483,11 @@ impl Rule {
     }
 
     pub(crate) fn http_message_frame(&self) -> Option<bool> {
+        match self.related.kind("http") {
+            Some("request") => return Some(false),
+            Some("response") => return Some(true),
+            _ => {}
+        }
         let mut side = None;
         for condition in &self.conditions {
             match condition {

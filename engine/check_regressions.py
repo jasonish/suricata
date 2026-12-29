@@ -952,6 +952,35 @@ outputs:
         yield f"frame-ip-family-{shared}", ["-k", "none", "--init-errors-fatal", "--no-random",
                                           "--set", "detect.mpm.frame.shared=" + shared]
 
+    # Only an already enabled frame can reach a scalar rule under a
+    # compatible header. A literal also needs its own parser's prefilter.
+    for label, path, log, selectors in [
+            ("http-upgrade", "http2-keywords2/input.pcap", True,
+             [("http", "http1.response"), ("http", "http1.stream"), ("http", "http2.hdr")]),
+            ("http-open", "http2-keywords2/input.pcap", False,
+             [("http", "http1.request"), ("http1", "http1.response"), ("http1", "http1.stream")]),
+            ("doh2", "dns-over-http2/dns_over_https.pcap", True,
+             [("dns", "dns.pdu"), ("dns", "doh2.hdr"), ("http2", "doh2.stream")]),
+            ("doh2-open", "dns-over-http2/dns_over_https.pcap", False,
+             [("http2", "http2.hdr"), ("http2", "http2.stream")]),
+            ("dns", "dns/dns-frames/input.pcap", True,
+             [("dns", "doh2.hdr"), ("doh2", "dns.pdu"), ("doh2", "dns.stream")]),
+            ("dcerpc", "dcerpc/dcerpc-dce-iface-02/input.pcap", True,
+             [("dcerpc", "smb.nbss.pdu"), ("dcerpc", "smb.stream")]),
+            ("smb", "smb-eicar-file/input.pcap", True,
+             [("dcerpc", "dcerpc.hdr"), ("dcerpc", "smb.nbss.hdr")])]:
+        shutil.copyfile(tests / path, root / "test.pcap")
+        config = FRAME_CONFIG if log else FRAME_CONFIG.replace("        - frame\n", "        - stats\n").replace(
+            "stats:\n  enabled: no", "stats:\n  enabled: yes")
+        (root / "test.yaml").write_text(config)
+        (root / "test.rules").write_text("".join(
+            f"alert {name} any any -> any any (frame:{selector}; {term} sid:{2*i+j};)\n"
+            for i, (name, selector) in enumerate(selectors)
+            for j, term in enumerate(("bsize:>1;", 'content:"|00|";'), 1)))
+        args = ["-k", "none", "--init-errors-fatal", "--no-random", "--set", "stream.midstream=true"]
+        yield f"frame-related-{label}", args
+        yield f"frame-related-{label}-inline", [*args, "--simulate-ips"]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

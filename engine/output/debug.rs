@@ -321,7 +321,7 @@ impl Writer {
             if item.packet.proto != crate::decode::Protocol::Gre { group.payload(item.packet.payload)?; }
         }
         let location = match item.dns {
-            Some((id, _)) if item.rule.dns_frame => Location::transaction(id + 1),
+            Some((id, _)) if item.rule.dns_pdu() => Location::transaction(id + 1),
             Some((id, _)) if item.rule.guess_dns_transaction() => Location::PacketTx(id),
             Some((id, _)) => Location::transaction(id),
             // A packet rule can name the parser transaction while

@@ -47,7 +47,7 @@ impl Side {
 
 struct Report<'a> {
     message: &'a Message,
-    data: &'a [u8],
+    data: std::borrow::Cow<'a, [u8]>,
     tx: usize,
     id: u64,
     offset: u64,
@@ -255,7 +255,7 @@ impl State {
                     let length = if message.complete {
                         message.length as u64 + if message.offset == 0 { side.base } else { 0 }
                     } else { 0u64.wrapping_sub(offset) };
-                    reports.push(Report { message, data: &[], offset, tx: id,
+                    reports.push(Report { message, data: std::borrow::Cow::Borrowed(&[]), offset, tx: id,
                         id: pending.serial + u64::from(batch.stream), start: None, log: true,
                         complete: false, length, preview: Vec::new() });
                 }
@@ -264,7 +264,13 @@ impl State {
             // The first HTP completion callback after CONNECT measures
             // from the start of the TCP stream. Later messages measure
             // from the preceding completion in this direction.
-            let declared = (message.complete || finished) && !(switched && !reverse);
+            // On a 101 handoff the request has a known end. The open
+            // response frame extends to the receive edge, including
+            // bytes after HTP stopped consuming the response.
+            let upgrade = switched && self.parser.get(id).is_some_and(|tx|
+                super::h2c(tx) || super::websocket_upgrade(tx));
+            let declared = if upgrade { !reverse && message.complete }
+                else { (message.complete || finished) && !(switched && !reverse) };
             let mut length = message.length;
             if declared && message.offset == 0 { length += side.base as usize; }
             if !declared { length = length.max(received.saturating_sub(offset) as usize); }
@@ -276,15 +282,21 @@ impl State {
             }
             let complete = declared && offset + length as u64 <= received;
             if !complete { oldest.get_or_insert(offset); }
-            let data = contiguous(message, stream_message, length);
+            let mut data = std::borrow::Cow::Borrowed(contiguous(message, stream_message, length));
+            if upgrade && reverse && length > message.length && message.gaps.is_empty() {
+                if let Some(stream) = flow.streams[dir].as_ref() {
+                    let tail = stream.pending();
+                    data.to_mut().extend_from_slice(&tail[..tail.len().min(length - message.length)]);
+                }
+            }
             let available = data.len();
             let progress = pending.progress;
             let updated = available > progress &&
                 (complete || self.inline || available - progress >= WINDOW as usize || closed && !declared);
             let log = batch.log && !pending.logged && (closed || complete || message.length >= WINDOW as usize);
             if updated || log {
-                let mut preview = preview(message, data, length, complete, left, ack, offset);
-                if length > message.length && ack > offset + message.length as u64 {
+                let mut preview = preview(message, &data, length, complete, left, ack, offset);
+                if !upgrade && length > message.length && ack > offset + message.length as u64 {
                     let extra = length.min((ack - offset) as usize) - message.length;
                     let start = message.offset + message.length;
                     if let Some(rest) = self.parser.stream_frame(reverse).filter(|s| s.gaps.is_empty())

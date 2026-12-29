@@ -1231,7 +1231,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         if let Some((id, message)) = dns {
             event["app_proto"] = json!(message.kind.name());
             event["tx_id"] = json!(id);
-            if rule.dns_frame {
+            if rule.dns_pdu() {
                 event["tx_id"] = json!(id + 1);
                 event["frame"] = message.metadata(tracked, id);
                 if let Some(log) = &message.next_log { event[message.kind.name()] = log.clone(); }
@@ -2491,6 +2491,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if let Some(rule) = rule {
             if matches!(protocol, "ldap" | "imap" | "http" | "nfs" | "ftp" | "smtp") &&
                     (flow.detection.failed_request() || flow.detection.failed_response() ||
+                     protocol == "http" && flow.protocol_switching ||
                      protocol == "smtp" && flow.detection.smtp_mismatch()) {
                 flow.detection.metadata(&mut event);
             }
@@ -3264,7 +3265,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if !self.alerts { return Ok(()) }
         let mut event = self.application_event(flow, msg.kind.name(), None, Some(rule), reverse);
         self.community(&mut event, flow);
-        if rule.dns_frame {
+        if rule.dns_pdu() {
             self.log_payload(&mut event, &[], Some((flow, reverse)));
             self.timeout_cursor(flow, &mut event);
             event["timestamp"] = json!(flow.timeout_timestamp());
@@ -3429,7 +3430,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 None => json!({"action":action}),
             };
         }
-        let stream = tracked.filter(|_| p.proto == Protocol::Tcp && rule.dns_frame);
+        let stream = tracked.filter(|_| p.proto == Protocol::Tcp && rule.dns_pdu());
         self.log_payload(&mut event, p.payload, stream);
         if let Some((hook, policy)) = pre_flow {
             event["alert"]["engine"] = json!("fw");

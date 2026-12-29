@@ -611,7 +611,7 @@ impl State {
                 if let Some(view) = stream.as_ref().filter(|v| v.matched(rank)) {
                     view.alert(flow, number, rule, counts, output)?;
                 }
-                let Some(kind) = rule.dcerpc_frame() else { continue };
+                let Some(kind) = rule.dcerpc_frame().or_else(|| rule.related_frame("dcerpc")) else { continue };
                 for captured in &self.frames[dir] {
                     let Some(frame) = captured.views(self.enabled).find(|f| f.kind == kind) else { continue };
                     if rule.matches_dcerpc_frame(flow, reverse, frame.bytes) &&

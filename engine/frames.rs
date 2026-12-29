@@ -129,7 +129,10 @@ pub(crate) fn emit_stream(flow: &mut Flow, dir: usize, end: End,
         End::Timeout | End::Encrypted | End::Partial | End::LastPartial => None,
     };
     if capture.implicit() || protocol == "ldap" || capture.inspect && matches!(protocol, "http2" | "doh2" | "rfb") {
-        if let Some(view) = capture.inspect_window(flow, dir, protocol, Some(end), None, rules.iter().enumerate()) {
+        if let Some(mut view) = capture.inspect_window(flow, dir, protocol, Some(end), None, rules.iter().enumerate()) {
+            if protocol == "doh2" && flow.http2.as_ref().is_some_and(|h| !h.stream_enabled()) {
+                view.complete = false;
+            }
             view.deliver(flow, number, rules, counts, output)?;
         }
         return Ok(())

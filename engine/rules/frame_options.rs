@@ -8,12 +8,66 @@ pub(crate) struct Selector {
     pub kind: &'static str,
 }
 
+// Frame admission and frame inspection use different protocol checks.
+// A positive pattern is nominated only by its registered parser. Rules
+// without one may inspect a compatible flow's already enabled frame at
+// the same numeric type. They must never enable those extra frames.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Related {
+    protocols: u8,
+    index: u8,
+}
+
+impl Related {
+    const HTTP1: u8 = 1;
+    const HTTP2: u8 = 2;
+    const DOH2: u8 = 4;
+    const DNS: u8 = 8;
+    const DCERPC: u8 = 16;
+    const SMB: u8 = 32;
+
+    fn bit(protocol: &str) -> u8 {
+        match protocol {
+            "http" => Self::HTTP1,
+            "http2" => Self::HTTP2,
+            "doh2" => Self::DOH2,
+            "dns" => Self::DNS,
+            "dcerpc" => Self::DCERPC,
+            "smb" => Self::SMB,
+            _ => 0,
+        }
+    }
+
+    fn new(header: &str, app: &str, kind: &str) -> Self {
+        let protocols = match header {
+            "http" => Self::HTTP1 | Self::HTTP2,
+            "http2" => Self::HTTP2 | Self::DOH2,
+            "dns" => Self::DNS | Self::DOH2,
+            "doh2" => Self::DNS | Self::HTTP2 | Self::DOH2,
+            "dcerpc" => Self::DCERPC | Self::SMB,
+            _ => return Self::default(),
+        };
+        // These catalogs follow the parser enum order after the common
+        // stream slot. Generic http.stream has no parser of its own.
+        let key = if app == "http1" { "http" } else { app };
+        let primary = if app == "http" { 0 } else { Self::bit(key) };
+        let Some(index) = crate::inventory::frame_types(key).iter().position(|&s| s == kind)
+            else { return Self::default() };
+        Self { protocols: protocols & !primary, index: index as u8 }
+    }
+
+    pub(super) fn kind(self, protocol: &str) -> Option<&'static str> {
+        if self.protocols == 0 || self.protocols & Self::bit(protocol) == 0 { return None }
+        crate::inventory::frame_types(protocol).get(usize::from(self.index)).copied()
+    }
+}
+
 pub(super) fn bind(parsed: &mut Header, name: &str, header: &str, options: &str,
-                   vars: &BTreeMap<String, String>) -> Result<Option<Selector>> {
+                   vars: &BTreeMap<String, String>) -> Result<(Option<Selector>, Related)> {
     let Some(value) = rule_options(options).find_map(|option| {
         let (keyword, arg) = option.split_once(':')?;
         keyword.trim().eq_ignore_ascii_case("frame").then_some(arg.trim())
-    }) else { return Ok(None) };
+    }) else { return Ok((None, Related::default())) };
     // An application can be known through a carrier even if its own
     // parser is disabled. A named frame requires a registered parser on
     // a transport available to this rule. The built-in TCP stream exists
@@ -25,9 +79,9 @@ pub(super) fn bind(parsed: &mut Header, name: &str, header: &str, options: &str,
     ensure!(qualified.is_some() || !(transport || ip), "frame requires an application protocol");
     let (app, kind) = qualified.unwrap_or((name, value));
     let key = if app == "http1" { "http" } else { app };
-    let Some(protocol) = crate::inventory::frame_protocol(key) else { return Ok(None) };
+    let Some(protocol) = crate::inventory::frame_protocol(key) else { return Ok((None, Related::default())) };
     let Some(&kind) = crate::inventory::frame_types(key).iter().find(|&&s| s == kind)
-        else { return Ok(None) };
+        else { return Ok((None, Related::default())) };
     ensure!(!matches!(name, "icmp" | "icmpv4" | "icmpv6" | "igmp" | "sctp" | "tcp-pkt"),
         "frame requires TCP or UDP");
     if !ip && !transport && app != name && !matches!((name, app),
@@ -47,8 +101,9 @@ pub(super) fn bind(parsed: &mut Header, name: &str, header: &str, options: &str,
     ensure!(available, "unknown frame '{kind}' for protocol '{app}'");
     let (_, endpoints) = header.trim_start().split_once(char::is_whitespace).context("missing endpoints")?;
     let family = parsed.ipv6;
-    let selector = if kind == "stream" && !matches!(protocol, "tls" | "smtp" | "http") {
-        if !transport && !ip && name != app { return Ok(None) }
+    let wire = parsed.proto;
+    let compatible = !ip && !transport && name != app;
+    let selector = if kind == "stream" && !matches!(app, "tls" | "smtp" | "http1") {
         *parsed = Header::parse(&format!("tcp {endpoints}"), vars)?;
         Some(Selector { protocol, kind })
     } else if protocol == "ldap" && kind == "pdu" {
@@ -57,10 +112,10 @@ pub(super) fn bind(parsed: &mut Header, name: &str, header: &str, options: &str,
     } else {
         // A qualified IP selector supplies the normal application
         // header. Keep explicit transport and address family constraints.
-        if ip || (transport && matches!(protocol, "smtp" | "ssh" | "dcerpc" | "enip" |
+        if ip || compatible || (transport && matches!(protocol, "smtp" | "ssh" | "dcerpc" | "enip" |
                 "sip" | "rfb" | "mqtt" | "http2" | "doh2" | "nfs")) {
             let mut selected = Header::parse(&format!("{app} {endpoints}"), vars)?;
-            if transport { selected.proto = parsed.proto; }
+            if transport || compatible { selected.proto = wire; }
             *parsed = selected;
         } else if name == "tcp-stream" {
             *parsed = Header::parse(&format!("tcp {endpoints}"), vars)?;
@@ -68,7 +123,8 @@ pub(super) fn bind(parsed: &mut Header, name: &str, header: &str, options: &str,
         None
     };
     parsed.ipv6 = family;
-    Ok(selector)
+    let rule_app = if ip || transport { app } else { name };
+    Ok((selector, Related::new(rule_app, app, kind)))
 }
 
 impl Buffer {
@@ -84,7 +140,27 @@ impl Buffer {
 }
 
 impl Rule {
+    pub(crate) fn related_frame(&self, protocol: &str) -> Option<&'static str> {
+        self.related.kind(protocol)
+    }
+
+    pub(crate) fn dns_pdu(&self) -> bool {
+        self.dns_frame || self.related.kind("dns") == Some("pdu")
+    }
+
+    pub(crate) fn h2_section(&self, doh2: bool) -> Option<crate::http2::Section> {
+        use crate::http2::Section;
+        if self.header.doh2 == doh2 && self.frame.is_some() { return self.frame }
+        match self.related.kind(if doh2 { "doh2" } else { "http2" })? {
+            "hdr" => Some(Section::Header),
+            "data" => Some(Section::Data),
+            "pdu" => Some(Section::Pdu),
+            _ => None,
+        }
+    }
+
     pub(crate) fn inspects_frame(&self, protocol: &str, kind: &str) -> bool {
+        if self.related.kind(protocol) == Some(kind) { return true }
         if protocol == "smtp" { return self.smtp_frame == Some(kind) }
         if protocol == "tls" { return self.tls_frame == Some(kind) }
         if protocol == "http" { return kind == "stream" && self.http_stream_buffer() }
@@ -120,6 +196,8 @@ impl Rule {
                 Condition::Content(content) => (!content.start || offset == 0) &&
                     content.matches_at(data, offset, &mut values),
                 Condition::FrameSize(_, size) => size.matches(offset as u64 + data.len() as u64),
+                Condition::BufferSize(crate::http::Buffer::Frame(_), size, ..) =>
+                    size.matches(offset as u64 + data.len() as u64),
                 Condition::BufferSize(crate::http::Buffer::Message(_) | crate::http::Buffer::Stream, size, transforms, _) =>
                     size.matches(transforms.apply_with_values(data, &values).len() as u64),
                 Condition::Reverse(side) => *side == reverse,

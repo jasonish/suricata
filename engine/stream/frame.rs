@@ -176,8 +176,8 @@ impl Stream {
         if self.capture.is_some() { return }
         let log = replay.log_frames;
         if !log && !self.budget.stream_frames.get() { return }
-        let inspect = rules.iter().any(|r| r.stream_frame().is_some_and(|app|
-            app == protocol || (log && protocol == "http2" && app == "doh2")));
+        let inspect = rules.iter().any(|r| r.stream_frame() == Some(protocol) || log &&
+            (r.inspects_frame(protocol, "stream") || protocol == "http2" && r.inspects_frame("doh2", "stream")));
         if !log && !inspect { return }
         let limit = if inspect { self.limit } else { 4096 };
         self.capture = Some(Box::new(Capture { protocol, log, inspect, inline: replay.inline, updated: false, offered: 0,
