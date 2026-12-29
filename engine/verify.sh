@@ -136,6 +136,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_output_modules.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_alert_debug.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_alert_syslog.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_eve_transport.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_decisions.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_threshold.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_threshold_config.py "$reference/src/suricata" target/debug/suricata

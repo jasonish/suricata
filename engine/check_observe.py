@@ -13,9 +13,11 @@ def check(program, lib, root, config="engine/suricata.yaml"):
     args = [program, "-l", out, "-c", config, "-S", rules, "-k", "none",
             "--plugin", root / "capture.so", "--capture-plugin", "ci-capture",
             "--plugin", root / "loggers.so", "--plugin", lib / "libsuricata_rust_plugin.so"]
-    for name, extra in (("regular", []), ("module", ["--plugin", root / "example.so",
-                                    "--set", "logging.outputs.0.console.enabled=no",
-                                    "--set", "outputs.1.eve-log.filetype=example"])):
+    module = ["--plugin", root / "example.so", "--set", "logging.outputs.0.console.enabled=no"]
+    for name, extra in (("regular", []),
+                        ("module", [*module, "--set", "outputs.1.eve-log.filetype=example",
+                                    "--set", "outputs.1.eve-log.type=invalid"]),
+                        ("legacy", [*module, "--set", "outputs.1.eve-log.type=example"])):
         result = subprocess.run([*args, *extra], text=True, capture_output=True, timeout=15)
         (out / f"{name}.log").write_text(result.stderr)
         assert result.returncode == 0, result.stderr

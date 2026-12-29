@@ -19,19 +19,25 @@ pub struct OutputPlugins {
 
 impl OutputPlugins {
     pub fn open(modules: &[Module], config: &std::collections::BTreeMap<String, String>) -> anyhow::Result<Self> {
-        use anyhow::Context;
+        use crate::control::Target;
         let loggers = Loggers::open(modules)?;
         let mut destinations = std::collections::BTreeMap::new();
         if !modules.is_empty() {
-            for (key, name) in config {
-                let Some(prefix) = key.strip_suffix(".filetype") else { continue };
-                if !prefix.starts_with("outputs.") || !prefix.ends_with(".eve-log") || crate::control::Target::builtin(name) ||
-                        matches!(config.get(&format!("{prefix}.enabled")).map(String::as_str), Some("false" | "no" | "0")) {
+            for (key, kind) in config {
+                if kind != "eve-log" || !key.strip_prefix("outputs.").is_some_and(|s| s.parse::<usize>().is_ok()) {
                     continue
                 }
-                let destination = modules.iter().find_map(|module| module.open(name))
-                    .context("plugin rejected EVE filetype")?;
-                destinations.insert(prefix.to_string(), destination);
+                let prefix = format!("{key}.eve-log");
+                let get = |name: &str| config.get(&format!("{prefix}.{name}")).map(String::as_str);
+                let name = Target::eve_type(get);
+                if Target::builtin(name) || name == "redis" || matches!(get("enabled"), Some("false" | "no" | "0")) {
+                    continue
+                }
+                // Report an unrecognized name in output order, after
+                // any earlier destination has initialized.
+                if let Some(destination) = modules.iter().find_map(|module| module.open(name)) {
+                    destinations.insert(prefix, destination);
+                }
             }
         }
         Ok(Self { loggers, destinations })

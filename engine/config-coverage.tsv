@@ -343,9 +343,12 @@ outputs.#.eve-log.community-id	wired	eve.rs,config/outputs.rs	check_protocol_eve
 outputs.#.eve-log.community-id-seed	wired	eve.rs,config/outputs.rs	check_protocol_events.py,check_logging_environment.py,check_eve_identity.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.ethernet	wired	flow/macs.rs,flow.rs,workers.rs	check_mac_history.py	Per-flow Ethernet address history and storage
+outputs.#.eve-log.facility	wired	output/syslog.rs	check_eve_transport.py	Unix EVE syslog facility and invalid value fallback
 outputs.#.eve-log.filename	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
-outputs.#.eve-log.filetype	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
+outputs.#.eve-log.filetype	wired	output.rs,observe.rs,control/log.rs,output/syslog.rs	check_eve_transport.py,check_observe.py,check_log_sockets.py	File, Unix socket, syslog, nullsink and plugin destinations
+outputs.#.eve-log.identity	wired	output/syslog.rs	check_eve_transport.py	Local syslog message identity and executable default
 outputs.#.eve-log.ipv6-compress	wired	eve.rs,output.rs	check_eve_identity.py,check_eve_addresses.py	Select IPv6 rendering on a per-writer basis
+outputs.#.eve-log.level	wired	output/syslog.rs	check_eve_transport.py	EVE syslog severity with a zero default
 outputs.#.eve-log.metadata	wired	eve.rs,config/outputs.rs	check_eve_identity.py,check_regressions.py	Per-writer flow and packet variables, independent of alert settings and the explicit metadata logger
 outputs.#.eve-log.pcap-file	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.prefix	wired	output.rs,eve.rs	check_eve_identity.py	Full line prefix including statistics, per destination
@@ -353,6 +356,7 @@ outputs.#.eve-log.sensor-id	wired	output.rs,eve.rs,eve/transport.rs,eve/dns_log.
 outputs.#.eve-log.sensor-name	wired	output.rs,eve.rs	check_eve_identity.py	Legacy per-writer host and deprecation diagnostic
 outputs.#.eve-log.suricata-version	wired	eve.rs,eve/dns_log.rs	check_eve_identity.py	Version in EVE packet and flow headers
 outputs.#.eve-log.threaded	wired	output.rs,control/log.rs	check_log_sockets.py,check_log_rotation.py	Per-thread EVE files and socket type validation
+outputs.#.eve-log.type	wired	output.rs,observe.rs,control/log.rs	check_eve_transport.py,check_observe.py	Legacy destination selector when filetype is absent
 outputs.#.eve-log.types.#	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.types.#.alert.tagged-packets	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity
 outputs.#.eve-log.types.#.anomaly.enabled	wired	eve.rs	check_protocol_events.py,check_logging_environment.py	EVE sink, event selection, metadata and identity

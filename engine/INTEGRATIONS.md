@@ -50,8 +50,10 @@ No exceptions or long jumps may cross the boundary.
 ## Loading modules
 
 List absolute paths to trusted libraries in YAML under `plugins`. Repeated
-`--plugin PATH` arguments append to this list. For each nonregular EVE
-filetype the first module accepting the name owns that destination. One
+`--plugin PATH` arguments append to this list. For EVE destinations, filetype takes
+precedence over the legacy type key. Built-in names and redis are
+reserved. For other names the first module accepting the name owns
+that destination. One
 library can supply multiple independent contexts. The integration check
 exercises three destinations across two libraries.
 

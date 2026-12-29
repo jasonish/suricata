@@ -94,6 +94,17 @@ match this control except for a timeout more than a year after the last
 packet of that flow. The stock and fixed regression checks keep their
 own comparisons. See `test_protocol_packets.py` for counterexamples.
 
+### EVE destinations
+
+On Linux, check_eve_transport.py compares file selection, nullsink,
+disabled loggers, option precedence and startup errors. Syslog requires
+bubblewrap with private network, PID and mount namespaces. The check
+installs its own /dev/log and compares priority, identity, prefix and
+JSON for each message. If isolation is unavailable it skips the syslog
+portion. The C reference exited with signal 11 with threaded EVE syslog.
+Only the native binary runs that configuration, checked against its own
+unthreaded output under single and AutoFP.
+
 ## Fixed regression cases
 
 `engine/verify.sh --compare` first replays the 92 cases in

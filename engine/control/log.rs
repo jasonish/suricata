@@ -75,8 +75,15 @@ pub struct Target<'a> {
 }
 
 impl Target<'_> {
+    // The legacy type key selects an EVE destination. The generic
+    // file opener only reads filetype when choosing socket transport.
+    pub fn eve_type<'a>(get: impl Fn(&str) -> Option<&'a str>) -> &'a str {
+        get("filetype").or_else(|| get("type")).unwrap_or("regular")
+    }
+
     pub fn builtin(name: &str) -> bool {
-        matches!(name, "regular" | "file" | "unix_stream" | "unix_dgram")
+        matches!(name, "regular" | "file" | "unix_stream" | "unix_dgram") ||
+            cfg!(unix) && matches!(name, "syslog" | "nullsink")
     }
 
     fn report<'a>(self, path: &Path, get: impl Fn(&str) -> Option<&'a str>) -> Result<()> {
@@ -94,6 +101,8 @@ impl Target<'_> {
 pub enum Log {
     #[cfg(unix)]
     Socket(socket::Socket),
+    #[cfg(unix)]
+    Writer(Box<dyn Write + Send>),
     Local(Regular),
     Shared(Arc<std::sync::Mutex<Regular>>),
 }
@@ -131,6 +140,8 @@ impl Log {
         match self {
             #[cfg(unix)]
             Self::Socket(socket) => f(socket),
+            #[cfg(unix)]
+            Self::Writer(writer) => f(writer.as_mut()),
             Self::Local(file) => f(file),
             Self::Shared(file) => {
                 let mut file = file.lock().map_err(|_| io::Error::other("log writer failed"))?;

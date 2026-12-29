@@ -2580,6 +2580,17 @@ script stack. For embedded callers, logging::ModuleFilter::scope applies
 an include/exclude set to the calling thread. Local syslog datagrams use
 the system log socket and are best effort.
 
+EVE selects filetype before the legacy type setting. On Unix, syslog
+delivers one JSON record per local message, including any prefix and
+omitting the trailing newline. Set facility, identity and level on the
+EVE instance. The default facility is local0. A missing or unknown
+level gives EVE severity 0, so configure it explicitly. Each instance
+owns its own socket and identity. An unavailable service does not stop
+packet processing. The nullsink destination discards its records and
+leaves sibling outputs active. Use filetype to select unix_stream or
+unix_dgram. The old type key alone leaves these on a regular file.
+Redis output is unavailable in this build.
+
 The deprecated outputs.syslog alert destination has its own identity,
 facility and level. Unix builds support local datagram and stream sockets.
 The Linux comparison uses a private /dev/log under bubblewrap. Other

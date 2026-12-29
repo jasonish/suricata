@@ -376,7 +376,6 @@ impl<'a> Outputs<'a> {
                 "alert-debug" => "alert-debug.log",
                 _ => continue,
             };
-            let builtin = get("filetype").is_none_or(crate::control::Target::builtin);
             let path = dir.join(get("filename").unwrap_or(name));
             if matches!(kind.as_str(), "fast" | "alert-debug") {
                 let file = Log::open(path.clone(), input.clone(), signals, get, &heartbeat, target)
@@ -393,6 +392,14 @@ impl<'a> Outputs<'a> {
             if get("sensor-name").is_some() {
                 crate::config::diagnostic(config, "Warning: output-json: Found deprecated eve-log setting \"sensor-name\". Please set sensor-name globally.")?;
             }
+            let mode = crate::control::Target::eve_type(get);
+            let builtin = crate::control::Target::builtin(mode);
+            if mode == "redis" {
+                return crate::config::fatal(config, "output-json", "redis JSON output option is not compiled")
+            }
+            if !builtin && !destinations.contains_key(prefix.as_str()) {
+                return crate::config::fatal(config, "output-json", &format!("Invalid JSON output option: {mode}"))
+            }
             if get("ipv6-compress").and_then(crate::config::boolean) == Some(true) {
                 crate::config::diagnostic(config, "Config: output-json: Will compress IPv6 addresses in EVE output per RFC 5952")?;
             }
@@ -405,11 +412,19 @@ impl<'a> Outputs<'a> {
             }
             // EVE opens its destination before initializing the individual
             // event types, even when a type subsequently rejects a setting.
-            let file = if builtin {
-                threaded_files |= threaded;
-                Some(crate::control::EveLog::open(path.clone(), input.clone(), signals, threaded, get, &heartbeat, target)
-                    .with_context(|| path.display().to_string())?)
-            } else { None };
+            let file = match mode {
+                #[cfg(unix)]
+                "syslog" => Some(crate::control::EveLog::Regular(Log::Writer(
+                    Box::new(syslog::Writer::eve(config, get)?)))),
+                #[cfg(unix)]
+                "nullsink" => Some(crate::control::EveLog::Regular(Log::Writer(Box::new(io::sink())))),
+                _ if builtin => {
+                    threaded_files |= threaded;
+                    Some(crate::control::EveLog::open(path.clone(), input.clone(), signals, threaded, get, &heartbeat, target)
+                        .with_context(|| path.display().to_string())?)
+                }
+                _ => None,
+            };
             {
                 if let Some((_, value, error)) = invalid_sensor.filter(|(i, _, _)| *i == index) {
                     error.report(config)?;

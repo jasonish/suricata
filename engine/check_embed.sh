@@ -73,7 +73,7 @@ for host in "$out/simple" "$out/cplusplus" "$lib/suricata"; do
         echo "Plugin initialization should have failed" >&2
         exit 1
     fi
-    grep -q 'plugin rejected EVE filetype' "$out/error"
+    grep -Fq 'Invalid JSON output option: unknown' "$out/error"
 done
 cc -std=c11 -Wall -Wextra -Werror -Iengine -shared -fPIC \
     examples/plugins/ci-capture/rust-engine.c -o "$out/capture.so"
