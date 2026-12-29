@@ -160,6 +160,43 @@ def check_snmp(reference, rust, root, totals):
     return len(options) * 2
 
 
+def check_shared_udp(reference, rust, root, totals):
+    # A configured port can have multiple parsers. Exercise source
+    # and destination registrations, including detection-only probes.
+    (root / "check.yaml").write_text(CONFIG.replace("types: [", "types: [snmp,ntp,"))
+    cases = ("ntp-keywords", "snmp-v2c-get", "snmp-trap-oid", "snmp-pdu-type")
+    probes = ("ntp", "snmp", "dns", "tftp", "ldap", "krb5", "enip", "ike")
+    modes = ("yes", "detection-only")
+    pairs = records = 0
+    for case, app, port, mode in product(cases, probes, ("dp", "sp"), modes):
+        args = arguments(app, "udp", {"enabled": mode, port: "[123,161,162]"}, "no", False)
+        name = f"shared-{case}-{app}-{port}-{mode}"
+        counts, _ = compare_replay(reference, rust, root, name, args, case)
+        totals.update(counts)
+        records += sum(counts.values())
+        pairs += 1
+
+    # Both probes now use the same nonstandard destination port. The
+    # other packets in each fixture remain controls. Some payloads match
+    # multiple probes, so compare the selected protocol on every flow.
+    senders = ("ntp", "enip", "nfs", "tftp", "ldap", "dns", "llmnr", "sip")
+    for sender in senders:
+        fixture(root / "input.pcap", sender, "udp", "fin", False)
+        for app, mode, inline in product((*senders, "snmp", "mdns", "ike", "krb5", "quic"), modes, (False, True)):
+            if app == sender:
+                continue
+            args = arguments(sender, "udp", {"dp": "19001"}, "no", inline)
+            args += ["--set", f"app-layer.protocols.{app}.enabled={mode}",
+                     "--set", f"app-layer.protocols.{app}.detection-ports.dp=19001"]
+            name = f"shared-{sender}-{app}-{mode}-{inline}"
+            counts, _ = compare_replay(reference, rust, root, name, args)
+            totals.update(counts)
+            records += sum(counts.values())
+            pairs += 1
+    assert (pairs, records) == (512, 5237), (pairs, records)
+    return pairs
+
+
 def check_prefixes(reference, rust, root, totals):
     # A successful port-independent IMAP probe must fit in the first
     # 17 bytes. A complete MQTT PINGREQ has no pending reply at EOF.
@@ -193,6 +230,7 @@ def check(reference, rust):
         (root / "test.yaml").write_text("{}\n")
         (root / "test.rules").touch()
         pairs += check_snmp(reference, rust, root, totals)
+        pairs += check_shared_udp(reference, rust, root, totals)
         pairs += check_prefixes(reference, rust, root, totals)
         for app in DEFAULTS:
             for transport in TRANSPORTS.get(app, ("tcp", "udp")):

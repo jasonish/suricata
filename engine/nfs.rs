@@ -1600,6 +1600,19 @@ impl State {
     }
 }
 
+// The UDP probe accepts NFSv2/v3 calls and successful RPC replies.
+// Do not create transaction or frame state for other protocols sharing
+// the configured port.
+pub(crate) fn probe_udp(data: &[u8], reverse: bool) -> bool {
+    if reverse {
+        data.len() >= 32 && parse_rpc_udp_reply(data).is_ok_and(|(_, r)|
+            r.hdr.msgtype == 1 && r.reply_state == 0 && r.accept_state == 0)
+    } else {
+        data.len() >= 48 && parse_rpc_udp_request(data).is_ok_and(|(_, r)|
+            r.hdr.msgtype == 0 && matches!(r.progver, 2 | 3) && r.program == 100003)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: Wire<'_>, settings: Settings,
               replay: &Replay, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<bool> {

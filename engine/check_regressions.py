@@ -74,6 +74,12 @@ def fixtures(root, sv):
         (root / "test.rules").write_text(udp_rules(app, "dsize:>0; "))
         (root / "test.yaml").write_text(config.replace("        - alert", f"        - alert\n        - {app}"))
         yield name, ["-k", "none"]
+        # A registration on the same UDP port cannot consume a
+        # datagram that belongs to a different protocol.
+        if name == "ntp-late-reply":
+            yield "ntp-shared-port", ["-k", "none", "--set", "app-layer.protocols.dns.detection-ports.dp=123"]
+        if name == "sip-parser":
+            yield "sip-shared-port", ["-k", "none", "--set", "app-layer.protocols.ntp.detection-ports.dp=5060"]
 
 
 def canonical(value):

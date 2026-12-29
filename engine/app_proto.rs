@@ -6,6 +6,7 @@ use anyhow::{bail, ensure, Result};
 use serde_json::json;
 
 pub(crate) mod patterns;
+pub(crate) mod udp;
 #[cfg(test)]
 mod sessions;
 

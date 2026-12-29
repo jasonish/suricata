@@ -39,22 +39,27 @@ impl Registration {
         })
     }
 
-    // Keep an established protocol in both directions. Pattern matches
-    // have priority over port probes on a new flow.
-    pub fn select(&self, flow: &Flow, data: &[u8], probe: bool) -> Option<(Protocol, bool)> {
-        let proto = if let Some(proto) = flow.datagram { proto }
-            else if self.dht.enabled() && data.starts_with(b"d1:ad2:id20:") { Protocol::Dht }
-            else if !probe { return None }
-            else if self.ntp.accepts(flow) { Protocol::Ntp }
-            else if self.snmp.accepts(flow) { Protocol::Snmp }
-            else { return None };
-        let parse = match proto {
+    pub(crate) fn dht(&self, data: &[u8]) -> bool {
+        self.dht.enabled() && data.starts_with(b"d1:ad2:id20:")
+    }
+
+    pub(crate) fn parse(&self, proto: Protocol) -> bool {
+        match proto {
             Protocol::Ntp => self.ntp.parse,
             Protocol::Snmp => self.snmp.parse,
             Protocol::Dht => self.dht == ParserMode::Parse,
-        };
-        Some((proto, parse))
+        }
     }
+}
+
+// Protocol detection needs the version and envelope shape. Decoding
+// the PDU belongs to the parser and can fail after identification.
+pub(crate) fn probe_snmp(data: &[u8]) -> bool {
+    use der_parser::{ber::BerObjectContent, der::parse_der_sequence};
+    let Ok((_, envelope)) = parse_der_sequence(data) else { return false };
+    let BerObjectContent::Sequence(fields) = envelope.content else { return false };
+    matches!(fields.as_slice(), [version, _, _] if matches!(version.as_u32(), Ok(0 | 1))) ||
+        matches!(fields.as_slice(), [version, _, _, _] if version.as_u32() == Ok(3))
 }
 
 const TRAPS: [&str; 7] = ["coldstart", "warmstart", "linkdown", "linkup",
