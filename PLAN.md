@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases and the full comparison at 7088f26a8f. At 3c37e69b26 Rust passed 3,375 stock SV cases with 96 skips. Of 166 strict event differences, 57 remained after projection and 19 matched a repeated C outcome. The systemd swap, AF_XDP and NFQUEUE delivery passed in isolated guests. At 82e3e34c7e a clean archive passed all 5,263 tests. The 65 fixed cases and the systemd swap passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for outstanding gaps. |
+| Last result | At a280f42989 a clean archive passed 5,264 Cargo tests. Both engines passed 3,073 paired SV cases, including the 11 offline LIBNET cases. The Rust stock run passed 3,375 with 96 skips. Of 155 strict event differences, 57 remained after projection and 20 matched a C repeat. The systemd swap passed. AF_XDP and NFQUEUE delivery passed in isolated guests at 3c37e69b26. All 65 fixed cases passed at 02901030e5. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for outstanding gaps. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,20 @@ complete comparison used `~/scratch/p3523.qOxJHc/s/r/target/compare.oxKHKw3X/`.
 See `target/paired3523.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · Continued replay and PCAP output errors
+
+- 027cfe4e30 checks the first clock after a directory wait. The strict
+  service test at a280f42989 matched the normal swap. A separate clock
+  jump matched the rollback C time and differed from the first C time.
+- a280f42989 keeps inspection running through plain and compressed
+  PCAP open errors and resumes on later packets. 02901030e5 checks
+  invalid PCAP settings, numeric logger order, capture filter failures
+  and zero limits. The six commented PCAP settings now have entries
+  in engine/config-coverage.tsv. Keep the protected collision suffixes.
+- All 65 fixed cases and 5,264 Cargo tests passed at 02901030e5.
+  All three newly differing stock cases at a280f42989 matched a
+  repeated C outcome. Keep tracking losses inside differing cases too.
 
 ### 2026-12-29 · Keep transaction policies and check replay clocks
 

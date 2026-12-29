@@ -7591,3 +7591,84 @@ at 4419875ec. No comparison used ASAN.
   large clock jump remained different at 82e3e34c7e. In the guest
   Rust published a shutdown record for a flow that the C manager
   expired while processing the last file. See target/vm3614a.log.
+
+### Continued replay and PCAP output errors · 2026-12-29
+
+The C release at 1699232e2e, SV 4419875ec and the same Linux host are
+described in [COMPATIBILITY.md](COMPATIBILITY.md). ASAN remains separate.
+
+- 027cfe4e30 samples the first packet after an idle wait in a PCAP
+  directory. Earlier single-mode replay could skip a whole due scan.
+  At 82e3e34c7e combining four clock updates into two files left 87
+  published timeouts when the paced comparison required 124. The new
+  build matched all 201 flow records and every timeout clock from the
+  separately paced C files. Both modes still matched the original seven
+  files. See target/dirP3616-flow_maintenance.log.
+- The 1,000-second jump passed in the isolated systemd guest with the
+  optimized CLI at 027cfe4e30 and companions from 82e3e34c7e. The normal
+  installed swap passed from a280f42989, including active PID, two rule
+  generations, four control responses, 24 packets, 704 bytes, 16 alerts
+  and all 18 EVE records per stage. For the separate timing diagnostic
+  all three stages expired the same flow. The initial C stage used
+  second 1105 while Rust and rollback used 1107. Keep this strict
+  failure. See target/vm3616a.log, vm3620.log and vm3621.log.
+- At 82e3e34c7e the stock survey.mcmud7ym passed 3,375 and skipped 96.
+  Across 1,263,910 C and 1,263,909 Rust records, 155 cases differed and
+  55 remained after projection. Of these, 18 matched a C repeat. The
+  one newly differing case since 3c37e69b26 was pcap-log-lz4-write.
+  Its one error had a different worker name. C repeated that worker
+  assignment as well as others. DNP3 and NFS flow reasons matched again
+  without a parser change. See target/changes3615.json and pooled3615.json.
+- a280f42989 preserves inspection when a plain PCAP open fails. The
+  previous binary exited with status 1. It also left LZ4 disabled after
+  permissions were restored, with zero writes on 24 packets. Both
+  writers now retry the original name. Under four-way AutoFP both
+  builds attributed all eight open errors to the flow's actual owner.
+  On two three-file sequences, a read-only directory went missing and
+  was then restored. Both builds inspected 24 packets, logged 12 alerts
+  and wrote the final eight packets byte for byte. Plain output logged
+  one error and LZ4 logged both distinct errors. The profile counts one
+  initial selection and a lock for each shared worker at startup, even
+  if idle. A Rust unit test covers a different file taking the selected
+  name before a retry. See target/cap3619-*.log.
+- At a280f42989 a clean archive built all four release programs with
+  bare Cargo. All 5,264 tests passed, including 4,478 engine tests.
+  There were 469 local build inputs, 190,912 Rust lines, 241 C and
+  header lines and 57 C test lines. The installed CLI, static and shared
+  clients, C++ clients, plugins and embedded tenant reload and rollback
+  passed. See target/{clean,release,embed}3620.log. The paired runs at
+  425496d7f8 and a280f42989 passed all 3,073 SV cases per build. The
+  transaction comparison at 3c37e69b26 stopped at mqtt311-pub-qos1.
+  The run from 425496d7f8 passed it, including all 176 MQTT policies
+  with 872 EVE records. See target/paired{3608,3613,3620}.log.
+- Stock survey.c582tpj0 at a280f42989 passed 3,375 and skipped 96.
+  Across 1,263,910 C and 1,263,908 Rust records, 155 cases differed,
+  57 remained after projection and 20 matched a C repeat. Of 37
+  remaining cases, 13 had a field distribution absent from the ten
+  to 30 C repeats. All four application counter differences on the SIP
+  capture recurred in C. Of 2,400 final stats pairs, 2,244 differed,
+  across 34 fields. Relative to 82e3e34c7e one case gained agreement
+  and three lost it. Both FTP linked-flow orders and the NFS retirement
+  reason on issue-9194-nfs-xdr-pad-split matched repeated C results.
+  Another 38 changed while remaining different from the fixed C run.
+  See target/{audit,stats,var}stock3620.json, changes3620.json and
+  pooled3620.json.
+- 02901030e5 corrects compression method case, startup policy, numeric
+  logger order, zero limits and conditional BPF compilation. Across
+  130 option comparisons, 46 rejections matched, along with ordered
+  diagnostics, exit status and log bytes. Diagnostics exclude source
+  locations and replace the two private output roots with one label.
+  Across 54 filter failures and non-selected cases only preceding
+  destinations retained an alert, including across indices 9 to 10.
+  With limit zero and a unique timestamp per packet both retained 40
+  captures. With five packets per second the C filenames held only
+  the last of each five. All 40 Rust files preserved the corresponding
+  original packet. See target/settings3623-pcap_settings.log.
+- At 02901030e5 all 5,264 Cargo tests, all-target Clippy, 140 Python
+  tests and 65 fixed cases passed. Four-way AutoFP, 30 PCAP restarts,
+  632 history pairs, 178 output registrations, 588 stream logging pairs
+  with 4,674 files, 54 engine log settings and 83 logging sequences
+  passed. Both active YAML dumps matched. CLI comparisons included 789
+  option forms and combinations and 32 rule and threshold startup
+  cases. See target/settings3623-*.log, cli3623.log, py3623.log and
+  rg23check3623.log.
