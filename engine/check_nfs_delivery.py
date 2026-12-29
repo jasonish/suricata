@@ -93,6 +93,12 @@ def limits(programs, root):
              ["max-names=1", "tcp.enabled=no"], ["max-requests=1", "tcp.enabled=no"],
              ["max-requests=0"], ["max-read-size=1"], ["max-write-size=1"], ["max-metadata-size=5"]]
     replays = [(capture, opts) for capture in captures for opts in cases]
+    # CREATE spans 72 bytes with its record marker. The metadata
+    # allowance is 64 bytes, so seven skips it and eight retains it.
+    segmented = ["nfs3-create-segmented", "nfs3-lookup-segmented", "nfs3-readdirplus-segmented"]
+    first = len(replays)
+    replays.extend((case + "/input.pcap", [f"max-metadata-size={n}"])
+                   for case in segmented for n in (0, 1, 7, 8, 64, 128))
     check_limits(programs, root, "nfs", "nfs,files", startup, replays)
     # The first capture includes a failed LOOKUP with an empty handle.
     # That entry can displace a name needed by a later ACCESS and READ.
@@ -101,6 +107,7 @@ def limits(programs, root):
                    if row["event_type"] == "nfs")
 
     assert [named(i) for i in (0, 1, 3, 5)] == [37, 37, 35, 37]
+    assert [named(first + i) for i in range(4)] == [2, 1, 1, 2]
 
 
 def reassembled(programs, root):

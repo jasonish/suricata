@@ -97,6 +97,12 @@ impl Settings {
         QueueLimits { bytes: self.queue_size[dir], chunks: self.queue_count[dir] }
     }
 
+    // Compare the entire RPC record, including its four-byte marker.
+    // The allowance covers the header before the metadata payload.
+    fn metadata_exceeded(self, record_len: usize) -> bool {
+        record_len > self.metadata.saturating_add(64)
+    }
+
     fn body_limit(self) -> usize {
         if self.read as usize > MAX_BODY || self.write as usize > MAX_BODY {
             crate::stream::MAX_BUFFERED
@@ -957,7 +963,7 @@ impl State {
         if !complete {
             if tx.version == 3 && !tx.is_read() {
                 let metadata = matches!(tx.proc, 3 | 8 | 17);
-                if !metadata || (reply.hdr.frag_len as usize) > settings.metadata.saturating_add(64) {
+                if !metadata || settings.metadata_exceeded(reply.hdr.frag_len as usize + 4) {
                     return true
                 }
             }
@@ -1201,7 +1207,7 @@ impl State {
                 !matches!(parse_nfs3_reply_read(reply.prog_data, false), Err(nom7::Err::Incomplete(_))),
             NFSPROC4_COMPOUND => request.opaque && len >= 512 && offered >= 128 && settings.read != 0,
             NFSPROC3_LOOKUP | NFSPROC3_CREATE | NFSPROC3_READDIRPLUS if request.version == 3 =>
-                len > settings.metadata.saturating_add(64),
+                settings.metadata_exceeded(len),
             _ => true,
         }
     }
