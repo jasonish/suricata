@@ -8067,3 +8067,55 @@ Same reference release 1699232e2e, SV 4419875ec and host as above.
   All 790 runs in target/sv3684-* passed, including both stock cases.
   260 application pairs matched 49,070 EVE records on 124 captures,
   including three with variable retirement (target/dohfinal3684-*).
+
+### Application probes, action order and decoder statistics · 2026-12-29
+
+- C release 1699232e2e, SV 4419875ec, Linux x86_64. The clean
+  archive at 2cac3fb592 ran 5,276 tests. Stock survey._cips6qd
+  passed 3,375 and skipped 96, restoring detect-app-layer-protocol-04.
+  There were 163 strict flags and 58 projected differences. In
+  target/changes3684.json two former matches differed from the
+  pinned reference. Extra C samples matched the linked FTP flow order
+  in 7 of 42 replays and the NFS end reason in 8 of 30. All seven
+  application counter differences had C matches. See target/pooled3684.json.
+- A clean archive of 3b45eb5614 ran 5,278 tests including 4,492 in the
+  engine. It passed the installation and migrated client checks. Its
+  471 local inputs contained 192,064 Rust lines and 241 C and header
+  lines plus 57 C test lines. See target/clean3691.log, release3691.log
+  and embed3691.log. Neither test code nor the optional native adapters
+  are excluded from the local language count.
+- At the same checkpoint, survey.lrk6k85v passed 3,375 and skipped
+  96 with no failures. Across 1,263,910 C and 1,263,911 Rust events,
+  163 strict differences left 60 projected differences. The application
+  audit found three SIP counter differences among 2,399 logs. C repeats
+  reproduced all three. The delivery audit flagged six cases. Of 2,400
+  final stats pairs, 2,243 differed across 34 fields. Use the auditstock,
+  statsstock, varstock, changes and pooled 3691 JSON files in target.
+  A complete projected event and application match was present in 22
+  of 60 cases. Of the other 38, 15 had field distributions absent in all
+  additional C runs. The two losses against v3684 were distinct source
+  port alert ownership and the flow termination reason in flowint-add-overflow.
+  Extra C runs reproduced them in 14 of 34 and 2 of 22 cases respectively.
+- The 640 notification pairs at 3b45eb5614 matched 31,991 alerts.
+  The SMTP windows check compared 291,048 EVE records across 2,320
+  replays of 58 captures. It caught a missing probe completion flag and
+  a duplicate anomaly while the new cases were being added. The final
+  181 saved cases included 14 that differed at 2cac3fb592. The same
+  binary passed 622 packet, 888 action and 1,872 payload comparisons.
+  See target/ap3691-*, mail3691-*, ftp3691-* and rg23check3691.log.
+- At 5bae74b489 the 456 action order replays matched 4,786 ordered
+  records, detection and IPS counters. Both builds rejected the same
+  five invalid lists. An intermediate version lost default transaction
+  scope for MQTT and Modbus. The old threshold and application tests
+  exposed this. Cases for both protocols now run at the start of
+  verify.sh. Each of the 24 additions required three matching reference
+  runs. All 205 matched, with 17 corrections relative to 3b45eb5614
+  and 188 unchanged matches. See target/rg23check3697.log,
+  target/mix3697-action_order.log and target/policy3697-*.log.
+- efe3a17ea2 passed all 205 cases, 13 decoder prefix settings and
+  13 combinations of decoder and stream event flags. The tests compare
+  the JSON keys directly, including the empty key, separately from
+  names in stats.log. An invalid decoder-events scalar disables those
+  counters. Setting the prefix to decoder is checked at startup only
+  for the warning about conflicting keys. The worker and reader checks
+  passed across 12 configurations. See target/cfg3700-*.log.

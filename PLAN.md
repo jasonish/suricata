@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | A clean archive at 203c0124f8 passed 5,276 Cargo tests and installed client checks. The matching local snapshot passed all 131 fixed cases. Both engines passed 3,073 paired SV cases at 613fcf4206 including 11 offline LIBNET probes. Rust at b22dd8a9a0 passed 3,375 stock SV tests and skipped 96. Of 166 strict event differences, 58 remained after projection and 21 of those matched additional C runs. The systemd swap and isolated AF_XDP and NFQUEUE delivery passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for remaining gaps. |
+| Last result | A clean archive at 3b45eb5614 passed 5,278 Cargo tests and installed client checks. Stock SV at that commit passed 3,375 and skipped 96. Of 163 strict differences, 60 remained after projection and 22 of those matched additional C runs. Both engines passed 3,073 paired SV cases at 84500ce0b3 including 11 offline LIBNET probes. All 205 fixed cases passed at efe3a17ea2. The systemd swap and isolated AF_XDP and NFQUEUE delivery passed on earlier checkpoints. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for remaining gaps. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,24 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · Application probes, action order and decoder statistics
+
+- 3b45eb5614 corrected SMTP probe timing, terminal failures and FTP
+  accounting without a transaction parser. It passed all 181 fixed cases
+  and 640 paired notification comparisons. The clean build passed 5,278
+  tests, staged clients and installation checks.
+- 5bae74b489 resolves action-order across packet, frame and transaction
+  matches. It retains a pass cutoff even when a previous drop decides the
+  packet and applies flow-wide actions only after packet inspection.
+  All 205 fixed cases passed. The previous build differed in 17.
+- efe3a17ea2 keeps empty and dotted decoder counter names in both log
+  formats and matches decoder and stream event flag validation. Existing
+  fixed outcomes stayed unchanged. Check the version-specific results in
+  engine/ACCEPTANCE.md before drawing conclusions about the latest build.
+- The stock survey at 3b45eb5614 passed 3,375 tests. Additional C samples
+  reproduced the two lost matches against 2cac3fb592. Of 60 projected
+  differences, 38 have no complete match among the extra C samples.
 
 ### 2026-12-29 · Protocol notifications, upgrade timing and regression checks
 
