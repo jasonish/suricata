@@ -56,11 +56,14 @@ def limit(binary, config, resource_id=resource.RLIMIT_CORE, expected=None):
                         proc.wait()
 
 
-def check(reference, native):
+def check(reference, native, *, bounded=False):
     original = resource.getrlimit(resource.RLIMIT_CORE)
     count = 0
-    for value in [None, "unlimited", "0", "1000000", "-1000000", "a", "2MB",
-                  "0x14", "+200", "1.2", "", "18446744073709551616"]:
+    values = [None, "unlimited", "0", "1000000", "-1000000", "a", "2MB",
+              "0x14", "+200", "1.2", "", "18446744073709551616"]
+    if bounded:
+        values = ["unlimited", "0", "2048", "8192"]
+    for value in values:
         config = "" if value is None else f"coredump:\n  max-dump: '{value}'\n"
         results = []
         for binary in (reference, native):
@@ -75,4 +78,18 @@ def check(reference, native):
 
 
 if __name__ == "__main__":
-    check(*sys.argv[1:])
+    reference, native, *limits = sys.argv[1:]
+    if limits:
+        # Only lower hard limits in this child. The probes inherit the
+        # same limits without changing the caller or its test runner.
+        resource.setrlimit(resource.RLIMIT_CORE, tuple(map(int, limits)))
+        check(reference, native, bounded=True)
+    else:
+        original = resource.getrlimit(resource.RLIMIT_CORE)
+        check(reference, native)
+        for soft, hard in [(0, 0), (0, 4096), (4096, 4096)]:
+            if original == (soft, hard) or (original[1] != resource.RLIM_INFINITY and hard > original[1]):
+                continue
+            subprocess.run([sys.executable, "-B", __file__, reference, native, str(soft), str(hard)],
+                           check=True, timeout=120)
+            assert resource.getrlimit(resource.RLIMIT_CORE) == original

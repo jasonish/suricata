@@ -65,11 +65,21 @@ pub(super) fn configure(config: &BTreeMap<String, String>, null: bool) -> Result
             }
             Ok(())
         }
-        Err(nix::errno::Errno::EPERM | nix::errno::Errno::EINVAL)
-                if soft < hard && soft < target && setrlimit(RLIMIT_CORE, hard, hard).is_ok() => {
-            if limit == Limit::Unlimited {
+        Err(nix::errno::Errno::EPERM) if limit == Limit::Unlimited => {
+            // The unlimited retry keeps the requested hard limit. Only
+            // the numeric path restores the inherited hard limit.
+            if soft == hard {
+                log("Info", "Could not set core dump size to unlimited; it's set to the hard limit.")
+            } else if setrlimit(RLIMIT_CORE, hard, maximum).is_ok() {
                 log("Info", "Could not set core dump size to unlimited; core dump size set to the hard limit.")
-            } else { log("Info", "Core dump size set to the hard limit.") }
+            } else {
+                log("Info", "Failed to set core dump size to unlimited or to the hard limit.")
+            }
+        }
+        Err(nix::errno::Errno::EPERM | nix::errno::Errno::EINVAL)
+                if limit != Limit::Unlimited && soft < hard && soft < target &&
+                    setrlimit(RLIMIT_CORE, hard, hard).is_ok() => {
+            log("Info", "Core dump size set to the hard limit.")
         }
         Err(_) => log("Info", &format!("Couldn't set coredump size to {value}.")),
     }
