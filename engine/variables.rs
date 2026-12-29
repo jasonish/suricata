@@ -3,7 +3,7 @@ use anyhow::{bail, ensure, Context, Result};
 use indexmap::{IndexMap, IndexSet};
 use std::sync::Arc;
 
-/// Indexed packet variables require a hash builder for lookup and insertion.
+/// Indexed flow variables require a hash builder for lookup and insertion.
 /// ```compile_fail,E0599
 /// let mut values = indexmap::IndexMap::<String, Vec<u8>, _>::with_hasher(());
 /// values.insert(String::from("test"), Vec::new());
@@ -24,7 +24,7 @@ pub struct Variables {
 // reads and create private storage only for writes.
 #[derive(Default, PartialEq)]
 pub(crate) struct Named {
-    pub strings: IndexMap<String, Vec<u8>>,
+    pub strings: FlowStrings,
     pub bits: IndexSet<Arc<str>>,
     pub integers: IndexMap<Arc<str>, u32>,
 }
@@ -37,6 +37,15 @@ impl Named {
 }
 
 impl Variables {
+    // Application callbacks collect transaction captures first. Publish
+    // them after the packet and stream rules have run in signature order.
+    pub(crate) fn prepend_packet_vars(&mut self, mut vars: PacketVars) {
+        if let Some(later) = self.packet.take() {
+            vars.extend(later.into_iter().take(MAX_PACKET_VARS.saturating_sub(vars.len())));
+        }
+        self.packet = Some(Box::new(vars));
+    }
+
     pub(crate) fn named(&self) -> &Named {
         static EMPTY: std::sync::LazyLock<Named> = std::sync::LazyLock::new(Named::default);
         match &self.named { Some(value) => value, None => &EMPTY }
@@ -333,12 +342,41 @@ impl Operations {
     }
 }
 
-/// Packet variable names are owned, non-null strings.
+/// Flow variable names are owned, non-null strings.
 /// ```compile_fail,E0308
 /// let mut values = indexmap::IndexMap::<String, Vec<u8>>::new();
 /// values.insert(None, b"test".to_vec());
 /// ```
-pub type PacketVars = IndexMap<String, Vec<u8>>;
+pub type FlowStrings = IndexMap<String, Vec<u8>>;
+
+// PktVarAdd appends every successful signature's captures. PktVarGet
+// returns the first one, while the loggers must visit all of them.
+pub type PacketVars = Vec<(String, Vec<u8>)>;
+const MAX_PACKET_VARS: usize = 64;
+
+// Raw reassembly runs ahead of packet detection. Keep captures in reverse
+// rank order so the next eligible write is at the end. Insert before
+// equal ranks to preserve the order of groups from one signature.
+#[derive(Default)]
+pub(crate) struct StreamCaptures(Vec<(usize, (String, Vec<u8>))>);
+
+impl StreamCaptures {
+    pub(crate) fn clear(&mut self) { self.0.clear(); }
+
+    pub(crate) fn stage(&mut self, rank: usize, vars: &mut PacketVars) {
+        for entry in vars.drain(..).take(MAX_PACKET_VARS - self.0.len()) {
+            let pos = self.0.partition_point(|(r, _)| *r > rank);
+            self.0.insert(pos, (rank, entry));
+        }
+    }
+
+    pub(crate) fn publish(&mut self, rank: usize, vars: &mut PacketVars) {
+        while self.0.last().is_some_and(|(r, _)| *r <= rank) {
+            let (_, entry) = self.0.pop().unwrap();
+            if vars.len() < MAX_PACKET_VARS { vars.push(entry); }
+        }
+    }
+}
 
 pub struct Captures {
     pub field: Option<crate::http::Buffer>,
@@ -400,18 +438,28 @@ impl Captures {
         let Some(data) = self.input(data) else { return false };
         let Some(groups) = self.pattern.captures_iter(data).take(4096)
             .find(|groups| groups.get(0).is_some_and(|m| m.end() > old)) else { return false };
+        let start = packet.len();
         for (index, (local, name)) in self.targets.iter().enumerate() {
             let Some(value) = groups.get(index + 1) else { continue };
-            let values = match local {
-                Scope::Packet => &mut *packet,
-                Scope::Flow => match flow.as_mut() {
-                    Some(vars) => &mut vars.named_mut().strings,
-                    None => continue,
-                },
-                Scope::Alert => continue,
-            };
-            if values.len() < 64 || values.contains_key(name) {
-                values.insert(name.clone(), value.as_bytes()[..value.len().min(4096)].to_vec());
+            let bytes = &value.as_bytes()[..value.len().min(4096)];
+            match local {
+                Scope::Packet => {
+                    // Within one match the last capture replaces the
+                    // earlier pending value before the rule commits.
+                    if let Some((_, data)) = packet[start..].iter_mut().find(|(k, _)| k == name) {
+                        *data = bytes.to_vec();
+                    } else if packet.len() < MAX_PACKET_VARS {
+                        packet.push((name.clone(), bytes.to_vec()));
+                    }
+                }
+                Scope::Flow => {
+                    let Some(vars) = flow.as_mut() else { continue };
+                    let values = &mut vars.named_mut().strings;
+                    if values.len() < 64 || values.contains_key(name) {
+                        values.insert(name.clone(), bytes.to_vec());
+                    }
+                }
+                Scope::Alert => (),
             }
         }
         true
@@ -421,6 +469,26 @@ impl Captures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_captures_follow_packet_rank_and_preserve_group_order() {
+        let mut stream = StreamCaptures::default();
+        let pair = |n| ("same".to_owned(), vec![n]);
+        stream.stage(5, &mut vec![pair(4), pair(5)]);
+        stream.stage(2, &mut vec![pair(1), pair(2)]);
+        let mut packet = PacketVars::new();
+        stream.publish(1, &mut packet);
+        assert!(packet.is_empty());
+        stream.publish(3, &mut packet);
+        assert_eq!(packet, [pair(1), pair(2)]);
+        packet.push(pair(3));
+        stream.publish(usize::MAX, &mut packet);
+        assert_eq!(packet, [pair(1), pair(2), pair(3), pair(4), pair(5)]);
+        stream.stage(1, &mut vec![pair(6)]);
+        stream.clear();
+        stream.publish(usize::MAX, &mut packet);
+        assert_eq!(packet.len(), 5);
+    }
 
     #[test]
     fn reads_do_not_allocate_named_flow_state() {
@@ -485,12 +553,12 @@ mod tests {
         let mut packet = PacketVars::default();
         assert!(captures.apply(&mut flow, b"first=1", 0, &mut packet));
         assert_eq!(flow.named().strings["name"], b"first");
-        assert_eq!(packet["value"], b"1");
+        assert_eq!(packet, [("value".into(), b"1".to_vec())]);
         packet.clear();
         assert!(!captures.apply(&mut flow, b"first=1", 7, &mut packet));
         assert!(packet.is_empty());
         assert!(captures.apply(&mut flow, b"first=1 next=2", 7, &mut packet));
         assert_eq!(flow.named().strings["name"], b"next");
-        assert_eq!(packet["value"], b"2");
+        assert_eq!(packet, [("value".into(), b"2".to_vec())]);
     }
 }

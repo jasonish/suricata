@@ -480,6 +480,32 @@ outputs:
 """)
         yield "eve-udp-" + order.replace(",", "-"), ["-k", "none", "--no-random"]
 
+    # A packet reader sees preceding packet and stream writes, while
+    # transaction captures join them only when the events are published.
+    web(root / "test.pcap")
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert,metadata,http,flow,stats]
+""")
+    packet_rule = 'alert tcp any any -> any any (flow:no_stream; pcre:"/(GET)/, pkt:word"; sid:2;)\n'
+    stream_rule = 'alert tcp any any -> any any (pcre:"/(GET)/, pkt:method"; sid:1;)\n'
+    uri_rule = 'alert http any any -> any any (http.uri; pcre:"/(hello)/, pkt:path"; sid:3;)\n'
+    (root / "test.rules").write_text(stream_rule + packet_rule + uri_rule)
+    yield "eve-http-stream-captures", ["-k", "none", "--no-random"]
+    yield "eve-http-inline-captures", ["-k", "none", "--no-random", "--simulate-ips"]
+    (root / "test.rules").write_text(
+        packet_rule + packet_rule.replace("GET", "hello").replace("sid:2", "sid:3") +
+        "alert tcp any any -> any any (pktvar:word,GET; sid:4;)\n"
+        "alert tcp any any -> any any (pktvar:word,hello; sid:5;)\n")
+    yield "eve-pktvar-first", ["-k", "none", "--no-random"]
+    (root / "test.rules").write_text(
+        uri_rule + "alert tcp any any -> any any (pktvar:path,hello; sid:4;)\n")
+    yield "eve-pktvar-before-http", ["-k", "none", "--no-random", "--simulate-ips"]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

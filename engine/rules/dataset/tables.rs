@@ -1,7 +1,7 @@
 //! util-hash.c and util-hashlist.c. The native engine uses a row index
-//! for datasets and insertion order for packet variables.
+//! for datasets and insertion order for named flow variables.
 use super::*;
-use crate::variables::PacketVars;
+use crate::variables::FlowStrings;
 
 fn table() -> Values {
     Values::new(Kind::String, DEFAULT_MEMCAP, 1024).unwrap()
@@ -99,7 +99,7 @@ fn remove_twice_from_same_row() {
 
 #[test]
 fn allocate_ordered() {
-    let vars = PacketVars::with_capacity(1024);
+    let vars = FlowStrings::with_capacity(1024);
     assert!(vars.capacity() >= 1024);
     assert!(vars.first().is_none() && vars.last().is_none());
 }
@@ -107,7 +107,7 @@ fn allocate_ordered() {
 #[test]
 fn borrowed_ordered_hash() {
     use std::hash::BuildHasher;
-    let mut vars = PacketVars::with_capacity(1024);
+    let mut vars = FlowStrings::with_capacity(1024);
     vars.insert("test".into(), vec![1]);
     let key = vars.first().unwrap().0;
     assert_eq!(vars.hasher().hash_one(key), vars.hasher().hash_one("test"));
@@ -127,14 +127,14 @@ fn empty_row_configuration() {
 
 #[test]
 fn ordered_empty_key() {
-    let mut vars = PacketVars::default();
+    let mut vars = FlowStrings::default();
     assert_eq!(vars.insert("test"[..0].into(), Vec::new()), None);
     assert!(vars.contains_key(""));
 }
 
 #[test]
 fn first_and_last() {
-    let mut vars = PacketVars::default();
+    let mut vars = FlowStrings::default();
     vars.insert("test".into(), Vec::new());
     assert_eq!(vars.first().unwrap().0, "test");
     assert_eq!(vars.first(), vars.last());
@@ -145,7 +145,7 @@ fn first_and_last() {
 
 #[test]
 fn ordered_key_identity() {
-    let mut vars = PacketVars::default();
+    let mut vars = FlowStrings::default();
     vars.insert("test".into(), b"test".to_vec());
     let (key, data) = vars.first().unwrap();
     assert_eq!(data.as_slice(), b"test");
@@ -154,7 +154,7 @@ fn ordered_key_identity() {
 
 #[test]
 fn ordered_add_lookup_remove() {
-    let mut vars = PacketVars::default();
+    let mut vars = FlowStrings::default();
     vars.insert("test".into(), b"test".to_vec());
     assert_eq!(vars.get("test").unwrap(), b"test");
     assert_eq!(vars.shift_remove("test").unwrap(), b"test");
@@ -164,7 +164,7 @@ fn ordered_add_lookup_remove() {
 
 #[test]
 fn ordered_remove_absent() {
-    let mut vars = PacketVars::default();
+    let mut vars = FlowStrings::default();
     vars.insert("test".into(), b"test".to_vec());
     assert!(!vars.contains_key("test2"));
     assert!(vars.shift_remove("test2").is_none());

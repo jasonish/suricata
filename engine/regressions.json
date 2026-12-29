@@ -107,6 +107,58 @@
       "links": "d211ee0a0482219da70e5a6c9820726fd22a4f64b09d2e2c8bc4169d52b37ed3",
       "order": "43a3ec402737612250361c728b82a32c265c568c0753015e1c7a57685c4d78f8"
     },
+    "eve-http-inline-captures": {
+      "counters": "e4049b2c8c34133400e6b1cadb5a12dd17dbc3b8eb52b975f4b01c8a515f406c",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "http": 1,
+        "metadata": 1
+      },
+      "events": "3a86e5e9f1feab01404dcf6eb4392ab63e6c583f4ceb6d74d1d955d278c2a7c9",
+      "inputs": "070da8c603d44160f30640fda4d830a63632c061e0b4fe96da1366cbff12bd0a",
+      "links": "fecb2d09bec3a42a025abbe32bdfe263500826ed81027785e87a8bae43d35385",
+      "order": "0f66d327302d1f8261caf3529c4a88550f7f8331e9e7d8c21e4817e1d897fefc"
+    },
+    "eve-http-stream-captures": {
+      "counters": "6eb9c7f3b060443ee268c8c523bf58632c48ba0968e96db0e8d013e4e9fc0eae",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "http": 1,
+        "metadata": 2
+      },
+      "events": "5372e7f58d7f6a8c91d2db2d9803503a0c23a510075cb51a78f87ea70989b87f",
+      "inputs": "67426e7f7dbcdfef12747ed18d98b3ce93f88e562b37e72a94a6f4167c97909b",
+      "links": "a8e2b93d243275d2fb0ef76330f56d5bab2a5d9b5041f25614d03f85c4f30ce1",
+      "order": "41439b86852fb70f52704cc3ba74658920a744ffd8c7ce0dd54fefce02e41198"
+    },
+    "eve-pktvar-before-http": {
+      "counters": "a991bf59224a34c1ff00bdbad53f84257a06e30f44a2275e7d58a54f292679c3",
+      "counts": {
+        "alert": 1,
+        "flow": 1,
+        "http": 1,
+        "metadata": 1
+      },
+      "events": "99dc6bc7941523be33b86bedc94731efd319df4cc3849367aa7850edcedd1fcb",
+      "inputs": "63fc22a2a298941af1a8ee897c6bf862826ad8fcab1b39487184f4af1e8e9de4",
+      "links": "3051c1f24a15bc91527bc7bcc08a4113718761908220bfd76a554f081281ea84",
+      "order": "958f7e2aa8c686ed579f9e5b0d4aeceb24795621542fbc34037afdd2faa93746"
+    },
+    "eve-pktvar-first": {
+      "counters": "935312a4c2964155db43299ecd1507cc694ef5716bfbd5b7694a7855160ff18b",
+      "counts": {
+        "alert": 5,
+        "flow": 1,
+        "http": 1,
+        "metadata": 2
+      },
+      "events": "f3b3210a74a21960ebb27b67a6367add1d27031abb537294e385869c1f62d034",
+      "inputs": "5fbc6e945a5043f1590e61184503ddfdcd8e5e511f84fb1e641a76ff4c8592c9",
+      "links": "f6f5981dd0e27a1e636b10df98a8f99811618372e1756ac2e3ab943a4f702c7b",
+      "order": "8c5c095489ec344fa46aa3aeaba404404c5a7c4dd163b12504b79ca7446c03e1"
+    },
     "eve-sensor-unset": {
       "counts": {
         "alert": 2,

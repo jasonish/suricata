@@ -413,8 +413,9 @@ impl Variable {
     fn matches(&self, flow: Option<&crate::flow::Flow>, packet: Option<&crate::variables::PacketVars>) -> bool {
         let vars = flow.map(|f| &f.vars);
         let data = if self.packet {
-            packet.and_then(|p| p.get(&self.name))
-                .or_else(|| vars?.packet.as_ref()?.get(&self.name))
+            // Transaction variables become visible after packet rules.
+            packet.or_else(|| vars?.packet.as_deref()).and_then(|values|
+                values.iter().find(|(k, _)| k == &self.name).map(|(_, v)| v))
         } else {
             vars.and_then(|v| v.named().strings.get(&self.name))
         };
@@ -6300,8 +6301,8 @@ mod tests {
 
     #[test]
     fn packet_variable_bytes_and_scope() {
-        let mut vars = crate::variables::PacketVars::new();
-        vars.insert("n".into(), b"abc\x00x".to_vec());
+        let vars = vec![("n".into(), b"abc\x00x".to_vec()), ("n".into(), b"second".to_vec())];
+        assert!(!Variable::parse(true, "n,second").unwrap().matches(None, Some(&vars)));
         assert!(Variable::parse(true, "n,\"c|00|\"").unwrap().matches(None, Some(&vars)));
         assert!(Variable::parse(true, "n,bc").unwrap().matches(None, Some(&vars)));
         assert!(!Variable::parse(false, "n,bc").unwrap().matches(None, Some(&vars)));

@@ -96,7 +96,7 @@ own comparisons. See `test_protocol_packets.py` for counterexamples.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 79 cases in
+`engine/verify.sh --compare` first replays the 83 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -131,6 +131,9 @@ a discarded STARTTLS exchange, inline IMAP EOF, a PostgreSQL response
 at the final byte of the window and a partial multiline POP3 response.
 The independent check_parser_depth.py sweep compares TCP depth and gap
 counts as well as full records and application counters.
+Four packet variable cases compare HTTP and stream captures, inline
+packet order, the first matching write for repeated names and visibility
+of transaction variables during packet detection.
 Ten budget cases cover MQTT acknowledgements, template transaction
 admission, HTTP/2 header tables and continuations, FTP control and
 data state and allocation of an initial or larger file buffer.

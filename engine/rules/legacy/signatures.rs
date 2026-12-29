@@ -170,7 +170,7 @@ fn sig17() {
     assert!(rule.matches(&packet, None, None) && rule.noalert);
     let mut fields = crate::variables::PacketVars::new();
     rule.capture_packet(None, packet.payload, &mut fields);
-    assert_eq!(fields["http_host"], b"one.example.org");
+    assert_eq!(fields, [("http_host".into(), b"one.example.org".to_vec())]);
 }
 
 #[test]

@@ -816,6 +816,7 @@ pub(crate) fn tftp_metadata(tx: &crate::tftp::Request) -> serde_json::Value {
 }
 
 pub struct AlertQueue {
+    pub(crate) stream_vars: crate::variables::StreamCaptures,
     pub(crate) datagram: Option<DatagramTx>,
     guess_tx: bool,
     limit: usize,
@@ -836,7 +837,7 @@ pub struct AlertQueue {
 
 impl AlertQueue {
     pub fn new(limit: usize) -> Self {
-        Self { datagram: None, guess_tx: false, limit, items: Vec::new(), silent: Vec::new(), overflow: 0, one_direction_http: None, http_anomalies: Vec::new(), http_transactions: Vec::new(), log_tls: false, files: Vec::new(), app_drop: None, app_pass: None, passive_drop: false, dns_logs: Vec::new(), host_updates: Vec::new() }
+        Self { stream_vars: Default::default(), datagram: None, guess_tx: false, limit, items: Vec::new(), silent: Vec::new(), overflow: 0, one_direction_http: None, http_anomalies: Vec::new(), http_transactions: Vec::new(), log_tls: false, files: Vec::new(), app_drop: None, app_pass: None, passive_drop: false, dns_logs: Vec::new(), host_updates: Vec::new() }
     }
 
     fn emit_app_logs(&mut self, flow: &mut Flow, rules: &[Rule], output: &mut impl Sink, counts: &mut Stats) -> io::Result<()> {
@@ -2719,6 +2720,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
             }
             alerts.items.clear();
+            alerts.stream_vars.clear();
             alerts.limit = alert_limit - hooks.len();
             alerts.overflow = 0;
             let visible_before = counts.file_alerts();
@@ -4335,6 +4337,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let mut packet_pass = alerts.app_pass.filter(|_| firewall.is_none());
             let account_pass = firewall.is_none() && tracked.is_some();
             for (index, rule) in selected.packet_candidates(&packet, reverse, inspection, &mut payload_candidates) {
+                alerts.stream_vars.publish(index, &mut packet_vars);
                 // Evaluate later matches before applying pass to the
                 // alert queue. Their flow variables remain visible and
                 // they can still spend a transaction metadata slot.
@@ -4502,7 +4505,14 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     counts.bypass_starts += 1;
                 }
             }
-            // Packet metadata reflects all updates on this packet.
+            alerts.stream_vars.publish(usize::MAX, &mut packet_vars);
+            // Publish one set of captures to every queued alert, the
+            // application loggers and the standalone metadata logger.
+            if !packet_vars.is_empty() {
+                if let Some((flow, _)) = &mut tracked {
+                    flow.vars.prepend_packet_vars(std::mem::take(&mut packet_vars));
+                }
+            }
             let mut tagged = tracked.as_mut().is_some_and(|(flow, _)|
                 !flow.pending_tags.is_empty() && replay.tags.borrow_mut().deferred(flow, &packet, None));
             let order = tracked.as_mut().and_then(|(flow, _)| {
@@ -4606,12 +4616,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     let dns = alerts.dns_logs.first().filter(|_| source == AlertSource::Dns)
                         .map(|(id, message, _)| (*id, message));
                     output.alert(Alert { interface: wire.interface, datagram, timestamp_carry: wire.ingress.timestamp_carry, reject, pre_flow: None, packet_verdict: None, time, reassembled, frame, link, packet: &packet, number: counts.packets,
-                        rule, tracked, dns, blocked, packet_vars: Some(&packet_vars) })?;
+                        rule, tracked, dns, blocked, packet_vars: Some(tracked.and_then(|(flow, _)|
+                            flow.vars.packet.as_deref()).unwrap_or(&packet_vars)) })?;
                 }
             }
-            if !packet_vars.is_empty() {
-                if let Some((flow, reverse)) = &tracked {
-                    output.packet_vars(flow, *reverse, Some(counts.packets), &packet_vars)?;
+            if let Some((flow, reverse)) = &tracked {
+                if let Some(vars) = flow.vars.packet.as_deref() {
+                    output.packet_vars(flow, *reverse, Some(counts.packets), vars)?;
                 }
             }
             if let Some(order) = order { output.order_alerts(&order)?; }

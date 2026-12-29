@@ -1026,6 +1026,7 @@ impl RawView<'_> {
                 // even if it overwrites an existing variable.
                 if rule.capture_stream(flow, dir == 1, data, old, &mut packet) {
                     counts.suppressed += 1;
+                    if let Some(queue) = alerts.as_deref_mut() { queue.stream_vars.stage(index, &mut packet); }
                 }
                 continue
             }
@@ -1051,6 +1052,9 @@ impl RawView<'_> {
                     flow.confirm_config(trigger.is_none().then_some(dir == 1));
                 }
                 rule.capture_packet(Some(&mut flow.vars), bytes, &mut packet);
+                if !packet.is_empty() {
+                    if let Some(queue) = alerts.as_deref_mut() { queue.stream_vars.stage(index, &mut packet); }
+                }
                 matched.push(index);
                 // Raw stream matches can be exposed by a later ACK.
                 // A suppressed drop can still affect the packet.
@@ -1091,6 +1095,7 @@ impl RawView<'_> {
             }
         }
         if !packet.is_empty() {
+            // EOF has no packet queue to finish the metadata record.
             output.packet_vars(flow, dir == 1, number, &packet)?;
             flow.vars.packet.get_or_insert_with(Default::default).extend(packet);
         }

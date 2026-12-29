@@ -154,6 +154,51 @@ def common(root, pair, web):
     print(f"Matched {count} seed settings ({errors} invalid), {replays} metadata replays and {total} records")
 
 
+def captures(root, pair, web):
+    """Compare packet, raw stream and HTTP captures on one connection."""
+    packet = 'alert tcp any any -> any any (flow:no_stream; pcre:"/(GET)/, pkt:word"; sid:1;)'
+    stream = 'alert tcp any any -> any any (pcre:"/(GET)/, pkt:verb"; sid:2;)'
+    uri = 'alert http any any -> any any (http.uri; pcre:"/(sample)/, pkt:path"; sid:3;)'
+    first = "alert tcp any any -> any any (pktvar:word,GET; sid:4;)"
+    last = "alert tcp any any -> any any (pktvar:word,sample; sid:5;)"
+    other = packet.replace("GET", "sample").replace("sid:1", "sid:6")
+    profiles = [
+        [packet], [stream], [uri], [uri.replace("sid:", "noalert; sid:")],
+        [uri.replace("alert ", "pass ")], [uri.replace("alert ", "drop ")],
+        [uri.replace("http.uri", "http.stat_code").replace("sample", "200")],
+        [uri.replace("(sample)", "(s)(ample)").replace("pkt:path", "pkt:initial,pkt:tail")],
+        [packet, uri], [stream, uri], [packet, stream, uri],
+        [other, stream, uri], [packet, other, first, last],
+        [packet, uri.replace("pkt:path", "pkt:word")],
+        [stream, uri.replace("pkt:path", "pkt:verb")],
+        [uri, last.replace("word", "path")], [stream, first.replace("word", "verb")],
+        [packet.replace("(GET)", "(G)(ET)").replace("pkt:word", "pkt:word,pkt:word")],
+        [packet.replace("(GET)", "(G)(ET)").replace("pkt:word", "pkt:initial,pkt:tail")],
+    ]
+    replays = total = 0
+    for rules in profiles:
+        (root / "test.rules").write_text("\n".join(rules) + "\n")
+        for order in ("alert,metadata", "metadata,alert"):
+            for inline in (False, True):
+                body = "outputs:\n" + logger(0, order + ",http,flow,netflow,stats")
+                options = ["--simulate-ips"] if inline else []
+                outputs, (status, _, _) = pair(f"captures-{replays}", body, options, web)
+                assert status == 0
+                left, right = [out / "eve0.json" for out in outputs]
+                diff, count, _ = compare(left, right, transform=normalize)
+                assert not diff, (rules, order, inline, diff)
+                assert stable_counters(left) == stable_counters(right)
+                rows = list(map(json.loads, left.read_text().splitlines()))
+                seen = [row["pcap_cnt"] for row in rows if row["event_type"] == "metadata"]
+                assert seen and len(seen) == len(set(seen)), (rules, order, inline, seen)
+                if first in rules:
+                    ids = {row["alert"]["signature_id"] for row in rows if row["event_type"] == "alert"}
+                    assert 4 in ids and 5 not in ids, (rules, ids)
+                replays += 1
+                total += count
+    print(f"Matched {replays} packet, stream and transaction capture replays and {total} records")
+
+
 def check(reference, native):
     failed = startup = pairs = total = 0
     with tempfile.TemporaryDirectory(prefix="eve-identity.") as directory:
@@ -215,6 +260,7 @@ def check(reference, native):
                     pairs += 1
                     total += count
         common(root, pair, web)
+        captures(root, pair, web)
     print(f"Matched {startup} sensor settings ({failed} invalid), {pairs} replays and {total} non-stats records")
 
 

@@ -715,7 +715,13 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   metadata controls variables on ordinary events. The explicit
   metadata logger still includes packet variables, even if metadata
   is disabled elsewhere. Alert rule metadata has separate controls.
-  See check_eve_identity.py for the dual-writer and sidecar comparisons.
+  Stream captures enter the packet rule walk in signature order.
+  Repeated packet variable names preserve each rule's write and pktvar
+  reads the first one. An HTTP transaction appends its own captures
+  after packet inspection. All queued alerts and a single metadata
+  record receive that ordered set. Retention remains bounded to 64
+  packet captures of at most 4 KiB each. See check_eve_identity.py for
+  the dual-writer, sidecar and variable comparisons.
 - Flow output tracks directional TTL extrema, TCP flags and the first
   Ethernet address pair. NetFlow emits one record per active direction.
   ESP flow keys include the SPI and preserve endpoint order. IPv6
