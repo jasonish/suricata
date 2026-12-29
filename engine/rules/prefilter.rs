@@ -210,7 +210,7 @@ pub(crate) enum PacketInspection {
 }
 
 struct Scopes {
-    tcp: super::groups::TcpGroups,
+    groups: super::groups::TransportGroups,
     packet: Vec<u64>,
     headers_only: Vec<u64>,
     after_stream: [Vec<u64>; 2],
@@ -239,7 +239,7 @@ struct Scopes {
 impl Scopes {
     fn build(rules: &[Rule]) -> Self {
         let mask = || vec![0u64; rules.len().div_ceil(64)];
-        let mut scopes = Self { tcp: Default::default(), packet: mask(), headers_only: mask(), after_stream: [mask(), mask()],
+        let mut scopes = Self { groups: Default::default(), packet: mask(), headers_only: mask(), after_stream: [mask(), mask()],
             packet_apps: Default::default(), transaction_stream: Vec::new(), transaction_datagram: Vec::new(),
             stream: [mask(), mask()], timeout: Vec::new(), ip_hosts: Vec::new(), config: Vec::new(),
             dns: dns::Index::build(rules),
@@ -267,9 +267,9 @@ impl Scopes {
             if rule.transaction_datagram() { scopes.transaction_datagram.push(rank); }
             if rule.transaction_stream() {
                 scopes.transaction_stream.push(rank);
-                scopes.tcp.add(rule, [true; 2]);
+                scopes.groups.add(rule, [true; 2]);
             } else {
-                scopes.tcp.add(rule, raw);
+                scopes.groups.add(rule, raw);
             }
             for (enabled, stream) in raw.into_iter().zip(&mut scopes.stream) {
                 if enabled { stream[word] |= flag; }
@@ -672,7 +672,12 @@ impl<'a> Selection<'a> {
 
     pub(crate) fn tcp_group(self, server: u16, reverse: bool) -> bool {
         self.lookup.map_or_else(|| self.rules.iter().any(|r| r.tcp_group(server, reverse)),
-            |i| i.scopes.tcp.inspect(server, reverse))
+            |i| i.scopes.groups.tcp(server, reverse))
+    }
+
+    pub(crate) fn udp_group(self, server: u16, reverse: bool) -> bool {
+        self.lookup.map_or_else(|| self.rules.iter().any(|r| r.udp_group(server, reverse)),
+            |i| i.scopes.groups.udp(server, reverse))
     }
 
     pub(crate) fn match_transaction_payload(self, flow: &mut crate::flow::Flow, dir: usize, data: &[u8]) {
@@ -699,7 +704,7 @@ impl<'a> Selection<'a> {
     }
 
     pub(crate) fn raw_group(self, server: u16, reverse: bool, ips: bool) -> bool {
-        if let Some(index) = self.lookup { return index.scopes.tcp.raw(server, reverse, ips) }
+        if let Some(index) = self.lookup { return index.scopes.groups.raw(server, reverse, ips) }
         self.rules.iter().any(|rule| (rule.transaction_stream() ||
             rule.inspection_width(!ips).is_some()) && rule.tcp_group(server, reverse))
     }

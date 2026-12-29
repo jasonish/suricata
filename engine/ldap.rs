@@ -273,6 +273,7 @@ pub struct State {
     // Keep one through packet inspection without cloning its fields.
     retired: Option<Box<Transaction>>,
     guess_tx: bool,
+    udp_groups: [bool; 2],
     firewall: bool,
     pending_policy: bool,
     carriers: usize,
@@ -425,7 +426,9 @@ impl State {
             let response = dir == 1;
             if !udp && response != ldap_is_response(&msg) { return input.len() }
             let existing = if response {
-                self.transactions.iter().position(|tx| !tx.complete &&
+                // A repeated datagram can still refer to a completed
+                // request awaiting inspection on the other side.
+                self.transactions.iter().position(|tx| (udp || !tx.complete) &&
                     tx.request.as_ref().is_some_and(|req| req.message_id == msg.message_id))
             } else { None };
             let index = if let Some(i) = existing { i } else {
@@ -440,7 +443,7 @@ impl State {
             tx.dirty[dir] = true;
             if response {
                 let code = get_ldap_result_code(&msg);
-                tx.complete = code.is_some() || existing.is_none();
+                tx.complete |= code.is_some() || existing.is_none();
                 if matches!(msg.protocol_op, ProtocolOp::ExtendedResponse(_)) {
                     self.upgrade = code == Some(0) && tx.request.as_ref().is_some_and(|req|
                         matches!(&req.protocol_op, ProtocolOp::ExtendedRequest(r)
@@ -603,7 +606,8 @@ impl State {
         }
         let hooks = self.firewall || rules.iter().any(|r| r.header.ldap && r.hook().is_some());
         let done = |tx: &Transaction| tx.complete && tx.logged && !tx.dirty.contains(&true) &&
-            (!hooks || tx.hook_done == [true; 2]);
+            (!hooks || tx.hook_done == [true; 2]) &&
+            self.udp_groups.iter().zip(tx.hook_done).all(|(&group, seen)| !group || seen);
         if self.guess_tx && self.transactions.len() == 1 && done(&self.transactions[0]) {
             let tx = self.transactions.pop().unwrap();
             self.retained -= tx.bytes;
@@ -623,8 +627,9 @@ impl State {
 
 #[allow(clippy::too_many_arguments)]
 pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings, replay: &Replay,
-              rules: &[Rule], counts: &mut Stats, output: &mut impl Sink,
+              selected: crate::rules::Selection<'_>, counts: &mut Stats, output: &mut impl Sink,
               datagram: Option<&mut crate::driver::AlertQueue>) -> io::Result<bool> {
+    let rules = selected.rules;
     let MessagePacket { packet, reverse, .. } = input;
     let mut blocked = false;
     let tcp = flow.proto == Protocol::Tcp;
@@ -638,6 +643,9 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings, replay
     });
     state.retired = None;
     state.guess_tx = tcp && replay.guess_tx;
+    if !tcp && replay.detection_enabled {
+        state.udp_groups = [false, true].map(|side| selected.udp_group(flow.ports[1], side));
+    }
     state.firewall = input.firewall.is_some();
     if settings.ports[usize::from(tcp)].parse {
         state.log_stream = replay.log_frames || rules.iter().any(|r| r.stream_frame() == Some("ldap"));

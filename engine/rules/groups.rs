@@ -86,14 +86,18 @@ impl Rule {
     // when it has a signature group. This is a group membership test,
     // before address, data and other per-packet predicates are applied.
     pub(crate) fn tcp_group(&self, server: u16, reverse: bool) -> bool {
-        self.tcp_inspection() && self.group_direction(reverse) && self.header.server_port_group(server, reverse)
+        self.transport_inspection(Protocol::Tcp) && self.group_direction(reverse) && self.header.server_port_group(server, reverse)
     }
 
-    fn tcp_inspection(&self) -> bool {
-        matches!(self.header.group_protocol(), None | Some(Protocol::Tcp)) &&
+    pub(crate) fn udp_group(&self, server: u16, reverse: bool) -> bool {
+        self.transport_inspection(Protocol::Udp) && self.group_direction(reverse) && self.header.server_port_group(server, reverse)
+    }
+
+    fn transport_inspection(&self, proto: Protocol) -> bool {
+        self.header.group_protocol().is_none_or(|p| p == proto) &&
             !self.header.arp && !self.header.ether &&
-            self.header.ip_protocols.as_ref().is_none_or(|set| set.contains(Protocol::Tcp.number())) &&
-            !self.once_per_direction(Protocol::Tcp)
+            self.header.ip_protocols.as_ref().is_none_or(|set| set.contains(proto.number())) &&
+            !self.once_per_direction(proto)
     }
 }
 
@@ -132,14 +136,17 @@ impl Coverage {
 }
 
 #[derive(Default)]
-pub(super) struct TcpGroups {
-    inspection: [Coverage; 2],
+pub(super) struct TransportGroups {
+    tcp: [Coverage; 2],
+    udp: [Coverage; 2],
     stream: [[Coverage; 2]; 2],
 }
 
-impl TcpGroups {
+impl TransportGroups {
     pub(super) fn add(&mut self, rule: &Rule, stream: [bool; 2]) {
-        if !rule.tcp_inspection() { return }
+        let tcp = rule.transport_inspection(Protocol::Tcp);
+        let udp = rule.transport_inspection(Protocol::Udp);
+        if !tcp && !udp { return }
         let (src, dst, both) = rule.header.endpoints();
         for (dir, reverse) in [false, true].into_iter().enumerate() {
             if !rule.group_direction(reverse) { continue }
@@ -147,19 +154,43 @@ impl TcpGroups {
                 if reverse || both { ports.include(src); }
                 if !reverse || both { ports.include(dst); }
             };
-            include(&mut self.inspection[dir]);
+            if udp { include(&mut self.udp[dir]); }
+            if !tcp { continue }
+            include(&mut self.tcp[dir]);
             for (enabled, group) in stream.into_iter().zip(&mut self.stream[dir]) {
                 if enabled { include(group); }
             }
         }
     }
 
-    pub(super) fn inspect(&self, server: u16, reverse: bool) -> bool {
-        self.inspection[usize::from(reverse)].contains(server)
+    pub(super) fn tcp(&self, server: u16, reverse: bool) -> bool {
+        self.tcp[usize::from(reverse)].contains(server)
+    }
+
+    pub(super) fn udp(&self, server: u16, reverse: bool) -> bool {
+        self.udp[usize::from(reverse)].contains(server)
     }
 
     pub(super) fn raw(&self, server: u16, reverse: bool, ips: bool) -> bool {
         self.stream[usize::from(reverse)][usize::from(ips)].contains(server)
+    }
+}
+
+#[test]
+fn datagram_groups_track_server_ports_and_both_directions() {
+    let mut groups = TransportGroups::default();
+    let rules = [
+        "udp any any -> any 389 (flow:to_server; dsize:>0; sid:1;)",
+        "udp any 3268 -> any any (flow:to_client; dsize:>0; sid:2;)",
+        "tcp any any -> any any (dsize:>0; sid:3;)",
+    ].map(|s| Rule::parse(&format!("alert {s}")).unwrap());
+    for rule in &rules { groups.add(rule, [false; 2]); }
+    for (server, expected) in [(389, [true, false]), (3268, [false, true]), (53, [false; 2])] {
+        for (i, reverse) in [false, true].into_iter().enumerate() {
+            assert_eq!(groups.udp(server, reverse), expected[i]);
+            assert_eq!(rules.iter().any(|rule| rule.udp_group(server, reverse)), expected[i]);
+            assert!(groups.tcp(server, reverse));
+        }
     }
 }
 

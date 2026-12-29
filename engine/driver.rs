@@ -3374,7 +3374,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 } else if udp &&
                         (flow.ldap.is_some() || probe && ldap.detect(false, flow, packet.payload, *reverse)) {
                     let tx = (guess_tx || selected.packet_app(Application::Ldap)).then_some(&mut alerts);
-                    blocked_message = crate::ldap::packet(flow, input, &ldap, &replay, rules, &mut counts, output, tx)?;
+                    blocked_message = crate::ldap::packet(flow, input, &ldap, &replay, selected, &mut counts, output, tx)?;
                 } else if udp &&
                         (flow.ike.is_some() || (probe && ike.accepts(flow) && crate::ike::probe(packet.payload))) {
                     blocked_message = crate::ike::packet(flow, input, ike.parse,
@@ -3532,7 +3532,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         blocked_message = crate::krb::packet(flow.parser_input(), input, krb[1].parse, &replay,
                             PacketRules::new(selected, &mut alerts), &mut counts, output)?;
                     } else if !flow.ldap_tls && (flow.ldap.is_some() || ldap.detect(true, flow, prefix, *reverse)) {
-                        blocked_message = crate::ldap::packet(flow.parser_input(), input, &ldap, &replay, rules, &mut counts, output, None)?;
+                        blocked_message = crate::ldap::packet(flow.parser_input(), input, &ldap, &replay, selected, &mut counts, output, None)?;
                         // Only passive parsing can accept the LDAP reply
                         // on the ACK carrying the client's next protocol.
                         if !blocked_message && tls && !inline && flow.ldap_tls && !packet.payload.is_empty() {

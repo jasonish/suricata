@@ -142,7 +142,10 @@ def datagrams(root, binaries):
            "qRqR", "qBqR", "aRqRqRqR", "qRqRqRqR", "qqqqRRRR", "aBaB"]
     list_services = struct.pack("<H", 4) + bytes(22)
     profiles = [
-        ("ldap", 389, BIND, REPLY, common + ["qBRqR", "qBBqRR", "qRaRR", "qaR"]),
+        # Keep completed requests while the other signature group
+        # still needs to inspect them. Exercise repeated message IDs.
+        ("ldap", 389, BIND, REPLY, common + ["qBRqR", "qBBqRR", "qRaRR", "qaR",
+                                            "qRRq", "qqRR", "qqRqRR", "qqRRuR"]),
         ("enip", 44818, list_services, list_services, common + ["qBRqR", "qBBqRR", "qRaRR", "qaR"]),
         ("dns", 53, query, answer, dns),
         ("ntp", 123, b"\x23" + bytes(47), b"\x24" + bytes(47), common),
