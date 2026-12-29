@@ -60,7 +60,7 @@ surveys retain the full differences.
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the 59 cases in
+`engine/verify.sh --compare` first replays the 61 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -68,7 +68,9 @@ and both orders of data and control flow retirement. They also cover
 passive and inline file delivery before an ACK, the upload direction
 and an HTTP request sent in each direction. Three FTP budget cases
 compare a pending response group with request-only inspection at the
-one-transaction and zero limits. The SMB case checks that frame alerts
+one-transaction and zero limits. Two inline firewall cases preserve
+request and response hooks through an FTP upgrade, with and without
+a separate acknowledgement of the server reply. The SMB case checks that frame alerts
 on the last response precede the transaction log. The DCE/RPC and TLS
 cases check the mismatch count and the final action on a passive
 reject, a bypass at EOF and an inline reject with acknowledged stream

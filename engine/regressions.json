@@ -305,6 +305,30 @@
       "links": "c1ae41a7de87180ffd39f65cabdbc899dcad46b1806ad32fd89ef08c0fcb4f9c",
       "order": "003ba2dc7ec9f744f49f826769c8b8213733c81c430b80f69ac8a15ad2eece64"
     },
+    "ftp-tls-0-firewall": {
+      "counters": "e30eaa940bc0ac4f21981e11b04723588ae19811cef6dbb008d99f1becbc3f13",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "ftp": 3
+      },
+      "events": "28b4a7c1ba98c9581139b34ae67a432144cc3c5795ae5db8cabeff701582438b",
+      "inputs": "89ea44d0b6b91d3fc27b6f68088945659c1f507f0184c4ff31120afab460114a",
+      "links": "e453375487d2a5c9ac67b716be998de833d6ddf516ba73bf02ecbc2ea3cdd8a2",
+      "order": "e892cb6a2ba9429a6da7677673b8841208c2e8da9961db06e017cb733c445914"
+    },
+    "ftp-tls-1-firewall": {
+      "counters": "b271f1c3ed7c998f63f6368aecddb8efcebe0d7b18515761f2c3ce42e5b8915f",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "ftp": 3
+      },
+      "events": "eec771fae6b1fb10922eda9f79adc63131faa31f6c96f206f7d14eb6f8b1b90f",
+      "inputs": "78bba56d039474c1f705cb7d219bcd698174cd0cbf9c6fdea4ca1186398fb64f",
+      "links": "292dd491402ebaff032b820a552969d59d37c5f8bab4ffc27bb5cdfd0b1c0271",
+      "order": "fee82b1ccc5381a25713c08bb5b2bc7f6cb0253333888914c536c1e362643e06"
+    },
     "ftp-tx-limit": {
       "counters": "a733929b96a07bca1b6d97f7f7fb2e3e1b762a482b333118251e11045cb77b42",
       "counts": {

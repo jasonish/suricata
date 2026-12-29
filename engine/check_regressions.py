@@ -19,7 +19,9 @@ from check_fragment_limits import spaced as spaced_fragments
 from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
+from check_message_hooks import STATES, debug_config
 from check_reassembly import setup
+from check_transaction_hooks import tls_streams
 from check_workers import fixture as worker_capture
 
 
@@ -317,6 +319,26 @@ outputs:
         "--set", "threading.cpu-affinity.worker-cpu-set.threads=1",
     ]
 
+    # Both synthetic packets must see the AUTH TLS transaction. The
+    # request flush can log it before the response policy runs.
+    (root / "test.yaml").write_text(debug_config() + """
+firewall:
+  policies:
+    app:
+      default-policy: ["accept:hook"]
+""")
+    (root / "test.rules").write_text("accept:hook ip:all any any -> any any (sid:100;)\n" + "".join(
+        f"accept:hook ftp:{state} any any -> any any (alert; sid:{101 + i};)\n"
+        for i, state in enumerate(STATES)))
+    for app, capture in tls_streams(root):
+        if app == "ftp":
+            shutil.copyfile(capture, root / "test.pcap")
+            yield capture.stem + "-firewall", [
+                "--no-random", "--init-errors-fatal", "-k", "none", "--simulate-ips",
+                "--firewall-rules-exclusive", "test.rules", "--set", "stream.midstream=yes",
+                "--set", "app-layer.protocols.ftp.enabled=yes",
+            ]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
@@ -376,8 +398,9 @@ def replay(binary, root, options, label):
     output = root / label
     output.mkdir()
     default_mode = [] if "--runmode" in options else ["--runmode", "single"]
+    rules = [] if "--firewall-rules-exclusive" in options else ["-S", "test.rules"]
     argv = [binary.resolve(), *default_mode, "-c", "test.yaml", "-r", "test.pcap",
-            "-S", "test.rules", "-l", output, *options]
+            *rules, "-l", output, *options]
     proc = subprocess.run(argv, cwd=root, capture_output=True, timeout=30,
                           env={**os.environ, "TZ": "UTC", "LC_ALL": "C"})
     if proc.returncode:

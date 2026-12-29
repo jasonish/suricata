@@ -523,8 +523,11 @@ impl State {
                 }
             }
         }
+        // During a protocol change the request flush logs the exchange
+        // before the response flush runs its firewall and detection hooks.
+        // Keep the transaction until both directions have inspected it.
         while self.pending.front().is_some_and(|t| t.logged &&
-                (t.inspected == [true, true] || t.inspected[0] && t.command.is_some() &&
+                (t.inspected == [true, true] || !self.starttls && t.inspected[0] && t.command.is_some() &&
                     !self.wait_response_inspection && !self.hold_reply && !self.keep_reply) &&
                 (!hooks || t.hook_pending == [false; 2])) {
             // Packet and raw stream alerts can still name the last
