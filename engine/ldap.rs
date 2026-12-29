@@ -217,16 +217,38 @@ struct Limits {
 
 impl Settings {
     pub fn load(config: &BTreeMap<String, String>) -> Result<Self> {
-        let get = |key| config.get(&format!("app-layer.protocols.ldap.{key}")).map(String::as_str);
-        let limit = crate::flow::byte_size(get("max-message-size").unwrap_or("1 MiB"))?;
+        // TCP and UDP register independently, including detection-only
+        // mode. Invalid limits leave the shared defaults in effect.
+        let mut diagnostics = String::new();
+        let mut read = |key: &str, default: usize| {
+            let Some(value) = config.get(&format!("app-layer.protocols.ldap.{key}")) else {
+                return default
+            };
+            let parsed = if key == "max-message-size" {
+                // This setting is a decimal byte count. Only the message
+                // size treats zero as unlimited and saturates on 32-bit.
+                value.parse::<u64>().ok().map(|n| if n == 0 { usize::MAX }
+                    else { usize::try_from(n).unwrap_or(usize::MAX) })
+            } else { value.parse::<usize>().ok() };
+            if let Some(n) = parsed { return n }
+            let level = if key == "max-responses" { "Warning" } else { "Error" };
+            diagnostics.push_str(&format!("{level}: ldap: Invalid value for ldap.{key}\n"));
+            default
+        };
+        let limits = Limits {
+            max_tx: read("max-tx", 256),
+            limit: read("max-message-size", 1024 * 1024),
+            max_responses: read("max-responses", 1024),
+        };
+        if !diagnostics.is_empty() {
+            for mode in crate::config::transports(config, "ldap")? {
+                if mode.enabled() { crate::rules::log_load(config, &diagnostics)?; }
+            }
+        }
         let ports = |transport| crate::app_proto::Probe::load(config, "ldap", transport, "389,3268");
         Ok(Self {
             ports: [ports("udp")?, ports("tcp")?],
-            limits: Limits {
-                max_tx: get("max-tx").unwrap_or("256").parse()?,
-                max_responses: get("max-responses").unwrap_or("1024").parse()?,
-                limit: if limit == 0 { usize::MAX } else { limit },
-            },
+            limits,
         })
     }
 
@@ -796,6 +818,33 @@ mod tests {
 
     fn bytes(s: &str) -> Vec<u8> {
         hex::decode(s).unwrap()
+    }
+
+    #[test]
+    fn message_size_uses_decimal_bytes_and_only_its_zero_disables_a_limit() {
+        let mut config = BTreeMap::from([
+            ("app-layer.protocols.ldap.max-tx".into(), "0".into()),
+            ("app-layer.protocols.ldap.max-message-size".into(), "0".into()),
+            ("app-layer.protocols.ldap.max-responses".into(), "0".into()),
+        ]);
+        let limits = Settings::load(&config).unwrap().limits;
+        assert_eq!((limits.max_tx, limits.limit, limits.max_responses), (0, usize::MAX, 0));
+        for (value, expected) in [("128", 128), ("18446744073709551615", usize::MAX)] {
+            config.insert("app-layer.protocols.ldap.max-message-size".into(), value.into());
+            assert_eq!(Settings::load(&config).unwrap().limits.limit, expected);
+        }
+    }
+
+    #[test]
+    fn invalid_limits_keep_the_defaults() {
+        let config = BTreeMap::from([
+            ("app-layer.protocols.ldap.enabled".into(), "no".into()),
+            ("app-layer.protocols.ldap.max-tx".into(), "-1".into()),
+            ("app-layer.protocols.ldap.max-message-size".into(), "2 KiB".into()),
+            ("app-layer.protocols.ldap.max-responses".into(), "18446744073709551616".into()),
+        ]);
+        let limits = Settings::load(&config).unwrap().limits;
+        assert_eq!((limits.max_tx, limits.limit, limits.max_responses), (256, 1048576, 1024));
     }
 
     #[test]

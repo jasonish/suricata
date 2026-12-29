@@ -1,5 +1,6 @@
 """Compare LDAP transaction, alert and anomaly delivery at small configured limits."""
 from collections import Counter
+from itertools import product
 import json
 from pathlib import Path
 import struct
@@ -7,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from audit_events import read_log
+from audit_records import compare
 from check_protocol import write_stream
 
 
@@ -58,6 +61,67 @@ def replay(binary, root, out, name):
     return records, counters
 
 
+def settings(programs, root):
+    # Both registrations read the same limits, including detection-only.
+    # Compare stdout and stderr separately to retain severity and order
+    # while ignoring the C and Rust source locations.
+    config = root / "limits.yaml"
+    config.write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [ldap,anomaly,flow,stats]
+""")
+    rules = root / "empty.rules"
+    rules.touch()
+
+    def run(name, options, fatal, capture=None):
+        results = []
+        paths = []
+        for side, binary in enumerate(programs):
+            dest = root / f"{name}-{side}"
+            dest.mkdir()
+            args = [binary, "-c", config, "-l", dest, "--runmode=single", "-k", "none", "-S", rules]
+            if fatal:
+                args.append("--init-errors-fatal")
+            for option in options:
+                args.extend(["--set", "app-layer.protocols.ldap." + option])
+            args += ["-r", capture] if capture else ["-T"]
+            task = subprocess.run(args, capture_output=True, text=True, timeout=30, check=True)
+            results.append([[line.split(" [")[0] for line in text.splitlines()
+                             if "Invalid value for ldap." in line] for text in (task.stdout, task.stderr)])
+            paths.append(dest / "eve.json")
+        assert results[0] == results[1], (name, results)
+        if not capture:
+            return sum(map(len, results[0]))
+        diff, total, _ = compare(*paths)
+        assert not diff and total, (name, diff)
+        assert read_log(paths[0])[1] == read_log(paths[1])[1], name
+        return total
+
+    invalid = ["max-tx=bad", "max-message-size=16 KiB", "max-responses=invalid"]
+    modes = [([], 2), (["enabled=no"], 0), (["tcp.enabled=no"], 1), (["udp.enabled=no"], 1),
+             (["tcp.enabled=no", "udp.enabled=no"], 0),
+             (["tcp.enabled=detection-only", "udp.enabled=no"], 1),
+             (["enabled=no", "udp.enabled=yes"], 1)]
+    for index, (mode, count) in enumerate(modes):
+        for fatal in (True, False):
+            diagnostics = run(f"mode-{index}-{fatal}", invalid + mode, fatal)
+            assert diagnostics == 3 * count, (mode, fatal, diagnostics)
+
+    captures = ["ldap-search/ldap.pcap", "ldap-udp/cldap.pcap"]
+    cases = [[], invalid, ["max-tx=0"], ["max-tx=1"], ["max-message-size=0"],
+             ["max-message-size=16"], ["max-message-size=1024"], ["max-responses=0"],
+             ["max-responses=1"], ["max-responses=bad"], ["max-tx=18446744073709551616"],
+             ["max-message-size=18446744073709551616"]]
+    total = 0
+    for index, (capture, options) in enumerate(product(captures, cases)):
+        total += run(f"limits-{index}", options, True, Path("../../verify/master/tests") / capture)
+    print(f"Matched {len(modes) * 2} LDAP startup checks and {len(captures) * len(cases)} limit replays with {total} records")
+
+
 def main(reference, rust):
     cases = {
         "timeout": [(0, BIND)],
@@ -75,6 +139,7 @@ def main(reference, rust):
     totals = Counter()
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         root = Path(tmp).resolve()
+        settings((reference, rust), root)
         (root / "test.rules").write_text("".join(
             f"alert ldap any any -> any any (app-layer-event:ldap.{event}; sid:{i};)\n"
             for i, event in enumerate(EVENTS, 1)))
