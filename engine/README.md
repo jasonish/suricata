@@ -1717,9 +1717,10 @@ header and data frames. Further deliveries extend those frames at their
 original offsets, even if HASSH needs the parser to revisit the header.
 Frame rules inspect each eligible frame. Stream rules also see data
 that spans records. The raw SSH rule path uses a complete record.
-General pre-stream hooks remain incomplete. The supported
-pre-stream drop is a TCP flow drop with packet size, direction, established
-state and flow variables. SSH bypass is independent of stream depth.
+SSH bypass is independent of stream depth. An ordinary TCP pre-stream
+flow drop stops subsequent stream updates. In passive mode the parser
+can still drain bytes accepted before the drop. The separate firewall
+table has its own policy evaluation and alert accounting.
 
 The engine uses PCRE2 for regular expressions and one-group pcrexform
 extraction. A transform may feed a content match or dataset lookup.

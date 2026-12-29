@@ -6815,3 +6815,48 @@ flow in dnp3/issue-8980-dnp3-framing-recovery ended with timeout on
 the initial Rust run. It showed shutdown on the reference, 26 C
 repeats, the Rust repeat and both single-worker runs. Keep this
 difference open. See target/{reps,more,dnp}3432out.json.
+
+### CPUs, stock outputs and ordinary packet actions at b53dd3a4ab · 2026-12-28
+
+- Clean b53dd3a4ab matched 1,600 ordered packet decisions through the
+  embedded API, cleaned up failed worker starts and preserved tenant
+  keywords through reload and rollback. See target/embed3439.log.
+- Ten CPU 3 swaps with five samples each preserved the input counts
+  and decisions. Rust median packet rates were 4.6% to 50.9% above C.
+  Peak RSS was lower in all ten. See target/perf3439-*.log. The host
+  also ran paired tests. Retain the large-flow variation in
+  COMPATIBILITY.md and keep production performance criteria open.
+- survey.gtlgh39c passed 3,375 cases, skipped 96 and failed none.
+  C survey.rtvrs3j9 passed 3,386 and skipped 85. The common tests
+  produced 1,263,910 C and 1,263,914 Rust events. Of 172 strict flags,
+  62 remained after projection. Of 2,400 pairs with final statistics,
+  2,253 differed on 34 fields. The application audit flagged four of
+  2,399 on SIP. See target/{auditstock,statsstock,varstock}3439.json.
+- Two C repeats varied on 59 projected cases. Eight additional runs
+  of the remaining three varied on detection_filter-distinct-dstport
+  and issue-9194-nfs-xdr-pad-split. The modbus-keywords flow retirement
+  difference was absent in 26 C repeats, the Rust repeat and both single
+  mode runs. The same field varied previously on one of sixteen further
+  C replays for v3398. See target/{reps,more,modbus}3439out.json and
+  target/retrymod3398out.json. Keep the strict differences open.
+
+### Ordinary packet rules and early TCP decisions · 2026-12-28
+
+- Both new passive drop fixtures differed at b53dd3a4ab. After
+  a269415ef2 the pre-stream case matched and the ordinary rule still
+  differed. After 818898c1c8 both matched. The original ten outcomes
+  were identical before and after 024ab59fa9 added the two cases.
+  See target/rg-12-*.log and target/rg12check3447.log.
+- The ordinary drop change matched 160 packet decisions including
+  eight pre-stream drops, 747 records, detection and IPS counters.
+  The pre-stream work extended this to 442 decisions, 2,606 records
+  and then 538 decisions and 3,596 records with offline reject
+  coverage. Both the flow verdict and alert-level action matter.
+  The same checks retained the 24 existing decisions with 3,132
+  ordered alerts, drops and anomalies. See target/pkt344{5,6,7}-decisions.log.
+- The v3446 build passed 5,240 tests and strict Clippy. The seventeen
+  refreshed SV groups passed 414 cases, including the eleven separate
+  LIBNET replays. Single-worker tunnel output also matched. The
+  extended comparison with the other v3176 pairs retained all 2,208
+  application counter checks. See target/gconfig3446.log,
+  target/force3446.log and target/cmpag3446.log.

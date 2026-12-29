@@ -93,6 +93,8 @@ done
   outside the older suite. The wider DNS frame replay exposed a regression
   there even though all paired SV tests passed. The tenth case covers
   the missing failed direction field. All ten matched at `b53dd3a4ab`.
+  Two more cases exercise passive flow drops before and after TCP
+  processing. All twelve matched at `bee9e0fa6d`.
   A reference PCAP run reused a timestamp while
   rotating files. Rust preserved all 1,600 packets. See the rotation
   comparison in [the history](ACCEPTANCE.md).
@@ -107,7 +109,7 @@ done
   anomaly settings and DNS and DoH2 directions, answer formats and
   question filters, including suppressed output and invalid values.
 - The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.
-  Rust `survey.5n7476nk` (`ffaaa9e872`, v3398) passed 3,375 and skipped 96.
+  Rust `survey.gtlgh39c` (`b53dd3a4ab`, v3439) passed 3,375 and skipped 96.
   Neither had failures among 3,471 tests. The 11 extra skips follow
   the LIBNET feature probe. Keep the survey output for per-test reasons.
 - `audit_records.py` compares parsed events, generated ID ownership,
@@ -117,18 +119,20 @@ done
   strict flags. `audit_variation.py` retains those flags. Its separate
   projection accounts for generated paths, unordered IKE payload names,
   selected engine diagnostics, verified build stamps and synthetic clocks.
-  The 62 remaining flags include 39 flow retirement reasons and five
-  HTTP timestamps. See `target/varstock3398.json` for field and case
+  The 62 remaining flags include 36 flow retirement reasons and four
+  HTTP timestamps. See `target/varstock3439.json` for field and case
   lists. Two additional C runs varied on 59 of the 62 cases. Eight
-  repeats of the other three reproduced variation in `modbus-keywords-enum`
-  and `subslice/subslice-01`. The remaining `modbus-keywords` case varied
-  on one of 16 further C runs. See `target/reps3398out.json`,
-  `target/retry3398out.json` and `target/retrymod3398out.json`.
+  repeats of the other three reproduced variation in
+  `detection_filter-distinct-dstport` and `issue-9194-nfs-xdr-pad-split`.
+  The remaining `modbus-keywords` flow retirement varied on one C replay
+  in the earlier series but stayed stable on all 26 this time. See
+  `target/reps3439out.json`, `target/more3439out.json`,
+  `target/modbus3439out.json` and `target/retrymod3398out.json`.
   Case overlap alone cannot establish the cause of each differing field.
-- `target/statsstock3398.json` compares 2,400 final statistics trees.
-  There were 2,252 differing pairs across 34 fields, including reload
+- `target/statsstock3439.json` compares 2,400 final statistics trees.
+  There were 2,253 differing pairs across 34 fields, including reload
   times, scheduling and allocation counters. The application audit in
-  `target/auditstock3398.json` flagged four of 2,399 cases on one SIP
+  `target/auditstock3439.json` flagged four of 2,399 cases on one SIP
   capture whose result also varies across C replays. Preserve both raw
   and projected reports when repeating these checks.
 
