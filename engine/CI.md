@@ -54,6 +54,19 @@ that combination to the paired replay.
 
 ## Worker clocks and reassembly
 
+check_flow_maintenance.py replays issue-9194-nfs-xdr-pad-split with
+its own configuration and smb1-02 with the reference release YAML.
+Use the executable in its source tree. With a fixed seed, compare
+single and four-worker AutoFP for each capture. A 10,000-second
+closed TCP timeout must give identical projected records and only
+shutdown reasons. Keep a separate count of differences on the ordinary
+10- and 60-second settings. Require identical application counters
+and verify that any timeout is on a closed TCP flow old enough at
+the final wire clock. Use the last flow end because a worker may emit
+a summary stamped with an earlier clock. Only then omit flow.reason
+for a second comparison against that build's long-timeout control.
+The stock survey and fixed regressions retain their original checks.
+
 Run `check_connect.py` and `check_nfs_delivery.py` with the reference
 and candidate paths. Both run as part of `verify.sh --compare`.
 The CONNECT comparison records each HTTP event against its tuple and

@@ -294,9 +294,84 @@ def continuous(binary, folder, mode, *, paired=False):
     return sorted(flows, key=lambda row: row["src_port"])
 
 
+def retirement(reference, rust, root, repeats=2):
+    """Check the same short captures with and without EOF expiry eligibility."""
+    from audit_events import events, read_log
+    from audit_records import compare
+    from audit_variation import project
+
+    def clocks(path, event):
+        project(event, root)
+
+    def after_deadline_check(path, event):
+        clocks(path, event)
+        if event["event_type"] == "flow":
+            del event["flow"]["reason"]
+
+    tests = Path(__file__).resolve().parents[3] / "verify/master/tests"
+    ordinary = matched = held = 0
+    for name, capture, timeout, expected in [
+        ("issue-9194-nfs-xdr-pad-split", "input.pcap", 10, 7),
+        ("smb1-02", "smb1_osx.pcap", 60, 6),
+    ]:
+        case = tests / name
+        if name == "smb1-02":
+            config = Path(reference).resolve().parents[1] / "suricata.yaml"
+            options = ["-S", os.devnull, "--set", "stream.reassembly.depth=0"]
+        else:
+            config = case / "suricata.yaml"
+            options = ["-S", case / "test.rules"]
+        for mode in ("single", "autofp"):
+            args = ["-c", config, "-r", case / capture, "-k", "none", "--runmode", mode, "--no-random", *options]
+            if mode == "autofp":
+                args += ["--set", "threading.set-cpu-affinity=yes",
+                         "--set", "threading.cpu-affinity.worker-cpu-set.threads=4"]
+            # The largest gap on either trace is less than 4,400 s.
+            # The long control must close all flows at shutdown.
+            for index in range(repeats + 1):
+                paths = []
+                for side, binary in enumerate((reference, rust)):
+                    out = root / f"{name}-{mode}-{index}-{side}"
+                    out.mkdir()
+                    command = [binary, *args, "-l", out]
+                    if index == 0:
+                        command.extend(["--set", "flow-timeouts.tcp.closed=10000"])
+                    with (out / "log").open("w") as log:
+                        subprocess.run(command, check=True, stdout=log, stderr=log, timeout=30)
+                    path = out / "eve.json"
+                    paths.append(path)
+                    flows = [e for e in events(path) if e["event_type"] == "flow"]
+                    assert len(flows) == expected, (path, len(flows))
+                    # AutoFP can stamp the summary with an earlier worker
+                    # clock. Use the final wire time for the eligibility bound.
+                    last = max(datetime.fromisoformat(e["flow"]["end"]) for e in flows)
+                    for event in flows:
+                        flow = event["flow"]
+                        if flow["reason"] != "shutdown":
+                            assert index and flow["reason"] == "timeout", (path, flow["reason"])
+                            assert (event["proto"], flow["state"]) == ("TCP", "closed"), path
+                            assert (last - datetime.fromisoformat(flow["end"])).total_seconds() >= timeout, path
+                delta, left, right = compare(*paths, transform=clocks)
+                assert left == right and left > expected, paths
+                assert read_log(paths[0])[1] == read_log(paths[1])[1], paths
+                if index == 0:
+                    assert not delta, (paths, delta)
+                    controls = paths
+                    held += 1
+                else:
+                    ordinary += 1
+                    matched += int(not delta)
+                    for path, control in zip(paths, controls):
+                        change, _, _ = compare(path, control, transform=after_deadline_check)
+                        assert not change, (path, change)
+    print(f"Matched {held} long timeout controls. With default deadlines {matched}/{ordinary} pairs matched "
+          f"including flow reasons, {ordinary - matched} differed only on eligible expiry")
+
+
 def check(reference, rust):
     with tempfile.TemporaryDirectory(dir="target", prefix="maintenance-") as tmp:
         root = Path(tmp).resolve()
+        retirement(reference, rust, root)
         fixture(root / "traffic.pcap")
         (root / "test.rules").write_text("alert udp any any -> any 9000 (dsize:1; sid:1;)\n")
         cases = [("test", ["flow.managers=0", "flow.recyclers=-1"], ALL)]
