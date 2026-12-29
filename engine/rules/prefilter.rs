@@ -275,7 +275,7 @@ impl Scopes {
                 if rule.preview_log_policy() { scopes.config.push(rank); }
                 if !rule.inspects_packet_payload() { scopes.headers_only[word] |= flag; }
                 for (inline, after) in scopes.after_stream.iter_mut().enumerate() {
-                    if rule.inspection_width(inline == 0).is_none() || rule.packet_bound() {
+                    if rule.inspection_width(inline == 0).is_none() || rule.also_inspects_packet() {
                         after[word] |= flag;
                     }
                 }
@@ -1302,7 +1302,7 @@ mod tests {
                 let wire = crate::legacy::tcp_frame(port, usize::from(reverse), 1, 1, 16, data);
                 let packet = Packet::decode(101, &wire, false).unwrap();
                 for ips in [false, true] {
-                    let packet_hit = |r: &Rule| (r.inspection_width(!ips).is_none() || r.packet_bound()) &&
+                    let packet_hit = |r: &Rule| (r.inspection_width(!ips).is_none() || r.also_inspects_packet()) &&
                         r.matches(&packet, Some((&flow, reverse)), None);
                     let stream_hit = |r: &Rule| r.inspection_width(!ips).is_some() &&
                         r.stream_matches(&flow, reverse, data, 0, 0..data.len(), &mut ByteValues::default());
@@ -1369,7 +1369,7 @@ mod tests {
                     PacketInspection::All => true,
                     PacketInspection::Headers => !rule.inspects_packet_payload(),
                     PacketInspection::AfterStream { ips } =>
-                        rule.inspection_width(!ips).is_none() || rule.packet_bound(),
+                        rule.inspection_width(!ips).is_none() || rule.also_inspects_packet(),
                 };
                 let scalar = selected.rules.iter().enumerate().filter(|(_, rule)|
                     eligible(rule) && rule.matches(&packet, Some((&flow, false)), None))

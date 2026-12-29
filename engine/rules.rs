@@ -3660,14 +3660,13 @@ impl Rule {
     }
 
     fn calculate_width(&self, passive: bool) -> Option<usize> {
-        // Packet constraints must use sequence progress at this packet,
-        // before a later ACK advances the other side of the stream.
+        // stream_size constrains flow progress at inspection time.
+        // Payload content can still require the reassembled stream.
         // An explicit ip_proto mask selects packet content even if it
         // admits TCP. A generic IP header alone also admits raw streams.
         if self.frame_filter.is_some() || self.header.ip_protocols.is_some() { return None }
         if self.replaces || self.script.as_ref().is_some_and(crate::lua::Script::needs_packet) { return None }
         if !self.stream_events.empty() { return None }
-        if !self.header.sizes.is_empty() && !self.stream_only() { return None }
         if self.smtp_frame.is_some() || self.header.pgsql || self.header.dcerpc { return None }
         if self.app_payload {
             if self.header.proto == Some(Protocol::Udp) || self.header.stream == Some(false) || self.conditions.iter().any(|c|
@@ -3734,6 +3733,12 @@ impl Rule {
             Condition::Dataset(Buffer::Payload, _) | Condition::Entropy(Buffer::Payload, _) => true,
             _ => false,
         })
+    }
+
+    // stream_size enables packet inspection alongside the raw stream,
+    // but does not reset the offset or discard overlap between chunks.
+    pub(crate) fn also_inspects_packet(&self) -> bool {
+        self.packet_bound() || !self.header.sizes.is_empty() && self.header.stream.is_none()
     }
 
     pub fn packet_bound(&self) -> bool {
@@ -6068,6 +6073,24 @@ mod tests {
         assert!(!packet.inspects_app_buffer());
         let stream = Rule::parse(r#"alert tcp any any -> any any (flow:only_stream; stream_size:client,>,0; content:"a"; sid:1;)"#).unwrap();
         assert!(stream.stream_only());
+    }
+
+    #[test]
+    fn stream_size_retains_stream_overlap_and_packet_fallback() {
+        let parse = |mode: &str| Rule::parse(&format!(
+            r#"alert tcp any any -> any any (flow:to_server{mode}; stream_size:client,>,0; content:"hello world"; sid:1;)"#
+        )).unwrap();
+        let both = parse("");
+        let stream = parse(",only_stream");
+        let packet = parse(",no_stream");
+        for passive in [true, false] {
+            assert!(both.inspection_width(passive).is_some());
+            assert_eq!(both.inspection_width(passive), stream.inspection_width(passive));
+            assert!(packet.inspection_width(passive).is_none());
+        }
+        assert!(both.also_inspects_packet());
+        assert!(!both.packet_bound());
+        assert!(!stream.also_inspects_packet());
     }
 
     #[test]

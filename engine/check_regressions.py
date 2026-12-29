@@ -1191,6 +1191,40 @@ outputs:
                 yield (f"http-returning-peer-{name}-{flag}-{mode}", opts, "flow.wrk.flows_evicted_needs_work",
                        "flow.wrk.flows_evicted_pkt_inject", "flow.wrk.flows_injected")
 
+    # Raw TCP content with stream_size may match one packet or span
+    # adjacent segments. Keep controls for each explicit flow mode.
+    (root / "test.yaml").write_text("""%YAML 1.1
+---
+unix-command: {enabled: no}
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [alert, flow, stats]
+""")
+    with (root / "test.pcap").open("wb") as output:
+        output.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 1500, 101))
+        frames = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
+        for _ in range(4):
+            frames.extend([(0, 24, b"hello "), (0, 24, b"world"), (1, 24, b"hi server")])
+        frames.extend([(0, 17, b""), (1, 17, b""), (0, 16, b"")])
+        write_stream(output, 0, 9000, frames)
+    for value in ("hello world", "hello", "world", "missing"):
+        for flag, marker, negate in (("packet", ",no_stream", ""), ("stream", ",only_stream", ""),
+                                     ("negated", "", "!"), ("both", "", "")):
+            for size, constraint in (("start", ">,0"), ("early", "<,24"),
+                                     ("late", ">,24"), ("exact", "=,22")):
+                if flag != "both" and (size != "start" or value not in ("hello", "hello world")):
+                    continue
+                (root / "test.rules").write_text(
+                    f'alert tcp any any -> any any (flow:established,to_server{marker}; '
+                    f'stream_size:client,{constraint}; content:{negate}"{value}"; sid:1;)\n')
+                for mode in ("ids", "ips"):
+                    opts = ["-k", "none", "--no-random", "--init-errors-fatal"]
+                    if mode == "ips":
+                        opts.append("--simulate-ips")
+                    yield (f"stream-size-{value.replace(' ', '-')}-{flag}-{size}-{mode}", opts,
+                           "tcp.segment_from_pool", "tcp.segment_from_cache", "tcp.reassembly_memuse")
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

@@ -4545,7 +4545,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // dispatch supplied reassembled bytes. A stream miss can
                 // then fall back to a packet that contributed no segment.
                 if empty && !stream_data && rule.inspects_packet_payload() { continue }
-                if inspected && selected.inspects_stream(index, ips) && ((!empty && !rule.packet_bound()) ||
+                if inspected && selected.inspects_stream(index, ips) && ((!empty && !rule.also_inspects_packet()) ||
                         state.and_then(|(flow, _)| flow.raw.as_ref()).is_some_and(|raw| raw.matched.contains(&index))) {
                     continue
                 }
