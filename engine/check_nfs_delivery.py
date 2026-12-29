@@ -1,9 +1,13 @@
 """Compare NFS request, stream and hook inspection across both delivery modes."""
+from datetime import datetime, timezone
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 
+from audit_records import compare
+from audit_variation import project
 from check_frames import nfs_cases
 from check_message_hooks import STATES, check_declarations, compare_logs, debug_config
 from check_shipped_rules import TESTS
@@ -67,9 +71,56 @@ def traces():
                 yield "nfs", case, None, inline, signatures, ()
 
 
+def reassembled(programs, root):
+    case = TESTS / "nfs2-ooo-read-queue"
+    capture = case / "input.pcap"
+    times = {}
+    with capture.open("rb") as stream:
+        assert stream.read(24)[:4] == bytes.fromhex("d4c3b2a1")
+        while header := stream.read(16):
+            seconds, usec, length, _ = struct.unpack("<IIII", header)
+            times[len(times) + 1] = datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=usec)
+            stream.seek(length, 1)
+    rules = root / "empty.rules"
+    rules.touch()
+    for mode in ("single", "autofp"):
+        logs = []
+        for side, program in enumerate(programs):
+            out = root / f"queue-{mode}-{side}"
+            out.mkdir()
+            args = [program, "-c", case / "suricata.yaml", "-l", out, "-r", capture, "-S", rules,
+                    "--runmode", mode, "--set", "app-layer.protocols.nfs.max-read-queue-size=65536",
+                    "--set", "app-layer.protocols.nfs.max-read-queue-cnt=16"]
+            subprocess.run(args, cwd=out, capture_output=True, check=True, timeout=60)
+            logs.append(out / "eve.json")
+
+        # A reassembled datagram spans multiple capture records. The C
+        # packet pool can supply a count belonging to an unrelated frame.
+        # Retain the strict comparison and count only demonstrably stale
+        # reference indices separately. No Rust index is expected here.
+        invalid = 0
+
+        def project_queue(path, row):
+            nonlocal invalid
+            if row["event_type"] == "anomaly" and row.get("pkt_src") == "defrag" and "pcap_cnt" in row:
+                assert path == logs[0], (path, row["pcap_cnt"])
+                if times.get(row["pcap_cnt"]) != datetime.fromisoformat(row["timestamp"]):
+                    invalid += 1
+                    del row["pcap_cnt"]
+            project(row, root)
+
+        strict, count, _ = compare(*logs)
+        delta, _, _ = compare(*logs, transform=project_queue)
+        assert count == 512 and not delta, (mode, count, delta)
+        if mode == "single":
+            assert not strict, strict
+        print(f"NFS {mode}, {count} records, {invalid} unrelated C packet numbers, strict differences {strict}")
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="nfs-delivery.", dir="target")).resolve()
     print(root, flush=True)
+    reassembled(programs, root)
     declarations_with_sid = [f"{line} sid:{sid};)" for sid, line in enumerate(declarations(), 1)]
     check_declarations(programs, root, declarations_with_sid, firewall=False, options=ENABLE)
     config = root / "test.yaml"

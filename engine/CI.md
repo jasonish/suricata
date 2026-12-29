@@ -40,6 +40,24 @@ workspace tests. DPDK, PF_RING, netmap, IPFW and WinDivert are outside
 the current job matrix. Check the platform results and limitations in
 [ACCEPTANCE.md](ACCEPTANCE.md) before replacing a service.
 
+## Worker clocks and reassembly
+
+Run `check_connect.py` and `check_nfs_delivery.py` with the reference
+and candidate paths. Both run as part of `verify.sh --compare`.
+The CONNECT comparison records each HTTP event against its tuple and
+flow start. For the one CONNECT whose flow ends in HTTP, require the
+exact timestamp of its flow summary, including microseconds and zone.
+Compare the zone across runs and keep all other HTTP timestamps exact.
+Check the actual worker counts in the final statistics.
+
+In `nfs2-ooo-read-queue` the single-worker replay must agree on all
+512 events. AutoFP prints the strict report and checks the same 512
+events with the usual clock projection. Only a C reassembly anomaly
+whose packet number fails the capture timestamp check may omit that
+number from this second comparison. Count every such omission and
+reject any index on the corresponding Rust records. Both stock
+surveys retain the full differences.
+
 ## Fixed regression cases
 
 `engine/verify.sh --compare` first replays the 36 cases in
