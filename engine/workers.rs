@@ -154,6 +154,8 @@ fn merge(total: &mut Stats, part: Stats) {
     for (max, count) in total.max_mac_addrs.iter_mut().zip(part.max_mac_addrs) {
         *max = (*max).max(count);
     }
+    // Worker samples observe a single shared FTP memory pool.
+    total.ftp_memuse = total.ftp_memuse.max(part.ftp_memuse);
     total.protocols.merge(part.protocols);
     total.sessions.merge(&part.sessions);
     total.thresholds.merge(&part.thresholds);
@@ -191,7 +193,7 @@ fn merge(total: &mut Stats, part: Stats) {
          insert_failed, overlap_failed, ack_unseen, tcp_pseudo);
     add!(reassembly_failures, reassembly_drops, reassembly_rejects);
     add!(flow_memcap, flow_forced, emerg_entered, emerg_over, repeated);
-    add!(smtp_flows, ftp_flows, ftp_data_flows, ftp_tx, ftp_errors, tftp_flows, tftp_tx);
+    add!(smtp_flows, ftp_flows, ftp_data_flows, ftp_data_alloc, ftp_data_errors, ftp_tx, ftp_errors, ftp_alloc, tftp_flows, tftp_tx);
     add!(tunnel_filter_drops, tunnel_stream_drops, tunnel_midstream_drops, tunnel_exception_drops, tunnel_reassembly_drops);
     add!(app_error_drops, app_error_rejects, store_hits, pcap_filtered, pcap_written, bitmap_memuse, bitmap_alloc_fail);
     add!(sctp, igmp, http_errors, http_alloc, tls_errors, tls_gaps, rfb_gaps, h2_flows, ssh_flows, ssh_errors);

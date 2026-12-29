@@ -57,6 +57,9 @@ pub(crate) struct Charge {
 impl Charge {
     pub(crate) fn limit(&self) -> usize { self.pool.limit() }
 
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> usize { self.bytes }
+
     pub(crate) fn resize(&mut self, target: usize) -> bool {
         if target > self.bytes { return self.grow(target - self.bytes) }
         if target < self.bytes { self.release(self.bytes - target); }
@@ -79,6 +82,13 @@ impl Charge {
         }
         self.bytes += amount;
         true
+    }
+
+    // Some callers receive an already allocated buffer with a successful
+    // reservation. Include it in this owner's charge for later admissions.
+    pub(crate) fn account_allocated(&mut self, amount: usize) {
+        self.pool.0.used.fetch_add(amount, Ordering::Relaxed);
+        self.bytes += amount;
     }
 
     pub(crate) fn release(&mut self, amount: usize) {

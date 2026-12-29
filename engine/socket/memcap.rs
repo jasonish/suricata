@@ -36,7 +36,7 @@ impl Limits {
         Self { sessions: policy.stream_memory.clone(), streams: policy.reassembly_memory.clone(),
             flows: policy.flow_memory.clone(), flow_floor: policy.flow_initial(),
             defrag: policy.defrag_memory.clone(), defrag_floor: policy.defrag.reserved(),
-            ftp: policy.ftp_failures.clone(), http, overrides: [None; 2] }
+            ftp: policy.ftp.failures.clone(), http, overrides: [None; 2] }
     }
 
     pub(super) fn attach(&mut self, http: Shared) -> Result<()> {

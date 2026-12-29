@@ -1,5 +1,5 @@
 //! Match data connections to previously negotiated control transfers.
-use super::{Flow, Replay, Rule, Selection, Sink, Stats, Transaction};
+use super::{Flow, Replay, Rule, Selection, Sink, Stats, Storage};
 use crate::decode::{Context, Packet};
 use std::collections::BTreeMap;
 use std::io;
@@ -15,6 +15,43 @@ const TIMEOUT: i64 = 30;
 
 fn pair(flow: &Flow) -> Pair {
     (flow.context, flow.src.min(flow.dst), flow.src.max(flow.dst))
+}
+
+const TRANSFER_COMMAND: usize = 32;
+const DATA_STATE: usize = 104;
+const STREAM_BUFFER: usize = 48;
+const FILE_BLOCK: usize = 4096;
+const FILENAME_MAX: usize = 4096;
+
+// The command and filename outlive the control transaction. Move
+// their reservation with the expectation, including across workers.
+pub(super) struct Offer {
+    pub(super) port: u16,
+    pub(super) active: bool,
+    command: &'static str,
+    filename: Option<String>,
+    storage: Storage,
+}
+
+impl Offer {
+    pub(super) fn new(storage: &mut Storage, command: &'static str, port: u16, active: bool,
+                      argument: &[u8]) -> Option<Self> {
+        let mut transfer = storage.config.tracker();
+        transfer.charge.account_allocated(TRANSFER_COMMAND);
+        let name = match command {
+            "LIST" | "NLST" | "MLSD" => None,
+            "STOU" if argument.is_empty() => Some(b"<stou>".as_slice()),
+            _ => Some(&argument[..argument.len().min(FILENAME_MAX - 1)]),
+        };
+        if let Some(data) = name {
+            if !transfer.charge.grow(data.len() + 1) {
+                storage.deny();
+                return None
+            }
+        }
+        let filename = name.map(|data| String::from_utf8_lossy(data).into_owned());
+        Some(Self { port, active, command, filename, storage: transfer })
+    }
 }
 
 struct Pending {
@@ -60,8 +97,8 @@ impl Shared {
 
     pub fn len(&self) -> usize { self.0.count.load(Ordering::Acquire) }
 
-    pub fn insert(&self, flow: &Flow, tx: &Transaction, port: u16, active: bool) {
-        self.update(|pending| pending.insert(flow, tx, port, active))
+    pub(super) fn insert(&self, flow: &Flow, offer: Offer) {
+        self.update(|pending| pending.insert(flow, offer))
     }
 
     fn probing(&self, flow: &Flow) -> bool {
@@ -110,6 +147,9 @@ impl Shared {
 }
 
 pub struct Transfer {
+    storage: Storage,
+    pub(crate) file_failed: bool,
+    capacity: usize,
     bits: crate::hooks::Bits,
     pub parent: u64,
     pub command: &'static str,
@@ -129,13 +169,8 @@ pub struct Transfer {
 }
 
 impl Expectations {
-    pub fn insert(&mut self, flow: &Flow, tx: &Transaction, port: u16, active: bool) {
-        let Some(command) = tx.command else { return };
-        let filename = match command {
-            "LIST" | "NLST" | "MLSD" => None,
-            "STOU" if tx.argument().is_empty() => Some("<stou>".to_string()),
-            _ => Some(String::from_utf8_lossy(tx.argument()).into_owned()),
-        };
+    fn insert(&mut self, flow: &Flow, offer: Offer) {
+        let Offer { command, filename, port, active, storage } = offer;
         let source = if active { flow.dst } else { flow.src };
         let reverse = active ^ matches!(command, "LIST" | "NLST" | "MLSD" | "RETR");
         let key = pair(flow);
@@ -157,7 +192,7 @@ impl Expectations {
         if list.len() == MAX_PER_PAIR { list.pop(); } else { self.count += 1; }
         list.insert(0, Pending { owner: flow.id, source, port, time, transfer: Transfer {
             bits: Default::default(),
-            command, filename, reverse, parent: flow.public_id, bytes: Vec::new(), size: 0,
+            storage, file_failed: false, capacity: 0, command, filename, reverse, parent: flow.public_id, bytes: Vec::new(), size: 0,
             inspected: [false; 2], pending_inspection: [false; 2], hook_done: [false; 2], magic: None, matched: Vec::new(), closed: false, stored: None, truncated: false, file_sids: Vec::new(),
         }});
     }
@@ -221,11 +256,84 @@ impl Transfer {
         })
     }
 
+    fn begin(&mut self, flow: &mut Flow, counts: &mut Stats) -> bool {
+        if !self.storage.reserve(DATA_STATE) {
+            counts.ftp_data_alloc += 1;
+            counts.ftp_memcap += std::mem::take(&mut self.storage.denied);
+            flow.parser_failure(counts, "ftp_data");
+            self.closed = true;
+            return false
+        }
+        flow.transactions = 1;
+        true
+    }
+
+    fn extend_file(&mut self, bytes: &[u8]) -> bool {
+        if self.capacity == 0 {
+            if !self.storage.reserve(STREAM_BUFFER + FILE_BLOCK) { return false }
+            self.capacity = FILE_BLOCK;
+        }
+        // In-order file data doubles the region up to 1 MiB of spare
+        // capacity. If that fails, retry at the next block boundary.
+        if self.size > self.capacity {
+            let minimum = self.size.next_multiple_of(FILE_BLOCK);
+            let target = minimum.max(self.capacity + self.capacity.min(1024 * 1024));
+            if self.storage.reserve(target - self.capacity) {
+                self.capacity = target;
+            } else if target != minimum && self.storage.reserve(minimum - self.capacity) {
+                self.capacity = minimum;
+            } else { return false }
+        }
+        if self.size > self.bytes.capacity() {
+            self.bytes.reserve_exact(self.capacity - self.bytes.len());
+        }
+        self.bytes.extend_from_slice(bytes);
+        true
+    }
+
+    fn release_file(&mut self) {
+        if self.capacity > 0 {
+            self.storage.charge.release(STREAM_BUFFER + self.capacity);
+            self.capacity = 0;
+        }
+        self.bytes = Vec::new();
+    }
+
     fn consume(&mut self, bytes: &[u8]) -> usize {
+        if self.file_failed || bytes.is_empty() { return bytes.len() }
+        let first = self.size == 0;
         self.size += bytes.len();
-        let n = bytes.len().min(2 * 1024 * 1024 - self.bytes.len());
-        self.bytes.extend_from_slice(&bytes[..n]);
+        if self.filename.is_some() && !self.extend_file(bytes) {
+            self.file_failed = true;
+        }
+        // The command remains charged while the file is opened.
+        // The filename stays with the data state until teardown.
+        if first { self.storage.charge.release(TRANSFER_COMMAND); }
         bytes.len()
+    }
+
+    fn check_file(&mut self, flow: &mut Flow, number: Option<u64>, counts: &mut Stats,
+                  output: &mut impl Sink) -> io::Result<bool> {
+        counts.ftp_memcap += std::mem::take(&mut self.storage.denied);
+        if !self.file_failed { return Ok(true) }
+        if !self.closed {
+            self.closed = true;
+            counts.ftp_data_errors += 1;
+            // The transaction is already visible. Its unfinished
+            // parser progress keeps the flow on the worker.
+            self.pending_inspection = [true; 2];
+            flow.parser_failure(counts, "ftp_data");
+            // A failed open creates no file. A failed append reports
+            // the partial file, including the length of that append.
+            if self.capacity > 0 {
+                output.transfer(Event { flow, transfer: self, number, alert: None, file: true })?;
+            }
+            if self.bits.log_enabled() && flow.log_tx(crate::app_proto::App::FtpData, 0) {
+                output.transfer(Event { flow, transfer: self, number, alert: None, file: false })?;
+            }
+            self.release_file();
+        }
+        Ok(false)
     }
 
     fn command(&mut self, flow: &mut Flow, delivery: (bool, Option<u64>), complete: bool,
@@ -335,7 +443,7 @@ impl Transfer {
             if self.bits.log_enabled() && flow.log_tx(crate::app_proto::App::FtpData, 0) {
                 output.transfer(Event { flow, transfer: self, number, alert: None, file: false })?;
             }
-            self.bytes = Vec::new();
+            self.release_file();
         }
         Ok(())
     }
@@ -353,7 +461,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         if flow.transactions == 0 && (flow.had_payload ||
                 !replay.inline && flow.progress[usize::from(reverse)].has_discarded_data()) {
             counts.ftp_data_flows += 1;
-            flow.transactions = 1;
+            if !transfer.begin(flow, counts) {
+                flow.transfer = Some(transfer);
+                return Ok(())
+            }
         }
         if flow.transactions == 0 {
             if flow.state() == "closed" && packet.header[13] & 1 == 0 {
@@ -379,6 +490,10 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
             stream.feed(ack, |bytes| transfer.consume(bytes));
         }
+        if !transfer.check_file(flow, Some(counts.packets), counts, output)? {
+            flow.transfer = Some(transfer);
+            return Ok(())
+        }
         // Inline inspection advances on data, not on a bare peer ACK.
         // The opposite direction can still match on a later EOF packet.
         if replay.inline && !packet.payload.is_empty() && flow.state() != "closed" {
@@ -401,7 +516,7 @@ pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut 
     if let Some(mut transfer) = flow.transfer.take() {
         if flow.transactions == 0 && !transfer.closed {
             counts.ftp_data_flows += 1;
-            if flow.had_payload { flow.transactions = 1; }
+            if flow.had_payload && !transfer.begin(flow, counts) { return Ok(()) }
         }
         if flow.transactions == 0 {
             if !transfer.closed && flow.established() {
@@ -413,6 +528,10 @@ pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut 
         }
         if let Some(stream) = &mut flow.streams[usize::from(transfer.reverse)] {
             stream.feed(None, |bytes| transfer.consume(bytes));
+        }
+        if !transfer.check_file(flow, None, counts, output)? {
+            flow.transfer = Some(transfer);
+            return Ok(())
         }
         if !inline && transfer.awaits_eof(flow) { transfer.truncated = true; }
         if inline {
@@ -430,12 +549,18 @@ pub fn finish(flow: &mut Flow, inline: bool, rules: Selection<'_>, counts: &mut 
 mod tests {
     use super::*;
     use crate::legacy::tcp_flow;
+    use crate::ftp::{Config, Transaction};
+
+    fn offer(tx: &Transaction, port: u16, active: bool) -> Offer {
+        let mut storage = Config::load(&Default::default()).unwrap().tracker();
+        Offer::new(&mut storage, tx.command.unwrap(), port, active, tx.argument()).unwrap()
+    }
 
     #[test]
     fn only_an_eligible_direction_consumes_the_pending_transfer() {
         let state = Shared::default();
         let tx = Transaction { command: Some("RETR"), ..Default::default() };
-        state.insert(&tcp_flow(21), &tx, 6000, false);
+        state.insert(&tcp_flow(21), offer(&tx, 6000, false));
         let mut attempt = tcp_flow(6000);
         assert!(state.offered(&attempt, true));
         assert!(!state.offered(&attempt, false));
@@ -464,16 +589,16 @@ mod tests {
         let mut other = tcp_flow(21);
         other.id += 1;
         let mut tx = Transaction { command: Some("RETR"), ..Default::default() };
-        for port in 6000..=6010 { state.insert(&control, &tx, port, false); }
+        for port in 6000..=6010 { state.insert(&control, offer(&tx, port, false)); }
         assert_eq!(state.len(), MAX_PER_PAIR);
         assert!(!state.attach(&mut tcp_flow(6000), [true; 2]));
         tx.command = Some("STOR");
-        state.insert(&other, &tx, 6010, false);
+        state.insert(&other, offer(&tx, 6010, false));
         let mut data = tcp_flow(6010);
         assert!(state.attach(&mut data, [true; 2]));
         assert_eq!(data.transfer.as_ref().unwrap().command, "STOR");
         assert_eq!(state.len(), MAX_PER_PAIR - 2);
-        state.insert(&other, &tx, 6011, false);
+        state.insert(&other, offer(&tx, 6011, false));
         state.clean(&control);
         assert_eq!(state.len(), 1);
         assert!(state.attach(&mut tcp_flow(6011), [true; 2]));
@@ -485,7 +610,7 @@ mod tests {
     fn a_retransmitted_tail_can_complete_a_passive_file() {
         let mut state = Expectations::default();
         let tx = Transaction { command: Some("RETR"), ..Default::default() };
-        state.insert(&tcp_flow(21), &tx, 6000, false);
+        state.insert(&tcp_flow(21), offer(&tx, 6000, false));
         let mut data = tcp_flow(6000);
         assert!(state.attach(&mut data, [true; 2]));
         let mut transfer = data.transfer.take().unwrap();
@@ -512,7 +637,7 @@ mod tests {
             let tx = Transaction { command: Some(command),
                 request_line: format!("{command} test.txt\0").into_bytes(), ..Default::default() };
             let mut state = Expectations::default();
-            state.insert(&tcp_flow(21), &tx, 6000, false);
+            state.insert(&tcp_flow(21), offer(&tx, 6000, false));
             let mut data = tcp_flow(6000);
             assert!(state.attach(&mut data, [true; 2]));
             let mut transfer = data.transfer.take().unwrap();
@@ -528,7 +653,7 @@ mod tests {
     fn workers_claim_a_transfer_only_once() {
         let shared = Shared::default();
         let tx = Transaction { command: Some("RETR"), ..Default::default() };
-        shared.insert(&tcp_flow(21), &tx, 5010, false);
+        shared.insert(&tcp_flow(21), offer(&tx, 5010, false));
         assert_eq!(shared.len(), 1);
         let results = std::thread::scope(|scope| {
             let claims = (0..4).map(|_| {
@@ -546,7 +671,7 @@ mod tests {
         });
         assert_eq!(results, 1);
         assert_eq!(shared.len(), 0);
-        shared.insert(&tcp_flow(21), &tx, 5009, false);
+        shared.insert(&tcp_flow(21), offer(&tx, 5009, false));
         shared.clone().clean(&tcp_flow(21));
         assert_eq!(shared.len(), 0);
     }
@@ -555,7 +680,7 @@ mod tests {
     fn timeout_on_nonmatching_lookup_uses_whole_seconds() {
         let mut state = Expectations::default();
         let tx = Transaction { command: Some("LIST"), ..Default::default() };
-        state.insert(&tcp_flow(21), &tx, 5000, false);
+        state.insert(&tcp_flow(21), offer(&tx, 5000, false));
         let mut probe = tcp_flow(5001);
         probe.end += chrono::TimeDelta::milliseconds(30999);
         assert!(!state.attach(&mut probe, [true; 2]));

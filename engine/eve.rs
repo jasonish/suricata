@@ -739,7 +739,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         use sha2::{Digest, Sha256};
         use md5::Digest as _;
         let mut info = json!({"filename":name, "size":transfer.size, "tx_id":0, "gaps":false,
-            "state": if transfer.truncated { "TRUNCATED" } else if transfer.closed { "CLOSED" } else { "UNKNOWN" },
+            "state": if transfer.file_failed { "ERROR" } else if transfer.truncated { "TRUNCATED" } else if transfer.closed { "CLOSED" } else { "UNKNOWN" },
             "stored":transfer.stored.is_some()});
         if let Some(magic) = &transfer.magic {
             info["magic"] = json!(magic);
@@ -3825,7 +3825,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if flow.krb.is_some() { event["app_proto"] = json!("krb5"); }
         if flow.quic.is_some() { event["app_proto"] = json!("quic"); }
         if let Some(proto) = flow.datagram { event["app_proto"] = json!(proto.name()); }
-        if flow.detection.probe_only() || flow.detection.failed() || flow.detection.failed_response() || matches!(flow.detection.name(), Some("doh2" | "dcerpc")) || flow.detection.different_response() ||
+        if flow.detection.probe_only() || flow.detection.failed() || flow.detection.failed_response() || matches!(flow.detection.name(), Some("doh2" | "dcerpc" | "ftp-data")) || flow.detection.different_response() ||
                 ((flow.proto == Protocol::Udp || flow.smtp.is_some() || flow.ftp.is_some() || flow.dns.is_some() || flow.http.is_some() || flow.smb.is_some()) && flow.detection.failed_request()) || flow.detection.started_as_ftp() || flow.detection.started_as_smtp() || flow.detection.smtp_mismatch() || flow.detection.failed_change.is_some() { flow.detection.metadata(&mut event); }
         if flow.proto == Protocol::Tcp {
             let [ts, tc] = flow.flags;

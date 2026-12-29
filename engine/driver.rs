@@ -242,9 +242,13 @@ pub struct Stats {
     pub smtp_tx: u64,
     pub ftp_flows: u64,
     pub ftp_data_flows: u64,
+    pub ftp_data_alloc: u64,
+    pub ftp_data_errors: u64,
     pub expectations: usize,
     pub ftp_tx: u64,
     pub ftp_errors: u64,
+    pub ftp_alloc: u64,
+    pub ftp_memuse: usize,
     pub tftp_flows: u64,
     pub tftp_tx: u64,
     pub ftp_memcap: u64,
@@ -1007,8 +1011,7 @@ pub struct Replay<'a> {
     pub tags: std::cell::RefCell<crate::tag::Table>,
     pub ranges: crate::ranges::Shared,
     pub expectations: crate::ftp::data::Shared,
-    pub ftp: crate::ftp::Settings,
-    pub ftp_failures: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub ftp: crate::ftp::Config,
     pub mime: &'a crate::smtp::Settings,
     pub firewall: bool,
     pub firewall_headers: bool,
@@ -1230,7 +1233,8 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
     // delivery at EOF and can complete FTP or SMTP detection there.
     let pending_request = flow.raw.as_ref().is_some_and(|s| s.pending(0));
     let reset_command = flow.transactions == 0 &&
-        ((flow.ftp.is_some() || flow.smtp.is_some()) && !pending_request && flow.flags[1] & 4 != 0 ||
+        ((flow.ftp.as_ref().is_some_and(|s| !replay.inline || !s.saw_request()) || flow.smtp.is_some()) &&
+            !pending_request && flow.flags[1] & 4 != 0 ||
          flow.dcerpc.as_ref().is_some_and(|s| s.partial_first_request()) &&
             flow.flags[0] & 4 != 0 && !flow.detection.side_complete(1));
     let mut timeout_packets = [false; 2];
@@ -1763,6 +1767,7 @@ fn snapshot(counts: &Stats, received: u64, flows: &Table, replay: &Replay,
     sample.protocols = flows.protocols;
     sample.sessions = flows.session_counts();
     sample.expectations = replay.expectations.len();
+    sample.ftp_memuse = replay.ftp.used();
     sample.flows = flows.total;
     sample.admission = flows.admission();
     sample.managers = flows.manager_counts(counts.memory.pressure);
@@ -1806,8 +1811,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let (dns, llmnr) = (policy.dns.clone(), policy.llmnr.clone());
     let bypass_tls = policy.bypass_tls;
     let inspect_encrypted = policy.inspect_encrypted;
-    let ftp = policy.ftp;
-    let ftp_failures = policy.ftp_failures.clone();
+    let ftp = policy.ftp.clone();
     let ftp_enabled = policy.ftp_enabled;
     let smb = policy.smb_enabled;
     let smb_settings = policy.smb_settings;
@@ -1897,7 +1901,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let live = capture.live_source();
     let waits = capture.waits_for_input();
     let tags = usage.map_or_else(crate::tag::Table::default, |shared| crate::tag::Table::new(shared.tags.clone()));
-    let mut replay = Replay { probes, detect_only, dcerpc, dcerpc_settings, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, ftp_failures, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_ref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, ssh_handling, bypass_tls, inspect_encrypted, chunk, budget: &budget };
+    let mut replay = Replay { probes, detect_only, dcerpc, dcerpc_settings, sip, payload_limit: output.payload_limit(), check_overlap, raw_enabled, detection_enabled, inspect_files, log_frames, smb_settings, smb_budget: Default::default(), websocket, smtp_enabled: smtp, alert_limit, tags: tags.into(), ranges: output.ranges(), expectations: output.expectations(), ftp, http2, doh2, h2_limits, http_profiles, guess_tx, mime: &mime, firewall: control.firewall.is_some(), firewall_headers: control.firewall.as_ref().is_some_and(crate::firewall::Firewall::http_raw_headers), inline, hassh, disable_ja3, firewall_ja3, firewall_magic, ssh_handling, bypass_tls, inspect_encrypted, chunk, budget: &budget };
     let worker = usage.is_some();
     // A worker receives explicit clock barriers from the dispatcher.
     // One packet's timestamp can jump ahead of the other queues. Only

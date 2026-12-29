@@ -346,8 +346,11 @@ impl Format {
         app_layer["flow"]["smtp"] = json!(counts.smtp_flows);
         app_layer["flow"]["ftp"] = json!(counts.ftp_flows);
         app_layer["flow"]["ftp_data"] = json!(counts.ftp_data_flows);
+        app_layer["error"]["ftp_data"]["alloc"] = json!(counts.ftp_data_alloc);
+        app_layer["error"]["ftp_data"]["parser"] = json!(counts.ftp_data_errors);
         app_layer["tx"]["ftp"] = json!(counts.ftp_tx);
         app_layer["error"]["ftp"]["parser"] = json!(counts.ftp_errors);
+        app_layer["error"]["ftp"]["alloc"] = json!(counts.ftp_alloc);
         app_layer["flow"]["tftp"] = json!(counts.tftp_flows);
         app_layer["tx"]["tftp"] = json!(counts.tftp_tx);
         app_layer["error"]["failed_tcp"]["gap"] = json!(0);
@@ -418,7 +421,7 @@ impl Format {
                 "host": counts.host_memory[0], "ippair": counts.host_memory[1],
                 "http": {"byterange": counts.range_memory, "memuse": counts.http_memory.memuse,
                          "memcap": counts.http_memory.memcap},
-                "ftp": {"memcap": counts.ftp_memcap, "memuse": 0},
+                "ftp": {"memcap": counts.ftp_memcap, "memuse": counts.ftp_memuse},
                 "app_layer": app_layer,
                 "memcap": {"pressure":counts.memory.pressure, "pressure_max":counts.memory.peak},
                 "tcp": {"reassembly_memuse":counts.memory.reassembly, "memuse":counts.sessions.bytes,
