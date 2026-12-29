@@ -2566,7 +2566,7 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
                 // Packet alerts can still name this final HTTP transaction.
                 flow.http = Some(state);
                 crate::driver::Inspection::finish(hosts).flush_pair(flow, !replay.inline, rules,
-                    replay.guess_tx, counts, output)?;
+                    replay, counts, output)?;
                 state = flow.http.take().unwrap();
             }
         }

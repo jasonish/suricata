@@ -444,6 +444,7 @@ pub trait Sink {
     fn icmp_anomaly(&mut self, _: Option<&Flow>, _: &Packet, _: crate::decoder_events::Wire, _: &str) -> io::Result<()> { Ok(()) }
     fn firewall_decode_drop(&mut self, _: crate::firewall::LinkDrop<'_>) -> io::Result<()> { Ok(()) }
     fn decoder(&mut self, _: crate::decoder_events::Event<'_>) -> io::Result<()> { Ok(()) }
+    fn tagged_flush(&mut self, _: &Flow, _: bool) -> io::Result<()> { Ok(()) }
     fn tagged(&mut self, _: &Flow, _: &Packet, _: crate::decoder_events::Wire) -> io::Result<()> { Ok(()) }
     fn wire_anomaly(&mut self, flow: &Flow, wire: crate::decoder_events::Wire, reverse: bool, kind: &str, name: &str) -> io::Result<()> {
         self.packet_anomaly(flow, wire.number, reverse, kind, name)
@@ -602,7 +603,7 @@ impl<'a> Inspection<'a> {
     }
 
     pub(crate) fn flush_pair(&mut self, flow: &mut Flow, first: bool, selected: crate::rules::Selection<'_>,
-                             guess_tx: bool, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+                             replay: &Replay, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         // The two synthetic packets have separate alert limits
         // and rate decisions. Only flow actions survive across
         // deliveries or affect later wire packets.
@@ -612,9 +613,13 @@ impl<'a> Inspection<'a> {
                     crate::frames::finish_upgrade(flow, usize::from(direction), selected.rules, counts, output)?;
                 }
                 crate::stream::protocol_flush(flow, direction, selected, counts, output)?;
-                self.protocol_flush(flow, direction, selected.rules, guess_tx, counts, output)?;
+                self.protocol_flush(flow, direction, selected.rules, replay.guess_tx, counts, output)?;
                 if flow.bypassed && flow.tls.is_some() {
                     crate::tls::inspect_pending(flow, direction, selected, counts, output, self.hosts, None)?;
+                }
+                if !flow.passive_drop && flow.action.is_none() &&
+                        replay.tags.borrow_mut().flush(flow, direction) {
+                    output.tagged_flush(flow, direction)?;
                 }
                 output.complete_packet()?;
                 if flow.passive_drop || flow.action.is_some() { break }
@@ -928,7 +933,8 @@ impl AlertQueue {
         }
         let rendered = rendered?;
         if rendered.displaced.is_empty() && (rendered.ranks.is_empty() ||
-                pass.is_none() && self.items.is_empty() && rendered.ranks.len() == 1) {
+                pass.is_none() && self.items.is_empty() && rendered.ranks.len() == 1 &&
+                rules[rendered.ranks[0]].tags.is_empty()) {
             return None
         }
         // The parser already charged each rendered alert. Reinsert it
@@ -1255,7 +1261,7 @@ fn finish(mut flow: Flow, clock: &ReplayClock, replay: &Replay, firewall: Option
                 let first = (dir == 1) ^ replay.inline;
                 detect_flush(&flow, first, flow.timeout_time, counts, output)?;
                 Inspection::finish(hosts).flush_pair(&mut flow, first, selected,
-                    replay.guess_tx, counts, output)?;
+                    replay, counts, output)?;
             }
         }
     }
@@ -3632,7 +3638,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 fw.change_packet(flow, input, false, [], &mut counts, output)?;
                             }
                             Inspection::finish(&mut control.hosts).flush_pair(flow, *reverse ^ inline,
-                                selected, replay.guess_tx, &mut counts, output)?;
+                                selected, &replay, &mut counts, output)?;
                             if http_switch {
                                 // Both synthetic packets have finished logging
                                 // before the triggering wire packet is logged.
@@ -3662,7 +3668,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // transition in the worker's detect/log pass.
                     detect_flush(flow, *reverse ^ inline, time, &mut counts, output)?;
                     Inspection::finish(&mut control.hosts).flush_pair(flow, *reverse ^ inline,
-                        selected, replay.guess_tx, &mut counts, output)?;
+                        selected, &replay, &mut counts, output)?;
                 }
                 if let Some(name) = parser_error { flow.parser_failure(&mut counts, name); }
                 if flow.parser_failed {
@@ -4145,7 +4151,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 if decision == Decision::Skip { continue }
                 bypass |= rule.bypass;
-                if let Some((flow, _)) = &mut tracked { rule.vars.apply(&mut flow.vars); }
+                if let Some((flow, _)) = &mut tracked {
+                    rule.vars.apply(&mut flow.vars);
+                    rule.silent_tag(flow, decision);
+                }
                 let action = match decision {
                     Decision::Override(action) => match &rate_filter {
                         Some(filter) => filter.resolve(rule, action)?,
@@ -4236,13 +4245,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
             }
             // Packet metadata reflects all updates on this packet.
-            let mut tagged = false;
-            if let Some((flow, _)) = &tracked {
-                for &index in &flow.pending_tags {
-                    tagged = true;
-                    replay.tags.borrow_mut().install(&rules[index], flow, &packet);
-                }
-            }
+            let mut tagged = tracked.as_mut().is_some_and(|(flow, _)|
+                !flow.pending_tags.is_empty() && replay.tags.borrow_mut().deferred(flow, &packet, None));
             let order = tracked.as_mut().and_then(|(flow, _)| {
                 let rendered = flow.app_alerts.rendered.take();
                 let order = alerts.merge_rendered(rendered.as_deref(), rules, &mut counts, packet_pass);
@@ -4261,8 +4265,14 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let mut drop_tx = alerts.app_drop.and_then(|(_, id)| id).map(DropTransaction::Matched);
             alerts.include_silent();
             for QueuedAlert { rank: index, blocked, source } in alerts.items.drain(..) {
-                if source == AlertSource::Rendered { continue }
                 let rule = &rules[index];
+                if !rule.tags.is_empty() && !matches!(source, AlertSource::Silent | AlertSource::SilentRaw) {
+                    if let Some((flow, _)) = &tracked {
+                        tagged = true;
+                        replay.tags.borrow_mut().install(rule, flow, &packet);
+                    }
+                }
+                if source == AlertSource::Rendered { continue }
                 let protocol = rule.packet_protocol();
                 let mut datagram = None;
                 let raw = matches!(source, AlertSource::Raw | AlertSource::SilentRaw);
@@ -4320,10 +4330,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     continue
                 }
                 let tracked = tracked.as_ref().map(|(flow, reverse)| (&**flow, *reverse));
-                if let Some((flow, _)) = tracked.filter(|_| !rule.tags.is_empty()) {
-                    tagged = true;
-                    replay.tags.borrow_mut().install(rule, flow, &packet);
-                }
                 if let (AlertSource::Http(id, reverse), Some((flow, _))) = (source, tracked) {
                     if let Some(tx) = flow.http.as_ref().and_then(|s| s.transaction(id)) {
                         let sids = alerts.files.iter().find(|(i, dir, _)| *i == id && *dir == reverse)

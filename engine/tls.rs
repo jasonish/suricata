@@ -1411,6 +1411,9 @@ impl State {
                     let action = decision.action(rule.action);
                     let pass = action == Action::Pass;
                     let blocked = counts.ips && action == Action::Drop;
+                    if !counts.ips && action == Action::Drop && rule.applies_to_flow() {
+                        flow.passive_drop = true;
+                    }
                     if pass || blocked {
                         self.decision.get_or_insert((index, action));
                     }
@@ -1421,7 +1424,6 @@ impl State {
                         } else {
                             flow.alerted = true;
                             if let Some((_, queue)) = &mut packet {
-                                if !rule.tags.is_empty() { flow.pending_tags.push(index); }
                                 queue.tls(index, dir, blocked, counts);
                             } else if flow.record_alert(rule.rank, dir != 0, counts) {
                                 alerts.push((rule, blocked));
@@ -1656,7 +1658,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         // The first delivery can retire the TLS metadata before packet
         // rules in the second direction are evaluated.
         crate::driver::Inspection::finish(hosts).flush_pair(flow, reverse ^ replay.inline,
-            rules, replay.guess_tx, counts, output)?;
+            rules, replay, counts, output)?;
         flow.session.segments = None;
         flow.streams = [None, None];
         return Ok(())

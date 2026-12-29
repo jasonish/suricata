@@ -1074,7 +1074,6 @@ impl RawView<'_> {
                 }
                 flow.alerted = true;
                 flow.bypass_pending |= number.is_some() && rule.bypass;
-                if number.is_some() && !rule.tags.is_empty() { flow.pending_tags.push(index); }
                 // Wire-triggered hits compete for the same queue and
                 // keep the same signature order as packet matches.
                 if let Some(queue) = alerts.as_deref_mut() {

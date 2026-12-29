@@ -211,7 +211,7 @@ def declarations():
         yield signature("mqtt", f'{prefix} frame:pdu; content:"x";'), settings("mqtt")
 
 
-def replay(binary, root, proto, pcap, inline, extra=()):
+def replay(binary, root, proto, pcap, inline, extra=(), *, tagged=False):
     with tempfile.TemporaryDirectory(dir=root) as out:
         args = [binary, "-c", "engine/suricata.yaml", "-k", "none", "--runmode", "single",
                 "-l", out, "-S", root / "test.rules", "-r", pcap, "--init-errors-fatal",
@@ -225,16 +225,19 @@ def replay(binary, root, proto, pcap, inline, extra=()):
         result = subprocess.run(args, capture_output=True, text=True, timeout=45)
         assert result.returncode == 0, (binary, proto, pcap, result.stderr)
         with (Path(out) / "eve.json").open() as source:
-            events = [e for e in map(json.loads, source) if e["event_type"] in ("alert", "flow")]
+            types = ("alert", "packet", "flow") if tagged else ("alert", "flow")
+            events = [e for e in map(json.loads, source) if e["event_type"] in types]
 
     # Label all owners before comparing the ordered alerts. Flow retirement
     # reasons and manager times are compared in the independent record audit.
     wire, groups, _ = ordered(events)
+    if tagged:
+        wire = [e for e in events if e["event_type"] != "flow" and e.get("pkt_src") != "stream (flow timeout)"]
     owners, alerts = {}, {}
     for key, group in groups.items():
         flow, = (row for row in group if row["event_type"] == "flow")
         owners[key] = tuple(flow.get(k) for k in ("proto", "src_ip", "src_port", "dest_ip", "dest_port"))
-        alerts[key] = [e for e in group if e["event_type"] == "alert"]
+        alerts[key] = [e for e in group if e["event_type"] != "flow"]
     return wire, alerts, owners
 
 

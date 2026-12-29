@@ -2803,10 +2803,6 @@ impl Rule {
                  rule.header.datagram == Some(crate::datagram::Protocol::Ntp)),
                 "unsupported lua rule protocol");
         }
-        ensure!(rule.tags.is_empty() || (rule.action == Action::Alert && !rule.noalert &&
-            (rule.header.dns.is_some() || (rule.header.http && rule.header.http_version != Some(2)) ||
-             (rule.header.tls && rule.tls_frame.is_none()) || !rule.app_protocol())),
-            "tag requires a packet, stream, TLS, HTTP/1 or DNS alert");
         ensure!(rule.stream_events.empty() || rule.header.stream != Some(true),
             "stream-event requires packet inspection");
         // A protocol name alone can qualify a packet rule. A frame or
@@ -3045,6 +3041,17 @@ impl Rule {
         self.transaction_decision(flow, reverse, counts, None)
     }
 
+    // The tag list runs after thresholding, including accepted matches
+    // that do not emit an alert. Visible signatures are handled once in
+    // the final packet queue, after pass and priority resolution.
+    pub(crate) fn silent_tag(&self, flow: &mut crate::flow::Flow, decision: Decision) {
+        if !self.tags.is_empty() && decision != Decision::Skip && !flow.protocol_switching &&
+                (self.noalert || decision == Decision::Silent ||
+                    decision.action(self.action) == Action::Pass && !self.explicit_alert) {
+            crate::tag::defer(flow, self, None);
+        }
+    }
+
     pub(crate) fn transaction_decision(&self, flow: &mut crate::flow::Flow, reverse: bool,
             counts: &mut crate::driver::Stats, tx: Option<usize>) -> Decision {
         if !self.frame_header(flow) { return Decision::Skip }
@@ -3052,6 +3059,11 @@ impl Rule {
             flow.vars.threshold = true;
         }
         let decision = self.decide(Some((flow, reverse)), counts);
+        if flow.protocol_switching && !self.tags.is_empty() && decision != Decision::Skip {
+            crate::tag::defer(flow, self, Some(reverse));
+        } else {
+            self.silent_tag(flow, decision);
+        }
         if let Decision::Override(action) = decision { flow.app_alerts.rate(self.rank, tx, action); }
         decision
     }

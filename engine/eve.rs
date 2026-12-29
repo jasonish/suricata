@@ -2073,6 +2073,17 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         self.write_event(&mut event)
     }
 
+    fn tagged_flush(&mut self, flow: &Flow, reverse: bool) -> io::Result<()> {
+        if !self.alerts || !self.tagged { return Ok(()) }
+        let mut event = flow.application("packet", None, None, reverse, self.compress_ipv6);
+        packet_tuple(&mut event, &flow.endpoint_packet(reverse ^ flow.session.reversed_tuple), self.compress_ipv6);
+        event["timestamp"] = json!(capture_time(flow.packet_time, flow.packet_carry));
+        event["pkt_src"] = json!("stream (detect/log)");
+        self.community(&mut event, flow);
+        timeout::flush(&mut event, flow, reverse);
+        self.write_event(&mut event)
+    }
+
     fn tagged(&mut self, flow: &Flow, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire) -> io::Result<()> {
         if !self.alerts || !self.tagged { return Ok(()) }
         let mut event = flow.application("packet", Some(wire.number), None, false, self.compress_ipv6);

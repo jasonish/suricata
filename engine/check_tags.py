@@ -8,6 +8,8 @@ import sys
 import tempfile
 
 from check_packet_rules import check_declarations, signature
+from check_protocol_packets import compare_order
+from check_sticky_buffers import CONTEXT_CASES, SV, mqtt_fixture, replay
 
 
 def declarations():
@@ -51,6 +53,51 @@ def run(binary, root):
             for e in rows if e["event_type"] in ["alert", "packet"]]
 
 
+def application_cases(root):
+    # Check silent verdicts and both results of threshold filtering.
+    fixture(root / "input.pcap", True)
+    for extra in ("", "noalert;", "flowbits:noalert;",
+                  "threshold:type limit,track by_src,count 1,seconds 4;",
+                  "threshold:type threshold,track by_src,count 2,seconds 5;"):
+        for action in ("alert", "drop", "pass"):
+            yield "udp", root / "input.pcap", action, f'content:"mark"; tag:session,3,packets; {extra}'
+
+    mqtt_fixture(root / "mqtt.pcap")
+    for proto, field, case in CONTEXT_CASES:
+        path = SV / case if case else root / "mqtt.pcap"
+        test = f"{field}; bsize:>0;"
+        yield proto, path, "alert", f"{test} tag:session,4,packets; noalert;"
+        for action in ("alert", "drop", "pass"):
+            yield proto, path, action, f"{test} tag:session,4,packets;"
+            # Include loopback, protocol handoff and responses in the
+            # opposite direction from the packet that delivered them.
+            if proto in ("http", "http2", "ftp", "dns", "tls", "smtp"):
+                for side in ("src", "dst"):
+                    yield proto, path, action, f"{test} tag:host,4,packets,{side};"
+
+
+def check_applications(reference, native, root):
+    pairs = packets = alerts = synthetic = 0
+    for proto, path, action, options in application_cases(root):
+        text = signature(proto, options).replace("alert ", f"{action} ", 1)
+        (root / "test.rules").write_text(text)
+        for inline in (False, True):
+            label = proto, path, action, options, inline
+            a, b = (replay(binary, root, proto, path, inline, tagged=True)
+                    for binary in (reference, native))
+            assert a[2] == b[2], label
+            compare_order(label, a, b)
+            for group in a[1].values():
+                for row in group:
+                    alerts += row["event_type"] == "alert"
+                    if row["event_type"] == "packet":
+                        packets += 1
+                        synthetic += row["pkt_src"] == "stream (detect/log)"
+            pairs += 1
+    assert packets and alerts and synthetic
+    print(f"Matched {pairs} tag action pairs with {alerts} alerts and {packets} packets, including {synthetic} synthetic")
+
+
 def main(reference, native):
     cases = packets = 0
     with tempfile.TemporaryDirectory(dir="target") as tmp:
@@ -67,6 +114,7 @@ def main(reference, native):
                     assert before and before == after, (tag, repeat, before, after)
                     packets += sum(row[0] == "packet" for row in before)
                     cases += 1
+        check_applications(reference, native, root)
     print(f"Matched {count} tag declarations, {cases} replays and {packets} tagged packet records")
 
 

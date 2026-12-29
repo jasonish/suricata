@@ -81,6 +81,19 @@ struct Entries {
     sweep: i64,
 }
 
+// A deferred tag must survive a parser handoff without retaining a
+// signature rank into an old ruleset. None denotes the wire packet.
+pub(crate) struct Deferred {
+    direction: Option<bool>,
+    id: (u32, u32),
+    tag: Tag,
+}
+
+pub(crate) fn defer(flow: &mut Flow, rule: &Rule, direction: Option<bool>) {
+    let id = (rule.gid, rule.sid);
+    flow.pending_tags.extend(rule.tags.iter().map(|&tag| Deferred { direction, id, tag }));
+}
+
 struct Pending {
     tag: Tag,
     key: (Option<u32>, Scope),
@@ -100,14 +113,36 @@ impl Table {
     // packet has been charged. Collect directives locally until the end
     // of packet inspection, outside any logger or rule callback.
     pub fn install(&mut self, rule: &Rule, flow: &Flow, packet: &crate::decode::Packet) {
-        let id = (rule.gid, rule.sid);
-        for &tag in &rule.tags {
-            let key = match tag.source {
-                None => Scope::Session(flow.id),
-                Some(src) => Scope::Host(if src { packet.src } else { packet.dst }),
-            };
-            self.pending.push(Pending { tag, key: (flow.context.tenant_id, key), id });
-        }
+        for &tag in &rule.tags { self.stage(tag, (rule.gid, rule.sid), flow, packet); }
+    }
+
+    fn stage(&mut self, tag: Tag, id: (u32, u32), flow: &Flow, packet: &crate::decode::Packet) {
+        let key = match tag.source {
+            None => Scope::Session(flow.id),
+            Some(src) => Scope::Host(if src { packet.src } else { packet.dst }),
+        };
+        self.pending.push(Pending { tag, key: (flow.context.tenant_id, key), id });
+    }
+
+    pub(crate) fn deferred(&mut self, flow: &mut Flow, packet: &crate::decode::Packet,
+                           direction: Option<bool>) -> bool {
+        let mut deferred = std::mem::take(&mut flow.pending_tags);
+        let before = deferred.len();
+        deferred.retain(|entry| {
+            if entry.direction != direction { return true }
+            self.stage(entry.tag, entry.id, flow, packet);
+            false
+        });
+        flow.pending_tags = deferred;
+        flow.pending_tags.len() < before
+    }
+
+    // Protocol changes deliver two raw IP/TCP packets before the
+    // current wire packet. Each direction has its own tag actions.
+    pub(crate) fn flush(&mut self, flow: &mut Flow, reverse: bool) -> bool {
+        let packet = flow.endpoint_packet(reverse ^ flow.session.reversed_tuple);
+        self.deferred(flow, &packet, Some(reverse));
+        self.check(flow, &packet, if flow.src.is_ipv4() { 40 } else { 60 })
     }
 
     pub fn check(&mut self, flow: &Flow, packet: &crate::decode::Packet, bytes: usize) -> bool {
@@ -149,7 +184,9 @@ impl Entries {
         }
         let mut emit = false;
         let keys = [Scope::Session(flow.id), Scope::Host(packet.src), Scope::Host(packet.dst)];
-        for key in &keys[..if packet.src == packet.dst { 2 } else { 3 }] {
+        // The source and destination host lookups each charge their
+        // tags, even when both addresses resolve to the same host.
+        for key in &keys {
             let key = (flow.context.tenant_id, *key);
             if let Some(entries) = self.active.get_mut(&key) {
                 entries.retain_mut(|entry| {
@@ -172,6 +209,38 @@ mod legacy;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_tag_charges_both_endpoints_on_loopback() {
+        let mut flow = crate::legacy::tcp_flow(80);
+        flow.dst = flow.src;
+        let packet = flow.endpoint_packet(false);
+        let rule = Rule::parse("alert tcp any any -> any any (tag:host,4,packets,src; sid:1;)").unwrap();
+        let mut table = Table::default();
+        table.install(&rule, &flow, &packet);
+        assert!(table.check(&flow, &packet, 40));
+        assert!(table.check(&flow, &packet, 40));
+        assert!(!table.check(&flow, &packet, 40));
+    }
+
+    #[test]
+    fn deferred_tags_are_charged_on_their_own_delivery() {
+        let mut flow = crate::legacy::tcp_flow(80);
+        let packet = flow.endpoint_packet(false);
+        let mut table = Table::default();
+        for (sid, delivery) in [(1, Some(false)), (2, None)] {
+            let rule = Rule::parse(&format!(
+                "alert tcp any any -> any any (tag:session,2,packets; sid:{sid};)")).unwrap();
+            defer(&mut flow, &rule, delivery);
+        }
+        assert!(!table.flush(&mut flow, false));
+        assert!(table.flush(&mut flow, true));
+        assert!(table.deferred(&mut flow, &packet, None));
+        assert!(flow.pending_tags.is_empty());
+        assert!(!table.check(&flow, &packet, 40));
+        assert!(table.check(&flow, &packet, 40));
+        assert!(!table.check(&flow, &packet, 40));
+    }
 
     #[test]
     fn inclusive_limits() {
