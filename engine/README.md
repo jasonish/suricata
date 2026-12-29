@@ -2148,6 +2148,10 @@ to the option being exercised. See compare_config in compare.py.
 The separate reject-cases.txt list exercises verdicts on recorded
 traffic and invalid firewall policy diagnostics. Only this Rust group
 uses the runner's --force option for the LIBNET1.1 prerequisite.
+check_application_actions.py also checks reject, rejectsrc, rejectdst
+and rejectboth on application matches, silent rules and packet tests
+with application headers. Compare alert and drop ordering, verdict
+fields, subsequent flow decisions and final counters on recorded traffic.
 No response packets are sent. Live reject transmission remains open.
 Keep this exception out of the general SV survey. Compare alerts and
 drops in order within each bidirectional tuple, preserving flow ID

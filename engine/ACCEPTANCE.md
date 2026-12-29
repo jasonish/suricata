@@ -6768,3 +6768,50 @@ The final statistics audit reported differences in 2,254 of 2,400 pairs
 across 34 fields. Four of 2,399 application pairs differed on the SIP
 capture. See target/{varstock,statsstock,auditstock}3415.json,
 target/reps3415out.json and target/retrynfs3415out.json.
+
+### Offline verdicts and a DNS frame regression · 2026-12-28
+
+- At 779d6e6e13 each engine passed 3,073 paired SV cases, zero skipped.
+  The wider run matched application counters in 2,208 log pairs before the
+  passive dns/pdu replay on dns-udp-junkrequest-first diverged. See
+  target/paired3432.log. The first frame alert lost app_proto_ts with
+  value failed. The case matched at 9e0c803eec and 03cd5a977b. At
+  b53dd3a4ab Rust selects the recognized UDP application before
+  emitting the frame event, preserving subsequent packet inspection.
+- The ten frozen outcomes now record three matches and seven existing
+  differences at 03cd5a977b. The seven UDP cases match at 779d6e6e13,
+  where the DNS frame comparison regresses. All ten match at b53dd3a4ab
+  and the earlier nine expectations are unchanged. A second recording
+  matched byte for byte. See target/rg-second-*.log and target/python3439.log.
+- target/fs3439.log matched 944 DNS replays with 22,962 records,
+  7,384 frame alerts and 6,090 frames. Another 112 LLMNR replays
+  matched 536 records, 194 frame alerts and 150 frames. The focused checks matched 248 UDP sessions,
+  94 logging tests and 48 transaction action cases. See target/d3439-*.log.
+- b92c4aeb13 matched 1,360 offline application reject cases with
+  48,901 records. At 779d6e6e13 the first 272 of these cases yielded
+  164 Rust startup failures and 58 different results. fd9e47b658
+  matched 320 additional packet cases with 10,464 records using the
+  same application headers. Run check_application_actions.py to
+  compare recorded inputs. These checks do not exercise transmission.
+- Clean b53dd3a4ab passed 5,240 tests including 4,454 engine tests.
+  The distribution counts 188,926 Rust lines, 241 C and header lines
+  and 57 C test lines. Staged CLI, C, C++ and static clients passed.
+  See target/clean3439.log and target/release3439.log.
+
+### Stock survey and flow expiry · 2026-12-28
+
+Rust at 779d6e6e13 passed 3,375 cases with 96 skips and no failures
+in survey.gy57ma4a. The C survey.rtvrs3j9 had 3,386 passes and 85 skips.
+For the common cases, the event audit compared 1,263,910 C records to
+1,263,914 Rust records. It flagged 165 pairs and retained 62 under
+projection. The final statistics audit flagged 2,254 of 2,400 pairs
+across 34 fields. Four SIP application counter pairs of 2,399 differed.
+See target/{auditstock,varstock,statsstock}3432.json.
+
+Of the 62 pairs, 58 also varied on repeated C runs. Eight further C
+replays per remaining case showed variation on datasets-pcrexform,
+flowint-add-overflow and detection_filter-ids-by-flow-vs-by-src. One
+flow in dnp3/issue-8980-dnp3-framing-recovery ended with timeout on
+the initial Rust run. It showed shutdown on the reference, 26 C
+repeats, the Rust repeat and both single-worker runs. Keep this
+difference open. See target/{reps,more,dnp}3432out.json.
