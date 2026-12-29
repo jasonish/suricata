@@ -39,15 +39,17 @@ def main():
             if runmode != "single" and mode not in ("pcap", "packet"):
                 continue
             label = mode if runmode == "single" else f"{mode}-{runmode}"
-            check(binary, out / (label + "-rust"), False, flags, runmode)
+            notice = check(binary, out / (label + "-rust"), False, flags, runmode)
             if len(sys.argv) > 1:
-                check(Path(sys.argv[1]), out / (label + "-reference"), True, flags, runmode)
+                expected = check(Path(sys.argv[1]), out / (label + "-reference"), True, flags, runmode)
+                assert notice == expected, (label, notice, expected)
 
     for mode, flags in [("single", ["--pcap=lo"]), ("autofp", ["--pcap=lo"]),
                         ("workers", ["--af-packet=lo"])]:
-        check(binary, out / f"delayed-{mode}-rust", False, flags, mode, delayed=True)
+        notice = check(binary, out / f"delayed-{mode}-rust", False, flags, mode, delayed=True)
         if len(sys.argv) > 1:
-            check(Path(sys.argv[1]), out / f"delayed-{mode}-reference", True, flags, mode, delayed=True)
+            expected = check(Path(sys.argv[1]), out / f"delayed-{mode}-reference", True, flags, mode, delayed=True)
+            assert notice == expected, (mode, notice, expected)
 
 
 def check(binary, out, reference, flags, runmode, delayed=False):
@@ -80,7 +82,9 @@ def check(binary, out, reference, flags, runmode, delayed=False):
             assert notify.recv(128) == b"READY=1"
             assert control.is_socket(), control
             messages = out / "suricata.log" if reference else log
-            wait_for(proc, messages, "Engine started" if reference else "Capture started")
+            # Both console and file consumers wait for this message.
+            wait_for(proc, log, "Engine started")
+            wait_for(proc, out / "suricata.log", "Engine started")
             if delayed:
                 startup = out / "suricata.log"
                 wait_for(proc, startup, "Signature(s) loaded, Detect thread(s) activated.")
@@ -136,6 +140,9 @@ def check(binary, out, reference, flags, runmode, delayed=False):
         assert int(next(line for line in reversed(lines) if line.startswith("decoder.pkts ")).split("|")[-1]) == 3
         assert len({e["flow_id"] for e in events if "flow_id" in e}) == 1
         print(binary, flags, runmode, "delayed" if delayed else "immediate", "Live filter, reload rollback, reload, reopen and shutdown passed")
+        notices = (out / "suricata.log").read_text().splitlines()
+        notice, = [line.split("Threads created -> ", 1)[1] for line in notices if "Engine started" in line]
+        return notice
 
 
 if __name__ == "__main__":

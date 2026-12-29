@@ -77,7 +77,7 @@ af-packet:
         proc = subprocess.Popen(args, stdout=stream, stderr=stream)
         try:
             wait_for(proc, out / "suricata.log" if reference else log,
-                     "Engine started" if reference else "Capture started")
+                     "Engine started")
             status = Path(f"/proc/{proc.pid}/status").read_text()
             locked = int(re.search(r"^VmLck:\s+(\d+)", status, re.M)[1]) * 1024
             # Some kernels exclude packet socket mappings from VmLck.

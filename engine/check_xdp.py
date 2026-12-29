@@ -47,7 +47,7 @@ af-xdp:
                             print(binary, mode, "kernel denied AF_XDP setup with", reason, flush=True)
                             return reason
                     sys.exit(f"{binary} exited during startup, see {log}")
-                if "Engine started" in text or "Capture started" in text:
+                if "Engine started" in text:
                     break
                 time.sleep(0.05)
             else:

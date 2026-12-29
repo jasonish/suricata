@@ -47,7 +47,7 @@ unix-command:
                 assert proc.wait(timeout=12) == 1, path
             else:
                 wait_for(proc, path / "suricata.log" if reference else log,
-                         "Engine started" if reference else "Capture started")
+                         "Engine started")
                 during = features(name)
                 proc.send_signal(signal.SIGINT)
                 assert proc.wait(timeout=12) == 0, path

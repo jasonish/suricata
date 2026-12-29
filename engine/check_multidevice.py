@@ -74,7 +74,7 @@ unix-command:
                 assert proc.wait(timeout=10) != 0
                 return
             messages = out / "suricata.log" if reference else log
-            wait_for(proc, messages, "Engine started" if reference else "Capture started")
+            wait_for(proc, messages, "Engine started")
             devices = command("iface-list")
             assert devices["count"] == 2 and sorted(devices["ifaces"]) == ["lo", "rx-interface31"], devices
             assert command("running-mode") == mode

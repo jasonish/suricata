@@ -744,7 +744,6 @@ pub fn run(capture: Source<impl BufRead>, control: &mut Control, verify: bool,
             rules: Arc::clone(&control.rules), next_tick: std::time::Instant::now(),
             schedule: crate::stats::Schedule::new(output),
         };
-        if live { eprintln!("Capture started"); }
         let dispatched = match &mut input {
             Some(capture) => dispatch(capture, control, &policy, verify, output, &mut coordinator, &mut counts),
             None => monitor(control, output, &mut coordinator, &mut counts),

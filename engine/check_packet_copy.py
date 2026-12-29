@@ -115,7 +115,7 @@ af-packet:
     with log.open("w") as output:
         process = subprocess.Popen(args, stdout=output, stderr=output)
         try:
-            wait_for(process, path / "suricata.log" if ref else log, "Engine started" if ref else "Capture started")
+            wait_for(process, path / "suricata.log" if ref else log, "Engine started")
             for port in (ALLOW, BLOCK):
                 payload = f"left-{port}"
                 sockets[ALLOW].sendto(payload.encode(), (RIGHT, port))

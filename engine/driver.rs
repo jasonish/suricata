@@ -1918,7 +1918,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
     let mut hooks = packet_hooks::PacketHooks::default();
     alerts.guess_tx = guess_tx;
     control.ready()?;
-    if live && !worker { eprintln!("Capture started"); }
     let mut schedule = crate::stats::Schedule::new(output);
     let mut flush_at = std::time::Instant::now() + std::time::Duration::from_secs(1);
     let mut pending = crate::verdict::Pending::default();

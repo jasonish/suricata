@@ -112,7 +112,7 @@ def live(binary):
         proc = subprocess.Popen([binary, "-i", "lo", "-i", "rx-interface31", "-c", "engine/suricata.yaml",
                                  "-l", out, "-k", "none", "-S", rules], stdout=stderr, stderr=stderr)
         try:
-            wait_for(proc, log, "Capture started")
+            wait_for(proc, log, "Engine started")
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
                 for i in range(3):
                     sock.sendto(b"host-frame", sock.getsockname())

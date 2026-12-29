@@ -1084,11 +1084,26 @@ where
         if single_file && !empty_file {
             logging::reader(&config, &format!("Info: pcap: Starting file run for {}", input_files::name(path)))?;
         }
-        let threads = match &plan {
-            Some(workers::Plan::Dispatch(n)) => format!("RX: 1 W: {n}"),
-            _ => "W: 1".to_owned(),
+    }
+    if replay.is_some() || capture.live_source() {
+        let readers = match &capture {
+            source::Source::Readers(readers) => readers.len(),
+            _ => 1,
         };
-        rules::log_load(&config, &format!("Notice: threads: Threads created -> {threads} FM: {managers} FR: {recyclers}   Engine started."))?;
+        let threads = match &plan {
+            Some(workers::Plan::Dispatch(n)) => format!("RX: {readers} W: {n}"),
+            Some(workers::Plan::Shared(n)) => format!("W: {n}"),
+            Some(workers::Plan::Sockets) => format!("W: {readers}"),
+            None => "W: 1".to_owned(),
+        };
+        let notice = format!("Notice: threads: Threads created -> {threads} FM: {managers} FR: {recyclers}   Engine started.");
+        if capture.live_source() {
+            // Live clients use this notice to start sending traffic.
+            // Only the coordinator publishes it after worker startup.
+            control.signals.startup_notice = Some(notice);
+        } else {
+            rules::log_load(&config, &notice)?;
+        }
     }
     let started = std::time::Instant::now();
     let (counts, control) = std::thread::scope(|scope| -> Result<_> {

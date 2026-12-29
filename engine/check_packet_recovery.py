@@ -74,7 +74,7 @@ af-packet:
         proc = subprocess.Popen(args, stdout=stream, stderr=stream)
         try:
             messages = out / "suricata.log"
-            wait_for(proc, messages if reference else log, "Engine started" if reference else "Capture started")
+            wait_for(proc, messages if reference else log, "Engine started")
             if not initially_down:
                 batch()
                 wait_for(proc, eve, '"signature_id":723', 4)

@@ -10,6 +10,7 @@ pub struct Signals {
     generation: Arc<AtomicUsize>,
     pub(crate) eve_types: crate::config::outputs::EveTypes,
     pub(crate) diagnostics: std::collections::BTreeMap<String, String>,
+    pub(crate) startup_notice: Option<String>,
     // Like log rotation, dataset publication reaches loggers that
     // outlive a rule generation. A failed reload leaves them untouched.
     pub(crate) output_datasets: crate::rules::dataset::ScriptSets,
@@ -73,6 +74,9 @@ pub struct Control<'a> {
 impl Control<'_> {
     pub fn ready(&mut self) -> Result<()> {
         self.signals.output_datasets.publish(&self.reports)?;
+        if let Some(message) = self.signals.startup_notice.take() {
+            crate::logging::write(&self.signals.diagnostics, &message)?;
+        }
         #[cfg(unix)]
         if let Some(notify) = self.readiness.take() { notify.ready()?; }
         if let Some(loader) = &mut self.delayed { loader.start()?; }

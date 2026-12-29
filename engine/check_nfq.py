@@ -29,7 +29,7 @@ def check(binary, out):
                 if proc.poll() is not None:
                     raise RuntimeError((out / "log").read_text()[-1000:])
                 logs = [p.read_text() for p in (out / "log", out / "suricata.log") if p.exists()]
-                if any("Capture started" in line or "Engine started" in line for line in logs):
+                if any("Engine started" in line for line in logs):
                     break
                 time.sleep(0.05)
             else:

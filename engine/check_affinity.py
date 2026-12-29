@@ -64,7 +64,7 @@ unix-command:
         proc = subprocess.Popen(args, stdout=stderr, stderr=stderr)
         try:
             messages = out / "suricata.log" if reference else log
-            wait_for(proc, messages, "Engine started" if reference else "Capture started")
+            wait_for(proc, messages, "Engine started")
             assert command("running-mode") == mode
             assert command("iface-list") == {"count": 1, "ifaces": ["lo"]}
             assert command("ruleset-stats") == [
