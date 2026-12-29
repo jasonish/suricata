@@ -1502,7 +1502,11 @@ clean source copy. Production service replacement remains unverified.
 
 Use `--erf-in PATH` for Ethernet ERF recordings. check_erf.py compares
 single and autofp replay, extension headers, timestamp conversion and
-absence of pcap_cnt. Other link types are skipped. See
+absence of pcap_cnt. Other link types are skipped. The runmode list also
+drives capture mode validation. A configured `runmode: auto` chooses the
+backend default, while an explicit `--runmode` names a registered mode.
+The paired offline and live checks cover these defaults, the legacy
+`worker` warning, input precedence and incompatible modes. See
 [the module API](INTEGRATIONS.md) for capture and EVE plugins.
 
 ### Parser registration and TCP depth

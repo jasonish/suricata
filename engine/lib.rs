@@ -662,6 +662,11 @@ where
         env!("SC_PROGRAM_VERSION")))?;
     let report_mode = !args.dump_features && !args.dump_config;
     if report_mode { config::startup_mode(&config, args.test)?; }
+    let legacy_worker = args.runmode.is_none() && config.get("runmode").is_some_and(|s| s == "worker");
+    const RENAMED: &str = "Warning: runmodes: 'worker' mode have been renamed to 'workers', please modify your setup.";
+    // Mode discovery runs during IPS setup, including -T. Dispatch
+    // looks up the configured mode again after validation succeeds.
+    if legacy_worker && report_mode { config::diagnostic(&config, RENAMED)?; }
     #[cfg(unix)]
     if standalone && report_mode { config::apply_umask(&config)?; }
     let mut signals = control::Signals::default();
@@ -919,21 +924,39 @@ where
     let get = |key: &str| config.get(key).map(String::as_str);
     let filter = get("bpf-filter").filter(|s| !s.is_empty());
     if standalone { signals.install()?; }
+    let capture_mode = if queued { "UNIX_SOCKET" } else if args.capture_plugin.is_some() { "PLUGIN" }
+        else if args.erf_in.is_some() { "ERF_FILE" } else if args.read.is_some() { "PCAP_FILE" }
+        else if queue.is_some() { "NFQ" } else if xdp { "AF_XDP_DEV" }
+        else if packet_backend { "AF_PACKET_DEV" } else { "PCAP_DEV" };
+    // Only a configuration lookup interprets "auto" and the legacy
+    // spelling. An explicit --runmode names a registration literally.
+    let mode = match get("runmode") {
+        Some("worker") if legacy_worker => {
+            config::diagnostic(&config, RENAMED)?;
+            "workers"
+        }
+        Some(value) if args.runmode.is_some() || value != "auto" => value,
+        _ if packet_backend => "workers",
+        _ if host.is_some() || args.capture_plugin.is_some() => "single",
+        _ => "autofp",
+    };
+    if host.is_some() || args.capture_plugin.is_some() {
+        ensure!(matches!(mode, "single" | "workers" | "autofp"), "unknown runmode {mode}");
+    } else if !inventory::supports_runmode(capture_mode, mode) {
+        return config::fatal(&config, "runmodes", &format!(
+            "The custom type \"{mode}\" doesn't exist for this runmode type \"{capture_mode}\".  Please use --list-runmodes to see available custom types for this runmode"))
+    }
     let pcap_buffer = get("pcap.buffer-size").and_then(config::integer)
         .and_then(|n| i32::try_from(n).ok()).filter(|&n| n > 0);
     let pcap_devices = || source::PacketDevice::select(live_names, &config, packet_backend, pcap_buffer);
     #[cfg(target_os = "linux")]
     let devices = if xdp {
-        ensure!(get("runmode") != Some("autofp"), "unknown AF_XDP runmode autofp");
-        source::PacketDevice::select_xdp(live_names, &config, get("runmode") == Some("single"))?
+        source::PacketDevice::select_xdp(live_names, &config, mode == "single")?
     } else { pcap_devices()? };
     #[cfg(not(target_os = "linux"))]
     let devices = pcap_devices()?;
     let offline = host.is_none() && devices.is_empty() && queue.is_none() && args.capture_plugin.is_none();
     let check = if offline && args.erf_in.is_none() { get("pcap-file.checksum-checks") } else { None };
-    let mode = get("runmode").unwrap_or(if packet_backend { "workers" }
-        else if !devices.is_empty() || queue.is_some() || args.read.is_some() || args.erf_in.is_some() { "autofp" } else { "single" });
-    ensure!(matches!(mode, "single" | "workers" | "autofp"), "unknown runmode {mode}");
     let track_device = !packet_ips && !matches!(get("livedev.use-for-tracking"), Some("no" | "false" | "off" | "0"));
     let verify = config::flag(&config, "stream.checksum-validation", true) &&
         check.and_then(config::boolean) != Some(false);
@@ -967,10 +990,9 @@ where
     if let Some(original) = original {
         ensure!(standalone, "control socket requires standalone mode");
         let name = get("unix-command.filename");
-        let mode = if queued { "UNIX_SOCKET" } else if args.capture_plugin.is_some() { "PLUGIN" } else if args.erf_in.is_some() { "ERF_FILE" } else if args.read.is_some() { "PCAP_FILE" } else if queue.is_some() { "NFQ" } else if xdp { "AF_XDP_DEV" } else if packet_backend { "AF_PACKET_DEV" } else { "PCAP_DEV" };
         let bind = socket::path(name).and_then(|path| {
             let tenants = socket::Tenants::new(&config, &policy.tunnels, tenant_pool.clone())?;
-            socket::Server::bind(&path, original, mode, match queue {
+            socket::Server::bind(&path, original, capture_mode, match queue {
                 Some(ids) => ids.iter().map(|id| format!("NFQ#{id}")).collect(),
                 None => devices.iter().map(|d| d.name.to_owned()).collect(),
             }, &policy, tenants, args.rules.is_some() || args.extra_rules.is_some())
@@ -1001,14 +1023,13 @@ where
             .context("no capture plugin accepted the requested name and arguments")?;
         (source::Source::Plugin(source), None)
     } else if let Some(path) = &args.erf_in {
-        source::Source::erf(path)?
+        source::Source::erf(path, &config)?
     } else if let Some(capture) = file {
         (capture, None)
     } else if let Some(path) = args.read {
         input_files::Files::open(&path, filter, &config)?
     } else if let Some(ids) = queue {
         ensure!(standalone && filter.is_none(), "NFQUEUE requires standalone operation without BPF");
-        ensure!(mode != "single", "unknown NFQ runmode single");
         (source::Source::queues(ids, &config, mode, policy.max_pending_packets)?, None)
     } else {
         ensure!(standalone, "live capture requires the standalone command");

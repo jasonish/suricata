@@ -631,8 +631,16 @@ impl Source<BufReader<File>> {
         Ok(Self::Readers(readers))
     }
 
-    pub fn erf(path: &Path) -> Result<(Self, Option<same_file::Handle>)> {
-        let file = File::open(path).with_context(|| path.display().to_string())?;
+    pub fn erf(path: &Path, config: &std::collections::BTreeMap<String, String>)
+            -> Result<(Self, Option<same_file::Handle>)> {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) => {
+                let detail = format!("Failed to open {}: {}", path.display(), crate::logging::os_message(&error));
+                crate::logging::reader(config, &format!("Error: erf-file: {detail}"))?;
+                return Err(crate::Reported(detail).into())
+            }
+        };
         let handle = same_file::Handle::from_file(file.try_clone()?)?;
         Ok((Self::Erf(crate::erf::Capture::new(BufReader::new(file))), Some(handle)))
     }

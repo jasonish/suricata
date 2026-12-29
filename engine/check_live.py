@@ -47,6 +47,16 @@ def main():
                 expected = check(Path(sys.argv[1]), out / (label + "-reference"), True, flags, runmode)
                 assert notice == expected, (label, notice, expected)
 
+    for backend in ("pcap", "af-packet"):
+        flags = [f"--{backend}=lo"]
+        for setting in ("auto", "worker"):
+            mode = "autofp" if setting == "auto" and backend == "pcap" else "workers"
+            label = f"{backend}-config-{setting}"
+            notice = check(binary, out / (label + "-rust"), False, flags, mode, setting=setting)
+            if len(sys.argv) > 1:
+                expected = check(Path(sys.argv[1]), out / (label + "-reference"), True, flags, mode, setting=setting)
+                assert notice == expected, (label, notice, expected)
+
     for mode, flags in [("single", ["--pcap=lo"]), ("autofp", ["--pcap=lo"]),
                         ("workers", ["--af-packet=lo"])]:
         notice = check(binary, out / f"delayed-{mode}-rust", False, flags, mode, delayed=True)
@@ -141,7 +151,7 @@ unix-command: {enabled: no}
     print(binary, "delayed tenants with limit-noproc and no socket verified", flush=True)
 
 
-def check(binary, out, reference, flags, runmode, delayed=False):
+def check(binary, out, reference, flags, runmode, delayed=False, setting=None):
     out.mkdir()
     config = out / "live.yaml"
     control = out / "control"
@@ -160,7 +170,8 @@ def check(binary, out, reference, flags, runmode, delayed=False):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock, log.open("w") as stderr:
         sock.bind(("127.0.0.1", 42551))
         threads = 2 if runmode == "workers" else 1
-        args = [binary, "-c", config, "--runmode", runmode, "--set", "threading.detect-thread-ratio=0.2",
+        selection = ["--set", f"runmode={setting}"] if setting else ["--runmode", runmode]
+        args = [binary, "-c", config, *selection, "--set", "threading.detect-thread-ratio=0.2",
                 "--set", f"af-packet.0.threads={threads}", "--init-errors-fatal", *flags, "-k", "none", "-S", rules,
                 "-l", out, "udp", "dst", "port", "42551"]
         notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -230,6 +241,10 @@ def check(binary, out, reference, flags, runmode, delayed=False):
         assert len({e["flow_id"] for e in events if "flow_id" in e}) == 1
         print(binary, flags, runmode, "delayed" if delayed else "immediate", "Live filter, reload rollback, reload, reopen and shutdown passed")
         notices = (out / "suricata.log").read_text().splitlines()
+        if setting:
+            renamed = [line for line in notices if "'worker' mode have been renamed" in line]
+            assert len(renamed) == (2 if setting == "worker" else 0), (binary, setting, renamed)
+            print(binary, flags, "configured", setting, "selected", runmode)
         notice, = [line.split("Threads created -> ", 1)[1] for line in notices if "Engine started" in line]
         return notice
 

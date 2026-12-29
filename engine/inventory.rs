@@ -166,61 +166,72 @@ fn runmodes(out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "------------------------------------- Runmodes ------------------------------------------")?;
     writeln!(out, "| RunMode Type      | Custom Mode       | Description ")?;
     writeln!(out, "{line}")?;
-    let mut group = |name: &str, modes: &[(&str, &str)]| -> io::Result<()> {
+    for &(name, modes) in RUNMODES {
         for (index, (mode, description)) in modes.iter().enumerate() {
             if index != 0 { writeln!(out, "{divider}")?; }
             let label = if index == 0 { name } else { "" };
             writeln!(out, "| {label:<17} | {mode:<17} | {description:<27} ")?;
         }
-        writeln!(out, "{line}")
-    };
-    group("PCAP_DEV", &[
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+// Dispatch and --list-runmodes must agree on the modes of each backend.
+type RunModeGroup = (&'static str, &'static [(&'static str, &'static str)]);
+
+pub(crate) fn supports_runmode(backend: &str, mode: &str) -> bool {
+    RUNMODES.iter().any(|&(name, modes)|
+        name == backend && modes.iter().any(|&(registered, _)| registered == mode))
+}
+
+const RUNMODES: &[RunModeGroup] = &[
+    ("PCAP_DEV", &[
         ("single", "Single threaded pcap live mode"),
         ("autofp", "Multi-threaded pcap live mode. Packets from each flow are assigned to a consistent detection thread"),
         ("workers", "Workers pcap live mode, each thread does all tasks from acquisition to logging"),
-    ])?;
-    group("PCAP_FILE", &[
+    ]),
+    ("PCAP_FILE", &[
         ("single", "Single threaded pcap file mode"),
         ("autofp", "Multi-threaded pcap file mode. Packets from each flow are assigned to a consistent detection thread"),
-    ])?;
-    group("NFQ", &[
+    ]),
+    ("NFQ", &[
         ("autofp", "Multi threaded NFQ IPS mode with respect to flow"),
         ("workers", "Multi queue NFQ IPS mode with one thread per queue"),
-    ])?;
-    group("NFLOG", &[
+    ]),
+    ("NFLOG", &[
         ("autofp", "Multi threaded nflog mode"),
         ("single", "Single threaded nflog mode"),
         ("workers", "Workers nflog mode"),
-    ])?;
-    group("IPFW", &[
+    ]),
+    ("IPFW", &[
         ("autofp", "Multi threaded IPFW IPS mode with respect to flow"),
         ("workers", "Multi queue IPFW IPS mode with one thread per queue"),
-    ])?;
-    group("ERF_FILE", &[
+    ]),
+    ("ERF_FILE", &[
         ("single", "Single threaded ERF file mode"),
         ("autofp", "Multi threaded ERF file mode.  Packets from each flow are assigned to a single detect thread"),
-    ])?;
-    group("ERF_DAG", &[
+    ]),
+    ("ERF_DAG", &[
         ("autofp", "Multi threaded DAG mode.  Packets from each flow are assigned to a single detect thread, unlike \"dag_auto\" where packets from the same flow can be processed by any detect thread"),
         ("single", "Singled threaded DAG mode"),
         ("workers", "Workers DAG mode, each thread does all  tasks from acquisition to logging"),
-    ])?;
-    group("AF_PACKET_DEV", &[
+    ]),
+    ("AF_PACKET_DEV", &[
         ("single", "Single threaded af-packet mode"),
         ("workers", "Workers af-packet mode, each thread does all tasks from acquisition to logging"),
         ("autofp", "Multi socket AF_PACKET mode.  Packets from each flow are assigned to a single detect thread."),
-    ])?;
-    group("AF_XDP_DEV", &[
+    ]),
+    ("AF_XDP_DEV", &[
         ("single", "Single threaded af-xdp mode"),
         ("workers", "Workers af-xdp mode, each thread does all tasks from acquisition to logging"),
-    ])?;
-    group("NETMAP(DISABLED)", &[
+    ]),
+    ("NETMAP(DISABLED)", &[
         ("single", "Single threaded netmap mode"),
         ("workers", "Workers netmap mode, each thread does all tasks from acquisition to logging"),
         ("autofp", "Multi-threaded netmap mode.  Packets from each flow are assigned to a single detect thread."),
-    ])?;
-    group("DPDK(DISABLED)", &[("workers", "Workers DPDK mode, each thread does all tasks from acquisition to logging")])?;
-    group("UNIX_SOCKET", &[("single", "Unix socket mode"), ("autofp", "Unix socket mode")])?;
-    group("WINDIVERT(DISABLED)", &[("autofp", "Multi-threaded WinDivert IPS mode load-balanced by flow")])?;
-    Ok(())
-}
+    ]),
+    ("DPDK(DISABLED)", &[("workers", "Workers DPDK mode, each thread does all tasks from acquisition to logging")]),
+    ("UNIX_SOCKET", &[("single", "Unix socket mode"), ("autofp", "Unix socket mode")]),
+    ("WINDIVERT(DISABLED)", &[("autofp", "Multi-threaded WinDivert IPS mode load-balanced by flow")]),
+];
