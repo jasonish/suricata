@@ -124,7 +124,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 157 cases in
+then replays the 181 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -192,6 +192,12 @@ HTTP/2 to DoH2. The request and response labels, packet alerts and
 flow records must preserve the HTTP origin. Use the normal DoH2 parser
 for this capture. The C comparison stopped on an unexpected signal
 with DoH2 set to detection-only. Keep that configuration excluded.
+Sixteen SMTP and FTP cases cover greetings, port selection, short
+commands, resets and STARTTLS with and without transaction parsing.
+Four more compare packet rules on connections ending with QUIT.
+Two stream traces check both the last wire packet and the timeout
+after a short command. Two anomaly checks make sure a saved greeting
+cannot replace a failed response probe and cause a second event.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

@@ -65,7 +65,6 @@ impl Storage {
 
 #[derive(Clone, Copy)]
 pub struct Settings {
-    detection_only: bool,
     line: usize,
     max_tx: usize,
     preliminary: usize,
@@ -89,7 +88,6 @@ impl Settings {
         };
         let cap = read("memcap", 67108864)?;
         Ok(Self {
-            detection_only: mode == crate::config::ParserMode::Detect,
             max_tx: read("max-tx", 1024)?,
             line: read("max-line-length", 4096)?,
             preliminary: read("max-preliminary-responses", 16)?,
@@ -553,12 +551,15 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
               rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     let crate::driver::MessagePacket { packet, reverse, .. } = input;
     let dir = usize::from(reverse);
+    if replay.detect_only.identify(flow, crate::app_proto::App::Ftp, counts) {
+        flow.finish_probe();
+        return Ok(())
+    }
     let state = flow.ftp.get_or_insert_with(|| {
         flow.detection.defer_counter(crate::app_proto::App::Ftp);
         Box::new(State { storage: Some(replay.ftp.tracker()), ..Default::default() })
     });
     let previous = flow.transactions;
-    if replay.ftp.settings.detection_only { return Ok(()) }
     let mut state = std::mem::take(state.as_mut());
     state.guess_tx = replay.guess_tx;
     state.wait_response_inspection = !replay.inline && rules.tcp_group(flow.ports[1], true);

@@ -865,6 +865,14 @@ impl State {
         self.stopped && !self.started && self.request_probe.is_none()
     }
 
+    pub(crate) fn awaiting_probe(&self, side: usize) -> bool {
+        if side == 0 {
+            self.request_probe != Some(true) && self.greeted
+        } else {
+            self.request_probe.is_some() && !self.greeted && self.frames.offset[1] == 0
+        }
+    }
+
     pub(crate) fn identified(&self, probe: bool) -> bool {
         self.request_probe.is_some() || probe && self.greeted && !self.wait_client
     }
@@ -1409,7 +1417,20 @@ impl State {
 pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Replay,
               rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     let crate::driver::MessagePacket { packet, reverse, .. } = input;
-    if replay.detect_only.identify(flow, crate::app_proto::App::Smtp, counts) {
+    if replay.detect_only.contains(crate::app_proto::App::Smtp) {
+        // A bare 220 prefix also matches FTP. Hold the response
+        // until a qualified greeting or a client command selects SMTP.
+        let response = flow.streams[1].as_ref().map_or(packet.payload, |s| s.pending());
+        if reverse && (!replay.probes.smtp.accepts(flow) ||
+                !banner(response) || !response.contains(&b'\n')) {
+            if flow.streams[1].is_none() { flow.accept_probe(replay, 1, packet); }
+            return Ok(())
+        }
+        if !reverse && flow.streams[1].as_ref().is_some_and(|s|
+                s.pending().starts_with(b"220") && s.pending().contains(&b'\n')) {
+            flow.detection.defer_smtp_reply();
+        }
+        replay.detect_only.identify(flow, crate::app_proto::App::Smtp, counts);
         flow.finish_probe();
         return Ok(())
     }
@@ -2154,6 +2175,25 @@ STARTTLS
         let mut invalid = State::default();
         assert_eq!(invalid.receive(1, b"220 \n"), 5);
         assert!(!invalid.identified(true));
+    }
+
+    #[test]
+    fn smtp_probe_completion_is_directional() {
+        let mut state = State::default();
+        state.feed(1, b"220 mail.example.com ready\r\n");
+        assert!(!state.awaiting_probe(1));
+        assert!(state.awaiting_probe(0));
+        state.feed(0, b"RSET\r\n");
+        assert!(state.awaiting_probe(0));
+
+        let mut state = State::default();
+        state.feed(0, b"EHLO local\r\n");
+        assert!(!state.awaiting_probe(0));
+        assert!(state.awaiting_probe(1));
+        state.receive(1, b"250");
+        assert!(state.awaiting_probe(1));
+        state.receive(1, b"250 OK\r\n");
+        assert!(!state.awaiting_probe(1));
     }
 
     #[test]

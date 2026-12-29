@@ -24,7 +24,9 @@ from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
 import check_mpm_sharing as mpm
 from check_message_hooks import STATES, debug_config, policy as hook_policy
 from check_protocol_notifications import declarations as notifications, upgrade_rules
+from check_protocol_packets import PREDICATES, configuration as packet_config
 from check_reassembly import setup
+from check_smtp_windows import config as smtp_config
 from check_tcp_pickup import protocol_rules
 from check_transaction_hooks import tls_streams
 from check_workers import fixture as worker_capture
@@ -631,23 +633,14 @@ outputs:
         yield "smb-async-" + name, options
         yield "smb-async-" + name + "-inline", [*options, "--simulate-ips"]
 
-    for name, app, path, mode in (
+    http_probes = (
         ("websocket", "http", "websocket-ping/input.pcap", "yes"),
         ("h2c", "http2", "http2-range/http2-range.pcap", "yes"),
         ("h2c-probe", "http2", "http2-range/http2-range.pcap", "detection-only"),
         ("server-settings", "http2", "http2-keywords/input.pcap", "yes"),
         ("server-probe", "http2", "http2-keywords/input.pcap", "detection-only"),
-    ):
-        shutil.copyfile(tests / path, root / "test.pcap")
-        (root / "test.rules").write_text(notifications(app, "tcp"))
-        options = ["-k", "none", "--no-random", "--init-errors-fatal",
-                   "--set", f"app-layer.protocols.{app}.enabled={mode}"]
-        yield "notify-http-" + name, options
-        yield "notify-http-" + name + "-inline", [*options, "--simulate-ips"]
-
-    # Verify the original protocol through STARTTLS, successful
-    # detection without a TLS parser, and the first probe at EOF.
-    for name, app, path, mode in (
+    )
+    starttls_probes = (
         ("pgsql", "pgsql", "pgsql/pgsql-upgrade-tls/input.pcap", "yes"),
         ("imap", "imap", "imap-starttls/input.pcap", "yes"),
         ("ldap", "ldap", "ldap-starttls/input.pcap", "yes"),
@@ -655,13 +648,25 @@ outputs:
         ("smtp-probe", "tls", "smtp-startssl/input.pcap", "detection-only"),
         ("ldap-eof", "ldap", "ldap-extended/ldap.pcap", "yes"),
         ("ldap-probe-eof", "tls", "ldap-extended/ldap.pcap", "detection-only"),
-    ):
-        shutil.copyfile(tests / path, root / "test.pcap")
-        (root / "test.rules").write_text(notifications(app, "tcp"))
-        options = ["-k", "none", "--no-random", "--init-errors-fatal",
-                   "--set", f"app-layer.protocols.{app}.enabled={mode}"]
-        yield "notify-starttls-" + name, options
-        yield "notify-starttls-" + name + "-inline", [*options, "--simulate-ips"]
+    )
+    mail_probes = (
+        ("ftp-reset", "ftp", "ftp-quit/input.pcap", "detection-only"),
+        ("smtp-reset", "smtp", "smtp-quit/input.pcap", "yes"),
+        ("greeting", "smtp", "smtp-attachment-md5/input.pcap", "yes"),
+        ("greeting-probe", "smtp", "smtp-attachment-md5/input.pcap", "detection-only"),
+        ("port", "smtp", "smtp-url-base64/smtp-url-b64.pcap", "yes"),
+        ("port-probe", "smtp", "smtp-url-base64/smtp-url-b64.pcap", "detection-only"),
+        ("rset", "smtp", "smtp-no-helo-rset/input.pcap", "yes"),
+        ("switch", "smtp", "smtp-rset-starttls/input.pcap", "yes"),
+    )
+    for suite, cases in (("http", http_probes), ("starttls", starttls_probes), ("mail", mail_probes)):
+        for name, app, path, mode in cases:
+            shutil.copyfile(tests / path, root / "test.pcap")
+            (root / "test.rules").write_text(notifications(app, "tcp"))
+            options = ["-k", "none", "--no-random", "--init-errors-fatal",
+                       "--set", f"app-layer.protocols.{app}.enabled={mode}"]
+            yield f"notify-{suite}-{name}", options
+            yield f"notify-{suite}-{name}-inline", [*options, "--simulate-ips"]
 
     # Compare the same original/final combination with and without
     # prefilter. The 101 response ACK itself can carry the preface.
@@ -689,6 +694,36 @@ outputs:
     (root / "test.rules").write_text(upgrade_rules())
     yield "h2c-doh2-alerts", ["-k", "none", "--no-random", "--init-errors-fatal"]
     yield "h2c-doh2-alerts-inline", ["-k", "none", "--no-random", "--init-errors-fatal", "--simulate-ips"]
+
+    # A short command can stay in the probe until a clean close.
+    # Include both the last wire packet and the timeout trace.
+    shutil.copyfile(tests / "smtp-no-helo-rset/input.pcap", root / "test.pcap")
+    (root / "test.yaml").write_text(smtp_config(False, True))
+    (root / "test.rules").write_text("")
+    options = ["-k", "none", "--no-random", "--init-errors-fatal", "--disable-detection"]
+    yield "smtp-rset-trace", options
+    yield "smtp-rset-trace-inline", [*options, "--simulate-ips"]
+
+    # Exercise parser-backed packet rules alongside the probe-only
+    # checks above. An accepted reset can end a deferred command.
+    packet_config(root)
+    for app in ("smtp", "ftp"):
+        shutil.copyfile(tests / f"{app}-quit/input.pcap", root / "test.pcap")
+        (root / "test.rules").write_text("".join(
+            f"alert {app} any any -> any any ({test} sid:{n};)\n"
+            for n, test in enumerate(PREDICATES, 1)))
+        options = ["-k", "none", "--no-random", "--init-errors-fatal"]
+        yield f"{app}-quit-packets", options
+        yield f"{app}-quit-packets-inline", [*options, "--simulate-ips"]
+
+    # A failed server probe is terminal, even if the first client
+    # command subsequently replays the saved greeting.
+    shutil.copyfile(tests / "smtp-bug-6053/input.pcap", root / "test.pcap")
+    (root / "test.yaml").write_text(smtp_config(False))
+    (root / "test.rules").write_text("")
+    options = ["-k", "none", "--no-random", "--init-errors-fatal", "--disable-detection"]
+    yield "smtp-failed-reply", options
+    yield "smtp-failed-reply-inline", [*options, "--simulate-ips"]
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

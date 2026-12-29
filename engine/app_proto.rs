@@ -189,6 +189,7 @@ pub struct Detection {
     retiring: bool,
     tunnel_http: bool,
     deferred_tls_request: bool,
+    deferred_smtp_reply: bool,
     tls_reset: bool,
     pub(crate) response_eof: bool,
     pending: [bool; 2],
@@ -217,8 +218,10 @@ impl DetectionOnly {
         Ok(Self(enabled))
     }
 
+    pub(crate) fn contains(&self, app: App) -> bool { self.0.contains(&app) }
+
     pub fn identify(&self, flow: &mut Flow, app: App, counts: &mut crate::driver::Stats) -> bool {
-        if !self.0.contains(&app) { return false }
+        if !self.contains(app) { return false }
         if flow.detection.probe_only.is_none() {
             flow.detection.probe_only = Some(app);
             match app {
@@ -230,6 +233,7 @@ impl DetectionOnly {
                 App::Mqtt => counts.mqtt_flows += 1,
                 App::Dhcp if flow.detection.first_datagram() => counts.dhcp_flows += 1,
                 App::Smtp => counts.smtp_flows += 1,
+                App::Ftp => counts.ftp_flows += 1,
                 App::Tftp if flow.detection.first_datagram() => counts.tftp_flows += 1,
                 _ => (),
             }
@@ -542,6 +546,10 @@ impl Detection {
         self.raise(Event::OneDirection);
         self.pending[1] = true;
         std::mem::replace(&mut self.sides[1], App::Failed) != App::Failed
+    }
+
+    pub(crate) fn defer_smtp_reply(&mut self) {
+        self.deferred_smtp_reply = true;
     }
 
     pub(crate) fn defer_tls_request(&mut self) {
@@ -870,6 +878,12 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         return
     }
     if let Some(prior) = starttls {
+        if prior == Smtp && detection.failed_request() && !detection.retiring {
+            // The server probe failed on the last SMTP response.
+            // Publish that failure before the pending TLS transition.
+            detection.retiring = true;
+            detection.done |= immediate;
+        }
         if !detection.retiring && detection.current == prior && matches!(prior, Ldap | Pgsql | Imap | Pop3) {
             detection.retire_response(immediate);
         }
@@ -937,17 +951,31 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         // A fatal first record disables detection on subsequent packets.
         return
     }
-    // A passive reset cannot acknowledge a pending SMTP command
-    // when there is no transaction parser to finish the probe.
-    if !immediate && packet.header[13] & 4 != 0 &&
-            app == Smtp && detection.probe_only == Some(Smtp) { return }
+    if app == Smtp {
+        // The parser can process a command or a partial response that
+        // is not sufficient to identify the protocol in that direction.
+        if flow.smtp.as_ref().is_some_and(|s| s.awaiting_probe(side)) { return }
+        if detection.current == Unknown && detection.sides[1] == Unknown &&
+                (detection.deferred_smtp_reply || flow.smtp.as_ref().is_some_and(|s| s.banner_replayed())) {
+            // Replay the buffered reply with the first client command.
+            // Never overwrite a response that already failed its probe.
+            if side != 0 { return }
+            detection.deferred_smtp_reply = false;
+            detection.sides[1] = Smtp;
+            detection.pending[1] = true;
+        }
+    }
+    // An accepted passive reset cannot acknowledge the peer's
+    // pending command. An inline probe may already have seen it.
+    if !immediate && packet.header[13] & 4 != 0 && matches!(app, Smtp | Ftp) &&
+            detection.probe_only == Some(app) { return }
     if app == Tls && detection.current == Unknown && detection.data == [false, true] {
         detection.raise(Event::WrongDirection);
     }
     if detection.done && detection.alien_response() { detection.raise(Event::Mismatch); }
     // A TCP detector without a registered parser stops after the first
     // direction. The pending notification for that direction still fires.
-    if packet.proto == Protocol::Tcp && detection.current == app && replay.detect_only.0.contains(&app) {
+    if packet.proto == Protocol::Tcp && detection.current == app && replay.detect_only.contains(app) {
         return
     }
     if matches!(app, Websocket | Http2) && detection.current == Http && !detection.retiring &&
@@ -1181,7 +1209,11 @@ impl Test {
                 sides[1 - dir] == App::Unknown && d.data[1 - dir] && d.probe_only.is_none() {
             sides[1 - dir] = current;
         }
-        let original = if d.retiring { d.current } else { d.original };
+        if d.retiring && d.started_as_smtp() && d.upgrading() && d.failed_request() {
+            current = App::Smtp;
+            sides = [App::Smtp, App::Failed];
+        }
+        let original = if d.retiring && d.current != App::Unknown { d.current } else { d.original };
         let values = match self.mode {
             "either" => &sides[..],
             "to_server" => &sides[..1],
@@ -1309,6 +1341,22 @@ mod tests {
             assert_eq!(d.sides, [App::Failed, app]);
             assert_eq!(d.pending, [false; 2]);
         }
+    }
+
+    #[test]
+    fn ftp_probe_counts_one_flow_without_a_transaction_parser() {
+        let modes = DetectionOnly::load(&std::collections::BTreeMap::from([
+            ("app-layer.protocols.ftp.enabled".into(), "detection-only".into()),
+        ])).unwrap();
+        let mut flow = crate::legacy::established_tcp(21);
+        let mut counts = crate::driver::Stats::default();
+        assert!(!modes.identify(&mut flow, App::Smtp, &mut counts));
+        assert!(modes.identify(&mut flow, App::Ftp, &mut counts));
+        assert!(modes.identify(&mut flow, App::Ftp, &mut counts));
+        flow.detection.count_pending(&mut counts);
+        assert!(flow.ftp.is_none());
+        assert_eq!(counts.ftp_flows, 1);
+        assert_eq!(counts.smtp_flows, 0);
     }
 
     #[test]

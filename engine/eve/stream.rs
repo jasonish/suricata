@@ -144,8 +144,12 @@ fn side(t: Trace, dir: usize) -> Value {
         flow.firewall.hook_drop_reason.is_none() || flow.detection.side_complete(dir)
     } else if let Some(smtp) = &flow.smtp {
         if dir == 0 {
-            flow.detection.side_complete(0) && (!smtp.request_pending() || flow.detection.failed_request() ||
-                flow.tcp_state == "closed" && (!flow.session.reset_before_parse || eof))
+            // Close can finish a short request still buffered by
+            // the probe without selecting a directional protocol.
+            let closed = flow.tcp_state == "closed" && (!flow.session.reset_before_parse || eof);
+            let pending = smtp.awaiting_probe(0) && current.stored_end.is_some();
+            (closed && pending) || (flow.detection.side_complete(0) &&
+                (!smtp.request_pending() || flow.detection.failed_request() || closed))
         } else {
             flow.detection.side_complete(1) || smtp.banner_replayed() || flow.app_error.is_some() ||
                 flow.session.received_reset(0) && (eof || !flow.session.reset_before_parse)
