@@ -306,6 +306,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
     }
     let passive = packet.proto == Protocol::Tcp && !inline;
     let app = crate::app_proto::App::dns(kind);
+    if transport == 0 && !messages.is_empty() { flow.detection.select_datagram(app); }
     let packet_rules = selected.packet_app(app) || replay.guess_tx && !selected.rules.is_empty();
     let mixed = packet.proto == Protocol::Udp && packet_rules;
     if transport == 1 && requirements.frames {

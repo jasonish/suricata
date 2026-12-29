@@ -12,6 +12,17 @@
       "links": "fa64d20b87d09e47db1ee80e8ed14adf5ed22d6c2e7d6486d3b118218370ea35",
       "order": "28c5418507db1f50207e149813d6f137a276cfccb663fad160900769dfc59202"
     },
+    "dns-frame-direction": {
+      "counts": {
+        "alert": 3,
+        "dns": 2,
+        "frame": 3
+      },
+      "events": "1f4f05c9a15c8ce5066cd6fe7418d9854dc02422eeb0a2d794d3e015f6b38ffa",
+      "inputs": "ab2d1fc263067d2e5a2d69a08075a8c4e90115ec45e168676d7663ee1151b3d2",
+      "links": "0b21fe587400552e5e0d8384e04fbf1d42975ba2844749dc56917c0b66cf9eba",
+      "order": "a8bf649fc691593691e17c65c9be246c82ea1857ff12b089592191335b4810f5"
+    },
     "enip-logging": {
       "counters": "3b28e4bcb7e7d83d6c335f2b1b06a99f5ffc231aa7e0d21f64cd6075af72c24b",
       "counts": {

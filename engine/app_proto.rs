@@ -478,6 +478,14 @@ impl Detection {
         }
     }
 
+    // Some datagram parsers emit alerts before the packet detection
+    // pass. Publish the selected protocol now so that a failed peer
+    // remains distinguishable from the final protocol on these alerts.
+    // The packet pass still owns directional notifications.
+    pub(crate) fn select_datagram(&mut self, app: App) {
+        if matches!(self.current, App::Unknown | App::Failed) { self.current = app; }
+    }
+
     // A UDP probe failure is directional. The peer may subsequently
     // identify the protocol without a stream detection anomaly.
     pub fn fail_datagram(&mut self, dir: usize) {

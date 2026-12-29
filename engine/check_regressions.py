@@ -12,6 +12,7 @@ from audit_counters import final
 from audit_records import fingerprint, summarize
 from audit_variation import project
 from check_detection_sessions import udp_capture, udp_profiles, udp_rules
+from check_frames import CONFIG as FRAME_CONFIG
 from check_reassembly import setup
 
 
@@ -28,6 +29,12 @@ def fixtures(root, sv):
                          tunnel / "suricata.yaml"), INPUTS):
         shutil.copyfile(src, root / dst)
     yield "teredo-verdict", ["--simulate-ips", "--init-errors-fatal"]
+    # The first valid reply triggers a frame alert before the ordinary
+    # packet pass. Its protocol metadata includes the failed request.
+    shutil.copyfile(tests / "dns-udp-junkrequest-first/input.pcap", root / "test.pcap")
+    (root / "test.rules").write_text('alert dns any any -> any any (frame:dns.pdu; content:"|00|"; sid:1;)\n')
+    (root / "test.yaml").write_text(FRAME_CONFIG.replace("        - dcerpc\n", "        - dns\n"))
+    yield "dns-frame-direction", ["-k", "none", "--init-errors-fatal", "--no-random"]
     setup(root)
     yield "reassembly", ["-k", "none", "--simulate-ips"]
 
