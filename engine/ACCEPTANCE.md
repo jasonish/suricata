@@ -8354,3 +8354,74 @@ Same reference release 1699232e2e, SV 4419875ec and host as above.
   See target/fh3739.log. Of 1,892 separate combinations of application
   headers with frame selectors, C accepted 30 that Rust rejected.
   See target/transports3739apps.json.
+
+### HTTP delivery, parser frames and fixed replay controls · 2026-12-29
+
+- Reference 1699232e2e, SV 4419875ec and the Linux setup in
+  engine/COMPATIBILITY.md. At 6ac9e6e9a5 the inherited hard core size
+  can prevent an unlimited request. The zero-hard-limit test passed 12
+  startup comparisons. The unrestricted parent ran another 12 default
+  and 12 bounded child checks. See target/coredump3744-true.log and
+  target/coredump3747-false.log. This explains a failure during resumed
+  checks at 08b6f9e076 and 7774808557. Both completed from the sandbox
+  check onward. The latter also saw a different gre-sample retirement
+  reason. Replaying all 245 overlay pairs passed. In the second set 384 default
+  single C runs used timeout, as did all 96 Rust runs. Both sides used
+  shutdown in 48 single runs apiece with the shipped 60 s closed TCP
+  timeout. See target/greVerify3755.log and target/greVerify3756.log.
+- 5323b551b3 matched 1,892 frame declarations, including 120 accepted.
+  The related-parser tests compared 576 passive and inline pairs, 27,896
+  records and 16,904 alerts. The other frame-header tests accepted 707
+  declarations and rejected 325. Across 176 pairs they matched 112,108
+  alerts. All 292 fixed cases matched, gaining 14 over af3d77fc68.
+  See target/fh3747.log, target/transports3740apps.json and
+  target/rg23check3747.log. The pinned distribution and 242 focused SV
+  tests passed. The stock pair had 1,263,910 records each. Of 161 strict
+  differences, 60 survived projection, 20 matched complete repeated C
+  samples and 24 had unseen field distributions. All application
+  counters recurred in C. Relative to 2a781be257 the survey gained
+  five matches and lost six, including two PCAP engine messages.
+- At 88c127e21f single-worker http2-range matched across 85 memory
+  limits. Seven HTTP upgrade captures matched all 280 combinations.
+  Eight cases gained matches in the fixed gate and 292 stayed matched.
+  Repeated AutoFP runs with no memory cap included C http.memuse values
+  of 2,096 and -2,096 at shutdown. Rust released the buffers. Keep
+  those samples separate from the single-worker gate. See
+  target/mixed3748.json, target/mixed3751.json and target/hh3751-*.
+- 9a37044e9d kept the proxy parser charged through the first inner
+  delivery. Of 314 fixed cases, 302 stayed matched and 12 improved.
+  All 440 upgrade and CONNECT comparisons passed. Twelve larger proxy
+  replays matched 186,684 alerts, 34,558 guessed transactions and 3,180
+  flows. See target/proxy3757-*, target/rg23check3757.log and the
+  clean3757, release3757, embed3757, vm3757-unit and vm3757-capture logs.
+- Both sides passed all 3,073 paired SV tests at 9a37044e9d. The first
+  packet comparison failed on app_layer.flow.failed_udp for
+  threshold-cache-bounded. C admitted 99,189 UDP flows and recorded 2,434
+  flowless packets, Rust 99,190 and 2,433. All 100,001 alerts were
+  present. Repeating all 137 packet tests on each side gave 99,190 and
+  2,433 on both builds. The extended comparison passed across the 2,208
+  application logs with that repeat. See target/paired3757.log and
+  target/paired3757-retry.log. The original comparison is unchanged.
+- The stock release at 9a37044e9d passed 3,375 and skipped 96. All five
+  changes in record count were SIP test anomalies. The C and Rust totals
+  were 1,263,910 and 1,263,909. Of 168 strict differences, 57 survived
+  projection and 16 matched another C run. Of the 41 remaining cases, 20
+  had unseen field distributions. The eight and five application counter
+  differences at the two checkpoints all had C witnesses. Of 2,400 final
+  stats trees, 2,250 and 2,242 differed respectively, over 34 fields.
+  See target/stock3747rust.log, target/stock3757rust.log and each
+  snapshot’s changes, pooled, varstock and statsstock files.
+- 483034956f passed 5,295 Cargo tests, Clippy, 154 Python checks and 799
+  selected SV tests. A first attempt fixed five short replays while
+  breaking two truncated file cases. Only a peer ACK reaching into a
+  missing run now releases the following bytes on timeout. The gate
+  preserves all 314 previous expectations, adds 16, and reports 319
+  unchanged matches and 11 gains relative to 9a37044e9d. Relative to
+  the interim build it reports 328 unchanged and both repairs. See
+  target/rg23release3764.log, target/rg23check3764.log, target/eof3764-*
+  and target/cfg3764-*. The 440 upgrade and 464 file and timeout pairs
+  passed in target/more3764-http_ranges.log. The explicit fixed seed
+  matched all 100,001 alerts and flow IDs with 2,433 flowless packets
+  in target/alloc3764-flow_memory.log. The broader matrix at v3763 had
+  364 matches in 380 pairs, up from 252 at v3751. Five http-range-file and eleven
+  http1-connect-second-9201 pairs still differed. See target/multi3763con.json.

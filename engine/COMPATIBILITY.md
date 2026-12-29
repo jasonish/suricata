@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `2a781be257` (v3735) builds without the retired C engine,
+The clean distribution at `9a37044e9d` (v3757) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
 `suricatasc` and `libsuricata-config`. All 5,294 tests ran, including
 4,507 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 193,235 Rust lines, 241 C and header lines and
+The source audit counted 193,418 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3735.log`, `target/release3735.log` and `target/embed3735.log`
+See `target/clean3757.log`, `target/release3757.log` and `target/embed3757.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -158,7 +158,10 @@ done
   those cases. The fixes at d31423f747 and 08b6f9e076 preserved
   all earlier outcomes. The 270 checks at aa84ffe9c2 include the
   IMAP depth, GRE carrier and untracked IGMP cases. At af3d77fc68
-  all 278 agreed, including eight IP and DNS frame checks. See
+  all 278 agreed, including eight IP and DNS frame checks. Related
+  protocols and HTTP upgrades took the gate to 300 cases. At 483034956f
+  all 330 passed, including proxy handoff, failed file opens and
+  acknowledgement of gaps at timeout. See
   [the acceptance log](ACCEPTANCE.md) for the checkpoints.
   Keep these results separate from newly added tests and from the
   variable stock survey.
@@ -253,6 +256,8 @@ done
 | 7774808557 | v3723 | 1,263,908 | 169 | 59 | 19 | 40 |
 | 540286f7bf | v3727 | 1,263,910 | 163 | 57 | 17 | 40 |
 | 2a781be257 | v3735 | 1,263,911 | 170 | 59 | 18 | 41 |
+| 5323b551b3 | v3747 | 1,263,910 | 161 | 60 | 20 | 40 |
+| 9a37044e9d | v3757 | 1,263,909 | 168 | 57 | 16 | 41 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -277,6 +282,14 @@ UTC replays reproduced two more. The remaining DNP3 flow reason
 also occurred in the previous Rust build. All three programs agreed
 with long TCP deadlines. The survey still counts all six losses.
 See `target/changes3735.json` and [the controls](ACCEPTANCE.md).
+
+From v3747 to v3757, 3,312 cases kept a match, six gained one and
+three lost one. The smb2-07 outcome matched six of twelve new C runs.
+DNP3 retirement time and FTP linked-flow order remained open. Five
+SIP cases accounted for the net difference of one record. Rust emitted
+two extra anomalies and omitted three. All five sets of application
+counters recurred in C. That does not establish full record equivalence.
+See `target/changes3757.json` and `target/pooled3757.json`.
 
 ## Installed binary swap
 
@@ -409,6 +422,9 @@ No performance tolerance has been agreed.
   `target/vm3621.log` Rust and the rollback C build stamped that record
   two seconds later than the first C build. The comparison retains
   this failure even though the two C stages disagreed.
+- The 9a37044e9d archive also passed the service swap and packet
+  delivery checks, including socket fanout and XDP filter ownership.
+  See `target/vm3757-unit.log` and `target/vm3757-capture.log`.
 - A [second guest](CI.md#guest-only-linux-packet-delivery) checked
   AF_XDP delivery on loopback and veth, NFQUEUE payload replacement,
   marks, firewall policies and verdicts. Both builds passed. The host
