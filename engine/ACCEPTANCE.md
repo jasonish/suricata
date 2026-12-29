@@ -8225,3 +8225,85 @@ Same reference release 1699232e2e, SV 4419875ec and host as above.
   a PID file and emit extra thread diagnostics. Rust removes its
   own PID file. All 5,292 tests, Clippy, 152 Python tests and
   270 fixed cases passed. See target/rg23check3724.log.
+
+### Track binary identity and test repeatable replay controls · 2026-12-29
+
+- C 1699232e2e and SV 4419875ec on Linux x86-64 as in the
+  compatibility report. In target/stamp3725.dir, three two-case
+  controls used their intended binaries. Staging the 08b6f9e076
+  binary in the 7774808557 tree deliberately produced a warning
+  and no change report. The guard in 3b1e4af309 checks both survey
+  metadata and executable fingerprints.
+- At 540286f7bf, target/clean3727.log passed all 5,293 tests
+  (4,506 engine) and the native input audit. target/release3727.log
+  and target/embed3727.log cover installation and migrated clients.
+  target/mgopt3727-magic_file.log matched 96 pairs with 10 rejections
+  and 92 records. AutoFP had previously emitted zero of 16 expected
+  alerts after a same-path database change. Both Rust modes now emit
+  all 16 and retain old rules on failed reload. A separate C run with
+  a custom magic file and file storage stopped on a signal. Exclude
+  that pairing. Rust alone checks the stored PDF, sidecar and repair.
+  The standard file selection and metadata comparisons passed 268
+  and 353 pairs. target/mg3727-rule_reload.log covers 14 reloads and
+  72 ordered alerts.
+- At 8e6596e13d an absent logging.outputs preserves the environment
+  logger. Empty lists and disabled destinations keep the warning.
+  At 354d3e85ef, --list-runmodes takes precedence over a following
+  -V, -h or invalid flag, even with an earlier inventory request.
+  target/cli3734.log compares status, stdout and stderr on 810
+  invocations. Check the advertised name and version, each build's
+  own feature report and the source-location and message exceptions
+  in README.md. The two help descriptions state the Rust limitations.
+  target/early3734-*.log covers 216 logging environments and 83
+  engine sequences. All 5,294 Cargo tests, strict Clippy, 153 Python
+  tests and 270 fixed cases passed against the previous Rust build.
+- Both 7774808557 and 540286f7bf passed 3,375 stock SV cases
+  and skipped 96. See target/{changes,pooled,statsstock}3723.json
+  and the corresponding 3727 files. Relative to 08b6f9e076 the
+  first had 3,314 unchanged matches, 4 losses, 2 gains, 15 unchanged
+  differences and 40 changed differences. At 540286f7bf these counts
+  were 3,312, 4, 6, 12 and 41 compared to 7774808557. Application
+  counters differed on 6 and 8 of 2,399 cases. Final stats differed
+  on 2,236 and 2,240 of 2,400 over 34 fields. In the paired runs,
+  both sides passed the 3,073 SV cases. This count excludes the
+  subsequent specialized checks and any reruns.
+- Two earlier losses, datasets-pcrexform and the passive FTP
+  download, each matched a full projected C repeat. In the NFS and
+  SMB cases the clock can advance beyond the closed TCP deadline
+  before shutdown. 69289c0aa9 checks this eligibility and compares
+  all fields on the extended deadline. With --no-random, 57 of 64
+  ordinary pairs matched including reason, as did all four controls.
+  In target/hold3735-flow_maintenance.log these were 7/8 and 4/4.
+- At 540286f7bf detection_filter-distinct-srcport and the active FTP
+  download with user matched 8/12 and 4/12 C repeats. The other two
+  losses led to target/direct3732.log. Of 32 replays of the multi-BPF
+  proxy capture, the recycler reported 116 flows in 6 C, 2 previous
+  Rust and 3 current Rust runs. All others reported 117. All three
+  reported 117 on eight longer-timeout runs each. 2a781be257 checks
+  265 total flows, final states, 14,063 filtered packets and the 38
+  selected records byte for byte in both profiles.
+- In transform-header-lowercase, C credited the completed 69-byte
+  file to each of five connections in 96 runs. The new stock owner
+  on port 57229 occurred 10 times in C. All 288 runs retained 15
+  alerts and six file events. In single-worker controls all builds
+  credited packet 114. Compare the complete event sequence there.
+  In AutoFP require the closing part to match the completion's packet,
+  flow, transaction and HTTP fields. Compare all completed file metadata
+  and the other 42 records with their relationships intact. The full
+  check also matched 192 files and sidecars and 90,112 bytes of HTTP/2
+  DATA. See target/hold3735-http_ranges.log.
+- The v3720 segmented replay originally stopped at one closed TCP
+  reason on transform-base64-7296. In target/seg3732.log C alone
+  reported timeout once in 64 identical runs. Both Rust revisions
+  matched the other 63 outcomes on all 64 repeats each. Both the
+  original eight pressure pairs and eight with only the closed TCP
+  deadline extended require complete agreement. All 2,550 window
+  pairs and 1,314,784 records passed in target/hold3735-segment_pool.log.
+  The 3713 comparison finished the remaining checks after the known
+  ARP and IMAP failures, recorded in target/paired3713*.log.
+- The datasets-absolute-allowed engine logs differ on randomized
+  TCP chunk and HTTP inspection limits. In a private mount and network
+  namespace with --no-random, both TCP sizes were 2,432 and all 112
+  projected events matched. target/inspect3735-*.log covers 180 startup
+  profiles including 91 failures, 48 randomized pairs and 76 replays.
+  None of these diagnostic controls removes a survey difference.

@@ -88,6 +88,12 @@ done
   repetition and early-report cases. They also checked broken pipes,
   conflicting options, configuration loading, ordered reports and invalid
   input exits. All 431 keyword definitions and 61 run-mode lines matched.
+  At 354d3e85ef, `target/cli3734.log` checks both output streams and
+  the status on 810 invocations. See [the output checks](README.md)
+  for revision, source location and feature-specific text differences.
+  At 540286f7bf the installation, magic database startup and reload
+  checks passed. The C build stopped on a signal with a custom magic
+  file and file storage. Only Rust checks that combination.
 - The [fixed regression cases](CI.md#fixed-regression-cases) in
   `16f9c69116` caught the Teredo verdict regression in `ffaaa9e872`.
   All nine matched at `779d6e6e13`, including seven additional UDP cases
@@ -232,8 +238,8 @@ done
   Full comparisons at 9aa900a133 and b22dd8a9a0 passed 3,073 paired
   tests per build. See `target/paired3667.log` and `target/paired3674.log`.
 
-- The next three stock comparisons used the same C survey and
-  SV revision. All three passed 3,375 and skipped 96. The following
+- The next five stock comparisons used the same C survey and
+  SV revision. All five passed 3,375 and skipped 96. The following
   counts refer to cases, except for the column of Rust record totals.
   C emitted 1,263,910 non-stats records. A repeat match requires a
   complete projected event set and application counters from one C run.
@@ -243,6 +249,8 @@ done
 | 6e20472116 | v3713 | 1,263,909 | 161 | 57 | 18 | 39 |
 | d31423f747 | v3717 | 1,263,909 | 170 | 62 | 20 | 42 |
 | 08b6f9e076 | v3720 | 1,263,910 | 164 | 57 | 19 | 38 |
+| 7774808557 | v3723 | 1,263,908 | 169 | 59 | 19 | 40 |
+| 540286f7bf | v3727 | 1,263,910 | 163 | 57 | 17 | 40 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -252,6 +260,14 @@ checks differed. C repeats reproduced all four. The comparisons
 against the previous Rust version distinguish unchanged differences
 from gains, losses and changes within a case. See
 [the survey history](ACCEPTANCE.md) and `target/changes3720.json`.
+
+At v3727, 22 of the 40 open cases contained field distributions
+unseen in focused C runs. Four cases lost an earlier match and six
+gained one. The file completion owner and recycler count from two
+losses recurred on C in separate targeted runs. The controls in
+2a781be257 check ownership, PCAP bytes and timeout behavior. These
+checks leave the stock results above intact. See
+`target/changes3727.json` and the [repeat results](ACCEPTANCE.md).
 
 ## Installed binary swap
 
