@@ -371,6 +371,24 @@ mod tests {
     }
 
     #[test]
+    fn response_inspection_requires_an_open_file() {
+        let budget = Budget::new(0);
+        let mut session = Session::new("127.0.0.1:12345".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        assert!(budget.attach(&mut session, [PAGE; 2]));
+        session.feed(false, b"GET /file HTTP/1.0\r\n\r\n");
+        session.feed(true, b"HTTP/1.0 200 OK\r\nContent-Length: 8\r\n\r\n");
+        let cap = budget.stats().0 + STREAM + PAGE + CHUNK;
+        budget.set_limit(cap).unwrap();
+        session.feed(true, b"data");
+        let tx = session.get(0).unwrap();
+        assert_eq!(tx.inspection_body(true, PAGE), b"data");
+        assert!(!tx.file_available(true));
+        assert_eq!(tx.response_file_body(PAGE), None);
+        assert_eq!(tx.with_response_file(b"whole").response_file_body(3), Some(b"who".as_slice()));
+        assert_eq!(budget.stats(), (cap, cap, 1));
+    }
+
+    #[test]
     fn file_open_and_append_failures_have_different_lifetimes() {
         let budget = Budget::new(0);
         let mut session = Session::new("127.0.0.1:12345".parse().unwrap(), "127.0.0.1:80".parse().unwrap());

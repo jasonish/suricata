@@ -804,6 +804,16 @@ impl<'a> View<'a> {
         &prefix[..self.0.contiguous[dir].unwrap_or(prefix.len()).min(limit)]
     }
 
+    /// HTTP response rules inspect the file buffer. A separate body
+    /// allocation may have succeeded before the file open failed.
+    /// A reassembled range is an independent inspection instance.
+    pub fn response_file_body(self, limit: usize) -> Option<&'a [u8]> {
+        if self.1.is_none() && (self.file_open_failed(true) || self.file_name(true).is_none()) {
+            return None
+        }
+        Some(self.inspection_body(true, limit))
+    }
+
     /// Whether the file handler switched to stream depth.
     pub fn selected_file(self, response: bool) -> bool {
         self.0.file_omitted[usize::from(response)].is_some()

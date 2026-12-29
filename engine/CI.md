@@ -149,7 +149,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 350 cases in
+then replays the 376 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -296,6 +296,11 @@ transaction cleanup. Keep the timeouts above the capture duration for
 the range and repeated CONNECT cases. Also replay the original capture
 with the normal timeouts in check_http_ranges.py. Exercise both final
 ACK directions with an inspection group on the opposite side.
+Twenty-four more cases check when an unmatched response releases
+memory with file logging disabled. Keep a request-only rule as the
+control for a response-only rule and an empty ruleset.
+Two tests also preserve a late gap anomaly and its packet number
+when an HTTP response ends without any retained body bytes.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

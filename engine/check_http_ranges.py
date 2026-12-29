@@ -267,7 +267,7 @@ def accounting(binary, root, name, options, test=False, *, inline=False):
                 for proto in ("http", "http2")]
     flows = sorted((e["src_port"], e.get("app_proto"), e["flow"].get("tx_cnt"),
                     e["flow"].get("exception_policy")) for e in events if e["event_type"] == "flow")
-    return final["http"], counters, sizes, flows
+    return final["http"], counters, sizes, flows, final["detect"]["alert"]
 
 
 def range_config(root):
@@ -352,7 +352,7 @@ def file_accounting(reference, rust):
 def lifecycle_accounting(reference, rust):
     # Keep the original capture clock and timeouts here. The fixed
     # regression suite uses long timeouts to pin individual flow reasons.
-    limits = (0, 336, 512, 672, 776, 1024, 1200, 1824, 2432, 2600, 4096, 6432, 8160, 16384)
+    limits = (0, 336, 512, 672, 776, 1024, 1200, 1824, 2096, 2432, 2600, 4096, 4711, 6432, 8160, 16384)
     count = 0
     for case in ("http1-connect-second-9201", "http-range-file", "flowbit-oring", "http-gap-simple"):
         capture = TESTS / case / "input.pcap"
@@ -375,6 +375,10 @@ def lifecycle_accounting(reference, rust):
                             count += 1
             (root / "sample.pcap").write_bytes(capture.read_bytes())
             for types, rule in (("files, flow, stats", ""),
+                                ("flow, stats", ""),
+                                ("http, flow, stats", ""),
+                                ("flow, stats", "flow:to_client; http.response_body; bsize:>0;"),
+                                ("flow, stats", "flow:to_server; http.method; bsize:3;"),
                                 ("http, files, flow, stats", ""),
                                 ("files, flow, stats", "flow:to_client; http.stat_code; bsize:3;"),
                                 ("files, flow, stats", "flow:to_server; http.method; bsize:3;")):

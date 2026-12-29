@@ -22,6 +22,7 @@ from check_fragment_limits import spaced as spaced_fragments
 from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
 from check_http_config import unfinished_capture
+from check_http_gaps import CONFIG as HTTP_GAP_CONFIG
 from check_http_ranges import capture_prefixes
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
 import check_iponly as iponly
@@ -1050,6 +1051,32 @@ outputs:
             yield f"http-cursor-{case}-{cap}", args, *counters
             yield f"http-cursor-{case}-{cap}-inline", [*args, "--simulate-ips"], *counters
     (root / "test.rules").write_text("")
+
+    # Without a file logger, an unmatched response can retire before
+    # the next request. Keep a request rule as the opposite control.
+    shutil.copyfile(tests / "http1-connect-second-9201/input.pcap", root / "test.pcap")
+    (root / "test.yaml").write_text(
+        "%YAML 1.1\n---\noutputs:\n  - eve-log:\n      enabled: yes\n      types: [flow, stats]\n")
+    for name, rule in (("none", ""), ("response", "flow:to_client; http.response_body; bsize:>0;"),
+                       ("request", "flow:to_server; http.method; bsize:3;")):
+        (root / "test.rules").write_text(
+            f"alert http any any -> any any ({rule} sid:1;)\n" if rule else "")
+        for cap in (2096, 2600, 4096, 4711):
+            args = [*keep, "-k", "none", "--no-random", "--set", f"app-layer.protocols.http.memcap={cap}"]
+            yield f"http-no-file-{name}-{cap}", args, *counters
+            yield f"http-no-file-{name}-{cap}-inline", [*args, "--simulate-ips"], *counters
+
+    # A zero-length response still has a gap callback on the peer
+    # delivery. Compare anomaly ownership with and without a rule.
+    shutil.copyfile(tests / "http-sticky-location/http-sticky-location.pcap", root / "test.pcap")
+    (root / "test.yaml").write_text(HTTP_GAP_CONFIG.replace("flow, stats", "flow, stats, alert, anomaly, files"))
+    args = ["--no-random", "--init-errors-fatal", "-k", "none"]
+    (root / "test.rules").write_text("")
+    yield "http-late-gap", [*args, "--disable-detection"]
+    (root / "test.rules").write_text(
+        "alert http any any -> any any (flow:to_server; app-layer-event:http.invalid_gap; sid:1;)\n"
+        "alert http any any -> any any (flow:to_server; app-layer-event:http.unable_to_match_response_to_request; sid:2;)\n")
+    yield "http-late-gap-request", args
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

@@ -126,8 +126,8 @@ impl Buffer {
                 }
                 return (!headers.is_empty()).then_some(std::borrow::Cow::Owned(headers))
             }
-            (Self::Upload | Self::RequestBody, false) | (Self::ResponseBody, true) =>
-                Some(tx.inspection_body(reverse, limits[usize::from(reverse)])),
+            (Self::Upload | Self::RequestBody, false) => Some(tx.inspection_body(false, limits[0])),
+            (Self::ResponseBody, true) => tx.response_file_body(limits[1]),
             (Self::Line, false) => tx.line(),
             (Self::Method, false) => tx.method(),
             (Self::Host, false) => tx.host(),
@@ -525,7 +525,7 @@ impl Digests {
     pub fn whole(&self) -> &Self { self.whole.get_or_init(Box::default) }
 
     pub fn decompressed(&self, settings: swf::Settings, tx: View<'_>, limit: usize) -> Option<&[u8]> {
-        self.swf.get_or_init(|| settings.decode(tx.inspection_body(true, limit))).as_deref()
+        self.swf.get_or_init(|| settings.decode(tx.response_file_body(limit)?)).as_deref()
     }
 
     pub fn magic(&self, database: &str, tx: View<'_>, reverse: bool, limit: usize) -> Option<&str> {
@@ -1447,12 +1447,15 @@ impl State {
                 if (self.defer_response && dir == 1) || self.bodies[dir] > id ||
                         (!ready && !interim && !has_events && !started) { continue }
                 if packet.is_some_and(|(_, reverse, _)| usize::from(reverse) != dir) {
-                    // A passive ACK can complete a response with no
-                    // file buffer and no response rules. There is no
-                    // inspection to postpone to the next server packet.
-                    if dir == 1 && tx.complete() && !tx.file_available(true) &&
-                            !rules.tcp_group(flow.ports[1], true) {
-                        self.bodies[1] = id + 1;
+                    // A refused file has no response buffer. An unmatched
+                    // inline response also has no real request to inspect.
+                    // A group on that side still needs its next packet.
+                    // Otherwise keep the ordinary delivery for file and
+                    // gap events, including those without any body bytes.
+                    let absent = if dir == 0 { self.inline && tx.method().is_none() }
+                        else { !tx.file_available(true) };
+                    if absent && tx.complete() && !rules.tcp_group(flow.ports[1], dir == 1) {
+                        self.bodies[dir] = id + 1;
                     }
                     continue
                 }
