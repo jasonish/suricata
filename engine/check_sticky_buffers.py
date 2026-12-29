@@ -34,6 +34,25 @@ CASES = [
     ("smb", "smb.share", "smb2-03-rule/smb2.pcap"),
 ]
 
+CONTEXT_CASES = CASES + [
+    ("dns", "dns.query", "dns/dns-frames/input.pcap"),
+    ("dns", "dns.query", "dns/dns-tcp-www-google-com/dns.pcap"),
+    ("http", "http.uri", "websocket/basic_websockets.pcap"),
+    ("http2", "http.uri", "http2-keywords/input.pcap"),
+    ("tls", "tls.sni", "tls/tls-random/input.pcap"),
+    ("ssh", "ssh.proto", "ssh-banner-only/input.pcap"),
+    ("quic", "quic.sni", "quic-v2-ja3/input.pcap"),
+    ("tls", "tls.sni", "bug-7264-tcp-3whs-ack-data-tls-01/input.pcap"),
+    ("quic", "quic.sni", "quic-alerts/input.pcap"),
+    ("quic", "quic.sni", "quic-ietf/input.pcap"),
+]
+CONTEXT = [
+    "", "flow:established;", "flow:not_established;", "flow:only_stream;",
+    "flow:only_stream,established;", "flow:only_stream,not_established;",
+    "stream_size:client,>,0;", "stream_size:server,>,0;", "stream_size:client,=,0;",
+    "flow:only_stream; stream_size:client,>,0;",
+]
+
 CURSORS = [
     'pcre:"/./s";',
     'pcre:"/./s"; pcre:"/./Rs";',
@@ -128,13 +147,28 @@ def declarations():
         ]:
             yield signature(proto, f"{field}; {body}"), settings(proto)
 
+    for proto, field in dict.fromkeys((p, f) for p, f, _ in CONTEXT_CASES):
+        for prefix in [
+            "flow:no_stream;", "ttl:>0;", "dsize:>0;", "flow.pkts:toserver,>0;",
+            "flow.age:>0;", "tcp.flags:+A;", "tos:0;", "flow:only_stream;",
+            "stream_size:client,>,0;", "flow:only_stream; stream_size:both,>,0;",
+        ]:
+            yield signature(proto, f"{prefix} {field}; bsize:>0;"), settings(proto)
+    for proto in ("ip", "tcp", "udp", "icmp"):
+        yield signature(proto, "stream_size:client,>,0;")
+    for proto in ("tcp-pkt", "tcp-stream"):
+        yield signature(proto, "http.uri; bsize:>0;")
+    for prefix in ("flow:no_stream;", "flow:only_stream;", "ttl:>0;"):
+        yield signature("mqtt", f'{prefix} frame:pdu; content:"x";'), settings("mqtt")
 
-def replay(binary, root, proto, pcap, inline):
+
+def replay(binary, root, proto, pcap, inline, extra=()):
     with tempfile.TemporaryDirectory(dir=root) as out:
         args = [binary, "-c", "engine/suricata.yaml", "-k", "none", "--runmode", "single",
                 "-l", out, "-S", root / "test.rules", "-r", pcap, "--init-errors-fatal",
                 "--no-random", "--set", "packet-alert-max=100"]
         args += settings(proto)
+        args.extend(extra)
         if proto == "enip":
             args += ["--set", "stream.midstream=true"]
         if inline:
@@ -189,6 +223,27 @@ def check(reference, native):
                         assert rows[0]["tx_id"] == rows[1]["tx_id"], label
                     pairs += 1
                     total += len(rows)
+        # Keep the transaction context when combining a selector with
+        # stream and flow restrictions, including during protocol changes.
+        for proto, field, case in CONTEXT_CASES:
+            pcap = SV / case if case else root / "mqtt.pcap"
+            (root / "test.rules").write_text("".join(
+                signature(proto, f"{prefix} {field}; bsize:>0;", sid)
+                for sid, prefix in enumerate(CONTEXT, 1)))
+            settings_list = [()]
+            if proto == "http" and case.startswith("websocket/"):
+                settings_list.append(("--set", "app-layer.protocols.websocket.enabled=no"))
+            for extra in settings_list:
+                for inline in (False, True):
+                    label = field, case, extra, inline
+                    a, b = (replay(binary, root, proto, pcap, inline, extra) for binary in (reference, native))
+                    assert a[2] == b[2], label
+                    compare_order(label, a, b)
+                    rows = sum(map(len, a[1].values()))
+                    empty = case in ("tls/tls-random/input.pcap", "quic-v2-ja3/input.pcap")
+                    assert (rows == 0) == empty, label
+                    pairs += 1
+                    total += rows
     print(f"Matched {validated} application buffer declarations")
     print(f"Matched {total} ordered application buffer alerts across {pairs} passive and simulated IPS pairs")
 

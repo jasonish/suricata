@@ -647,13 +647,17 @@ impl Condition {
     // A protocol qualifier selects a detected flow. These conditions
     // still operate on the packet and do not require a transaction.
     fn packet_test(&self) -> bool {
-        matches!(self, Self::Reverse(_) | Self::Established(_) | Self::Size(_) |
-            Self::Flags(_) | Self::Ttl(_) | Self::Ip(_) | Self::IpOption(_) |
-            Self::Seq(_) | Self::Ack(_) | Self::Mss(_) | Self::Window(_) | Self::WindowScale(_) |
+        self.requires_packet() || matches!(self, Self::Reverse(_) | Self::Established(_) |
             Self::AnalysisTest("flow" | "engine-event" | "stream-event") | Self::EngineEvent(_) | Self::DecodeEvent(_) |
-            Self::Vlan(..) | Self::VlanCount(_) | Self::FlowAge(_) | Self::FlowCount { .. } |
             Self::Content(Content { buffer: Buffer::Address(_) | Buffer::Header(_) |
                 Buffer::IpHeader(_), .. }) | Self::Dataset(Buffer::Address(_), _))
+    }
+
+    fn requires_packet(&self) -> bool {
+        matches!(self, Self::Size(_) | Self::Flags(_) | Self::Ttl(_) | Self::Ip(_) |
+            Self::IpOption(_) | Self::Seq(_) | Self::Ack(_) | Self::Mss(_) |
+            Self::Window(_) | Self::WindowScale(_) | Self::FlowAge(_) |
+            Self::FlowCount { .. } | Self::Vlan(..) | Self::VlanCount(_))
     }
 
     fn header_instance(&self) -> Option<bool> {
@@ -2264,7 +2268,7 @@ impl Rule {
                     ensure!(generic_ip, "ip_proto requires an IP rule header");
                     rule.header.ip_protocols.get_or_insert_with(Default::default).add(v)?;
                 }
-                "stream_size" if proto == Some(Protocol::Tcp) => {
+                "stream_size" => {
                     let (_, test) = crate::stream_size::detect_parse_stream_size(v)
                         .map_err(|_| anyhow::anyhow!("invalid stream_size"))?;
                     rule.header.sizes.push(test);
@@ -2602,20 +2606,20 @@ impl Rule {
         }
         if rule.header.ldap {
             ensure!(rule.reject.is_none() &&
-                rule.header.protocols.is_empty() && rule.header.sizes.is_empty() &&
+                rule.header.protocols.is_empty() &&
                 rule.conditions.iter().all(|c| matches!(c, Condition::Ldap(_) | Condition::Reverse(_) |
                     Condition::Content(Content { buffer: Buffer::Ldap(_), .. }) | Condition::Established(_))), "unsupported LDAP condition");
         }
         if rule.header.enip {
             ensure!(rule.reject.is_none() &&
-                rule.header.protocols.is_empty() && rule.header.sizes.is_empty() &&
+                rule.header.protocols.is_empty() &&
                 rule.conditions.iter().all(|c| matches!(c, Condition::Enip(_) | Condition::EnipSize(..) |
                     Condition::Content(Content { buffer: Buffer::EnipFrame(_) | Buffer::EnipName(_), .. }) |
                     Condition::Reverse(_) | Condition::Established(_))), "unsupported ENIP condition");
         }
         if rule.header.modbus {
             ensure!(rule.reject.is_none() &&
-                rule.header.protocols.is_empty() && rule.header.sizes.is_empty() &&
+                rule.header.protocols.is_empty() &&
                 rule.conditions.iter().all(|c| matches!(c, Condition::Ldap(_) | Condition::Modbus(_) | Condition::Reverse(_) |
                     Condition::Established(_))), "unsupported Modbus condition");
         }
@@ -2643,7 +2647,7 @@ impl Rule {
         }
         if rule.header.datagram.is_some() {
             ensure!(rule.reject.is_none() &&
-                rule.conditions.iter().all(|c| matches!(c, Condition::Datagram(_) | Condition::DatagramAbsent(_) | Condition::Reverse(_) |
+                rule.conditions.iter().all(|c| matches!(c, Condition::Datagram(_) | Condition::DatagramAbsent(_) | Condition::Established(_) | Condition::Reverse(_) |
                     Condition::Content(Content { buffer: Buffer::Datagram(_), .. }))),
                 "unsupported datagram condition");
         }
@@ -2798,10 +2802,16 @@ impl Rule {
             "tag requires a packet, stream, TLS, HTTP/1 or DNS alert");
         ensure!(rule.stream_events.empty() || rule.header.stream != Some(true),
             "stream-event requires packet inspection");
+        // A protocol name alone can qualify a packet rule. A frame or
+        // transaction buffer cannot be mixed with packet-only tests.
+        let state = rule.inspects_app_buffer();
+        if state && (rule.header.stream == Some(false) ||
+                rule.conditions.iter().any(Condition::requires_packet)) {
+            return Err(content::invalid("detect-parse", "Signature combines packet specific matches (like dsize, flags, ttl) with stream / state matching by matching on app layer proto (like using http_* keywords)."));
+        }
         ensure!(rule.header.stream != Some(true) || (rule.header.ip_protocols.is_none() &&
             !rule.conditions.iter().any(|c| matches!(c, Condition::Size(_))) &&
-            (rule.stream_width().is_some() || rule.stream_compatible() ||
-                (rule.header.http && !rule.protocol_only() && !rule.http_frame()))), "unsupported stream rule");
+            (state || rule.stream_width().is_some() || rule.stream_compatible())), "unsupported stream rule");
         ensure!(!pending && !or_absent, "sticky buffer without content");
         ensure!(rule.sid != 0, "missing or zero sid");
         if rule.priority == -1 { rule.priority = 3; }
@@ -3708,9 +3718,16 @@ impl Rule {
             self.header.wildcards()[2..] == [true, true] && self.conditions.is_empty()
     }
 
+    fn inspects_app_buffer(&self) -> bool {
+        self.frame_rule || self.app_phase.is_some() || ((self.app_protocol() || self.header.smb) &&
+            !self.app_payload && self.packet_app.is_none() && !self.protocol_only() &&
+            !self.tls_packet() && self.conditions.iter().any(|c| !c.packet_test() &&
+                !matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. }))))
+    }
+
     fn stream_compatible(&self) -> bool {
         self.script.is_none() && !self.header.arp && !self.header.ether && !self.header.pkthdr &&
-            self.header.sizes.is_empty() && self.stream_events.empty() &&
+            self.stream_events.empty() &&
             self.conditions.iter().all(|c| matches!(c, Condition::Reverse(_) | Condition::Established(_) |
                 Condition::Content(Content { buffer: Buffer::Payload, .. })))
     }
@@ -3718,7 +3735,7 @@ impl Rule {
     pub fn stream_only(&self) -> bool {
         // only_stream selects the payload inspection buffer. A flow-only
         // signature still runs on packets, including non-TCP protocols.
-        self.header.stream == Some(true) && self.conditions.iter().any(|c|
+        self.header.stream == Some(true) && !self.inspects_app_buffer() && self.conditions.iter().any(|c|
             !matches!(c, Condition::Reverse(_) | Condition::Established(_)))
     }
 
@@ -4045,7 +4062,7 @@ impl Rule {
                 matches(key)
             }
             Condition::Reverse(want) => *want == (dir == 1),
-            Condition::Established(want) => (flow.state() == "established") == *want,
+            Condition::Established(want) => flow.established() == *want,
             _ => false,
         })
     }
@@ -4582,6 +4599,7 @@ impl Rule {
     pub fn matches_datagram(&self, flow: &crate::flow::Flow, msg: &crate::datagram::Message, reverse: bool) -> bool {
         self.header.datagram == Some(msg.protocol) && self.matches_variables(flow) &&
             self.header.flow_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
+                Condition::Established(want) => flow.established() == *want,
                 Condition::Datagram(field) => field.matches(msg),
                 Condition::DatagramAbsent(key) => msg.buffer(key).is_none(),
                 Condition::Reverse(want) => *want == reverse,
@@ -5937,6 +5955,26 @@ mod packet_fields;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transaction_stream_constraints_keep_the_application_inspector() {
+        for (proto, field) in [("dns", "dns.query"), ("http", "http.uri"), ("sip", "sip.method")] {
+            let parse = |prefix: &str| Rule::parse(&format!(
+                "alert {proto} any any -> any any ({prefix} {field}; bsize:>0; sid:1;)"));
+            for prefix in ["flow:only_stream;", "flow:established;", "stream_size:client,>,0;"] {
+                let rule = parse(prefix).unwrap();
+                assert!(rule.inspects_app_buffer());
+                assert!(!rule.stream_only());
+            }
+            for prefix in ["flow:no_stream;", "dsize:>0;", "ttl:>0;"] {
+                assert!(parse(prefix).is_err(), "{proto} {prefix}");
+            }
+        }
+        let packet = Rule::parse("alert http any any -> any any (ttl:>0; sid:1;)").unwrap();
+        assert!(!packet.inspects_app_buffer());
+        let stream = Rule::parse(r#"alert tcp any any -> any any (flow:only_stream; stream_size:client,>,0; content:"a"; sid:1;)"#).unwrap();
+        assert!(stream.stream_only());
+    }
 
     #[test]
     fn signature_id_breaks_ties_after_priority() {

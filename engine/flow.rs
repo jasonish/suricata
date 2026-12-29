@@ -493,7 +493,9 @@ impl Flow {
     }
 
     // Buffered application bytes keep their session context through TCP FIN.
+    // Datagram protocols are established once both directions have been seen.
     pub fn established(&self) -> bool {
+        if self.proto != Protocol::Tcp { return matches!(self.flow_state(), FlowState::Established) }
         (self.session.asymmetric && !matches!(self.tcp_state, "none" | "syn_sent" | "syn_recv")) ||
             (self.seen == [true; 2] && self.flags.iter().all(|flags| flags & 0x10 != 0) && self.tcp_state != "syn_sent")
     }
@@ -604,7 +606,7 @@ impl Flow {
     }
 
     pub fn packet_established(&self) -> bool {
-        if self.proto != Protocol::Tcp { return self.state() == "established" }
+        if self.proto != Protocol::Tcp { return self.established() }
         // The packet's flow flag uses the session state on entry.
         // A repeated SYN/RST on a closed tuple has passed setup even
         // when the peer reset the first SYN without a full handshake.
