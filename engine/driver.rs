@@ -2719,6 +2719,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 flow.pending_tags.clear();
                 flow.detection.clear_events();
                 flow.reassembled = reassembled;
+                #[cfg(target_os = "linux")]
+                if let Some(ticket) = &pending.queue {
+                    flow.capture_bypass = ticket.capture_bypass();
+                }
                 flow.firewall.pass_packet = false;
                 flow.firewall.td_drop_reason = None;
                 flow.firewall.hook_drop_reason = None;

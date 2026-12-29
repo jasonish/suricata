@@ -248,6 +248,10 @@ pub struct Ticket {
 }
 
 impl Ticket {
+    pub(crate) fn capture_bypass(&self) -> bool {
+        self.target.as_ref().is_some_and(|target| target.settings.bypass.active())
+    }
+
     pub fn finish(mut self, blocked: bool, mark: Mark, data: Option<&[u8]>) -> Result<()> {
         let target = self.target.as_ref().unwrap();
         let decision = target.settings.decision(self.original, blocked, mark, self.bypass);

@@ -3879,7 +3879,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             fields["elephant_direction"] = json!(["toserver", "toclient"].into_iter().zip(flags)
                 .filter_map(|(name, marked)| marked.then_some(name)).collect::<Vec<_>>());
         }
-        if flow.bypassed { fields["bypass"] = json!("local"); }
+        if flow.bypassed {
+            fields["bypass"] = json!(if flow.capture_bypass { "capture" } else { "local" });
+        }
         let mut exceptions = Vec::new();
         if let Some(policy) = flow.session.slot.policy {
             exceptions.push(json!({"target":"stream_memcap", "policy":policy.name()}));

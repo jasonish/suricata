@@ -13,7 +13,8 @@ pub(crate) struct End {
 
 impl End {
     pub(crate) fn record(&mut self, flow: &Flow) {
-        let state = if flow.bypassed { "local_bypassed" } else { flow.state() };
+        let state = if !flow.bypassed { flow.state() }
+            else if flow.capture_bypass { "capture_bypassed" } else { "local_bypassed" };
         *self.states.entry(state).or_default() += 1;
         // A TCP packet can create a flow without creating a session.
         if flow.session.slot.allocated {
