@@ -6929,3 +6929,98 @@ difference open. See target/{reps,more,dnp}3432out.json.
   passed the extended comparison including 2,208 application counters.
   See target/gconfig3464.log, target/cmpag3464.log and
   target/rg15check3464.log.
+
+### Live SV, tenant loaders, fragments and UDP detection · 2026-12-28
+
+C release 1699232e2e, SV 4419875ec, Linux x86_64. The v3465
+clean source at 7586a897d0 passed the 5,240 unit tests, installation
+and embedded clients. The full survey caught one regression after
+the UDP port-order changes in 4c255de8bf. C and the earlier Rust
+binary chose DNS on dns/dns-dcerpc-reversed. 6dadceaec8 restored
+the DNS result while keeping the NTP and SIP corrections. Compare
+target/rg16prior3467.log and target/rg16check3467.log. The port
+matrix in target/du3464-probe_ports.log matched 3,000 cases, 16,664
+flows, 11,568 frames and 33,775 records. v3467 with the readiness
+change passed all 3,375 common stock tests. C passed 3,386 and
+skipped 85. Rust skipped 96. The extra eleven require LIBNET1.1.
+
+The v3467 survey compared 1,263,910 C and 1,263,914 Rust records.
+Of 162 strict flags, 58 remained after projection. Further C runs
+varied on 57 of those cases. Four of eight additional C repeats of
+subslice-01 differed from the first C run. This is case overlap.
+Retain the raw field-level differences for review. Of 2,400 final
+stats pairs 2,253 differed over 34 fields. See target/stock3467rust.log,
+target/{auditstock,statsstock,varstock}3467.json, target/reps3467out.json
+and target/more3467out.json.
+
+Live SV waits for the engine startup notice on the console. bd6434b855
+emits the notice with worker counts after readiness. 3af85eb12a gathers
+per-device packets, drops, bypass and checksum failures before the first
+periodic report. dump-counters still uses published samples. The new
+early-query and immediate shutdown tests pass across single, autofp and
+workers. 98b3fc7264 and 18fee5a6ed bound final reads by 64 attempts and
+a 100 ms window per reader. Ordinary pcap and inline packet and NFQ
+readers use the window. The AF_XDP path remains separate. 5a2cac299c
+distinguishes capture from local bypass on marked NFQ flows. An initial C
+nfq-ips-bypass run logged four control alerts where the fixture expects
+one. The paired repeat passed on both builds. See target/svliveall3465c.log,
+target/svlivereplay3475*.log and target/finish3475-*.log.
+
+The first AF_PACKET bond replay blocked packets but omitted EVE drops
+for individual fragments. 7b90d6cd44 records the first blocking rule,
+device name and inherited disposition. A completed ICMP datagram is
+inspected before its final fragment in single mode. In autofp, the
+dispatcher can already have blocked the wire packet. Never charge a
+second block for the datagram. In eight repeats per build and mode,
+single reported two alerts and autofp three. Both reported four drop
+events on three blocked packets. A separate ICMP type-only rule can
+vary on C autofp as worker completion races wire logging. Preserve the
+original single-worker comparison in regressions.json. See
+target/rg17check3472.log, target/frag3472-*.log, target/svlivebond3472r.log
+and target/cmpag3472.log. Nine groups passed 268 tests and the combined
+comparison matched all 2,208 application counter pairs.
+
+The archived live fixtures need a ping group range of 0 through 0 in a
+rootless single-GID namespace. The unmodified range failed before either
+engine started. c0084d827c exports SV from Git and limits changes to the
+temporary copies. The v3475 development run through 18fee5a6ed passed
+14 cases on each side, with 27 DPDK skips, one default tenant skip and
+one XDP skip. The C staging tree lacked ebpf/xdp_filter.bpf and the
+Rust build did not advertise XDP. These tests used virtual interfaces
+only. See target/livesuite3475standard{c,r}.log.
+
+Twelve Podman fixtures ran separately with the same checks and local
+Caddy, tshark and clients on the isolated networks. C passed all 12.
+Rust initially passed eight. c4d965ba5d allows inline AF_PACKET firewall
+startup, loads both rule sets before publication and preserves the
+previous generation on failure. All 12 passed on rerun. The Rust-only
+NFQ reload check also submitted an invalid policy before a valid update,
+verifying delivery and the alert identifiers after both commands. See
+target/svlivelocal3469{c,r}.log, target/svlivelocal3474r.log,
+target/livesuite3475localr.log and target/rollback3474-nfq.log.
+
+For the additional pcap-multi-tenant-autofp runs, remove the default
+skip only in the exported fixture. The delayed variant also sets
+detect.delayed-detect to yes in its include. The C runs passed.
+After startup, creating DL threads for each command failed on Linux
+under security.limit-noproc. e844cc2aa9 retains a pool for delayed
+activation and socket operations. Immediate and delayed registration,
+reload and removal passed on Rust. Delayed startup also passed with
+the socket disabled. See target/svlivetenant3475c.log,
+target/svlivedelaytenant3477c.log, target/svlive{tenant,delaytenant}3478r.log
+and target/tenantlive3478-live.log. The v3478 socket suite matched 225
+replies and 246 alerts. Another 264 tenant startup and replay checks,
+including 124 rejections, 24 selections and the sandbox checks passed.
+
+The longer v3465 comparison stopped at the four-row flow-admission
+test. C counted five busy rows and three live candidates. Rust counted
+four of each, with identical forced flows. In 45 repeats the C result
+matched Rust 43 times, once differed on lock contention and once on
+the victims as well. The flow manager can hold a bucket during
+FlowGetUsedFlow. Rust gave the same result 45 times. 3bc7615efd selects
+a strict majority among five complete C runs of each forced-admission
+case before comparing Rust. It fails on a split without a majority or
+a difference in any selected field. See target/paired3465.log and
+target/admission3478-flow_memory.log. Two cases varied on one C run
+out of five. The full flow-memory check passed, including the 100,001
+ordered alerts.

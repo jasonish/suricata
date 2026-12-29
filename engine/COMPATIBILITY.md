@@ -97,9 +97,12 @@ done
   processing. All twelve matched at `bee9e0fa6d`. The HTTP/2 limit
   test caught a missing DoH2 stream ID at `03cd5a977b`. The fix in
   `81e85d7498` added case 13. Two more cases at `4c255de8bf` cover NTP
-  and SIP when other UDP parsers use the same port. All fifteen
-  matched at `27972ac046`. Keep these results separate from newly
-  added tests and from the variable stock survey.
+  and SIP when other UDP parsers use the same port. The stock survey
+  then caught a false DCE/RPC classification on a DNS reply. The fix
+  in `6dadceaec8` added case 16. The bond test led to the seventeenth
+  case for untracked fragment drops in `7b90d6cd44`. All 17 match.
+  Keep these results separate from newly added tests and from the
+  variable stock survey.
   A reference PCAP run reused a timestamp while
   rotating files. Rust preserved all 1,600 packets. See the rotation
   comparison in [the history](ACCEPTANCE.md).

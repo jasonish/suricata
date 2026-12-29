@@ -544,7 +544,15 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   dump-counters uses the last synchronized sample. ruleset-stats,
   ruleset-reload-time and ruleset-failed-rules use the active generation
   and include per-tenant information. Live devices support iface-list
-  and iface-stat. Interface counters currently use the last stats sample.
+  and iface-stat. The latter queries current capture and worker totals
+  even before the first periodic report. Live capture announces the
+  worker counts and Engine started after the readiness gates.
+  The private [live runner](CI.md#live-sv-in-private-namespaces)
+  exercises the relevant SV fixtures and accounts for separate
+  environment adaptations.
+  Inline AF_PACKET and NFQUEUE support firewall policy reloads.
+  Both detection and firewall replacements must load successfully
+  before the coordinator publishes either one.
   memcap-list, memcap-show and memcap-set use the live flow, host,
   IP pair, fragment, stream, reassembly, HTTP, byterange and FTP state.
   An accepted override also applies to later jobs in the queue. Where

@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at d8f689539b. The clean release passed 5,240 tests, 3,375 stock cases with 96 skips, staged clients and ten swap workloads. There were 174 strict event differences and 64 after projection. All 64 cases also varied across repeated C runs. Field-level equivalence remains open. Fifteen fixed comparisons passed at 27972ac046. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for later changes and limitations. |
+| Last result | Both builds passed 3,073 paired SV cases at d8f689539b. The clean release passed 5,240 tests, 3,375 stock cases with 96 skips, staged clients and ten swap workloads. There were 174 strict event differences and 64 after projection. All 64 cases also varied across repeated C runs. Field-level equivalence remains open. Seventeen fixed comparisons passed at 7b90d6cd44. The private live checks passed 14 cases with 29 skips and 12 separately adapted cases per build. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for later changes and limitations. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,31 @@ complete comparison used `~/scratch/p3255.rZmZPs/s/r/target/compare.lhnllsN0/`.
 See `target/paired3255.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-28 · Live SV, tenant loaders, fragments and UDP detection
+
+- Linux x86_64, C release 1699232e2e and SV 4419875ec as above.
+  6dadceaec8 corrected the DNS and DCE/RPC shared-port regression
+  found by the stock survey. v3467 restored 3,375 passes with 96
+  skips. The 58 projected differences also varied in repeated C
+  runs. Check individual fields before claiming equivalence.
+- bd6434b855 and 3af85eb12a restore the live readiness notice and
+  on-demand iface-stat. 98b3fc7264 and 18fee5a6ed finish a bounded
+  receive batch on shutdown. 5a2cac299c reports NFQ capture state.
+  7b90d6cd44 adds missing fragment drops and the seventeenth fixed
+  comparison. All seventeen match, with nine groups and 268 SV
+  cases rerun. See target/rg17check3472.log and target/cmpag3472.log.
+- c4d965ba5d enables inline AF_PACKET firewall policies and reloads
+  the firewall with detection. Use the private Linux runner added
+  in c0084d827c. Each build passed 14 live cases with 29 skips and
+  the separate 12 adapted cases. See engine/CI.md for commands.
+- e844cc2aa9 starts the tenant loaders before security.limit-noproc.
+  The default-skipped live tenant case passed separately with
+  immediate and delayed startup. The socket tests matched 225 replies.
+- 3bc7615efd repeats the forced-admission C sample before comparing
+  Rust. See engine/ACCEPTANCE.md for the observed lock contention.
+  Clean source and extended comparisons started at this revision.
+  Retain failure logs and check later results before deployment.
 
 ### 2026-12-28 · Packet state, DoH2 regression and UDP port selection
 
