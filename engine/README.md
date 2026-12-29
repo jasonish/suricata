@@ -1406,6 +1406,28 @@ and datagrams delivered to the application after mark filtering. Keep
 reject responses, live firewall hooks, offload metadata,
 overload behavior and performance under traffic separate from these checks.
 
+### Linux AF_PACKET programs
+
+Set ebpf-filter-file for the socket filter section and ebpf-lb-file
+with cluster_ebpf for packet fanout. The independent xdp-filter-file
+selects the xdp section of a trusted operator object with libbpf 1.x.
+The default xdp-mode is soft. The driver and hw options request device
+support. Only soft and virtual driver-mode operation have been tested.
+
+The reference checks for a scalar xdp-cpu-redirect value before reading
+the list on the selected interface. A list on its own leaves the count
+at zero. With a scalar value on the default interface and a CPU list
+on the named interface, both engines use the named list. Ranges expand
+in place. Repeated CPUs occupy separate slots. An invalid range disables
+the redirect table. The guest exercise in CI.md checks the kernel
+workers for a range and a single CPU.
+
+The Rust loader requires an available interface and fails startup if
+the program cannot be attached. The reference can continue without
+the filter or replace a running program. Rust shares the installed
+program among readers and only detaches its own descriptor during
+normal shutdown. It rejects pinned maps and kernel flow bypass.
+
 ### Linux AF_XDP
 
 The optional packet adapter uses pkg-config and libxdp 1.2 or newer.

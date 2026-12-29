@@ -176,7 +176,52 @@ impl Program {
         Ok(())
     }
 
+    // Fill the private maps before publishing the program on a device.
+    // No pinned or shared map is accepted by Program::open.
+    fn set_cpus(&self, cpus: &[u32]) -> io::Result<()> {
+        type Find = unsafe extern "C" fn(*const c_void, *const c_char) -> *mut c_void;
+        type Update = unsafe extern "C" fn(*const c_void, *const c_void, usize,
+            *const c_void, usize, u64) -> c_int;
+        let lib = &self.object.library;
+        let obj = self.object.raw.as_ptr();
+        // SAFETY: libbpf borrows the map from this open object. All three
+        // maps have u32 keys and values. The typed libbpf update verifies
+        // both sizes and copies the supplied bytes before returning.
+        unsafe {
+            let find = lib.get::<Find>(b"bpf_object__find_map_by_name").map_err(io::Error::other)?;
+            let kind = lib.get::<Size>(b"bpf_map__type").map_err(io::Error::other)?;
+            let update = lib.get::<Update>(b"bpf_map__update_elem").map_err(io::Error::other)?;
+            let require = |name: &CStr, expected| {
+                let map = find(obj, name.as_ptr());
+                if map.is_null() || kind(map) != expected {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData,
+                        format!("missing or incompatible XDP map {}", name.to_string_lossy())));
+                }
+                Ok(map)
+            };
+            let put = |map: *mut c_void, key: u32, value: u32| {
+                checked(update(map, ptr::from_ref(&key).cast(), size_of::<u32>(),
+                    ptr::from_ref(&value).cast(), size_of::<u32>(), 0))
+            };
+            // linux/bpf.h BPF_MAP_TYPE_CPUMAP and BPF_MAP_TYPE_ARRAY.
+            let queues = require(c"cpu_map", 16)?;
+            let available = require(c"cpus_available", 2)?;
+            let count = require(c"cpus_count", 2)?;
+            let total = u32::try_from(cpus.len()).map_err(io::Error::other)?;
+            for (slot, cpu) in cpus.iter().copied().enumerate() {
+                put(queues, cpu, 4096)?;
+                put(available, slot as u32, cpu)?;
+            }
+            put(count, 0, total)?;
+        }
+        Ok(())
+    }
+
     pub fn load(self) -> io::Result<Loaded> {
+        self.load_for_cpus(&[])
+    }
+
+    fn load_for_cpus(self, cpus: &[u32]) -> io::Result<Loaded> {
         // SAFETY: only the selected program section is enabled. The
         // program is owned by the object, which remains live until the
         // descriptor has been duplicated.
@@ -185,6 +230,7 @@ impl Program {
             let load = lib.get::<Load>(b"bpf_object__load").map_err(io::Error::other)?;
             let fd = lib.get::<Fd>(b"bpf_program__fd").map_err(io::Error::other)?;
             checked(load(self.object.raw.as_ptr()))?;
+            if !cpus.is_empty() { self.set_cpus(cpus)?; }
             let fd = BorrowedFd::borrow_raw(checked(fd(self.program.as_ptr()))?);
             Ok(Loaded { fd: fd.try_clone_to_owned()?, section: self.section })
         }
@@ -260,7 +306,7 @@ pub struct XdpLink {
 }
 
 impl XdpLink {
-    pub fn attach(interface: &str, path: &Path, mode: XdpMode) -> io::Result<Self> {
+    pub fn attach(interface: &str, path: &Path, mode: XdpMode, cpus: &[u32]) -> io::Result<Self> {
         let name = CString::new(interface)?;
         // SAFETY: the string remains live and NUL terminated through the call.
         let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
@@ -279,7 +325,7 @@ impl XdpLink {
         if mode == XdpMode::Hardware {
             program.offload(index as u32)?;
         }
-        let program = program.load()?;
+        let program = program.load_for_cpus(cpus)?;
         let fd = program.fd.as_raw_fd();
         // libbpf treats zero as "no comparison" in old_prog_fd.
         if fd == 0 { return Err(io::Error::other("missing XDP program descriptor")) }

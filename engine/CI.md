@@ -404,7 +404,10 @@ To include AF_PACKET filters, add
 from the reference build. The guest uses another private namespace.
 It verifies that both builds install a program, log the same UDP
 alerts and remove it on shutdown. It covers the default on loopback
-and both soft and driver modes with two veth workers. The Rust check
+and both soft and driver modes with two veth workers. For a driver
+filter the test checks the actual CPUMAP workers on the two guest CPUs,
+including the scalar lookup that enables the interface list, and waits
+for them to exit after capture. The Rust check
 also verifies that a second capture refuses to replace a running
 program and a stale owner leaves a replacement intact. No host
 interface is opened.

@@ -110,7 +110,8 @@ def verify(lines, xdp_filter=False):
     required = ["Replacement bytes verified on loopback", "Firewall reload and rollback verified"]
     if xdp_filter:
         required.append("AF_PACKET XDP ownership verified")
-        for profile in ("lo default", "filter-rx soft", "filter-rx driver"):
+        for profile in ("lo default", "filter-rx soft", "filter-rx driver", "filter-rx redirect",
+                        "filter-rx redirect-default", "filter-rx redirect-one"):
             required.append(f"AF_PACKET XDP {profile} alerts and cleanup verified")
     for test in ("autofp", "workers", "batch", "repeat", "route", "firewall", "dns-firewall"):
         required.append(f"{test} delivery, marks, actions and counters verified")

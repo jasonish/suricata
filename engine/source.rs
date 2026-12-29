@@ -185,6 +185,14 @@ struct SocketPrograms {
     balance: Option<suricata_packet::filter::Loaded>,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug, Eq, PartialEq)]
+struct XdpFilter<'a> {
+    path: &'a Path,
+    mode: suricata_packet::filter::XdpMode,
+    cpus: Vec<u32>,
+}
+
 pub struct PacketDevice<'a> {
     pub name: &'a str,
     pub buffer: Option<i32>,
@@ -201,7 +209,7 @@ pub struct PacketDevice<'a> {
     #[cfg(target_os = "linux")]
     ebpf: [Option<&'a Path>; 2],
     #[cfg(target_os = "linux")]
-    xdp_filter: Option<(&'a Path, suricata_packet::filter::XdpMode)>,
+    xdp_filter: Option<XdpFilter<'a>>,
     #[cfg(target_os = "linux")]
     xdp: Option<xdp::Settings>,
     #[cfg(target_os = "linux")]
@@ -318,8 +326,19 @@ impl<'a> PacketDevice<'a> {
         #[cfg(target_os = "linux")]
         let xdp_filter = if let Some(path) = xdp_file {
             use suricata_packet::filter::XdpMode;
-            ensure!(get("xdp-cpu-redirect").is_none() && get("xdp-cpu-redirect.0").is_none(),
-                "AF_PACKET xdp-cpu-redirect unsupported");
+            // runmode-af-packet first looks for a scalar value (with
+            // fallback), then selects the whole child node independently.
+            // A list alone leaves the CPU count at zero.
+            let mut cpus = Vec::new();
+            if get("xdp-cpu-redirect").is_some() {
+                for i in [selected, default].into_iter().flatten() {
+                    let key = format!("{prefix}{i}.xdp-cpu-redirect");
+                    if config.contains_key(&key) || config.contains_key(&format!("{key}.0")) {
+                        cpus = crate::affinity::xdp_cpus(config, &key, crate::affinity::online())?;
+                        break
+                    }
+                }
+            }
             let mode = match get("xdp-mode").unwrap_or("soft") {
                 "soft" => XdpMode::Soft,
                 "driver" => XdpMode::Driver,
@@ -329,7 +348,7 @@ impl<'a> PacketDevice<'a> {
                     XdpMode::Auto
                 }
             };
-            Some((path, mode))
+            Some(XdpFilter { path, mode, cpus })
         } else { None };
         let buffer = if buffer.is_some() {
             buffer
@@ -588,9 +607,10 @@ impl Source<BufReader<File>> {
             let programs = SocketPrograms::default();
             let (link, sockets) = device.sockets(count, mode, programs)?;
             #[cfg(target_os = "linux")]
-            let xdp_filter = device.xdp_filter.map(|(path, mode)| {
-                suricata_packet::filter::XdpLink::attach(device.name, path, mode).map(Arc::new)
-                    .with_context(|| format!("attaching XDP filter {} on {}", path.display(), device.name))
+            let xdp_filter = device.xdp_filter.as_ref().map(|filter| {
+                suricata_packet::filter::XdpLink::attach(device.name, filter.path, filter.mode, &filter.cpus)
+                    .map(Arc::new).with_context(|| format!("attaching XDP filter {} on {}",
+                        filter.path.display(), device.name))
             }).transpose()?;
             let interface = Arc::new(Interface {
                 name: Arc::from(device.name), link,
@@ -1037,10 +1057,17 @@ mod tests {
                 config.insert("af-packet.1.xdp-mode".into(), mode.into());
             }
             let dev = PacketDevice::load("lo", &config).unwrap();
-            assert_eq!(dev.xdp_filter, Some((path.as_path(), expected)));
+            assert_eq!(dev.xdp_filter, Some(XdpFilter { path: &path, mode: expected, cpus: Vec::new() }));
             assert_eq!(dev.ebpf, [None, None]);
         }
-        for field in ["bypass", "pinned-maps", "xdp-cpu-redirect.0", "xdp-filter-file"] {
+        config.insert("af-packet.1.xdp-cpu-redirect.0".into(), "1".into());
+        config.insert("af-packet.1.xdp-cpu-redirect.1".into(), "0".into());
+        assert!(PacketDevice::load("lo", &config).unwrap().xdp_filter.unwrap().cpus.is_empty());
+        config.insert("af-packet.0.xdp-cpu-redirect".into(), "all".into());
+        assert_eq!(PacketDevice::load("lo", &config).unwrap().xdp_filter.unwrap().cpus, [1, 0]);
+        config.remove("af-packet.1.xdp-cpu-redirect.1");
+        assert_eq!(PacketDevice::load("lo", &config).unwrap().xdp_filter.unwrap().cpus, [1]);
+        for field in ["bypass", "pinned-maps", "xdp-filter-file"] {
             let key = format!("af-packet.1.{field}");
             config.insert(key.clone(), "yes".into());
             assert!(PacketDevice::load("lo", &config).is_err());

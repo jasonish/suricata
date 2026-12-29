@@ -42,6 +42,9 @@ class GuestCaptureTests(unittest.TestCase):
             "AF_PACKET XDP lo default alerts and cleanup verified",
             "AF_PACKET XDP filter-rx soft alerts and cleanup verified",
             "AF_PACKET XDP filter-rx driver alerts and cleanup verified",
+            "AF_PACKET XDP filter-rx redirect alerts and cleanup verified",
+            "AF_PACKET XDP filter-rx redirect-default alerts and cleanup verified",
+            "AF_PACKET XDP filter-rx redirect-one alerts and cleanup verified",
             "AF_PACKET XDP ownership verified",
             "DONE xdp_filter",
         ]

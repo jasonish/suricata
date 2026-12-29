@@ -458,3 +458,17 @@ fn ratio_is_validated_without_creating_workers() {
         assert_eq!(Settings::load(&config).unwrap().ratio(), ratio);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn redirect_table_preserves_order_and_weights() {
+    let parse = |values: &[&str]| {
+        let config = values.iter().enumerate()
+            .map(|(i, v)| (format!("cpus.{i}"), (*v).to_owned())).collect();
+        super::xdp_cpus(&config, "cpus", 4).unwrap()
+    };
+    assert_eq!(parse(&["3", "1-2", "1"]), [3, 1, 2, 1]);
+    assert_eq!(parse(&["2", "all", "bad"]), [2, 0, 1, 2, 3]);
+    assert!(parse(&["0", "1-4"]).is_empty());
+    assert!(parse(&["2-0"]).is_empty());
+}

@@ -10,6 +10,9 @@ import time
 
 
 PROGRAM = Path("/test/xdp_filter.bpf")
+# The reference first looks up the scalar here, then reads the list
+# on the selected interface. Check the actual worker CPUs for both.
+REDIRECT = {"redirect": [], "redirect-default": [0, 1], "redirect-one": [1]}
 
 
 def ip(*args):
@@ -38,7 +41,12 @@ af-packet:
     ring-size: 256
     xdp-filter-file: {PROGRAM}
 """
-    if mode is not None:
+    if mode in REDIRECT:
+        cpus = "1" if mode == "redirect-one" else "0-1"
+        settings += f'    xdp-mode: driver\n    xdp-cpu-redirect: ["{cpus}"]\n'
+        if mode != "redirect":
+            settings += '  - interface: default\n    xdp-cpu-redirect: all\n'
+    elif mode is not None:
         settings += f"    xdp-mode: {mode}\n"
     config.write_text(Path("engine/suricata.yaml").read_text() + settings)
     rules = path / "test.rules"
@@ -75,10 +83,28 @@ def running(binary, path, device, mode, group=21):
         raise ValueError(f"failed shutdown for {path}")
 
 
+def queues():
+    # Kernel workers for CPUMAP queues live in the guest PID namespace.
+    active = []
+    for entry in Path("/proc").glob("[0-9]*/comm"):
+        try:
+            name = entry.read_text().strip()
+        except FileNotFoundError:
+            continue
+        if name.startswith("cpumap/"):
+            active.append(int(name.split("/")[1]))
+    return sorted(active)
+
+
 def replay(binary, path, device, mode):
     if current(device):
         raise ValueError(f"unexpected existing program on {device}")
     with running(binary, path, device, mode) as program, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        if mode in REDIRECT:
+            active = queues()
+            if active != REDIRECT[mode]:
+                raise ValueError(f"expected CPU queues {REDIRECT[mode]} on {path}, found {active}")
+            print(path.name, "CPU queues", active)
         address = "127.0.0.1" if device == "lo" else "192.0.2.2"
         sender.bind(("127.0.0.1" if device == "lo" else "192.0.2.1", 0))
         sender.sendto(b"test", (address, 42551))
@@ -89,6 +115,12 @@ def replay(binary, path, device, mode):
             raise ValueError(f"program changed while reading {path}")
     if current(device):
         raise ValueError(f"stale program after shutdown of {path}")
+    if mode in REDIRECT:
+        deadline = time.monotonic() + 4
+        while queues():
+            if time.monotonic() >= deadline:
+                raise ValueError(f"stale CPU queues after shutdown of {path}")
+            time.sleep(0.05)
     events = list(map(json.loads, (path / "eve.json").read_text().splitlines()))
     alerts = [(e["alert"]["signature_id"], e["in_iface"], e["dest_ip"], e["dest_port"])
               for e in events if e["event_type"] == "alert"]
@@ -133,7 +165,8 @@ def main():
     ip("addr", "add", "192.0.2.1/24", "dev", "filter-tx")
     mac = json.loads(ip("-j", "link", "show", "filter-rx"))[0]["address"]
     ip("neigh", "add", "192.0.2.2", "dev", "filter-tx", "lladdr", mac, "nud", "permanent")
-    for device, mode in (("lo", None), ("filter-rx", "soft"), ("filter-rx", "driver")):
+    modes = ["soft", "driver", *REDIRECT]
+    for device, mode in [("lo", None), *(("filter-rx", m) for m in modes)]:
         results = [replay(binary, root / f"{device}-{mode}-{Path(binary).name}", device, mode)
                    for binary in (reference, native)]
         if results[0] != results[1]:

@@ -44,6 +44,56 @@ fn items<'a>(config: &'a Config, prefix: &str, suffix: &str) -> Vec<(usize, &'a 
     items
 }
 
+// Parse one range with the shared configuration diagnostics. Let the
+// caller decide how to report a malformed item and keep log failures
+// separate from range errors.
+fn cpu_range(config: &Config, item: &str, count: usize, capacity: usize)
+        -> Result<Result<std::ops::RangeInclusive<usize>, String>> {
+    let invalid = |reason| format!("invalid cpu range ({reason}): \"{item}\"");
+    let range = if let Some((a, b)) = item.split_once('-') {
+        match decimal_u32(config, a)? {
+            None => Err(invalid("start invalid")),
+            Some(start) => match decimal_u32(config, b)? {
+                None => Err(invalid("end invalid")),
+                Some(end) if start > end => Err(invalid("bad order")),
+                Some(end) if end as usize >= count =>
+                    Err(format!("upper bound ({end}) of cpu set is too high, only {count} cpu(s)")),
+                Some(end) => Ok(start as usize..=end as usize),
+            }
+        }
+    } else {
+        match decimal_u32(config, item)? {
+            Some(cpu) if (cpu as usize) < capacity => Ok(cpu as usize..=cpu as usize),
+            Some(cpu) => Err(format!("upper bound ({cpu}) of cpu set is too high, only {count} cpu(s)")),
+            None => Err(invalid("not an integer")),
+        }
+    };
+    Ok(range)
+}
+
+// XDP uses positions in a redirect table. Unlike an affinity mask,
+// order and repeated CPU numbers are significant here. A malformed
+// list leaves the active table count at zero.
+#[cfg(target_os = "linux")]
+pub(crate) fn xdp_cpus(config: &Config, prefix: &str, count: usize) -> Result<Vec<u32>> {
+    let mut result = Vec::new();
+    for (_, item) in items(config, &format!("{prefix}."), "") {
+        if item == "all" {
+            result.extend(0..count as u32);
+            break
+        }
+        match cpu_range(config, item, count, nix::sched::CpuSet::count())? {
+            Ok(range) => result.extend(range.map(|cpu| cpu as u32)),
+            Err(reason) => {
+                diagnostic(config, &format!("Error: affinity: xdp-cpu-redirect: {reason}"))?;
+                diagnostic(config, "Warning: ebpf: Failed to parse XDP CPU redirect configuration")?;
+                return Ok(Vec::new())
+            }
+        }
+    }
+    Ok(result)
+}
+
 fn cpus(config: &Config, prefix: &str, count: usize, set: &str, priority: Option<&str>) -> Result<Vec<usize>> {
     let mut result = BTreeSet::new();
     // The range parser checks the online count. Individual indices
@@ -58,25 +108,7 @@ fn cpus(config: &Config, prefix: &str, count: usize, set: &str, priority: Option
     }
     for (_, item) in list {
         if item == "all" { return Ok((0..count).collect()) }
-        let invalid = |reason| format!("invalid cpu range ({reason}): \"{item}\"");
-        let range = if let Some((a, b)) = item.split_once('-') {
-            match decimal_u32(config, a)? {
-                None => Err(invalid("start invalid")),
-                Some(start) => match decimal_u32(config, b)? {
-                    None => Err(invalid("end invalid")),
-                    Some(end) if start > end => Err(invalid("bad order")),
-                    Some(end) if end as usize >= count =>
-                        Err(format!("upper bound ({end}) of cpu set is too high, only {count} cpu(s)")),
-                    Some(end) => Ok(start as usize..=end as usize),
-                }
-            }
-        } else {
-            match decimal_u32(config, item)? {
-                Some(cpu) if (cpu as usize) < capacity => Ok(cpu as usize..=cpu as usize),
-                Some(cpu) => Err(format!("upper bound ({cpu}) of cpu set is too high, only {count} cpu(s)")),
-                None => Err(invalid("not an integer")),
-            }
-        };
+        let range = cpu_range(config, item, count, capacity)?;
         match range {
             Ok(range) => result.extend(range),
             Err(reason) => {
