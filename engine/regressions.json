@@ -11,6 +11,18 @@
       "links": "475f0538120bc5835db85b0e09ccbfbf9ac7d70b333e6fd7d9b6aa0068836704",
       "order": "d65ff3991dea84c55014af3fb1ed9a77c476ba6658eddd860553daeaae474745"
     },
+    "dcerpc-reject": {
+      "counters": "cc8e34825ec484f6d9a2a29ba32e674e373744a5da768f32e470f17429fd6b1a",
+      "counts": {
+        "anomaly": 1,
+        "dcerpc": 1,
+        "flow": 1
+      },
+      "events": "8726eceb7574ed5f1de852e54e3f60d59851e988cfa69302224a0d76f81acaa9",
+      "inputs": "5b05127930740581350c6e3d4abafbc6b1d459ede3356f8aa521ce328427b1b6",
+      "links": "5e0d77c1b7f5effe5b629b2871b7872ff86a192bfe0d11e11a756e6173da11b6",
+      "order": "3284974dcb7abff2f8f3c12be352a0eeb0d4352d1e9fbed1c89b43059b0a0347"
+    },
     "dns-dcerpc-reversed": {
       "counters": "57c552276c3f60aaed97a5b82e464b4d64dcdae599f4bb3604d16dd38235cfb3",
       "counts": {
@@ -179,6 +191,43 @@
       "links": "6db433d29623144ddcdf516e96307fa12481f8c0eb2b34701be304ebb69959df",
       "order": "7fc2c099f4d297ab9aa49eb016ce82ddb25ecae338b1ed75eda364cdfe4b4f30"
     },
+    "ftp-request-limit-0": {
+      "counters": "a733929b96a07bca1b6d97f7f7fb2e3e1b762a482b333118251e11045cb77b42",
+      "counts": {
+        "alert": 1,
+        "anomaly": 1,
+        "flow": 1,
+        "ftp": 4
+      },
+      "events": "2ef188d9d6c37197851719a5076373371817e6c417eab191e7cc9e263ca2367c",
+      "inputs": "e1c9266c742be6a1393167cc2bcd68ba7994d53cb4d2ce3b99c37ae76b61f34f",
+      "links": "0b9ae730ce881bc21517c5caa1d9031762b91d377bb65104644f099306ab99a8",
+      "order": "2d52d228619660345f2c631ac96a3fdc95da539d9e9335ff2091d488589f9f04"
+    },
+    "ftp-request-limit-1": {
+      "counters": "1661e70ff615c02dc08b7062bec85c39390e5556dbd575c1ae735a7e4acb21f0",
+      "counts": {
+        "flow": 1,
+        "ftp": 5
+      },
+      "events": "854c65c9793bac537a9b8ccda465948f61101e207650b821dd74390df278c942",
+      "inputs": "4eab34267c214f7905734c04cd67fe02825b0a4d29b6f90e82f50cd113e1604e",
+      "links": "c1ae41a7de87180ffd39f65cabdbc899dcad46b1806ad32fd89ef08c0fcb4f9c",
+      "order": "003ba2dc7ec9f744f49f826769c8b8213733c81c430b80f69ac8a15ad2eece64"
+    },
+    "ftp-tx-limit": {
+      "counters": "a733929b96a07bca1b6d97f7f7fb2e3e1b762a482b333118251e11045cb77b42",
+      "counts": {
+        "alert": 1,
+        "anomaly": 1,
+        "flow": 1,
+        "ftp": 4
+      },
+      "events": "2ef188d9d6c37197851719a5076373371817e6c417eab191e7cc9e263ca2367c",
+      "inputs": "265fa59585bf74292b27e15190bdfc0f30a6dad3eb9c4f7f66d1f54d98be5c79",
+      "links": "0b9ae730ce881bc21517c5caa1d9031762b91d377bb65104644f099306ab99a8",
+      "order": "2d52d228619660345f2c631ac96a3fdc95da539d9e9335ff2091d488589f9f04"
+    },
     "ftp-upload-direction": {
       "counters": "982426d83331777176cf63b0af6e374b9ad94d617b6041970fdfd27be4f270ff",
       "counts": {
@@ -343,6 +392,38 @@
       "inputs": "2d40a5e5917c0b6e4f413d671bdd12b9455c8bd2a60effad83423b8c898d3942",
       "links": "ecdb5c505b28823f6327d9239043bc4b7725e06341012f68866ad6f65e5beb72",
       "order": "66e0faeb0e8528cd93a4e886b0ce4c4ecab13c644d2161fd910bebf85f2fdf6c"
+    },
+    "tls-bypass-eof": {
+      "counters": "10839c96ef1af732d16c52918938267b75422b7e1e895c824f5b9f5bf387194b",
+      "counts": {
+        "anomaly": 1,
+        "flow": 1
+      },
+      "events": "dae83ba199a969a14e01b13e9c97ffd8f1056c56519b1dff795c1777ea6aeece",
+      "inputs": "acd27937d5c59cfa29e35e4486f7e81579016f233597f4313f16365dd214120b",
+      "links": "4cd1e87c8b2d8dca45248ba1e72f72696d0247c7d0adb66fed5ad3993fe1d8cf",
+      "order": "c3d02ae0a4526ebe00905655e1d407e0b36570a5fc92b5e4e1302e7c59f23c78"
+    },
+    "tls-close-after-pass": {
+      "counters": "09267a286e8df355c6db980e4d45d11b5402f261e97fef0596aeea48dcf6d6b5",
+      "counts": {
+        "flow": 633
+      },
+      "events": "5dae80647af6a5fb72697f2f6a9cd0c30d6b54e5685417c25f66f690fe90cc23",
+      "inputs": "bf1949e53c995404c3ccbcab8acdde1d2d5c8a41a7aeb6ae03111c8566d12afb",
+      "links": "28b09ae679a7967136b48dcb3ad1b0e0c8828d7fac0568ccab2de24ddc1a9341",
+      "order": "2f5c3c45eb87efc21e3d4a562a30434d473812ee5998e1112c9acf0ea3045c6e"
+    },
+    "tls-reject-eof": {
+      "counters": "ff6629bff1e3aba4f876664fac65e166f516dc32b5ad22fa740e6f388abf60a4",
+      "counts": {
+        "anomaly": 1,
+        "flow": 1
+      },
+      "events": "0120b3b32856fa4a8d36a8a815073e7c0e82af38ea77aa23e748a9738f18fcef",
+      "inputs": "dacc3d3c532d1796c266e17229cec738ad3e288515c54226ba9af1b745dbee94",
+      "links": "7349413908cb4f436172e7e053d0f058ccf228c342205a24e6da6632b08f44d5",
+      "order": "9778e7900d2583f07a63413653c7b5370dfaca1e7cb2c7465b23008364ae7fc4"
     }
   },
   "reference": "This is Suricata version 9.0.0-dev (1699232e2e 2026-12-18)",

@@ -14,6 +14,7 @@ from audit_variation import project
 from check_app_protocol import web
 from check_application_actions import CONFIG as VERDICT_CONFIG
 from check_detection_sessions import udp_capture, udp_profiles, udp_rules
+from check_exceptions import SETTINGS as ERROR_CONFIG
 from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
@@ -133,6 +134,46 @@ outputs:
             (side, 24, b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"), (1 - side, 16, b""),
             (side, 17, b""), (1 - side, 17, b""), (side, 16, b"")], retry=False)
         yield ("ftp-http-download" if side else "ftp-http-upload"), ["-k", "none", "--no-random"]
+
+    # The FTP response group holds the previous reply for inspection.
+    # The error belongs to the packet which exceeds the transaction limit.
+    ftp = tests / "bug-8489/bug-8489-01"
+    shutil.copyfile(ftp / "bug-8489-01.pcap", root / "test.pcap")
+    shutil.copyfile(ftp / "ftp-events.rules", root / "test.rules")
+    (root / "test.yaml").write_text(ERROR_CONFIG.replace(
+        "        - flow", "        - ftp\n        - anomaly\n        - flow"))
+    error = ["-k", "none", "--init-errors-fatal", "--set", "stats.exception-policy.per-app-proto-errors=yes"]
+    yield "ftp-tx-limit", [*error, "--set", "app-layer.protocols.ftp.max-tx=1",
+                           "--set", "app-layer.error-policy=ignore"]
+
+    # Without response inspection the same reply is retired. A zero
+    # limit still permits the first command.
+    request = next(line for line in (root / "test.rules").read_text().splitlines()
+                   if line.startswith("alert") and "flow:to_server;" in line)
+    (root / "test.rules").write_text(request + "\n")
+    for limit in (0, 1):
+        yield f"ftp-request-limit-{limit}", [*error, "--set", f"app-layer.protocols.ftp.max-tx={limit}",
+                                              "--set", "app-layer.error-policy=ignore"]
+
+    # A passive reject continues inspection after reporting one
+    # mismatch. The other reply arrives only at synthetic EOF.
+    (root / "test.rules").write_text("")
+    (root / "test.yaml").write_text(ERROR_CONFIG.replace(
+        "        - flow", "        - anomaly\n        - dcerpc\n        - flow"))
+    shutil.copyfile(tests / "dcerpc-request-http-response/input.pcap", root / "test.pcap")
+    yield "dcerpc-reject", [*error, "--set", "app-layer.error-policy=reject"]
+    shutil.copyfile(tests / "smtp-tls-protodetect/input.pcap", root / "test.pcap")
+    yield "tls-bypass-eof", [*error, "--set", "app-layer.error-policy=bypass"]
+    yield "tls-reject-eof", [*error, "--simulate-ips", "--set", "stream.inline=no",
+                             "--set", "app-layer.error-policy=rejectboth"]
+
+    # Pass-flow ends parsing. TCP should still close on later ACKs.
+    (root / "test.yaml").write_text(ERROR_CONFIG)
+    shutil.copyfile(tests / "http-sticky-location/http-sticky-location.pcap", root / "test.pcap")
+    keep = [arg for proto in ("tcp", "udp", "icmp", "default")
+            for state in ("new", "established", "closed", "bypassed")
+            for arg in ("--set", f"flow-timeouts.{proto}.{state}=315360000")]
+    yield "tls-close-after-pass", [*error, "--set", "app-layer.error-policy=pass-flow", *keep]
 
     # A response completed on the second timeout packet still has
     # frame alerts. Keep both the alerts and the transaction in EVE.
