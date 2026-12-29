@@ -23,7 +23,7 @@ from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
 from check_http_config import unfinished_capture
 from check_http_gaps import CONFIG as HTTP_GAP_CONFIG
-from check_http_ranges import capture_prefixes
+from check_http_ranges import FILE_RULES, capture_prefixes
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
 import check_iponly as iponly
 import check_mpm_sharing as mpm
@@ -1077,6 +1077,20 @@ outputs:
         "alert http any any -> any any (flow:to_server; app-layer-event:http.invalid_gap; sid:1;)\n"
         "alert http any any -> any any (flow:to_server; app-layer-event:http.unable_to_match_response_to_request; sid:2;)\n")
     yield "http-late-gap-request", args
+
+    # Compare the delivery packet for each alert and file. An append
+    # failure and a truncated download cannot prove an exact file size.
+    (root / "test.rules").write_text(FILE_RULES)
+    (root / "test.yaml").write_text(
+        "%YAML 1.1\n---\noutputs:\n  - eve-log:\n      enabled: yes\n      types: [alert, files, flow, stats]\n")
+    for case, limits in (("http-range-file", (0, 336, 6000, 8160)),
+                         ("http1-connect-second-9201", (0, 4096)),
+                         ("flowbit-oring", (336, 4096)), ("http-gap-simple", (0, 4096))):
+        shutil.copyfile(tests / case / "input.pcap", root / "test.pcap")
+        for cap in limits:
+            args = [*keep, "-k", "none", "--no-random", "--set", f"app-layer.protocols.http.memcap={cap}"]
+            yield f"http-inspect-{case}-{cap}", args, *counters
+            yield f"http-inspect-{case}-{cap}-inline", [*args, "--simulate-ips"], *counters
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

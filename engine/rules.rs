@@ -83,6 +83,12 @@ impl Comparison {
     pub(crate) fn matches(&self, n: u64) -> bool {
         crate::uint::detect_match_uint(self, n)
     }
+
+    // A truncated or failed file gives only a lower bound on its size.
+    fn matches_file(&self, size: u64, complete: bool) -> bool {
+        use crate::uint::DetectUintMode::{DetectUintModeGt, DetectUintModeGte};
+        (complete || matches!(self.mode, DetectUintModeGt | DetectUintModeGte)) && self.matches(size)
+    }
 }
 
 pub(crate) fn window_scale(data: &[u8]) -> Option<u8> {
@@ -3457,6 +3463,10 @@ impl Rule {
         self.conditions.iter().any(|c| !matches!(c, Condition::Reverse(_) | Condition::Established(_) | Condition::Content(Content { buffer: Buffer::Address(_), .. }) | Condition::Dataset(Buffer::Address(_), _)))
     }
 
+    pub(crate) fn checks_response_size(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::FileSize(None | Some(true), _)))
+    }
+
     pub fn http_streaming(&self, reverse: bool) -> bool {
         use crate::http::Buffer::{RequestBody, ResponseBody};
         let field = if reverse { ResponseBody } else { RequestBody };
@@ -5253,12 +5263,17 @@ impl Rule {
             },
             Condition::FileSize(dir, cmp) => {
                 let dir = dir.unwrap_or(reverse);
-                let size = if dir { tx.file_length(true) } else if let Some(p) = part {
+                if !self.header.paired && dir != reverse { return false }
+                let (size, complete) = if dir {
+                    let Some(file) = crate::http::response_size(tx, flow.http_limits[1]) else { return false };
+                    file
+                } else if let Some(p) = part {
                     if !p.closed { return false }
-                    p.data.len() as u64
-                }
-                    else { tx.file_length(false) };
-                (self.header.paired || dir == reverse) && size > 0 && cmp.matches(size)
+                    (p.data.len() as u64, true)
+                } else {
+                    (tx.file_length(false), true)
+                };
+                size > 0 && cmp.matches_file(size, complete)
             }
             Condition::Entropy(Buffer::Http(field), test) => {
                 let target = if self.header.paired { field.direction().unwrap_or(reverse) } else { reverse };
@@ -6339,6 +6354,17 @@ mod tests {
         assert!(!list.matches(&[42; 20]));
         assert!(list.matches(&[0; 20]));
         assert!(FileHash::Sha1(list).matches(b"sample"));
+    }
+
+    #[test]
+    fn truncated_file_can_only_satisfy_a_lower_bound() {
+        for (test, matches) in [(">13", true), (">=14", true), ("<15", false),
+                ("14", false), ("!15", false), ("13<>15", false)] {
+            let size = Comparison::parse(test).unwrap();
+            assert!(size.matches_file(14, true), "{test}");
+            assert_eq!(size.matches_file(14, false), matches, "{test}");
+        }
+        assert!(!Comparison::parse(">14").unwrap().matches_file(14, false));
     }
 
     #[test]

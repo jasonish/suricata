@@ -293,6 +293,12 @@ impl Transfer {
         if dir == 0 && file.open_failed && (file.lost || file.reported()) {
             *file = File { start: offset, ..File::default() };
         }
+        // FileAppendData counts the chunk before checking the file
+        // state. A response can receive more data after a failed write
+        // and before its next inspection releases the stream.
+        if dir == 1 && file.error && !file.reported() {
+            file.size = file.size.saturating_add(len);
+        }
         file.append(&mut self.charge, len) || inspect || ranged
     }
 
@@ -413,6 +419,24 @@ mod tests {
         assert_eq!(session.get(0).unwrap().file_length(true), (PAGE + 1) as u64);
         drop(session);
         assert_eq!(budget.stats().0, 0);
+    }
+
+    #[test]
+    fn failed_response_counts_writes_until_release() {
+        let budget = Budget::new(0);
+        let mut session = Session::new("127.0.0.1:12345".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        assert!(budget.attach(&mut session, [4 * PAGE; 2]));
+        session.feed(false, b"GET /file HTTP/1.0\r\n\r\n");
+        session.feed(true, b"HTTP/1.0 200 OK\r\nContent-Length: 7000\r\n\r\n");
+        let cap = budget.stats().0 + 2 * (STREAM + PAGE) + CHUNK + PAGE;
+        budget.set_limit(cap).unwrap();
+        session.feed(true, &vec![0; PAGE + 1]);
+        assert!(session.get(0).unwrap().file_open_failed(true));
+        session.feed(true, b"more");
+        assert_eq!(session.get(0).unwrap().file_length(true), (PAGE + 5) as u64);
+        session.release_file(0, true);
+        session.feed(true, b"tail");
+        assert_eq!(session.get(0).unwrap().file_length(true), (PAGE + 5) as u64);
     }
 
     #[test]

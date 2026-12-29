@@ -349,6 +349,47 @@ def file_accounting(reference, rust):
     print(f"Matched {count} HTTP file admission and timeout comparisons")
 
 
+# Reuse the selectors across the comparison and the pinned replays.
+FILE_RULES = "".join(
+    f"alert http any any -> any any (flow:to_client; {term} sid:{sid};)\n"
+    for sid, term in enumerate(("http.response_body; bsize:>0;", "file.data; bsize:>0;",
+                                "filesize:>0;", "file.name; bsize:>0;"), 201))
+FILE_RULES += "".join(
+    f"alert http any any -> any any (flow:to_client; filesize:{expr}; sid:{sid};)\n"
+    for sid, expr in enumerate((">=10", "4096", "<6000", ">4096", "!42", "1<>5000",
+                                ">=4096", ">1", ">2048", "14", "<2048"), 301))
+
+
+def file_inspection(reference, rust):
+    from audit_records import compare
+
+    # The same failed file may be visible on an alert without ever
+    # reaching the standalone file logger. Check each delivery and
+    # transaction alongside the independent allocation counters.
+    limits = (0, 104, 336, 440, 512, 672, 776, 1024, 1200, 1440, 1824, 2096, 2432, 2600,
+              3000, 3200, 3440, 3672, 4096, 4321, 4592, 4711, 5052, 5400, 6000, 6432,
+              7291, 8160, 8192, 12288, 16384)
+    count = 0
+    for case in ("http1-connect-second-9201", "http-range-file", "flowbit-oring", "http-gap-simple"):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            range_config(root)
+            (root / "sample.pcap").write_bytes((TESTS / case / "input.pcap").read_bytes())
+            (root / "test.rules").write_text(FILE_RULES)
+            config = root / "test.yaml"
+            config.write_text(config.read_text().replace("files, flow, stats", "alert, files, stats"))
+            for inline in (False, True):
+                for cap in limits:
+                    names = (f"ref-{count}", f"rust-{count}")
+                    a, b = (accounting(binary, root, name, f"memcap={cap}", inline=inline)
+                            for name, binary in zip(names, (reference, rust)))
+                    assert a == b, (case, inline, cap, a, b)
+                    diff, _, _ = compare(*(root / name / "eve.json" for name in names))
+                    assert not diff, (case, inline, cap, diff)
+                    count += 1
+    print(f"Matched {count} HTTP file rule profiles, alert placement and file metadata")
+
+
 def lifecycle_accounting(reference, rust):
     # Keep the original capture clock and timeouts here. The fixed
     # regression suite uses long timeouts to pin individual flow reasons.
@@ -669,6 +710,7 @@ def main(reference, rust):
     upgrade_accounting(reference, rust)
     file_accounting(reference, rust)
     lifecycle_accounting(reference, rust)
+    file_inspection(reference, rust)
     config = TESTS / "http2-range/suricata.yaml"
     inspect_ranges(reference, rust, config)
     range_limits(reference, rust)

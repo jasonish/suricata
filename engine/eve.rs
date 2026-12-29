@@ -633,7 +633,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
 
     fn http_entity(&self, item: crate::http::Event<'_>) -> Option<(Value, bool)> {
         let crate::http::Event { flow, tx, id, reverse, file, .. } = item;
-        let path = crate::http::filename(tx, reverse)?;
+        // The alert can still see an error on the initial write.
+        // Range logging starts only after that write succeeds.
+        let path = if file { crate::http::filename(tx, reverse)? }
+            else { crate::http::inspect_filename(tx, reverse)? };
         let crate::http::Entity { size, matches, complete, gaps, clipped, truncated } = item.entity();
         let state = if tx.file_error(reverse) { "ERROR" } else if complete { "CLOSED" }
             else if truncated { "TRUNCATED" } else { "UNKNOWN" };
@@ -641,7 +644,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             "filename": text(&path), "size": size, "stored": false,
             "tx_id": id, "gaps": gaps, "state": state,
         });
-        if reverse {
+        if reverse && !tx.file_open_failed(true) {
             if let Some((start, end)) = tx.response_header(b"content-range").and_then(crate::ranges::partial) {
                 info["start"] = json!(start);
                 info["end"] = json!(end);

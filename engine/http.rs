@@ -80,7 +80,7 @@ impl Buffer {
         let value = match (self, reverse) {
             (Self::Filename | Self::Extension, _) => {
                 if (if reverse { tx.length() } else { tx.request_length() }) == 0 { return None }
-                let path = filename(tx, reverse)?;
+                let path = inspect_filename(tx, reverse)?;
                 if self == Self::Filename { return Some(path) }
                 let offset = path.iter().rposition(|&b| b == b'.')?;
                 return Some(std::borrow::Cow::Owned(path[offset + 1..].to_vec()));
@@ -362,16 +362,36 @@ pub(crate) fn upload_method(tx: View<'_>) -> bool {
 }
 
 pub fn filename(tx: View<'_>, reverse: bool) -> Option<std::borrow::Cow<'_, [u8]>> {
-    if !tx.file_available(reverse) { return None }
     // HTPFileOpenWithRange registers the file only after the initial
     // append succeeds. Ordinary transfers register a failed write too.
     if reverse && tx.file_open_failed(true) &&
             tx.response_header(b"content-range").and_then(crate::ranges::partial).is_some() {
         return None
     }
+    inspect_filename(tx, reverse)
+}
+
+// An initial write can fail after the file has already been created.
+// A failed range open suppresses logging, but its metadata is visible
+// to the file inspection engine until the object is pruned.
+pub(crate) fn inspect_filename(tx: View<'_>, reverse: bool) -> Option<std::borrow::Cow<'_, [u8]>> {
+    if !tx.file_available(reverse) { return None }
     let mut name = original_filename(tx, reverse)?;
     if name.len() > FILENAME_LIMIT { name.to_mut().truncate(FILENAME_LIMIT); }
     Some(name)
+}
+
+/// Tracked download size and whether the complete file was available.
+/// Include gaps reported to the file handler in the inspection limit.
+pub(crate) fn response_size(tx: View<'_>, limit: usize) -> Option<(u64, bool)> {
+    if !tx.file_available(true) || tx.file_name(true).is_none() { return None }
+    let selected = tx.selected_file(true);
+    let size = tx.file_length(true);
+    let size = if selected || tx.separate_file(true) { size }
+        else { size.min((limit as u64).saturating_add(tx.response_file_gaps())) };
+    let complete = tx.file_complete(true) && tx.response_file_gaps() == 0 &&
+        (selected || !tx.past_body_limit(true, limit));
+    Some((size, complete))
 }
 
 fn original_filename(tx: View<'_>, reverse: bool) -> Option<std::borrow::Cow<'_, [u8]>> {
@@ -1512,7 +1532,8 @@ impl State {
                 let eof = self.reset_eof && flow.tcp_state == "closed" &&
                     flow.flags[dir] & 4 != 0 && flow.gap[dir];
                 let capped = tx.past_body_limit(reverse, config.limit) && !tx.selected_file(reverse);
-                let start = config.start(reverse, previous, end, body || eof || (reverse && capped));
+                let file_end = reverse && (capped || tx.file_error(true));
+                let start = config.start(reverse, previous, end, body || eof || file_end);
                 // The request body can be inspected as soon as it reaches
                 // the limit. The file waits for the minimum or a close,
                 // including truncation on the following callback.
@@ -1595,7 +1616,8 @@ impl State {
                         files.is_some_and(|items| items.iter().skip(first)
                             .any(|p| p.closed || p.data.len() >= 512))
                     } else { tx.body(reverse).len() >= 512 };
-                    let streaming = !body && (store_open || property_check || data_check || (!reverse && multipart &&
+                    let streaming = !body && (store_open || property_check || data_check ||
+                        (file_end && rule.checks_response_size()) || (!reverse && multipart &&
                             (rule.part_name_test() || (rule.filestore && rule.store_scope.is_none() &&
                                 uploads.as_ref().is_some_and(|(parts, _)| !parts.is_empty())))) ||
                         ((!reverse && !multipart && upload_method(tx) && tx.request_length() > 0 ||
