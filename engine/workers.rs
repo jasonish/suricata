@@ -49,8 +49,13 @@ impl Usage {
     }
 
     fn finish(&self, aggregate: &mut driver::Memory) {
+        // The pressure sample keeps the last active reservations. The
+        // worker reports already exclude MAC and rate storage after
+        // drain and include it at an in-flight sampling barrier.
+        let retained = aggregate.flow;
         aggregate.sample((self.flows.load(Ordering::Relaxed), self.flow_memory.limit()),
             (self.streams.load(Ordering::Relaxed), self.reassembly.limit()));
+        aggregate.flow = retained;
     }
 }
 
@@ -972,6 +977,26 @@ mod tests {
         a.merge(&b);
         usage.finish(&mut a);
         assert_eq!((a.reassembly, a.pressure, a.peak), (128 * 1024, 12, 37));
+    }
+
+    #[test]
+    fn drained_flow_usage_keeps_pressure_and_returns_extension_bytes() {
+        let policy = Policy::from_config(&Default::default()).unwrap();
+        let usage = Usage::new(&policy);
+        let half = policy.flow_memory.limit() / 2;
+        let mut a = driver::Memory::default();
+        let mut b = driver::Memory::default();
+        usage.sample(&mut a, half, 0);
+        usage.sample(&mut b, half / 2, 0);
+        let mut current = a.clone();
+        current.merge(&b);
+        usage.finish(&mut current);
+        assert_eq!((current.flow, current.pressure), (half + half / 2, 75));
+        a.flow -= 56;
+        b.flow -= 240;
+        a.merge(&b);
+        usage.finish(&mut a);
+        assert_eq!((a.flow, a.pressure, a.peak), (half + half / 2 - 296, 75, 75));
     }
 
     #[test]

@@ -20,18 +20,20 @@ def capture(path, changes):
                 f.write(struct.pack(">IIII", 1000, 2 * i + host, len(frame), len(frame)) + frame)
 
 
-def run(binary, config, source, mode):
+def run(binary, config, source, mode, options=()):
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         out = Path(tmp)
         args = [binary, "-c", config, "-r", source, "-l", out, "-k", "none",
-                "--disable-detection", "--runmode", mode]
+                "--disable-detection", "--runmode", mode, *options]
         proc = subprocess.run(args, capture_output=True, text=True, timeout=30)
         assert proc.returncode == 0, (binary, proc.stderr)
         events = list(map(json.loads, (out / "eve.json").read_text().splitlines()))
         flows = {e["src_ip"]: e.get("ether") for e in events if e["event_type"] == "flow"}
         assert len(flows) == 2, flows
-        stats = [e["stats"]["decoder"] for e in events if e["event_type"] == "stats"][-1]
-        return flows, tuple(stats.get("max_mac_addrs_" + k, 0) for k in ("src", "dst"))
+        stats = [e["stats"] for e in events if e["event_type"] == "stats"][-1]
+        maxima = tuple(stats["decoder"].get("max_mac_addrs_" + k, 0) for k in ("src", "dst"))
+        return (flows, maxima, stats["flow"]["memuse"], stats["memcap"]["pressure"],
+                stats["memcap"]["pressure_max"])
 
 
 def check(reference, native):
@@ -57,7 +59,27 @@ outputs:
                     a, b = [run(binary, cfg, source, mode) for binary in (reference, native)]
                     assert a == b, (enabled, changes, mode, a, b)
                     count += 1
-    print(f"Matched {count} MAC history replays with flow addresses and decoder maxima")
+                # Keep enough slots that neither of the two flows can
+                # trigger a spare refill. A manager can sample spare
+                # counts on either side of a worker taking a block.
+                for limited in (False, True):
+                    for rate in (False, True):
+                        baseline = None
+                        for mode, workers in (("single", 1), ("autofp", 1), ("autofp", 4)):
+                            args = ["--no-random", "--set", "threading.set-cpu-affinity=yes",
+                                    "--set", f"threading.cpu-affinity.worker-cpu-set.threads={workers}"]
+                            if limited:
+                                args += ["--set", "flow.hash-size=128", "--set", "flow.memcap=1mb",
+                                         "--set", "flow.prealloc=2000"]
+                            if rate:
+                                args += ["--set", "flow.rate-tracking.bytes=100",
+                                         "--set", "flow.rate-tracking.interval=10"]
+                            a, b = [run(binary, cfg, source, mode, args) for binary in (reference, native)]
+                            if baseline is None:
+                                baseline = a
+                            assert a == b == baseline, (enabled, changes, mode, args, a, b, baseline)
+                            count += 1
+    print(f"Matched {count} MAC history pairs with final flow memory, pressure and decoder maxima")
 
 
 if __name__ == "__main__":
