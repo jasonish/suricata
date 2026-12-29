@@ -20,6 +20,17 @@ use debug::Location;
 mod recycle;
 pub(crate) use recycle::Maintenance;
 
+// A shared sink must finish only this thread's packet. Keep the
+// identifier without acquiring and releasing a Thread handle at
+// every test for pending packet, file or transaction records.
+#[inline]
+pub(crate) fn thread_id() -> std::thread::ThreadId {
+    thread_local! {
+        static ID: std::thread::ThreadId = std::thread::current().id();
+    }
+    ID.with(|id| *id)
+}
+
 type SharedSinks = Arc<std::sync::Mutex<Vec<Box<dyn Sink + Send>>>>;
 
 #[derive(Clone, Default)]
@@ -724,6 +735,7 @@ struct Lines {
     ips: bool,
     pcap: bool,
     delivery: crate::eve::PacketDelivery,
+    spare: Vec<u8>,
 }
 
 struct Certificates {
@@ -779,12 +791,12 @@ impl Sink for Certificates {
 
 impl Lines {
     fn new(file: Destination, compress: bool, origin: &Origin) -> Self {
-        Self { file, compress, ips: origin.ips, pcap: !origin.omit_pcap_count, delivery: Default::default() }
+        Self { file, compress, ips: origin.ips, pcap: !origin.omit_pcap_count, delivery: Default::default(), spare: Vec::new() }
     }
 
     fn fast(&self) -> bool { matches!(&self.file, Destination::Fast(_)) }
 
-    fn start(&self, time: DateTime<Utc>, rule: &Rule, drop: Option<bool>) -> io::Result<Vec<u8>> {
+    fn start(&mut self, time: DateTime<Utc>, rule: &Rule, drop: Option<bool>) -> io::Result<Vec<u8>> {
         let action = match drop {
             Some(true) => "[Drop] ",
             Some(false) => "[wDrop] ",
@@ -793,7 +805,8 @@ impl Lines {
         fn text(s: &str) -> &str { if s.is_empty() { "(null)" } else { s } }
         // Packet delivery takes ownership of the whole line. Leave room
         // for the usual prefix, signature fields and endpoint pair.
-        let mut line = Vec::with_capacity((160 + rule.message.len() + rule.category.len()).min(2048));
+        let mut line = std::mem::take(&mut self.spare);
+        line.reserve_exact((160 + rule.message.len() + rule.category.len()).min(2048));
         if self.fast() { write!(line, "{}  ", crate::eve::fast_time(time))?; }
         let marker = if self.fast() { "[**] " } else { "" };
         write!(&mut line, "{action}{marker}[{}:{}:{}] {} {marker}[Classification: {}] [Priority: {}]",
@@ -944,7 +957,8 @@ impl Sink for Text {
             Self::Lines(writer) => {
                 #[cfg(unix)]
                 if let Destination::Syslog(log) = &mut writer.file { log.begin_packet(); }
-                writer.delivery.complete(&mut writer.file)
+                writer.spare = writer.delivery.complete(&mut writer.file)?;
+                Ok(())
             },
             Self::Debug(writer) => writer.complete(),
         }

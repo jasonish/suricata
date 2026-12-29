@@ -845,7 +845,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
 
     fn application_data(&self, event: &mut Value, flow: &Flow, reverse: bool, number: Option<u64>, switching: bool) {
         if !self.needs_packet_data() { return }
-        let current = number.and_then(|n| self.current.get(&std::thread::current().id())
+        let current = number.and_then(|n| self.current.get(&crate::output::thread_id())
             .filter(|p| p.number == n));
         let tcp = flow.proto == Protocol::Tcp;
         self.log_payload(event, current.map_or(&[], |p| p.payload.as_slice()), tcp.then_some((flow, reverse)));
@@ -1549,7 +1549,7 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
     fn ethernet_fields(&self, event: &mut Value, flow: &Flow, direction: Option<bool>) {
         if !self.ethernet { return }
         if event["pkt_src"] != "stream (flow timeout)" {
-            let current = self.current.get(&std::thread::current().id())
+            let current = self.current.get(&crate::output::thread_id())
                 .filter(|p| p.number == flow.last_packet);
             if let Some((header, reverse)) = current.and_then(|p| p.ethernet.as_ref()) {
                 let (src, dst) = if direction.is_some_and(|dir| dir != *reverse) {
@@ -1850,7 +1850,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if enabled {
             let owner = match role {
                 LogThread::Worker(owner) => owner,
-                _ => std::thread::current().id(),
+                _ => crate::output::thread_id(),
             };
             open(&mut self.out, owner)?;
         }
@@ -1899,7 +1899,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             if let Some(path) = files.and_then(|files| files.at(self.capture_index?)) {
                 queue.capture_file(path)?;
             }
-            queue.complete(&mut self.out)?;
+            let spare = queue.complete(&mut self.out)?;
+            if spare.capacity() > self.record.capacity() { self.record = spare; }
         }
         Ok(())
     }
@@ -1911,7 +1912,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
     fn packet_data(&mut self, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire, reverse: bool) -> io::Result<()> {
         if !self.needs_packet_data() { return Ok(()) }
         let payload = self.payload_limit() > 0;
-        let current = self.current.entry(std::thread::current().id()).or_default();
+        let current = self.current.entry(crate::output::thread_id()).or_default();
         current.number = wire.number;
         current.link = wire.link;
         if self.ethernet {

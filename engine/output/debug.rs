@@ -9,7 +9,7 @@ use crate::variables::PacketVars;
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::thread::{current, ThreadId};
+use std::thread::ThreadId;
 
 pub(super) const LIMIT: usize = 1024 * 1024;
 
@@ -278,17 +278,17 @@ impl Writer {
         Self { file, cursor: None, groups: HashMap::new(), compress, inspect_encrypted, pcap, inline, guess_tx, guess_limit }
     }
 
-    pub(super) fn pending(&self) -> bool { self.groups.contains_key(&current().id()) }
+    pub(super) fn pending(&self) -> bool { self.groups.contains_key(&super::thread_id()) }
 
     pub(super) fn order(&mut self, order: &crate::driver::AlertOrder) {
-        if let Some(group) = self.groups.get_mut(&current().id()) {
+        if let Some(group) = self.groups.get_mut(&super::thread_id()) {
             order.apply(&mut group.alerts, |entry| Some((entry.key, &mut entry.rank)));
             group.alerts.sort_by_key(|entry| entry.rank);
         }
     }
 
     pub(super) fn complete(&mut self) -> io::Result<()> {
-        if let Some(group) = self.groups.remove(&current().id()) { group.write(&mut self.file)?; }
+        if let Some(group) = self.groups.remove(&super::thread_id()) { group.write(&mut self.file)?; }
         Ok(())
     }
 
@@ -312,7 +312,7 @@ impl Writer {
 
     pub(super) fn alert(&mut self, item: Alert<'_>) -> io::Result<()> {
         let packet_id = item.tracked.and_then(|(flow, reverse)| self.packet_id(flow, item.rule, reverse));
-        let group = self.groups.entry(current().id()).or_default();
+        let group = self.groups.entry(super::thread_id()).or_default();
         group.reassembled = item.reassembled;
         if group.header.0.is_empty() && item.packet_vars.is_none() && item.dns.is_none() {
             group.header.header(item.time, self.pcap.then_some(item.number), "wire/pcap")?;
@@ -343,7 +343,7 @@ impl Writer {
 
     fn decoded(&mut self, wire: crate::decoder_events::Wire, packet: Option<&crate::decode::Packet>,
                rule: &Rule) -> io::Result<()> {
-        let group = self.groups.entry(current().id()).or_default();
+        let group = self.groups.entry(super::thread_id()).or_default();
         if group.alerts.is_empty() {
             group.header.header(wire.time, self.pcap.then_some(wire.number), "wire/pcap")?;
             if let Some(packet) = packet {
@@ -375,10 +375,10 @@ impl Writer {
             if packet { id.map_or(Location::Packet, Location::PacketTx) } else { Location::Stream(id) }
         } else { location };
         let key = number.is_none().then_some((flow.id, reverse));
-        if self.groups.get(&current().id()).is_some_and(|group| group.synthetic != key) {
+        if self.groups.get(&super::thread_id()).is_some_and(|group| group.synthetic != key) {
             self.complete()?;
         }
-        let group = self.groups.entry(current().id()).or_default();
+        let group = self.groups.entry(super::thread_id()).or_default();
         if key.is_some() && (group.synthetic.is_none() || flow.action == Some(Action::Drop)) {
             // A later application rule can block the flow after a
             // packet alert has already supplied a provisional header.
@@ -406,7 +406,7 @@ impl Writer {
 
     pub(super) fn context(&mut self, packet: &Packet, wire: Wire, tracked: Option<(&Flow, bool)>,
             vars: &PacketVars) -> io::Result<()> {
-        let Some(mut group) = self.groups.remove(&current().id()) else { return Ok(()) };
+        let Some(mut group) = self.groups.remove(&super::thread_id()) else { return Ok(()) };
         if group.alerts.is_empty() { return Ok(()) }
         if !group.decoder && group.synthetic.is_none() {
             // A packet with an early alert may still have been admitted

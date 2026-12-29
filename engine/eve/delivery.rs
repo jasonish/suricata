@@ -3,7 +3,8 @@
 //! finish. Keep only the serialized records until that packet closes.
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::thread::{self, ThreadId};
+use std::thread::ThreadId;
+use crate::output::thread_id;
 
 // One SMB parser flush can complete 1,024 handles, each with a
 // file, an anomaly and a transaction. Apply this budget to ordinary
@@ -66,22 +67,34 @@ impl Packet {
         self.transactions.extend(self.by_tx.drain(..).map(|(_, line)| line));
     }
 
-    fn drain(&mut self, out: &mut impl Write) -> io::Result<()> {
+    fn drain(&mut self, out: &mut impl Write) -> io::Result<Vec<u8>> {
         self.finish_transactions();
         // Packet logger order comes from the EVE types list. Within an
         // alert logger, use detection order with stable ties for one rule.
         self.packet_logs.sort_by_key(|record| (record.logger, record.rank));
         // Preserve each line as one write for datagram destinations.
         let mut scratch = Vec::new();
+        // Queueing takes ownership of the writer's buffer. Return one
+        // allocation only after its last write. Apply the same size
+        // bound as the unqueued path, including for compacted alerts.
+        let mut spare = Vec::new();
+        let mut keep = |line: Vec<u8>| {
+            if line.capacity() > spare.capacity() && line.capacity() <= 64 * 1024 {
+                spare = line;
+            }
+        };
         for record in self.packet_logs.drain(..) {
             out.write_all(record.bytes(&self.shared, &mut scratch))?;
+            keep(record.line);
         }
         for line in self.files.drain(..).chain(self.transactions.drain(..)) {
             out.write_all(&line)?;
+            keep(line);
         }
         self.bytes = 0;
         self.records = 0;
-        Ok(())
+        spare.clear();
+        Ok(spare)
     }
 
     fn flush_group(&mut self, out: &mut impl Write) -> io::Result<()> {
@@ -103,7 +116,7 @@ pub(crate) struct Delivery(HashMap<ThreadId, Packet>);
 
 impl Delivery {
     pub(crate) fn pending(&self) -> bool {
-        !self.0.is_empty() && self.0.contains_key(&thread::current().id())
+        !self.0.is_empty() && self.0.contains_key(&thread_id())
     }
 
     pub(super) fn write(&mut self, out: &mut impl Write, event: &serde_json::Value,
@@ -156,7 +169,7 @@ impl Delivery {
     }
 
     fn reserve(&mut self, out: &mut impl Write, line: &[u8]) -> io::Result<Option<&mut Packet>> {
-        let packet = self.0.entry(thread::current().id()).or_default();
+        let packet = self.0.entry(thread_id()).or_default();
         // Bound retained data for large payloads and pipelined messages.
         // On overflow emit this group before accepting further records.
         if packet.records >= MAX_RECORDS || line.len() > MAX_BYTES - packet.bytes {
@@ -173,7 +186,7 @@ impl Delivery {
 
     pub(super) fn share_packet(&mut self, value: &str) {
         if value.len() < 4096 { return }
-        let packet = self.0.entry(thread::current().id()).or_default();
+        let packet = self.0.entry(thread_id()).or_default();
         if packet.shared.is_empty() { packet.shared.extend_from_slice(value.as_bytes()); }
     }
 
@@ -187,7 +200,7 @@ impl Delivery {
         // A logger can include a full packet in every alert. Crossing
         // the transaction byte budget must not commit a partial verdict.
         let packet = if signature.is_some() {
-            self.0.entry(thread::current().id()).or_default()
+            self.0.entry(thread_id()).or_default()
         } else {
             let Some(packet) = self.reserve(out, line)? else { return Ok(()) };
             packet
@@ -199,7 +212,7 @@ impl Delivery {
     }
 
     pub(crate) fn order_alerts(&mut self, order: &crate::driver::AlertOrder) {
-        if let Some(packet) = self.0.get_mut(&thread::current().id()) {
+        if let Some(packet) = self.0.get_mut(&thread_id()) {
             order.apply(&mut packet.packet_logs, |record| Some((record.signature?, &mut record.rank)));
         }
     }
@@ -227,7 +240,7 @@ impl Delivery {
     // give all of them the packet's final verdict. Only revisit the
     // bounded queue on a rate change, before writing any datagrams.
     pub(super) fn rate_verdict(&mut self, prefix: &str, flow_id: u64, number: u64, action: &str) -> io::Result<()> {
-        let Some(packet) = self.0.get_mut(&thread::current().id()) else { return Ok(()) };
+        let Some(packet) = self.0.get_mut(&thread_id()) else { return Ok(()) };
         let mut scratch = Vec::new();
         for record in &mut packet.packet_logs {
             let line = record.bytes(&packet.shared, &mut scratch);
@@ -250,7 +263,7 @@ impl Delivery {
     // Append to the serialized object after the shared packet attachment.
     // The prefix, field order and any compacted packet offsets stay valid.
     pub(super) fn capture_file(&mut self, path: &str) -> io::Result<()> {
-        let Some(packet) = self.0.get_mut(&thread::current().id()) else { return Ok(()) };
+        let Some(packet) = self.0.get_mut(&thread_id()) else { return Ok(()) };
         for record in packet.packet_logs.iter_mut().filter(|r| r.signature.is_some()) {
             let line = &mut record.line;
             if !line.ends_with(b"}\n") { return Err(io::Error::other("invalid queued EVE alert")) }
@@ -262,11 +275,11 @@ impl Delivery {
         Ok(())
     }
 
-    pub(crate) fn complete(&mut self, out: &mut impl Write) -> io::Result<()> {
-        if let Some(mut packet) = self.0.remove(&thread::current().id()) {
-            packet.drain(out)?;
+    pub(crate) fn complete(&mut self, out: &mut impl Write) -> io::Result<Vec<u8>> {
+        match self.0.remove(&thread_id()) {
+            Some(mut packet) => packet.drain(out),
+            None => Ok(Vec::new()),
         }
-        Ok(())
     }
 }
 
@@ -401,11 +414,30 @@ mod tests {
     }
 
     #[test]
+    fn return_one_bounded_buffer_only_after_the_packet_closes() {
+        let mut delivery = Delivery::default();
+        let mut out = Vec::new();
+        let mut alert = Vec::with_capacity(1024);
+        alert.extend_from_slice(b"alert\n");
+        let capacity = alert.capacity();
+        delivery.packet(&mut out, 0, 0, &mut alert).unwrap();
+        let mut tx = Vec::with_capacity(64 * 1024 + 1);
+        tx.extend_from_slice(b"tx\n");
+        delivery.transaction(&mut out, &mut tx).unwrap();
+        assert!(out.is_empty());
+        let spare = delivery.complete(&mut out).unwrap();
+        assert_eq!(out, b"alert\ntx\n");
+        assert!(spare.is_empty());
+        assert_eq!(spare.capacity(), capacity);
+        assert_eq!(delivery.complete(&mut out).unwrap().capacity(), 0);
+    }
+
+    #[test]
     fn worker_order_and_record_bound() {
         let mut delivery = Delivery::default();
         let mut out = Vec::new();
         delivery.enqueue(&mut out, false, None, &mut b"first tx\n".to_vec()).unwrap();
-        thread::scope(|s| {
+        std::thread::scope(|s| {
             s.spawn(|| {
                 assert!(!delivery.pending());
                 delivery.enqueue(&mut out, false, None, &mut b"other tx\n".to_vec()).unwrap();
@@ -492,7 +524,7 @@ mod tests {
             event["verdict"]["action"] = "drop".into();
             writeln!(&mut expected, "prefix {event}").unwrap();
         }
-        let logs = &delivery.0[&thread::current().id()].packet_logs;
+        let logs = &delivery.0[&thread_id()].packet_logs;
         assert!(logs[0].line.len() < 512 && logs[2].line.len() < 512);
         assert!(logs[1].attachment.is_none());
         delivery.rate_verdict("prefix ", 1, 1, "drop").unwrap();

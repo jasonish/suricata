@@ -252,7 +252,7 @@ impl EveLog {
     }
 
     fn current(&mut self) -> io::Result<&mut Log> {
-        self.for_thread(std::thread::current().id())
+        self.for_thread(crate::output::thread_id())
     }
 
     fn for_thread(&mut self, owner: std::thread::ThreadId) -> io::Result<&mut Log> {
