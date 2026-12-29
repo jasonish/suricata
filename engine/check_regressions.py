@@ -15,6 +15,7 @@ from check_app_protocol import web
 from check_application_actions import CONFIG as VERDICT_CONFIG
 from check_detection_sessions import udp_capture, udp_profiles, udp_rules
 from check_frames import CONFIG as FRAME_CONFIG
+from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
 from check_reassembly import setup
 
 
@@ -46,6 +47,13 @@ def fixtures(root, sv):
             f"drop:flow {proto} any any -> any any (flow:to_server; dsize:>0; sid:1;)\n"
             "alert tcp any any -> any any (dsize:>0; sid:2;)\n")
         yield name, ["-k", "none", "--init-errors-fatal", "--no-random"]
+    # A zero frame limit can leave the stream identifier as the only
+    # HTTP/2 metadata on the inner DNS message.
+    shutil.copyfile(tests / "bug-9117-doh2-split-data/input.pcap", root / "test.pcap")
+    (root / "test.rules").write_text(FRAME_LIMIT_RULE)
+    (root / "test.yaml").write_text(HTTP2_CONFIG.replace("        - http2", "        - http2\n        - doh2"))
+    yield "doh2-stream-id", ["-k", "none", "--init-errors-fatal", "--set",
+                             "app-layer.protocols.http2.max-frames=0"]
     setup(root)
     yield "reassembly", ["-k", "none", "--simulate-ips"]
 

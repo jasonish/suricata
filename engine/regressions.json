@@ -23,6 +23,18 @@
       "links": "0b21fe587400552e5e0d8384e04fbf1d42975ba2844749dc56917c0b66cf9eba",
       "order": "a8bf649fc691593691e17c65c9be246c82ea1857ff12b089592191335b4810f5"
     },
+    "doh2-stream-id": {
+      "counts": {
+        "alert": 2,
+        "anomaly": 6,
+        "dns": 1,
+        "fileinfo": 2
+      },
+      "events": "4f584699899e75810ffba753fd5c466b01474f24927a4ddf46b484e5df5c5f31",
+      "inputs": "491a38c5e2adb48c6a3647e05fa789b03875bd63c3bad98981e70b5c0d54dbce",
+      "links": "5c2159d47f5170e36b3c1307174cd5271db351d58489990419d09e121d2ea72e",
+      "order": "995fd0f7c431a075779213a3afa5a629f68513c36c94e1920c9756f35027e88c"
+    },
     "enip-logging": {
       "counters": "3b28e4bcb7e7d83d6c335f2b1b06a99f5ffc231aa7e0d21f64cd6075af72c24b",
       "counts": {

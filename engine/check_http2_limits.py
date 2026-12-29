@@ -39,7 +39,7 @@ def check(programs, job):
     with tempfile.TemporaryDirectory(prefix="http2-limits.", dir="target") as tmp:
         root = Path(tmp)
         (root / "test.rules").write_text(FRAME + (STREAM if streams else ""))
-        config = CONFIG.replace("        - http2", "        - http2\n        - doh2") if dns else CONFIG
+        config = CONFIG.replace("        - http2", f"        - http2\n        - {dns}") if dns else CONFIG
         (root / "check.yaml").write_text(config)
         (a, ca), (b, cb) = [replay(p, case, root, name, options)
                             for p, name in zip(programs, ("reference", "rust"), strict=True)]
@@ -55,8 +55,14 @@ def main(reference, rust):
     cases = Path(__file__).with_name("h2-cases.txt").read_text().splitlines()
     jobs = list(product([case.lstrip("/") for case in cases], (0, 1, 2, 6),
                         (False, True), (None,), (None,), (False,)))
-    jobs.extend((*job[:-1], True) for job in jobs.copy()
-                if "doh2" in job[0] or job[0].startswith("dns-over-http2"))
+    # A DNS event can retain its outer stream ID even with no stored
+    # headers. Check suppressed directions and question types as well.
+    for job in jobs.copy():
+        if "doh2" in job[0] or job[0].startswith("dns-over-http2"):
+            jobs.append((*job[:-1], "doh2"))
+            if job[1] <= 1:
+                for option in ("requests: no", "responses: no", "types: []"):
+                    jobs.append((*job[:-1], f"doh2: {{{option}}}"))
     jobs.extend(product(("http2-basic",), (0, 1), (False, True), (1, 2, 3, 5),
                         ("auto", "ignore"), (False,)))
     counts = Counter()

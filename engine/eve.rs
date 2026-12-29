@@ -3043,7 +3043,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 } else if !log_http {
                     return Ok(())
                 }
-                if !log_http { event.as_object_mut().unwrap().remove("http"); }
+                // A logged inner message still identifies its outer
+                // stream when no HTTP/2 header frames were retained.
                 return self.write_event(&mut event)
             }
             event["dns"] = crate::dns_eve::Settings::alert(dns, 0);
