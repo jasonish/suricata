@@ -79,9 +79,17 @@ pub struct Gre {
     pub key: Option<u32>,
     pub erspan: Option<(u8, u16)>,
     pub size: usize,
+    // A captured GRE child retains its ERSPAN prefix for packet logging.
+    pub link_offset: u8,
 }
 
 impl Context {
+    pub(crate) fn ethernet<'a>(&self, link: u32, frame: &'a [u8]) -> Option<&'a [u8; 14]> {
+        if link != 1 { return None }
+        let start = self.gre.map_or(0, |g| usize::from(g.link_offset));
+        frame.get(start..)?.first_chunk()
+    }
+
     pub fn recursion(&self) -> u8 {
         self.tunnel_depth.saturating_add(u8::from(self.gre.is_some()))
     }
@@ -411,7 +419,8 @@ fn gre<'a>(mut context: Context, net: Network<'a>, layers: &mut link::Layers<'_>
     };
     context.tunnel = Some((net.src, net.dst));
     context.root_proto = 47;
-    context.gre = Some(Gre { link, key, size, erspan });
+    let link_offset = (size - inner.len()) as u8;
+    context.gre = Some(Gre { link, key, size, erspan, link_offset });
     Ok((context, kind, ip, inner))
 }
 
@@ -540,7 +549,12 @@ impl<'a> Packet<'a> {
             1 => return Err("ipv6.icmpv4"),
             58 => return Err("ipv4.icmpv6"),
             0 | 2 | 47 => return Err("unsupported.protocol"),
-            59 if src.is_ipv6() => return Err("unsupported.protocol"),
+            // No Next Header leaves the IP tuple with protocol 0.
+            // Trailing bytes belong to the decoder, not the payload.
+            59 if src.is_ipv6() => {
+                data = &[];
+                (Protocol::Other(0), 0)
+            }
             n => {
                 data = &[];
                 (Protocol::Other(n), 0)
@@ -744,6 +758,18 @@ mod tests {
     }
 
     #[test]
+    fn ipv6_no_next_header_ends_inspection() {
+        let mut ip = [0; 48];
+        ip[0] = 0x60;
+        ip[5] = 8;
+        ip[6] = 59;
+        ip[40] = 17;
+        let p = Packet::decode(229, &ip, false).unwrap();
+        assert_eq!(p.proto, Protocol::Other(0));
+        assert!(p.header.is_empty() && p.payload.is_empty());
+    }
+
+    #[test]
     fn ipv6_udp_with_destination_options() {
         let mut ip = [0; 57];
         ip[0] = 0x60;
@@ -780,7 +806,7 @@ mod tests {
         ip[75] = 8;
         let p = Packet::decode(228, &ip, false).unwrap();
         assert_eq!(p.context.vlan(), &[4]);
-        assert_eq!(p.context.gre, Some(Gre { link: 1, erspan: None, key: Some(17), size: 46 }));
+        assert_eq!(p.context.gre, Some(Gre { link: 1, erspan: None, key: Some(17), size: 46, link_offset: 0 }));
         assert_eq!(p.proto, Protocol::Udp);
         ip[3] = 27;
         assert_eq!(Packet::decode(228, &ip, false).unwrap_err(), "gre.version0_hdr_too_big");

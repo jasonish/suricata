@@ -803,6 +803,21 @@ outputs:
             (root / "test.rules").write_text(rules)
             yield f"iponly-{label}-{name}", ["-k", "none", "--no-random", "--init-errors-fatal"]
 
+    # Compare parent and child alerts, encapsulated bytes, observed
+    # Ethernet headers, flow address sets and protocol counts.
+    (root / "test.yaml").write_text(overlays.CONFIG.split("  - pcap-log:", 1)[0])
+    (root / "test.rules").write_text(overlays.CARRIER_RULES.format(action="alert"))
+    for name, path in overlays.CARRIERS:
+        shutil.copyfile(tests / path, root / "test.pcap")
+        yield f"carrier-{name}", ["-k", "none", "--no-random", "--init-errors-fatal"]
+
+    # Default drop logging on an inline TCP pickup emits once per
+    # direction, with the reply retaining its wire MAC addresses.
+    shutil.copyfile(tests / "decode-teredo-01/input.pcap", root / "test.pcap")
+    (root / "test.rules").write_text(overlays.CARRIER_RULES.format(action="drop"))
+    yield "carrier-teredo-inline", ["-k", "none", "--no-random", "--init-errors-fatal",
+                                     "--simulate-ips"]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
@@ -871,12 +886,15 @@ def record_difference(left, right):
     return changes
 
 
-def outcome(eve):
+def outcome(eve, *, previous=False):
     info = summarize(eve, normalize)
     kinds, links, order = info
-    if not kinds:
-        raise ValueError(f"no non-stats events in {eve}")
     stable = stable_counters(eve)
+    # A previous binary may have missed the only alert. Retain that
+    # mismatch if the run completed with stats. Never record it as
+    # a new baseline or accept an empty output file.
+    if not kinds and not (previous and stable is not None):
+        raise ValueError(f"no non-stats events in {eve}")
     result = {"counts": {k: sum(v.values()) for k, v in kinds.items()},
               "events": fingerprint(canonical(kinds)).hex(),
               "links": fingerprint(canonical(links)).hex(),
@@ -890,7 +908,7 @@ def inputs(root, options):
     return fingerprint([options, [sha256((root / name).read_bytes()).hexdigest() for name in INPUTS]]).hex()
 
 
-def replay(binary, root, options, label):
+def replay(binary, root, options, label, *, previous=False):
     output = root / label
     output.mkdir()
     default_mode = [] if "--runmode" in options else ["--runmode", "single"]
@@ -901,7 +919,7 @@ def replay(binary, root, options, label):
                           env={**os.environ, "TZ": "UTC", "LC_ALL": "C"})
     if proc.returncode:
         raise RuntimeError(f"{binary} {label} exited {proc.returncode}: {proc.stderr[-500:]!r}")
-    return outcome(output / "eve.json")
+    return outcome(output / "eve.json", previous=previous)
 
 
 def compare(expected, current, previous=None):
@@ -960,7 +978,7 @@ def check(args):
                         raise ValueError(f"{name} reference varies on run {i + 1}: {changes}")
             if args.previous:
                 label = name + "-previous"
-                previous[name] = {"inputs": stamp, **replay(args.previous, root, options, label)}
+                previous[name] = {"inputs": stamp, **replay(args.previous, root, options, label, previous=True)}
                 if baseline[name] != current[name] and previous[name] != current[name]:
                     differences[name] = record_difference(root / label / "eve.json", root / name / "eve.json")
     if recording:

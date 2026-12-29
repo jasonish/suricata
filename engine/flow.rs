@@ -285,6 +285,8 @@ pub struct Flow {
     // Protocol detection may orient a response-only capture to the
     // client. Seeing that direction alone does not establish a flow.
     seen: [bool; 2],
+    direction_seen: [bool; 2],
+    pub(crate) first_in_direction: bool,
     cached: bool,
     pub(crate) had_payload: bool,
 }
@@ -519,6 +521,7 @@ impl Flow {
             firewall: Default::default(), vars: Default::default(), action: None, passive_drop: false, packet_action: None, packet_reject: None, drop_logged: [false; 2], tcp_state: "none", urgent: None, invalid_fin: false, invalid_handshake: false, syn_ack: None, client_seq: None, session: Default::default(), progress: Default::default(), packet_setup: true, first_stream_packet: true,
             awaiting_payload: false, reassembled: false, midstream: None,
             flags: [0; 2], gap: [false; 2], gap_count: [0; 2], skip_payload: false, bypassed: false, capture_bypass: false, bypass_pending: false, timestamps: [None; 2], transfer: None, ftp: None, smtp: None, dns: None, smb: None, mqtt: None, tftp: false, pgsql: None, rdp: None, rfb: None, dcerpc: None, nfs: None, ldap: None, enip: None, modbus: None, dnp3: None, template: None, pgsql_tls: false, ldap_tls: false, pop3_tls: false, imap_tls: false, imap: None, datagram: None, snmp_version: None, krb: None, websocket: None, telnet: None, pop3: None, ike: None, quic: None, app_error: None, parser_failed: false, reassembly_error: None, dhcp: false, sip: None, ssh: None, tls: None, http2: None, http_limits: [0; 2], file_magic: [None, None], file_hashes: Default::default(), http: None, tunnel: false, connect_pending: false, connect_h2: None, protocol_switching: false, transactions: 0, raw: None, payloads: None, streams: [None, None], deadline: time, scheduled: time, reason: "shutdown", recycle: false, seen: [false; 2],
+            direction_seen: [false; 2], first_in_direction: false,
         }
     }
 
@@ -562,6 +565,7 @@ impl Flow {
         if let Some(urgent) = &mut self.urgent { urgent.reverse(); }
         if let Some(payloads) = &mut self.payloads { payloads.reverse(); }
         self.seen.swap(0, 1);
+        self.direction_seen.swap(0, 1);
     }
 
     pub fn elephant(&self) -> [bool; 2] {
@@ -1587,6 +1591,11 @@ impl Table {
             flow.had_payload = true;
         }
         if location != Location::Pending && flow.had_payload { self.active = None; }
+        // Count a quoted ICMP error on the associated flow without
+        // consuming the first actual packet in that direction. Admission
+        // precedes transport validation, which updates seen separately.
+        flow.first_in_direction = !packet.is_ipv4_error() && !flow.direction_seen[dir];
+        flow.direction_seen[dir] |= flow.first_in_direction;
         flow.packets[dir] += 1;
         if let (Some(policy), Some(rate)) = (self.policy.rate, &mut flow.rate) {
             rate.update(policy, dir, time.timestamp(), size as u64);
@@ -2511,7 +2520,7 @@ mod tests {
         p.context.root_proto = 4;
         p.context.ip_parent_v6 = Some(true);
         assert_eq!(Key::new(&p, true, true), base);
-        p.context.gre = Some(crate::decode::Gre { link: 1, key: Some(42), erspan: None, size: 8 });
+        p.context.gre = Some(crate::decode::Gre { link: 1, key: Some(42), erspan: None, size: 8, link_offset: 0 });
         assert_ne!(Key::new(&p, true, true), base);
         assert_eq!(Key::new(&p, true, false), base);
         p.context.tunnel_id = Some(42);
@@ -3022,6 +3031,15 @@ mod tests {
         let (f, reverse) = table.track(&error, start, 4, 70).unwrap().unwrap();
         assert!(reverse);
         assert_eq!((f.id, f.state(), f.bytes), (1, "new", [42, 70]));
+        assert!(!f.first_in_direction);
+        table.track(&other, start, 5, 42).unwrap();
+        let reply = Packet { src: p.dst, dst: p.src, ports: [53, 4000], ..p };
+        for number in 6..=7 {
+            let (f, reverse) = table.track(&reply, start, number, 42).unwrap().unwrap();
+            assert!(reverse);
+            assert_eq!(f.id, 1);
+            assert_eq!(f.first_in_direction, number == 6);
+        }
         assert_eq!(table.total, 2);
     }
 

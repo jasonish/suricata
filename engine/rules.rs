@@ -5417,7 +5417,7 @@ impl Rule {
                 session_matches(*mask, f.tcp_state, f.packet_established())),
             Condition::Established(want) => tracked.is_some_and(|(f, _)|
                 (if HOOK { f.established() } else { f.packet_established() }) == *want),
-            Condition::FlowStart => tracked.is_some_and(|(f, reverse)| f.packets[usize::from(reverse)] == 1),
+            Condition::FlowStart => tracked.is_some_and(|(f, _)| f.first_in_direction),
             Condition::Elephant(dir, _) => tracked.is_some_and(|(f, _)| dir.matches(f.elephant())),
             Condition::FlowAge(test) => tracked.is_some_and(|(f, _)| {
                 let seconds = f.end.timestamp() - f.start.timestamp();

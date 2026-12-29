@@ -88,6 +88,10 @@ class RegressionTests(unittest.TestCase):
                                 observe(alert, flow, dict(stats, stats={"detect": {"alert": 0}}))["counters"])
             with self.assertRaises(ValueError):
                 observe(stats)
+            self.assertEqual(outcome(path, previous=True)["counts"], {})
+            path.write_text("")
+            with self.assertRaises(ValueError):
+                outcome(path, previous=True)
 
 
 class ExtensionTests(unittest.TestCase):

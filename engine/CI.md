@@ -124,7 +124,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 225 cases in
+then replays the 237 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -218,6 +218,17 @@ untracked packets including ICMP errors, SCTP and ESP. The ESP
 pair checks that only flow and netflow report the SPI. The quoted
 TCP connection checks the state seen by an ICMP error just after
 handshake completion.
+Twelve cases pin ERSPAN I to III, GRE and Teredo records with
+Ethernet and packet logging, including the first blocked reply
+on an inline midstream connection. check_overlays.py also checks
+each capture under single and one- and four-worker AutoFP in both
+modes. Compare PCAP files in single and one-worker runs. For four
+workers leave off the PCAP logger since rotated paths and packet
+order depend on scheduling. For the 28-second GRE sample, set the
+shipped TCP timeouts explicitly under AutoFP so a closed flow
+survives until shutdown. Timeout flow timestamps and four-worker
+flow timestamps must come from that capture with the same precision
+and time zone. Retain flow start, end, reason and all alert times.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

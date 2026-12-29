@@ -60,10 +60,9 @@ pub(crate) struct Observation {
 }
 
 impl Observation {
-    pub(crate) fn from_frame(link: u32, frame: &[u8]) -> Option<Self> {
-        if link != 1 || frame.len() < 14 { return None }
-        Some(Self { addresses: [frame[6..12].try_into().unwrap(), frame[..6].try_into().unwrap()],
-            added: [0; 2] })
+    pub(crate) fn from_header(frame: &[u8; 14]) -> Self {
+        Self { addresses: [frame[6..12].try_into().unwrap(), frame[..6].try_into().unwrap()],
+            added: [0; 2] }
     }
 }
 

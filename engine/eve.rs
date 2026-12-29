@@ -1584,7 +1584,8 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
 
     fn community(&self, event: &mut Value, flow: &Flow) {
         if self.ethernet && event["event_type"] != "flow" {
-            let direction = (event["event_type"] != "alert").then_some(false);
+            // Packet alerts and drops retain wire order on the reply.
+            let direction = (event["event_type"] != "alert" && event["event_type"] != "drop").then_some(false);
             self.ethernet_fields(event, flow, direction);
         }
         let Some(seed) = self.community_seed else { return };
@@ -1936,7 +1937,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         current.number = wire.number;
         current.link = wire.link;
         if self.ethernet {
-            current.ethernet = wire.frame.first_chunk().filter(|_| wire.link == 1)
+            current.ethernet = packet.context.ethernet(wire.link, wire.frame)
                 .map(|header| (*header, reverse));
         }
         if self.packet {
@@ -3362,21 +3363,19 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         }
         if let Some(name) = alert.interface.filter(|_| tracked.is_none()) { event["in_iface"] = json!(name); }
         if tracked.is_none() && !p.context.vlan().is_empty() { event["vlan"] = json!(p.context.vlan()); }
-        if self.ethernet && tracked.is_none() && link == 1 && frame.len() >= 14 && matches!(p.proto, Protocol::Fragment(_)) {
-            event["ether"] = json!({"src_mac":mac(&frame[6..12]), "dest_mac":mac(&frame[..6]),
-                "ether_type":word(&frame[12..])});
+        if self.ethernet && tracked.is_none() {
+            if let Some(header) = p.context.ethernet(link, frame) {
+                event["ether"] = json!({"src_mac":mac(&header[6..12]), "dest_mac":mac(&header[..6]),
+                    "ether_type":word(&header[12..])});
+            }
         }
         if self.packet {
             packet_info(&mut event, link, frame);
         }
-        if p.context.overlay.is_some() {
+        if p.context.overlay.is_some() || p.context.gre.is_some() {
             tunnel_metadata(&mut event, p.context, Some(number), false, self.compress_ipv6);
             if reassembled { event["pkt_src"] = json!("defrag"); }
-            if self.packet { event["packet_info"] = json!({"linktype":12,"linktype_name":"RAW"}); }
-        } else if let Some(gre) = p.context.gre {
-            tunnel_metadata(&mut event, p.context, Some(number), false, self.compress_ipv6);
-            if reassembled { event["pkt_src"] = json!("defrag"); }
-            if self.packet && gre.link != 1 {
+            if self.packet {
                 event["packet_info"] = json!({"linktype":12, "linktype_name":"RAW"});
             }
         } else if p.context.tunnel_depth != 0 {

@@ -95,6 +95,7 @@ struct Record {
     packet_carry: bool,
     packet_vlan: Option<Box<[u16]>>,
     seen: [bool; 2],
+    direction_seen: [bool; 2],
     kind: u8,
     code: u8,
     link: u32,
@@ -117,7 +118,7 @@ impl Record {
             tcp: (f.proto == Protocol::Tcp).then(|| Tcp::pack(f)),
             id: f.id, public_id: f.public_id, last_packet: f.last_packet,
             reverse: (IpAddr::V4(pair.endpoints()[0].0), pair.endpoints()[0].1) != (f.src, f.ports[0]),
-            alerted: f.alerted, alert_limit: f.alert_limit, seen: f.seen, kind: f.kind, code: f.code,
+            alerted: f.alerted, alert_limit: f.alert_limit, seen: f.seen, direction_seen: f.direction_seen, kind: f.kind, code: f.code,
             start_carry: f.start_carry, end_carry: f.end_carry, packet_carry: f.packet_carry,
             packet_vlan: f.packet_vlan.take(),
             link: f.link, macs: f.macs.take(), ttl: f.ttl, packets: f.packets, bytes: f.bytes,
@@ -145,6 +146,7 @@ impl Record {
         f.packet_carry = self.packet_carry;
         f.packet_vlan = self.packet_vlan;
         f.seen = self.seen;
+        f.direction_seen = self.direction_seen;
         f.kind = self.kind;
         f.code = self.code;
         f.link = self.link;

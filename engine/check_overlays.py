@@ -1,4 +1,5 @@
 """Check ordered child inspection, reassembly, carrier policies and captured bytes."""
+from datetime import datetime
 from ipaddress import IPv6Address
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ import tempfile
 
 from audit_records import compare
 from check_capture_diagnostics import checksum
+from check_pcap_history import packets as pcap_records
 from check_eve_addresses import ip, udp
 
 CONFIG = """%YAML 1.1
@@ -39,6 +41,21 @@ alert udp any any -> any any (msg:"Payload required"; dsize:>5; sid:4;)
 alert udp any any -> any any (msg:"Length available"; dsize:<1000; sid:5;)
 alert ip any any -> any any (msg:"IP body"; content:"sample"; sid:6;)
 """
+
+CARRIERS = (
+    ("erspan1", "decode-erspan-typeI-02/input.pcap"),
+    ("erspan1-outer", "decode-erspan-typeI-03/input.pcap"),
+    ("erspan2", "decode-erspan-typeII-01/input.pcap"),
+    ("erspan2-outer", "decode-erspan-typeII-02/input.pcap"),
+    ("erspan3", "decode-erspan-typeIII-01/input.pcap"),
+    ("erspan3-outer", "decode-erspan-typeIII-02/input.pcap"),
+    ("erspan3-platform", "decode-erspan-typeIII-03/input.pcap"),
+    ("teredo-ipv6", "decode-teredo-01/input.pcap"),
+    ("gre-udp", "bug-5633-gre-01/gre-udp.pcap"),
+    ("gre-sample", "bug-5633-gre-02/gre-sample.pcap"),
+    ("erspan3-session", "decoder-tunnels-10-erspan3/tunnels.pcap"),
+)
+CARRIER_RULES = RULES + "alert ip any any -> any any (sid:20;)\n"
 
 MAPPING = """decoder:
   tunnels:
@@ -144,33 +161,68 @@ def run(binary, root, name, mode, inline, settings):
     return log, counters, ordered, captures, messages
 
 
+def compare_carriers(left, right, capture, workers):
+    stamps = {(h[0], h[1]) for h, _ in pcap_records(capture)}
+
+    def clock(path, event):
+        # The expiry manager and multiple workers can observe different
+        # packet clocks. Only accept an actual timestamp from this file.
+        if event["event_type"] == "flow" and (workers > 1 or event["flow"]["reason"] == "timeout"):
+            stamp = event["timestamp"]
+            assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}[+-]\d{4}", stamp), stamp
+            dt = datetime.fromisoformat(stamp)
+            assert (int(dt.timestamp()), dt.microsecond) in stamps, (path, stamp)
+            event["timestamp"] = {"clock_zone": stamp[-5:]}
+
+    return compare(left, right, transform=clock)
+
+
 def check(reference, native):
     pairs = records = packets = 0
     early_samples = 0
 
     def pair(paths, mode="single", inline=False, inner_v6=False, fragments=False, settings=(),
-             config="", all_drops=False):
+             config="", all_drops=False, rules=RULES, workers=0):
         nonlocal pairs, records, packets, early_samples
+        if workers:
+            config += f"""
+threading:
+  set-cpu-affinity: yes
+  cpu-affinity:
+    worker-cpu-set:
+      cpu: [all]
+      threads: {workers}
+"""
+            if paths == "bug-5633-gre-02/gre-sample.pcap":
+                # The manager sometimes retires the closed TCP flow
+                # before the worker has caught up on this 28s capture.
+                # Use the shipped timeouts and keep the reason exact.
+                config += "flow-timeouts:\n  tcp: {new: 60, established: 600, closed: 60}\n"
         if fragments:
             settings = (*settings, 'defrag.trackers=16', 'defrag.prealloc=yes')
         case = (paths, mode, inline, inner_v6, fragments, settings, config, all_drops)
         with tempfile.TemporaryDirectory(prefix="overlay.", dir="target") as tmp:
             root = Path(tmp)
-            outputs = CONFIG
+            # Rotation paths and capture order depend on worker scheduling.
+            # Compare the files in single and one-worker AutoFP modes.
+            outputs = CONFIG if workers <= 1 else CONFIG.split("  - pcap-log:", 1)[0]
             if all_drops:
                 outputs = outputs.replace("packet: yes", "packet: yes\n            verdict: yes")
                 outputs = outputs.replace("- drop", "- drop: {flows: all, alerts: yes, verdict: yes}")
             (root / "test.yaml").write_text(outputs + config)
-            (root / "test.rules").write_text(RULES.format(action="drop" if inline else "alert"))
+            (root / "test.rules").write_text(rules.format(action="drop" if inline else "alert"))
             if isinstance(paths, str):
-                shutil.copyfile(Path("../../verify/master/tests") / paths / "input.pcap", root / "input.pcap")
+                shutil.copyfile(Path("../../verify/master/tests") / paths, root / "input.pcap")
                 n = None
             else:
                 n = capture(root / "input.pcap", paths, inner_v6, fragments)
             a, first, order, files, messages = run(reference, root, "reference", mode, inline, settings)
             b, second, other, logs, actual_messages = run(native, root, "native", mode, inline, settings)
             assert messages == actual_messages, (case, messages, actual_messages)
-            diff, left, right = compare(a, b)
+            if rules == CARRIER_RULES:
+                diff, left, right = compare_carriers(a, b, root / "input.pcap", workers)
+            else:
+                diff, left, right = compare(a, b)
             assert not diff and left == right and left, (case, diff)
             assert order == other, (case, "child and carrier order")
             if all_drops:
@@ -197,7 +249,10 @@ def check(reference, native):
                 n = first["decoder"]["pkts"]
                 assert n > 0
             assert first["decoder"]["pkts"] == n
-            assert files and files == logs, (case, "captured bytes", files.keys(), logs.keys())
+            if workers > 1:
+                assert not files and not logs
+            else:
+                assert files and files == logs, (case, "captured bytes", files.keys(), logs.keys())
             pairs += 1
             records += left
             packets += n
@@ -242,13 +297,18 @@ def check(reference, native):
     for value in ("no", "yes", "other"):
         pair(["vxlan"], settings=[f"decoder.erspan.typeI.enabled={value}"])
     for value in ("strict", "PerMissive", "invalid"):
-        pair("vxlan-non-zero-reserved-fields", settings=[f"decoder.vxlan.reserved-bits-check={value}"])
+        pair("vxlan-non-zero-reserved-fields/input.pcap", settings=[f"decoder.vxlan.reserved-bits-check={value}"])
     pair(["vxlan"], settings=["decoder.vxlan.enabled=no", "decoder.vxlan.reserved-bits-check=invalid"])
     for value in ("any", "3544", "3544:3681", "[3544,2,4,6,8]", "bad"):
         pair(["teredo"], inner_v6=True, settings=[f"decoder.teredo.ports={value}"])
     pair(["teredo"], inner_v6=True, settings=["decoder.teredo.enabled=off"])
+    for _, path in CARRIERS:
+        for workers in (0, 1, 4):
+            for inline in (False, True):
+                pair(path, mode="autofp" if workers else "single", inline=inline,
+                     rules=CARRIER_RULES, workers=workers)
     print(f"C sampled the fragment manager before final retirement on {early_samples} pairs")
-    print(f"Matched {pairs} overlay pairs, {records} EVE records, counters and PCAP bytes for {packets} packets")
+    print(f"Matched {pairs} overlay pairs, {records} EVE records, and counters for {packets} packets")
 
 
 if __name__ == "__main__":
