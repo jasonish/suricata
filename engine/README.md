@@ -73,7 +73,17 @@ complete threshold memory counters at the preallocation and bitmap limits.
 `mpm-algo` accepts auto, ac and little-endian ac-ks. The latter uses a
 compact contiguous Aho-Corasick automaton. The obsolete ac-bs setting warns
 and selects the default. Full MPM context builds per-port packet indexes
-with a shared fallback. `spm-algo` selects memory search or
+with a shared fallback. `detect.mpm.<buffer>.shared` overrides the global
+context independently for tcp-packet, tcp-stream and udp-packet. HTTP,
+TLS and QUIC rules with a positive literal can be candidates in another
+transport group when that group searches the same shared buffer.
+Use the registered name, such as `http_uri`, `file_data`, `ja3.string`
+or `quic_version`. Both YAML loaders convert underscores in a bare key
+to hyphens. Under `detect.mpm`, use the dotted key `http_uri.shared`
+to preserve the underscore. The override also works with
+`--set detect.mpm.http_uri.shared=no`. The paired checks compare alerts
+and packet counters. They do not establish identical matcher memory
+layouts or every registered buffer override. `spm-algo` selects memory search or
 Boyer-Moore-Horspool, both with overlapping matches. Hyperscan is unavailable
 in the paired builds. `--qa-skip-prefilter` retains exhaustive matching
 across reload. The release accepts `--reject-dev` and warns that active

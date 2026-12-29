@@ -15,7 +15,8 @@ pub(super) struct Settings {
     pub(super) boyer_moore: bool,
     pub(super) multi_pattern: MultiPattern,
     pub(super) auto_prefilter: bool,
-    pub(super) full_context: bool,
+    pub(super) default_shared: bool,
+    pub(super) shared: BTreeMap<String, bool>,
     pub(super) groups: [usize; 2],
     pub(super) priority: [BTreeSet<u16>; 2],
 }
@@ -68,6 +69,12 @@ impl Default for Settings {
 }
 
 impl Settings {
+    // Use registered buffer names. These are not always the keyword
+    // spelling, and a name such as ja3.string may itself contain dots.
+    pub(super) fn shared(&self, buffer: &str) -> bool {
+        self.shared.get(buffer).copied().unwrap_or(self.default_shared)
+    }
+
     pub(super) fn load(config: &Config) -> Result<Self> {
         Self::parse(config, &mut Vec::new())
     }
@@ -108,6 +115,10 @@ impl Settings {
             "full" => true,
             other => bail!("invalid conf value for detect-engine.sgh-mpm-context-{other}"),
         };
+        let shared = config.iter().filter_map(|(key, value)| {
+            let name = key.strip_prefix("detect.mpm.")?.strip_suffix(".shared")?;
+            Some((name.to_owned(), crate::config::boolean(value) == Some(true)))
+        }).collect();
         let custom = |side: &str, fallback| get(&format!("custom-values.{side}-groups"))
             .and_then(|s| s.trim_start().parse::<u16>().ok()).map_or(fallback, usize::from);
         // Indexed by packet direction, to server first.
@@ -140,7 +151,7 @@ impl Settings {
         let engines = if auto_prefilter { "MPM and keywords" } else { "MPM" };
         log.push(format!("Config: detect: prefilter engines: {engines}"));
         Ok(Self { recursion, max_flowbits, groups, priority: [tcp, udp], multi_pattern, boyer_moore,
-            full_context, auto_prefilter })
+            default_shared: !full_context, shared, auto_prefilter })
     }
 }
 

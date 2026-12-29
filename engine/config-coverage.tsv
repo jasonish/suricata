@@ -164,6 +164,8 @@ classification-file	wired	rules/catalog.rs	check_shipped_rules.py	Resolve signat
 coredump.max-dump	wired	lib.rs	check_coredump.py	Process core file limits
 datasets.defaults	wired	rules/dataset.rs	check_dataset_limits.py	Data set bounds and rule resource policy
 datasets.limits	wired	rules/dataset.rs	check_dataset_limits.py	Data set bounds and rule resource policy
+datasets.limits.single-hashsize	wired	rules/dataset.rs	check_dataset_limits.py	Per-table and combined dataset hash limits
+datasets.limits.total-hashsizes	wired	rules/dataset.rs	check_dataset_limits.py	Per-table and combined dataset hash limits
 datasets.rules	wired	rules/dataset.rs	check_dataset_limits.py	Data set bounds and rule resource policy
 decoder.geneve.enabled	wired	overlay.rs	check_overlays.py	UDP tunnel decode and port selection
 decoder.geneve.ports	wired	overlay.rs	check_overlays.py	UDP tunnel decode and port selection
@@ -185,6 +187,39 @@ detect.custom-values.toclient-groups	wired	rules/settings.rs,rules/groups.rs	che
 detect.custom-values.toserver-groups	wired	rules/settings.rs,rules/groups.rs	check_detection_limits.py	Packet grouping and priority ports
 detect.delayed-detect	wired	control/delayed.rs,control.rs,lib.rs	check_scheduler.py,check_live.py	Load signatures after live capture starts and force immediate detection offline
 detect.grouping	wired	rules/settings.rs,rules/groups.rs	check_detection_limits.py	Packet grouping and priority ports
+detect.grouping.tcp-priority-ports	wired	rules/settings.rs,rules/groups.rs	check_rule_report.py,check_detection_limits.py	Priority ports and legacy override precedence
+detect.grouping.tcp-whitelist	wired	rules/settings.rs,rules/groups.rs	check_rule_report.py,check_detection_limits.py	Priority ports and legacy override precedence
+detect.grouping.udp-priority-ports	wired	rules/settings.rs,rules/groups.rs	check_rule_report.py,check_detection_limits.py	Priority ports and legacy override precedence
+detect.grouping.udp-whitelist	wired	rules/settings.rs,rules/groups.rs	check_rule_report.py,check_detection_limits.py	Priority ports and legacy override precedence
+detect.mpm.file.name.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.file_data.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http2:header_name.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_client_body.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_connection.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_content_len.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_content_type.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_header.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_header_names.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_host.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_method.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_protocol.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_raw_header.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_raw_host.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_raw_uri.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_request_header.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_request_line.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_response_header.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_response_line.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_start.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_stat_code.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_stat_msg.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.http_uri.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.ja3.string.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.quic_version.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.tcp-packet.shared	wired	rules/settings.rs,rules/groups.rs,rules/prefilter.rs	rules/prefilter.rs,check_settings.py	Shared or per-port packet and stream searches
+detect.mpm.tcp-stream.shared	wired	rules/settings.rs,rules/groups.rs,rules/prefilter.rs	rules/prefilter.rs,check_settings.py	Shared or per-port packet and stream searches
+detect.mpm.tls.sni.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
+detect.mpm.udp-packet.shared	wired	rules/settings.rs,rules/groups.rs,rules/prefilter.rs	rules/prefilter.rs,check_settings.py	Shared or per-port packet and stream searches
 detect.prefilter.default	wired	rules/prefilter/headers.rs	check_settings.py	Automatic packet header candidate masks and exhaustive fallback
 detect.profile	wired	rules/settings.rs,rules/groups.rs	check_detection_limits.py	Packet grouping and priority ports
 detect.profiling.grouping.dump-to-disk	wired	rules/analysis.rs	check_fast_pattern.py	Signature group analysis report
@@ -192,7 +227,7 @@ detect.profiling.grouping.include-mpm-stats	wired	rules/analysis.rs	check_fast_p
 detect.profiling.grouping.include-rules	wired	rules/analysis.rs	check_fast_pattern.py	Signature group analysis report
 detect.sgh-mpm-caching	inactive	-	check_settings.py	Hyperscan database caching requires Hyperscan in the reference
 detect.sgh-mpm-caching-path	inactive	-	check_settings.py	Hyperscan database caching requires Hyperscan in the reference
-detect.sgh-mpm-context	wired	rules/settings.rs,rules/prefilter.rs,rules/spm.rs	check_settings.py	Search family and shared or per-group packet contexts
+detect.sgh-mpm-context	wired	rules/settings.rs,rules/prefilter.rs,rules/spm.rs	check_settings.py,check_mpm_sharing.py	Search family and shared or per-group packet contexts
 detect.thresholds.cache	wired	threshold/memory.rs,threshold/cache.rs	check_settings.py,check_threshold.py	Shared tracker budget, distinct bitmaps and cache size
 detect.thresholds.hash-size	wired	threshold/memory.rs,threshold/cache.rs	check_settings.py,check_threshold.py	Shared tracker budget, distinct bitmaps and cache size
 detect.thresholds.memcap	wired	threshold/memory.rs,threshold/cache.rs	check_settings.py,check_threshold.py	Shared tracker budget, distinct bitmaps and cache size

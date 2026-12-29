@@ -21,6 +21,7 @@ from check_fragment_limits import spaced as spaced_fragments
 from check_frames import CONFIG as FRAME_CONFIG
 from check_ftp_channels import handoff as ftp_handoff
 from check_http2_limits import CONFIG as HTTP2_CONFIG, FRAME as FRAME_LIMIT_RULE
+import check_mpm_sharing as mpm
 from check_message_hooks import STATES, debug_config, policy as hook_policy
 from check_reassembly import setup
 from check_transaction_hooks import tls_streams
@@ -401,6 +402,25 @@ outputs:
             "--no-random", "--init-errors-fatal", "-k", "none",
             "--set", f"flow.rate-tracking.interval={interval}",
             "--set", f"flow.rate-tracking.bytes={threshold}",
+        ]
+
+    # Sharing a single application buffer can add or remove a candidate
+    # in a different transport group. Keep all other buffers unchanged.
+    (root / "test.yaml").write_text(mpm.CONFIG)
+    for label, fields, source, setting, mode in (
+            ("uri-private", mpm.HTTP, None, "http_uri.shared=no", "single"),
+            ("method-shared", mpm.HTTP, None, "http_method.shared=yes", "full"),
+            ("h2-shared", mpm.H2, "http2-keywords", "http2:header_name.shared=yes", "full"),
+            ("ja3-private", mpm.MIXED, "ja4-rules", "ja3.string.shared=no", "single"),
+            ("quic-shared", mpm.MIXED, "ja4-rules", "quic_version.shared=yes", "full")):
+        if source is None:
+            mpm.fixture(root / "test.pcap")
+        else:
+            shutil.copyfile(tests / source / "input.pcap", root / "test.pcap")
+        (root / "test.rules").write_text(mpm.signatures(fields))
+        yield "mpm-" + label, [
+            "-k", "none", *mpm.OPTIONS, "--set", f"detect.sgh-mpm-context={mode}",
+            "--set", f"detect.mpm.{setting}",
         ]
 
     # A large jump in packet time schedules one additional manager

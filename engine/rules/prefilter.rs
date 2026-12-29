@@ -79,9 +79,19 @@ impl Rule {
     /// Negated contents and full per-group matchers stay in their group.
     pub(crate) fn tls_quic_candidate(&self, group: &[Rule], flow: &crate::flow::Flow) -> bool {
         if self.header.group_proto.is_none_or(|proto| proto == flow.proto) { return true }
-        if self.detection.full_context { return false }
         let Some(needle) = pattern(self).filter(|p| !p.negative) else { return false };
         let field = needle.buffer.fingerprint_alias();
+        use crate::quic::Field;
+        let name = match field {
+            Buffer::Tls(f) => f.name(),
+            Buffer::Quic(Field::Version) => "quic_version",
+            Buffer::Quic(Field::Sni) => "quic_sni",
+            Buffer::Quic(Field::UserAgent) => "quic_ua",
+            Buffer::Quic(Field::Cyu(true)) => "quic.cyu.hash",
+            Buffer::Quic(Field::Cyu(false)) => "quic.cyu.string",
+            _ => return false,
+        };
+        if !self.detection.shared(name) { return false }
         let reverse = !self.header.paired && match field {
             Buffer::Tls(f) => f.direction().unwrap_or(false),
             _ => false,
@@ -106,11 +116,20 @@ impl Rule {
         if self.app_payload { return false }
         match self.header.proto {
             None | Some(Protocol::Tcp) => return true,
-            Some(Protocol::Udp) if self.header.http && !self.detection.full_context => (),
+            Some(Protocol::Udp) if self.header.http => (),
             _ => return false,
         }
         let Some(needle) = pattern(self).filter(|p| !p.negative) else { return false };
         let Buffer::Http(field) = needle.buffer else { return false };
+        use crate::http::Buffer as Http;
+        let name = match field {
+            Http::Stream | Http::Message(_) | Http::Frame(_) => "frame",
+            Http::Filename => "file.name",
+            Http::Upload => "file_data",
+            Http::HeaderName => "http2:header_name",
+            _ => super::analysis::describe(field).0,
+        };
+        if !self.detection.shared(name) { return false }
         group.iter().any(|rule| {
             rule.header.http && matches!(rule.header.proto, None | Some(Protocol::Tcp)) &&
                 rule.header.http_version.is_none_or(|v| v == version) &&
@@ -338,15 +357,20 @@ struct TcpSearch {
 
 impl TcpSearch {
     fn build(rules: &[Rule], groups: &Groups, scopes: &Scopes, reverse: bool) -> Option<Box<Self>> {
+        let settings = &rules[0].detection;
         let eligible = groups.tcp_union(reverse)?;
-        let filter = |scope: &[Vec<u64>; 2]| {
+        let filter = |buffer: &str, scope: &[Vec<u64>; 2]| {
+            if !settings.shared(buffer) { return None }
             let mut mask = eligible.clone();
             for (i, word) in mask.iter_mut().enumerate() {
                 *word &= scope[0][i] | scope[1][i];
             }
             Index::build_for(rules, MIN_PATTERNS, Some(&mask), true)
         };
-        Some(Box::new(Self { after: filter(&scopes.after_stream), stream: filter(&scopes.stream) }))
+        let after = filter("tcp-packet", &scopes.after_stream);
+        let stream = filter("tcp-stream", &scopes.stream);
+        if after.is_none() && stream.is_none() { return None }
+        Some(Box::new(Self { after, stream }))
     }
 }
 
@@ -422,9 +446,13 @@ impl Compiled {
                 let payload = Index::build(&rules, MIN_PATTERNS);
                 let mut tcp = [None, None];
                 let mut udp = None;
-                if rules.len() >= 1024 && !rules[0].detection.full_context && payload.as_ref().is_some_and(|idx|
-                        idx.matchers.iter().any(|m| m.pairs.is_some())) {
+                let settings = &rules[0].detection;
+                let large = rules.len() >= 1024 && payload.as_ref().is_some_and(|idx|
+                    idx.matchers.iter().any(|m| m.pairs.is_some()));
+                if large && (settings.shared("tcp-packet") || settings.shared("tcp-stream")) {
                     tcp = [false, true].map(|rev| TcpSearch::build(&rules, &groups, &scopes, rev));
+                }
+                if large && settings.shared("udp-packet") {
                     // The shared UDP matcher also covers non-directional
                     // packets. TCP-only literals cannot match this tuple.
                     let mut mask = scopes.packet.clone();
@@ -1192,6 +1220,37 @@ mod tests {
             }
             assert!(selected.inspects_stream(8, true));
             assert!(selected.inspects_stream(8, false));
+        }
+    }
+
+    #[test]
+    fn packet_and_stream_contexts_can_be_overridden_independently() {
+        use crate::decode::Protocol;
+        for local in 0..8 {
+            let mut config = BTreeMap::new();
+            for (i, name) in ["tcp-packet", "tcp-stream", "udp-packet"].into_iter().enumerate() {
+                config.insert(format!("detect.mpm.{name}.shared"), (local & (1 << i) == 0).to_string());
+            }
+            let settings = Arc::new(crate::rules::settings::Settings::load(&config).unwrap());
+            let mut rules = Vec::new();
+            for proto in ["tcp", "udp"] {
+                for n in 0..MIN_PATTERNS {
+                    let sid = rules.len() + 1;
+                    let mut rule = Rule::parse(&format!(
+                        r#"alert {proto} any any -> any 80 (content:"test-{n}"; sid:{sid};)"#)).unwrap();
+                    rule.detection = Arc::clone(&settings);
+                    rules.push(rule);
+                }
+            }
+            let groups = Groups::build(&rules);
+            let tcp = groups.packet(Protocol::Tcp, false, [8765, 80]).unwrap();
+            let stream = groups.stream(80, false).unwrap();
+            let udp = groups.packet(Protocol::Udp, false, [8765, 80]).unwrap();
+            assert_eq!(tcp.1.is_some(), local & 1 != 0);
+            assert_eq!(stream.1.is_some(), local & 2 != 0);
+            assert_eq!(udp.1.is_some(), local & 4 != 0);
+            assert_eq!(tcp.0, stream.0);
+            assert_ne!(tcp.0, udp.0);
         }
     }
 

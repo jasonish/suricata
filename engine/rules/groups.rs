@@ -235,8 +235,10 @@ struct Ports {
     routes: Vec<(u16, usize)>,
     groups: Vec<Range>,
     fallback: Mask,
-    // Only full MPM mode builds per-group packet matchers, with the
-    // fallback last. Other modes share the tenant's pattern index.
+    // A port group can have a private packet search, stream search or
+    // both. Both may reuse the same index with their respective scopes.
+    packet_local: bool,
+    stream_local: bool,
     contexts: Vec<Option<Index>>,
 }
 
@@ -266,7 +268,10 @@ impl Ports {
         if packet && intervals == 0 && fallback.ranks().count() == rules.len() { return None }
 
         let mut groups = Self::sweep(events, fallback, settings.groups[usize::from(reverse)], packet);
-        if packet && settings.full_context {
+        let tcp = proto == Protocol::Tcp;
+        groups.packet_local = packet && !settings.shared(if tcp { "tcp-packet" } else { "udp-packet" });
+        groups.stream_local = packet && tcp && !settings.shared("tcp-stream");
+        if groups.packet_local || groups.stream_local {
             groups.contexts = groups.groups.iter().map(|g| &g.members).chain([&groups.fallback])
                 .map(|mask| Index::group(rules, &mask.0)).collect();
         }
@@ -340,18 +345,19 @@ impl Ports {
             extending = Some(index) == merged;
             routes.push((end, index));
         }
-        Self { routes, groups, fallback, contexts: Vec::new() }
+        Self { routes, groups, fallback, contexts: Vec::new(), packet_local: false, stream_local: false }
     }
 
-    fn lookup(&self, port: u16) -> (&[u64], Option<&Index>) {
+    fn lookup(&self, port: u16, local: bool) -> (&[u64], Option<&Index>) {
         let i = self.routes.partition_point(|&(end, _)| end < port);
         let route = self.routes[i].1.min(self.groups.len());
         let mask = self.groups.get(route).map_or(&self.fallback, |g| &g.members);
-        (&mask.0, self.contexts.get(route).and_then(Option::as_ref))
+        let index = if local { self.contexts.get(route).and_then(Option::as_ref) } else { None };
+        (&mask.0, index)
     }
 
     #[cfg(test)]
-    fn find(&self, port: u16) -> &[u64] { self.lookup(port).0 }
+    fn find(&self, port: u16) -> &[u64] { self.lookup(port, false).0 }
 }
 
 pub(super) struct Groups([[Option<Ports>; 2]; 2]);
@@ -373,7 +379,8 @@ impl Groups {
     }
 
     pub(super) fn stream(&self, server: u16, reverse: bool) -> Option<(&[u64], Option<&Index>)> {
-        Some(self.0[0][usize::from(reverse)].as_ref()?.lookup(server))
+        let group = self.0[0][usize::from(reverse)].as_ref()?;
+        Some(group.lookup(server, group.stream_local))
     }
 
     pub(super) fn packet(&self, proto: Protocol, reverse: bool, ports: [u16; 2])
@@ -383,7 +390,8 @@ impl Groups {
             Protocol::Udp => 1,
             _ => return None,
         };
-        Some(self.0[transport][usize::from(reverse)].as_ref()?.lookup(ports[usize::from(!reverse)]))
+        let group = self.0[transport][usize::from(reverse)].as_ref()?;
+        Some(group.lookup(ports[usize::from(!reverse)], group.packet_local))
     }
 }
 

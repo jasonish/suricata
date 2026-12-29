@@ -187,6 +187,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_ftp_upgrade.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_ftp_probes.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_paired_transactions.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_mpm_sharing.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_smtp_shutdown.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_smtp_windows.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_ftp_channels.py "$reference/src/suricata" target/debug/suricata
