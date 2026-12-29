@@ -1059,9 +1059,10 @@ impl RawView<'_> {
                     rule.vars.apply(&mut flow.vars);
                     rule.application_action(None, flow, counts, decision)
                 };
-                // Wire alerts consume their transaction log slots in the
-                // ranked packet queue. EOF has no queue, even for noalert.
-                if alerts.is_none() {
+                // Wire alerts consume transaction slots in the ranked
+                // packet queue. EOF accounts here, including noalert,
+                // even when captures defer rendering until HTTP finishes.
+                if trigger.is_none() {
                     if flow.packet_guess.is_some() { flow.record_packet_guess(); }
                     if let Some(state) = &mut flow.tls {
                         state.packet_alerts = state.packet_alerts.saturating_add(1);
@@ -1090,7 +1091,7 @@ impl RawView<'_> {
             }
         }
         if !packet.is_empty() {
-            // EOF has no packet queue to finish the metadata record.
+            // A protocol flush outside normal retirement has no queue.
             output.packet_vars(flow, dir == 1, number, &packet)?;
             flow.vars.packet.get_or_insert_with(Default::default).extend(packet);
         }
@@ -1504,7 +1505,8 @@ impl Inspection {
 
     /// Return the direction of the first alert on a synthetic packet.
     pub fn finish(&mut self, flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats,
-                  output: &mut impl Sink, guess: bool) -> io::Result<Option<usize>> {
+                  output: &mut impl Sink, guess: bool,
+                  mut captures: Option<&mut crate::driver::TimeoutCaptures>) -> io::Result<Option<usize>> {
         if flow.midstream.is_none() && !flow.session.asynchronous &&
                 (flow.tcp_state == "syn_sent" || !self.syn.iter().all(Option::is_some)) { return Ok(None) }
         let mut first = None;
@@ -1531,7 +1533,9 @@ impl Inspection {
                 if !flow.session.disable_raw && self.pending(dir) {
                     rules.match_transaction_payload(flow, dir, self.transaction_data(dir));
                 }
-                self.inspect(flow, dir, None, rules, counts, output, None)?;
+                let queue = captures.as_deref_mut().filter(|_| self.pending(dir))
+                    .map(|set| set.queue(dir, usize::from(flow.alert_limit)));
+                self.inspect(flow, dir, None, rules, counts, output, queue)?;
                 if dir == 0 && flow.nfs.is_some() && self.pending(1) {
                     crate::nfs::finish_requests(flow, rules, counts, output)?;
                 }
@@ -1705,7 +1709,7 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
     if flags & 2 != 0 {
         let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
         if raw.syn[dir].is_some_and(|old| old != seq) {
-            raw.finish(flow, rules, counts, output, false)?;
+            raw.finish(flow, rules, counts, output, false, None)?;
             raw = start(flow);
         }
         raw.syn[dir] = Some(seq);

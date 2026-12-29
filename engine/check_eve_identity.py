@@ -201,7 +201,7 @@ def captures(root, pair, web):
     print(f"Matched {replays} packet, stream and transaction capture replays and {total} records")
 
 
-def requests(path, split):
+def requests(path, split, limit=None):
     with path.open("wb") as out:
         out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
         packets = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
@@ -213,7 +213,7 @@ def requests(path, split):
             response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"
             packets.extend([(0, 24, request), (1, 16, b""), (1, 24, response), (0, 16, b"")])
         packets.extend([(1, 17, b""), (0, 17, b""), (1, 16, b"")])
-        write_stream(out, 0, 80, packets)
+        write_stream(out, 0, 80, packets[:limit])
 
 
 def payloads(root, pair, web):
@@ -258,6 +258,40 @@ def payloads(root, pair, web):
                 rule = f'alert {app} any any -> any any (pcre:"/([a-z]+)[.]txt/, {scope}:name"; sid:1;)'
                 for inline in (False, True):
                     replay(path, rule, "alert,metadata", inline)
+    # Let the worker finish either or both directions at EOF. No input
+    # packet follows the last bytes, even when the stream alert is silent.
+    request = 'alert tcp any any -> any any (pcre:"/([a-z]+)[.]txt/, pkt:name"; sid:1;)'
+    http = request.replace("tcp ", "http ")
+    context = request.replace("pkt:name", "alert:name")
+    uri = uri.replace("sample", "first")
+    reply = request.replace("([a-z]+)[.]txt", "(OK)")
+    status = uri.replace("http.uri", "http.stat_code").replace("first", "200")
+    common = [
+        [uri], [request], [http], [request, uri], [http, uri],
+        [request, request.replace("pkt:name", "pkt:other").replace("sid:1", "sid:2")],
+        [http, http.replace("pkt:name", "pkt:other").replace("sid:1", "sid:2")],
+        [request.replace("sid:", "noalert; sid:"), uri], [request, context.replace("sid:1", "sid:2")],
+        [context, context.replace("alert:name", "alert:other").replace("sid:1", "sid:2")],
+    ]
+    for limit in (4, 6):
+        requests(path, False, limit)
+        more = [
+            [request.replace("txt", "jpg"), uri.replace("first", "other")],
+            [http.replace("sid:1", "sid:3"), uri], [http.replace("alert ", "drop "), uri],
+            [http.replace("alert ", "pass "), uri], [context, uri],
+        ] if limit == 4 else [[status], [reply], [reply, status], [reply, uri]]
+        for rules in common + more:
+            for order in ("alert,metadata", "metadata,alert"):
+                for inline in (False, True):
+                    replay(path, "\n".join(rules), order, inline)
+    for rule in ('alert http any any -> any any (http.method; content:"GET"; sid:2;)',
+                 'alert tcp any any -> any any (content:"GET"; sid:2;)',
+                 'alert http any any -> any any (http.stat_code; content:"200"; sid:2;)'):
+        for extra in ("", request.replace("tcp ", "udp "), reply.replace("(OK)", "(never)"),
+                      request.replace("-> any any", "-> any 85"),
+                      status.replace("200", "204").replace("sid:2", "sid:1")):
+            for inline in (False, True):
+                replay(path, rule + "\n" + extra, "alert,metadata", inline)
     print(f"Matched {replays} stream capture replays and {total} records")
 
 

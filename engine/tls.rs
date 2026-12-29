@@ -1653,7 +1653,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         flow.bypassed = true;
         if output.tcp_trace_enabled() { crate::stream::trace::bypass_tls(flow, replay.inline); }
         flow.tls = Some(state);
-        if let Some(mut raw) = flow.raw.take() { raw.finish(flow, rules, counts, output, false)?; }
+        if let Some(mut raw) = flow.raw.take() { raw.finish(flow, rules, counts, output, false, None)?; }
         crate::driver::detect_flush(flow, reverse ^ replay.inline, flow.end, counts, output)?;
         // The first delivery can retire the TLS metadata before packet
         // rules in the second direction are evaluated.

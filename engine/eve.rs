@@ -155,7 +155,7 @@ impl Flow {
             if tags.is_empty() { event.as_object_mut().unwrap().remove("vlan"); }
             else { event["vlan"] = json!(tags); }
         }
-        if let Some(vars) = self.vars.packet.as_ref().filter(|_| number.is_some() || rule.is_some()) {
+        if let Some(vars) = self.vars.packet.as_ref().filter(|_| number.is_some() || rule.is_some() || proto == "http") {
             event["metadata"]["pktvars"] = json!(vars.iter().map(|(name, value)|
                 json!({(name):String::from_utf8_lossy(value)})).collect::<Vec<_>>());
         }

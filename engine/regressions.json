@@ -107,6 +107,81 @@
       "links": "d211ee0a0482219da70e5a6c9820726fd22a4f64b09d2e2c8bc4169d52b37ed3",
       "order": "43a3ec402737612250361c728b82a32c265c568c0753015e1c7a57685c4d78f8"
     },
+    "eve-eof-method": {
+      "counters": "0f229e8782f4616c3ef6da0181f8fafb314c8b9d996211caea87b15ea2cd8b3f",
+      "counts": {
+        "alert": 1,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "25d57f5dd53ac6ced13a87b7108b0b81304d66aca3e0dea7daf0117325ce8a2e",
+      "inputs": "7ec7ebbe11c162c3eb6e82f17711cd40d0d11992e0748ca63df58a3993e59b4c",
+      "links": "f68d695e74c9d7be22f4330f82a76e6ea75a80874c27e66631e795b0be9e1902",
+      "order": "38a13538368e75b9ce353a3d6776e6febdea52c69f1bbd90af35c36cdafc94f3"
+    },
+    "eve-eof-pass": {
+      "counters": "a36f203774a46c8abd1d92f40fe5db36bc4341700fdc18802549bd1b41524691",
+      "counts": {
+        "flow": 1,
+        "http": 1,
+        "metadata": 1
+      },
+      "events": "b7174525d8884f4f4893fc57a87c3e453f9b8d92c5476536b2e23987dc91863e",
+      "inputs": "105e38fc4c1c6fe31ee44d88d32aeee8b11d5e08749cb4788722a1b24894a9d6",
+      "links": "1c1944d35c9b40b7aa740447350406acc2404b58f3c05121a802734b1d2c0fcb",
+      "order": "568cd8e088c27bb466b8b81ae90741c8f341ff33db39cd7e1a26296d2f98665b"
+    },
+    "eve-eof-request": {
+      "counters": "f2219b496524308061c80c9222ba9161b6f087f5d7d50142cdd71339c1e4e586",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "metadata": 1
+      },
+      "events": "6750bb6a88dd89c73d5a4beacceb6a0d38649368a72c774f4e24ada5ea9da42f",
+      "inputs": "2be32371bcb48785783dfb1656ecbe6083b011a1a2faae4d4e802724abc9d998",
+      "links": "d8f8a3d2e78ea65a471f076aff3e6c628b0ad37e3cb9032fc1638165c1fe6e34",
+      "order": "bcc5b00cf5fc6fdf60a59c3921477a28a38e07dfd146743e3d07b387af4ca041"
+    },
+    "eve-eof-response": {
+      "counters": "cf1519da89d8d258e5233562c8b5b27dadea96696918574e41ae8c5cbdd5d5ca",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "metadata": 1
+      },
+      "events": "9ba1c4587f5b309feae5190c7e1d4c567417cc984a07ead63bf9529957989d6a",
+      "inputs": "e1dfa7e536d4c10094adcce3be795961ae7a9534e53c4689a723f9c524442307",
+      "links": "2d90e48de57f3443a6eb52c4df12568c3bceab383c16503151ec9466ed50466f",
+      "order": "02bd9afaaf8d2e7086cf2202a748a78d7a3ab8dac383144b5b789dd9499749eb"
+    },
+    "eve-eof-two-directions": {
+      "counters": "cf1519da89d8d258e5233562c8b5b27dadea96696918574e41ae8c5cbdd5d5ca",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "metadata": 2
+      },
+      "events": "e93384938d5a3f394621f0b4d9d8bab4a4cc14ae809911c6b990281bfd7c8da6",
+      "inputs": "2da350a50fda07022c5b9b68f4a00dee52787b06b9cd6fcbba393edb0177d9f7",
+      "links": "f009b6aa5314c86b18d3054918518e665d6ed7c44a0a41a2305887142e94144c",
+      "order": "e94b903e39ade3513f4e54b220019c8f03be89e07a216843b131b67876a65773"
+    },
+    "eve-eof-unrelated-udp": {
+      "counters": "0f229e8782f4616c3ef6da0181f8fafb314c8b9d996211caea87b15ea2cd8b3f",
+      "counts": {
+        "alert": 1,
+        "flow": 1,
+        "http": 1
+      },
+      "events": "25d57f5dd53ac6ced13a87b7108b0b81304d66aca3e0dea7daf0117325ce8a2e",
+      "inputs": "0536134d2bc679c1971a29500471dc17b06a99e904c2366f7b8cdc35a511c8e7",
+      "links": "f68d695e74c9d7be22f4330f82a76e6ea75a80874c27e66631e795b0be9e1902",
+      "order": "38a13538368e75b9ce353a3d6776e6febdea52c69f1bbd90af35c36cdafc94f3"
+    },
     "eve-http-inline-captures": {
       "counters": "e4049b2c8c34133400e6b1cadb5a12dd17dbc3b8eb52b975f4b01c8a515f406c",
       "counts": {

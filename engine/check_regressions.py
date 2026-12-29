@@ -527,6 +527,28 @@ outputs:
     yield "eve-http-payload", ["-k", "none", "--no-random"]
     yield "eve-http-inline-payload", ["-k", "none", "--no-random", "--simulate-ips"]
 
+    # End before a request or response is acknowledged. HTTP and raw
+    # inspection share a final packet in each direction.
+    request = 'alert tcp any any -> any any (pcre:"/(GET)/, pkt:method"; sid:1;)\n'
+    uri = 'alert http any any -> any any (http.uri; pcre:"/(hello)/, pkt:path"; sid:2;)\n'
+    response = 'alert http any any -> any any (pcre:"/(OK)/, pkt:reason"; sid:3;)\n'
+    status = 'alert http any any -> any any (http.stat_code; pcre:"/(200)/, pkt:code"; sid:4;)\n'
+    web(root / "test.pcap", packets=4)
+    (root / "test.rules").write_text(request + uri)
+    yield "eve-eof-request", ["-k", "none", "--no-random"]
+    (root / "test.rules").write_text(request.replace("alert ", "pass ") + uri)
+    yield "eve-eof-pass", ["-k", "none", "--no-random"]
+    web(root / "test.pcap", packets=6)
+    (root / "test.rules").write_text(response + status)
+    yield "eve-eof-response", ["-k", "none", "--no-random"]
+    (root / "test.rules").write_text(uri + response)
+    yield "eve-eof-two-directions", ["-k", "none", "--no-random"]
+    method = 'alert http any any -> any any (http.method; content:"GET"; sid:2;)\n'
+    (root / "test.rules").write_text(method)
+    yield "eve-eof-method", ["-k", "none", "--no-random"]
+    (root / "test.rules").write_text(method + request.replace("tcp ", "udp "))
+    yield "eve-eof-unrelated-udp", ["-k", "none", "--no-random"]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

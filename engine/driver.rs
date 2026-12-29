@@ -835,6 +835,39 @@ pub struct AlertQueue {
     host_updates: Vec<crate::hostbits::Pending>,
 }
 
+// Reassembly and the HTTP parser finish independently. A timeout
+// packet can receive captures from both, but never from its peer.
+#[derive(Default)]
+pub(crate) struct TimeoutCaptures([Option<Box<AlertQueue>>; 2]);
+
+impl TimeoutCaptures {
+    pub(crate) fn queue(&mut self, dir: usize, limit: usize) -> &mut AlertQueue {
+        self.0[dir].get_or_insert_with(|| Box::new(AlertQueue::new(limit)))
+    }
+
+    pub(crate) fn activate(&mut self, flow: &mut Flow, dir: usize) {
+        if let Some(queue) = &mut self.0[dir] {
+            let mut vars = Vec::new();
+            queue.stream_vars.publish(usize::MAX, &mut vars);
+            if !vars.is_empty() { flow.vars.prepend_packet_vars(vars); }
+        }
+    }
+
+    pub(crate) fn emit(&mut self, flow: &mut Flow, dir: usize, rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
+        if let Some(queue) = self.0[dir].take() {
+            for item in queue.items {
+                if let AlertSource::Raw(context) = item.source {
+                    output.raw(flow, &rules[item.rank], dir == 1, None, context.as_deref())?;
+                }
+            }
+        }
+        if let Some(vars) = flow.vars.packet.take() {
+            output.packet_vars(flow, dir == 1, None, &vars)?;
+        }
+        Ok(())
+    }
+}
+
 impl AlertQueue {
     pub fn new(limit: usize) -> Self {
         Self { stream_vars: Default::default(), datagram: None, guess_tx: false, limit, items: Vec::new(), silent: Vec::new(), overflow: 0, one_direction_http: None, http_anomalies: Vec::new(), http_transactions: Vec::new(), log_tls: false, files: Vec::new(), app_drop: None, app_pass: None, passive_drop: false, dns_logs: Vec::new(), host_updates: Vec::new() }
@@ -1369,7 +1402,9 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             flow.http.as_ref().is_some_and(|h| !h.detected()) {
         flow.http = None;
     }
-    crate::http::drain(&mut flow);
+    let mut captures = TimeoutCaptures::default();
+    let collect = selected.timeout_captures(&flow);
+    crate::http::drain(&mut flow, collect);
     let mut http_finished = false;
     // A stream policy can end an inline flow before a transaction
     // completes. The worker still owns it, but there is no timeout
@@ -1397,7 +1432,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             // its two detect/log packets before that packet's alerts.
             if dir == 1 && flow.http.as_ref().is_some_and(|s| s.pending_connect()) {
                 output.complete_packet()?;
-                crate::http::finish(&mut flow, selected, counts, output, hosts, replay)?;
+                crate::http::finish(&mut flow, selected, counts, output, hosts, replay, &mut captures)?;
                 http_finished = true;
             }
             if replay.guess_tx {
@@ -1461,7 +1496,13 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         if raw_guess && selected.packet_app(Application::Pgsql) && (raw.pending(0) || raw.pending(1)) {
             crate::pgsql::drain(&mut flow, counts);
         }
-        let first = raw.finish(&mut flow, selected, counts, output, raw_guess)?;
+        let first = raw.finish(&mut flow, selected, counts, output, raw_guess, collect.then_some(&mut captures))?;
+        if flow.http.is_none() || http_finished || flow.bypassed || flow.action == Some(Action::Drop) {
+            for dir in 0..2 {
+                captures.activate(&mut flow, dir);
+                captures.emit(&mut flow, dir, rules, output)?;
+            }
+        }
         if first == Some(1) && timeout_packets[0] && output.pcap_log().is_some() {
             // The request timeout already ran before the response
             // raised its alert. Retire its acknowledged segments and
@@ -1518,7 +1559,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
     }
     crate::websocket::finish(&mut flow, rules, counts, output)?;
     crate::http2::finish(&mut flow, selected, counts, output, &replay.ranges)?;
-    if !http_finished { crate::http::finish(&mut flow, selected, counts, output, hosts, replay)?; }
+    if !http_finished { crate::http::finish(&mut flow, selected, counts, output, hosts, replay, &mut captures)?; }
     if let Some(after_first) = connect_reply_trace {
         trace_timeout(&mut flow, 1, after_first, output)?;
     }

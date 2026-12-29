@@ -44,13 +44,13 @@ def declarations():
             yield signature("tcp", f"app-layer-protocol:{app};"), ["--set", f"app-layer.protocols.{name}.enabled={mode}"]
 
 
-def web(path):
+def web(path, packets=None):
     with path.open("wb") as out:
         out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
         request = b"GET /hello HTTP/1.1\r\nHost: example.com\r\n\r\n"
         response = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhello HTTP"
         write_stream(out, 0, 80, [(0, 2, b""), (1, 18, b""), (0, 16, b""), (0, 24, request), (1, 16, b""),
-                                  (1, 24, response), (0, 16, b""), (1, 17, b""), (0, 17, b""), (1, 16, b"")])
+                                  (1, 24, response), (0, 16, b""), (1, 17, b""), (0, 17, b""), (1, 16, b"")][:packets])
 
 
 def batches(root):

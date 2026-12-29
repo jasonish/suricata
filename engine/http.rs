@@ -1559,7 +1559,10 @@ impl State {
                     if (event_only || (!ready && !interim)) && !event_ready &&
                             !(started && rule.http_hook() == Some(1)) { continue }
                     if rule.header.http && rules.inspects_stream(rank, true) { continue }
-                    if flow.transaction_passed(rank) ||
+                    // A pass stops the alert walk. A later signature can
+                    // still contribute captures to this packet.
+                    let hidden = flow.transaction_passed(rank);
+                    if (hidden && !rule.captures_packet()) ||
                             (rule.action == crate::rules::Action::Pass && flow.http2.is_some()) { continue }
                     if rule.header.paired {
                         let other = match rule.http_phase(Some(!reverse)) {
@@ -1699,6 +1702,10 @@ impl State {
                                 (in_trailer && !rule.http_trailer()) {
                             let count = uploads.as_ref().map_or(0, |(p, _)| p.len());
                             self.matched.insert(key, RuleMatch::Complete(count));
+                        }
+                        if hidden {
+                            rule.capture_http(flow, tx, reverse);
+                            continue
                         }
                         let decision = rule.transaction_decision(flow, reverse, counts, Some(id));
                         if decision == crate::threshold::Decision::Skip { continue }
@@ -2442,7 +2449,7 @@ pub fn after_firewall(flow: &mut Flow, trigger: crate::stream::Trigger, reverse:
 
 // Parse the last unacknowledged bytes before raw timeout alerts need
 // protocol metadata. Transaction logging still follows stream inspection.
-pub fn drain(flow: &mut Flow) {
+pub fn drain(flow: &mut Flow, captures: bool) {
     if flow.bypassed || flow.action == Some(crate::rules::Action::Drop) { return }
     if let Some(mut state) = flow.http.take() {
         // Inspect outstanding requests before advancing the response on
@@ -2460,8 +2467,13 @@ pub fn drain(flow: &mut Flow) {
                 state.parser.get(id).is_some_and(|tx| tx.request_length() != 0));
         let pending_frame = state.frames.as_ref().is_some_and(|batch| batch.sides[0].updated) &&
             flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty());
+        // A pending response must not fill in fields on an earlier
+        // request alert. Packet captures also need the two deliveries
+        // when an absent peer closes the transaction.
+        let pending_inspection = state.inspect_request && flow.streams[1].as_ref()
+            .is_some_and(|s| s.pending_len(flow.raw.as_deref(), 1) > 0);
         if !state.inline && !state.closed && (late_reset || unacknowledged || simultaneous ||
-                pending_upload || pending_frame) {
+                pending_upload || pending_frame || pending_inspection || captures) {
             state.defer_response = true;
         }
         // An unresolved request is retried on a fresh delivery. If the
@@ -2502,7 +2514,8 @@ pub fn drain(flow: &mut Flow) {
 }
 
 pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink,
-              hosts: &mut crate::hostbits::Table, replay: &Replay) -> io::Result<()> {
+              hosts: &mut crate::hostbits::Table, replay: &Replay,
+              captures: &mut crate::driver::TimeoutCaptures) -> io::Result<()> {
     if flow.bypassed || flow.action == Some(crate::rules::Action::Drop) { return Ok(()) }
     if let Some(mut state) = flow.http.take() {
         let delivery = if state.defer_response { Delivery::ResponseEof } else { Delivery::RequestEof };
@@ -2510,7 +2523,11 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             // Timeout inspection delivers the outstanding request before
             // consuming an unacknowledged response.
             state.deliver_frames(flow, 0, None, rules, counts, output)?;
+            captures.activate(flow, 0);
             state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
+            flow.http = Some(state);
+            captures.emit(flow, 0, rules.rules, output)?;
+            state = flow.http.take().unwrap();
             output.complete_packet()?;
             state.defer_response = false;
             state.drain_side(flow, 1);
@@ -2581,8 +2598,15 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
         if failed_probe {
             output.detection_anomaly(flow, None, true, "http", "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
         }
+        let dir = usize::from(matches!(delivery, Delivery::ResponseEof));
+        captures.activate(flow, dir);
         state.inspect(flow, delivery, rules, counts, output, None, hosts)?;
         flow.http = Some(state);
+        captures.emit(flow, dir, rules.rules, output)?;
+        if dir == 0 {
+            captures.activate(flow, 1);
+            captures.emit(flow, 1, rules.rules, output)?;
+        }
     }
     Ok(())
 }

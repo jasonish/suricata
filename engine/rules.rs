@@ -5035,6 +5035,10 @@ impl Rule {
             self.conditions.iter().any(|c| matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))
     }
 
+    pub(crate) fn captures_packet(&self) -> bool {
+        self.captures.as_ref().is_some_and(|c| !c.order().1)
+    }
+
     pub fn capture_http(&self, flow: &mut crate::flow::Flow, tx: suricata_htp::native::View<'_>, reverse: bool) {
         if let Some(captures) = &self.captures {
             let Some(data) = captures.field.and_then(|f| f.get(tx, reverse, flow.http_limits)) else { return };

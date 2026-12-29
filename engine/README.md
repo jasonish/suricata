@@ -719,7 +719,9 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   Repeated packet variable names preserve each rule's write and pktvar
   reads the first one. An HTTP transaction appends its own captures
   after packet inspection. All queued alerts and a single metadata
-  record receive that ordered set. Retention remains bounded to 64
+  record receive that ordered set. A timeout has one packet per direction.
+  When a response is pending, request inspection precedes its delivery,
+  including for a rule set with no packet variables. Retention is bounded to 64
   packet captures of at most 4 KiB each. See check_eve_identity.py for
   the dual-writer, sidecar and variable comparisons.
 - Flow output tracks directional TTL extrema, TCP flags and the first

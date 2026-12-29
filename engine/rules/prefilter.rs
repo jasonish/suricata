@@ -234,6 +234,7 @@ struct Scopes {
     headers_only: Vec<u64>,
     after_stream: [Vec<u64>; 2],
     packet_apps: std::collections::BTreeSet<crate::app_proto::App>,
+    packet_captures: Vec<usize>,
     transaction_stream: Vec<usize>,
     transaction_datagram: Vec<usize>,
     stream: [Vec<u64>; 2],
@@ -259,7 +260,7 @@ impl Scopes {
     fn build(rules: &[Rule]) -> Self {
         let mask = || vec![0u64; rules.len().div_ceil(64)];
         let mut scopes = Self { groups: Default::default(), packet: mask(), headers_only: mask(), after_stream: [mask(), mask()],
-            packet_apps: Default::default(), transaction_stream: Vec::new(), transaction_datagram: Vec::new(),
+            packet_captures: Vec::new(), packet_apps: Default::default(), transaction_stream: Vec::new(), transaction_datagram: Vec::new(),
             stream: [mask(), mask()], timeout: Vec::new(), ip_hosts: Vec::new(), config: Vec::new(),
             dns: dns::Index::build(rules),
             http: http::Index::build(rules), http_frames: Vec::new(),
@@ -280,6 +281,7 @@ impl Scopes {
                 }
             }
             if let Some(app) = rule.packet_protocol() { scopes.packet_apps.insert(app); }
+            if rule.captures_packet() { scopes.packet_captures.push(rank); }
             let raw = [true, false].map(|passive| rule.inspection_width(passive).is_some());
             // Mixed signatures need reassembly, but never compete for an
             // independent raw alert in the stream candidate list below.
@@ -618,6 +620,13 @@ impl<'a> From<&'a [Rule]> for Selection<'a> {
 }
 
 impl<'a> Selection<'a> {
+    pub(crate) fn timeout_captures(self, flow: &crate::flow::Flow) -> bool {
+        self.ranked(self.lookup.map(|i| i.scopes.packet_captures.as_slice())).any(|(_, r)|
+            (self.lookup.is_some() || r.captures_packet()) &&
+            ((r.header.http && flow.http.is_some()) || r.inspection_width(true).is_some()) &&
+            (r.header.flow_matches(flow, false) || r.header.flow_matches(flow, true)))
+    }
+
     pub(crate) fn packet_app(self, app: crate::app_proto::App) -> bool {
         self.lookup.map_or_else(|| self.rules.iter().any(|r| r.packet_protocol() == Some(app)),
             |i| i.scopes.packet_apps.contains(&app))
