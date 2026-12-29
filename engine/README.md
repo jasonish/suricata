@@ -1879,6 +1879,16 @@ The profile uses nanoseconds per tick on Rust. The use-stream-depth and
 honor-pass-rules options follow the worker's depth and inspection flags.
 Run check_data.py for packet selection and validation.
 
+An open failure leaves inspection running. Retain the selected filename
+for the alert's capture_file field and retry the same path on the next
+selected packet. A filename alone does not guarantee a saved capture.
+Report the first failure for plain PCAP and each change of errno for
+LZ4. Count only successful writes. The profile counts the initial file
+selection once and the shared startup lock on every worker, including
+workers that receive no packets. check_pcap_workers.py compares errors
+to their owning worker and restores directory access during replay.
+These permission checks need a non-root account.
+
 Files are created exclusively and use a numeric suffix on collisions.
 With max-files enabled, restart recovery matches generated file names,
 checks the capture or LZ4 header and retains the reference ordering by

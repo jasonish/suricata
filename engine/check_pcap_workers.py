@@ -1,6 +1,7 @@
 """Check capture ownership, packet ordering, profiles and accounting under AutoFP."""
 from collections import defaultdict
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -270,6 +271,127 @@ def restarts(binary, root, side):
         assert owners[100 + offset] == records(data, ">"), out
 
 
+def failed_open(binary, root, label, compression, mode, *, recover=False, random=False):
+    from check_directory import wait_for
+
+    out = root / label
+    out.mkdir()
+    files = out / "pcaps"
+    files.mkdir(mode=0o555)
+    # Run PCAP before EVE so the alerts include the selected file.
+    pattern = "trace.pcap" if mode == "normal" else "trace.pcap.%n-%t"
+    config = CONFIG.format(mode=mode, pattern=pattern, compression=compression,
+                           conditional="all", options="dir: pcaps")
+    config = config.replace("      types:", "      types:\n        - alert")
+    eve, pcap = config.index("  - eve-log:"), config.index("  - pcap-log:")
+    config = config[:eve] + config[pcap:] + config[eve:pcap]
+    config += """
+logging:
+  outputs:
+    - file:
+        enabled: yes
+        level: info
+        filename: engine.json
+        type: json
+"""
+    (out / "test.yaml").write_text(config)
+    source, events = out / "traffic.pcap", out / "eve.json"
+    fixture(source, hosts=1)
+    args = [binary, "-c", out / "test.yaml", "-l", out, "--runmode", "single" if recover else "autofp",
+            "-k", "none", "-S", root / "denied.rules"]
+    if not random:
+        args.append("--no-random")
+    with (out / "run.log").open("w") as log:
+        if not recover:
+            subprocess.run([*args, "-r", source], check=True, stdout=log, stderr=subprocess.STDOUT, timeout=30)
+        else:
+            inputs = out / "inputs"
+            inputs.mkdir()
+            args += ["-r", inputs, "--pcap-file-continuous", "--pcap-file-delete",
+                     "--set", "pcap-file.delay=1", "--set", "pcap-file.poll-interval=1"]
+            proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                data = bytearray(source.read_bytes())
+                for index in range(3):
+                    # Repeat the open, change errno, then allow recovery.
+                    # Use a distinct second so a renamed capture is visible.
+                    if index == 1:
+                        assert not any(files.iterdir())
+                        files.rename(out / "readonly")
+                    if index == 2:
+                        files.mkdir()
+                    for i in range(8):
+                        struct.pack_into(">I", data, 24 + i * (16 + 29), 100 + 10 * index + i)
+                    source.write_bytes(data)
+                    os.utime(source, (100 + index, 100 + index))
+                    ready = inputs / f"{index}.pcap"
+                    source.rename(ready)
+                    wait_for(proc, lambda: not ready.exists())
+                proc.terminate()
+                assert proc.wait(timeout=15) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+    rows = list(map(json.loads, events.read_bytes().splitlines()))
+    stats = rows.pop()["stats"]
+    count = 24 if recover else 8
+    assert stats["decoder"]["pkts"] == count and stats["detect"]["alert"] == count // 2, out
+    assert stats["pcap_log"] == {"written": 8 if recover else 0, "filtered_bpf": 0}, out
+    profile = (out / "profile.txt").read_text()
+    ops = dict(re.findall(r"^(open|close|handles|write|lock|unlock)\s+(\S+)", profile, re.M))
+    locks = count + (1 if recover else 4) if mode == "normal" else 0
+    assert ops == {"open": "1", "close": str(int(recover)), "handles": str(int(recover)),
+                   "write": "8" if recover else "0", "lock": str(locks), "unlock": str(locks)}, (out, ops)
+    names = {Path(row["capture_file"]) for row in rows if row["event_type"] == "alert"}
+    assert len(names) == 1 and len(rows) == count // 2, (out, names)
+    path = names.pop()
+    suffix = ".lz4" if compression == "lz4" else ""
+    prefix = r"trace\.pcap\." + (r"\d+-" if mode == "multi" else "")
+    assert path.parent == files and re.fullmatch(prefix + r"100\.1" + re.escape(suffix), path.name), path
+    if recover:
+        assert list(files.iterdir()) == [path]
+        stored = subprocess.check_output(["lz4", "-dc", path]) if suffix else path.read_bytes()
+        assert records(stored, "<") == records(data, ">"), out
+    else:
+        assert not any(files.iterdir()), out
+
+    engine = list(map(json.loads, (out / "engine.json").read_bytes().splitlines()))
+    errors = [row["engine"] for row in engine if row.get("log_level") == "Error"]
+    if suffix:
+        expected = ["Error opening file for compressed output: Permission denied"]
+        if recover:
+            expected.append("Error opening file for compressed output: No such file or directory")
+    else:
+        expected = [f"Error opening dump file {path}: Permission denied"]
+    assert [err["message"] for err in errors] == expected, (out, errors)
+    assert all(err["module"] == "log-pcap" for err in errors), errors
+    if not recover:
+        workers = {k: v for k, v in stats["threads"].items() if k.startswith("W#")}
+        assert len(workers) == 4
+        owner, = [k for k, v in workers.items() if v["detect"]["alert"] == 4 and v["flow"]["udp"] == 1]
+        assert errors[0]["thread_name"] == owner, (out, errors, owner)
+        return owner
+
+
+def open_errors(reference, rust, root):
+    if os.geteuid() == 0:
+        print("Skipping read-only PCAP directory checks as root")
+        return
+    (root / "denied.rules").write_text('alert udp any any -> any 9000 (dsize:1; sid:1;)\n')
+    for compression in ("none", "lz4"):
+        for mode in ("normal", "multi"):
+            label = f"denied-{mode}-{compression}"
+            for random in (False, True):
+                owners = [failed_open(program, root, f"{label}-{random}-{side}", compression, mode,
+                                      random=random) for side, program in enumerate((reference, rust))]
+                assert random or owners[0] == owners[1], (label, owners)
+        for side, program in enumerate((reference, rust)):
+            failed_open(program, root, f"recover-{compression}-{side}", compression, "normal", recover=True)
+    print("Matched 8 PCAP open errors by worker and 2 directory replay recoveries")
+
+
 def main(reference, native):
     root = Path(tempfile.mkdtemp(prefix="pcap-workers.", dir="target"))
     print(root, flush=True)
@@ -286,6 +408,7 @@ def main(reference, native):
     restarts(native, root, "rust")
     validate(reference, root, "ref")
     validate(native, root, "rust")
+    open_errors(reference, native, root.resolve())
     print("Matched 4 AutoFP PCAP replays on 4 workers, packet bytes, profiles, 3 restarts and 5 option errors")
 
 

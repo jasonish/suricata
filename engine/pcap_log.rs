@@ -80,7 +80,10 @@ impl Worker {
     // Report each owned ring at startup, even on an idle worker. A
     // shared writer has only one ring, owned by the first worker.
     pub(crate) fn initialize(&self, index: Option<usize>) -> Result<()> {
-        let out = lock(&self.writer)?;
+        self.access(|out| Self::report_ring(out, index))
+    }
+
+    fn report_ring(out: &Writer, index: Option<usize>) -> Result<()> {
         if out.max_files == 0 || !out.multi && index.unwrap_or(0) != 0 { return Ok(()) }
         let kept = out.files.len().min(out.max_files - 1);
         let message = format!("Info: log-pcap: Initializing PCAP ring buffer for {}.\n\
@@ -94,7 +97,9 @@ impl Worker {
             skip_packet: false, link: None, history: Default::default() }
     }
 
-    fn access<T>(&self, f: impl FnOnce(&mut Writer) -> io::Result<T>) -> io::Result<T> {
+    // Profile the shared startup lock once per worker and once per
+    // selected packet, independently of link changes and idle queues.
+    fn access<T, E: From<io::Error>>(&self, f: impl FnOnce(&mut Writer) -> Result<T, E>) -> Result<T, E> {
         let start = self.timing.as_ref().map(|_| std::time::Instant::now());
         let mut writer = lock(&self.writer)?;
         if let Some(timing) = &self.timing { timing.lock.add(start.unwrap()); }
@@ -112,7 +117,7 @@ impl Worker {
     // link type halfway through.
     fn batch(&mut self, link: Option<u32>, write: impl FnOnce(&mut Writer) -> io::Result<()>) -> io::Result<()> {
         let link = link.ok_or_else(|| io::Error::other("PCAP batch without a packet"))?;
-        let opened = self.access(|writer| {
+        let opened = self.access(|writer| -> io::Result<_> {
             // Another input can have changed the link since this worker's begin.
             writer.begin(link).map_err(io::Error::other)?;
             write(writer)?;
@@ -274,7 +279,7 @@ impl Logger {
     pub fn begin(&mut self, wire: Wire<'_>) -> Result<()> {
         self.skip_packet = false;
         if self.link != Some(wire.link) {
-            self.worker.access(|out| out.begin(wire.link).map_err(io::Error::other))?;
+            lock(&self.worker.writer)?.begin(wire.link)?;
             self.history = Default::default();
             self.link = Some(wire.link);
         }
@@ -512,6 +517,41 @@ mod tests {
         assert!(first.take().is_none());
         assert_eq!(latest.take().unwrap().bytes, b"headabc");
         assert_eq!(budget.usage().0, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn retry_preserves_the_selected_name_and_a_new_occupant() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("sc-retry-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+        let mut out = Writer::new(dir.join("trace"), false, false, false, 0, 1, None);
+        let mut counts = Stats::default();
+        let first = DateTime::from_timestamp(123, 0).unwrap();
+        let next = DateTime::from_timestamp(124, 0).unwrap();
+        out.begin(1)?;
+        out.write(first, b"missed", &mut counts)?;
+        let selected = dir.join("trace.123");
+        assert_eq!(out.opened.take().as_deref().map(Path::new), Some(selected.as_path()));
+        assert_eq!(counts.pcap_written, 0);
+        assert!(out.files.is_empty());
+
+        // A different writer takes the name before this one can retry.
+        std::fs::create_dir(&dir)?;
+        std::fs::write(&selected, b"existing")?;
+        out.write(next, b"saved", &mut counts)?;
+        out.close()?;
+        let path = dir.join("trace.123.1");
+        assert_eq!(out.opened.as_deref().map(Path::new), Some(path.as_path()));
+        assert_eq!(counts.pcap_written, 1);
+        assert_eq!(out.files.len(), 1);
+        assert_eq!(std::fs::read(&selected)?, b"existing");
+        let data = std::fs::read(&path)?;
+        let mut capture = crate::pcap::Capture::open(data.as_slice())?;
+        assert_eq!(capture.next()?.unwrap(), crate::pcap::Record { time: next, bytes: b"saved", timestamp_carry: false });
+        assert!(capture.next()?.is_none());
+        std::fs::remove_file(path)?;
+        std::fs::remove_file(selected)?;
+        std::fs::remove_dir(dir)?;
         Ok(())
     }
 

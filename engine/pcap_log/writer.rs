@@ -43,6 +43,11 @@ impl Capture {
     }
 }
 
+struct OpenFailure {
+    path: PathBuf,
+    error: io::Error,
+}
+
 pub(super) struct Writer {
     pub(super) basename: PathBuf,
     pub(super) multi: bool,
@@ -56,7 +61,7 @@ pub(super) struct Writer {
     pub(super) compressed: bool,
     pub(super) profile: Option<profile::Profile>,
     pub(super) diagnostics: BTreeMap<String, String>,
-    disabled: bool,
+    retry: Option<OpenFailure>,
     size: usize,
     filter: Option<String>,
     program: Option<pcap::BpfProgram>,
@@ -68,7 +73,7 @@ impl Writer {
                       limit: usize, max_files: usize, filter: Option<String>) -> Self {
         Self { basename, multi, number: 1, micros, limit, max_files, files: VecDeque::new(),
             file: None, opened: None, size: 0, compressed, profile: None, diagnostics: BTreeMap::new(),
-            disabled: false, filter, program: None, link: None }
+            retry: None, filter, program: None, link: None }
     }
 
     pub(super) fn sibling(&self, number: usize) -> Self {
@@ -107,37 +112,60 @@ impl Writer {
         self.basename.with_file_name(file)
     }
 
+    fn create(&mut self, time: DateTime<Utc>) -> io::Result<Option<(File, PathBuf)>> {
+        // Keep the filename selected by the first packet across open
+        // failures. Retry only on a subsequent selected wire packet.
+        let (mut path, error) = match self.retry.take() {
+            Some(previous) => (previous.path, Some(previous.error)),
+            None => {
+                let opening = self.profile.as_ref().map(|_| std::time::Instant::now());
+                let path = self.filename(time);
+                if let Some(profile) = &mut self.profile { profile.open.add(opening); }
+                (path, None)
+            }
+        };
+        // Never truncate an existing capture, including the replay input.
+        let mut base = None;
+        let mut suffix = 0;
+        loop {
+            match File::create_new(&path) {
+                Ok(file) => return Ok(Some((file, path))),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && suffix < MAX_COLLISIONS => {
+                    suffix += 1;
+                    let mut next = base.get_or_insert_with(|| path.clone().into_os_string()).clone();
+                    next.push(format!(".{suffix}"));
+                    path = next.into();
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+                Err(e) => {
+                    // Plain PCAP reports once per failure streak. LZ4
+                    // reports again when the underlying errno changes.
+                    if error.as_ref().is_none_or(|prev|
+                            self.compressed && prev.raw_os_error() != e.raw_os_error()) {
+                        let detail = crate::logging::os_message(&e);
+                        let message = if self.compressed {
+                            format!("Error: log-pcap: Error opening file for compressed output: {detail}")
+                        } else {
+                            format!("Error: log-pcap: Error opening dump file {}: {detail}", path.display())
+                        };
+                        crate::config::diagnostic(&self.diagnostics, &message).map_err(io::Error::other)?;
+                    }
+                    if error.is_none() || suffix != 0 {
+                        self.opened = Some(path.to_string_lossy().into_owned());
+                    }
+                    self.retry = Some(OpenFailure { path, error: e });
+                    return Ok(None)
+                }
+            }
+        }
+    }
+
     fn rotate(&mut self, time: DateTime<Utc>) -> io::Result<()> {
         let rotate = self.file.is_some();
         let start = self.profile.as_ref().map(|_| std::time::Instant::now());
         self.close()?;
-        let opening = self.profile.as_ref().map(|_| std::time::Instant::now());
-        let name = self.filename(time).into_os_string();
-        // Never truncate an existing capture, including the replay input.
-        let mut path = PathBuf::from(&name);
-        let mut suffix = 0;
-        let file = loop {
-            match File::create_new(&path) {
-                Ok(file) => break file,
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && suffix < MAX_COLLISIONS => {
-                    suffix += 1;
-                    let mut next = name.clone();
-                    next.push(format!(".{suffix}"));
-                    path = next.into();
-                }
-                Err(e) if self.compressed => {
-                    // A failed capture logger must not stop inspection.
-                    let detail = crate::logging::os_message(&e);
-                    let message = format!("Error: log-pcap: Error opening file for compressed output: {detail}");
-                    crate::config::diagnostic(&self.diagnostics, &message).map_err(io::Error::other)?;
-                    self.disabled = true;
-                    return Ok(())
-                }
-                Err(e) => return Err(e),
-            }
-        };
-        if let Some(profile) = &mut self.profile { profile.open.add(opening); }
         let handles = self.profile.as_ref().map(|_| std::time::Instant::now());
+        let Some((file, path)) = self.create(time)? else { return Ok(()) };
         let filename = path.to_string_lossy().into_owned();
         let entry = (self.max_files != 0).then(|| ring::Entry::new(path, &file)).transpose()?;
         let mut out = Capture::open(file, self.compressed)?;
@@ -174,7 +202,6 @@ impl Writer {
     pub(super) fn prepare(&mut self, time: DateTime<Utc>, length: usize) -> io::Result<()> {
         // The filename uses the time of the first selected packet, even
         // when the BPF filter excludes it from the file.
-        if self.disabled { return Ok(()) }
         // The reference rotates before filtering and excludes the global
         // header from its byte limit.
         if self.file.is_none() || (self.limit != 0 && self.size != 0 && self.size + 16 + length > self.limit) {
@@ -184,7 +211,7 @@ impl Writer {
     }
 
     pub(super) fn append(&mut self, time: DateTime<Utc>, data: &[u8], counts: &mut Stats) -> io::Result<()> {
-        if self.disabled { return Ok(()) }
+        if self.retry.is_some() { return Ok(()) }
         // The profile includes work handed to the BPF program. The
         // pcap_log counters distinguish actual writes from exclusions.
         let start = self.profile.as_ref().map(|_| std::time::Instant::now());
