@@ -260,6 +260,17 @@
       "links": "89dabd1493f94a7146fda1946bda7c6edd2719616df70134e1673ec37b47347e",
       "order": "972d0c2eeb215f85038cab345dd6d3eaa469d3b3d4b1be5650d2cbe330de2d1d"
     },
+    "smb-frame-eof": {
+      "counts": {
+        "alert": 522,
+        "anomaly": 3,
+        "smb": 60
+      },
+      "events": "6004a410f44c79b23c08763c49ee5fe9f964dcd4c6f4f670ca34b2119b0175b7",
+      "inputs": "3e0b3d95c8417811a38b19ed6b1a05fc214939dbfa373c34ed83b51e6fbe0c5a",
+      "links": "14d0e00ca76130c59212c8642d2ee56098a077f55386662275043e056b2aba07",
+      "order": "23a13e4b3e2e0e1305cd8e5275817c431728ee66e147274a6697090616b48275"
+    },
     "teredo-verdict": {
       "counts": {
         "alert": 7,

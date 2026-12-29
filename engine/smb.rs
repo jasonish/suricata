@@ -1293,6 +1293,12 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
         state.deliver_events(&mut packet)?;
         if let Some(hooks) = &mut state.hooks { hooks.inspect(&mut packet)?; }
         if dir == 0 {
+            // The two EOF deliveries are separate packets. Flush the
+            // request frames before inspecting the response so the
+            // final response alerts precede its transaction log.
+            if let Some(frames) = &mut state.frames {
+                frames.flush(dir, &mut packet, true, state.stopped)?;
+            }
             packet.history = std::mem::take(&mut state.history);
             state.files.finish_writes(&mut packet)?;
             state.history = packet.history;
@@ -1302,8 +1308,6 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
     state.pipes.inspect_responses(flow, None, rules.rules, counts, output)?;
     let mut packet = files::Inspection { history: Default::default(), state_event: None, flow, rules, counts, output, number: None, reverse: false, hooks: None };
     if let Some(frames) = &mut state.frames {
-        frames.flush(0, &mut packet, true, state.stopped)?;
-        packet.output.complete_packet()?;
         frames.flush(1, &mut packet, true, state.stopped)?;
     }
     packet.history = std::mem::take(&mut state.history);

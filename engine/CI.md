@@ -42,12 +42,14 @@ the current job matrix. Check the platform results and limitations in
 
 ## Fixed regression cases
 
-`engine/verify.sh --compare` first replays the twenty-three cases in
+`engine/verify.sh --compare` first replays the 24 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
-and both orders of data and control flow retirement. They need the SV tunnel capture,
-configuration and rules. Run from the repository root.
+and both orders of data and control flow retirement. The SMB case checks
+that frame alerts on the last response precede the transaction log.
+Use the pinned SV checkout for captures, configurations and rules.
+Run from the repository root.
 
 ```sh
 python3 -B engine/check_regressions.py target/debug/suricata

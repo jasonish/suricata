@@ -119,6 +119,17 @@ outputs:
         ftp_handoff(root / "test.pcap", b"RETR", index=index, retry=False)
         yield f"ftp-{label}-first", ["-k", "none", "--no-random"]
 
+    # A response completed on the second timeout packet still has
+    # frame alerts. Keep both the alerts and the transaction in EVE.
+    shutil.copyfile(tests / "smb2-07/20171220_smb_psexec_add_user.pcap", root / "test.pcap")
+    shutil.copyfile(tests / "smb2-07-frames/test.rules", root / "test.rules")
+    config = FRAME_CONFIG.replace("        - frame\n        - dcerpc", "        - smb")
+    (root / "test.yaml").write_text(config)
+    yield "smb-frame-eof", [
+        "-k", "none", "--no-random", "--set", "stream.reassembly.depth=0",
+        "--set", "stream.midstream=true",
+    ]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
