@@ -763,7 +763,7 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         // Port selection allocates TCP DNS state during the handshake.
         // Wait for a valid header or a parsed message before marking
         // detection complete. A partial length prefix is not a match.
-        if packet.proto != Protocol::Tcp || state.detect_only || flow.transactions != 0 ||
+        if packet.proto != Protocol::Tcp || state.detect_only || state.frames[side] != 0 ||
                 flow.streams[side].as_ref().is_some_and(|stream| {
                     let ack = if inline { None } else { flow.progress[1 - side].last_ack() };
                     let available = stream.available(ack);
@@ -1059,10 +1059,17 @@ impl Test {
                     protocols.push(if name == "dns" { Dns } else { Http2 });
                     if !exact { protocols.push(Doh2); }
                 }
-                "doh2" => protocols.push(Doh2),
+                "doh2" => {
+                    protocols.push(Doh2);
+                    if !exact { protocols.extend([HttpAny, Http2, Dns]); }
+                }
+                "dcerpc" => {
+                    protocols.push(Dcerpc);
+                    if !exact { protocols.push(Smb); }
+                }
                 "llmnr" => protocols.push(Llmnr), "mdns" => protocols.push(Mdns),
                 "tls" => protocols.push(Tls), "ssh" => protocols.push(Ssh),
-                "dcerpc" => protocols.push(Dcerpc), "smb" => protocols.push(Smb), "smtp" => protocols.push(Smtp), "imap" => protocols.push(Imap), "pgsql" => protocols.push(Pgsql), "rdp" => protocols.push(Rdp),"rfb" => protocols.push(Rfb), "nfs" => protocols.push(Nfs), "ldap" => protocols.push(Ldap),"enip" => protocols.push(Enip),"modbus" => protocols.push(Modbus),"dnp3" => protocols.push(Dnp3), "template" => protocols.push(Template),
+                "smb" => protocols.push(Smb), "smtp" => protocols.push(Smtp), "imap" => protocols.push(Imap), "pgsql" => protocols.push(Pgsql), "rdp" => protocols.push(Rdp),"rfb" => protocols.push(Rfb), "nfs" => protocols.push(Nfs), "ldap" => protocols.push(Ldap),"enip" => protocols.push(Enip),"modbus" => protocols.push(Modbus),"dnp3" => protocols.push(Dnp3), "template" => protocols.push(Template),
                 "krb5" => protocols.push(Krb), "websocket" => protocols.push(Websocket), "telnet" => protocols.push(Telnet), "pop3" => protocols.push(Pop3), "ike" | "ikev2" => protocols.push(Ike), "quic" => protocols.push(Quic), "ntp" => protocols.push(Ntp), "snmp" => protocols.push(Snmp), "bittorrent-dht" => protocols.push(Dht),
                 "sip" => protocols.push(Sip), "dhcp" => protocols.push(Dhcp),
                 "mqtt" => protocols.push(Mqtt), "tftp" => protocols.push(Tftp),
@@ -1345,6 +1352,19 @@ mod tests {
         assert!(!detection.inspect_datagram(1));
         assert!(detection.failed());
         assert!(detection.done);
+    }
+
+    #[test]
+    fn protocol_families_keep_exact_and_directional_matching_distinct() {
+        for (name, alias) in [("doh2", App::Http2), ("doh2", App::Dns), ("dcerpc", App::Smb)] {
+            let d = Detection { current: alias, sides: [alias, App::Unknown], ..Default::default() };
+            assert!(Test::parse(name, &[]).unwrap().matches(&d, false));
+            assert!(!Test::parse(name, &[]).unwrap().matches(&d, true));
+            assert!(!Test::parse(&format!("{name},exact"), &[]).unwrap().matches(&d, false));
+            assert!(Test::parse(&format!("{name},either"), &[]).unwrap().matches(&d, true));
+        }
+        let d = Detection { current: App::Dcerpc, ..Default::default() };
+        assert!(!Test::parse("smb,final", &[]).unwrap().matches(&d, false));
     }
 
     #[test]

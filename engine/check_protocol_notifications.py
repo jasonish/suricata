@@ -11,11 +11,13 @@ from check_transport_modes import CASES, SV, prepare
 
 
 # Keep both orders of first data after the switch, compressed frames
-# and control messages, plus the fragmented control case in CASES.
-UPGRADES = """\
+# and control messages, plus SMB family rules and a partial TCP reply.
+ADDITIONAL = """\
 websocket tcp websocket/basic_websockets.pcap
 websocket tcp websocket-compressed/example_websocket.pcap
 websocket tcp websocket-ping/input.pcap
+dcerpc tcp smb-named-pipe-ascii/input.pcap
+llmnr tcp llmnr/llmnr-tcp-reassembly/input.pcap
 """
 
 
@@ -56,7 +58,7 @@ def check(reference, native):
     with tempfile.TemporaryDirectory(prefix="probes.") as folder:
         root = Path(folder)
         prepare(root)
-        for line in (CASES + UPGRADES).splitlines():
+        for line in (CASES + ADDITIONAL).splitlines():
             spec = line.split()
             for mode in ("yes", "detection-only"):
                 for inline in (False, True):

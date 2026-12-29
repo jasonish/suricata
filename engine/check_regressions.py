@@ -607,6 +607,20 @@ outputs:
         if app == "websocket":
             yield "notify-websocket-inline", [*options, "--simulate-ips"]
 
+    for name, path, rules in (
+        ("llmnr-tcp", "llmnr/llmnr-tcp-reassembly/input.pcap", notifications("llmnr", "tcp")),
+        ("smb", "smb-named-pipe-ascii/input.pcap", notifications("dcerpc", "tcp") +
+         'alert tcp any any -> any any (app-layer-protocol:dcerpc,exact; sid:21;)\n'),
+        ("dns", "dns/dns-udp-double-request-response/dns-udp-double-request-response.pcap",
+         'alert udp any any -> any any (app-layer-protocol:doh2; sid:22;)\n'
+         'alert udp any any -> any any (app-layer-protocol:doh2,exact; sid:23;)\n'),
+    ):
+        shutil.copyfile(tests / path, root / "test.pcap")
+        (root / "test.rules").write_text(rules)
+        options = ["-k", "none", "--no-random", "--init-errors-fatal"]
+        yield f"notify-family-{name}", options
+        yield f"notify-family-{name}-inline", [*options, "--simulate-ips"]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

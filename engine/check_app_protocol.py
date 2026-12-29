@@ -32,6 +32,9 @@ def declarations():
     for a, b in product(("http", "tls", "!http", "unknown", "!smtp", "!tls", "!dns,exact"),
                         ("http", "tls", "smtp", "!http", "!smtp")):
         yield signature("tcp", f"app-layer-protocol:{a};app-layer-protocol:{b};")
+    for first, second in (("dcerpc", "smb"), ("doh2", "dns"), ("doh2", "http2"), ("doh2", "http")):
+        for left, right in product(("", ",exact"), repeat=2):
+            yield signature("tcp", f"app-layer-protocol:!{first}{left};app-layer-protocol:!{second}{right};")
     for buf in ("tls.sni;", "http.uri;", "http.host;", "dns.query;", "file.data;", ""):
         for field in FIELDS + ("dns", "tls"):
             content = buf + 'content:"example.com";'
@@ -56,6 +59,22 @@ def web(path, packets=None):
 def batches(root):
     http = root / "web.pcap"
     web(http)
+    # A family can match more than one protocol, but the equivalence
+    # is directional and exact disables expansion. Cover the prefilter
+    # as well as the normally scheduled notification.
+    for proto, capture, names in [
+            ("tcp", "smb-named-pipe-ascii/input.pcap", ("dcerpc", "smb")),
+            ("tcp", "dcerpc/dcerpc-dce-iface-02/input.pcap", ("dcerpc", "smb")),
+            ("udp", "dns/dns-udp-double-request-response/dns-udp-double-request-response.pcap",
+             ("dns", "doh2", "http2")),
+            ("tcp", "http2-authority-mismatch/authority_and_host_2.pcap", ("dns", "doh2", "http2"))]:
+        fields = [neg + name + suffix for name, neg, suffix in
+                  product(names, ("", "!"), ("", ",exact", ",final", ",either"))]
+        rules = "".join(signature(proto, f"app-layer-protocol:{field};", i)
+                        for i, field in enumerate(fields, 1))
+        rules += "".join(signature(proto, f"app-layer-protocol:{name}; prefilter;", i)
+                         for i, name in enumerate(names, 101))
+        yield SV / capture, names, rules
     for proto, capture, buffers in [
             ("tcp", http, ['http.host;content:"example";', 'http.uri;content:"hello";', 'file.data;content:"hello";',
                            'content:"GET";', '']),
