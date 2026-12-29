@@ -6,6 +6,7 @@ import tempfile
 
 from check_message_hooks import STATES, check_declarations, check_profiles, compare_logs, debug_config, policy, profiles
 from check_shipped_rules import TESTS
+from check_smtp_windows import captures as smtp_captures
 from check_transport_modes import prepare
 
 
@@ -415,6 +416,30 @@ def starttls_policies(programs, root, samples, extra=()):
     directory = root / "starttls"
     directory.mkdir()
     check_profiles(programs, directory, cases(), "StartTLS", options=(*extra, *options))
+
+
+def smtp_decisions(captures):
+    # Keep the long gap in smtp-errors independent of the manager clock.
+    settings = """
+firewall:
+  policies:
+    app:
+      default-policy: ["accept:hook"]
+flow-timeouts:
+  tcp: {new: 1261440000, established: 1261440000, closed: 1261440000}
+"""
+    for capture in captures:
+        for phase in ("request_started", "response_started"):
+            rules = ("accept:hook ip:all any any -> any any (sid:100;)\n"
+                     f"drop:flow smtp:{phase} any any -> any any (alert; sid:101;)\n")
+            yield capture, (rules, settings)
+
+
+def smtp_flow_policies(programs, root):
+    directory = root / "smtp-flow"
+    directory.mkdir()
+    check_profiles(programs, directory, smtp_decisions(smtp_captures()), "smtp flow",
+                   options=("--set", "app-layer.protocols.smtp.enabled=yes"))
 
 
 def smtp(programs, root):
@@ -857,6 +882,7 @@ def check(programs):
     ftp(programs, root)
     parser_errors(programs, root)
     smtp(programs, root)
+    smtp_flow_policies(programs, root)
     imap(programs, root)
     starttls(programs, root)
     tls(programs, root)

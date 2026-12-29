@@ -31,7 +31,7 @@ from check_protocol_packets import PREDICATES, configuration as packet_config
 from check_reassembly import setup
 from check_smtp_windows import config as smtp_config
 from check_tcp_pickup import protocol_rules
-from check_transaction_hooks import tls_streams
+from check_transaction_hooks import smtp_decisions, tls_streams
 from check_workers import fixture as worker_capture
 
 
@@ -836,6 +836,23 @@ firewall:
                 "--no-random", "--init-errors-fatal", "-k", "none", "--simulate-ips",
                 "--firewall-rules-exclusive", "test.rules", "--set", "app-layer.protocols.smtp.enabled=yes",
             ]
+
+    # A packet that ends inspection can still have a protocol anomaly.
+    # In firewall mode the IPS accept counter includes normalized packets.
+    samples = (tests / "smtp-errors/smtperr.pcap", tests / "smtp-bug-5989/input.pcap")
+    for capture, (rules, settings) in smtp_decisions(samples):
+        shutil.copyfile(capture, root / "test.pcap")
+        (root / "test.yaml").write_text(debug_config() + settings)
+        (root / "test.rules").write_text(rules)
+        phase = "request" if "smtp:request_started" in rules else "response"
+        yield f"{capture.parent.name}-{phase}-policy", [
+            "--no-random", "--init-errors-fatal", "-k", "none", "--simulate-ips",
+            "--firewall-rules-exclusive", "test.rules", "--set", "app-layer.protocols.smtp.enabled=yes",
+        ]
+    shutil.copyfile(tests / "smtp-bug-5989/input.pcap", root / "test.pcap")
+    (root / "test.rules").write_text("")
+    (root / "test.yaml").write_text(debug_config())
+    yield "smtp-ips-normalization", ["-k", "none", "--no-random", "--simulate-ips"]
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

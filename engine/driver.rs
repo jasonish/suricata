@@ -1768,6 +1768,65 @@ fn flow_drop(output: &mut impl Sink, flow: &mut Flow, packet: &Packet, reverse: 
 // A filter can finish inspection before the regular alert queue is
 // visited. Supply the debug logger with the same wire image and final
 // flow state it would receive at normal packet completion.
+// Packet anomalies belong to the packet that raised them, including
+// when a firewall policy stops inspection before the normal log pass.
+fn log_protocol_events(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
+                       number: u64, ignore_app_errors: bool, output: &mut impl Sink) -> io::Result<()> {
+    if flow.detection.has_events() {
+        use crate::app_proto::Event;
+        if flow.detection.failed() && flow.detection.has_event(Event::WrongDirection) {
+            output.anomaly(flow, Some(number), reverse, "unknown",
+                "APPLAYER_WRONG_DIRECTION_FIRST_DATA", 0)?;
+        }
+        if replay.firewall && flow.detection.upgrading() && flow.detection.started_as_smtp() &&
+                flow.detection.has_event(Event::OneDirection) {
+            output.packet_anomaly(flow, number, reverse, "smtp",
+                "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
+        }
+        if flow.tls.is_some() && flow.detection.has_event(Event::OneDirection) {
+            output.packet_anomaly(flow, number, reverse, "tls",
+                "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
+        }
+        // A passive FIN can drive both directions of a
+        // pending upgrade. Each delivery logs its own pair
+        // of anomalies. Packet rules still run only once.
+        let both = !replay.inline && flow.detection.started_as_ftp() && packet.header[13] & 1 != 0 &&
+            flow.session.change_at.is_some_and(|at| (0..2).all(|i|
+                flow.progress[i].detection_bytes(&flow.progress[1 - i], false) > at[i]));
+        let events = [
+            (Event::Mismatch, "APPLAYER_MISMATCH_PROTOCOL_BOTH_DIRECTIONS"),
+            (Event::Unexpected, "APPLAYER_UNEXPECTED_PROTOCOL"),
+            (Event::NoTls, "APPLAYER_NO_TLS_AFTER_STARTTLS"),
+        ];
+        for (event, name) in std::iter::repeat_n(events, if both { 2 } else { 1 }).flatten() {
+            if flow.detection.has_event(event) {
+                if event == Event::Mismatch && flow.tls.as_ref().is_some_and(|s| s.smtp_reply) {
+                    continue
+                }
+                if flow.detection.started_as_ftp() && matches!(event, Event::Unexpected | Event::NoTls) &&
+                        flow.tcp_state == "closed" {
+                    output.anomaly(flow, Some(number), reverse, "unknown", name, 0)?;
+                } else {
+                    let app = if flow.detection.started_as_ftp() && flow.detection.upgrading() {
+                        "ftp"
+                    } else { flow.detection.name().unwrap_or("failed") };
+                    output.packet_anomaly(flow, number, reverse, app, name)?;
+                }
+                if event == Event::Mismatch && flow.dcerpc.is_some() {
+                    if ignore_app_errors { flow.app_error = Some(ParserPolicy::Ignore); }
+                    crate::dcerpc::mismatch(flow, number, output)?;
+                }
+            }
+        }
+    }
+    if flow.detection.has_event(crate::app_proto::Event::Unexpected) {
+        if let Some(id) = flow.detection.failed_change {
+            output.anomaly(flow, Some(number), reverse, "http", "FAILED_PROTOCOL_CHANGE", id)?;
+        }
+    }
+    Ok(())
+}
+
 fn finish_filtered_alerts(output: &mut impl Sink, packet: &Packet, wire: crate::decoder_events::Wire,
                           flow: &Flow, reverse: bool) -> io::Result<()> {
     if output.alert_debug() {
@@ -1999,7 +2058,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         // Commit before polling control, including early exits from decoding.
         // All packets nested in a frame contribute to the same verdict.
         if !blocked_frame && replacement.is_some() {
-            counts.replaced += 1;
+            // In firewall mode an accepted packet counts as an IPS
+            // accept even if TCP normalization changed its bytes.
+            if !replay.firewall { counts.replaced += 1; }
             #[cfg(test)]
             if let Some(data) = &replacement { output.replacement(data); }
         }
@@ -4302,6 +4363,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 http.blocked_uploads(&mut alerts, flow.http_limits[0]);
                             }
                         }
+                        log_protocol_events(flow, &packet, *reverse, &replay, counts.packets, ignore_app_errors, output)?;
                         alerts.emit_app_logs(flow, rules, output, &mut counts)?;
                         trace_drop(output, flow, &captured, counts.packets, *reverse, stream_events,
                             flow.firewall.hook_drop_reason)?;
@@ -4854,58 +4916,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::stream::trace::prune(flow, usize::from(*reverse));
                     }
                 }
-                if flow.detection.has_events() {
-                    use crate::app_proto::Event;
-                    if flow.detection.failed() && flow.detection.has_event(Event::WrongDirection) {
-                        output.anomaly(flow, Some(counts.packets), *reverse, "unknown",
-                            "APPLAYER_WRONG_DIRECTION_FIRST_DATA", 0)?;
-                    }
-                    if firewall.is_some() && flow.detection.upgrading() && flow.detection.started_as_smtp() &&
-                            flow.detection.has_event(Event::OneDirection) {
-                        output.packet_anomaly(flow, counts.packets, *reverse, "smtp",
-                            "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
-                    }
-                    if flow.tls.is_some() && flow.detection.has_event(Event::OneDirection) {
-                        output.packet_anomaly(flow, counts.packets, *reverse, "tls",
-                            "APPLAYER_DETECT_PROTOCOL_ONLY_ONE_DIRECTION")?;
-                    }
-                    // A passive FIN can drive both directions of a
-                    // pending upgrade. Each delivery logs its own pair
-                    // of anomalies. Packet rules still run only once.
-                    let both = !inline && flow.detection.started_as_ftp() && packet.header[13] & 1 != 0 &&
-                        flow.session.change_at.is_some_and(|at| (0..2).all(|i|
-                            flow.progress[i].detection_bytes(&flow.progress[1 - i], false) > at[i]));
-                    let events = [
-                        (Event::Mismatch, "APPLAYER_MISMATCH_PROTOCOL_BOTH_DIRECTIONS"),
-                        (Event::Unexpected, "APPLAYER_UNEXPECTED_PROTOCOL"),
-                        (Event::NoTls, "APPLAYER_NO_TLS_AFTER_STARTTLS"),
-                    ];
-                    for (event, name) in std::iter::repeat_n(events, if both { 2 } else { 1 }).flatten() {
-                        if flow.detection.has_event(event) {
-                            if event == Event::Mismatch && flow.tls.as_ref().is_some_and(|s| s.smtp_reply) {
-                                continue
-                            }
-                            if flow.detection.started_as_ftp() && matches!(event, Event::Unexpected | Event::NoTls) &&
-                                    flow.tcp_state == "closed" {
-                                output.anomaly(flow, Some(counts.packets), *reverse, "unknown", name, 0)?;
-                            } else {
-                                let app = if flow.detection.started_as_ftp() && flow.detection.upgrading() {
-                                    "ftp"
-                                } else { flow.detection.name().unwrap_or("failed") };
-                                output.packet_anomaly(flow, counts.packets, *reverse, app, name)?;
-                            }
-                            if event == Event::Mismatch && flow.dcerpc.is_some() {
-                                if ignore_app_errors { flow.app_error = Some(ParserPolicy::Ignore); }
-                                crate::dcerpc::mismatch(flow, counts.packets, output)?;
-                            }
-                        }
-                    }
-                }
-                if flow.detection.has_event(crate::app_proto::Event::Unexpected) {
-                    if let Some(id) = flow.detection.failed_change {
-                        output.anomaly(flow, Some(counts.packets), *reverse, "http", "FAILED_PROTOCOL_CHANGE", id)?;
-                    }
-                }
+                log_protocol_events(flow, &packet, *reverse, &replay, counts.packets, ignore_app_errors, output)?;
                 // DNS and datagram events have already been delivered. The
                 // remaining deferred loggers all belong to TCP streams.
                 if flow.proto == Protocol::Tcp {
