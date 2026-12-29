@@ -6576,3 +6576,32 @@ tcp_pickup,stream_logging}.log.
   test lines across 466 inputs. All 2,834 C registrations and 142 moved
   Rust tests are accounted for. Sphinx man and HTML builds with warnings
   fatal passed all 400 keyword links (target/doc3233.log).
+
+### Application rule context and midstream drops · 2026-12-28
+
+- Reference 1699232e2e, SV 4419875ec, Linux x86-64 release build without
+  sanitizers. The v3226 clone of 9ae14a9a71 completed the paired SV
+  cases but missed two stream error verdicts in the later exception
+  check. Twelve repetitions on each build confirmed a regression from
+  8cf7ef2f80. An explicit midstream pass-packet value without fatal
+  initialization errors suppresses the header rule and leaves packets 7
+  and 8 dropped. After 395637a9dd, 777 policy replays and 153 rejected
+  configurations agreed, as did 157 startup reports and 272 TCP pickup
+  comparisons. See target/{paired3226,ex3255-*,tr3254-*}.log.
+- 46fe746911 and dc45e4714f. The paired buffer test matched 698
+  declarations and 11,524 ordered alerts in 230 replays. The WebSocket
+  upgrade produced a synthetic flush with the expected protocol. With
+  its parser disabled the alert remained on packet 6. The application
+  and stream action groups matched 2,310 and 4,620 pairs, and 2,112
+  shutdown cases agreed on 1,032,768 counters. The transaction log
+  check matched all 3,266 pairs again. See target/{ctx3251,ex3254}-*.log.
+  The root unit run passed 5,231 tests and strict Clippy passed.
+- 734b3be004. Before final cleanup, alternating optimized v3229 and
+  v3239 binaries on CPU 3 produced the same 30,000 alerts for 30,000
+  single-packet IPv4 UDP flows. In 13 runs per binary, median wall time
+  changed from 252.66 to 248.10 ms and peak RSS from 34,004 to 33,048
+  KiB. For 160,000 packets across 10,000 reused flows, eight samples
+  after warmup measured 277.98 to 280.37 ms with one rule and 276.45
+  to 277.48 ms with 1,024. These compare two Rust revisions only.
+  See target/onepass3242.json and target/time3239.log. Exclude the last
+  inline timing series, which overlapped another run on the same CPU.

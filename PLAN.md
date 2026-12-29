@@ -250,6 +250,21 @@ See `target/paired3037.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-28 · Application rule context and midstream drops
+
+- 734b3be004 defers indexing a new IPv4 UDP tuple until inspection.
+  Single-use flows used less memory in a local comparison. Repeated
+  traffic was slightly slower. See engine/ACCEPTANCE.md for the samples.
+- 46fe746911 and dc45e4714f preserve the WebSocket handoff and keep
+  application conditions in the transaction inspector for flow state,
+  only_stream and stream_size. The paired buffer check now covers 698
+  declarations and 11,524 ordered alerts, including disabled upgrades.
+- The v3226 comparison stopped in check_exceptions.py after both SV
+  runs passed. 395637a9dd restores drops on invalid FIN and RST with
+  pass-packet. The expanded exception and pickup comparisons passed.
+  A new full run is required. Track mixed raw and application matches
+  separately from these results.
+
 ### 2026-12-28 · Packet logging, integration examples and clean source audit
 
 - 8cf7ef2f80 and 296b8f96d9 correct first-packet direction, inspection on
