@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Both builds passed 3,073 paired SV cases at 3bc7615efd. The d105c5e1e3 distribution passed 5,244 tests and 3,375 stock SV cases with 96 skips. Of 167 strict event differences, 57 remained after projection and 16 matched a repeated C outcome. The systemd swap, AF_XDP and NFQUEUE delivery passed in isolated guests at 256c59dbf0. All 29 fixed cases matched at 6f00e79ca4. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for outstanding gaps. |
+| Last result | Both builds passed 3,073 paired SV cases at d218cb41ef. The 582727c8be distribution passed 5,246 tests and 3,375 stock SV cases with 96 skips. Of 169 strict event differences, 57 remained after projection and 17 matched a repeated C outcome. The systemd swap, AF_XDP and NFQUEUE delivery passed in isolated guests at 256c59dbf0. All 36 fixed cases matched at 582727c8be. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for outstanding gaps. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,17 @@ complete comparison used `~/scratch/p3255.rZmZPs/s/r/target/compare.lhnllsN0/`.
 See `target/paired3255.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · Preserve parser actions and check EVE event ownership
+
+- 52ec6ceaf0 fixes FTP transaction budgets. ba185d0b35 preserves the
+  DCE/RPC mismatch policy, the TLS action at EOF and TCP closure
+  following an application verdict. All 36 fixed outcomes matched
+  at 582727c8be, six fixes from 6f00e79ca4 with no losses.
+- d4957b2bef checks the relationship of CONNECT events to the owning
+  flow clock and NFS reassembly indices to capture timestamps. Keep
+  the strict survey unchanged. See engine/ACCEPTANCE.md for the v3531
+  and v3545 surveys and the d218cb41ef full paired run.
 
 ### 2026-12-29 · Distinguish previous matches and defer FTP and SMB delivery
 

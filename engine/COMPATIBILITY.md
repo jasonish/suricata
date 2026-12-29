@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `d105c5e1e3` (v3523) builds without the retired C engine,
+The clean distribution at `582727c8be` (v3545) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,244 tests ran, including
-4,458 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,246 tests ran, including
+4,460 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 189,746 Rust lines, 241 C and header lines and
+The source audit counted 189,842 Rust lines, 241 C and header lines and
 57 C test lines, or 99.84% Rust. This count excludes dependencies.
-See `target/clean3523.log`, `target/release3523.log` and `target/embed3523.log`
+See `target/clean3545.log`, `target/release3545.log` and `target/embed3545.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -81,8 +81,8 @@ done
 
 ## Results and comparison rules
 
-- `target/paired3479.log` (`3bc7615efd`) and `target/paired3380.log`
-  (`9e0c803eec`) passed 3,073 paired SV cases on each engine, including the 11 separate offline LIBNET checks. CLI
+- `target/paired3484.log` (`d218cb41ef`) and `target/paired3479.log`
+  (`3bc7615efd`) passed 3,073 paired SV cases on each engine, including the 11 separate offline LIBNET checks. CLI
   checks inventoried 83 option forms and compared 789 option, prefix,
   repetition and early-report cases. They also checked broken pipes,
   conflicting options, configuration loading, ordered reports and invalid
@@ -108,6 +108,9 @@ done
   empty attempts and both orders of flow retirement. The SMB test at
   `dd21a486a9` preserves final frame alert order. Five more cover FTP
   stream delivery and parser selection. All 29 matched at `6f00e79ca4`.
+  At `582727c8be` all 36 matched. The new cases cover FTP inspection
+  budgets and DCE/RPC and TLS error policy. Six differed at
+  `6f00e79ca4` and none of the earlier matches were lost.
   Keep these results separate from newly added tests and from the
   variable stock survey.
   A reference PCAP run reused a timestamp while
@@ -124,35 +127,35 @@ done
   anomaly settings and DNS and DoH2 directions, answer formats and
   question filters, including suppressed output and invalid values.
 - The reference `target/survey.rtvrs3j9` passed 3,386 and skipped 85.
-  Rust `survey.16_bahmk` (`d105c5e1e3`, v3523) passed 3,375 and skipped 96.
+  Rust `survey.x4zl_wg3` (`582727c8be`, v3545) passed 3,375 and skipped 96.
   Neither had failures among 3,471 tests. The 11 extra skips follow
   the LIBNET feature probe. Keep the survey output for per-test reasons.
 - `audit_records.py` compares parsed events, generated ID ownership,
   parent links, event multiplicity and emitter order per flow. It ignores
   JSON key order and interleaving of unrelated flows. Across 3,375 common
-  cases, 1,263,910 reference and 1,263,908 Rust records produced 167
+  cases, 1,263,910 reference and 1,263,907 Rust records produced 169
   strict flags. `audit_variation.py` retains those flags. Its separate
   projection accounts for generated paths, unordered IKE payload names,
   selected engine diagnostics, verified build stamps and synthetic clocks.
-  Of the 57 remaining cases, 29 had flow retirement reason differences
-  and five had HTTP timestamp differences. See `target/varstock3523.json`.
-  In `target/pooled3523.json`, 16 cases matched the complete projected
+  Of the 57 remaining cases, 33 had flow retirement reason differences
+  and five had HTTP timestamp differences. See `target/varstock3545.json`.
+  In `target/pooled3545.json`, 17 cases matched the complete projected
   record set and application counters of at least one additional C
-  replay. The other 41 remain open at that revision, including 17
-  with field distributions absent from all sampled C outcomes. There
-  were two to fourteen C repeats per case. The SMB order fix above
-  postdates this survey. See [the comparison procedure](CI.md).
-- `target/statsstock3523.json` compares 2,400 final statistics trees.
-  There were 2,241 differing pairs across 34 fields, including reload
+  replay. The other 40 remain open, including 26 with field distributions
+  absent from all sampled C outcomes. There were four to eighteen C
+  repeats per case. Keep the [worker clock and NFS comparisons](CI.md#worker-clocks-and-reassembly)
+  separate from those strict and projected counts.
+- `target/statsstock3545.json` compares 2,400 final statistics trees.
+  There were 2,240 differing pairs across 34 fields, including reload
   times, scheduling and allocation counters. The application audit in
-  `target/auditstock3523.json` flagged six of 2,399 logs on one SIP
+  `target/auditstock3545.json` flagged five of 2,399 logs on one SIP
   capture. Empty FTP data flows can be counted or omitted depending
-  on when the control flow retires. All six counter results recurred
-  in C repeats. Five cases differed in delivery, including a file
+  on when the control flow retires. All five counter results recurred
+  in C repeats. Three cases differed in delivery, including a file
   metadata difference in `subslice-01`.
-- In `target/changes3523.json`, five previously differing cases matched
+- In `target/changes3545.json`, three previously differing cases matched
   the fixed C run and two previously matching cases differed. Another
-  34 changed without matching in either Rust run. Inspect these for
+  38 changed without matching in either Rust run. Inspect these for
   individual gains and losses. Keep all pass, skip and fail results
   separate from event differences.
 

@@ -7266,3 +7266,75 @@ ordered alerts.
   and 2,990 records. All 29 fixed cases matched in target/rg23check3531.log.
   Three of the five new fixtures differed at dd21a486a9. Rust tests,
   Clippy with warnings denied and 139 Python tests passed.
+
+### Preserve parser actions and check EVE event ownership · 2026-12-29
+
+- The full comparison at d218cb41ef, v3484, finished without retry.
+  Both binaries passed 3,073 SV cases with all 18 fixed replays,
+  2,208 counter comparisons and the checks in target/paired3484.log.
+  This predates the separate queued live expiry fix in 256c59dbf0.
+- The clean 6f00e79ca4 build, v3531, passed 5,244 tests, release and
+  embedding checks. The stock survey.i93f5753 passed 3,375 and skipped
+  96. There were 167 strict and 58 projected differences. Of the
+  latter 19 recurred in C and 21 had at least one field distribution
+  absent from the sampled C runs. Relative to v3523 four full matches
+  were gained and five lost. Three losses matched additional C runs.
+  See target/changes3531.json and target/pooled3531.json.
+- e1a1d9f478 registers DHT parser errors under bittorrent_dht. At
+  52ec6ceaf0, 368 FTP limit replays compared 2,010 EVE records and
+  counters, including a zero budget, a retained reply, packet and
+  flow policies, and logging on and off. Both engines passed 189
+  additional focused SV cases with 14 skips. See target/ftp3542-*.log
+  and target/auditftpplus3542.json.
+- ba185d0b35 preserves the reject policy when a DCE/RPC responder is
+  HTTP and reports one protocol mismatch. A first TLS error at EOF
+  sets the flow action without a new wire verdict or bypass. TCP
+  acknowledges later data after pass-flow and passive drop-flow.
+  The expanded checks matched 1,377 policy replays, 205 startup
+  rejections, 18 reassembly policies, 4,620 stream action comparisons
+  and 2,112 application shutdown comparisons. The 18 direct mixed TLS
+  and QUIC policies matched on 20,983 records. Long timeouts retain
+  633 connections through shutdown for each run, avoiding the separate
+  C recycled policy issue. Keep that issue visible at normal timeouts.
+  Logs are in target/passive3545-*.log.
+- 582727c8be retains 29 unchanged reference outcomes and adds seven
+  after three identical C runs each. Relative to 6f00e79ca4 there
+  were six fixes and 30 unchanged matches. Relative to 52ec6ceaf0,
+  four fixes and 32 unchanged matches. See target/rg23check3545.log
+  and target/gate3545-3542.log.
+- The clean source at 582727c8be, v3545, passed all 5,246 tests
+  including 4,460 engine tests. The audit counted 469 local inputs
+  and 189,842 Rust lines, 241 C and header lines and 57 C test lines.
+  The release, C and C++ clients, plugins, failed startup cleanup
+  and tenant rollback passed. See target/{clean,release,embed}3545.log.
+  Stock survey.x4zl_wg3 passed 3,375, skipped 96 and had no failures.
+  See the compatibility report for counters and comparison rules.
+- Relative to v3531, 3,315 projected record sets and application
+  counter trees matched in both builds. Another 17 kept the same
+  difference and 38 changed without a full match. Three matches
+  were gained and two lost. The passive FTP child order loss matched
+  an independent C run. The NFS zero-count boundary differed in one
+  flow retirement reason. In the changed group three application
+  counter matches were lost and two gained. All five were empty
+  FTP connections in a shared SIP capture. All five counter trees
+  recurred in independent C runs. See target/changes3545.json and
+  target/pooled3545.json. The 57 focused cases also passed both
+  builds in single-worker mode. This does not assert record equality.
+- d4957b2bef checks which CONNECT clock belongs to which flow.
+  In bug-2482-01, linktype_name, threshold-rule-flow-backoff and
+  datasets-lua-02 one of 123 HTTP transactions per capture shared
+  the retirement timestamp of its own HTTP flow in all 72 sampled
+  runs. The paired check requires this relationship with one, two,
+  four and eight workers and exact clocks on the other 122 events.
+  The 12 existing proxy profiles matched 186,684 alerts, 34,558
+  guessed transactions and 3,180 flows.
+- For nfs2-ooo-read-queue the stock C reference and 16 repeats
+  attached packet counts to 369 to 380 of 510 reassembly anomalies.
+  None pointed to a matching packet timestamp. PacketDefragPktSetup
+  sets the child clock from the parent without assigning its PCAP
+  number. Rust omits the count. Single-worker replay matched all
+  512 records. AutoFP retains the strict difference and checks each
+  C count against the actual capture before excluding an unrelated
+  index in the focused comparison. The clock and NFS checks ran
+  ten more times without failure. See target/clocks3545-*.log.
+  No stock survey or fixed comparison drops these fields.
