@@ -396,6 +396,18 @@ impl Transaction {
         true
     }
 
+    fn reject_read_size(&mut self, last_id: &mut u64) {
+        // A READ can still be waiting for a transaction ID at the
+        // first reply. A rejected response must be logged even when
+        // no file data was accepted.
+        if self.id == 0 {
+            *last_id += 1;
+            self.id = *last_id;
+        }
+        self.truncated |= self.has_file();
+        self.reject("read_response_too_large");
+    }
+
     fn reject(&mut self, error: &'static str) {
         self.error = Some(error);
         self.done = true;
@@ -975,7 +987,7 @@ impl State {
                         return true
                     }
                     if r.count > settings.read {
-                        tx.reject("read_response_too_large");
+                        tx.reject_read_size(&mut self.id);
                         return true
                     }
                     if tx.late_read(reply.hdr.xid, r.eof) { return true }
@@ -1054,7 +1066,7 @@ impl State {
                         return true
                     }
                     if r.count > settings.read {
-                        tx.reject("read_response_too_large");
+                        tx.reject_read_size(&mut self.id);
                         return true
                     }
                     let eof = if tx.version == 2 {
@@ -2330,6 +2342,29 @@ mod tests {
         assert_eq!(state.interrupt_record(1, &bytes, settings), 0);
         state.skip[1] = 45;
         assert_eq!(state.interrupt_record(1, &[], settings), 45);
+    }
+
+    #[test]
+    fn rejected_v2_read_reserves_a_transaction_but_no_file() {
+        let mut settings = Settings::load(&BTreeMap::new()).unwrap().unwrap();
+        settings.read = 1;
+        let mut state = State::default();
+        let request = record(&[1, 0, 2, 100003, 2, 6, 0, 0, 0, 0,
+            1, 2, 3, 4, 5, 6, 7, 8, 0, 3, 3]);
+        assert_eq!(state.feed(0, &request, settings), request.len());
+        assert_eq!(state.id, 0);
+        // Accepted RPC prefix, NFS status, 68 bytes of attributes,
+        // three bytes of file data and one byte of XDR padding.
+        let mut reply = vec![1, 1, 0, 0, 0, 0, 0];
+        reply.extend([0; 17]);
+        reply.extend([3, 0x61626300]);
+        let response = record(&reply);
+        assert_eq!(state.feed(1, &response, settings), response.len());
+        let tx = &state.pending[0];
+        assert_eq!((state.id, tx.id), (1, 1));
+        assert_eq!(tx.error, Some("read_response_too_large"));
+        assert!(tx.replied && tx.done && tx.last && !tx.has_file());
+        assert_eq!(tx.metadata()["read"]["last_xid"], 0);
     }
 
     #[test]

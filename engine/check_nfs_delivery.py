@@ -91,7 +91,7 @@ def limits(programs, root):
     cases = [[], invalid, ["max-names=1"], ["max-names=2"], ["max-names=3"], ["max-names=4"],
              ["max-requests=1"], ["max-tx=1"], ["max-tx=1", "udp.enabled=no"],
              ["max-names=1", "tcp.enabled=no"], ["max-requests=1", "tcp.enabled=no"],
-             ["max-requests=0"], ["max-write-size=1"], ["max-metadata-size=5"]]
+             ["max-requests=0"], ["max-read-size=1"], ["max-write-size=1"], ["max-metadata-size=5"]]
     replays = [(capture, opts) for capture in captures for opts in cases]
     check_limits(programs, root, "nfs", "nfs,files", startup, replays)
     # The first capture includes a failed LOOKUP with an empty handle.
