@@ -4108,6 +4108,11 @@ impl Rule {
             })
     }
 
+    pub(crate) fn guess_pgsql_transaction(&self) -> bool {
+        self.pgsql_payload() && !self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::PgsqlQuery, .. }) | Condition::PgsqlEvent(_)))
+    }
+
     pub fn pgsql_payload(&self) -> bool {
         self.conditions.iter().any(|c| matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))
     }

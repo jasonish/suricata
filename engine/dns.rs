@@ -360,14 +360,18 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
             }
             if flow.bypassed { break }
         }
-        // Inline raw inspection scans the latest TCP chunk again
-        // as each new PDU arrives. Frame rules see just the PDU.
+        // DNS frames start at the message, but the TCP stream includes
+        // the length prefix. Inline inspection also retains earlier PDUs
+        // within the raw window.
         let history = &mut state.history[dir];
-        if inline && packet.proto == Protocol::Tcp && requirements.history {
+        if packet.proto == Protocol::Tcp && requirements.history {
+            if !inline { history.clear(); }
             history.extend_from_slice(&(message.bytes.len() as u16).to_be_bytes());
             history.extend_from_slice(&message.bytes);
-            let discard = history.len().saturating_sub(chunk[dir].clamp(1, 256 * 1024));
-            history.drain(..discard);
+            if inline {
+                let discard = history.len().saturating_sub(chunk[dir].clamp(1, 256 * 1024));
+                history.drain(..discard);
+            }
         }
         let bits = crate::hooks::Bits::default();
         for (rank, rule) in selected.dns(message, history, &mut candidates) {

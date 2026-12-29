@@ -2186,7 +2186,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let mut event = self.application_event(flow, "pgsql", number, rule, reverse);
         self.community(&mut event, flow);
         if flow.pgsql_tls { event["pkt_src"] = json!("stream (detect/log)"); }
-        let guessed = rule.is_some_and(crate::rules::Rule::pgsql_payload);
+        let guessed = rule.is_some_and(crate::rules::Rule::guess_pgsql_transaction);
         if !self.metadata { event.as_object_mut().unwrap().remove("flow"); }
         let associated = !guessed || (self.guess_tx && tx.has_direction(reverse));
         if rule.is_some() {
