@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `6c23c18672` (v3867) builds without the retired C engine,
+The clean distribution at `cde4a10a23` (v3892) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,323 tests ran, including
-4,529 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,329 tests ran, including
+4,535 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 195,667 Rust lines, 241 C and header lines and
+The source audit counted 196,048 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3867.log`, `target/release3867.log` and `target/embed3867.log`
+See `target/clean3892.log`, `target/release3892.log` and `target/embed3892.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -269,6 +269,7 @@ done
 | a494fc00ef | v3818 | 1,263,911 | 165 | 58 | 20 | 38 |
 | 6348c1fc1d | v3837 | 1,263,912 | 160 | 57 | 18 | 39 |
 | 6c23c18672 | v3867 | 1,263,911 | 164 | 58 | 21 | 37 |
+| cde4a10a23 | v3892 | 1,263,914 | 169 | 58 | 20 | 38 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -419,6 +420,30 @@ The diskless guests used Linux 7.3.11-arch1-2 on the same host.
 Both builds passed service start, reload, stop and rollback, AF_PACKET
 socket filtering, fanout, XDP attachment and cleanup, AF_XDP delivery
 and NFQUEUE replacement. See target/vm3867-{unit,capture}.log.
+
+At cde4a10a23, the service swap and rollback passed in a diskless Linux
+guest. The same guest image verified AF_PACKET fanout, filtering, XDP
+ownership, AF_XDP and NFQUEUE with the installed kernel. See
+`target/vm3892-unit.log` and `target/vm3892-capture.log`. Both Rust builds
+passed all 1,061 fixed cases, including 288 new SMB and IMAP profiles.
+
+The unmodified Rust survey passed 3,375 cases with 96 skips. Against the
+same single C baseline, 3,313 cases retained their joint event and
+application counter match, four gained one, four lost one, 15 kept the
+same difference and 39 changed a previous difference. All four apparent
+losses matched complete additional C outcomes. Those matches occurred in
+2 of 12 runs each for detection_filter-distinct-dstport and
+issue-9188-nfs-zero-count-boundary, 4 of 12 for smb2-07-frames and 6 of 12
+for threshold/detection_filter-ids-by-flow-vs-by-src. Two involved the
+packet crossing an alert threshold and two involved flow retirement.
+No application counter match was lost. The 58 projected differences
+were checked against 24 additional C runs for 54 cases and 12 for
+the other four. The 38 unresolved cases remain in scope. Across 2,400
+final stats pairs, 2,241 differed in at least one of 34 fields. On all
+four SIP cases with a differing application counter, the Rust value
+matched 18 to 20 of the additional 24 C runs. See
+`target/changes3892.json`, `target/pooled3892.json` and
+`target/statsstock3892.json`.
 
 ## Installed binary swap
 
