@@ -963,6 +963,14 @@ mod test {
     }
 
     #[test]
+    #[cfg(feature = "debug-validate")]
+    #[should_panic(expected = "invalid state")]
+    fn invalid_item_triggers_debug_validation() {
+        let mut js = JsonBuilder::try_new_object().unwrap();
+        let _ = js.append_string("not an object member");
+    }
+
+    #[test]
     fn test_array_in_object() -> Result<(), JsonError> {
         let mut js = JsonBuilder::try_new_object().unwrap();
 

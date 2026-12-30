@@ -3,10 +3,6 @@
 #[path = "../rust/src/http2/huffman.rs"]
 mod huffman;
 
-macro_rules! debug_validate_bug_on {
-    ($condition:expr) => { debug_assert!(!$condition) };
-}
-
 #[allow(clippy::needless_return)]
 #[path = "../rust/src/http2/parser.rs"]
 pub mod wire;

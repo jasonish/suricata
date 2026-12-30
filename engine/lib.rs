@@ -1,5 +1,28 @@
 #![forbid(unsafe_code)]
 
+macro_rules! debug_validate_fail {
+    ($message:literal) => {
+        if cfg!(feature = "debug-validate") {
+            panic!($message);
+        }
+    };
+}
+
+macro_rules! debug_validate_bug_on {
+    ($condition:expr) => {
+        if cfg!(feature = "debug-validate") && $condition {
+            panic!("Condition check failed");
+        }
+    };
+}
+
+#[test]
+#[cfg_attr(feature = "debug-validate", should_panic(expected = "Condition check failed"))]
+fn validation_uses_the_feature_independently_of_debug_assertions() {
+    debug_validate_bug_on!(false);
+    debug_validate_bug_on!(true);
+}
+
 #[cfg(test)]
 mod legacy;
 mod memory;
@@ -111,12 +134,6 @@ mod datagram;
 mod bittorrent_dht;
 mod dnp3;
 mod template;
-macro_rules! debug_validate_fail {
-    ($message:literal) => {
-        #[cfg(feature = "debug-validate")]
-        panic!($message)
-    };
-}
 pub mod detect;
 mod nfs;
 mod dcerpc;
@@ -127,9 +144,6 @@ pub mod dhcp;
 pub mod jsonbuilder;
 pub mod mqtt;
 mod sip;
-macro_rules! debug_validate_bug_on {
-    ($condition:expr) => { debug_assert!(!$condition) };
-}
 #[allow(clippy::needless_return, clippy::match_like_matches_macro)]
 #[allow(clippy::enum_variant_names)]
 #[path = "../rust/src/mime/http.rs"]

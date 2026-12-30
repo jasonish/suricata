@@ -96,10 +96,6 @@ mod detect {
         if direction == 0 { tx.request.as_ref() } else { tx.response.as_ref() }
     }
 
-    macro_rules! debug_validate_bug_on {
-        ($invalid:expr) => { debug_assert!(!$invalid) };
-    }
-
     use crate::uint::{DetectUintData, detect_match_uint, detect_parse_uint};
     use super::modbus::ModbusEvent;
     use anyhow::{Context, Result, bail};

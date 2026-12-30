@@ -66,8 +66,11 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "debug-validate"))]
     #[test]
+    #[cfg_attr(
+        feature = "debug-validate",
+        should_panic(expected = "md5 transform: wrong output buffer size")
+    )]
     fn test_md5_transform_wrong_size() {
         let buf = b" A B C D ";
         let mut out = vec![0u8; SC_MD5_LEN + 1];
@@ -86,8 +89,11 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "debug-validate"))]
     #[test]
+    #[cfg_attr(
+        feature = "debug-validate",
+        should_panic(expected = "sha1 transform: wrong output buffer size")
+    )]
     fn test_sha1_transform_wrong_size() {
         let buf = b" A B C D ";
         let mut out = vec![0u8; SC_SHA1_LEN + 1];
@@ -110,8 +116,11 @@ mod tests {
         assert_eq!(in_place, b"\xd6\xbf\x7d\x8d\x69\x53\x02\x4d\x0d\x84\x5c\x99\x9b\xae\x93\xcc\xac\x68\xea\xab\x9a\xc9\x77\xd0\xfd\x30\x6a\xf5\x9a\x3d\xe4\x3a");
     }
 
-    #[cfg(not(feature = "debug-validate"))]
     #[test]
+    #[cfg_attr(
+        feature = "debug-validate",
+        should_panic(expected = "sha256 transform: wrong output buffer size")
+    )]
     fn test_sha256_transform_wrong_size() {
         let buf = b" A B C D ";
         let mut out = vec![0u8; SC_SHA256_LEN + 1];
