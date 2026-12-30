@@ -92,7 +92,19 @@ to hyphens. Under `detect.mpm`, use the dotted key `http_uri.shared`
 to preserve the underscore. The override also works with
 `--set detect.mpm.http_uri.shared=no`. The paired checks compare alerts
 and packet counters. They do not establish identical matcher memory
-layouts or every registered buffer override. `spm-algo` selects memory search or
+layouts or every registered buffer override.
+
+`detect.mpm.frame.shared` selects a common search per protocol and
+frame type or one per transport, direction and port group. This covers
+TCP stream frames and DNS, mDNS and LLMNR PDUs. An untransformed
+required literal can select a candidate. Groups with fewer than eight
+eligible patterns, unsupported views and searches with too many
+overlapping hits use scalar matching. Every surviving signature still
+checks the complete header, window offset and frame conditions. The
+search uses the inspection bytes even when EVE shows a shorter preview.
+HTTP frame candidate selection also honors the buffer setting.
+
+`spm-algo` selects memory search or
 Boyer-Moore-Horspool, both with overlapping matches. Hyperscan is unavailable
 in the paired builds. `--qa-skip-prefilter` retains exhaustive matching
 across reload. The release accepts `--reject-dev` and warns that active

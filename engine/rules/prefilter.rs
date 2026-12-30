@@ -6,6 +6,9 @@ mod payload;
 
 mod dns;
 mod endpoints;
+mod frame;
+pub(super) use frame::Binding;
+pub(crate) use frame::FrameCandidates;
 mod headers;
 mod http;
 pub(crate) use http::{BodyHistory, HttpBody};
@@ -445,6 +448,7 @@ impl Compiled {
             (rules.len() >= MIN_PATTERNS || rules.first().is_some_and(|r| r.detection.auto_prefilter)))
             .then(|| {
                 let groups = Groups::build(&rules);
+                frame::bind(&mut rules);
                 let scopes = Scopes::build(&rules);
                 let payload = Index::build(&rules, MIN_PATTERNS);
                 let mut tcp = [None, None];

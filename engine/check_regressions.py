@@ -1332,6 +1332,18 @@ outputs:
     for label, opts in http_depth.completion_profiles(root, force=False):
         yield label, opts, "tcp.stream_depth_reached", "http.memcap", "http.memuse"
 
+    # Keep identical literals on the stream, TCP PDU and UDP PDU.
+    # The local port searches must leave each rule on its own transport.
+    (root / "test.yaml").write_text(mpm.CONFIG)
+    for case, protocol, port, needle in mpm.DNS_FRAMES:
+        shutil.copyfile(tests / case / "input.pcap", root / "test.pcap")
+        (root / "test.rules").write_text(mpm.frame_rules(protocol, port, needle))
+        for mode, shared in (("single", "no"), ("full", "yes")):
+            yield f"mpm-frame-{case.split('/')[-1]}-{shared}", [
+                "-k", "none", *mpm.OPTIONS, "--set", f"detect.sgh-mpm-context={mode}",
+                "--set", f"detect.mpm.frame.shared={shared}",
+            ]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

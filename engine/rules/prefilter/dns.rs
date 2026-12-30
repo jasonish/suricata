@@ -59,31 +59,43 @@ enum Source {
 pub(super) struct Index {
     requirements: Requirements,
     always: Vec<u64>,
+    frames: Vec<usize>,
     fields: Fields<Source>,
 }
 
 impl Index {
     pub(super) fn build(rules: &[Rule]) -> Self {
         let mut always = vec![0; rules.len().div_ceil(64)];
+        let mut frames = Vec::new();
         for (rank, rule) in rules.iter().enumerate() {
+            if rule.dns_frame && rule.frame_plan.is_some() { frames.push(rank); }
             if rule.header.dns.is_some() || rule.dns_pdu() {
                 always[rank / 64] |= 1 << (rank % 64);
             }
         }
-        let fields = Fields::build(rules, std::slice::from_mut(&mut always), |rule|
+        let fields = Fields::build(rules, std::slice::from_mut(&mut always), |rule| {
+            if rule.frame_plan.is_some() { return None }
             field_literal(rule, |buffer| match buffer {
                 Buffer::Dns(field) => Some(Source::Name(*field)),
                 Buffer::Payload if rule.dns_frame => Some(Source::Frame),
                 Buffer::Payload => Some(Source::Payload),
                 _ => None,
-            }));
-        Self { requirements: Requirements::for_rules(rules), always, fields }
+            })
+        });
+        Self { requirements: Requirements::for_rules(rules), always, frames, fields }
     }
 
-    fn search<'s>(&'s self, msg: &Message, history: &[u8], scratch: &'s mut Vec<u64>) -> Option<&'s [u64]> {
-        if self.fields.is_empty() { return Some(&self.always) }
+    fn search<'s>(&'s self, rules: &'s [Rule], msg: &Message, history: &[u8],
+            mut frames: super::FrameCandidates<'_, 's>, scratch: &'s mut Vec<u64>) -> Option<&'s [u64]> {
+        if self.fields.is_empty() && self.frames.is_empty() { return Some(&self.always) }
         scratch.clear();
         scratch.extend_from_slice(&self.always);
+        for &rank in &self.frames {
+            let rule = &rules[rank];
+            if rule.header.dns == Some(msg.kind) && !frames.allows(rule) {
+                scratch[rank / 64] &= !(1 << (rank % 64));
+            }
+        }
         // matches() stops at the first true callback. Continue across
         // all names unless the search requests a scalar retry.
         self.fields.search(scratch, |source, search| match source {
@@ -99,9 +111,12 @@ impl<'a> Selection<'a> {
         self.lookup.map_or_else(|| Requirements::for_rules(self.rules), |i| i.scopes.dns.requirements)
     }
 
-    pub(crate) fn dns<'s>(self, msg: &Message, history: &[u8], scratch: &'s mut Vec<u64>)
+    pub(crate) fn dns<'s>(self, flow: &crate::flow::Flow, reverse: bool,
+            msg: &Message, history: &[u8], scratch: &'s mut Vec<u64>)
             -> impl Iterator<Item = (usize, &'a Rule)> + 's where 'a: 's {
-        let mask = self.lookup.and_then(|index| index.scopes.dns.search(msg, history, scratch));
+        let frames = super::FrameCandidates::new(flow, reverse, &msg.bytes);
+        let mask = self.lookup.and_then(|index|
+            index.scopes.dns.search(self.rules, msg, history, frames, scratch));
         self.matching(mask)
     }
 }
@@ -145,11 +160,11 @@ mod tests {
         for (generation, wanted) in [(first, vec![0, 69, 70, 71]), (second, vec![70, 71])] {
             let selected = generation.select(None);
             let scalar = Selection::from(selected.rules);
-            let hits = |rules: Selection<'_>, scratch: &mut Vec<u64>| rules.dns(&msg, &[], scratch)
+            let hits = |rules: Selection<'_>, scratch: &mut Vec<u64>| rules.dns(&flow, false, &msg, &[], scratch)
                 .filter(|(_, r)| r.dns_timeout(&flow, false, &msg)).map(|(rank, _)| rank).collect::<Vec<_>>();
             assert_eq!(hits(scalar, &mut scratch), wanted);
             assert_eq!(hits(selected, &mut scratch), wanted);
-            assert!(selected.dns(&msg, &[], &mut scratch).count() <= 5);
+            assert!(selected.dns(&flow, false, &msg, &[], &mut scratch).count() <= 5);
             let requirements = selected.dns_requirements();
             assert!(requirements.inspects(Kind::Dns));
             assert!(!requirements.inspects(Kind::Mdns));
@@ -186,14 +201,14 @@ mod tests {
         let msg = queries();
         let flow = crate::legacy::tcp_flow(53);
         let mut scratch = Vec::new();
-        let matches = |s: Selection<'_>, v: &mut Vec<u64>| s.dns(&msg, &[], v)
+        let matches = |s: Selection<'_>, v: &mut Vec<u64>| s.dns(&flow, false, &msg, &[], v)
             .filter(|(_, rule)| rule.dns_timeout(&flow, false, &msg))
             .map(|(rank, _)| rank).collect::<Vec<_>>();
         let expected = matches(Selection::from(selected.rules), &mut scratch);
         assert_eq!(expected, [0, 10, 20, 29, 30, 39]);
         assert_eq!(matches(selected, &mut scratch), expected);
         // Chained transforms use the scalar path.
-        assert_eq!(selected.dns(&msg, &[], &mut scratch).count(), 14);
+        assert_eq!(selected.dns(&flow, false, &msg, &[], &mut scratch).count(), 14);
     }
 
     #[test]
@@ -209,7 +224,7 @@ mod tests {
         let scalar = selected.rules.iter().enumerate()
             .filter(|(_, rule)| rule.dns_timeout(&flow, false, &msg))
             .map(|(rank, _)| rank).collect::<Vec<_>>();
-        let hits = selected.dns(&msg, &[], &mut scratch).map(|(rank, _)| rank).collect::<Vec<_>>();
+        let hits = selected.dns(&flow, false, &msg, &[], &mut scratch).map(|(rank, _)| rank).collect::<Vec<_>>();
         assert_eq!(scalar, [0, 69]);
         assert_eq!(hits, scalar);
     }
@@ -226,13 +241,14 @@ mod tests {
         msg.bytes = b"item4".to_vec();
         let mut scratch = Vec::new();
         let selected = compiled.select(None);
+        let flow = crate::legacy::tcp_flow(53);
         let mut ranks = |history: &[u8]| {
             // Raw content uses the stream prefilter. Mixed payload and
             // DNS predicates still search the history in the DNS index.
             let data = if history.is_empty() { &msg.bytes[..] } else { history };
             let mut hits = selected.stream_candidates(data, 53, false, true, &mut scratch)
                 .map(|(i, _)| i).collect::<Vec<_>>();
-            hits.extend(selected.dns(&msg, history, &mut scratch).map(|(i, _)| i));
+            hits.extend(selected.dns(&flow, false, &msg, history, &mut scratch).map(|(i, _)| i));
             hits
         };
         assert_eq!(ranks(&[]), [4, 12, 20]);
@@ -248,13 +264,14 @@ mod tests {
                     rank + 1)).unwrap()).collect();
         let compiled = Compiled::new(rules);
         let mut scratch = Vec::new();
+        let flow = crate::legacy::tcp_flow(53);
         for response in [false, true] {
             let mut bytes = vec![0; 12];
             if response { bytes[2] = 0x80; }
             bytes[5] = 1;
             bytes.extend_from_slice(b"\x06item04\x00\x00\x01\x00\x01");
             let msg = crate::dns::parse(&bytes, response).unwrap();
-            let ranks = compiled.select(None).dns(&msg, &[], &mut scratch).map(|(i, _)| i).collect::<Vec<_>>();
+            let ranks = compiled.select(None).dns(&flow, response, &msg, &[], &mut scratch).map(|(i, _)| i).collect::<Vec<_>>();
             assert_eq!(ranks, if response { [12, 20] } else { [4, 20] });
         }
     }

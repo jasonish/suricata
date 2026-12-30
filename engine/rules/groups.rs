@@ -403,6 +403,49 @@ impl Ports {
 
 pub(super) struct Groups([[Option<Ports>; 2]; 2]);
 
+// The packet masks admit every application rule. For frame literals,
+// sweep only the rules on this buffer and retain the same range limits.
+pub(super) struct Contexts<T> {
+    routes: Vec<(u16, usize)>,
+    entries: Vec<T>,
+}
+
+impl<T> Contexts<T> {
+    pub(super) fn frames(rules: &[Rule], ranks: &[usize], udp: bool, reverse: bool,
+            mut compile: impl FnMut(&[u64]) -> T) -> Option<Self> {
+        let proto = if udp { Protocol::Udp } else { Protocol::Tcp };
+        let settings = &rules[0].detection;
+        let mut events = BTreeMap::new();
+        let mut fallback = Mask::new(ranks.len());
+        let mut intervals = 0;
+        for (slot, &rank) in ranks.iter().enumerate() {
+            let rule = &rules[rank];
+            if rule.header.group_protocol().is_some_and(|p| p != proto) || !direction(rule, reverse) {
+                continue
+            }
+            if rule.header.both || rule.header.paired {
+                fallback.set(slot, true);
+                continue
+            }
+            for (start, end) in rule.header.intervals(reverse) {
+                intervals += 1;
+                if intervals > MAX_INTERVALS { return None }
+                Ports::interval(&mut events, &settings.priority[usize::from(udp)], slot, start, end);
+            }
+        }
+        if intervals == 0 && fallback.ranks().next().is_none() { return None }
+        let ports = Ports::sweep(events, fallback, settings.groups[usize::from(reverse)], true);
+        let entries = ports.groups.iter().map(|g| &g.members).chain([&ports.fallback])
+            .map(|members| compile(&members.0)).collect();
+        Some(Self { routes: ports.routes, entries })
+    }
+
+    pub(super) fn get(&self, server: u16) -> &T {
+        let i = self.routes.partition_point(|&(end, _)| end < server);
+        &self.entries[self.routes[i].1.min(self.entries.len() - 1)]
+    }
+}
+
 impl Groups {
     pub(super) fn build(rules: &[Rule]) -> Self {
         let settings = &rules[0].detection;

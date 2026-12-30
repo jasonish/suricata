@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Frame searches on streams and DNS messages
+
+- v3822 shares literal searches per frame or splits them by transport,
+  direction and port group. Stream inspection covers each parser's
+  reassembled window. The DNS PDU path excludes the TCP length prefix
+  and any retained history. Keep expanding typed frame coverage.
+- The 24 new paired profiles matched 336 ordered alerts. Six repeated
+  C cases joined the fixed set. All 675 matched both Rust builds.
+  The archive results for v3818 are in engine/COMPATIBILITY.md.
+
 ### 2026-12-29 · Resume MIME parsing on large HTTP uploads
 
 - v3818 retains one bounded cursor within an open multipart file.

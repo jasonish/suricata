@@ -223,7 +223,7 @@ detect.guess-applayer-tx	wired	eve.rs,flow.rs,output/debug.rs	check_protocol_pac
 detect.inspection-recursion-limit	wired	rules/settings.rs	check_detection_limits.py	Limit content inspection recursion
 detect.mpm.file.name.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
 detect.mpm.file_data.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
-detect.mpm.frame.shared	partial	rules/prefilter.rs,rules/settings.rs	check_mpm_sharing.py,check_frames.py	HTTP frame grouping is implemented. Other frame engines may use separate searches
+detect.mpm.frame.shared	partial	rules/prefilter.rs,rules/prefilter/frame.rs,rules/settings.rs	check_mpm_sharing.py,check_frames.py	HTTP grouping, TCP stream frames and DNS-family PDUs. Other frame engines use separate searches
 detect.mpm.http2:header_name.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
 detect.mpm.http_client_body.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups
 detect.mpm.http_connection.shared	wired	rules/settings.rs,rules/prefilter.rs	check_mpm_sharing.py	Per-buffer pattern sharing across TCP and UDP groups

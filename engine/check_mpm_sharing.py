@@ -100,11 +100,57 @@ def expected(fields, shared, changes):
                 yield "UDP", j
 
 
+# Build an index even when each destination port gets its own context.
+# Two identical patterns on distinct transports must keep their headers.
+DNS_FRAMES = (
+    ("dns/dns-frames", "dns", 53, "|00|"),
+    ("llmnr/llmnr-tcp-reassembly", "llmnr", 5355, "|00|"),
+    ("llmnr/llmnr-udp", "llmnr", 5355, "|00|"),
+)
+
+
+def frame_rules(app, port, needle):
+    rows = []
+    for transport, kind in [("tcp", "stream"), ("tcp", "pdu"), ("udp", "pdu")]:
+        for i, target in enumerate(("any", str(port), "60001")):
+            for j in range(10):
+                pattern = needle if j in (0, 9) else f"absent-{i}-{j}"
+                modifier = " nocase;" if j % 2 else ""
+                rows.append(f'alert {transport} any any -> any {target} (frame:{app}.{kind}; '
+                            f'content:"{pattern}";{modifier} sid:{len(rows)+1};)\n')
+    return "".join(rows)
+
+
+def frame_checks(reference, rust, root):
+    (root / "check.yaml").write_text(CONFIG)
+    profiles = [("single", None), ("full", None), ("single", "no"), ("full", "yes")]
+    count = alerts = 0
+    for (case, app, port, needle), inline in product(DNS_FRAMES, (False, True)):
+        (root / "test.rules").write_text(frame_rules(app, port, needle))
+        first = None
+        for mode, override in profiles:
+            args = [*OPTIONS, "--set", f"detect.sgh-mpm-context={mode}"]
+            if override:
+                args.extend(["--set", f"detect.mpm.frame.shared={override}"])
+            if inline:
+                args.append("--simulate-ips")
+            count += 1
+            _, events = compare_replay(reference, rust, root, f"frames-{count}", args, case)
+            hits = [(e["proto"], e["alert"]["signature_id"]) for e in events if "alert" in e]
+            assert hits and all((proto == "UDP") == (sid > 60) for proto, sid in hits), (case, hits)
+            assert all((sid - 1) % 30 in (0, 9, 10, 19) for _, sid in hits), (case, hits)
+            assert first is None or hits == first, (case, inline, mode, override, hits, first)
+            first = hits
+            alerts += len(hits)
+    print(f"Matched {count} frame sharing profiles with {alerts} ordered alerts and shutdown counters")
+
+
 def check(reference, rust):
     with tempfile.TemporaryDirectory(prefix="mpm-sharing.", dir="target") as tmp:
         root = Path(tmp).resolve()
         (root / "test.yaml").write_text("pcap: input.pcap\n")
         fixture(root / "input.pcap")
+        frame_checks(reference, rust, root)
         total = Counter()
         number = 0
         for fields, case in ((HTTP, root), (H2, "http2-basic"), (MIXED, "ja4-rules")):

@@ -149,7 +149,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 669 cases in
+then replays the 675 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -333,6 +333,10 @@ as the file action. The passive capture reaches its limit before the
 rule runs. The inline replay checks the earlier decision.
 Another 48 check flow and transaction scope when a file closes before
 the rule match. Each case checks the next file on the same connection.
+Six DNS and LLMNR frame cases use shared and local searches with the
+same positive literals on TCP streams, TCP PDUs and UDP PDUs. Keep
+the destination port restrictions, duplicate patterns and mixed case
+sensitivity. Compare the whole ordered alert set and counters.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

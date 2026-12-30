@@ -1,5 +1,5 @@
 //! A view of a typed application frame, in wire order within one TCP stream.
-use crate::{flow::Flow, rules::Rule};
+use crate::{flow::Flow, rules::{FrameCandidates, Rule}};
 
 pub(crate) mod record;
 
@@ -155,8 +155,10 @@ pub(crate) fn emit_stream(flow: &mut Flow, dir: usize, end: End,
         bytes, complete: capture.length <= 4096 && capture.contiguous == capture.length &&
             matches!(end, End::Timeout | End::Ack(_)), tx: None };
     if capture.contiguous == capture.length && capture.length == capture.data.len() as u64 {
+        let mut candidates = FrameCandidates::new(flow, reverse, &capture.data);
         for rule in rules {
-            if rule.inspects_frame(protocol, "stream") && rule.matches_frame(flow, reverse, &capture.data) &&
+            if rule.inspects_frame(protocol, "stream") && candidates.allows(rule) &&
+                    rule.matches_frame(flow, reverse, &capture.data) &&
                     rule.frame_alert(flow, reverse, counts) {
                 output.application_frame(Event { flow, protocol, number, reverse, frame, rule: Some(rule) })?;
             }
@@ -284,8 +286,9 @@ impl crate::stream::frame::Capture {
                     (last > first).then(|| (first, &data[(first - start) as usize..(last - start) as usize]))
                 });
             if let Some((start, data)) = segment {
+                let mut candidates = FrameCandidates::new(flow, reverse, data);
                 for (rank, rule) in rules {
-                    if rule.inspects_frame(protocol, "stream") &&
+                    if rule.inspects_frame(protocol, "stream") && candidates.allows(rule) &&
                             rule.matches_frame_window(flow, reverse, data, start as usize) {
                         matches.push(rank);
                     }
@@ -301,8 +304,9 @@ impl crate::stream::frame::Capture {
                 joined.extend_from_slice(&pending[first..(usable - self.length) as usize]);
                 &joined[..]
             } else { &self.data[start..(usable - self.left) as usize] };
+            let mut candidates = FrameCandidates::new(flow, reverse, bytes);
             for (rank, rule) in rules {
-                if rule.inspects_frame(protocol, "stream") &&
+                if rule.inspects_frame(protocol, "stream") && candidates.allows(rule) &&
                         rule.matches_frame_window(flow, reverse, bytes, offset as usize) {
                     matches.push(rank);
                 }

@@ -372,7 +372,7 @@ pub(crate) fn packet(flow: &mut Flow, input: Input, reverse: bool, replay: &Repl
             }
         }
         let bits = crate::hooks::Bits::default();
-        for (rank, rule) in selected.dns(message, history, &mut candidates) {
+        for (rank, rule) in selected.dns(flow, reverse, message, history, &mut candidates) {
             if inspect_rules.passed(rank) { break }
             let mut current = packet;
             if rule.related_frame("dns") == Some("pdu") {
@@ -498,7 +498,7 @@ pub(crate) fn finish(flow: &mut Flow, selected: Selection<'_>, counts: &mut Stat
         }
         for (index, (id, msg)) in pending.iter().enumerate() {
             let bits = crate::hooks::Bits::default();
-            for (rank, rule) in selected.dns(msg, &[], &mut candidates) {
+            for (rank, rule) in selected.dns(flow, dir == 1, msg, &[], &mut candidates) {
                 if rule.related_frame("dns") == Some("pdu") {
                     if requirements.related(kind, log_frames) && rule.matches_frame(flow, dir == 1, &msg.bytes) {
                         hits.push((rank, Some(index)));

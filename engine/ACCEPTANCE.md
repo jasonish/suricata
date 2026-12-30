@@ -8777,3 +8777,20 @@ packet cursor and provisional verdict private when summing worker stats.
 At 8 MiB, median peak RSS in KiB was 38,576 on C, 27,604 on the old
 build and 27,432 on the new build. Retaining the body still scales
 with its configured depth.
+
+### Frame searches on streams and DNS messages · 2026-12-29
+
+- The first attempt used packet masks, which keep every application
+  rule as a fallback. A split-port test found that both searches
+  still covered both ports. Derive membership from the frame rules in
+  each buffer using the existing port sweep. Check both global context
+  modes and both directions of the frame override.
+- v3822 matched the reference on 24 frame profiles and 228 earlier
+  profiles in target/f3822-mpm_sharing.log. The new DNS and LLMNR
+  cases preserve packet order, frame identifiers, shutdown counters
+  and mixed-case duplicates across transports. Six new checks matched
+  three C runs each. The earlier 669 outcomes are unchanged.
+- All 675 matched v3818 and v3822 on both development and optimized
+  builds. All 5,315 Cargo tests passed, including 4,521 engine tests.
+  Clippy, the CLI comparison and inventory passed. Other typed frame
+  searches still require separate coverage.
