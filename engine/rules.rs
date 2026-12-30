@@ -22,6 +22,7 @@ mod groups;
 pub(crate) use groups::{startup as report_groups, FirewallStreams};
 mod prefilter;
 mod presence;
+mod registration;
 use presence::Presence;
 mod payload;
 mod plugin;
@@ -147,6 +148,7 @@ impl Buffer {
             Buffer::Email(name) if name.starts_with("smtp.") => 0,
             Buffer::Email("file.data" | "file.name" | "file.ext") |
             Buffer::Ftp("data" | "name" | "ext") | Buffer::Smb("data" | "filename") => return None,
+            Buffer::Quic(crate::quic::Field::Ja3(..) | crate::quic::Field::Ja4) |
             Buffer::Ftp(_) | Buffer::Email(_) | Buffer::Krb(_) |
             Buffer::Ssh(_) | Buffer::Datagram(_) => 1,
             Buffer::Imap(_) | Buffer::Smb(_) | Buffer::Mqtt(_) | Buffer::Sip(_) |
@@ -223,6 +225,7 @@ struct Content {
     record_instance: usize,
     replacement: Option<std::sync::Arc<[u8]>>,
     rawbytes: bool,
+    supports_mpm: bool,
     fast_pattern: bool,
     fast_slice: Option<(u16, u16)>,
     explicit_prefilter: bool,
@@ -287,7 +290,7 @@ impl Content {
 
     fn new(buffer: Buffer, bytes: Vec<u8>) -> Self {
         Self { shifts: None, attempts: settings::DEFAULT_LIMIT - 1, minimum_calls: 0, inspection_group: None, view_order: 0,
-            record_instance: 0, file_instance: 0, replacement: None, rawbytes: false, fast_pattern: false, fast_slice: None, explicit_prefilter: false, only: false, offset_set: false, sizes: Box::default(), side: None, modifiers: None, following: Vec::new(), literal_pcre: false, pattern: None, transforms: Transforms::default(),
+            record_instance: 0, file_instance: 0, replacement: None, rawbytes: false, supports_mpm: true, fast_pattern: false, fast_slice: None, explicit_prefilter: false, only: false, offset_set: false, sizes: Box::default(), side: None, modifiers: None, following: Vec::new(), literal_pcre: false, pattern: None, transforms: Transforms::default(),
             negative: false, presence: Presence::Required, buffer, bytes, offset: 0, depth: None, nocase: false, start: false, end: false }
     }
 
@@ -2560,6 +2563,7 @@ impl Rule {
                 "unsupported dataset condition");
             rule.conditions.extend(datasets.into_iter().map(|(buffer, test)| Condition::Dataset(buffer, test)));
         }
+        registration::validate(&mut rule)?;
         if let (Some(global), Some(index)) = (rule.h2_global, rule.app_phase) {
             rule.validate_h2_hook(vars, global, flow_direction == Some(true), index)
                 .map_err(|e| content::invalid("detect-parse", e.to_string()))?;

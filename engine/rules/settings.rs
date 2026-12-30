@@ -10,6 +10,7 @@ pub(super) const DEFAULT_LIMIT: u32 = 3000;
 pub(super) enum MultiPattern { Auto, Ac, Compact }
 
 pub(super) struct Settings {
+    pub(super) buffers: super::registration::Parsers,
     pub(super) recursion: u32,
     pub(super) max_flowbits: u8,
     pub(super) boyer_moore: bool,
@@ -150,7 +151,7 @@ impl Settings {
             .is_some_and(|v| v.eq_ignore_ascii_case("auto"));
         let engines = if auto_prefilter { "MPM and keywords" } else { "MPM" };
         log.push(format!("Config: detect: prefilter engines: {engines}"));
-        Ok(Self { recursion, max_flowbits, groups, priority: [tcp, udp], multi_pattern, boyer_moore,
+        Ok(Self { buffers: super::registration::Parsers::new(config), recursion, max_flowbits, groups, priority: [tcp, udp], multi_pattern, boyer_moore,
             default_shared: !full_context, shared, auto_prefilter })
     }
 }

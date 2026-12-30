@@ -176,6 +176,13 @@ rule descriptions and replay that set with -T. Startup checks cover
 omitted paths, /dev/null, empty files, disabled output, an unavailable
 profile destination and a rejected TCP window prefilter.
 
+check_buffer_registration.py uses 196 protocol and file selectors under
+67 configurations. Exercise detection-only and disabled protocols singly
+and together, keeping the full JSON arrays and text reports in order.
+A detector can admit a header while a keyword needs a different parser.
+Compare literal patterns, transforms, explicit fast patterns and length
+tests. Use static analysis only for the DoH2 combinations.
+
 check_analysis_events.py compares 473 shipped signatures, 340 registered
 event declarations, mixed DNS, TLS and HTTP rules, flow variables and
 optional template registration. Repeat the two sets of mixed declarations

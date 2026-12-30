@@ -634,7 +634,10 @@ fn describe_rule<'a>(rule: &'a Rule, states: SubStates,
                 inspection_list(&mut files, ("files", 0, 0, *side), &plain).push(json!({"name":"filesize"}));
                 continue
             }
-            Condition::DceSize(_) => { stub.push(json!({"name":"bsize"})); continue }
+            Condition::DceSize(_) => {
+                inspection_list(&mut stub, "dce_stub_data", &plain).push(json!({"name":"bsize"}));
+                continue
+            }
             Condition::Entropy(Buffer::Payload, _) => {
                 matches.push(json!({"name":"entropy"}));
                 continue
@@ -697,7 +700,7 @@ fn describe_rule<'a>(rule: &'a Rule, states: SubStates,
             let key = (name, first.record_instance, first.file_instance, side);
             inspection_list(&mut files, key, &first.transforms)
         } else if matches!(first.buffer, Buffer::DceStub) {
-            &mut stub
+            inspection_list(&mut stub, "dce_stub_data", &first.transforms)
         } else if let Buffer::Tls(field) = first.buffer {
             let side = first.side.or(field.direction());
             inspection_list(&mut tls, (field, side), &first.transforms)
@@ -925,16 +928,18 @@ fn describe_rule<'a>(rule: &'a Rule, states: SubStates,
     }
     if dce_tx {
         let mut engines = Vec::new();
-        for (name, parts) in [("dce_generic", generic), ("dce_stub_data", stub)] {
+        for (name, transforms, parts) in std::iter::once(("dce_generic", &plain, generic)).chain(stub) {
             if parts.is_empty() { continue }
-            let mpm = name == "dce_stub_data" && selected.is_some_and(|c| matches!(c.buffer, Buffer::DceStub));
+            let mpm = name == "dce_stub_data" && selected.is_some_and(|c|
+                c.buffer == Buffer::DceStub && &c.transforms == transforms);
             for app in ["dcerpc", "smb"] {
                 if rule.header.smb && app != "smb" { continue }
+                let app = if rule.detection.buffers.detected(app) { app } else { "unknown" };
                 for (reverse, side) in [(false, "toserver"), (true, "toclient")] {
                     if !direction(rule, reverse) { continue }
                     let engine = json!({"name":name,"direction":side,"is_mpm":mpm,
                         "app_proto":app,"progress":0,"matches":parts});
-                    if mpm { engines.insert(0, engine); } else { engines.push(engine); }
+                    add_engine(&mut engines, engine, transforms);
                 }
             }
         }

@@ -95,7 +95,7 @@ pub(super) fn pattern(rule: &Rule) -> Option<&Content> {
     let contents = rule.conditions.iter().filter_map(|c| match c {
         Condition::Content(c) => Some(c),
         _ => None,
-    }).filter(|c| !c.optional()).flat_map(|c| std::iter::once(c).chain(&c.following))
+    }).filter(|c| c.supports_mpm && !c.optional()).flat_map(|c| std::iter::once(c).chain(&c.following))
         .filter(|c| !c.bytes.is_empty() && !c.literal_pcre && c.pattern.is_none() &&
             !c.transforms.dynamic() && !c.transforms.decode.is_some_and(|d| d.legacy));
     if rule.header.paired && rule.header.http && rule.header.dns.is_none() {

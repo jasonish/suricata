@@ -14,6 +14,7 @@ pub(in crate::rules) struct Views {
     transformed: Vec<(String, Transforms)>,
     template: bool,
     omitted_hooks: usize,
+    ntp_disabled: bool,
     snmp_disabled: bool,
 }
 
@@ -25,11 +26,13 @@ impl Views {
             config.keys().any(|key| key.starts_with("app-layer.protocols.template."));
         // SNMP uses a dynamic protocol ID. Without a detector neither
         // its four generic hooks nor its five keyword lists are present.
+        let ntp_disabled = crate::inventory::registered(config, "ntp")
+            .is_ok_and(|modes| !modes[0].enabled());
         let snmp_disabled = crate::inventory::registered(config, "snmp")
             .is_ok_and(|modes| !modes[0].enabled());
         let omitted_hooks = crate::inventory::omitted_hook_lists(config)
             + 4 * usize::from(snmp_disabled);
-        Self { template, omitted_hooks, snmp_disabled, ..Default::default() }
+        Self { template, omitted_hooks, ntp_disabled, snmp_disabled, ..Default::default() }
     }
 
     pub(in crate::rules) fn id(&mut self, rule: &Rule, buffer: Buffer, transforms: &Transforms) -> (usize, String) {
@@ -45,8 +48,10 @@ impl Views {
         };
         let extra = self.template && id >= buffers::TEMPLATE && (name != "template.buffer" || !transforms.is_empty());
         let hooks = if id > 1 { self.omitted_hooks } else { 0 };
+        // NTP registers a generic list and a reference ID before SNMP.
+        let ntp = if self.ntp_disabled && id >= 465 { 2 } else { 0 };
         let snmp = if self.snmp_disabled && id >= FIRST_TRANSFORM { 5 } else { 0 };
-        (buffers::list_id(id) + usize::from(extra) - hooks - snmp, name)
+        (buffers::list_id(id) + usize::from(extra) - hooks - ntp - snmp, name)
     }
 
     pub(in crate::rules) fn register(&mut self, rule: &Rule) {
