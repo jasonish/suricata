@@ -9360,3 +9360,24 @@ distinct even when a protocol combines several events internally.
   shutdown records. A fresh run matched all 92 ENIP policies and
   176 MQTT policies with the original comparison. See
   `target/paired3920-after-tls.log` and `target/paired3920-txfinal.log`.
+
+### SMTP attachment inspection and passive stream windows · 2026-12-30
+
+- The 120 new fixed cases include split message headers, multiple
+  attachments on a delivery and checks with distinct text per part.
+  In passive mode moving the end of the message by 3, 12 or 42 bytes
+  moved the last matching split by the same amount. File data can
+  require the full prefix starting at parser progress minus the
+  requested inspection depth. The additional history shares the TCP
+  buffer. Ordinary payload matching keeps a separate starting position.
+- v3942 matched 600 file buffer pairs with 16,733 alerts and 2,476
+  files. The SMTP comparisons matched 2,320 window pairs on 58
+  captures, 216 MIME messages, 3,584 shutdown flows and 160
+  declarations. Stream logging matched 588 pairs and 65,412,900 bytes.
+  See `target/smtp3942-*.log` and `target/stream3942-*.log`.
+- All 5,333 Cargo tests, Clippy, CLI, inventory and 844 tests across
+  ten focused SV groups passed. The 2,103 fixed comparisons gained
+  72 against v3936 and retained 2,031 with no lost matches. See
+  `target/rg23check3942.log`. The previous HTTP/2 checkpoint also
+  passed check_frames.py and 750 HTTP firewall policies
+  (`target/h2d3935-*.log`).

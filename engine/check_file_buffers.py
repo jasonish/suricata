@@ -2,10 +2,13 @@
 from collections import Counter
 from pathlib import Path
 import shutil
+import struct
 import sys
 import tempfile
 
 from check_file_metadata import inputs, large_h1, protocol_for, step_h2
+from check_protocol_events import write_message
+from check_smtp_mime import mixed as multipart, part
 from check_transaction_logging import CONFIG
 from transaction_replay import compare_order, ordered, replay
 
@@ -50,10 +53,70 @@ def signatures(proto, kind):
                    for sid, test in enumerate(tests, 1))
 
 
+def mail_messages(size):
+    for count in (1, 2):
+        parts = [part(b"7bit", b"Hello" + b"x" * size).replace(b"note.txt", f"part-{i}.txt".encode())
+                 for i in range(count)]
+        body = multipart(*parts)
+        yield body, None
+        yield body, body.index(b"Hello") + 5
+        if count == 2:
+            start = body.index(b"Content-Type", body.index(b"Hello"))
+            yield body, start + 1
+            yield body, body.index(b"part-1")
+
+
+def mail_windows():
+    # The raw window ends at the parser's position. Move its left
+    # edge by changing the epilogue after the final file boundary.
+    first = part(b"7bit", b"Hello" + b"x" * 20)
+    second = part(b"7bit", b"World" + b"x" * 20)
+    for extra in (0, 1, 10, 40):
+        body = multipart(first, b"X-Test: v\r\n" + second)
+        if extra:
+            body += b"E" * extra + b"\r\n"
+        for offset in (3, 4, 6, 7, 14, 15, 16, 33, 45, 46):
+            yield body, body.index(b"X-Test") + offset
+    body = multipart(first, second)
+    for offset in (-115, -112, -111, -90, -60, -9, 0, 1):
+        yield body, body.index(b"World") + offset
+
+
+def file_words(proto, key):
+    for literal in ("Hello", "World", "xxxx", "note.txt"):
+        yield f'content:"{literal}"; {key}; bsize:>0;'
+
+
+def file_stream(proto, key):
+    if key != "file.data":
+        return
+    yield 'file.data; content:"Hello";'
+    yield 'file.data; content:"World";'
+    for literal in ("World", "Hello"):
+        yield f'content:"{literal}"; file.data; content:"World";'
+    yield 'content:"World"; file.data; pcre:"/World/";'
+    yield 'content:"World"; file.data; bsize:>0;'
+
+
+def captures(root):
+    for name, capture in inputs(root):
+        yield name, capture, protocol_for(name)
+    for name, messages in (("mime-small", mail_messages(10)), ("mime-large", mail_messages(700)),
+                           ("mime-windows", mail_windows())):
+        capture = root / f"{name}.pcap"
+        with capture.open("xb") as out:
+            out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+            for i, (body, split) in enumerate(messages):
+                write_message(out, i, body, split, start=24 * i)
+        yield name, capture, "smtp"
+
+
 def profiles(name, proto):
-    if proto == "smb":
+    if name == "mime-windows":
+        yield from (file_words, file_stream)
+    elif proto == "smb":
         yield from (basic, mixed, wire, windows)
-    elif proto in ("nfs", "ftp-data", "http1", "http2"):
+    elif proto in ("nfs", "ftp-data", "http1", "http2", "smtp"):
         yield from (basic, mixed, wire)
 
 
@@ -72,8 +135,7 @@ def type_profiles():
 
 def cases(root):
     options = ["--no-random", "--init-errors-fatal", "--set", "stream.midstream=true"]
-    for name, capture in inputs(root):
-        proto = protocol_for(name)
+    for name, capture, proto in captures(root):
         for profile in profiles(name, proto):
             for header in (proto, "tcp"):
                 (root / "test.rules").write_text(signatures(header, profile))
@@ -81,7 +143,7 @@ def cases(root):
                 yield label + "-passive", capture, options
                 yield label + "-inline", capture, [*options, "--simulate-ips"]
 
-        if name.startswith("range-"):
+        if name.startswith("range-") or (proto == "smtp" and name != "mime-windows"):
             for profile, tests in type_profiles():
                 signatures_for_type = "".join(f"alert {proto} any any -> any any ({test} sid:{sid};)\n"
                                               for sid, test in enumerate(tests, 1))

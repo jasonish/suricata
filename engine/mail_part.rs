@@ -13,7 +13,7 @@ pub struct Part {
     pub disposition: Vec<u8>,
     pub encoding: Vec<u8>,
     pub filename: Option<String>,
-    pub magic: Option<String>,
+    pub magic: std::cell::OnceCell<String>,
     bytes: Vec<u8>,
     // The file contains only delivered bytes. Partial base64 quartets
     // remain in the MIME decoder until another line or a boundary.
@@ -46,7 +46,7 @@ pub struct File {
     pub name: String,
     pub data: Vec<u8>,
     pub inspected: usize,
-    pub magic: Option<String>,
+    pub magic: std::cell::OnceCell<String>,
     pub md5: [u8; 16],
     pub sha256: [u8; 32],
     pub truncated: bool,
@@ -57,7 +57,16 @@ impl File {
         use sha2::Digest as _;
         let md5 = Md5::digest(&data).into();
         let sha256 = Sha256::digest(&data).into();
-        Self { stored: None, selection: Selection::default(), name, data, inspected: 0, magic: None, md5, sha256, truncated }
+        Self { stored: None, selection: Selection::default(), name, data, inspected: 0, magic: Default::default(), md5, sha256, truncated }
+    }
+
+    pub fn identify(&self, db: &str) -> Option<&str> {
+        if self.magic.get().is_none() {
+            if let Some(name) = crate::http::magic(db, &self.data, true) {
+                let _ = self.magic.set(name);
+            }
+        }
+        self.magic.get().map(String::as_str)
     }
 
     pub fn uninspected(&self) -> Option<(usize, &[u8])> {
@@ -122,11 +131,13 @@ impl Part {
 
     // File type inspection starts at the first available prefix even
     // when file.data waits for a larger window. Do not advance its cursor.
-    pub fn identify(&mut self, db: &str, partial: &[u8]) {
-        if self.filename.is_none() || self.magic.is_some() || self.truncated { return }
+    pub fn identify(&self, db: &str, partial: &[u8]) {
+        if self.filename.is_none() || self.magic.get().is_some() || self.truncated { return }
         let mut bytes = Vec::new();
         if self.decode_window(partial, 0, 512, &mut bytes).is_some() {
-            self.magic = crate::http::magic(db, &bytes, false);
+            if let Some(name) = crate::http::magic(db, &bytes, false) {
+                let _ = self.magic.set(name);
+            }
         }
     }
 

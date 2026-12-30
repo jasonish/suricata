@@ -1169,6 +1169,9 @@ struct Window {
     ack: Option<u32>,
     base: usize,
     scanned: usize,
+    // Absolute start of the ordinary detection window. An SMTP
+    // file rule may require earlier bytes in the same TCP buffer.
+    payload_start: usize,
     logged: usize,
     inline_end: Option<usize>,
     raw_progress: usize,
@@ -1363,11 +1366,23 @@ impl Inspection {
         let side = &self.sides[dir];
         let end = side.stream.available(side.ack);
         let data = &side.stream.bytes[..end];
-        if !self.inline { return data }
+        if !self.inline { return data.get(side.payload_start.saturating_sub(side.base)..).unwrap_or_default() }
         let right = side.inline_end.unwrap_or(end).min(end);
         let view = RawView { data, base: side.base, new: side.scanned.min(right)..right,
             inline: true, chunk: side.chunk };
         &data[view.inline_range()]
+    }
+
+    // file.data requests a second pass beginning at the parser's
+    // minimum inspection depth. If TCP already pruned the start, a
+    // suffix is not a valid substitute for the requested window.
+    pub(crate) fn smtp_file_data(&self, (progress, depth): (usize, usize)) -> &[u8] {
+        if self.inline || !self.triggered[0] || depth == 0 { return self.transaction_data(0) }
+        let side = &self.sides[0];
+        let start = progress.saturating_sub(depth).min(side.base + side.scanned);
+        let Some(from) = start.checked_sub(side.base) else { return &[] };
+        let end = side.stream.available(side.ack);
+        side.stream.bytes.get(from..end).unwrap_or_default()
     }
 
     pub(crate) fn inspected(&self, dir: usize) -> usize {
@@ -1492,7 +1507,7 @@ impl Inspection {
 
     fn new(budget: &Budget, inline: bool, chunk: [usize; 2]) -> Self {
         Self {
-            sides: std::array::from_fn(|dir| Window { chunk: chunk[dir], urgent_cursor: 0, stream: budget.stream(), ack: None, base: 0, scanned: 0, logged: 0, inline_end: None, raw_progress: 0, shared: 0, history_view: false }),
+            sides: std::array::from_fn(|dir| Window { chunk: chunk[dir], urgent_cursor: 0, stream: budget.stream(), ack: None, base: 0, scanned: 0, payload_start: 0, logged: 0, inline_end: None, raw_progress: 0, shared: 0, history_view: false }),
             inline,
             syn: [None; 2],
             triggered: [false; 2],
@@ -1541,7 +1556,8 @@ impl Inspection {
         let app_window = flow.smtp.is_some();
         let retain = self.inline || (self.triggered[dir] && app_window);
         self.triggered[dir] = false;
-        let from = if retain { 0 } else { side.scanned };
+        let from = if retain { side.payload_start.saturating_sub(side.base).min(side.scanned) }
+            else { side.scanned };
         let end = side.inline_end.take().unwrap_or(available);
         let view = RawView { chunk: side.chunk, data: &side.stream.bytes[from..available], base: side.base + from,
             new: side.scanned - from..end - from, inline: side.ack.is_none() };
@@ -1571,6 +1587,13 @@ impl Inspection {
             // Inspection can advance ahead of a logger waiting for the
             // next packet in the selected direction.
             discard = discard.min(side.logged.saturating_sub(side.base));
+        }
+        if !self.inline && dir == 0 {
+            // Keep the additional history out of the ordinary payload
+            // prefilter, which starts at the last stream inspection.
+            let depth = flow.smtp.as_deref().map_or(0, |s| s.stream_window().1);
+            side.payload_start = side.base + discard;
+            discard = discard.min(available.saturating_sub(depth));
         }
         side.stream.discard(discard);
         side.base += discard;
@@ -1923,6 +1946,28 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smtp_file_window_uses_the_requested_prefix_only_on_flush() {
+        let budget = Budget::new(0, 1024);
+        let mut raw = Inspection::new(&budget, false, [16; 2]);
+        let side = &mut raw.sides[0];
+        side.stream.push(1, b"firstsecond");
+        side.scanned = 5;
+        side.payload_start = 5;
+        assert_eq!(raw.smtp_file_data((11, 11)), b"second");
+        raw.trigger(0);
+        assert_eq!(raw.transaction_data(0), b"second");
+        assert_eq!(raw.smtp_file_data((11, 11)), b"firstsecond");
+        assert_eq!(raw.smtp_file_data((11, 8)), b"stsecond");
+        let side = &mut raw.sides[0];
+        side.stream.discard(3);
+        side.base = 3;
+        side.scanned = 2;
+        assert_eq!(raw.smtp_file_data((11, 9)), b"");
+        assert_eq!(raw.smtp_file_data((11, 8)), b"stsecond");
+        assert_eq!(raw.transaction_data(0), b"second");
+    }
 
     #[test]
     fn raw_chunk_uses_wire_ack_across_missing_and_wrapped_bytes() {

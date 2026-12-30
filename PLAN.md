@@ -250,6 +250,15 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · SMTP attachment inspection and passive stream windows
+
+- Share MIME fields across TCP and SMTP selectors. Track type
+  inspection per attachment. Use the raw stream window for file
+  conditions and keep earlier history out of ordinary stream searches.
+- v3942 passed 5,333 tests, Clippy, 844 focused SV runs and all
+  2,103 fixed comparisons. Against v3936 it gained 72 matches and
+  retained 2,031. Continue with transactional HTTP rule coverage.
+
 ### 2026-12-30 · File type inspection on assembled HTTP ranges
 
 - Report type information for the objects reached by a scalar rule.

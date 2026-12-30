@@ -90,7 +90,7 @@ impl FileOptions {
 
     pub(super) fn smtp(&self, tx: &crate::smtp::State, file: &crate::mail_part::File) -> Info {
         let info = Info { tx: tx.id, protocol: "smtp", name: Some(file.name.as_bytes().to_vec()),
-            magic: file.magic.clone(),
+            magic: file.magic.get().cloned(),
             size: file.data.len() as u64, closed: !file.truncated, stored: file.stored, ..Info::default() };
         self.finish(info, Some(&file.data), tx.file_hashes)
     }

@@ -1091,6 +1091,15 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   size conversion of max-tx warns and leaves that limit at zero.
   Run check_smtp_mime.py for settings, packet effects and diagnostics.
   Transfer decoding beyond base64 and quoted-printable remains unverified.
+  Generic TCP and SMTP file selectors use the same MIME attachment
+  windows. Name, type and data can become available on different
+  deliveries. A scalar type check stops on its first matching file.
+  A fast pattern on file.magic checks all the eligible attachments.
+  Passive rules combining stream and file data retain the parser's
+  requested history in the TCP buffer. This can increase memory use
+  up to the active request window and configured stream limits. A
+  pruned prefix cannot be replaced with a shorter suffix. Check these
+  results with check_file_buffers.py and check_smtp_windows.py.
   SMTP supports selected envelope buffers, transaction xbits set and
   isset, and command, reply, stream and DATA frames.
   Each frame retains up to 64 KiB with a 2500-byte sliding inspection window.

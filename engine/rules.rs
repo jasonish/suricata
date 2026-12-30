@@ -252,6 +252,17 @@ fn last_literal(conditions: &mut [Condition]) -> Option<&mut Content> {
 }
 
 impl Content {
+    fn mail_field(&self) -> Option<&'static str> {
+        use crate::http::Buffer as Http;
+        match self.buffer {
+            Buffer::Email(key) => Some(key),
+            Buffer::Http(Http::Upload | Http::ResponseBody) if self.file_instance != 0 => Some("file.data"),
+            Buffer::Http(Http::Filename) => Some("file.name"),
+            Buffer::Http(Http::Extension) => Some("file.ext"),
+            _ => None,
+        }
+    }
+
     // HTTP response bodies share the data engine, but only an explicit
     // file selector registers inspection in both directions.
     fn file_buffer(&self) -> Option<&'static str> {
@@ -4163,7 +4174,7 @@ impl Rule {
 
     pub fn smtp_file_data(&self) -> bool {
         self.conditions.iter().any(|condition| matches!(condition,
-            Condition::Content(Content { buffer: Buffer::Email("file.data"), .. })))
+            Condition::Content(c) if c.mail_field() == Some("file.data")))
     }
 
     // SMTP registers file inspection only on uploads. An explicit
@@ -4186,32 +4197,22 @@ impl Rule {
         if self.app_phase.is_some_and(|phase| state.progress[dir] < phase) { return false }
         if self.smtp_frame.is_some() || (self.filestore && (dir != 0 || !state.has_file())) { return false }
         if !self.tx_required.iter().all(|key| state.bits.contains(key)) { return false }
-        if self.generic_file() {
-            return dir == 0 && self.header.flow_matches(flow, false) && self.matches_variables(flow) &&
-                state.files.iter().any(|file| self.conditions.iter().all(|c| match c {
-                    Condition::Content(content) if content.file_instance != 0 => content.matches(&file.data),
-                    Condition::Content(content) => match content.buffer {
-                        Buffer::Http(crate::http::Buffer::Extension) => file.name.rsplit_once('.')
-                            .is_some_and(|(_, ext)| content.matches(ext.as_bytes())),
-                        _ => content.matches(file.name.as_bytes()),
-                    },
-                    Condition::FileSize(side, test) => *side != Some(true) && !file.truncated &&
-                        test.matches(file.data.len() as u64),
-                    Condition::Established(want) => *want == flow.established(),
-                    Condition::Reverse(want) => !want,
-                    _ => false,
-                }));
+        let generic = self.generic_file() || self.generic_magic();
+        if !(self.header.smtp || generic) || !self.matches_variables(flow) ||
+                !self.header.flow_matches(flow, dir == 1) { return false }
+        // Only the upload side registers SMTP file inspection. The
+        // generic TCP group can still select a positive payload match
+        // on a response before DATA.
+        if generic && dir == 1 {
+            return self.payload_prefilter() && self.group_direction(true) && self.transaction_data_matches(flow, dir)
         }
-        if !(self.header.smtp || self.generic_magic()) || !self.matches_variables(flow) ||
-                !self.header.flow_matches(flow, dir == 1) || self.transaction_payload() &&
-                    (dir != 0 || !state.payload_hits.contains(&self.rank) && !self.transaction_data_matches(flow, dir)) {
-            return false
-        }
+        if self.transaction_payload() && (dir != 0 || !state.payload_hits.contains(&self.rank) &&
+                !self.smtp_stream_matches(flow, state)) { return false }
         // All predicates on a repeated field must hold on the same instance.
         let matches = |key: &str| {
             if dir != 0 { return false }
             let test = |base, v: &[u8], complete| self.conditions.iter().all(|c| match c {
-                Condition::Content(content) if matches!(content.buffer, Buffer::Email(k) if k == key) =>
+                Condition::Content(content) if content.mail_field() == Some(key) =>
                     (complete || !(content.negative || content.end)) &&
                         content.matches_at(v, base, &mut ByteValues::default()),
                 _ => true,
@@ -4234,18 +4235,13 @@ impl Rule {
                 FileHash::Sha1(_) => test.matches(&f.data),
             }),
             Condition::Content(content @ Content { buffer: Buffer::FileMagic, .. }) => dir == 0 &&
-                (state.open_magic().is_some_and(|name| content.matches(name.as_bytes())) ||
-                 state.files.iter().any(|file| file.magic.as_ref().map_or_else(||
-                    self.matches_magic(content, &file.data, !file.truncated),
-                    |name| content.matches(name.as_bytes())))),
+                self.magic_file.as_deref().is_some_and(|db|
+                    state.inspect_magic(db, |name| content.matches(name.as_bytes()))),
             Condition::Content(content) => {
                 if matches!(content.buffer, Buffer::Payload) {
-                    return dir == 0 && (!state.files.is_empty() || state.file_window().is_some()) && self.conditions.iter().any(|c|
-                        matches!(c, Condition::Content(Content { buffer: Buffer::Email("file.data" | "file.name" | "file.ext"), .. }))) &&
-                        content.matches(&state.raw_headers);
+                    return dir == 0 && state.has_file() && self.transaction_payload();
                 }
-                let Buffer::Email(key) = content.buffer else { return false };
-                matches(key)
+                content.mail_field().is_some_and(matches)
             }
             Condition::Entropy(Buffer::Email(key), _) | Condition::Dataset(Buffer::Email(key), _) =>
                 dir == 0 && state.values(key).any(|value| c.matches_value(flow, value)),

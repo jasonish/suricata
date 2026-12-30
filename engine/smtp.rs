@@ -24,6 +24,7 @@ pub(crate) struct Settings {
     inspect_min: usize,
     inspect_window: usize,
     inspect_file_data: bool,
+    inspect_file_stream: bool,
     file_magic: Option<std::sync::Arc<str>>,
     frames: bool,
     log_frames: bool,
@@ -159,7 +160,7 @@ impl Settings {
         // the client patterns as well before accepting a non-banner reply.
         let response_depth = if matches!(config.get("stream.midstream").map(String::as_str),
             Some("yes" | "true")) { 17 } else { 10 };
-        Self { raw, skip_mime, skip_base64, skip_quoted, response_depth, max_tx, max_rcpt, max_rcpt_size, header_depth, inspect_min, inspect_window, inspect_file_data: false, frames, log_frames: frames, commands: frames, data: frames, stream: frames, inline: false, schemes, keep_scheme: get("log-url-scheme").and_then(crate::config::boolean) == Some(true),
+        Self { raw, skip_mime, skip_base64, skip_quoted, response_depth, max_tx, max_rcpt, max_rcpt_size, header_depth, inspect_min, inspect_window, inspect_file_data: false, inspect_file_stream: false, frames, log_frames: frames, commands: frames, data: frames, stream: frames, inline: false, schemes, keep_scheme: get("log-url-scheme").and_then(crate::config::boolean) == Some(true),
             file_magic: crate::config::outputs::FileOptions::from_config(config).magic.map(Into::into),
             mime_list: config.iter().any(|(k, v)| k.starts_with("outputs.") && v == "lua"),
             request_group: false, tx_logging: false,
@@ -246,7 +247,6 @@ pub(crate) struct State {
     dropped_header: bool,
     boundaries: Vec<Vec<u8>>,
     entity: crate::mail_part::Part,
-    pub raw_headers: Vec<u8>,
     files_logged: usize,
     // Raw inspection depth is relative to the current envelope.
     request_start: usize,
@@ -361,7 +361,7 @@ impl State {
         let store = rule.store_scope.is_none();
         let mut hit = false;
         for part in &mut self.files[self.files_logged..] {
-            if rule.stores_mail_part(&part.name, None, Some(part), part.magic.as_deref()) {
+            if rule.stores_mail_part(&part.name, None, Some(part), part.magic.get().map(String::as_str)) {
                 if enabled { part.selection.record(rule.sid, store); }
                 hit = true;
             }
@@ -378,6 +378,11 @@ impl State {
             }
         }
         hit
+    }
+
+    pub(crate) fn stream_window(&self) -> (usize, usize) {
+        let depth = if self.settings.inspect_file_stream { self.raw_depth(0) } else { 0 };
+        (self.frames.offset[0], depth)
     }
 
     pub fn file_window(&self) -> Option<(usize, &[u8])> { self.entity.uninspected() }
@@ -402,10 +407,23 @@ impl State {
                     .is_some_and(|suffix| b"--\r".starts_with(suffix) || suffix == b"\r"))
     }
 
-    pub(crate) fn open_magic(&self) -> Option<&str> { self.entity.magic.as_deref() }
+    fn partial_data(&self) -> &[u8] {
+        if self.partial_boundary() { &[] } else { &self.partial }
+    }
+
+    pub(crate) fn open_magic(&self) -> Option<&str> { self.entity.magic.get().map(String::as_str) }
+
+    pub(crate) fn inspect_magic(&self, db: &str, matches: impl Fn(&str) -> bool) -> bool {
+        if self.files.iter().skip(self.first_file).any(|file| file.identify(db).is_some_and(&matches)) {
+            return true
+        }
+        if !self.in_data || self.entity.filename.is_none() { return false }
+        self.entity.identify(db, self.partial_data());
+        self.open_magic().is_some_and(matches)
+    }
 
     pub fn open_file(&self) -> Option<(&str, usize)> {
-        let partial = if self.partial_boundary() { &[][..] } else { &self.partial };
+        let partial = self.partial_data();
         Some((self.entity.filename.as_deref()?, self.entity.size(partial)))
     }
 
@@ -487,8 +505,11 @@ impl State {
                 self.file_bytes += data.len();
                 self.file_metadata += size;
                 let mut file = crate::mail_part::File::new(name, data, truncated);
-                file.magic = magic.or_else(|| self.settings.file_magic.as_ref()
-                    .and_then(|db| crate::http::magic(db, &file.data, true)));
+                if let Some(name) = magic {
+                    let _ = file.magic.set(name);
+                } else if let Some(db) = &self.settings.file_magic {
+                    file.identify(db);
+                }
                 file.inspected = inspected;
                 file.selection = selection;
                 self.files.push(file);
@@ -954,10 +975,6 @@ impl State {
         if !self.greeted && !self.logged { self.anomaly("NO_SERVER_WELCOME_MESSAGE"); }
         if self.in_data {
             self.hook_pending[0] = true;
-            if self.in_headers && self.raw_headers.len() + line.len() + 2 <= 65536 {
-                self.raw_headers.extend_from_slice(line);
-                self.raw_headers.extend_from_slice(b"\r\n");
-            }
             return self.message(line, ending);
         }
         self.request_inspection[0] = true;
@@ -1348,6 +1365,12 @@ impl State {
                 // hooks with no additional transaction predicates.
                 if delivery.is_none() && dir == 1 && !self.frames.payload[dir] && rule.hook().is_some() { continue }
                 if rule.plain_hook() || rule.smtp_packet() { continue }
+                // Retired selectors cannot request a type lookup on the
+                // next attachment. Inline ACKs have no response payload
+                // and must not revisit the preceding greeting.
+                if self.alerted.contains(&(rule.gid, rule.sid, dir)) ||
+                        (dir == 1 && self.settings.inline && !self.frames.active &&
+                            rule.transaction_payload()) { continue }
                 // A raw literal can reach the inspection engine during
                 // DATA before a complete message exposes the MIME field.
                 if !rule.matches_smtp(flow, self, dir) {
@@ -1361,7 +1384,7 @@ impl State {
                     continue
                 }
                 if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Smtp(self))) { continue }
-                if self.alerted.contains(&(rule.gid, rule.sid, dir)) || !rule.application_hosts(flow, dir != 0) { continue }
+                if !rule.application_hosts(flow, dir != 0) { continue }
                 if rule.filestore && !self.select_files(rule, output.storing()) { continue }
                 if dir != 0 || self.progress[0] != 1 || self.payload_hits.contains(&rule.rank) ||
                         !rule.smtp_payload_hit(flow) {
@@ -1459,11 +1482,16 @@ pub(crate) fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, repla
         settings.tx_logging = output.transaction_logs().smtp;
         settings.body_md5 |= rules.smtp().any(Rule::body_md5);
         settings.inspect_file_data = replay.firewall || rules.smtp().any(Rule::smtp_file_data);
+        settings.inspect_file_stream = !replay.inline && rules.smtp().any(|rule|
+            rule.transaction_payload() && rule.smtp_file_data());
         // A file-data logger can identify an open attachment. Otherwise
         // force-magic applies at file close unless detection needs it first.
         if !output.storing() { settings.file_magic = None; }
         if settings.file_magic.is_none() {
-            settings.file_magic = rules.smtp().find_map(|rule| rule.file_magic_group(flow.ports[1], false));
+            // A magic prefilter needs every attachment. Scalar selectors
+            // populate the cache only for the files they actually visit.
+            settings.file_magic = rules.smtp().find_map(|rule|
+                rule.file_magic_group(flow.ports[1], false).filter(|_| rule.magic_prefilter()));
         }
         if settings.tracks_frames() {
             if let Some(history) = &mut flow.payloads { history.begin_frames(); }

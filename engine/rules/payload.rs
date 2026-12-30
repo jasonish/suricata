@@ -26,15 +26,11 @@ pub(super) fn payload(condition: &Condition) -> bool {
 
 fn transaction_field(condition: &Condition) -> bool {
     let Some(buffer) = condition.buffer() else { return false };
-    match buffer {
-        // File selectors inspect the raw SMTP headers with the file.
-        Buffer::Email("file.data" | "file.name" | "file.ext") => false,
+    matches!(buffer,
         Buffer::Mqtt(_) | Buffer::RfbName | Buffer::Datagram(_) | Buffer::Sip(_) |
         Buffer::Imap(_) | Buffer::Ftp(_) | Buffer::Ssh(_) | Buffer::Websocket(_) |
         Buffer::Ldap(_) | Buffer::EnipName(_) | Buffer::Dnp3 | Buffer::Smb(_) |
-        Buffer::Quic(_) | Buffer::Email(_) | Buffer::Krb(_) | Buffer::Ike(_) => true,
-        _ => false,
-    }
+        Buffer::Quic(_) | Buffer::Email(_) | Buffer::Krb(_) | Buffer::Ike(_))
 }
 
 impl Rule {
@@ -43,7 +39,7 @@ impl Rule {
         if self.frame_rule || self.tls_frame.is_some() ||
                 !self.conditions.iter().any(payload) { return positions }
         let split = self.header.transfer || self.header.http_version == Some(2) ||
-            self.header.smb && self.magic_file.is_some() ||
+            (self.header.smb || self.header.smtp) && self.magic_file.is_some() ||
             self.conditions.iter().any(transaction_field);
         self.payload.shared_http = self.header.http && self.header.http_version != Some(2) &&
             self.conditions.iter().any(|c| matches!(c,
@@ -114,6 +110,16 @@ impl Rule {
             flow.proto == Protocol::Tcp && !flow.session.disable_raw &&
             flow.raw.as_ref().is_some_and(|raw| raw.transaction_ready(dir) &&
                 self.payload_list_matches(raw.transaction_data(dir)))
+    }
+
+    pub(super) fn smtp_stream_matches(&self, flow: &Flow, state: &crate::smtp::State) -> bool {
+        let window = state.stream_window();
+        if window.1 == 0 || !self.smtp_file_data() { return self.transaction_data_matches(flow, 0) }
+        // A fast pattern selects the rule from the current raw chunk.
+        // Its full file check can then use the earlier application bytes.
+        if self.payload_prefilter() && !self.transaction_data_matches(flow, 0) { return false }
+        !flow.session.disable_raw && flow.raw.as_ref().is_some_and(|raw|
+            raw.transaction_ready(0) && self.payload_list_matches(raw.smtp_file_data(window)))
     }
 
     pub(crate) fn smtp_payload_hit(&self, flow: &Flow) -> bool {

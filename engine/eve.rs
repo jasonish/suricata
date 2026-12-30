@@ -791,7 +791,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 "state": if attachment.truncated { "TRUNCATED" } else { "CLOSED" }});
             if !attachment.selection.sids.is_empty() { info["sid"] = json!(attachment.selection.sids); }
             if pending { info["storing"] = json!(true); }
-            if let Some(name) = &attachment.magic {
+            if let Some(name) = attachment.magic.get() {
                 info["magic"] = json!(name);
             } else if !alert || !self.firewall {
                 self.identify(&mut info, &attachment.data);
