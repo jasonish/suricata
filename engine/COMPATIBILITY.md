@@ -1,6 +1,6 @@
 # Rust release compatibility on Linux
 
-**2026-12-29 · Development build.** The staged binary swap passes the
+**2026-12-30 · Development build.** The staged binary swap passes the
 workloads below. Production replacement remains open. In particular,
 the large UDP run needs review, some EVE records differ, and
 some live deployments require additional capabilities.
@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `a81b0f9226` (v3914) builds without the retired C engine,
+The clean distribution at `733845580b` (v3927) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,331 tests ran, including
-4,537 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,332 tests ran, including
+4,538 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 196,350 Rust lines, 241 C and header lines and
+The source audit counted 196,628 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3914.log`, `target/release3914.log` and `target/embed3914.log`
+See `target/clean3927.log`, `target/release3927.log` and `target/embed3927.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -271,6 +271,7 @@ done
 | 6c23c18672 | v3867 | 1,263,911 | 164 | 58 | 21 | 37 |
 | cde4a10a23 | v3892 | 1,263,914 | 169 | 58 | 20 | 38 |
 | a81b0f9226 | v3914 | 1,263,911 | 162 | 59 | 19 | 40 |
+| 733845580b | v3927 | 1,263,908 | 163 | 56 | 16 | 40 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -472,6 +473,26 @@ original packets and the positions and contents of the 426 synthetic
 packets with the checksum exception described in ACCEPTANCE.md.
 The filename comparison excludes the thread identifier. See
 target/flows3914.log.
+
+The 733845580b distribution passed the build, install, client and
+embedded checks. Both guests passed, including systemd startup, reload,
+stop and rollback, AF_PACKET filters and fanout, AF_XDP delivery and
+NFQUEUE replacement (target/vm3927-{unit,capture}.log). The optimized
+candidate passed 1,627 fixed comparisons. Stock SV passed 3,375 and
+skipped 96 with the supplied reference configuration.
+
+Against v3914, 3,314 joint matches held, five were gained and two lost.
+The other 54 still differed, including 40 that changed. A full C result
+reproduced the passive FTP upload order in 3 of 12 recent runs and 33
+of 180 across the retained history. The NFS case issue-9194-nfs-xdr-pad-split
+differed on one flow reason in the recent 12 but matched 28 of 168 C runs
+in that history. The new application counter differences in sip-method,
+sip-stat-msg and sip-to reproduced in 4, 19 and 3 of 24 C runs respectively.
+None of those three found a complete match in the same 24. The table
+uses the 12 to 24 recent results and retains 40 unresolved cases. See
+target/changes3927.json, target/pooled3927.json and
+target/historicalLoss3927.json. Across 2,400 final statistics trees,
+2,241 differed on 35 fields.
 
 ## Installed binary swap
 
