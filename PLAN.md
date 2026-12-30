@@ -250,6 +250,17 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · TLS and SSH shutdown, pass and bypass
+
+- Keep both selected TCP signature groups at TLS close. Advance the
+  sender's inspection after a pass, including a fatal alert before TCP
+  close. Apply pending TLS and SSH bypass once, even on passed flows.
+  Keep the stream trace with its own direction's packet loggers.
+- All 6,583 fixed cases passed. Of the 416 new cases, 202 differed on
+  da11aa9cd1. The v4053 decision and conditional PCAP checks passed.
+  Protocol packet testing independently found an HTTP alert ordering
+  and transaction guess limit regression. Keep that check open.
+
 ### 2026-12-30 · HTTP request progress and capture history at EOF
 
 - Before inspecting the request at passive EOF, close any pending HTTP

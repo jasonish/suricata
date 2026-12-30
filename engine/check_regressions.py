@@ -1452,6 +1452,10 @@ alert udp any any -> any any (content:"add"; hostbits:isset,both; xbits:set,more
                 opts.append("--simulate-ips")
             yield f"http-entropy-{field}-{mode}", opts
 
+    import check_encryption_modes
+    yield from check_encryption_modes.pass_cases(root, tests)
+    yield from check_encryption_modes.transition_cases(root, tests)
+
     # The TLS transaction event is shared across directions. A literal
     # can match before the event, while a later byte test needs a raw
     # window on that update. The final ACK has no new inline bytes.

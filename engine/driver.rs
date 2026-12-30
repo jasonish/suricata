@@ -623,8 +623,20 @@ impl<'a> Inspection<'a> {
         // The two synthetic packets have separate alert limits
         // and rate decisions. Only flow actions survive across
         // deliveries or affect later wire packets.
-        flow.with_protocol_flush(|flow| -> io::Result<()> {
-            for direction in [first, !first] {
+        let tls_bypass = flow.bypassed && flow.tls.is_some();
+        if tls_bypass { account_flush(flow, first, flow.end, counts, output)?; }
+        for direction in [first, !first] {
+            // The trace belongs to this packet's logger queue. Even
+            // when a pass suppresses inspection of the second packet,
+            // the worker still delivers its trace.
+            if tls_bypass && output.tcp_trace_enabled() {
+                trace_change(flow, direction, direction != first, flow.end, output)?;
+            }
+            if direction != first && (flow.passive_drop || flow.action.is_some()) {
+                if tls_bypass { output.complete_packet()?; }
+                break
+            }
+            flow.with_protocol_flush(|flow| -> io::Result<()> {
                 if !flow.bypassed && (flow.pgsql_tls || flow.pop3_tls) {
                     crate::frames::finish_upgrade(flow, usize::from(direction), selected.rules, counts, output)?;
                 }
@@ -637,13 +649,9 @@ impl<'a> Inspection<'a> {
                         replay.tags.borrow_mut().flush(flow, direction) {
                     output.tagged_flush(flow, direction)?;
                 }
-                output.complete_packet()?;
-                if flow.passive_drop || flow.action.is_some() { break }
-                flow.packet_action = None;
-                flow.app_alerts = Default::default();
-            }
-            Ok(())
-        })?;
+                output.complete_packet()
+            })?;
+        }
         flow.finish_flush_guess();
         Ok(())
     }
@@ -1314,7 +1322,7 @@ pub(crate) fn detect_flush(flow: &Flow, first: bool, time: DateTime<Utc>,
     account_flush(flow, first, time, counts, output)
 }
 
-fn account_flush(flow: &Flow, first: bool, time: DateTime<Utc>,
+pub(crate) fn account_flush(flow: &Flow, first: bool, time: DateTime<Utc>,
                  counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     counts.tcp_pseudo += 2;
     if let Some(log) = output.pcap_log() { log.change(flow, first, time, counts)?; }
@@ -1423,6 +1431,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
     let mut smtp_reply_trace = None;
     let mut connect_reply_trace = None;
     let mut tls_reply_trace = None;
+    let mut ssh_reply_trace = false;
     let was_alerted = flow.alerted;
     let visible_before = counts.file_alerts();
     let http = flow.http.is_some() || flow.http2.is_some();
@@ -1528,6 +1537,12 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                     }
                     captures.trace[dir] = Some(after_first);
                     after_first = true;
+                    continue
+                }
+                // An already closed SSH response lets the request
+                // timeout publish the transaction on its own packet.
+                if dir == 1 && after_first && flow.ssh.as_ref().is_some_and(|s| s.request_closes()) {
+                    ssh_reply_trace = true;
                     continue
                 }
                 if dir == 1 && flow.tls.as_ref().is_some_and(|s| s.framing()) {
@@ -1641,6 +1656,10 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             if flow.ssh.is_some() { crate::ssh::eof(&mut flow, dir, None, output)?; }
             if flow.action.is_some() || flow.passive_drop { break }
         }
+    }
+    if ssh_reply_trace {
+        if !protocol_packets { crate::ssh::eof(&mut flow, 0, None, output)?; }
+        trace_timeout(&mut flow, 1, true, output)?;
     }
     if let Some(fw) = firewall { fw.finish(&mut flow, counts, output)?; }
     if let Some(mut raw) = flow.raw.take() {
@@ -3621,7 +3640,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                         if denied && !flow.bypassed && valid_transport && tls && packet.proto == Protocol::Tcp &&
                                 !flow.skip_payload && crate::tls::detect(flow, packet.payload, *reverse, &replay.probes.tls, pickup) {
-                            crate::tls::packet(flow, &packet, *reverse, &replay, Default::default(), &mut counts, output,
+                            crate::tls::packet(flow, &packet, *reverse, &replay, Default::default(), groups, &mut counts, output,
                                 &mut control.hosts, &mut alerts)?;
                             crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
                             crate::tls::inspect_pending(flow, *reverse, Default::default(), &mut counts, output,
@@ -4085,7 +4104,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         // Only passive parsing can accept the LDAP reply
                         // on the ACK carrying the client's next protocol.
                         if !blocked_message && tls && !inline && flow.ldap_tls && !packet.payload.is_empty() {
-                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
+                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, groups, &mut counts, output, &mut control.hosts, &mut alerts)?;
                         }
                     } else if flow.detection.started_as_ftp() {
                         // An ACK of the FTP reply may have carried the
@@ -4093,7 +4112,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if tls && (crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls, pickup) ||
                                 flow.streams[1 - dir].as_ref().is_some_and(|stream|
                                     crate::tls::detect(flow, stream.pending(), !*reverse, &replay.probes.tls, pickup))) {
-                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output,
+                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, groups, &mut counts, output,
                                 &mut control.hosts, &mut alerts)?;
                         }
                     } else if flow.pop3_tls || flow.imap_tls || flow.pgsql_tls || flow.ldap_tls {
@@ -4106,7 +4125,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         if tls && !discarded && (flow.tls.is_some() || !packet.payload.is_empty() &&
                                 (pickup || *reverse || !packet.payload.starts_with(&[21, 3])) ||
                                 !inline && !flow.ldap_tls) {
-                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected,
+                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, groups,
                                 &mut counts, output, &mut control.hosts, &mut alerts)?;
                             if switching && flow.tls.is_some() {
                                 for stream in flow.streams.iter_mut().flatten() {
@@ -4171,7 +4190,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     } else if tls && crate::tls::detect(flow, prefix, *reverse, &replay.probes.tls, pickup) {
                         if !request_discarded || flow.tls.is_some() ||
                                 !flow.detection.response_without_request(Application::Tls) {
-                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, &mut counts, output, &mut control.hosts, &mut alerts)?;
+                            crate::tls::packet(flow.parser_input(), &packet, *reverse, &replay, selected, groups, &mut counts, output, &mut control.hosts, &mut alerts)?;
                         }
                     } else if http && (flow.http.is_some() || text == ProbeResult::Match(Application::Http)) {
                         if !request_discarded || flow.http.is_some() ||
@@ -4572,6 +4591,13 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     flow.detection.account_tcp(&mut counts, &replay.detect_only);
                 }
                 if passed && !stream_drop {
+                    // A passed flow still reaches the TLS or SSH
+                    // transition, but skips later packet rules.
+                    if std::mem::take(&mut flow.bypass_pending) {
+                        pending.bypass = true;
+                        flow.bypassed = true;
+                        counts.bypass_starts += 1;
+                    }
                     hooks.emit(groups.rules, wire, &captured, reassembled, Some((flow, *reverse)), output)?;
                     if replay.firewall && flow.http2.is_some() {
                         crate::http2::after_firewall(flow, selected, &mut counts, output)?;
@@ -4579,7 +4605,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     trace_packet(flow, &packet, counts.packets, *reverse, valid_transport.then_some(&replay),
                         (stream_events, flow.passive_drop.then_some("flow drop")), output)?;
                     alerts.emit_app_logs(flow, rules, output, &mut counts)?;
-                    if valid_transport { prune_packet(flow, &packet, *reverse, stream_events, &replay); }
+                    // Even a segment ignored in CLOSED can release
+                    // previously acknowledged data after logging.
+                    if checksum_ok { prune_packet(flow, &packet, *reverse, stream_events, &replay); }
                     continue;
                 }
                 if ignore_app_errors && flow.http.as_ref().is_some_and(|s| s.parser_error()) {

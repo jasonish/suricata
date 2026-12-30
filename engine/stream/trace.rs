@@ -319,7 +319,20 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize) {
         if dir == 0 && flow.tcp_state != "closed" && flow.http.as_ref().is_some_and(|s| s.pending_connect()) {
             return
         }
-        if let Some(ack) = flow.progress[1 - dir].last_ack() { trace[dir].prune(ack); }
+        if let Some(mut ack) = flow.progress[1 - dir].last_ack() {
+            // Inline TLS can consume a record header while retaining
+            // its incomplete payload, even after the peer ACKs it.
+            // Match the parser bound used when retiring TCP segments.
+            let tls = flow.tls.as_ref().filter(|s| s.inline && !trace[dir].encrypted && !flow.skip_payload);
+            let stream = flow.streams[dir].as_ref().filter(|s| !s.stopped);
+            if let (Some(tls), Some(stream), Some(edge)) = (tls, stream, trace[dir].edge) {
+                let pending = stream.pending_len(flow.raw.as_deref(), dir)
+                    .saturating_sub(tls.sides[dir].partial_progress);
+                let cursor = edge.wrapping_sub(pending as u32);
+                if (cursor.wrapping_sub(ack) as i32) < 0 { ack = cursor; }
+            }
+            trace[dir].prune(ack);
+        }
     }
 }
 

@@ -1,16 +1,20 @@
 """Compare encrypted protocol transitions, segment allocation and ordered EVE logs."""
 from itertools import product
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
-from check_frames import http_frame_rules
+from check_frames import capture_path, http_frame_rules
+from check_http_shutdown import COUNTERS
+from check_transaction_logging import CONFIG
 from paired_profiles import SIZE, STREAM, batch
 
 
 MODES = (None, "track-only", "full", "bypass")
 CLIENT = 'alert tcp any any -> any any (flow:established,to_client; sid:3;)\n'
 SERVER = 'alert tcp any any -> any any (flow:established,to_server; sid:4;)\n'
+SSH_CAPTURES = ("ssh-newkeys", "ssh-hassh", "ssh-hassh-reassembled", "bypass-ssh-enabled")
 TLS_CAPTURES = ("bypass-depth-disabled", "tls/tls-cert-issuer", "sslv2-tls-upgrade-01",
                 "tls-fragmented-9167", "tls/tls-store-02", "tls/tls-fin-close-data-01",
                 "tls-extra-alert", "tls-alpn-log-detect-02")
@@ -25,11 +29,10 @@ alert tcp any any -> any any (stream-event:reassembly_seq_gap; sid:95;)
 def profiles():
     # The final ACK carrying data can disable reassembly before its own
     # payload enters the window. Include both directions of the final FIN.
-    captures = ("ssh-newkeys", "ssh-hassh", "ssh-hassh-reassembled", "bypass-ssh-enabled")
     packet = 'alert ssh any any -> any any (sid:5;)\n'
     banner = 'alert tcp any any -> any any (content:"SSH-"; sid:6;)\n'
     rules = (None, "", STREAM, packet, CLIENT, SERVER, SIZE, STREAM + SIZE, STREAM + packet, banner)
-    for case, mode, ips, signatures in product(captures, MODES, (False, True), rules):
+    for case, mode, ips, signatures in product(SSH_CAPTURES, MODES, (False, True), rules):
         yield "ssh", case, mode, ips, signatures, ()
     # Vary the point at which an acknowledged stream can return its
     # segment descriptors, with and without the inline history window.
@@ -103,6 +106,49 @@ def http_profiles(*, rules=False):
     depths = (32, 64, 128, 256, 512, 768, 1024, 1536, 2048, 4096, 8192)
     for signatures, case, ips, size in product(groups, cases, (False, True), depths):
         yield "http", case, None, ips, signatures, (f"stream.reassembly.depth={size}",)
+
+
+def pass_cases(root, tests):
+    """Keep the selected TCP rule groups through a pass and a subsequent close."""
+    case = tests / "feature-5976-zero-stats-01"
+    shutil.copyfile(capture_path(case.resolve()), root / "test.pcap")
+    base = (case / "suricata.yaml").read_text().replace("null-values: false", "null-values: true")
+    raw = (case / "test.rules").read_text()
+    allow, deny = raw.splitlines()[:2]
+    groups = (raw, allow, deny, allow + "\n" + deny, allow.replace("pass ", "alert "),
+              deny.replace("drop ", "alert "), deny.replace("drop ", "pass "), "")
+    for group, lines in enumerate(groups):
+        (root / "test.rules").write_text(lines + "\n")
+        for log in range(4):
+            cfg = base if log % 2 == 0 else base.replace("        - tls:\n            extended: yes\n", "")
+            if log >= 2:
+                cfg = cfg.replace("        - flow", "        - {stream: {all: yes}}\n        - flow")
+            (root / "test.yaml").write_text(cfg)
+            for runmode, mode in product(("single", "autofp"), ("ips", "ids")):
+                args = ["-k", "none", "--no-random", "--init-errors-fatal", "--runmode", runmode,
+                        "--set", "threading.set-cpu-affinity=yes", "--set", "threading.cpu-affinity.worker-cpu-set.threads=2"]
+                if mode == "ips":
+                    args.append("--simulate-ips")
+                yield f"tls-pass-{group}-{log}-{runmode}-{mode}", args, *COUNTERS
+
+
+def transition_cases(root, tests):
+    """Compare stream traces, alerts and transaction order on the two flush packets."""
+    config = CONFIG.replace("alert, flow,", "alert, {stream: {all: yes}}, flow,")
+    (root / "test.yaml").write_text(config)
+    for proto, captures in (("ssh", SSH_CAPTURES), ("tls", TLS_CAPTURES)):
+        for index, case in enumerate(captures):
+            shutil.copyfile(capture_path((tests / case).resolve()), root / "test.pcap")
+            for group, action in enumerate(("", "alert", "pass")):
+                rules = f"{action} {proto} any any -> any any (sid:1;)\n" if action else ""
+                (root / "test.rules").write_text(rules)
+                for mode, inline in product(MODES, (False, True)):
+                    args = ["-k", "none", "--no-random", "--init-errors-fatal"]
+                    if mode:
+                        args.extend(("--set", f"app-layer.protocols.{proto}.encryption-handling={mode}"))
+                    if inline:
+                        args.append("--simulate-ips")
+                    yield f"{proto}-ack-{index}-{group}-{mode or 'default'}-{int(inline)}", args, *COUNTERS
 
 
 def check(programs):

@@ -249,6 +249,10 @@ impl State {
         self.sides.iter().any(|s| s.failure.is_some())
     }
 
+    pub(crate) fn request_closes(&self) -> bool {
+        self.full && !self.logged && self.encrypted() && self.eof == [false, true]
+    }
+
     fn stopped(&self) -> bool {
         self.failed() && !self.pending_banner_error
     }
@@ -325,24 +329,29 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         // Passive mode inspects their acknowledged bytes immediately.
         // Inline mode waits for the next data packet in each direction.
         for side in 0..2 { flow.trigger_raw(side); }
-        crate::driver::detect_flush(flow, reverse ^ replay.inline, flow.end, counts, output)?;
+        let first = reverse ^ replay.inline;
+        crate::driver::account_flush(flow, first, flow.end, counts, output)?;
         // The two stream-end pseudo packets have distinct alert
         // limits. Resume the triggering packet's budget afterwards.
         let wire = std::mem::take(&mut flow.app_alerts);
-        if rules.packet_app(crate::app_proto::App::Ssh) || flow.raw.is_some() ||
-                rules.rules.iter().any(Rule::protocol_flush) {
+        let inspect_packets = rules.packet_app(crate::app_proto::App::Ssh) || flow.raw.is_some() ||
+            rules.rules.iter().any(Rule::protocol_flush);
+        if inspect_packets {
             // A passive transaction with raw tests still has to inspect
             // both acknowledged windows after the stream cursors advance.
             let pending_raw = !replay.inline && rules.ssh().any(|(_, r)| r.transaction_payload());
-            flow.protocol_switching = true;
-            for direction in [reverse ^ replay.inline, !reverse ^ replay.inline] {
+            for direction in [first, !first] {
+                if output.tcp_trace_enabled() {
+                    crate::driver::trace_change(flow, direction, direction != first, flow.end, output)?;
+                }
+                flow.protocol_switching = true;
                 crate::stream::protocol_flush(flow, direction, rules, counts, output)?;
                 inspection.protocol_flush(flow, direction, rules.rules, replay.guess_tx, counts, output)?;
                 if !deferred && !pending_raw && !flow.ssh.as_ref().unwrap().framing { flush(flow, None, output)?; }
                 output.complete_packet()?;
                 flow.app_alerts = Default::default();
+                flow.protocol_switching = false;
             }
-            flow.protocol_switching = false;
         }
         if !replay.inline {
             for side in 0..2 {
@@ -354,8 +363,13 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         // NEWKEYS ends inspection on two synthetic packets. A packet
         // decision on either one does not apply to the wire ACK.
         let prior = flow.packet_action.take();
-        let first = usize::from(reverse ^ replay.inline);
+        let first = usize::from(first);
         for side in [first, 1 - first] {
+            // Without packet rules this is the only directional
+            // delivery. Keep the trace in its own logger queue.
+            if !inspect_packets && output.tcp_trace_enabled() {
+                crate::driver::trace_change(flow, side == 1, side != first, flow.end, output)?;
+            }
             flow.app_alerts = Default::default();
             // The inline parser has already inspected the side that
             // supplied NEWKEYS on the wire packet.

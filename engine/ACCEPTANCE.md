@@ -9848,3 +9848,28 @@ evidence (target/replaced4037.log). Separate comparisons covered 632
 conditional PCAP pairs with 7,021 records, 588 stream logging pairs,
 300 HTTP buffer pairs and 240 HTTP/2 order cases. See
 target/rg23stage4048.log and target/pcr4048-*.log.
+
+### TLS and SSH shutdown, pass and bypass · 2026-12-30
+
+The 128 pass and log variations of feature-5976-zero-stats-01 include
+single and AutoFP, passive and simulated inline, with the TLS and stream
+loggers registered independently. C advances transaction inspection
+for a passed flow in detect.c even when no rule group is evaluated.
+Keep that separate from a passive drop. For inline streams, cap the
+pruning of diagnostic segment positions by the parser's progress in
+a partial TLS record. The diagnostics retain sequence positions only.
+
+Another 288 cases vary pass, alert and no signatures across eight TLS
+and four SSH captures with default, track-only, full and bypass modes.
+Confirm the bypassed packet and byte totals and keep both transition
+packets in order. The prior binary could repeatedly enter the
+transition after passing a flow and never apply the pending bypass.
+
+All 6,583 fixed cases passed with 68 TLS pass, 59 TLS transition and
+75 SSH transition cases repaired over da11aa9cd1. The C reference gave
+three identical outcomes for each addition. See target/rg23stage4053.log.
+Separate decision comparisons, conditional PCAP, engine tests and Clippy
+passed. The wider protocol packet run still reports HTTP timeout alert
+ordering in target/pkt4053-protocol_packets.log. This is independent of
+the TLS and SSH changes. Repeat the full check after fixing the HTTP
+packet path.

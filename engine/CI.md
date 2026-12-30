@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 6,167 cases in
+then replays the 6,583 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -543,6 +543,10 @@ conditional PCAP runs, check every trace.pcap file by exact filename
 and SHA-256, packet counters and the associated alerts. Only strip the
 per-run output directory from capture_file after checking that it names
 a file in that directory.
+Keep the two packets that end encrypted inspection in order. The 416
+TLS and SSH cases cover single and AutoFP shutdown, pass and drop rules,
+the stream logger and the default, track-only, full and bypass modes.
+Compare the TCP diagnostics as well as the packets and bytes bypassed.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

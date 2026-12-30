@@ -633,7 +633,16 @@ impl State {
             // A fatal alert and a clean close finish both directions.
             [true; 2]
         } else { self.packet_eof };
-        let pending = rules.pending_tcp(flow.ports[1], self.inspected_eof, complete);
+        // A passive drop skips the remaining detection passes. A pass
+        // still marks completed transactions inspected on the packet's
+        // own side, even without a signature group for that direction.
+        if flow.passive_drop { return [true; 2] }
+        let mut pending = rules.pending_tcp(flow.ports[1], self.inspected_eof, complete);
+        if flow.action == Some(Action::Pass) {
+            for (side, inspected) in pending.iter_mut().zip(self.inspected_eof) {
+                *side &= !inspected;
+            }
+        }
         // A skipped transaction does not advance the logger cursor.
         // Both sides stay active until cleanup passes the last group.
         if !self.no_logger && (!self.bits.log_enabled() || !flow.log_tx(crate::app_proto::App::Tls, 0)) && pending.contains(&true) {
@@ -1532,7 +1541,7 @@ pub fn detect(flow: &Flow, prefix: &[u8], reverse: bool, ports: &crate::app_prot
 
 #[allow(clippy::too_many_arguments)]
 pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::driver::Replay,
-              rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink, hosts: &mut crate::hostbits::Table,
+              rules: Selection<'_>, groups: Selection<'_>, counts: &mut Stats, output: &mut impl Sink, hosts: &mut crate::hostbits::Table,
               alerts: &mut crate::driver::AlertQueue) -> io::Result<()> {
     if reverse && flow.tls.is_none() && flow.detection.name().is_none() &&
             flow.streams[0].as_ref().is_some_and(|s| matches!(s.pending(), [0x80..=0xff, _, 1, ..])) &&
@@ -1575,7 +1584,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             }
         } else {
             state.unacked_at_reset = false;
-            state.inspected_eof = [false; 2];
+            if !state.fatal_alert || flow.action != Some(Action::Pass) {
+                state.inspected_eof = [false; 2];
+            }
             state.pending_inspection = None;
         }
     }
@@ -1659,9 +1670,17 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
             frames::Frames::depth_update(frames, dir, pending);
         }
     }
+    // A fatal alert completes both directions before TCP closes.
+    // A passed flow still advances the inspection cursor on each
+    // subsequent packet, without evaluating any more signatures.
+    if replay.detection_enabled && state.fatal_alert && flow.action == Some(Action::Pass) {
+        state.inspected_eof[dir] = true;
+    }
     if replay.detection_enabled && !replay.firewall && flow.tcp_state == "closed" &&
             (flow.session.previous != Some("closed") || !replay.inline) {
-        state.pending_inspection = Some(state.pending_at_close(flow, rules));
+        // A pass stops later rule evaluation, but does not discard
+        // the signature groups selected before the flow was passed.
+        state.pending_inspection = Some(state.pending_at_close(flow, groups));
     }
     if replay.bypass_tls && !replay.firewall && state.sides.iter().any(|s| s.data) {
         // Deliver the last stream and transaction updates while the flow
@@ -1670,7 +1689,6 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
         if output.tcp_trace_enabled() { crate::stream::trace::bypass_tls(flow, replay.inline); }
         flow.tls = Some(state);
         if let Some(mut raw) = flow.raw.take() { raw.finish(flow, rules, counts, output, false, None, 0..2)?; }
-        crate::driver::detect_flush(flow, reverse ^ replay.inline, flow.end, counts, output)?;
         // The first delivery can retire the TLS metadata before packet
         // rules in the second direction are evaluated.
         crate::driver::Inspection::finish(hosts).flush_pair(flow, reverse ^ replay.inline,
