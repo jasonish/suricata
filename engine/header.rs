@@ -99,6 +99,7 @@ pub struct Header {
     // A shared application buffer can select a different parser transport.
     // Keep the original TCP/UDP group for fast pattern selection.
     pub(crate) group_proto: Option<Protocol>,
+    pub(crate) shared_list: Option<std::sync::Arc<crate::rules::SharedList>>,
     pub(crate) ip_protocols: Option<Box<crate::ip_protocol::Set>>,
     pub dns: Option<crate::dns::Kind>,
     pub http: bool,
@@ -229,7 +230,7 @@ impl Header {
                 _ => None,
             },
             arp: *protocol == "arp", ether: *protocol == "ether",
-            group_proto: None, proto, smb: *protocol == "smb", pkthdr: *protocol == "pkthdr", mqtt: *protocol == "mqtt", dhcp: *protocol == "dhcp", sip: *protocol == "sip", transfer: *protocol == "ftp-data", tftp: *protocol == "tftp", ftp: *protocol == "ftp", imap: *protocol == "imap", smtp: *protocol == "smtp", ssh: *protocol == "ssh", tls: *protocol == "tls", krb: *protocol == "krb5", websocket: *protocol == "websocket", telnet: *protocol == "telnet", pop3: *protocol == "pop3", ike: matches!(*protocol, "ike" | "ikev2"), quic: *protocol == "quic", http: matches!(*protocol, "http" | "http1" | "http2" | "doh2"), dns: crate::dns::Kind::parse(protocol), src, dst,
+            shared_list: None, group_proto: None, proto, smb: *protocol == "smb", pkthdr: *protocol == "pkthdr", mqtt: *protocol == "mqtt", dhcp: *protocol == "dhcp", sip: *protocol == "sip", transfer: *protocol == "ftp-data", tftp: *protocol == "tftp", ftp: *protocol == "ftp", imap: *protocol == "imap", smtp: *protocol == "smtp", ssh: *protocol == "ssh", tls: *protocol == "tls", krb: *protocol == "krb5", websocket: *protocol == "websocket", telnet: *protocol == "telnet", pop3: *protocol == "pop3", ike: matches!(*protocol, "ike" | "ikev2"), quic: *protocol == "quic", http: matches!(*protocol, "http" | "http1" | "http2" | "doh2"), dns: crate::dns::Kind::parse(protocol), src, dst,
             both,
         })
     }
@@ -283,8 +284,15 @@ impl Header {
             (self.both && self.src.matches(dst, ports[1]) && self.dst.matches(src, ports[0]))
     }
 
+    pub(crate) fn shared_search(&self, f: &crate::flow::Flow, reverse: bool) -> bool {
+        matches!((self.proto, f.proto), (Some(Protocol::Tcp), Protocol::Udp) |
+            (Some(Protocol::Udp), Protocol::Tcp)) &&
+            self.shared_list.as_ref().is_some_and(|s| s.searches(f.ports[1], reverse))
+    }
+
     pub fn flow_matches(&self, f: &crate::flow::Flow, reverse: bool) -> bool {
-        self.proto.is_none_or(|p| p == f.proto) && self.after_transport(f, reverse)
+        (self.proto.is_none_or(|p| p == f.proto) || self.shared_search(f, reverse)) &&
+            self.after_transport(f, reverse)
     }
 
     // HTTP's shared pattern group makes its transport decision in

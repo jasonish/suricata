@@ -3,6 +3,7 @@
 use super::{Buffer, Condition, Rule, prefilter::Index, settings::Settings};
 use crate::decode::Protocol;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 mod report;
 pub(crate) use report::startup;
@@ -150,6 +151,56 @@ impl Coverage {
             Self::All => true,
             Self::Ports(mask) => mask.contains(port),
         }
+    }
+}
+
+// A shared MPM context can return a signature from the other transport
+// only if this port group runs the same buffer search. Record that
+// coverage once per tenant. Address, port and flow predicates still run
+// against the original rule before an alert can be raised.
+#[derive(Default)]
+pub(crate) struct SharedList([Coverage; 2]);
+
+impl SharedList {
+    pub(crate) fn searches(&self, port: u16, reverse: bool) -> bool {
+        self.0[usize::from(reverse)].contains(port)
+    }
+}
+
+pub(super) fn share_lists(rules: &mut [Rule]) {
+    #[derive(Default)]
+    struct Search {
+        list: SharedList,
+        candidates: Vec<usize>,
+    }
+    let mut searches = BTreeMap::new();
+    for (rank, rule) in rules.iter_mut().enumerate() {
+        rule.header.shared_list = None;
+        let Some(content) = super::prefilter::pattern(rule) else { continue };
+        let buffer = content.buffer;
+        if !matches!(buffer, Buffer::Dns(_) | Buffer::DceStub) &&
+                buffer.transaction_progress().is_none() { continue }
+        if !content.transforms.shareable() { continue }
+        let name = super::analysis::buffer_name(rule, buffer);
+        if !rule.detection.shared(&name) { continue }
+        let key = (name, content.transforms.names().collect::<Vec<_>>());
+        let lists = searches.entry(key).or_insert_with(|| [Search::default(), Search::default()]);
+        for (search, protocol) in lists.iter_mut().zip([Protocol::Tcp, Protocol::Udp]) {
+            if rule.transport_inspection(protocol) {
+                for (dir, ports) in search.list.0.iter_mut().enumerate() {
+                    if rule.group_direction(dir == 1) { ports.include_rule(rule, dir == 1); }
+                }
+            } else if !content.negative && rule.header.proto.is_some_and(|p| p != protocol) {
+                // A negative test can enable a local search but its absence
+                // cannot nominate a signature from another group.
+                search.candidates.push(rank);
+            }
+        }
+    }
+    for Search { list, candidates } in searches.into_values().flatten() {
+        if candidates.is_empty() || list.0.iter().all(|c| matches!(c, Coverage::Empty)) { continue }
+        let shared = Arc::new(list);
+        for rank in candidates { rules[rank].header.shared_list = Some(shared.clone()); }
     }
 }
 

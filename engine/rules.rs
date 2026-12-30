@@ -19,7 +19,7 @@ pub(crate) use catalog::Catalog;
 pub(crate) mod dataset;
 pub(crate) mod analysis;
 mod groups;
-pub(crate) use groups::{startup as report_groups, FirewallStreams};
+pub(crate) use groups::{startup as report_groups, FirewallStreams, SharedList};
 mod prefilter;
 mod presence;
 mod registration;
@@ -2982,7 +2982,7 @@ impl Rule {
     pub(crate) fn dns_timeout(&self, flow: &crate::flow::Flow, reverse: bool,
                               msg: &crate::dns::Message) -> bool {
         !self.protocol_hostbits() && self.header.dns == Some(msg.kind) &&
-            self.header.proto.is_none_or(|p| p == flow.proto) && self.header.flow_matches(flow, reverse) &&
+            self.header.flow_matches(flow, reverse) &&
             self.matches_variables(flow) && self.conditions.iter().all(|condition| match condition {
                 Condition::Reverse(dir) => *dir == reverse,
                 Condition::FrameSize(_, size) if self.dns_frame => size.matches(msg.bytes.len() as u64),
@@ -5732,7 +5732,8 @@ impl Rule {
                 (self.header.http && !self.app_payload &&
                 !(self.protocol_only() && (BEFORE_PARSE || tracked.is_some_and(|(f, _)| self.http_protocol(f))))) ||
                 self.header.dns != dns.map(|m| m.kind) { return false }
-        if HOOK {
+        if HOOK || dns.is_some() && tracked.is_some_and(|(flow, reverse)|
+                self.header.shared_search(flow, reverse)) {
             if !self.header.matches_hook(p) { return false }
         } else if !self.header.matches(p) { return false }
         self.conditions.iter().all(|c| match c {
@@ -5865,6 +5866,7 @@ pub fn order(rules: &mut [Rule], config: &BTreeMap<String, String>) -> Result<()
         rule.variable_order(),
         crate::hostbits::Operation::order(&rule.hosts), rule.priority, rule.sid));
     for (rank, rule) in rules.iter_mut().enumerate() { rule.rank = rank; }
+    groups::share_lists(rules);
     Ok(())
 }
 

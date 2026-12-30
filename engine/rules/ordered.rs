@@ -36,6 +36,10 @@ impl Transforms {
         Ok(())
     }
 
+    pub(super) fn shareable(&self) -> bool {
+        self.registration.is_none() && self.decode.is_none()
+    }
+
     pub(super) fn same_registration(&self, other: &Self) -> bool {
         match (&self.registration, &other.registration) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b) && self == other,
