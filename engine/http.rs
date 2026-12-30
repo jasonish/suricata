@@ -381,10 +381,10 @@ pub(crate) fn inspect_filename(tx: View<'_>, reverse: bool) -> Option<std::borro
     Some(name)
 }
 
-// Filestore switches this transaction side to file depth. The parser
-// has already bounded its captured data by the current TCP stream depth.
+// The HTTP depth applies to the decoded body. Its size can exceed the
+// reassembled TCP data even with a finite stream depth.
 pub(crate) fn body_depth(tx: View<'_>, reverse: bool, configured: usize) -> usize {
-    if tx.selected_file(reverse) { usize::MAX } else { configured }
+    tx.selected_depth(reverse).unwrap_or(configured)
 }
 
 /// A file that crosses its depth closes on the next callback. The
@@ -392,14 +392,14 @@ pub(crate) fn body_depth(tx: View<'_>, reverse: bool, configured: usize) -> usiz
 pub(crate) fn file_size(tx: View<'_>, reverse: bool, limit: usize) -> Option<(u64, bool)> {
     if !tx.file_available(reverse) || tx.file_name(reverse).is_none() ||
             (!reverse && !upload_method(tx)) { return None }
-    let selected = tx.selected_file(reverse);
+    let limit = body_depth(tx, reverse, limit);
     let size = tx.file_length(reverse);
     // Only response gaps advance the tracked size past captured depth.
     let gaps = if reverse { tx.response_file_gaps() } else { 0 };
-    let size = if selected || tx.separate_file(reverse) { size }
+    let size = if tx.separate_file(reverse) { size }
         else { size.min((limit as u64).saturating_add(gaps)) };
     let complete = tx.file_complete(reverse) && gaps == 0 &&
-        (selected || !tx.past_body_limit(reverse, limit));
+        !tx.past_body_limit(reverse, limit);
     Some((size, complete))
 }
 
@@ -419,12 +419,19 @@ pub struct Event<'a> {
     pub part: Option<&'a crate::multipart::Part<'a>>,
     pub file: bool,
     /// A deferred timeout alert runs while the parser is detached from the flow.
+    pub detached: Option<&'a State>,
     pub file_expired: bool,
     pub file_sids: &'a [u32],
     pub stored: Option<crate::ranges::Stored>,
     pub whole: Option<&'a crate::ranges::Complete>,
     pub payload: Option<&'a [u8]>,
     pub wire: Option<crate::decoder_events::Wire<'a>>,
+}
+
+#[derive(Clone, Copy)]
+struct StoreSelection {
+    first: usize,
+    number: Option<u64>,
 }
 
 pub(crate) struct Entity<'a> {
@@ -437,6 +444,20 @@ pub(crate) struct Entity<'a> {
 }
 
 impl<'a> Event<'a> {
+    pub(crate) fn state(&self) -> Option<&'a State> {
+        self.detached.or(self.flow.http.as_deref())
+    }
+
+    fn scope(&self) -> Option<StoreSelection> {
+        self.state()?.scope(self.id, self.reverse)
+    }
+
+    // A file match marks the file immediately. Broader storage flags
+    // propagate from transaction or flow to files after alert logging.
+    pub(crate) fn storing(&self, sids: &[u32]) -> bool {
+        self.scope().map_or(!sids.is_empty(), |scope| scope.number != self.number)
+    }
+
     /// A peer FIN can close a file one packet before its first
     /// response-side inspection. At that point only a forced lookup
     /// can supply its type. A later alert still sees the inspected file.
@@ -465,21 +486,21 @@ impl<'a> Event<'a> {
     /// Completion of the HTTP message alone does not imply that every
     /// byte reached the file tracker.
     pub(crate) fn entity(&self) -> Entity<'a> {
-        let Event { flow, tx, id, reverse, file, file_sids, .. } = *self;
+        let Event { flow, tx, id, reverse, file, .. } = *self;
         let size = tx.file_length(reverse);
-        let matches = flow.http.as_ref().map_or(&[][..], |s| s.scope_matches(id, reverse));
+        let matches = self.state().map_or(&[][..], |s| s.scope_matches(id, reverse));
         let complete = tx.file_complete(reverse);
         // Only count gaps delivered to the file callback. A missing
         // response line or a gap past the body limit stays in HTP.
         let gaps = tx.has_gap(reverse) && (!reverse ||
             tx.response_protocol().is_some() && tx.response_file_gaps() != 0);
-        let body_limit = flow.http_limits[usize::from(reverse)];
+        let body_limit = body_depth(tx, reverse, flow.http_limits[usize::from(reverse)]);
         let limit = (body_limit as u64).saturating_add(if reverse { tx.response_file_gaps() } else { 0 });
         // Forced output alone cannot extend the file past the configured
         // limit. Only a storage rule can request the extra body bytes.
         let separate = tx.separate_file(reverse);
-        let clipped = !separate && size > limit && file_sids.is_empty() && !tx.selected_file(reverse);
-        let stopped = separate && tx.past_body_limit(reverse, body_limit) && !tx.selected_file(reverse);
+        let clipped = !separate && size > limit;
+        let stopped = separate && tx.past_body_limit(reverse, body_limit);
         // Timeout alerts are emitted after the final file callback.
         // An incomplete entity can no longer receive any more data.
         let truncated = stopped || file || self.number.is_none() ||
@@ -498,7 +519,7 @@ impl<'a> Event<'a> {
     pub fn file_data(&self) -> Option<&'a [u8]> {
         if let Some(part) = self.part { return Some(part.data) }
         let data = self.tx.file_data(self.reverse)?;
-        if !self.file_sids.is_empty() || self.tx.separate_file(self.reverse) { return Some(data) }
+        if self.tx.selected_file(self.reverse) || self.tx.separate_file(self.reverse) { return Some(data) }
         Some(&data[..data.len().min(self.flow.http_limits[usize::from(self.reverse)])])
     }
 
@@ -524,7 +545,7 @@ impl<'a> Event<'a> {
     }
 
     fn emit_one(mut self, output: &mut impl Sink, counts: &mut Stats) -> io::Result<()> {
-        let save = output.storing() && (output.forced() || !self.file_sids.is_empty());
+        let save = output.storing() && (output.forced() || !self.file_sids.is_empty() || self.scope().is_some());
         if save {
             self.stored = self.file_data().and_then(|data| crate::ranges::Stored::write(output, counts, data));
         }
@@ -560,7 +581,7 @@ impl Digests {
     pub fn magic(&self, database: &str, tx: View<'_>, reverse: bool, limit: usize) -> Option<&str> {
         self.magic[usize::from(reverse)].get_or_init(|| {
             let data = tx.file_data(reverse).unwrap_or_else(|| tx.body(reverse));
-            let prefix = if tx.selected_file(reverse) { data } else { &data[..data.len().min(limit)] };
+            let prefix = &data[..data.len().min(body_depth(tx, reverse, limit))];
             magic(database, prefix, tx.file_complete(reverse)).map(Into::into)
         }).as_deref()
     }
@@ -670,7 +691,7 @@ pub struct State {
     cleanup: usize,
     one_sided_log: bool,
     file_logging: bool,
-    file_depth: Option<usize>,
+    reassembly_depth: usize,
     inspect_request: bool,
     tx_logging: bool,
     next_file: usize,
@@ -704,7 +725,10 @@ pub struct State {
     log_disabled: std::collections::BTreeSet<usize>,
     download_sids: std::collections::BTreeMap<usize, Vec<u32>>,
     upload_sids: std::collections::BTreeMap<usize, Vec<u32>>,
-    flow_sids: [Vec<(u32, usize)>; 2],
+    // A scope controls future storage without attributing a new
+    // signature match to those files.
+    flow_storage: [Option<StoreSelection>; 2],
+    tx_storage: std::collections::BTreeMap<(usize, bool), StoreSelection>,
     defer_response: bool,
     final_inspection: crate::rules::FinalInspection,
     passive_drop: bool,
@@ -729,6 +753,13 @@ impl State {
 
     pub fn pending(&self, dir: usize) -> std::ops::Range<usize> {
         self.bodies[dir]..self.parser.count()
+    }
+
+    fn scope(&self, id: usize, reverse: bool) -> Option<StoreSelection> {
+        // A decision on a pipelined request cannot apply retroactively
+        // to a file from a preceding transaction.
+        self.flow_storage[usize::from(reverse)].filter(|s| id >= s.first)
+            .or_else(|| self.tx_storage.get(&(id, reverse)).copied())
     }
 
     pub fn scope_matches(&self, id: usize, reverse: bool) -> &[u32] {
@@ -1054,10 +1085,14 @@ impl State {
     fn new(flow: &mut Flow, replay: &Replay, storing: bool, raw_headers: bool) -> Self {
         let mut state = Self::open(flow, replay.http_profiles.select(flow.dst), storing, raw_headers,
             replay.alert_limit, replay.inline, replay.guess_tx);
+        state.reassembly_depth = replay.budget.reassembly_depth();
         if !replay.ranges.budget.attach(&mut state.parser, flow.http_limits) {
             state.stopped = true;
             state.closed = true;
             state.alloc_error = true;
+        } else {
+            let response = state.body_config[1];
+            state.parser.response_window(response.minimum, response.window);
         }
         state
     }
@@ -1068,7 +1103,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { file_depth: None, body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_sids: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
+        Self { reassembly_depth: 0, body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_storage: [None; 2], tx_storage: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1243,6 +1278,8 @@ impl State {
             self.parts.remove(&id);
             self.scope_matches.remove(&(id, false));
             self.scope_matches.remove(&(id, true));
+            self.tx_storage.remove(&(id, false));
+            self.tx_storage.remove(&(id, true));
             while self.part_sids.first_key_value().is_some_and(|(&(tx, _), _)| tx <= id) {
                 self.part_sids.pop_first();
             }
@@ -1416,7 +1453,7 @@ impl State {
                 let tunnel_end = self.closed && flow.tunnel && id > 0;
                 if self.logged <= id && tunnel_end && self.inline && deferred {
                     output.http(Event { flow, tx, id, number, frame: None, rule: None, part: None, file: false,
-                        reverse: false, file_sids: &[], file_expired: false, stored: None,
+                        reverse: false, file_sids: &[], detached: Some(self), file_expired: false, stored: None,
                         whole: None, payload: None, wire: None })?;
                     self.logged = id + 1;
                 } else if !deferred && self.logged <= id && ((tunnel_end && !self.inline) || resumed) {
@@ -1434,7 +1471,7 @@ impl State {
                 let response_body = if self.inline { reverse } else { packet.is_some() && !reverse };
                 let dir = usize::from(response_body);
                 if let Some(start) = offsets[dir] {
-                    let bytes = tx.inspection_body(response_body, flow.http_limits[dir]);
+                    let bytes = tx.inspection_body(response_body, body_depth(tx, response_body, flow.http_limits[dir]));
                     let close = packet.is_none() || if response_body { response == HtpResponseProgress::COMPLETE }
                         else { request == HtpRequestProgress::COMPLETE };
                     if bytes.len() > start || (close && start > 0) {
@@ -1446,14 +1483,11 @@ impl State {
             }
             let multipart = tx.request_header(b"content-type").is_some_and(|v|
                 v.get(..10).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"multipart/")));
+            // A flow or transaction decision can save files on another
+            // message. Only the matching transaction side switches from
+            // the HTTP body limit to file inspection depth.
+            let mut extend = [false; 2];
             let mut file_sids = [self.upload_sids.remove(&id).unwrap_or_default(), self.download_sids.remove(&id).unwrap_or_default()];
-            for (current, saved) in file_sids.iter_mut().zip(&self.flow_sids) {
-                // A flow-wide decision on a pipelined request cannot
-                // retroactively store the preceding response.
-                for &(sid, first) in saved {
-                    if id >= first && !current.contains(&sid) { current.push(sid); }
-                }
-            }
             let ready = [request >= HtpRequestProgress::HEADERS, response >= HtpResponseProgress::HEADERS];
             for (dir, ready) in ready.into_iter().enumerate() {
                 // An already logged response can still be waiting for
@@ -1533,16 +1567,19 @@ impl State {
                         output.http_frame(flow, number, id, reverse, frame)?;
                     }
                 }
-                let mut config = self.body_config[dir];
-                config.limit = body_depth(tx, reverse, config.limit);
-                let end = tx.inspection_body(reverse, config.limit).len();
+                // The configured request limit also controls when
+                // inspection starts, even when a storage rule admits
+                // a longer prefix for this transaction.
+                let config = self.body_config[dir];
+                let limit = body_depth(tx, reverse, config.limit);
+                let end = tx.inspection_body(reverse, limit).len();
                 let previous = self.body_inspected.get(&id).map_or(0, |cursor| cursor[dir]);
                 // The final contiguous prefix can be smaller than the
                 // inspection minimum even for a large, gapped upload.
                 // Inspect it on stream EOF while the file is still open.
                 let eof = self.reset_eof && flow.tcp_state == "closed" &&
                     flow.flags[dir] & 4 != 0 && flow.gap[dir];
-                let capped = tx.past_body_limit(reverse, config.limit) && !tx.selected_file(reverse);
+                let capped = tx.past_body_limit(reverse, limit);
                 let file_end = (reverse || (!multipart && upload_method(tx))) &&
                     (capped || tx.file_error(reverse));
                 let start = config.start(reverse, previous, end, body || eof || (reverse && file_end));
@@ -1620,9 +1657,10 @@ impl State {
                     // A plain filestore rule acts on the first body bytes. It
                     // must select the file before the HTTP body limit closes
                     // it, even if the inspection minimum has not been met.
-                    let store_open = rule.filestore && rule.store_scope.is_none() &&
-                        !rule.has_app_test() && if reverse { tx.length() > 0 }
-                        else { !multipart && tx.request_length() > 0 };
+                    let store_open = rule.filestore && rule.http_content_phase(None) < 4 &&
+                        if reverse { tx.length() > 0 } else if multipart {
+                            files.is_some_and(|items| !items.is_empty())
+                        } else { tx.request_length() > 0 };
                     let start = if !reverse && !multipart && rule.upload_data() { file_start } else { start };
                     let magic_ready = rule.magic_file.is_some() && if upload {
                         files.is_some_and(|items| items.iter().skip(first)
@@ -1634,7 +1672,7 @@ impl State {
                                 uploads.as_ref().is_some_and(|(parts, _)| !parts.is_empty())))) ||
                         ((!reverse && !multipart && upload_method(tx) && tx.request_length() > 0 ||
                             reverse && tx.length() > 0) && rule.part_name_test() && rule.http_streaming(true)) ||
-                        (reverse && tx.past_body_limit(true, config.limit) &&
+                        (reverse && capped &&
                             rule.store_scope.is_some_and(|scope| !scope.directions[1])) ||
                         (rule.http_streaming(reverse) && if rule.http_frame() {
                             self.inline && !tx.body(reverse).is_empty()
@@ -1691,7 +1729,7 @@ impl State {
                     let select = !reverse && multipart && rule.filestore && rule.store_scope.is_none();
                     let previous = self.matched.get(&key).copied();
                     if let Some(RuleMatch::Complete(start)) = previous {
-                        if !(select || property_check) || start >= parts.map_or(0, <[_]>::len) { continue }
+                        if !(rule.filestore || property_check) || start >= parts.map_or(0, <[_]>::len) { continue }
                         // A file-store match can remain active across a
                         // later file open. Only file properties must be
                         // checked again against the new file.
@@ -1752,6 +1790,7 @@ impl State {
                             self.passive_drop |= switching;
                         }
                         if !rule.application_action(Some(id), flow, counts, decision) { continue }
+                        if rule.filestore && !tx.selected_file(reverse) { extend[dir] = true; }
                         if select {
                             let start = self.parts.get(&id).map_or(0, |range| range.end);
                             let end = uploads.as_ref().map_or(0, |(parts, _)| parts.len());
@@ -1768,11 +1807,22 @@ impl State {
                                 let matches = self.scope_matches.entry((id, reverse)).or_default();
                                 if !matches.contains(&rule.sid) { matches.push(rule.sid); }
                             }
-                            for (side, sids) in file_sids.iter_mut().enumerate() {
-                                if !scope.directions[side] { continue }
-                                if !sids.contains(&rule.sid) { sids.push(rule.sid); }
-                                if scope.flow && !self.flow_sids[side].iter().any(|(sid, _)| *sid == rule.sid) {
-                                    self.flow_sids[side].push((rule.sid, id));
+                            let selected = StoreSelection { first: id, number };
+                            for (side, requested) in scope.directions.into_iter().enumerate() {
+                                if !requested { continue }
+                                if scope.flow {
+                                    self.flow_storage[side].get_or_insert(selected);
+                                } else {
+                                    self.tx_storage.entry((id, side == 1)).or_insert(selected);
+                                }
+                            }
+                            if scope.directions[dir] {
+                                if upload {
+                                    for index in first..files.map_or(0, <[_]>::len) {
+                                        self.part_sids.entry((id, index)).or_default().push(rule.sid);
+                                    }
+                                } else if !file_sids[dir].contains(&rule.sid) {
+                                    file_sids[dir].push(rule.sid);
                                 }
                             }
                         } else if rule.filestore && !file_sids[dir].contains(&rule.sid) {
@@ -1787,15 +1837,13 @@ impl State {
                     self.file_types.entry(id).or_default()[dir].get_or_insert_with(|| name.clone());
                 }
             }
-            let select = [false, true].map(|response| (response || !multipart) &&
-                !file_sids[usize::from(response)].is_empty() && !tx.selected_file(response));
-            let (tx, uploads) = if select.contains(&true) {
+            let (tx, uploads) = if extend.contains(&true) {
                 if let Some(depth) = output.file_depth() {
                     flow.select_file_depth(depth);
-                    self.file_depth = Some(depth);
+                    self.reassembly_depth = depth;
                 }
-                for (dir, chosen) in select.into_iter().enumerate() {
-                    if chosen { self.parser.select_file(id, dir == 1, flow.http_limits[dir]); }
+                for (dir, chosen) in extend.into_iter().enumerate() {
+                    if chosen { self.parser.select_file(id, dir == 1, flow.http_limits[dir], self.reassembly_depth); }
                 }
                 let tx = self.parser.get(id).unwrap();
                 (tx, crate::multipart::report(tx, flow.http_limits[0]))
@@ -1827,8 +1875,8 @@ impl State {
             let inspect_upload = closing || upload_depth || packet.is_none_or(|p| !p.1);
             // Reaching the request depth only clips the current chunk.
             // A subsequent callback truncates any still-open part.
-            let upload_capped = tx.past_body_limit(false, flow.http_limits[0]) &&
-                (multipart || (file_sids[0].is_empty() && !tx.selected_file(false)));
+            let upload_limit = body_depth(tx, false, flow.http_limits[0]);
+            let upload_capped = tx.past_body_limit(false, upload_limit);
             let upload_error = inspect_upload && !multipart && tx.file_error(false);
             let upload_done = packet.is_none() || closing || upload_depth || upload_error ||
                 (inspect_upload && (request == HtpRequestProgress::COMPLETE || upload_capped));
@@ -1847,7 +1895,7 @@ impl State {
                             for (index, part) in parts.iter().enumerate().take(end).skip(start) {
                                 let sids = self.part_rules(id, index).unwrap_or(&file_sids[0]);
                                 Event { flow, tx, id, number, frame: None, rule: None, part: Some(part), file: true,
-                                    reverse: false, file_sids: sids, file_expired: false, stored: None, whole: None, payload: None, wire: None }
+                                    reverse: false, file_sids: sids, detached: Some(self), file_expired: false, stored: None, whole: None, payload: None, wire: None }
                                     .emit_one(output, counts)?;
                             }
                         } else {
@@ -1865,7 +1913,7 @@ impl State {
                         queue.files.push((id, false, std::mem::take(&mut file_sids[0])));
                     } else {
                         Event { flow, tx, id, number, frame: None, rule: None, part: None, file: true, reverse: false,
-                            file_sids: &file_sids[0], file_expired: false, stored: None, whole: None, payload: None, wire: None }.emit_file(output, counts)?;
+                            file_sids: &file_sids[0], detached: Some(self), file_expired: false, stored: None, whole: None, payload: None, wire: None }.emit_file(output, counts)?;
                     }
                 }
                 if !upload_error || !tx.file_open_failed(false) || request == HtpRequestProgress::COMPLETE || closing {
@@ -1877,8 +1925,9 @@ impl State {
             // A callback crossing the limit just clips the chunk. A
             // subsequent body callback closes the truncated file, which
             // becomes visible on the next packet in the file direction.
-            let capped = packet.is_some_and(|p| p.1) && tx.past_body_limit(true, flow.http_limits[1]) &&
-                file_sids[1].is_empty() && !flow.file_hashes.any();
+            let response_limit = body_depth(tx, true, flow.http_limits[1]);
+            let capped = packet.is_some_and(|p| p.1) && tx.past_body_limit(true, response_limit) &&
+                !flow.file_hashes.any();
             let download_depth = flow.streams[1].as_ref().is_some_and(|stream| stream.at_depth());
             let failed = packet.is_some_and(|p| p.1) && tx.file_error(true);
             // A refused range leaves the individual file open without
@@ -1897,7 +1946,7 @@ impl State {
                         queue.files.push((id, true, std::mem::take(&mut file_sids[1])));
                     } else {
                         Event { flow, tx, id, number, frame: None, rule: None, part: None, file: true, reverse: true,
-                            file_sids: &file_sids[1], file_expired: false, stored: None, whole: self.whole(id), payload: None, wire: None }.emit_file(output, counts)?;
+                            file_sids: &file_sids[1], detached: Some(self), file_expired: false, stored: None, whole: self.whole(id), payload: None, wire: None }.emit_file(output, counts)?;
                     }
                 }
                 self.next_file = id + 1;
@@ -1916,7 +1965,7 @@ impl State {
             // inspection. Such a file is still visible at timeout.
             if self.next_file > id && self.inspected_files <= id && packet.is_some_and(|p| p.1) &&
                     (download_depth || (self.bodies[1] > id && response == HtpResponseProgress::COMPLETE) ||
-                        tx.past_body_limit(true, flow.http_limits[1])) {
+                        tx.past_body_limit(true, response_limit)) {
                 self.inspected_files = id + 1;
                 self.last_file_packet = number;
             }
@@ -1951,7 +2000,7 @@ impl State {
                 if resumed && self.next_file == id && tx.length() == 0 { self.next_file += 1; }
                 if self.log_disabled.remove(&id) || !flow.log_tx(crate::app_proto::App::Http, id as u64) { continue }
                 if deferred {
-                    output.http(Event { flow, tx, id, number, frame: None, rule: None, part: None, file: false, reverse: false, file_sids: &[], file_expired: false, stored: None, whole: None, payload: None, wire: None })?;
+                    output.http(Event { flow, tx, id, number, frame: None, rule: None, part: None, file: false, reverse: false, file_sids: &[], detached: Some(self), file_expired: false, stored: None, whole: None, payload: None, wire: None })?;
                 } else {
                     queue.http_transactions.push((id, packet.is_some_and(|(_, reverse, _)| reverse)));
                 }
@@ -2092,7 +2141,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
         state.initial_request_gap |= flow.client_seq.is_some_and(|next| (seq.wrapping_sub(next) as i32) > 0);
     }
-    if let Some(depth) = state.file_depth { stream.parser_depth(depth); }
+    if state.reassembly_depth != 0 { stream.parser_depth(state.reassembly_depth); }
     // A client ACK can complete an HTTP response while its file
     // still awaits a server packet, even a retransmission. The stream
     // ignores duplicate bytes independently of the logging decision.
@@ -2130,6 +2179,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             flow.session.reset_pending[0] = false;
         }
     }
+    let probing_response = state.response_prefix.len() < 5;
     if replay.inline || flow.session.async_delivery() || reset {
         // Before a parser is selected, a server reset can also
         // acknowledge the start of a request. Release just that
@@ -2196,6 +2246,15 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         if !response_first && !wait_for_response && (!fast_open || !reverse || flow.client_seq != Some(ack)) {
             state.process(flow, peer, Some(ack));
         }
+    }
+    // Protocol detection in the other direction reapplies the parser
+    // depth. A zero TCP depth restores unlimited reassembly after a
+    // finite filestore override on the first upload. Its own decoded
+    // body keeps the file depth that was selected for that transaction.
+    if probing_response && state.response_prefix.starts_with(b"HTTP/") &&
+            state.reassembly_depth != 0 && replay.budget.reassembly_depth() == 0 {
+        flow.select_file_depth(0);
+        state.reassembly_depth = 0;
     }
     // With both FINs seen, the final ACK drains any EOF-delimited response.
     // A missing tail can defer delivery to worker timeout. A passive

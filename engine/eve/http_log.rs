@@ -147,7 +147,7 @@ impl Settings {
         let mut http = metadata(tx, true);
         if self.body || self.printable {
             for (dir, key) in ["http_request_body", "http_response_body"].into_iter().enumerate() {
-                let data = tx.inspection_body(dir == 1, limits[dir]);
+                let data = tx.alert_body(dir == 1, limits[dir]);
                 if data.is_empty() { continue }
                 if self.printable { http[format!("{key}_printable")] = json!(printable_ascii(data)); }
                 if self.body { http[key] = json!(STANDARD.encode(data)); }
@@ -398,7 +398,7 @@ mod tests {
             for (file, rule) in [(false, None), (true, None), (false, Some(&alert))] {
                 let item = crate::http::Event {
                     flow: &flow, tx, id: 0, number: Some(7), frame: None, rule,
-                    reverse, file, part: None, file_sids: &[], file_expired: false,
+                    reverse, file, part: None, file_sids: &[], detached: None, file_expired: false,
                     stored: None, whole: None, payload: None, wire: None,
                 };
                 let cfg = Config::from([

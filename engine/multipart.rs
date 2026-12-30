@@ -14,6 +14,7 @@ pub fn parts(tx: View<'_>, limit: usize) -> Option<Vec<Part<'_>>> {
 }
 
 pub fn report(tx: View<'_>, limit: usize) -> Option<(Vec<Part<'_>>, u32)> {
+    let limit = tx.selected_depth(false).unwrap_or(limit);
     let header = tx.request_header(b"content-type")?;
     if !header.get(..10)?.eq_ignore_ascii_case(b"multipart/") { return None }
     let data = if tx.has_gap(false) { tx.body(false) }

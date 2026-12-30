@@ -1275,6 +1275,32 @@ outputs:
                 yield (label, http_depth.options(reverse, inline, body, tcp, store, force),
                        "tcp.stream_depth_reached", "http.memcap", "http.memuse")
 
+    # A flow selection can store a later upload without attaching
+    # an additional rule match or raising that transaction's body depth.
+    # Keep compressed inputs in the paired check, since the compressor
+    # version can affect the wire lengths tracked here.
+    (root / "test.yaml").write_text(http_depth.CONFIG)
+    for group, reverse, selected, body, tcp, store in (
+            ("keepalive", False, "first", 0, 0, 66000),
+            ("keepalive", False, "first", 20000, 0, 66000),
+            ("keepalive", True, "first", 0, 0, 66000),
+            ("keepalive", True, "second", 20000, 64000, 200000),
+            ("scope", False, "request,tx", 20000, 64000, 200000),
+            ("scope", False, "request,flow", 20000, 64000, 200000),
+            ("scope", False, "both,flow", 0, 64000, 0),
+            ("scope", False, "response,tx", 20000, 64000, 0),
+            ("multipart", False, "first", 6000, 64000, 200000),
+            ("multipart", False, "second", 24000, 64000, 0),
+            ("multipart", False, "request,tx", 6000, 64000, 200000),
+            ("multipart", False, "request,tx", 24000, 64000, 0)):
+        http_depth.transfers(root, group, reverse, selected)
+        side = "response" if reverse else "request"
+        label = f"http-{group}-{side}-{selected.replace(',', '-')}-{body}"
+        for inline, mode in ((False, "ids"), (True, "ips")):
+            for force, save in ((False, "select"), (True, "force")):
+                yield (f"{label}-{mode}-{save}", http_depth.options(reverse, inline, body, tcp, store, force),
+                       "tcp.stream_depth_reached", "http.memcap", "http.memuse")
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

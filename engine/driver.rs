@@ -887,7 +887,7 @@ impl AlertQueue {
             while let Some((_, reverse, file_sids)) = files.next_if(|e| e.0 == id) {
                 if let Some(tx) = tx {
                     crate::http::Event { frame: None, flow, id, reverse, tx, number: Some(counts.packets),
-                        rule: None, part: None, file: true, file_sids: &file_sids, file_expired: false, stored: None, whole: None, payload: None, wire: None }
+                        rule: None, part: None, file: true, file_sids: &file_sids, detached: None, file_expired: false, stored: None, whole: None, payload: None, wire: None }
                         .emit_file(output, counts)?;
                 }
             }
@@ -896,7 +896,7 @@ impl AlertQueue {
             }
             if let (Some((_, reverse)), Some(tx)) = (transactions.next_if(|e| e.0 == id), tx) {
                 output.http(crate::http::Event { frame: None, flow, id, tx, reverse, number: Some(counts.packets),
-                    rule: None, part: None, file: false, file_sids: &[], file_expired: false, stored: None, whole: None, payload: None, wire: None })?;
+                    rule: None, part: None, file: false, file_sids: &[], detached: None, file_expired: false, stored: None, whole: None, payload: None, wire: None })?;
             }
         }
         Ok(())
@@ -914,7 +914,7 @@ impl AlertQueue {
                 let rule = &rules[item.rank];
                 let trigger = upgrade.filter(|_| reverse && rule.transaction_payload());
                 output.http(crate::http::Event { frame: None, flow, tx, id, reverse, rule: Some(rule),
-                    number: trigger.map(|t| t.number), part: None, file: false, file_expired: state.file_expired(id, None),
+                    number: trigger.map(|t| t.number), part: None, file: false, detached: Some(state), file_expired: state.file_expired(id, None),
                     file_sids, stored: None, whole: state.whole(id), payload: trigger.map(|t| t.payload),
                     wire: trigger.and_then(|t| t.wire) })?;
             }
@@ -4817,7 +4817,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             .or_else(|| flow.http.as_ref()?.store_rules(id, reverse))
                             .unwrap_or_default();
                         output.http(crate::http::Event { frame: None, flow, id, reverse, tx, number: Some(counts.packets),
-                            rule: Some(rule), part: None, file: false, file_sids: sids, file_expired: false, stored: None, whole: None, payload: Some(packet.payload), wire: Some(wire) })?;
+                            rule: Some(rule), part: None, file: false, file_sids: sids, detached: None, file_expired: false, stored: None, whole: None, payload: Some(packet.payload), wire: Some(wire) })?;
                     }
                 } else {
                     // A UDP DNS packet carries at most one message. Queue

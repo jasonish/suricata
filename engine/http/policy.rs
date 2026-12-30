@@ -31,7 +31,7 @@ pub(crate) fn settings<'a>(entries: impl Iterator<Item = (&'a String, Option<&'a
 pub(super) struct Body {
     pub(super) limit: usize,
     pub(super) minimum: usize,
-    window: usize,
+    pub(super) window: usize,
     inline: bool,
 }
 

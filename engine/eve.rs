@@ -682,7 +682,12 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 info["sha1"] = json!(hex::encode(digest));
             }
         }
-        if (complete || truncated) && (self.file_sha256 || flow.file_hashes.sha256 || self.file_store) {
+        // At TCP depth the logger can observe a still-open file.
+        // Closing at the HTTP body limit has already finalized SHA256.
+        let at_depth = flow.streams[usize::from(reverse)].as_ref().is_some_and(|s| s.at_depth());
+        let hash = self.file_sha256 || flow.file_hashes.sha256 ||
+            self.file_store && (complete || !at_depth || self.storing);
+        if (complete || truncated) && hash {
             if let Some(data) = prefix {
                 use sha2::Digest;
                 info["sha256"] = json!(hex::encode(sha2::Sha256::digest(data)));
@@ -707,9 +712,9 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 let files = parts.iter().enumerate().skip(start).map(|(index, p)| {
                     let mut value = self.part_info(flow, id, false, p);
                     if !p.closed { value["state"] = json!("UNKNOWN"); }
-                    let sids = flow.http.as_ref().and_then(|s| s.part_rules(id, index)).unwrap_or(file_sids);
+                    let sids = item.state().and_then(|s| s.part_rules(id, index)).unwrap_or(file_sids);
                     if self.file_store && !sids.is_empty() { value["sid"] = json!(sids); }
-                    if self.storing || (self.file_store && !sids.is_empty()) {
+                    if self.storing || (self.file_store && item.storing(sids)) {
                         value["storing"] = json!(true);
                     }
                     value
@@ -724,12 +729,11 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             if let Some((mut info, _)) = self.http_entity(item) {
                 if self.file_store && !file_sids.is_empty() {
                     info["sid"] = json!(file_sids);
-                    info["storing"] = json!(true);
                     if let Some(digest) = crate::http::Digests::default().sha256(tx, reverse) {
                         info["sha256"] = json!(hex::encode(digest));
                     }
                 }
-                if self.storing { info["storing"] = json!(true); }
+                if self.storing || self.file_store && item.storing(file_sids) { info["storing"] = json!(true); }
                 let mut files = vec![info];
                 if let Some(whole) = item.assembled() {
                     files.push(self.range_info(flow, &files[0], &files[0]["filename"], whole));
@@ -820,7 +824,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         if p.closed && (self.file_sha1 || flow.file_hashes.sha1) {
             info["sha1"] = json!(hex::encode(sha1::Sha1::digest(p.data)));
         }
-        if (p.closed || file) && (self.file_sha256 || flow.file_hashes.sha256 || self.file_store) {
+        let at_depth = flow.streams[0].as_ref().is_some_and(|s| s.at_depth());
+        let hash = self.file_sha256 || flow.file_hashes.sha256 ||
+            self.file_store && (p.closed || !at_depth || self.storing);
+        if (p.closed || file) && hash {
             info["sha256"] = json!(hex::encode(sha2::Sha256::digest(p.data)));
         }
         if let Some(db) = &flow.file_magic[0] {
@@ -1057,7 +1064,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                     self.http_alert_files(event, crate::http::Event { frame: None,
                         flow, tx, id, reverse, number, rule: Some(rule), file: false,
                         file_sids: state.store_rules(id, reverse).unwrap_or_default(),
-                        part: None, file_expired: false, stored: None, whole: state.whole(id),
+                        part: None, detached: None, file_expired: false, stored: None, whole: state.whole(id),
                         payload: None, wire: None,
                     });
                 }
@@ -2821,7 +2828,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                     if reverse && tx.length() > 0 && !state.file_expired(id, number) {
                         let item = crate::http::Event { frame: None, flow, tx, id, reverse, number,
                             file: false, file_sids: state.store_rules(id, true).unwrap_or_default(),
-                            part: None, rule: Some(rule), file_expired: false, stored: None, whole: None, payload: None, wire: None };
+                            part: None, rule: Some(rule), detached: None, file_expired: false, stored: None, whole: None, payload: None, wire: None };
                         if let Some((info, _)) = self.http_entity(item) {
                             event["files"] = json!([info]);
                         }
@@ -3478,7 +3485,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 let file_sids = flow.http.as_ref().and_then(|s| s.store_rules(id, reverse)).unwrap_or_default();
                 self.http_alert_files(&mut event, crate::http::Event { frame: None,
                     flow, tx, id, reverse, number: alert.number, file: false, file_sids,
-                    part: None, rule: Some(alert.rule), file_expired: false, stored: None, whole: None, payload: None, wire: None,
+                    part: None, rule: Some(alert.rule), detached: None, file_expired: false, stored: None, whole: None, payload: None, wire: None,
                 });
                 http_progress(&mut event, tx);
                 // The EOF hook closes a started message before HTP

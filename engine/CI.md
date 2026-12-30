@@ -149,7 +149,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 547 cases in
+then replays the 595 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -318,7 +318,13 @@ server port and direction, including inactive application rules.
 Forty cases cover HTTP storage at and past body depth, clipped final
 chunks, request size alerts, forced output and an explicit filestore
 rule. check_http_depth.py also verifies stored bytes and both file
-reports across 448 profiles and compares 26 file-store settings.
+reports across 1,632 profiles and compares 26 file-store settings.
+These include 592 transfers with printable and Base64 alert metadata
+and another 592 with only selective storage.
+The following 48 cases cover multipart storage, connection reuse and
+transaction and flow selection across successive messages. Compressed
+fixtures stay in the paired test because compressors can change wire
+lengths across versions.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

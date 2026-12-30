@@ -363,7 +363,7 @@ impl State {
                 output.http(Event { flow, number, reverse, tx, id: report.tx, rule: Some(rule),
                     frame: Some(Alert { frame: report.frame(reverse),
                         first_part: self.parts.get(&report.tx).map_or(0, |parts| parts.end) }),
-                    part: None, file: false, file_sids: &[], file_expired: self.inspected_files > report.tx &&
+                    part: None, file: false, file_sids: &[], detached: None, file_expired: self.inspected_files > report.tx &&
                         self.last_file_packet != number, stored: None, whole: None,
                     payload: trigger.map(|t| t.payload), wire: trigger.and_then(|t| t.wire) })?;
             }

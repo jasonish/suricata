@@ -3606,8 +3606,13 @@ impl Rule {
     }
 
     pub fn http_phase(&self, side: Option<bool>) -> usize {
+        if self.filestore { return 4 }
+        self.http_content_phase(side)
+    }
+
+    pub(crate) fn http_content_phase(&self, side: Option<bool>) -> usize {
         use crate::http::Buffer as Field;
-        if self.filestore || self.magic_file.is_some() { return 4 }
+        if self.magic_file.is_some() { return 4 }
         if let Some(phase) = self.app_phase { return phase }
         self.conditions.iter().filter_map(|condition| {
             let field = match condition {

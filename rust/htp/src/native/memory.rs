@@ -56,7 +56,7 @@ impl Budget {
     /// Start accounting before any bytes reach the parser.
     pub fn attach(&self, session: &mut Session, limits: [usize; 2]) -> bool {
         let Some(charge) = self.reserve(STATE) else { return false };
-        session.0.transactions.memory = Some(Connection { charge, limits, refused: false });
+        session.0.transactions.memory = Some(Connection { charge, limits, refused: false, response: None });
         true
     }
 
@@ -183,13 +183,43 @@ impl RangeWriter {
 }
 
 impl Session {
+    /// File inspection has its own cursor. HTTP alert metadata uses
+    /// the response bytes still held by the parser at the last callback.
+    pub fn response_window(&mut self, minimum: usize, overlap: usize) {
+        if let Some(memory) = &mut self.0.transactions.memory {
+            memory.response = Some(BodyWindow { width: minimum.max(overlap), overlap, cursor: 0 });
+        }
+    }
+
     /// Protocol detection survives a refused transaction allocation.
     pub fn transaction_refused(&self) -> bool {
         self.0.transactions.memory.as_ref().is_some_and(|m| m.refused)
     }
 }
 
+#[derive(Clone, Copy)]
+struct BodyWindow {
+    width: usize,
+    overlap: usize,
+    cursor: usize,
+}
+
+impl BodyWindow {
+    // HTP prunes before appending the next decoded chunk. A large
+    // uninspected response keeps one full window plus the overlap.
+    fn prune(&mut self, end: usize) {
+        if end.saturating_sub(self.cursor) > self.width.saturating_mul(3) {
+            self.cursor = end.saturating_sub(self.width);
+        }
+    }
+
+    fn start(self) -> usize {
+        if self.cursor > self.width { self.cursor - self.overlap } else { 0 }
+    }
+}
+
 pub(crate) struct Connection {
+    response: Option<BodyWindow>,
     refused: bool,
     charge: Charge,
     limits: [usize; 2],
@@ -202,7 +232,7 @@ impl Connection {
             return None
         };
         Some(Box::new(Transfer {
-            charge, limits: self.limits, body: [0; 2], inspected: [0; 2],
+            charge, limits: self.limits, response: self.response, body: [0; 2], inspected: [0; 2],
             files: Default::default(), range: None, range_refused: false,
             response_file_gaps: 0, headers_lost: [false; 2],
         }))
@@ -249,6 +279,7 @@ impl File {
 }
 
 pub(crate) struct Transfer {
+    response: Option<BodyWindow>,
     charge: Charge,
     limits: [usize; 2],
     body: [usize; 2],
@@ -261,6 +292,18 @@ pub(crate) struct Transfer {
 }
 
 impl Transfer {
+    pub(super) fn response_start(&self) -> usize {
+        self.response.map_or(0, BodyWindow::start)
+    }
+
+    pub(super) fn select_depth(&mut self, dir: usize, depth: usize) {
+        // Already admitted chunks remain available when selection
+        // happens after a large decompression callback.
+        self.limits[dir] = if depth == 0 { usize::MAX } else { depth.max(self.inspected[dir]) };
+    }
+
+    pub(super) fn depth(&self, dir: usize) -> usize { self.limits[dir] }
+
     // The file callback clips each gap to the current remaining
     // depth. A gap does not consume the captured body budget.
     pub(crate) fn response_gap(&mut self, captured: u64, missing: u64) {
@@ -275,11 +318,14 @@ impl Transfer {
     // Return the length admitted to at least one consumer. Hitting
     // configured depth is a successful short write, not an allocation
     // failure. The captured prefix uses the same decision as accounting.
-    pub(super) fn body(&mut self, dir: usize, offset: usize, len: usize, selected: bool, open_file: bool) -> Option<usize> {
-        let limit = if selected { usize::MAX } else { self.limits[dir] };
+    pub(super) fn body(&mut self, dir: usize, offset: usize, len: usize, open_file: bool) -> Option<usize> {
+        let limit = self.limits[dir];
         // Only bytes accepted for body inspection consume its depth.
         // A file can still accept the same write after a chunk refusal.
         let start = self.inspected[dir];
+        if dir == 1 && open_file {
+            if let Some(response) = &mut self.response { response.prune(start); }
+        }
         let len = len.min(limit.saturating_sub(start));
         if len == 0 { return Some(0) }
         let end = start.saturating_add(len);
@@ -359,6 +405,44 @@ mod tests {
         assert_eq!(budget.stats().0, STATE);
         drop(second);
         assert_eq!(budget.stats().0, 0);
+    }
+
+    #[test]
+    fn response_metadata_slides_before_the_next_callback() {
+        let budget = Budget::new(0);
+        let mut session = Session::new("127.0.0.1:12345".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        assert!(budget.attach(&mut session, [PAGE; 2]));
+        session.response_window(4, 2);
+        session.feed_stream(false, b"GET /a HTTP/1.0\r\n\r\n");
+        session.feed_stream(true, b"HTTP/1.0 200 OK\r\nContent-Length: 16\r\n\r\nabcdefghijkl");
+        session.feed_stream(true, b"m");
+        assert_eq!(session.get(0).unwrap().alert_body(true, PAGE), b"abcdefghijklm");
+        session.feed_stream(true, b"nop");
+        let tx = session.get(0).unwrap();
+        assert_eq!(tx.alert_body(true, PAGE), b"hijklmnop");
+        assert_eq!(tx.file_data(true).unwrap(), b"abcdefghijklmnop");
+    }
+
+    #[test]
+    fn selected_depth_is_local_to_the_decoded_transaction_side() {
+        let budget = Budget::new(0);
+        let mut session = Session::new("127.0.0.1:12345".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        assert!(budget.attach(&mut session, [4; 2]));
+        session.feed_stream(false, b"PUT /a HTTP/1.1\r\nHost: local\r\nContent-Length: 11\r\n\r\nabc");
+        session.select_file(0, false, 4, 8);
+        session.feed_stream(false, b"defghi");
+        let tx = session.get(0).unwrap();
+        assert_eq!(tx.alert_body(false, 4), b"abcdefgh");
+        assert!(!tx.past_body_limit(false, 8));
+        session.feed_stream(false, b"jk");
+        session.feed_stream(true, b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nreply");
+        let tx = session.get(0).unwrap();
+        assert!(tx.past_body_limit(false, 8));
+        assert_eq!(tx.file_data(false).unwrap(), b"abcdefgh");
+        assert_eq!(tx.request_length(), 11);
+        assert_eq!(tx.alert_body(true, 4), b"repl");
+        session.feed_stream(false, b"PUT /b HTTP/1.1\r\nHost: local\r\nContent-Length: 7\r\n\r\nexample");
+        assert_eq!(session.get(1).unwrap().alert_body(false, 4), b"exam");
     }
 
     #[test]

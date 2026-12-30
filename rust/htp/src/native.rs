@@ -445,12 +445,13 @@ impl Session {
     /// retained up to this point is available to the file handler. Later
     /// callbacks append normally without changing the HTTP entity lengths.
     #[cfg(feature = "native-only")]
-    pub fn select_file(&mut self, id: usize, response: bool, limit: usize) {
+    pub fn select_file(&mut self, id: usize, response: bool, limit: usize, depth: usize) {
         let Some(tx) = self.0.tx_mut(id) else { return };
         let dir = usize::from(response);
         if tx.file_omitted[dir].is_some() { return }
         let size = if response { tx.response_entity_len } else { tx.request_entity_len };
         tx.file_omitted[dir] = Some(size.saturating_sub(limit as u64));
+        if let Some(memory) = &mut tx.memory { memory.select_depth(dir, depth); }
         let prefix = &mut tx.body_prefix[dir];
         if limit <= prefix.len() {
             prefix.truncate(limit);
@@ -760,7 +761,7 @@ impl Transaction {
         let admitted = if let Some(memory) = &mut self.memory {
             let offset = self.last_body_start[dir];
             if !data.is_empty() { self.last_body_start[dir] = memory.inspected[dir]; }
-            let Some(len) = memory.body(dir, offset, data.len(), self.file_omitted[dir].is_some(), file) else {
+            let Some(len) = memory.body(dir, offset, data.len(), file) else {
                 self.contiguous[dir].get_or_insert(prefix.len());
                 self.overflow[dir] = true;
                 return
@@ -820,6 +821,16 @@ impl<'a> View<'a> {
         &prefix[..self.0.contiguous[dir].unwrap_or(prefix.len()).min(limit)]
     }
 
+    /// Alert loggers see the current HTTP body buffer. File storage
+    /// and inspection can still use the full retained prefix.
+    pub fn alert_body(self, response: bool, limit: usize) -> &'a [u8] {
+        let limit = self.selected_depth(response).unwrap_or(limit);
+        let data = self.inspection_body(response, limit);
+        if !response { return data }
+        let start = self.0.memory.as_deref().map_or(0, memory::Transfer::response_start);
+        data.get(start..).unwrap_or_default()
+    }
+
     /// HTTP response rules inspect the file buffer. A separate body
     /// allocation may have succeeded before the file open failed.
     /// A reassembled range is an independent inspection instance.
@@ -833,6 +844,13 @@ impl<'a> View<'a> {
     /// Whether the file handler switched to stream depth.
     pub fn selected_file(self, response: bool) -> bool {
         self.0.file_omitted[usize::from(response)].is_some()
+    }
+
+    /// Selected HTTP bodies follow the file depth even when the decoded
+    /// data is longer than the TCP stream that carried it.
+    pub fn selected_depth(self, response: bool) -> Option<usize> {
+        self.selected_file(response).then(|| self.0.memory.as_ref()
+            .map_or(usize::MAX, |m| m.depth(usize::from(response))))
     }
 
     /// Logical file size, excluding bytes discarded before a storage rule matched.
@@ -921,6 +939,8 @@ impl<'a> View<'a> {
             let file = self.file(response)?;
             return bytes.get(file.start..file.start.checked_add(file.size)?)
         }
+        let limit = self.selected_depth(response).unwrap_or(bytes.len());
+        let bytes = &bytes[..bytes.len().min(limit)];
         // A wholly missing body still represents an opened file. It has
         // a logical size and gaps, but the stored object contains no bytes.
         (!self.0.overflow[dir] && (!bytes.is_empty() || self.has_gap(response))).then_some(bytes)
