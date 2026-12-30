@@ -47,6 +47,32 @@ def profile(root, label, rule, inline, policy, raw="yes"):
     return name, opts, *COUNTERS, "tcp.segment_from_cache"
 
 
+def reset_cases(root):
+    # A reset closes an established connection without adding a byte
+    # to the parser input. Check the TCP sequence reported on the
+    # packet and the stream_size comparison on that same delivery.
+    handshake = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
+    turns = ([], [(0, 24, b"abc"), (1, 16, b"")],
+             [(0, 24, b"abc"), (1, 24, b"xyz"), (0, 16, b"")])
+    sizes = product(("server", "client"), (1, 2, 4, 5))
+    signatures = "".join(
+        f"alert tcp any any -> any any (stream_size:{side},=,{size}; sid:{sid};)\n"
+        for sid, (side, size) in enumerate(sizes, 1))
+    config = CONFIG.replace("alert, flow", "alert, {stream: {all: yes}}, flow")
+    (root / "test.yaml").write_text(config)
+    for index, direction, flags in product(range(len(turns)), (0, 1), (4, 20)):
+        with (root / "test.pcap").open("wb") as stream:
+            stream.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 1500, 101))
+            write_stream(stream, 0, 9000, handshake + turns[index] + [(direction, flags, b"")])
+        for group, rules in enumerate(("", signatures)):
+            (root / "test.rules").write_text(rules)
+            for mode in ("ids", "ips"):
+                options = ["--no-random", "--init-errors-fatal", "-k", "none"]
+                if mode == "ips":
+                    options.append("--simulate-ips")
+                yield f"reset-{index}-{direction}-{flags}-{group}-{mode}", options, *COUNTERS
+
+
 def cases(root, tests):
     path = root / "test.pcap"
     boot = (("synack", "5"), ("request", "3"), ("response", ""))

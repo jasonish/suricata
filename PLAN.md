@@ -250,6 +250,13 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · TCP reset progress in established connections
+
+Track sequence progress on an accepted reset and its acknowledgment.
+The server side counts one extra position, matching the reference TCP
+trace and `stream_size`. No synthetic byte goes to a parser. All 5,549
+fixed cases pass. This corrects 24 of the 48 added reset cases.
+
 ### 2026-12-30 · SMB reassembly depth and raw inspection
 
 The SMB parser now adjusts raw TCP inspection to its session depth. On

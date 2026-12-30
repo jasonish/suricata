@@ -1912,9 +1912,17 @@ impl Table {
                             flow.progress[1 - dir].reset_edge(seq);
                             if before == "established" {
                                 flow.progress[1 - dir].reset_window(crate::decode::word(&p.header[14..]));
+                                // In ESTABLISHED the reference counts one extra
+                                // sequence number on a server reset only. It
+                                // advances stream_size but delivers no new byte.
+                                let end = seq.wrapping_add(p.payload.len() as u32).wrapping_add(u32::from(reverse));
+                                flow.progress[dir].observe_edge(end);
                             }
                             if flags & 16 != 0 && flow.progress[dir].accepts_ack(ack) {
                                 flow.progress[dir].reset_edge(ack);
+                                if before == "established" {
+                                    flow.progress[1 - dir].observe_edge(ack);
+                                }
                             }
                         }
                     }
@@ -2521,13 +2529,13 @@ mod tests {
                 p.ports.reverse();
             }
             let (flow, _) = flows.track(&p, DateTime::UNIX_EPOCH, 1, 54 + payload.len()).unwrap().unwrap();
-            flow.tcp_state
+            (flow.tcp_state, flow.progress[usize::from(reverse)].wire_next())
         };
         segment(false, 2, 100, 0, b"");
         segment(true, 18, 200, 101, b"");
         segment(false, 16, 101, 201, b"hello");
-        assert_eq!(segment(false, 20, 101, 201, b"stale"), "established");
-        assert_eq!(segment(false, 20, 106, 201, b"close"), "closed");
+        assert_eq!(segment(false, 20, 101, 201, b"stale"), ("established", Some(106)));
+        assert_eq!(segment(false, 20, 106, 201, b"close"), ("closed", Some(111)));
     }
 
     #[test]

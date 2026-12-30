@@ -9745,3 +9745,16 @@ raw cursor while the parser continued. The session now updates both.
 This can increase the data available to raw rules with unlimited depth.
 The separate TCP reset trace and file storage tests are outside these
 16 cases. See `target/rg23check4030.log` and `target/smRaw544030.jsonl`.
+
+### TCP reset progress in established connections · 2026-12-30
+
+Checked the C reference and Linux Rust build with 48 established resets
+in each mix of direction, preceding data, payload and acknowledgment
+in passive and simulated inline modes. The 24 previously different traces
+and rule results agree, as do the 24 controls. All 5,501 previous cases
+remain unchanged. Four SMB replays with the stream logger now agree
+through the final reset and timeout. Additional paired coverage includes
+408 pickup cases, 34 counter captures, 2,112 shutdown comparisons, 4,620
+stream action cases, 27 SMB transaction and 250 SMB event comparisons.
+See `target/rg23stage4031.log`, `target/resets544031.jsonl` and
+`target/smbT544031.jsonl`.
