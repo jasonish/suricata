@@ -10240,3 +10240,22 @@ including 10,138 alerts. Three C passes agreed on all additions.
 corpus and the previous optimized build at `4eef2842f1`. Of the 144
 gains, 92 had failed to load in the older version. No existing result
 changed. 5,349 unit tests and strict Clippy passed.
+
+### DCE/RPC stubs and server-first SMB flows · 2026-12-30
+
+C `1699232e2e`, SV `4419875ec`, x86-64 Linux, release reference
+without sanitizers. At `e3b12d385e`, `engine/check_rpc_buffers.py`
+compared 16 captures in passive and inline modes. Another 56 checks
+used the independent server-first flow in `smb2-named-pipe-unicode`.
+They retain the reply alone or the reply and reset, with four rule
+sets and seven stream and detector configurations. Together the 88
+replays matched 9,328 ordered records including 7,797 alerts. See
+`target/rpc4159-rpc_buffers.log`.
+
+Three C runs agreed on each new case. All 9,897 previous expectations
+are unchanged. The optimized comparison with `a2f1607dd4` retained
+9,918 matches, gained 31 stub and 36 server-first results and lost none.
+See `target/gold4159.log` and `target/rg23stage4159.log`. All 5,349
+unit tests and strict Clippy passed. The same optimized CLI passed the
+49 SMB, 15 reset and 51 DCE/RPC Suricata-Verify cases without skips.
+See `target/sv4159-{smb,reset,dcerpc}.log`.

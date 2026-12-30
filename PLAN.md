@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · DCE/RPC stubs and server-first SMB flows
+
+At `e3b12d385e` an empty DCE/RPC stub is available for inspection.
+An SMB transaction without RPC bytes has a missing field. A passive
+SMB reply followed by a reset can identify a flow during EOF processing.
+The 88 added comparisons cover both paths, including detection-only
+operation. Against `a2f1607dd4`, 9,918 matches held and 67 were gained.
+All 9,985 fixed cases passed. Numeric rule conditions in engine analysis
+reports remain a separate follow-up.
+
 ### 2026-12-30 · Parser configuration and transport header inference
 
 At `4eef2842f1` rule compilation uses registered parsers to select
@@ -259,8 +269,7 @@ not imply every keyword is enabled. All 52,528 declarations agreed in
 `a2f1607dd4` shares eligible pattern searches by list, direction and
 server port. The 9,897 fixed comparisons retained 9,753 matches, gained
 144 and lost none. The 274 additions cover both generic headers and
-the effect of another group searching the same buffer. Numeric condition
-reports and empty DCE/RPC stubs still need separate checks.
+the effect of another group searching the same buffer.
 
 ### 2026-12-30 · Missing and optional application fields
 
