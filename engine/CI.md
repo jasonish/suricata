@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 6,583 cases in
+then replays the 6,723 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -547,6 +547,9 @@ Keep the two packets that end encrypted inspection in order. The 416
 TLS and SSH cases cover single and AutoFP shutdown, pass and drop rules,
 the stream logger and the default, track-only, full and bypass modes.
 Compare the TCP diagnostics as well as the packets and bytes bypassed.
+The HTTP EOF cases include 140 protocol alerts and transaction guess limit
+comparisons. A single alert logger still preserves timeout packet order.
+Each visible alert consumes its own guess slot when delivered.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

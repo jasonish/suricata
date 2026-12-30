@@ -892,10 +892,7 @@ impl TimeoutCaptures {
         } else if response.headers {
             if guess_tx { flow.prepare_packet_guess(1, true, true); }
             for rule in timeout_matches(flow, 1, rules, counts, hosts, true) {
-                if guess_tx {
-                    flow.record_packet_guess();
-                    if let Some(state) = &mut flow.http { state.record_guess(None); }
-                }
+                if guess_tx { flow.record_packet_guess(); }
                 self.protocol[1].push(rule.rank);
             }
         }
@@ -945,6 +942,9 @@ impl TimeoutCaptures {
         self.emit_raw(flow, dir, rules, counts, output)?;
         for rank in self.protocol[dir].drain(..) {
             if !Self::visible(flow, rank, counts) { continue }
+            // The guess limit counts individual alerts. A later match
+            // on the same packet cannot use up an earlier alert's slot.
+            if let Some(state) = &mut flow.http { state.record_guess(None); }
             output.raw(flow, &rules[rank], dir == 1, None, None)?;
         }
         if let Some(after_first) = self.trace[dir].take() {
@@ -1629,9 +1629,11 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             let reverse = dir == 1;
             let matches = timeout_matches(&mut flow, dir, selected, counts, hosts, captures.response.is_some());
             for rule in matches {
+                let defer = (split_http || reverse && connect_reply_trace.is_some()) &&
+                    !http_finished && rule.protocol_only() && flow.action.is_none();
                 if replay.guess_tx {
                     flow.record_packet_guess();
-                    if let Some(state) = &mut flow.http {
+                    if let Some(state) = flow.http.as_mut().filter(|_| !defer) {
                         state.record_guess(None);
                     }
                     if let Some(state) = &mut flow.tls {
@@ -1646,8 +1648,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                 if reverse && !replay.guess_tx && !reassembly_drop && !flow.firewall.blocked &&
                         (flow.nfs.is_some() || flow.dcerpc.is_some()) {
                     response_alerts.push(rule);
-                } else if (split_http || reverse && connect_reply_trace.is_some()) &&
-                        !http_finished && rule.protocol_only() && flow.action.is_none() {
+                } else if defer {
                     captures.protocol[dir].push(rule.rank);
                 } else {
                     output.raw(&flow, rule, reverse, None, None)?;

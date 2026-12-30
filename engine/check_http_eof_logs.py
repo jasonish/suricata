@@ -98,6 +98,34 @@ def combined_buffers(root, tests):
                     yield f"http-mixed-eof-{packets}-{i}-{int(frames)}-{int(inline)}", args, *COUNTERS
 
 
+def protocol_limits(root, tests):
+    """Keep the transaction guess limit independent of alert logger order."""
+    import check_protocol_packets as packets
+
+    protocols = "http http1 http2"
+    rules = "".join(
+        f"alert {proto} any any -> any any ({test} sid:{100 * group + n};)\n"
+        for group, proto in enumerate(protocols.split())
+        for n, test in enumerate(packets.PREDICATES, 1))
+    (root / "test.rules").write_text(rules)
+    packets.configuration(root)
+    base = (root / "test.yaml").read_text()
+    for i, capture in enumerate(("http-request-line", "alert-max/alert-max-append-higher-priority")):
+        shutil.copyfile(tests / capture / "input.pcap", root / "test.pcap")
+        for log, outputs in enumerate(("alert", "alert, {stream: {all: yes}}", "{stream: {all: yes}}, alert",
+                                       "alert, frame, http", "frame, http, alert")):
+            (root / "test.yaml").write_text(base.replace("alert, flow", outputs + ", flow"))
+            for inline in (False, True):
+                for limit in (None, 0, 1, 4, 6, 12, 250):
+                    opts = ["-k", "none", "--no-random", "--init-errors-fatal", "--set", "stream.midstream=true"]
+                    if inline:
+                        opts.append("--simulate-ips")
+                    if limit is not None:
+                        opts.extend(("--set", "detect.guess-applayer-tx=true",
+                                     "--set", f"detect.stream-tx-log-limit={limit}"))
+                    yield f"http-eof-limit-{i}-{log}-{int(inline)}-{limit}", opts
+
+
 def header_eof(root, tests):
     # These captures end with a header line and no terminating blank line.
     source = tests / "alert-max" / "alert-max-append-higher-priority"

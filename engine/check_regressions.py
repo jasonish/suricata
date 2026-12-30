@@ -1640,6 +1640,7 @@ app-layer:
 
     import check_http_eof_logs
     yield from check_http_eof_logs.combined_buffers(root, tests)
+    yield from check_http_eof_logs.protocol_limits(root, tests)
     yield from check_http_eof_logs.header_eof(root, tests)
     yield from check_http_eof_logs.header_progress(root)
     yield from check_http_eof_logs.capture_history(root)

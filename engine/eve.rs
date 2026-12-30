@@ -1352,7 +1352,9 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
 
     fn deliver_alert(&mut self, rank: Option<usize>, signature: Option<(u32, u32)>, reply: bool) -> io::Result<()> {
         if let Some(queue) = &mut self.delivery {
-            let index = self.packet_order.as_ref().map_or(0, |s| s.position(reply, s.alert));
+            // Even a sole alert logger can receive both timeout
+            // packets. Sort by signature rank within each direction.
+            let index = self.packet_order.as_ref().map_or(usize::from(reply), |s| s.position(reply, s.alert));
             queue.packet_record(&mut self.out, index, rank.unwrap_or_default(), signature, &mut self.record)?;
         } else {
             self.out.write_all(&self.record)?;

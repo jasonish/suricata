@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · HTTP packet guesses and single logger delivery
+
+- Restore timeout packet order for a sole alert logger. Count queued HTTP
+  protocol alerts toward the transaction guess limit at delivery, after
+  action filtering and before rendering each individual alert.
+- All 6,723 fixed cases passed, including 34 repairs over ef658c98d4.
+  The additional 140 cases cross two captures, five logger lists, two
+  inspection modes and seven settings. The paired protocol and CONNECT
+  replays also passed on the combined candidate.
+
 ### 2026-12-30 · TLS and SSH shutdown, pass and bypass
 
 - Keep both selected TCP signature groups at TLS close. Advance the

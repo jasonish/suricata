@@ -9873,3 +9873,19 @@ passed. The wider protocol packet run still reports HTTP timeout alert
 ordering in target/pkt4053-protocol_packets.log. This is independent of
 the TLS and SSH changes. Repeat the full check after fixing the HTTP
 packet path.
+
+### HTTP packet guesses and single logger delivery · 2026-12-30
+
+A single EVE alert logger sorted a timeout pair as one packet. With
+multiple loggers the direction was already part of the sort key. A
+second problem was that a batch of protocol-only matches used up the
+transaction guess limit before the first alert reached EVE. Keep the
+packet accounting at match time and count visible HTTP transaction
+guesses as they are delivered.
+
+On the HTTP-only optimized build, target/rg23stage4059.log has 6,689
+unchanged matches and 34 fixes against ef658c98d4. No fixed outcomes
+were changed. The build including the independent TLS logger changes
+passed check_protocol_packets.py (256,040 ordered alerts, 20,603 guessed,
+1,186 flows across 622 replays) and check_connect.py including 12 proxy
+replays with 186,684 alerts and 34,558 guesses. See target/pk58-*.log.
