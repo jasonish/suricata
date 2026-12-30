@@ -9079,3 +9079,35 @@ distinct even when a protocol combines several events internally.
   records. Matched 201 segment pool checks and 2,550 TCP application
   window pairs with 1,314,784 records. These comparisons use existing
   offline captures and do not establish live performance.
+
+### TCP detection-only lifetime and raw inspection · 2026-12-29
+
+- With no parser registered, recognition in one direction completes
+  detection for the flow counter. It leaves the directional protocol
+  label of the peer unset. Retire the application buffers and stop
+  unneeded TCP reassembly after logging. This avoids an extra 4 KiB
+  exception on the second direction of ENIP and PostgreSQL exchanges,
+  and avoids counting urgent data after TCP reassembly has stopped.
+  A pending SMTP command may still need acknowledgement at EOF.
+- With midstream pickup enabled, the reply can run request patterns
+  even after a full handshake. At 14 response bytes on the disabled
+  PostgreSQL capture, keep the probe open to the 17-byte limit. When
+  HTTP upgrades to detection-only WebSocket, its minimum inspection
+  depth stops constraining raw TCP inspection. All 72 upgrade variants
+  passed, including 18 previously different TCP pool totals.
+- At v3898 306 of 312 detection-only comparisons matched across 26
+  protocols. Two mismatches in WebSocket pool use were corrected in
+  v3899. The four remaining profiles used the multi-year enip-keywords
+  input. The original 4 and 8 KiB pairs differed in flow retirement
+  reason. For each profile, 2 of 12 further pairs matched exactly.
+  All 12 comparisons with extended lifetimes matched, including the
+  default cap controls. Keep these timing differences separate from
+  the fixed cases. See target/etimer3898.jsonl and target/eheld3898.jsonl.
+- All 252 new fixed cases were recorded in three C runs each. Both
+  debug and optimized v3899 checks retained 1,198 matches and fixed 115
+  relative to cde4a10a23, with no losses or updated expectations.
+  See target/rg23check3899.log and target/rgstage3899.log. Passed
+  5,331 Cargo tests including 4,537 engine tests, Clippy and 313 SV
+  runs. At v3898 the 640 protocol notification pairs matched 31,991
+  alerts. Also passed 288 transport modes, 170 DNP3 comparisons, 37
+  detection profiles and 157 flow and exception startup reports.

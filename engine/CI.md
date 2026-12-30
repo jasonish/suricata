@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 1061 cases in
+then replays the 1,313 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -401,6 +401,13 @@ Another 192 profiles apply eight additional reassembly limits
 from 6 KiB to 1 MiB and also compare flow.wrk.flows_injected.
 At shutdown an unread reply in EVE payload history must still go
 back to the worker for final inspection.
+Another 96 cases compare disabled parsing, detection only and normal
+parsing of two TCP captures with midstream pickup on and off. Check
+both directions with and without raw stream rules at 4 and 8 KiB.
+A further 156 profiles exercise detection only across eight protocols,
+including HTTP upgrades to WebSocket. Check the urgent byte counter,
+the last unacknowledged command, raw rule directions, protocol counts
+and worker handoff. Four upgraded captures exercise 72 combinations.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

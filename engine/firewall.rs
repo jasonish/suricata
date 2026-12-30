@@ -1512,7 +1512,7 @@ impl Firewall {
         crate::app_proto::update(flow, packet, reverse, replay, replay.budget.reassembly_depth());
         // A verdict can end processing before the regular TCP accounting
         // pass. Both directional probes may already have completed.
-        if packet.proto == crate::decode::Protocol::Tcp { flow.detection.account_tcp(counts); }
+        if packet.proto == crate::decode::Protocol::Tcp { flow.detection.account_tcp(counts, &replay.detect_only); }
         self.packet(flow, packet, reverse, Some(wire), counts, output)
     }
 

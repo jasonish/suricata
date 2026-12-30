@@ -3509,6 +3509,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let captured = packet;
                 let mut scratch = crate::urgent::Scratch::default();
                 let packet = if valid_transport && packet.proto == Protocol::Tcp &&
+                        !flow.session.stopped[usize::from(*reverse)] &&
                         (packet.header[13] & 32 != 0 || flow.urgent.is_some()) {
                     let dir = usize::from(*reverse);
                     let base = flow.raw.as_ref().and_then(|raw| raw.side(dir).base_seq());
@@ -4123,7 +4124,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         // The extractor may have identified the peer
                         // on the very packet which stopped inspection.
                         crate::app_proto::update(flow, &packet, *reverse, &replay, depth);
-                        if packet.proto == Protocol::Tcp { flow.detection.account_tcp(&mut counts); }
+                        if packet.proto == Protocol::Tcp { flow.detection.account_tcp(&mut counts, &replay.detect_only); }
                         // Only an exception that drops the flow skips
                         // firewall inspection of this parser update.
                         if let Some(fw) = firewall.filter(|_| !flow.firewall.app_error) {
@@ -4377,7 +4378,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         matches!(flow.detection.current(), Application::Unknown | Application::Failed) {
                     counts.failed_udp += 1;
                 } else if packet.proto == Protocol::Tcp {
-                    flow.detection.account_tcp(&mut counts);
+                    flow.detection.account_tcp(&mut counts, &replay.detect_only);
                 }
                 if passed && !stream_drop {
                     hooks.emit(groups.rules, wire, &captured, reassembled, Some((flow, *reverse)), output)?;

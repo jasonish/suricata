@@ -250,6 +250,15 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · TCP detection-only lifetime and raw inspection
+
+- v3899 releases application probes after detection, preserves raw TCP
+  directions used by stream rules and counts one-sided protocol matches.
+  With midstream pickup, both pattern sets constrain a reply probe.
+- Two builds pass 1,313 fixed cases. All 1,061 previously committed
+  snapshots are unchanged. Compared with cde4a10a23 the additions
+  expose 115 differences now resolved. See engine/ACCEPTANCE.md.
+
 ### 2026-12-29 · SMB and IMAP frame retention across gaps
 
 - v3892 shares TCP bytes between the SMB parser, inline normalization

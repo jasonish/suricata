@@ -673,7 +673,12 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // frame logger alone cannot keep this direction in reassembly.
     let ended = flow.detection.failed() && !flow.streams[dir].as_ref().is_some_and(|s| s.frame_enabled());
     let unused_probe = ended && !replay.check_overlap && replay.payload_limit == 0;
-    if raw_done && (unused_probe || flow.app_error.is_some()) {
+    // A detector with no registered parser stops at the first
+    // identified direction. Release each side after its packet has
+    // been logged, unless stream signatures still need that side.
+    let no_parser = replay.detect_only.contains(flow.detection.current());
+    if no_parser { flow.finish_probe(); }
+    if raw_done && (unused_probe || no_parser || flow.app_error.is_some()) {
         super::stop_reassembly(flow, dir);
         return
     }
@@ -719,7 +724,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     // if the peer supplied the only protocol name.
     let consumed = (flow.session.asynchronous || flow.gap[dir]) &&
         flow.streams[dir].as_ref().is_some_and(|s| s.consumed != 0);
-    if !greeting && !switched && !settings && !consumed && !flow.failed_tls_gap(dir) &&
+    if !no_parser && !greeting && !switched && !settings && !consumed && !flow.failed_tls_gap(dir) &&
             !flow.detection.side_complete(dir) { return }
     if flow.http2.as_ref().is_some_and(|s| s.skipped_probe(dir)) { return }
     if dir == 1 && flow.tcp_state != "closed" && flow.smtp.as_ref().is_some_and(|s| s.hold_reply()) {
@@ -745,7 +750,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     let tail = !replay.inline && (encrypted || flow.rdp.is_some() || flow.rfb.is_some()) ||
         encrypted && flow.tls.as_ref().is_some_and(|s| s.framing());
     let final_reset = flow.session.received_reset(1 - dir) && flow.tls.is_some() && flow.tcp_state == "closed";
-    let app_disabled = flow.app_error.is_some() || final_reset;
+    let app_disabled = no_parser || flow.app_error.is_some() || final_reset;
     if let Some(stream) = flow.streams[dir].as_ref()
         .filter(|s| !app_disabled && !ssh_done && !s.stopped && !s.reached && (tail || !s.tail_only && !encrypted)) {
         if let Some(base) = stream.base_seq() {
@@ -794,7 +799,10 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
                     else if flow.smtp.is_some() { raw.base + raw.scanned }
                     else if ssh_done { raw.base.max(raw.raw_progress) }
                     else { raw.base };
-                let keep = inspection.history(flow, dir);
+                // A protocol upgrade can leave the HTTP minimum
+                // inspection depth on the stream. It constrains raw
+                // progress only while a parser remains attached.
+                let keep = if app_disabled { 0 } else { inspection.history(flow, dir) };
                 let cursor = base.wrapping_sub(raw.base as u32).wrapping_add(progress.saturating_sub(keep) as u32);
                 if (cursor.wrapping_sub(edge) as i32) < 0 { edge = cursor; }
             }

@@ -1516,6 +1516,80 @@ alert udp any any -> any any (content:"add"; hostbits:isset,both; xbits:set,more
                     yield (f"{case}-{cap}-{log}-{mode}", opts, "tcp.segment_from_pool",
                            "tcp.segment_from_cache", "tcp.reassembly_memuse", *handoff)
 
+    # End reassembly only after a protocol has been identified without
+    # a parser, and only on directions with no raw inspection remaining.
+    # At 4 KiB a second stream buffer can trigger an exception.
+    stream_rule = 'alert tcp any any -> any any (flow:only_stream; content:"sample-token"; sid:1;)'
+    for proto, capture in (("enip", "enip-alert/enip_test1.pcap"),
+                           ("pgsql", "pgsql/pgsql-query-keyword-01/input.pcap")):
+        shutil.copyfile(tests / capture, root / "test.pcap")
+        (root / "test.yaml").write_text("""%YAML 1.1
+---
+outputs:
+  - eve-log:
+      enabled: yes
+      types: [flow, stats]
+app-layer:
+  protocols:
+    enip:
+      detection-ports: {dp: 44818}
+""")
+        for group, rule in (("empty", ""), ("raw", stream_rule)):
+            (root / "test.rules").write_text(rule)
+            for parser in ("no", "detection-only", "yes"):
+                for mode, flags in (("passive", []), ("inline", ["--simulate-ips"])):
+                    for cap in ("4kb", "8kb"):
+                        for pickup in ("true", "false"):
+                            opts = ["-k", "none", "--no-random", "--init-errors-fatal", *flags, "--set",
+                                    f"app-layer.protocols.{proto}.enabled={parser}", "--set", f"stream.midstream={pickup}",
+                                    "--set", "stream.reassembly.segment-prealloc=0", "--set", f"stream.reassembly.memcap={cap}"]
+                            name = f"parser-{proto}-{group}-{parser}-{mode}-{cap}-pickup-{pickup}"
+                            yield (name, opts, "tcp.segment_from_pool", "tcp.segment_from_cache",
+                                   "tcp.reassembly_memuse", "flow.wrk.flows_injected")
+
+    # The raw signature keeps both directions active. Directional
+    # WebSocket rules also exercise the last HTTP flush at the upgrade.
+    from replay_corpus import SETTINGS
+    trace = SETTINGS.replace("threaded: yes", "threaded: no").replace("[flow, stats]", "[alert, flow, stats]")
+    trace += """
+app-layer:
+  protocols:
+    template:
+      enabled: yes
+      detection-ports: {dp: 7000}
+    dnp3:
+      detection-ports: {dp: 20000}
+"""
+    (root / "test.yaml").write_text(trace)
+    for app, capture in (("krb5", "krb5-krb5_msg_type/input.pcap"),
+                         ("imap", "imap-max-responses/input.pcap"),
+                         ("smtp", "smtp-quit/input.pcap"),
+                         ("template", "app-layer-template/input.pcap"),
+                         ("tls", "smtp-tls-protodetect/input.pcap"),
+                         ("telnet", "telnet/telnet-01/telnet.pcap"),
+                         ("dnp3", "dnp3/dnp3-eve/input.pcap"),
+                         ("websocket", "websocket-control-frag/input.pcap"),
+                         ("websocket", "websocket-compressed/example_websocket.pcap"),
+                         ("websocket", "websocket-ping/input.pcap"),
+                         ("websocket", "websocket/basic_websockets.pcap")):
+        shutil.copyfile(tests / capture, root / "test.pcap")
+        groups = [("empty", ""), ("stream", stream_rule)]
+        if app == "websocket":
+            groups = [("stream", stream_rule),
+                      ("request", 'alert tcp any any -> any any (flow:only_stream,to_server; content:"GET"; sid:1;)'),
+                      ("response", 'alert tcp any any -> any any (flow:only_stream,to_client; content:"HTTP"; sid:1;)')]
+        for group, rule in groups:
+            (root / "test.rules").write_text(rule)
+            for mode, flags in (("passive", []), ("inline", ["--simulate-ips"])):
+                for cap in ("default", "4kb", "8kb"):
+                    opts = ["-k", "none", "--no-random", "--set", f"app-layer.protocols.{app}.enabled=detection-only", *flags]
+                    if cap != "default":
+                        opts += ["--set", "stream.reassembly.segment-prealloc=0",
+                                 "--set", f"stream.reassembly.memcap={cap}"]
+                    name = f"detect-only-{Path(capture).parent.name}-{group}-{mode}-{cap}"
+                    yield (name, opts, "tcp.segment_from_pool", "tcp.segment_from_cache",
+                           "tcp.reassembly_memuse", "tcp.urgent_oob_data", "flow.wrk.flows_injected")
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

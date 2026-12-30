@@ -440,10 +440,13 @@ impl Detection {
         }
     }
 
-    pub(crate) fn account_tcp(&mut self, counts: &mut crate::driver::Stats) {
+    pub(crate) fn account_tcp(&mut self, counts: &mut crate::driver::Stats, modes: &DetectionOnly) {
         self.account_failure(false, counts);
+        // Without a parser, identifying one side ends probing on
+        // both. The other directional label remains unknown.
         if self.pending_counter != App::Unknown && self.current == self.pending_counter &&
-                (!self.sides.contains(&App::Unknown) || self.current == App::Tls && self.tls_reset) {
+                (!self.sides.contains(&App::Unknown) || modes.contains(self.current) ||
+                    self.current == App::Tls && self.tls_reset) {
             self.count_pending(counts);
         }
     }
@@ -635,7 +638,7 @@ impl TcpProbes {
         }
         let bytes = flow.progress[side].detection_bytes(&flow.progress[1 - side], flush);
         if side == 0 { self.request_exhausted(flow, bytes) }
-        else { bytes >= 10 && !self.dns.pending(flow, bytes, 14) }
+        else { self.response_exhausted(flow, bytes) }
     }
 
     pub(crate) fn exhausted_at_eof(&self, flow: &Flow) -> bool {
@@ -656,7 +659,11 @@ impl TcpProbes {
         let response = server.detection_bytes(client, inline);
         let midstream = flow.session.midstream && flow.syn_ack.is_none();
         self.request_exhausted(flow, request) &&
-            (midstream || (response >= 10 && !self.dns.pending(flow, response, 14)))
+            (midstream || self.response_exhausted(flow, response))
+    }
+
+    fn response_exhausted(&self, flow: &Flow, bytes: u32) -> bool {
+        bytes >= self.response_depth() as u32 && !self.dns.pending(flow, bytes, 14)
     }
 
     fn registered(&self) -> impl Iterator<Item = &Probe> {
@@ -902,8 +909,9 @@ pub fn update(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &crate::d
                 flow.dcerpc.is_none() && flow.transfer.is_none() && flow.http.is_none() {
             let [client, server] = &flow.progress;
             // The longest default TCP patterns end at 17 request bytes
-            // (IMAP CAPABILITY) and 10 response bytes. Do not declare
-            // failure while either side could still complete a pattern.
+            // (IMAP CAPABILITY) and 10 response bytes. With midstream
+            // enabled, the response also runs the request patterns
+            // even if the TCP handshake was captured.
             // A direction cut short by the stream depth cannot prove
             // that all application probes exhausted their input.
             if client.at_depth() || server.at_depth() { return }
@@ -1243,6 +1251,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn response_depth_includes_inverse_patterns_and_dns_probe() {
+        let config = Default::default();
+        let dns = Probe::load(&config, "dns", "tcp", "53").unwrap();
+        let ordinary = crate::legacy::tcp_flow(5432);
+        let resolver = crate::legacy::tcp_flow(53);
+        for (midstream, response, port) in [(false, 10, 15), (true, 17, 17)] {
+            let probes = TcpProbes::load(&config, &dns, midstream).unwrap();
+            for (flow, end) in [(&ordinary, response), (&resolver, port)] {
+                assert!(!probes.response_exhausted(flow, end - 1));
+                assert!(probes.response_exhausted(flow, end));
+            }
+        }
+    }
+
+    #[test]
     fn udp_port_filter_includes_aliases_inverse_probes_and_zero() {
         let mut config = std::collections::BTreeMap::new();
         let load = |cfg: &_| UdpPorts::new(&crate::flow::Policy::from_config(cfg).unwrap());
@@ -1379,13 +1402,28 @@ mod tests {
         let mut d = Detection { current: App::Tls, sides: [App::Tls, App::Unknown],
             tls_reset: true, ..Default::default() };
         d.defer_counter(App::Tls);
-        d.account_tcp(&mut counts);
+        d.account_tcp(&mut counts, &Default::default());
         assert_eq!(counts.tls, 1);
         assert!(!d.side_complete(1));
         assert_eq!(d.pending, [false; 2]);
-        d.account_tcp(&mut counts);
+        d.account_tcp(&mut counts, &Default::default());
         d.count_pending(&mut counts);
         assert_eq!(counts.tls, 1);
+    }
+
+    #[test]
+    fn detection_only_counts_once_without_publishing_the_peer_direction() {
+        let mut counts = crate::driver::Stats::default();
+        let modes = DetectionOnly(vec![App::Dnp3]);
+        let mut d = Detection { current: App::Dnp3, sides: [App::Dnp3, App::Unknown],
+            ..Default::default() };
+        d.defer_counter(App::Dnp3);
+        d.account_tcp(&mut counts, &modes);
+        assert_eq!(counts.dnp3_flows, 1);
+        assert!(!d.side_complete(1));
+        d.account_tcp(&mut counts, &modes);
+        d.count_pending(&mut counts);
+        assert_eq!(counts.dnp3_flows, 1);
     }
 
     #[test]
@@ -1393,10 +1431,10 @@ mod tests {
         let mut counts = crate::driver::Stats::default();
         let mut d = Detection { current: App::Tls, sides: [App::Tls, App::Unknown], ..Default::default() };
         d.defer_counter(App::Tls);
-        d.account_tcp(&mut counts);
+        d.account_tcp(&mut counts, &Default::default());
         assert_eq!(counts.tls, 0);
         d.fail_response();
-        d.account_tcp(&mut counts);
+        d.account_tcp(&mut counts, &Default::default());
         assert_eq!(counts.tls, 1);
         d.count_pending(&mut counts);
         assert_eq!(counts.tls, 1);
@@ -1405,7 +1443,7 @@ mod tests {
                 App::Modbus, App::Pop3] {
             let mut d = Detection { current: app, sides: [app, App::Unknown], ..Default::default() };
             d.defer_counter(app);
-            d.account_tcp(&mut counts);
+            d.account_tcp(&mut counts, &Default::default());
             d.count_pending(&mut counts);
             d.count_pending(&mut counts);
         }
@@ -1422,7 +1460,7 @@ mod tests {
         d.count_pending(&mut counts);
         assert_eq!((counts.smtp_flows, counts.tls), (1, 2));
         d.empty_transfer();
-        d.account_tcp(&mut counts);
+        d.account_tcp(&mut counts, &Default::default());
         d.account_failure(true, &mut counts);
         assert_eq!(counts.failed_tcp, 1);
     }
