@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `5b753db40d` (v4016) builds without the retired C engine,
+The clean distribution at `3b1b0fe7ee` (v4037) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
 `suricatasc` and `libsuricata-config`. All 5,341 tests ran, including
 4,546 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 197,842 Rust lines, 241 C and header lines and
+The source audit counted 198,044 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean4016.log`, `target/release4016.log` and `target/embed4016.log`
+See `target/clean4037.log`, `target/release4037.log` and `target/embed4037.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -278,6 +278,7 @@ done
 | f1ae91763a | v3989 | 1,263,910 | 163 | 56 | 20 | 36 |
 | 7b720179dd | v4001 | 1,263,910 | 165 | 60 | 21 | 39 |
 | 5b753db40d | v4016 | 1,263,907 | 163 | 57 | 19 | 38 |
+| 3b1b0fe7ee | v4037 | 1,263,910 | 172 | 62 | 22 | 40 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -596,6 +597,22 @@ The service swap and rollback, AF_PACKET filter and fanout checks,
 AF_XDP and NFQUEUE guest tests passed in target/vm4016-unit.log and
 target/vm4016-capture.log.
 
+Both 3b1b0fe7ee and C produced 1,263,910 non-statistics records.
+The Rust run passed 3,375 SV tests and skipped 96. Over 5b753db40d
+it gained two matches and lost seven. Each of the three new ordering
+or logging differences (pcap-log-uncompressed-01, subslice-02 and
+transform-strip-pseudo-headers) matched at least one complete C repeat.
+The four other losses all reported request_headers on alerts for which
+C reported request_complete. None matched in 12 C repeats. They are
+regressions in the HTTP request timeout path. The other 55 cases each
+have 24 samples. Of the 62 cases, 22 matched a complete sample and
+all had application counters seen on C. The statistics comparison found
+34 differing fields across 2,242 of 2,400 tests, including clock,
+worker and allocation counters. See target/changes4037.json,
+target/pooled4037.json, target/statsstock4037.json and
+target/repeat4037*.log. The installed service swap and rollback and
+guest packet checks passed in target/vm4037-{unit,capture}.log.
+
 ## Installed binary swap
 
 `check_swap.py` stages the Cargo package privately. It expands the
@@ -738,6 +755,15 @@ in all ten series. At 10,000 UDP flows the one-rule medians were
 553,155 packets/s on C and 576,308 on Rust. With 1,024 rules the
 medians were 533,029 and 584,221 respectively. These trials ran
 alongside other verification. See target/perf3989-*.log.
+
+At 3b1b0fe7ee, seven alternating samples on CPU 3 in each of ten
+offline workloads reported zero lost packets on both builds. Rust
+median packet rate was 5.6% to 57.2% higher and median peak RSS
+13.7% to 59.6% lower. Each median time to first alert and to check
+configuration was lower on Rust. For 10,000 UDP flows with one rule,
+C processed 460,522 packets/s and Rust 491,156. With 1,024 rules
+the medians were 442,014 and 496,789 respectively. Other verification
+was running on the same machine. See target/perf4037-*.log.
 
 These short offline measurements do not bound NIC drops,
 sustained capacity, tail latency or the cost of a deployment's own rules.
