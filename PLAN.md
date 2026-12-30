@@ -250,6 +250,19 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · Missing and optional application fields
+
+Checkpoint `9bcf9b6107` extends `absent` and `absent:or_else` to
+application inspection lists. Match a missing field at the protocol's
+inspection point. An available field whose content fails a test stays
+available. This includes transformed lists and repeated fields.
+
+The two builds agreed on all 184 replays across 44 captures. 180 cases
+joined the fixed corpus after three stable C passes. All 9,623 passed,
+including all earlier 9,443 cases. PostgreSQL remains a separate paired
+check because of password redaction. File transfer and generic transport
+rules need additional coverage.
+
 ### 2026-12-30 · SSH alert ordering and parser-dependent reports
 
 - `f0b06ac2b9`, `8d4b4a8693`, `37bea50ac3` check validation in

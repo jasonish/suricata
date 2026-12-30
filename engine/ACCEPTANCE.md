@@ -10199,3 +10199,22 @@ fix against `45bdf2548e` and the saved C records. 9,193 cases retained a
 match, 250 gained one, none lost one. Every previous case and digest is
 unchanged. The separate transaction, frame metadata, TCP pickup, stream
 logging and encryption mode comparisons passed on the optimized binary.
+
+### Missing and optional application fields · 2026-12-30
+
+C `1699232e2e`, SV `4419875ec`, Linux x86-64. A first survey across
+175 selectors accepted 173 plain absence checks in C and 62 in Rust.
+At `9bcf9b6107` the combined application analysis suite agreed on 9,766
+accepted rules from 10,051 declarations across 14 sets of reports.
+The paired check compared 28,429 ordered records including 23,181 alerts.
+Eight replays raise the alert limit from 15 to 128. On the PostgreSQL
+capture only, remove the password from the C alert for comparison and
+require the redaction marker on Rust output. Keep all transaction checks.
+Do not put the unredacted C field into the fixed corpus.
+
+`target/absc4139-*.log` also covers 380 transaction buffer, 270 mixed
+frame, 162 metadata and 277 SMB comparisons before a lint-only change.
+The optimized checkpoint passed 5,347 unit tests and strict Clippy.
+`target/rg23stage4141.log` records 9,445 matches retained, 178 gained
+and none lost against the earlier SSH checkpoint. The 180 additions
+leave every older expectation in place.
