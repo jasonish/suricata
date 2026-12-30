@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `f19152c0ac` (v3967) builds without the retired C engine,
+The clean distribution at `f1ae91763a` (v3989) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,335 tests ran, including
-4,541 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,337 tests ran, including
+4,542 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 197,321 Rust lines, 241 C and header lines and
+The source audit counted 197,562 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3967.log`, `target/release3967.log` and `target/embed3967.log`
+See `target/clean3989.log`, `target/release3989.log` and `target/embed3989.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -275,6 +275,7 @@ done
 | ed3b80d869 | v3942 | 1,263,907 | 165 | 57 | 18 | 39 |
 | 8bda075c2f | v3952 | 1,263,911 | 160 | 55 | 17 | 38 |
 | f19152c0ac | v3967 | 1,263,909 | 157 | 55 | 19 | 36 |
+| f1ae91763a | v3989 | 1,263,910 | 163 | 56 | 20 | 36 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -544,6 +545,22 @@ across 34 fields. See target/changes3967.json, target/pooled3967.json
 and target/statsstock3967.json. The clean archive passed the guest
 service swap, rollback, packet filter, AF_XDP and NFQUEUE comparisons
 in target/vm3967-unit.log and target/vm3967-capture.log.
+
+At f1ae91763a the same 3,375 cases passed with 96 skips. Of the
+previous whole-record matches, 3,316 held and four were lost. Three
+others were gained. The four losses all matched a complete earlier C
+outcome. In 12 new C repeats, detection_filter-distinct-dstport and
+ruletype-firewall-111 / 115 matched three, four and four times
+respectively. For flowint-add-overflow the match occurred seven times
+in 120 archived C repeats including these 12. Keep the latter open in
+the table, which uses just the latest two sets of repeats. Of the 56
+projected differences, 52 had 24 samples and four had 12. All 56 matched
+the application counters at least once. Of 2,400 final statistics trees,
+2,235 differed across 34 fields, including 2,113 reload timestamps.
+See target/changes3989.json, target/pooled3989.json,
+target/historicalLoss3989.json and target/statsstock3989.json. The
+archive passed the service swap and rollback, packet filters, AF_XDP
+and NFQUEUE in target/vm3989-unit.log and target/vm3989-capture.log.
 
 ## Installed binary swap
 
