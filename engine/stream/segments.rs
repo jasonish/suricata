@@ -718,11 +718,19 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     if flow.session.segments.is_none() || flow.payloads.as_ref().is_some_and(|h| h.holds_reply(dir)) { return }
     // The dropped flow can give back its descriptors on the next
     // packet. Its streaming buffer remains charged until cleanup.
-    if (flow.reassembly_error.is_some() || flow.app_error.is_some()) &&
-            flow.action == Some(crate::rules::Action::Drop) { return }
+    // An inline parser failure releases its frame window. Raw matching
+    // can still slide up to its previous cursor on the dropping packet.
+    let dropped = flow.action == Some(crate::rules::Action::Drop);
+    // A parser stopped on a confirmed gap cannot advance the
+    // contiguous prefix through that gap.
+    let parser_drop = dropped && flow.app_error.is_some();
+    if dropped && flow.reassembly_error.is_some() ||
+            parser_drop && (!replay.inline || raw_done || flow.gap[dir]) {
+        return
+    }
     let ssh_done = flow.ssh.as_ref().is_some_and(|s| s.detect_end);
     let encrypted = flow.skip_payload && flow.tls.is_some();
-    if flow.skip_payload && !encrypted && !ssh_done || ssh_done && !track_ssh(flow, dir) {
+    if !parser_drop && (flow.skip_payload && !encrypted && !ssh_done || ssh_done && !track_ssh(flow, dir)) {
         flow.session.segments = None;
         return
     }

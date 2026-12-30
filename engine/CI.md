@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 8,677 cases in
+then replays the 8,829 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -582,6 +582,10 @@ The 144 one-sided cases cover handshakes first seen from either side,
 midstream starts, TCP windows, frame logging and transaction delivery
 through a FIN. Include a server-only IMAP session and two SMB limits.
 The stream logger reports the window before the post-log cleanup.
+The 152 SMB capacity checks compare passive and inline limits shared
+by ordinary requests, files and named pipes. They include retransmission
+of acknowledged TCP data, both inspection directions at shutdown, frame
+logging and the retained raw window after an inline parser failure.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

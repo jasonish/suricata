@@ -1688,6 +1688,7 @@ app-layer:
     yield from check_pass_stream.cases(root, tests)
 
     import check_smb_transactions
+    yield from check_smb_transactions.capacity_cases(root, tests)
     yield from check_smb_transactions.raw_depth_cases(root)
     yield from check_smb_transactions.file_depth_cases(root, tests)
 

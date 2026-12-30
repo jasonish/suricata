@@ -158,6 +158,7 @@ struct Transfer {
     chunks: Chunks,
     closed: bool,
     active: [bool; 2],
+    close_pending: bool,
     logged: bool,
     matched: BTreeSet<(u32, u32)>,
     sids: Vec<u32>,
@@ -488,6 +489,10 @@ impl Files {
                 if !packet.reverse { file.closed_read = Some(p.key); }
             }
         }
+        // An earlier READ EOF can already have completed request
+        // inspection. A file waiting for its own direction remains
+        // counted in completed until that packet arrives.
+        file.close_pending = read == packet.reverse && (!file.closed || !read || file.active[0]);
         file.closed = true;
         file.tx["response_done"] = json!(true);
         if file.version == 2 {
@@ -531,7 +536,7 @@ impl Files {
                 "share":if read || v1 { share.map_or("", |(name, _)| name.as_str()) } else { "" },
                 "fuid":handle.display(r.version), "dialect":dialect.unwrap_or("unknown"),
                 "request_done":true, "response_done":false});
-            self.transfers.insert(key, Transfer { tx, version: r.version, read, closed: false, active: [true; 2], logged: false,
+            self.transfers.insert(key, Transfer { tx, version: r.version, read, closed: false, active: [true; 2], close_pending: false, logged: false,
                 chunks: Chunks::new(self.budget.clone()), matched: BTreeSet::new(),
                 sids: Vec::new(), event: None, event_count: 0, limits: Vec::new(), inspected: 0, magic: None, reserved: None, closed_read: None, queue_full: false });
         }
@@ -912,7 +917,7 @@ impl Files {
         Ok(())
     }
 
-    pub fn inspect(&mut self, packet: &mut Inspection<'_, impl Sink>) -> io::Result<()> {
+    pub fn inspect(&mut self, packet: &mut Inspection<'_, impl Sink>) -> io::Result<usize> {
         // The final ACK after both FINs flushes pending file transactions
         // even when no SMB CLOSE made it into the capture. If a
         // discarded tail prevented delivery to the end, the worker
@@ -929,10 +934,12 @@ impl Files {
                 self.check_queue(read, packet)?;
             }
         }
+        let mut released = 0;
         let mut pending = Vec::new();
         for mut file in self.completed.drain(..) {
             if finish || file.read == packet.reverse {
                 file.inspect(packet, true)?;
+                released += usize::from(file.close_pending);
             } else {
                 pending.push(file);
             }
@@ -956,7 +963,7 @@ impl Files {
             self.open_at_close = !at_depth && !packet.flow.parser_failed && self.unfinished();
             self.transfers.clear();
         }
-        Ok(())
+        Ok(released)
     }
 }
 

@@ -41,6 +41,61 @@ CASES = [
 ]
 
 
+def capacity_cases(root, tests):
+    """Count file, pipe and ordinary transactions against the same limit."""
+    from check_http_shutdown import COUNTERS
+    from check_transaction_logging import CONFIG as config
+
+    packet = "alert tcp any any -> any any (flow:established; sid:1;)\n"
+    stream = 'alert tcp any any -> any any (flow:only_stream; content:"SMB"; sid:1;)\n'
+    trace = "{stream: {all: yes}}, "
+    frames = "frame, " + trace
+
+    def replay(name, limit, rule, log, inline, chunk=None):
+        (root / "test.rules").write_text(rule or "")
+        (root / "test.yaml").write_text(config.replace("alert, flow,", f"alert, {log}flow,"))
+        args = ["-k", "none", "--no-random", "--init-errors-fatal",
+                "--set", f"app-layer.protocols.smb.max-tx={limit}"]
+        if rule is None:
+            args.append("--disable-detection")
+        if inline:
+            args.append("--simulate-ips")
+        if chunk:
+            args.extend(["--set", f"stream.reassembly.toserver-chunk-size={chunk}"])
+        return name, args, *COUNTERS, "tcp.segment_from_cache"
+
+    # The low limit can stop parsing before a response, between two
+    # CLOSEs or during a compound request. Leave room in the controls.
+    for case in ("smb2-07-frames", "smb2-01", "smb2-09-trunc-file-logging",
+                 "smb2-03-rule", "smb-length-5770", "bug-8629"):
+        shutil.copyfile(capture_path((tests / case).resolve()), root / "test.pcap")
+        logs = ("", trace, frames) if case == "bug-8629" else ("",)
+        for limit in (3, 128):
+            for group, rule in enumerate(("", packet, stream)):
+                for log, extra in enumerate(logs):
+                    for inline in (0, 1):
+                        name = f"smb-cap-{case}-{limit}-{group}-{log}-{inline}"
+                        yield replay(name, limit, rule, extra, inline)
+
+    # A stopped parser can still have a pending group at shutdown.
+    # Compare the request and response cursors independently.
+    shutil.copyfile(capture_path((tests / "bug-8629").resolve()), root / "test.pcap")
+    rules = (None, "", packet, packet.replace("flow:", "flow:to_server,"),
+             packet.replace("flow:", "flow:to_client,"))
+    for limit in (1, 2, 3, 6, 32):
+        for group, rule in enumerate(rules):
+            if limit == 3 and rule in ("", packet):
+                continue  # Covered above with the stream logger.
+            for inline in (0, 1):
+                name = f"smb-cap-group-{limit}-{group}-{inline}"
+                yield replay(name, limit, rule, trace, inline)
+
+    # Retire the parser while the raw and frame cursors straddle
+    # each other. The configured default (2560) is checked above.
+    for chunk in (128, 512, 1024, 2048, 2488, 2500, 2540, 2600, 3000, 4096):
+        yield replay(f"smb-cap-window-{chunk}", 3, stream, frames, True, chunk)
+
+
 def raw_depth_cases(root):
     # This single session exceeds 1 MiB in the response direction.
     # Only the SMB parser raises the depth. No files are stored.

@@ -177,6 +177,11 @@ pub struct State {
     reply_pending: bool,
     updated: [bool; 2],
     delivered_reply: bool,
+    // Completed transactions still occupy a slot until the opposite
+    // group can inspect them. Do not keep their file buffers alive.
+    pending_cleanup: [usize; 2],
+    stopped_pending: [bool; 2],
+    last_logged: u64,
     final_inspection: crate::rules::FinalInspection,
     pending: BTreeMap<(u64, u16), (u8, Value)>,
     inspect_request: bool,
@@ -538,7 +543,7 @@ impl State {
     }
 
     pub(crate) fn unfinished(&self, dir: usize) -> bool {
-        if self.pending_policy || self.files.unfinished() || self.final_inspection.pending(dir) || self.history.pending(dir) { return true }
+        if self.stopped_pending[dir] || self.pending_policy || self.files.unfinished() || self.final_inspection.pending(dir) || self.history.pending(dir) { return true }
         if dir == 1 && self.responses_inspected { return false }
         // Outstanding requests (including named pipe calls) can wait
         // for a response after their request cursor advanced.
@@ -559,7 +564,7 @@ impl State {
             file_tail: [None, None], last_version: 0,
             files: files::Files::new(settings, budget),
             inspected: Default::default(), pipes: pipes::Pipes::new(settings), negotiated: None,
-            outstanding: Vec::new(), completed_pipe: None, inspect_request: false, responses_inspected: false, pending_policy: false, guess_tx: false, completed: None, reply_pending: false, updated: [false; 2], delivered_reply: false, final_inspection: Default::default(), pending: Default::default(), dialect: None,
+            outstanding: Vec::new(), completed_pipe: None, inspect_request: false, responses_inspected: false, pending_policy: false, guess_tx: false, completed: None, reply_pending: false, updated: [false; 2], delivered_reply: false, pending_cleanup: [0; 2], stopped_pending: [false; 2], last_logged: 0, final_inspection: Default::default(), pending: Default::default(), dialect: None,
         }
     }
 
@@ -679,14 +684,17 @@ impl State {
             }
             packet.log_transaction(&tx, packet.reverse)?;
         }
-        if !reported && newest != 0 {
+        // An event on an already logged transaction does not produce
+        // a second log while it waits for the other inspection group.
+        if !reported && newest != 0 && newest != self.last_logged {
             packet.anomaly(version, &json!({"id":newest}), event)?;
         }
         Ok(())
     }
 
     fn full(&self) -> bool {
-        self.pending.len() + self.outstanding.len() + self.files.active() + self.pipes.active() >= self.max_tx
+        self.pending.len() + self.outstanding.len() + self.files.active() +
+            self.pipes.active() + self.pending_cleanup.iter().sum::<usize>() >= self.max_tx
     }
 
     fn inspect_pipe(&mut self, r: &Record, packet: &mut files::Inspection<'_, impl Sink>) -> io::Result<bool> {
@@ -694,6 +702,16 @@ impl State {
         // The parser shares a transaction limit between ordinary requests,
         // pipe calls and files. A single NBSS record can contain a chain.
         if self.full() {
+            // Reaching the cap inside a compound request refuses the
+            // new transaction. The parser only fails if the list is
+            // still full at the start of the next stream delivery.
+            if r.version == 2 && r.status.is_none() {
+                // GET_INFO has no generic transaction.
+                if r.command == smb2::SMB2_COMMAND_GET_INFO { return Ok(true) }
+                packet.state_event = Some("too_many_transactions");
+                self.report_event(packet, r.version)?;
+                return Ok(true)
+            }
             self.stop(packet, r.version, "too_many_transactions")?;
             return Ok(true)
         }
@@ -786,7 +804,18 @@ impl State {
         }
         if tx["response_done"] == true || packet.flow.session.asynchronous || self.pipes.truncated {
             packet.log_transaction(&tx, packet.reverse)?;
-            if r.status.is_some() && packet.number.is_some() { self.delivered_reply = true; }
+            self.last_logged = self.last_logged.max(id);
+            if packet.number.is_some() {
+                // One-way transactions are complete as soon as the
+                // request is parsed, but the other group still has
+                // to inspect them. An inline ACK alone cannot do so.
+                self.delivered_reply |= r.status.is_some();
+                let one_way = r.status.is_none() && tx["response_done"] == true;
+                if (one_way || r.status.is_some() && !packet.reverse) &&
+                        packet.rules.tcp_group(packet.flow.ports[1], !packet.reverse) {
+                    self.pending_cleanup[usize::from(!packet.reverse)] += 1;
+                }
+            }
             self.completed = Some(tx);
         } else if r.status.is_none() && self.pending.contains_key(&(r.message, r.command)) {
             self.outstanding.push(tx);
@@ -832,6 +861,12 @@ impl State {
         // Check the transaction limit on parser entry, before allocating
         // frames for a new NBSS record. A compound can also fill it.
         if self.full() {
+            // A passive ACK may stop the parser before the requests
+            // can be inspected. Keep the outstanding inspection cursors
+            // for shutdown, without keeping the transaction list alive.
+            if dir != usize::from(packet.reverse) && !packet.flow.session.asynchronous && !self.pending.is_empty() {
+                self.stopped_pending = [!packet.rules.tcp_group(packet.flow.ports[1], false), true];
+            }
             self.stop(packet, self.last_version, "too_many_transactions")?;
             return Ok(data.len())
         }
@@ -1314,7 +1349,11 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
     // closed by a client request still awaits a server inspection.
     if !replay.inline || !p.payload.is_empty() || packet.flow.parser_failed {
         packet.history = std::mem::take(&mut state.history);
-        state.files.inspect(&mut packet)?;
+        let pending = state.files.inspect(&mut packet)?;
+        state.pending_cleanup[dir] = 0;
+        if rules.tcp_group(packet.flow.ports[1], !reverse) {
+            state.pending_cleanup[1 - dir] += pending;
+        }
         state.history = packet.history;
     }
     // At depth, detection considers all responses complete. A

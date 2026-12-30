@@ -1747,14 +1747,14 @@ pub(crate) fn payload_mask(flow: &mut Flow, reverse: bool, packet: &Packet, insp
 }
 
 // The parser may have scheduled a raw flush on the last peer
-// packet. The next pure ACK can release it even if its own number
-// was rejected. Inspect only the previously acknowledged bytes.
+// packet. An ACK or a retransmission before the last ACK can still
+// release a pending chunk. Use the prior ACK and retained data only.
 pub(crate) fn pending_ack(flow: &mut Flow, packet: &Packet, dir: usize) -> bool {
-    if flow.session.disable_raw || packet.header[13] & 0x17 != 0x10 || !packet.payload.is_empty() {
-        return false
-    }
+    if flow.session.disable_raw || packet.header[13] & 0x17 != 0x10 { return false }
     let Some(raw) = &mut flow.raw else { return false };
-    raw.wire_ready = !raw.inline && raw.triggered(dir) && raw.pending_inspection(dir);
+    let side = &raw.sides[dir];
+    let due = !packet.payload.is_empty() && side.acknowledged_len() >= side.chunk;
+    raw.wire_ready = !raw.inline && (raw.triggered(dir) || due) && raw.pending_inspection(dir);
     raw.wire_ready
 }
 

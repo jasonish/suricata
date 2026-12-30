@@ -4603,7 +4603,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // application for a raw signature on the same packet.
                 if !flow.skip_payload && packet.proto == Protocol::Tcp && checksum_ok && !stream_drop &&
                         (crate::stream::late_ack(flow, &packet, usize::from(*reverse)) || valid_transport ||
-                            stream_events.contains(StreamEvents::EST_INVALID_ACK) &&
+                            (stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) ||
+                             packet.payload.is_empty() && stream_events.contains(StreamEvents::EST_INVALID_ACK)) &&
                             crate::stream::pending_ack(flow, &packet, usize::from(*reverse))) {
                     let trigger = wire.trigger(app_packet.payload);
                     crate::stream::deliver(flow, *reverse, trigger, selected, &mut counts, output, &mut alerts)?;
