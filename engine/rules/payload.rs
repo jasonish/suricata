@@ -82,7 +82,7 @@ impl Rule {
     }
 
     pub(super) fn transaction_stream(&self) -> bool {
-        (self.transaction_payload() || self.payload_prefilter()) &&
+        (self.transaction_payload() || self.payload_prefilter() || self.tls_event_stream()) &&
             matches!(self.header.group_protocol(), None | Some(Protocol::Tcp))
     }
 

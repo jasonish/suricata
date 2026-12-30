@@ -229,7 +229,11 @@ impl Flow {
     fn add_vars(&self, event: &mut Value) {
         if self.vars.threshold { event["metadata"] = json!({}); }
         for &(name, value) in self.vars.entropy.borrow().iter() {
-            event["metadata"]["entropy"][name] = json!(value);
+            // The reference JSON builder uses the shortest representation
+            // of an entropy score, including integers such as 0 and 2.
+            event["metadata"]["entropy"][name] = if value.fract() == 0.0 {
+                json!(value as i64)
+            } else { json!(value) };
         }
         if !self.vars.named().strings.is_empty() {
             event["metadata"]["flowvars"] = json!(self.vars.named().strings.iter().map(|(name, value)|
@@ -2918,7 +2922,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 event.as_object_mut().unwrap().remove("flow");
                 return self.write_event(&mut event);
             }
-            let closing_hook = flow.tcp_state == "closed" && alert.is_some_and(|(r, _)| r.plain_hook());
+            let closing_hook = flow.tcp_state == "closed" &&
+                alert.is_some_and(|(r, _)| r.plain_hook() || state.inline && r.tls_event_rule());
             let closed = if number.is_none() && !flow.bypassed || closing_hook && state.inline {
                 state.packet_eof
             } else {

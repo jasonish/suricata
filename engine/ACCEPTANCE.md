@@ -8944,3 +8944,29 @@ The v3854 replay also matched 129 hostbits/xbits declarations, 680 alerts,
 508 variable declarations, 115 variable alerts, 257 shared-state alerts and
 128 tagged packets. See target/hb3854final3854.log, target/verifyhb3854-*
 and target/hbvars3854-*.
+
+### TLS transaction events and HTTP entropy output · 2026-12-29
+
+The v3857 loader rejected 16 of 84 DNS, HTTP and TLS event and stream
+declarations at -T. All 16 were TLS rules. The existing TLS payload
+matcher now handles them. A transaction can expose its event to both
+directions. Treating shutdown as another packet doubled bug-1450-02
+through bug-1450-05. Restrict shutdown to the reporting side when
+there is no later update. Recognize a closing inline ACK as a phase
+transition without a new raw payload. The current implementation also
+distinguishes a previously selected literal from a regular expression
+that runs after the event.
+
+- v3865 matched 24 single-rule replays across DNS and TLS and 12 TLS
+  rule sets in both orders and all three direction selections. See
+  target/eventraw3865.jsonl, target/tlsmat3865.jsonl and
+  target/tlscheck3865.jsonl. The last set also compares TCP segment
+  allocations. All 307 focused SV cases in target/sv3865-*.log passed.
+- Sixteen HTTP checks cover eight fields in passive and simulated inline
+  operation. Four used to emit integer scores with a trailing .0 in the
+  alert and flow metadata. Keep the JSON comparison strict.
+- The 28 additions reproduced across three independent C runs. Both
+  target/rgstage3868.log (runtime changes alone) and target/rgstage3867.log
+  (optimized with analysis changes) report 749 matches and 20 fixes
+  against v3848, including the four host and pair fixes in b3ea4a7463.
+  The earlier binary rejected all twelve combined TLS rule sets.

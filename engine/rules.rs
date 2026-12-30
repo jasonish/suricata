@@ -563,6 +563,7 @@ pub struct Rule {
     pub action: Action,
     pub reject: Option<crate::verdict::Reject>,
     keyword_prefilter: Option<analysis::Keyword>,
+    tx_event_count: usize,
     smb_version: Option<u8>,
     smb_event: Option<crate::smb::events::Set>,
     pub mark: crate::verdict::Mark,
@@ -845,7 +846,7 @@ impl Rule {
                 !body.ends_with('\\')) {
             return Err(content::invalid("detect-parse", r#"no terminating ";" found"#))
         }
-        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_plan: None, frame_filter, related, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, keyword_prefilter: None, smb_version: None, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, packet_hook, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
+        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_plan: None, frame_filter, related, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, keyword_prefilter: None, smb_version: None, tx_event_count: 0, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, packet_hook, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
         if flow_start { rule.conditions.push(Condition::FlowStart); }
         if let Some((_, reverse, _)) = phase { rule.conditions.push(Condition::Reverse(reverse)); }
         if rule.header.pkthdr && action == Action::Pass { rule.noalert = true; }
@@ -881,8 +882,11 @@ impl Rule {
             } else { option };
             let option = crate::keywords::canonical(option).unwrap_or(option);
             if events.tests.front().is_some_and(|(pos, _)| *pos == position) {
-                // SMB selects the transaction event on the file path.
-                if let Some((_, Some(test))) = events.tests.pop_front() { rule.conditions.push(test); }
+                let (_, test) = events.tests.pop_front().unwrap();
+                if !matches!(test, Some(Condition::DetectionEvent(_))) {
+                    rule.tx_event_count += 1;
+                }
+                if let Some(test) = test { rule.conditions.push(test); }
                 continue
             }
             let shortened;
@@ -2709,7 +2713,7 @@ impl Rule {
                         Condition::Reverse(_) | Condition::Established(_))), "unsupported TLS frame condition");
             }
             let ssl_state = rule.tls_frame.is_some() || rule.conditions.iter().any(|c| matches!(c,
-                Condition::SslState(_) | Condition::Version(_) | Condition::SslVersion(_) |
+                Condition::TlsEvent(_) | Condition::SslState(_) | Condition::Version(_) | Condition::SslVersion(_) |
                 Condition::Content(Content { buffer: Buffer::Tls(_), .. }) | Condition::Dataset(Buffer::Tls(_), _)));
             ensure!(rule.tls_packet() || rule.conditions.iter().all(|c| (ssl_state && matches!(c,
                 Condition::Content(Content { buffer: Buffer::Payload, .. }))) || matches!(c,
@@ -4778,10 +4782,18 @@ impl Rule {
             Condition::Dataset(Buffer::Tls(Random | RandomTime | RandomBytes), _)))
     }
 
+    pub(crate) fn tls_event_rule(&self) -> bool {
+        self.header.tls && self.tx_event_count != 0
+    }
+
+    pub(crate) fn tls_event_stream(&self) -> bool {
+        self.tls_event_rule() && self.conditions.iter().any(payload::payload)
+    }
+
     pub fn per_side_tls(&self) -> bool {
         // A single TLS transaction exposes distinct buffers on each side.
         // A client ALPN or random match must not suppress the server's.
-        self.tls_store || self.tests_tls_version() || self.conditions.iter().any(|c| matches!(c,
+        self.tls_store || self.tx_event_count != 0 || self.tests_tls_version() || self.conditions.iter().any(|c| matches!(c,
             Condition::Content(Content { buffer: Buffer::Tls(_), .. }) |
             Condition::Dataset(Buffer::Tls(_), _)))
     }
@@ -4829,7 +4841,9 @@ impl Rule {
                 (state.sides[dir].compatible_hello || state.sides[dir].random.is_some()),
             Condition::SslVersion(versions) => versions.matches(state.record_version(dir)),
             Condition::SslState(test) => test.matches(state),
-            Condition::TlsEvent(event) => state.sides[dir].has_event(*event),
+            // The TLS decoder reports anomalies on the producing side,
+            // but its single transaction exposes events in both directions.
+            Condition::TlsEvent(event) => state.sides.iter().any(|side| side.has_event(*event)),
             Condition::Content(Content { buffer: Buffer::Payload, .. }) => payload,
             Condition::ChainLength(cmp) => dir == 1 && state.server_chain_len().is_some_and(|n| cmp.matches(n)),
             Condition::CertValidity(test) => dir == 1 && state.cert.as_ref()

@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · TLS transaction events and HTTP entropy output
+
+- Accept a TLS transaction event with a raw stream predicate. Match an
+  earlier positive literal when the event arrives and inspect other
+  predicates against the current delivery. Preserve the two alert
+  directions and the final ACK without duplicating shutdown alerts.
+- Use HTTP buffer directions for entropy groups and emit whole scores as
+  integers in EVE. Added 16 entropy and 12 TLS reference cases, bringing
+  the fixed set to 769 without modifying a prior expected result.
+
 ### 2026-12-29 · Independent host and IP-pair rule ordering
 
 - Order host and IP-pair operations separately, with the host comparison

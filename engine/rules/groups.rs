@@ -48,7 +48,8 @@ pub(super) fn direction(rule: &Rule, reverse: bool) -> bool {
 pub(super) fn buffer_direction(condition: &Condition) -> Option<bool> {
     let buffer = match condition {
         Condition::Content(c) => &c.buffer,
-        Condition::Dataset(field, _) | Condition::FrameSize(field @ Buffer::Sip(_), _) => field,
+        Condition::Dataset(field, _) | Condition::Entropy(field, _) |
+        Condition::FrameSize(field @ Buffer::Sip(_), _) => field,
         Condition::BufferSize(field, ..) | Condition::HttpAbsent(field) => return field.direction(),
         Condition::DnsAbsent(field) => return field.direction(),
         Condition::Ldap(field) => return field.direction(),

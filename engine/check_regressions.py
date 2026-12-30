@@ -1436,6 +1436,45 @@ alert udp any any -> any any (content:"add"; hostbits:isset,both; xbits:set,more
         yield f"host-pair-order-{cap}", ["-k", "none", "--no-random", "--init-errors-fatal",
                                          "--set", f"packet-alert-max={cap}"]
 
+    # Direction-specific HTTP entropy buffers and metadata. Retain the
+    # JSON representation of whole scores as well as fractional scores.
+    from check_http_config import fixture as http_exchange
+    http_exchange(root / "test.pcap")
+    (root / "test.yaml").write_text(VERDICT_CONFIG.replace("VERDICT", "yes"))
+    fields = ("uri", "host", "stat_code", "request_body", "response_body", "method", "stat_msg", "header")
+    for sid, field in enumerate(fields, 1):
+        (root / "test.rules").write_text(
+            f"alert http any any -> any any (http.{field}; entropy: value > 0; sid:{sid};)\n")
+        for mode in ("ids", "ips"):
+            opts = ["-k", "none", "--no-random", "--init-errors-fatal"]
+            if mode == "ips":
+                opts.append("--simulate-ips")
+            yield f"http-entropy-{field}-{mode}", opts
+
+    # The TLS transaction event is shared across directions. A literal
+    # can match before the event, while a later byte test needs a raw
+    # window on that update. The final ACK has no new inline bytes.
+    (root / "test.yaml").write_text(VERDICT_CONFIG.replace("VERDICT", "yes"))
+    shutil.copyfile(tests / "tls-too-many-sans/input.pcap", root / "test.pcap")
+    event = "app-layer-event:tls.too_many_subject_alternative_names;"
+    for direction in ("both", "to_client", "to_server"):
+        flow = "" if direction == "both" else f"flow:{direction}; "
+        for order in ("first", "last"):
+            rules = []
+            for sid, test in enumerate((
+                    "", "isdataat:1;", 'content:"example";', 'content:"no-such-marker-123";',
+                    'pcre:"/example/";', "isdataat:65000;", "isdataat:5;", "isdataat:100;",
+                    "isdataat:1800;", 'content:"example"; fast_pattern;', "flowint:events,+,1;"), 1):
+                pair = (event, test) if order == "first" else (test, event)
+                conditions = " ".join(pair).strip()
+                rules.append(f"alert tls any any -> any any ({flow}{conditions} sid:{sid};)\n")
+            (root / "test.rules").write_text("".join(rules))
+            for mode in ("ids", "ips"):
+                opts = ["-k", "none", "--no-random", "--init-errors-fatal"]
+                if mode == "ips":
+                    opts.append("--simulate-ips")
+                yield f"tls-event-{direction}-{order}-{mode}", opts, "tcp.segment_from_pool"
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

@@ -160,7 +160,7 @@ profile destination and a rejected TCP window prefilter.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 741 cases in
+then replays the 769 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -372,6 +372,14 @@ Four cases combine host and IP-pair operations on IPv4 and IPv6.
 They check the signature IDs retained at packet-alert-max 1, 2, 3 and 15, plus
 flow ownership and alert counters on the first and second packets with
 matching payloads.
+Sixteen HTTP entropy cases compare the scores on both the alert and
+flow event. Keep request and response buffers separate in both IDS and
+inline simulation, including whole-number scores for method and reason
+phrase.
+Twelve TLS cases replay the existing tls-too-many-sans capture. Compare
+both directions independently and together. Move a transaction event
+before and after literal, regular expression and isdataat checks. Keep
+the empty closing ACK, alert order, metadata and pooled TCP segments.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

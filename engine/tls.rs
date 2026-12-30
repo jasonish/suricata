@@ -1288,6 +1288,7 @@ impl State {
         }
         if consumed > 0 {
             for (index, rule) in rules.tls_payload() {
+                if rule.tls_event_rule() && !rule.payload_prefilter() { continue }
                 if rule.matches_tls_payload(&bytes[..consumed]) { self.payload_hits[dir].insert(index); }
             }
         }
@@ -1370,10 +1371,24 @@ impl State {
                 if !rule.header.tls || rule.tls_packet() || (!active && !rule.tls_random_buffer()) { continue }
                 // The progress-zero buffer only becomes available on a
                 // parser update. An inline ACK alone does not deliver it.
-                if !hook_update && rule.plain_hook() { continue }
+                if !hook_update && (rule.plain_hook() || self.inline && rule.tls_event_rule()) { continue }
+                // Shutdown visits both sides after draining their pending
+                // records. Only deliver a newly decoded event on its own
+                // side when there is no subsequent wire update.
+                if number.is_none() && rule.tls_event_rule() && self.sides[dir].events == 0 { continue }
                 if self.sides[dir].random.is_none() && !peer_random && rule.tls_random_buffer() { continue }
                 let key = (index, if rule.per_side_tls() { dir } else { 0 });
-                let payload = if rule.payload_prefilter() {
+                let payload = if rule.tls_event_stream() {
+                    // A fast pattern can match before the TLS decoder
+                    // raises the event. Other stream conditions inspect
+                    // the window available on this transaction update.
+                    !flow.skip_payload && (self.payload_hits[dir].contains(&index) ||
+                        // The empty closing ACK advances TLS progress
+                        // without delivering another inline stream window.
+                        !(self.inline && self.packet_eof[dir]) &&
+                            flow.raw.as_ref().is_some_and(|raw| raw.transaction_ready(dir) &&
+                                rule.matches_tls_payload(raw.transaction_data(dir))))
+                } else if rule.payload_prefilter() {
                     let matched = self.payload_hits[dir].remove(&index);
                     !flow.skip_payload && if self.inline {
                         hook_update && flow.raw.as_ref().is_some_and(|raw|
@@ -1397,7 +1412,7 @@ impl State {
                     let (src, dst) = if dir == 0 { (flow.src, flow.dst) } else { (flow.dst, flow.src) };
                     if !hosts.evaluate_ips(&rule.hosts, src, dst, flow.end.timestamp_micros()) { continue }
                     self.bits.record(rule);
-                    if !rule.payload_prefilter() && (!rule.plain_hook() || rule.hook() != Some(progress) ||
+                    if (!rule.payload_prefilter() || rule.tls_event_rule()) && (!rule.plain_hook() || rule.hook() != Some(progress) ||
                             progress == Phase::Finished as usize) {
                         self.alerted.insert(key);
                     }
