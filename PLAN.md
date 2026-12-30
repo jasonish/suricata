@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · SMB file and transaction completion at depth
+
+- Separate directional file closure, transaction logging and final TCP
+  delivery. A disabled file store no longer extends SMB inspection on a
+  matching rule. Complete outstanding pipe transactions when no further
+  peer data can arrive.
+- The 152 new cases retained their C results on three runs. All 5,991
+  fixed comparisons passed, with 72 gains over 5b10d27645. The SMB event,
+  transaction and file buffer comparisons also passed.
+
 ### 2026-12-30 · Capture cursor and per-direction TCP traces
 
 AutoFP shutdown packets now omit the reader's capture cursor. TCP traces

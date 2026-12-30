@@ -63,6 +63,53 @@ def raw_depth_cases(root):
                 yield name, args, *COUNTERS, "tcp.segment_from_cache", "tcp.stream_depth_reached"
 
 
+def file_depth_cases(root, tests):
+    from check_http_shutdown import COUNTERS
+
+    case = tests / "filestore-filecontainer-smb"
+    shutil.copyfile(capture_path(case.resolve()), root / "test.pcap")
+    config = (case / "suricata.yaml").read_text()
+    assert "magic-file" not in config and "  - file-store:" in config
+    files = config.split("  - file-store:")[0] + "\nunix-command: {enabled: no}\n"
+    store = config + "\nunix-command: {enabled: no}\n"
+    signature = (case / "test.rules").read_text()
+    magic = signature.replace(" filestore;", "")
+    assert magic != signature
+    options = ["--no-random", "--init-errors-fatal"]
+    trace = "files\n        - {stream: {all: yes}}"
+
+    # The file-store depth is selected only if a rule requests storage
+    # and a store is active. Use the default system magic database.
+    for group, rule in enumerate((signature, magic)):
+        (root / "test.rules").write_text(rule)
+        for log, output in enumerate(("files", trace)):
+            for enabled, settings in enumerate((files, store)):
+                (root / "test.yaml").write_text(settings.replace("- files", "- " + output))
+                name = f"smb-store-{group}-{log}-{enabled}"
+                yield name, options, *COUNTERS, "tcp.segment_from_cache"
+
+    # The first direction to hit depth varies with the limit. A file
+    # logger can finish before its SMB transaction. Keep the named pipe
+    # replies, logger order and pending work counters in the comparison.
+    groups = (magic, "", 'alert smb any any -> any any (file.name; content:"example"; sid:1;)\n',
+              'alert tcp any any -> any any (flow:only_stream,to_client; content:"example"; sid:1;)\n')
+    for group, rule in enumerate(groups):
+        (root / "test.rules").write_text(rule)
+        for log, output in enumerate(("files", "files\n        - smb", trace)):
+            (root / "test.yaml").write_text(files.replace("- files", "- " + output))
+            profiles = [("64kb", ("64kb", "1mb", "2mb", "0"))]
+            if group == 0 or (group == 1 and log == 1):
+                profiles.append(("32kb", ("32kb", "128kb", "256kb", "512kb", "768kb", "1536kb")))
+            for tcp, depths in profiles:
+                for depth in depths:
+                    args = [*options, "--set", "stream.reassembly.depth=" + tcp,
+                            "--set", "app-layer.protocols.smb.stream-depth=" + depth]
+                    for mode in ("ids", "ips"):
+                        name = f"smb-limit-{group}-{log}-{depth}-{mode}"
+                        opts = args + (["--simulate-ips"] if mode == "ips" else [])
+                        yield name, opts, *COUNTERS, "tcp.segment_from_cache", "tcp.stream_depth_reached"
+
+
 def projection(rows, asynchronous):
     def flow_key(e):
         return tuple(e.get(k) for k in ("src_ip", "src_port", "dest_ip", "dest_port", "proto",

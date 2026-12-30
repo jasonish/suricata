@@ -9804,3 +9804,20 @@ evidence includes 34 TCP counter captures, 47 reassembly traces and 2,320
 SMTP windows with 291,048 records, CONNECT and HTTP frame profiles, bare
 unit tests and strict Clippy. See `target/rg23stage4040.log`,
 `target/trace4040-*.log` and `target/fr4040-encryption_modes.log`.
+
+### SMB file and transaction completion at depth · 2026-12-30
+
+On filestore-filecontainer-smb, log a truncated file when its direction
+reaches the limit. Its SMB transaction can still close later. At 128 KiB
+the passive write ends at 35,812 bytes and inline at 55,132 bytes. Both
+match the reference. At 32 KiB the read file logs at packet 422 and the
+transaction at packet 452. Response-only pipe calls at 512 and 768 KiB
+no longer wait for flow timeout. Do not create extra timeout work for
+a partial record already retired at depth.
+
+The fixed set adds 152 replays with storage enabled and disabled, files,
+SMB and stream output, several rule groups, passive and simulated inline
+operation and finite and unlimited SMB depths. All 5,991 passed. Of the
+new cases, 72 differed on 5b10d27645. The separate 27 SMB transaction,
+250 SMB event and 648 file buffer comparisons passed. Engine unit tests
+and strict Clippy passed.

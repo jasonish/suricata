@@ -180,6 +180,7 @@ pub struct State {
     final_inspection: crate::rules::FinalInspection,
     pending: BTreeMap<(u64, u16), (u8, Value)>,
     inspect_request: bool,
+    responses_inspected: bool,
     pending_policy: bool,
     inspected: std::collections::BTreeSet<(u64, u32, u32)>,
     dialect: Option<String>,
@@ -538,6 +539,7 @@ impl State {
 
     pub(crate) fn unfinished(&self, dir: usize) -> bool {
         if self.pending_policy || self.files.unfinished() || self.final_inspection.pending(dir) || self.history.pending(dir) { return true }
+        if dir == 1 && self.responses_inspected { return false }
         // Outstanding requests (including named pipe calls) can wait
         // for a response after their request cursor advanced.
         if dir == 0 && self.inspect_request {
@@ -557,7 +559,7 @@ impl State {
             file_tail: [None, None], last_version: 0,
             files: files::Files::new(settings, budget),
             inspected: Default::default(), pipes: pipes::Pipes::new(settings), negotiated: None,
-            outstanding: Vec::new(), completed_pipe: None, inspect_request: false, pending_policy: false, guess_tx: false, completed: None, reply_pending: false, updated: [false; 2], delivered_reply: false, final_inspection: Default::default(), pending: Default::default(), dialect: None,
+            outstanding: Vec::new(), completed_pipe: None, inspect_request: false, responses_inspected: false, pending_policy: false, guess_tx: false, completed: None, reply_pending: false, updated: [false; 2], delivered_reply: false, final_inspection: Default::default(), pending: Default::default(), dialect: None,
         }
     }
 
@@ -1090,7 +1092,12 @@ impl State {
                 }
             }
         }
-        if dir == 1 && stream.at_depth() && !self.pipes.truncated {
+        // Passive reassembly processes the peer on the packet crossing
+        // the limit. The transaction logger already sees the depth flag
+        // on the sender, even before its next ACK.
+        let response_depth = if dir == 1 { stream.at_depth() }
+            else { packet.flow.streams[1].as_ref().is_some_and(|s| s.at_depth()) };
+        if response_depth && !self.pipes.truncated {
             // No further replies can reach the parser. Close outstanding
             // requests now, including calls on each named pipe, and stop
             // retaining new requests solely to match their replies.
@@ -1101,6 +1108,14 @@ impl State {
                 tx["response_done"] = json!(true);
                 packet.log_transaction(&tx, packet.reverse)?;
             }
+        }
+        if self.pipes.truncated && packet.flow.progress[0].at_depth() && self.pipes.active() != 0 {
+            // Response-only calls cannot receive their missing request
+            // once the request side also reaches the depth limit.
+            let mut replies = Vec::new();
+            self.pipes.finish(&mut replies);
+            replies.sort_by_key(|tx| tx["id"].as_u64());
+            for tx in replies { packet.log_transaction(&tx, packet.reverse)?; }
         }
         if let Some(history) = history {
             if self.partial_file[dir] { stream.own_logged(&history, dir); }
@@ -1234,6 +1249,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
     let number = Some(counts.packets);
     let cleanup = std::mem::take(&mut state.updated[dir]);
     let before = state.delivered;
+    let transactions = flow.transactions;
     // An accepted reset delivers the sender's remaining bytes.
     // Its ACK does not release a new response on the opposite side.
     if replay.inline || flow.session.asynchronous || p.header[13] & 4 != 0 {
@@ -1300,6 +1316,14 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         packet.history = std::mem::take(&mut state.history);
         state.files.inspect(&mut packet)?;
         state.history = packet.history;
+    }
+    // At depth, detection considers all responses complete. A
+    // response-only RPC can still be waiting on its request or the
+    // transaction logger. A new request needs another inspection.
+    if transactions != packet.flow.transactions { state.responses_inspected = false; }
+    if reverse && state.pipes.truncated && (!replay.inline || !p.payload.is_empty()) {
+        state.responses_inspected = !packet.output.transaction_logs().smb &&
+            rules.tcp_group(packet.flow.ports[1], true);
     }
     if reverse { state.completed_pipe = None; }
     state.history.retain(state.pending.values().map(|(_, tx)| tx).chain(&state.outstanding)

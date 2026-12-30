@@ -1667,6 +1667,7 @@ app-layer:
 
     import check_smb_transactions
     yield from check_smb_transactions.raw_depth_cases(root)
+    yield from check_smb_transactions.file_depth_cases(root, tests)
 
     import check_nfs_delivery
     yield from check_nfs_delivery.eviction_cases(root, tests)

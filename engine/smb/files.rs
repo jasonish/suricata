@@ -219,7 +219,9 @@ impl Transfer {
         // SMB2 READ can report EOF before the handle is closed. Finish
         // the file on this inspection pass with the READ status. CLOSE
         // later logs the transaction with its own status.
-        let finish = finish || done;
+        // File delivery has its own directional depth. The peer can
+        // still complete the SMB transaction on a later packet.
+        let finish = finish || done || packet.flow.progress[usize::from(self.read)].at_depth();
         if !finish && data.len() == self.inspected && self.event.is_none() { return Ok(()) }
         // A flush can end inspection without a CLOSE. A short file
         // is then still open during detection. Only the later file
@@ -246,7 +248,7 @@ impl Transfer {
                     !rule.matches_smb_data(packet.flow, self.read, self.version,
                         &self.tx, Some(view), None)) { continue }
             self.matched.insert((rule.gid, rule.sid));
-            if rule.filestore {
+            if rule.filestore && packet.output.storing() {
                 self.sids.push(rule.sid);
                 packet.flow.session.file_store_match = true;
             }
@@ -915,7 +917,10 @@ impl Files {
         // even when no SMB CLOSE made it into the capture. If a
         // discarded tail prevented delivery to the end, the worker
         // still owns the final file and transaction flush.
-        let finish = packet.number.is_none() || packet.flow.parser_failed || (packet.flow.tcp_state == "closed" &&
+        // Once both directions have reached the depth limit, neither
+        // can supply a CLOSE. Publish the truncated file on this packet.
+        let at_depth = packet.flow.progress.iter().all(|side| side.at_depth());
+        let finish = at_depth || packet.number.is_none() || packet.flow.parser_failed || (packet.flow.tcp_state == "closed" &&
             packet.flow.flags.iter().all(|flags| flags & 5 == 1) &&
             !packet.flow.progress.iter().any(|side| side.missing_tail()));
         if finish {
@@ -948,7 +953,7 @@ impl Files {
         if finish {
             // Flushing a file at TCP shutdown does not supply the
             // missing SMB CLOSE. Keep that fact after releasing its data.
-            self.open_at_close = !packet.flow.parser_failed && self.unfinished();
+            self.open_at_close = !at_depth && !packet.flow.parser_failed && self.unfinished();
             self.transfers.clear();
         }
         Ok(())

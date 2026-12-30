@@ -322,7 +322,11 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
         !flow.rdp.as_ref().is_some_and(|s| s.stopped) &&
         !flow.mqtt.as_ref().is_some_and(|s| s.stopped());
     let unread = side.is_some_and(|s| !s.frame_pending(flow, dir).is_empty()) &&
-        !(dir == 0 && flow.progress[dir].at_depth() && flow.smtp.as_ref().is_some_and(|s| s.request_retired())) &&
+        // SMB can leave a partial record at its final depth. The
+        // worker has already retired those segments. Pending frames
+        // and transactions still request their own delivery.
+        !(flow.progress[dir].at_depth() && (flow.smb.is_some() ||
+            dir == 0 && flow.smtp.as_ref().is_some_and(|s| s.request_retired()))) &&
         (!flow.session.received_reset(1 - dir) || flow.session.reset_pending[dir]);
     // SMTP buffers a tentative server greeting before the port or
     // client probe confirms it. Its bytes still belong to the worker
