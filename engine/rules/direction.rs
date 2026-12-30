@@ -61,9 +61,88 @@ pub(super) fn validate_http(rule: &super::Rule, bound: Option<bool>, flow_seen: 
     Ok(())
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Pattern {
+    Other,
+    Body,
+    Magic,
+    Response,
+}
+
+pub(super) fn paired_pattern(rule: &super::Rule) -> Pattern {
+    use super::{Buffer, prefilter};
+    use crate::http::Buffer as Http;
+    let Some(c) = prefilter::pattern(rule) else { return Pattern::Other };
+    if c.side == Some(true) || matches!(c.buffer, Buffer::Http(field) if field.direction() == Some(true)) {
+        // A shared file list can select the rule on either side when
+        // the same pattern is present on the request.
+        if !rule.conditions.iter().any(|test| matches!(test,
+                Condition::Content(other) if other.side == Some(false) && c.file_buffer().is_some() &&
+                    other.file_buffer() == c.file_buffer() && other.bytes == c.bytes &&
+                    other.transforms == c.transforms)) {
+            return Pattern::Response
+        }
+    }
+    match c.buffer {
+        Buffer::Http(Http::RequestBody | Http::Upload | Http::ResponseBody) => Pattern::Body,
+        Buffer::FileMagic => Pattern::Magic,
+        _ => Pattern::Other,
+    }
+}
+
+pub(super) fn paired_http(rule: &mut super::Rule) -> Result<()> {
+    use super::{Buffer, Content};
+    use crate::http::Buffer as Http;
+    let mut file_side = None;
+    let mut streaming = false;
+    let mut fast_response = false;
+    for condition in &mut rule.conditions {
+        match condition {
+            // All filesize tests share the single file inspection list.
+            Condition::FileSize(dir, _) => *dir = *file_side.get_or_insert(*dir),
+            // http.response_body aliases the bidirectional file.data
+            // list. Only an explicit direction disambiguates this list.
+            Condition::Content(Content { buffer: Buffer::Http(Http::ResponseBody), side: None, .. }) |
+            Condition::BufferSize(Http::ResponseBody, ..) => {
+                return Err(invalid("detect-parse", format!("rule {} means to use both directions, cannot have keywords ambiguous about directions", rule.sid)))
+            }
+            Condition::Content(Content { buffer: Buffer::Http(field), fast_pattern, .. }) => {
+                streaming |= matches!(field, Http::RequestBody | Http::Upload);
+                fast_response |= *fast_pattern && field.direction() == Some(true) && *field != Http::ResponseBody;
+            }
+            Condition::BufferSize(Http::RequestBody | Http::Upload, ..) => streaming = true,
+            _ => (),
+        }
+    }
+    if streaming && fast_response {
+        return Err(invalid("detect-fast-pattern", format!("fast_pattern cannot be used on to_client keyword for transactional rule with a streaming buffer to server {}", rule.sid)))
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_request_stream_and_response_pattern() {
+        let parse = |opts: &str| super::super::Rule::parse(&format!(
+            "alert http any any => any any ({opts} sid:1;)"));
+        let method = r#"http.method; content:"POST";"#;
+        let status = r#"http.stat_code; content:"200";"#;
+        let body = r#"file.data:to_server; content:"value";"#;
+        assert!(parse(&format!("{body} {status}")).is_ok());
+        assert!(parse(&format!("{body} {status} fast_pattern;")).is_err());
+        assert!(parse(&format!("{status} fast_pattern; {body}")).is_err());
+        assert!(parse(&format!("{body} {status} prefilter;")).is_err());
+        assert!(parse(&format!("{method} {status} http.response_body; bsize:5;")).is_err());
+        assert!(parse(&format!("{method} {status} file.data:to_client; bsize:5;")).is_ok());
+        assert!(parse("filesize:to_server,5; filesize:to_client,6;").is_err());
+        let rule = parse(&format!(r#"content:"stream"; {method} {status}"#)).unwrap();
+        assert!(rule.transaction_payload() && rule.payload_prefilter());
+        let rule = parse(&format!(r#"content:"stream"; {method} {status} fast_pattern;"#)).unwrap();
+        assert!(rule.response_pattern() && !rule.payload_prefilter());
+    }
 
     #[test]
     fn setup01() {

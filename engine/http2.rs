@@ -1123,8 +1123,23 @@ impl State {
                     // A negated stream pattern can run again on DATA
                     // after HEADERS. Another stream sharing the same
                     // connection cannot reopen this transaction.
+                    let paired = rule.header.paired && rule.header.dns.is_none();
+                    if paired && dir == 0 {
+                        let request = &tx.sides[0];
+                        if rule.transaction_payload() && payload_updated && tx.stream != 0 &&
+                                rule.paired_stream_ready(request.length, request.progress >= 3) &&
+                                rule.transaction_data_matches(flow, dir) {
+                            tx.sides[0].inspections.insert((rule.gid, rule.sid), Inspection::Payload);
+                        }
+                        if rule.request_magic() && tx.sides[0].pending_payload(rule) {
+                            tx.sides[0].magic_inspected.set(true);
+                        }
+                        continue
+                    }
+                    if paired && tx.sides[0].file_closed() &&
+                            rule.paired_request_retired(true, tx.sides[0].pending_payload(rule)) { continue }
                     if rule.transaction_payload() && !payload_updated { continue }
-                    if rule.payload_prefilter() && (!rule.group_direction(dir == 1) ||
+                    if rule.payload_prefilter() && !paired && (!rule.group_direction(dir == 1) ||
                             !payload_ready || tx.stream == 0 && tx.origin != dir) { continue }
                     if rule.h2_event() && (tx.stream == 0 && tx.origin != dir ||
                             delivery.is_some_and(|d| !d.can_start && !d.end_ack)) { continue }
@@ -1151,7 +1166,7 @@ impl State {
                     // A later stream can change a variable on this flow or
                     // host. A completed side does not retry its failed
                     // state predicates on the next ACK or at EOF.
-                    let final_attempt = tx.complete() && rule.payload_prefilter();
+                    let final_attempt = !paired && tx.complete() && rule.payload_prefilter();
                     let file_payload = rule.transaction_payload() && rule.file_selector() && tx.stream != 0;
                     let matched = rule.matches_h2(flow, tx, dir, self.doh2);
                     if !matched || !rule.application_hosts(flow, dir == 1) {
@@ -1177,7 +1192,7 @@ impl State {
                     // after the transaction reached its inspection phase.
                     let progress = tx.sides[dir].progress;
                     let completed_file = file_payload && (progress >= 3 || tx.sides[dir].pending_payload(rule));
-                    if final_attempt || completed_file ||
+                    if paired || final_attempt || completed_file ||
                             !rule.payload_prefilter() && (!rule.negated_payload() || !file_payload && progress >= 2) &&
                             (!hook || !rule.tx_required.is_empty() || tx.complete() ||
                             (!rule.header.doh2 && rule.hook() != Some(progress))) {

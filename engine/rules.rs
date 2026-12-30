@@ -596,6 +596,7 @@ pub struct Rule {
     // A protocol name in a packet signature does not imply a
     // transaction test. Resolve this once after parsing the options.
     http_packet: bool,
+    pair_pattern: direction::Pattern,
     tls_packet: bool,
     packet_app: Option<crate::app_proto::App>,
     pub script: Option<crate::lua::Script>,
@@ -904,6 +905,7 @@ impl Rule {
         let mut events = app_events::resolve(&mut parsed, header, &name, options, vars, catalog.strict_events, analysis)?;
         let inferred_at = inference::infer(&mut parsed, &name, generic_ip, options)?
             .into_iter().chain(events.first).min();
+        let paired_tcp = parsed.paired && name == "tcp" && inferred_at.is_none();
         let header = parsed;
         let proto = header.proto;
         // SigParseBasics removes all trailing delimiters. The loader
@@ -914,7 +916,7 @@ impl Rule {
                 !body.ends_with('\\')) {
             return Err(content::invalid("detect-parse", r#"no terminating ";" found"#))
         }
-        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_plan: None, frame_filter, related, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, keyword_prefilter: None, smb_version: None, tx_event_count: 0, tx_event_after_buffer: false, explicit_pkthdr: name == "pkthdr", smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, packet_hook, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
+        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, pair_pattern: direction::Pattern::Other, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_plan: None, frame_filter, related, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, keyword_prefilter: None, smb_version: None, tx_event_count: 0, tx_event_after_buffer: false, explicit_pkthdr: name == "pkthdr", smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, packet_hook, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
         if flow_start { rule.conditions.push(Condition::FlowStart); }
         if let Some((_, reverse, _)) = phase { rule.conditions.push(Condition::Reverse(reverse)); }
         if rule.header.pkthdr && action == Action::Pass { rule.noalert = true; }
@@ -1018,10 +1020,10 @@ impl Rule {
                 continue;
             }
             if option == "file.magic" || option.starts_with("filemagic:") {
-                ensure!(rule.header.smb || rule.header.http || rule.header.plain_tcp ||
+                ensure!(rule.header.smb || rule.header.http || rule.header.plain_tcp || paired_tcp ||
                     rule.header.transfer || rule.header.smtp || rule.header.nfs,
                     "file magic requires a file-capable protocol");
-                if rule.header.plain_tcp && !rule.header.smb { rule.header.http = true; }
+                if (rule.header.plain_tcp || paired_tcp) && !rule.header.smb { rule.header.http = true; }
                 rule.magic_file = Some(vars.get("magic-file").map_or("", String::as_str).into());
                 if let Some(value) = option.strip_prefix("filemagic:") {
                     ensure!(!pending || matches!(buffer, Buffer::FileMagic), "sticky buffer without content");
@@ -1888,9 +1890,9 @@ impl Rule {
                     rule.conditions.push(Condition::Content(content));
                     pending = false;
                 }
-                "filesize" if rule.header.http || rule.header.plain_tcp || rule.header.smb ||
+                "filesize" if rule.header.http || rule.header.plain_tcp || paired_tcp || rule.header.smb ||
                         rule.header.transfer || rule.header.smtp || rule.header.nfs => {
-                    if rule.header.plain_tcp { rule.header.http = true; }
+                    if rule.header.plain_tcp || paired_tcp { rule.header.http = true; }
                     let both = flow_seen && flow_direction.is_none();
                     let (direction, cmp) = direction::setup(v, false, rule.header.paired,
                         &mut flow_direction, &mut rule.conditions)?;
@@ -2315,7 +2317,7 @@ impl Rule {
                     let mut content = Content::new(buffer, Vec::new());
                     if buffer.multi_record() { content.record_instance = selected_at; }
                     if matches!(buffer, Buffer::Http(_)) { content.file_instance = file_instance; }
-                    if matches!(buffer, Buffer::Http(_) | Buffer::Tls(_)) { content.side = side; }
+                    if matches!(buffer, Buffer::Http(_) | Buffer::Tls(_) | Buffer::FileMagic) { content.side = side; }
                     content.transforms = transforms.clone();
                     let position = rule.conditions.iter().filter(|item| matches!(item,
                         Condition::Content(c) if c.same_list(&content) && !c.size_only())).count();
@@ -2597,6 +2599,9 @@ impl Rule {
             rule.select_packet_protocol(vars, raw);
             rule.app_payload = raw && rule.packet_app.is_some();
         }
+        if rule.header.paired && rule.header.http && rule.header.dns.is_none() {
+            rule.pair_pattern = direction::paired_pattern(&rule);
+        }
         let payload_positions = if !raw && firewall_request.is_none() {
             rule.prepare_payload(analysis)
         } else {
@@ -2843,6 +2848,7 @@ impl Rule {
                     ((analysis || rule.magic_file.is_some()) && matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))), "unsupported SMB condition");
         }
         if rule.header.paired {
+            if rule.header.http { direction::paired_http(&mut rule)?; }
             let mut seen = [false; 2];
             for c in &mut rule.conditions {
                 let reverse = match c {
@@ -2881,8 +2887,8 @@ impl Rule {
                 seen[usize::from(reverse)] = true;
             }
             ensure!(seen == [true; 2], "error parsing signature: rule {} should use both directions, but does not", rule.sid);
-            ensure!(!rule.conditions.iter().any(|c| matches!(c, Condition::Content(Content {buffer: Buffer::Payload, ..}))),
-                "unsupported paired payload condition");
+            ensure!(rule.header.http || !rule.conditions.iter().any(|c| matches!(c,
+                Condition::Content(Content { buffer: Buffer::Payload, .. }))), "unsupported paired payload condition");
         }
         if rule.header.http && rule.captures.as_ref().is_some_and(|c| c.field.is_none()) {
             ensure!(rule.app_payload, "expected an HTTP payload capture");
@@ -4051,6 +4057,42 @@ impl Rule {
             matches!(c, Condition::Established(_) | Condition::Reverse(_)))
     }
 
+    pub(crate) fn deferred_request_body(&self) -> bool {
+        self.response_pattern() && self.http_buffer(crate::http::Buffer::RequestBody)
+    }
+
+    pub(crate) fn request_magic(&self) -> bool {
+        self.magic_file.is_some() && self.conditions.iter().any(|c| matches!(c,
+            Condition::Content(Content { buffer: Buffer::FileMagic, side: Some(false), .. })))
+    }
+
+    pub(crate) fn response_pattern(&self) -> bool {
+        self.pair_pattern == direction::Pattern::Response
+    }
+
+    pub(crate) fn paired_stream_ready(&self, length: usize, complete: bool) -> bool {
+        match self.pair_pattern {
+            direction::Pattern::Response => false,
+            direction::Pattern::Body => complete || length >= 32768,
+            direction::Pattern::Magic => complete || length >= 512,
+            direction::Pattern::Other => true,
+        }
+    }
+
+    // A rule first selected by the response cannot revisit the
+    // request stream or a request file that has already been pruned.
+    pub(crate) fn paired_request_retired(&self, h2: bool, raw: bool) -> bool {
+        use crate::http::Buffer as Http;
+        if self.pair_pattern != direction::Pattern::Response && (!self.payload_prefilter() || raw) { return false }
+        self.conditions.iter().any(|c| match c {
+            Condition::FileSize(Some(false), _) => true,
+            Condition::Content(c) if c.side == Some(false) => c.file_buffer().is_some() ||
+                h2 && c.buffer == Buffer::Http(Http::RequestBody),
+            Condition::BufferSize(Http::RequestBody, ..) => h2,
+            _ => false,
+        })
+    }
+
     pub(crate) fn file_selector(&self) -> bool {
         self.conditions.iter().any(|c| matches!(c, Condition::Content(content)
             if content.file_buffer().is_some()))
@@ -5069,7 +5111,7 @@ impl Rule {
             self.app_phase.is_some_and(|phase| side.progress < phase) ||
             !self.tx_required.iter().all(|key| tx.bits.contains(key)) ||
             !self.matches_variables(flow) || !self.header.after_transport(flow, !self.header.paired && dir == 1) { return false }
-        if !side.pending_payload(self) &&
+        if !side.pending_payload(self) && !(self.header.paired && tx.sides[0].pending_payload(self)) &&
                 !self.transaction_data_matches(flow, dir) { return false }
         if self.frame.is_some() && flow.http2.as_ref().is_some_and(|h2| !h2.matches_frame(self, dir, tx.id)) {
             return false
@@ -5087,6 +5129,10 @@ impl Rule {
             Condition::HeaderPattern { response, pattern, .. } => *response == (dir == 1) &&
                 side.headers.iter().any(|h| pattern.is_match(&[h.name(), b": ", h.value()].concat())),
             Condition::Content(content @ Content { buffer: Buffer::FileMagic, .. }) => {
+                let target = content.side.map_or(dir, usize::from);
+                if !self.header.paired && target != dir { return false }
+                let side = &tx.sides[target];
+                let object = object.filter(|_| target == dir);
                 if let Some(whole) = side.assembled.as_ref().filter(|_| object.is_some()) {
                     whole.magic_inspected.set(true);
                 } else {
@@ -5147,7 +5193,7 @@ impl Rule {
             Condition::FileSize(reverse, cmp) => {
                 let target = reverse.map_or(dir, usize::from);
                 let side = &tx.sides[target];
-                (self.header.paired || target == dir) && (self.h2_global.is_none() || side.file_closed()) &&
+                (self.header.paired || target == dir) && ((!self.header.paired && self.h2_global.is_none()) || side.file_closed()) &&
                     side.length > 0 && cmp.matches(side.length as u64)
             }
             Condition::Dataset(Buffer::Http(crate::http::Buffer::ResponseBody), test) if object.is_some() =>
@@ -5369,7 +5415,7 @@ impl Rule {
                         if self.transaction_payload() {
                             let dir = usize::from(reverse);
                             if flow.session.disable_raw { return false }
-                            if self.file_selector() {
+                            if self.file_selector() || self.header.paired {
                                 return inspection.raw_matched || self.transaction_data_matches(flow, dir)
                             }
                             if let Some(raw) = &flow.raw {

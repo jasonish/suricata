@@ -971,7 +971,9 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   http.connection and file.data require a direction. An inline body may
   match before completion. HTTP/1 inspection retains a bounded prefix and
   suppresses repeated matches. See the paired signatures section for
-  additional protocols. Arbitrary paired payload rules remain open.
+  additional protocols. Mixed HTTP stream and file conditions are
+  covered there. Other protocols need separate checks for raw payload
+  conditions.
 - Packet and transaction matches compete for `packet-alert-max`. Some
   parsers release the transaction before inspection of the packet ends.
   Save the signature rank with its rendered records so the EVE and fast
@@ -3876,6 +3878,18 @@ SSH keeps both directions in one exchange. On QUIC, each record has its
 own transaction. A paired test can inspect the current response through
 both JA3 selectors. A matching request pattern from an earlier record
 cannot select that response.
+
+An HTTP transaction can match a stream condition on the request and
+retain the result until the response. Look up the state by transaction
+and rule, and also by stream for HTTP/2. A response fast pattern cannot
+recover an already consumed request body or a retired request file.
+A request streaming buffer excludes a response-only fast pattern.
+For a bidirectional file list use an explicit selector such as
+`file.data:to_client`. The `http.response_body` alias does not itself
+give a paired signature a response-only list. Repeated filesize tests
+use the first selected direction. A later file opening can invalidate
+an earlier filesize result on the transaction. Run check_paired_http.py
+to exercise the declaration, packet order and delivery checks.
 
 Generic headers infer the parser from the rule options. For TLS and QUIC
 preserve the original TCP or UDP signature group separately from the

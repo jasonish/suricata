@@ -9381,3 +9381,22 @@ distinct even when a protocol combines several events internally.
   `target/rg23check3942.log`. The previous HTTP/2 checkpoint also
   passed check_frames.py and 750 HTTP firewall policies
   (`target/h2d3935-*.log`).
+
+### Paired HTTP file and stream inspection · 2026-12-30
+
+v3948 compared 576 declarations with 433 accepts, 143 rejections and
+matching fast patterns. The 92 replays produced 634 alerts and 128
+file records. The raw match bit belongs to the individual transaction.
+A response-only pattern cannot reread a pruned upload. A later file
+open invalidates previous filesize inspection. The HTTP/2 file and
+request body buffers share the upload cursor.
+
+The optimized build retained 2,114 complete matches and gained 81
+against v3942, including 68 fixtures previously rejected at startup.
+All 2,195 matched the fixed C outcomes. Each new C outcome recurred
+three times. See target/tpreg3948.jsonl, target/rg23check3948.log and
+target/tpa3948-paired_http.log. The 600 older file buffer comparisons
+and 10 application rule report groups passed. Eleven focused SV groups
+passed 775 cases without skips. See target/sv3948-*.log.
+The comparison of transactional rule reports currently checks selected patterns and IDs.
+Inspection ordering in those reports needs additional work.

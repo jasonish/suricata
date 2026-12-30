@@ -250,6 +250,15 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · Paired HTTP file and stream inspection
+
+- v3948 selects the same fast pattern as C in 433 accepted HTTP
+  transaction declarations. The 92 new comparisons cover HTTP/1 and
+  HTTP/2 streams, request and reply files and parser inspection order.
+  All 2,195 fixed checks passed. The earlier 2,103 are unchanged.
+  Separate direction tests exposed an older SMTP selector regression.
+  Keep the generated inspection order in rule reports under review.
+
 ### 2026-12-30 · SMTP attachment inspection and passive stream windows
 
 - Share MIME fields across TCP and SMTP selectors. Track type

@@ -239,6 +239,24 @@ impl<'a> Selection<'a> {
             r.http_buffer(Field::RequestBody))
     }
 
+    // A request body is consumed once. A literal on the body itself
+    // runs the search even on a miss. A different fast pattern must
+    // first select the rule before scalar body inspection can run.
+    pub(crate) fn request_inspected(self, tx: suricata_htp::native::View<'_>,
+            flow: &crate::flow::Flow, body: bool) -> bool {
+        let index = if body { self.http_index().map(|i| i.request_bodies.as_slice()) } else { None };
+        self.ranked(index).any(|(_, rule)| {
+            if !rule.header.http || rule.header.http_version == Some(2) || !rule.tcp_group(flow.ports[1], false) ||
+                    (body && !rule.http_buffer(Field::RequestBody)) || (!body && !rule.header.paired) ||
+                    rule.response_pattern() { return false }
+            let Some(content) = super::pattern(rule) else { return body };
+            let Buffer::Http(field) = content.buffer else { return false };
+            if field == Field::RequestBody { return body }
+            if !body && content.file_buffer().is_some() { return false }
+            field.get(tx, false, flow.http_limits).is_some_and(|data| content.matches(&data))
+        })
+    }
+
     // HTTP/2 exposes the same request bytes through http.request_body
     // and file.data. The two lists cache separate buffers but share
     // the file cursor. A pattern prefilter consumes the bytes before
@@ -264,9 +282,9 @@ impl<'a> Selection<'a> {
             // collect all hits unless the search needs a scalar retry.
             !tx.sides[dir].matches(field, dir, tx.stream, |bytes| !search(bytes))
         }, |_| true));
-        let request = if dir == 0 && tx.sides[0].length > 0 { self.h2_request_list(flow) } else { None };
+        let request = if tx.sides[0].length > 0 { self.h2_request_list(flow) } else { None };
         self.matching(mask).filter(move |(_, rule)|
-            request.is_none_or(|list| rule.h2_request_buffer().is_none_or(|field| field == list)))
+            dir == 1 && !rule.header.paired || request.is_none_or(|list| rule.h2_request_buffer().is_none_or(|field| field == list)))
     }
 
     pub(crate) fn http_magic(self, flow: &mut crate::flow::Flow, version: u8) {

@@ -659,6 +659,7 @@ struct Guesses {
 #[derive(Clone, Copy)]
 enum RuleMatch {
     Partial { progress: crate::rules::UploadProgress, raw: bool },
+    Paired { raw: bool, before_download: bool },
     Complete(usize),
 }
 
@@ -1629,6 +1630,8 @@ impl State {
                 // later hooks and body rules can run on plain updates.
                 // A trailer or parser event may reopen earlier checks.
                 let after_headers = !line && !headers && !trailer && progress >= 3 && !has_events;
+                let mut request_inspected_early = None;
+                let mut request_body_used = None;
                 for (rank, rule) in rules.http(tx, reverse, flow, after_headers, window, &mut candidates) {
                     if self.frames.is_some() && rule.http_message_frame().is_some() { continue }
                     // A parser error can precede a complete request line
@@ -1643,6 +1646,28 @@ impl State {
                     if (hidden && !rule.captures_packet()) ||
                             (rule.action == crate::rules::Action::Pass && flow.http2.is_some()) { continue }
                     if rule.header.paired {
+                        // The two stream inspectors in a transaction share
+                        // one match bit. Save the request result before the
+                        // stream advances and the response becomes eligible.
+                        if !reverse && !rule.response_pattern() {
+                            let raw = rule.transaction_payload() && rule.transaction_data_matches(flow, dir);
+                            // Opening another file clears the shared file
+                            // inspection bit, including a request filesize
+                            // already recorded on this transaction.
+                            let before_download = tx.length() == 0 && rule.checks_file_size(false) &&
+                                (tx.request_length() > 0 || *request_inspected_early.get_or_insert_with(||
+                                    rules.request_inspected(tx, flow, false)));
+                            if raw || before_download {
+                                let key = (id, rule.gid, rule.sid, false);
+                                if let RuleMatch::Paired { raw: r, before_download: d } = self.matched.entry(key)
+                                        .or_insert(RuleMatch::Paired { raw, before_download }) {
+                                    *r |= raw;
+                                    *d |= before_download;
+                                }
+                            }
+                        }
+                        if reverse && self.bodies[0] > id && rule.deferred_request_body() &&
+                                *request_body_used.get_or_insert_with(|| rules.request_inspected(tx, flow, true)) { continue }
                         let other = match rule.http_phase(Some(!reverse)) {
                             2 => self.lines[1 - dir],
                             4.. => self.bodies[1 - dir],
@@ -1669,7 +1694,12 @@ impl State {
                     if file && raw && file_end && retired > id { continue }
                     let key = (id, rule.gid, rule.sid, (file || event_ready) && reverse);
                     let previous = self.matched.get(&key).copied();
-                    let raw_matched = matches!(previous, Some(RuleMatch::Partial { raw: true, .. }));
+                    let raw_matched = matches!(previous, Some(RuleMatch::Partial { raw: true, .. } |
+                        RuleMatch::Paired { raw: true, .. }));
+                    if reverse && tx.length() > 0 && self.next_upload > id &&
+                            matches!(previous, Some(RuleMatch::Paired { before_download: true, .. })) { continue }
+                    if rule.header.paired && reverse && self.next_upload > id &&
+                            rule.paired_request_retired(false, raw_matched) { continue }
                     let remember = previous.is_none() && file && raw &&
                         (rule.payload_prefilter() || rule.negated_payload()) && rule.group_direction(reverse) &&
                         rule.transaction_data_matches(flow, dir);

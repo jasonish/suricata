@@ -80,18 +80,24 @@ def declarations():
             yield signature("http", f'{extra} {field}; content:"a";')
 
 
-def fixture(path):
+def fixture(path, sequence="normal"):
     request = (b"POST /upload.txt HTTP/1.1\r\nHost: test.example\r\nContent-Type: text/plain\r\n"
                b"Content-Length: 5\r\nConnection: keep-alive\r\n\r\nHELLO")
     response = (b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
                 b"Content-Length: 6\r\nConnection: close\r\n\r\nANSWER")
     with path.open("wb") as stream:
         stream.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 1500, 101))
-        write_stream(stream, 0, 80, [
-            (0, 2, b""), (1, 18, b""), (0, 16, b""),
-            (0, 24, request), (1, 16, b""), (1, 24, response),
-            (0, 16, b""), (1, 17, b""), (0, 17, b""), (1, 16, b""),
-        ])
+        packets = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
+        if sequence == "split":
+            packets.extend([(0, 24, request[:-5]), (1, 16, b"")])
+            request = request[-5:]
+        packets.append((0, 24, request))
+        if sequence != "early":
+            packets.append((1, 16, b""))
+        if sequence == "delay":
+            packets.extend([(0, 16, b""), (1, 16, b"")])
+        packets.extend([(1, 24, response), (0, 16, b""), (1, 17, b""), (0, 17, b""), (1, 16, b"")])
+        write_stream(stream, 0, 80, packets)
 
 
 def batches():

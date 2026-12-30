@@ -63,14 +63,45 @@ fn buffer_order(rule: &Rule, c: &Content) -> usize {
     }
 }
 
+// Choose the list before comparing literal lengths. Response-only
+// HTTP lists are a fallback. An explicit to_client selector on a
+// bidirectional list cannot set the length but may tie that length.
+fn paired_http_pattern<'a>(rule: &Rule, contents: impl Iterator<Item = &'a Content> + Clone) -> Option<&'a Content> {
+    use crate::http::Buffer as Http;
+    let rank = |c: &Content| {
+        let response = matches!(c.buffer, Buffer::Http(field)
+            if field.direction() == Some(true) && c.file_instance == 0);
+        let priority = match c.buffer {
+            Buffer::Http(Http::Method | Http::Status) => 4,
+            Buffer::Payload | Buffer::Http(Http::StatusMessage) => 3,
+            _ => 2,
+        };
+        (!c.fast_pattern, c.negative, response, priority)
+    };
+    let best = contents.clone().map(rank).min()?;
+    let candidates = contents.filter(|c| rank(c) == best);
+    let length = candidates.clone().filter(|c| c.fast_pattern || c.side != Some(true) ||
+        matches!(c.buffer, Buffer::Http(field) if field.direction() == Some(true) && c.file_instance == 0))
+        .map(|c| c.bytes.len()).max()?;
+    candidates.filter(|c| c.bytes.len() == length).enumerate().max_by(|(i, a), (j, b)| {
+        strength(&a.bytes).cmp(&strength(&b.bytes))
+            .then_with(|| a.transforms.is_empty().cmp(&b.transforms.is_empty()))
+            .then_with(|| super::analysis::buffer_order(rule, b.buffer).cmp(&super::analysis::buffer_order(rule, a.buffer)))
+            .then_with(|| j.cmp(i))
+    }).map(|(_, c)| c)
+}
+
 pub(super) fn pattern(rule: &Rule) -> Option<&Content> {
-    rule.conditions.iter().filter_map(|c| match c {
+    let contents = rule.conditions.iter().filter_map(|c| match c {
         Condition::Content(c) => Some(c),
         _ => None,
     }).flat_map(|c| std::iter::once(c).chain(&c.following))
         .filter(|c| !c.bytes.is_empty() && !c.literal_pcre && c.pattern.is_none() &&
-            !c.transforms.dynamic() && !c.transforms.decode.is_some_and(|d| d.legacy))
-        .enumerate().max_by(|(i, a), (j, b)| {
+            !c.transforms.dynamic() && !c.transforms.decode.is_some_and(|d| d.legacy));
+    if rule.header.paired && rule.header.http && rule.header.dns.is_none() {
+        return paired_http_pattern(rule, contents)
+    }
+    contents.enumerate().max_by(|(i, a), (j, b)| {
             let rank = |c: &Content| (c.fast_pattern, !c.negative,
                 matches!(c.buffer, Buffer::Http(_) | Buffer::DceStub) || c.file_buffer().is_some(),
                 c.buffer.transaction_progress().is_some() || matches!(c.buffer, Buffer::Tls(_) | Buffer::Dns(_)),

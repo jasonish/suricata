@@ -1625,6 +1625,11 @@ app-layer:
         shutil.copyfile(capture, root / "test.pcap")
         yield label, ["-k", "none", *args]
 
+    import check_paired_http
+    for label, capture, args in check_paired_http.cases(root):
+        shutil.copyfile(capture, root / "test.pcap")
+        yield label, ["-k", "none", *args]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
