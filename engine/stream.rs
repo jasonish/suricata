@@ -1385,6 +1385,25 @@ impl Inspection {
         side.stream.bytes.get(from..end).unwrap_or_default()
     }
 
+    pub(crate) fn trim_request(&mut self, depth: usize) {
+        let side = &mut self.sides[0];
+        let discard = side.scanned.saturating_sub(depth)
+            .min(side.payload_start.saturating_sub(side.base));
+        if discard > 0 {
+            side.stream.discard(discard);
+            side.base += discard;
+            side.scanned -= discard;
+        }
+    }
+
+    pub(crate) fn http_file_data(&self, dir: usize, depth: usize) -> &[u8] {
+        if self.inline || !self.triggered[dir] || depth == 0 { return self.transaction_data(dir) }
+        let side = &self.sides[dir];
+        let end = side.stream.available(side.ack);
+        let from = end.saturating_sub(depth).min(side.scanned);
+        &side.stream.bytes[from..end]
+    }
+
     pub(crate) fn inspected(&self, dir: usize) -> usize {
         let side = &self.sides[dir];
         if self.inline { side.raw_progress } else { side.base + side.scanned }
@@ -1588,10 +1607,14 @@ impl Inspection {
             // next packet in the selected direction.
             discard = discard.min(side.logged.saturating_sub(side.base));
         }
-        if !self.inline && dir == 0 {
+        if !self.inline {
             // Keep the additional history out of the ordinary payload
             // prefilter, which starts at the last stream inspection.
-            let depth = flow.smtp.as_deref().map_or(0, |s| s.stream_window().1);
+            let depth = if let Some(http) = flow.http.as_deref().filter(|_| rules.http_raw_window()) {
+                http.file_raw_depth(dir)
+            } else if dir == 0 {
+                flow.smtp.as_deref().map_or(0, |s| s.stream_window().1)
+            } else { 0 };
             side.payload_start = side.base + discard;
             discard = discard.min(available.saturating_sub(depth));
         }

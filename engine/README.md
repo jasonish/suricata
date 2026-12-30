@@ -3816,6 +3816,12 @@ On TCP, honor the ACK boundary or inline window, including the last
 delivery at EOF. Raw DNS over TCP includes the length prefix. Generic
 HTTP rules keep the raw tests when dispatched to HTTP/2. A CONNECT
 request has a raw target even if HTP supplies no normalized URI.
+When a paired HTTP/1 rule combines TCP content with a file or request
+body, a parser flush can include bytes of an earlier transaction. A
+completed non-multipart POST or PUT can retain the entire request stream
+under the TCP depth and memory limits until the next partial request or
+flow cleanup. This may increase memory use on busy persistent connections.
+Ordinary raw rules continue to use the last inspection cursor.
 During a WebSocket or h2c transition, distinguish an inline match on
 the response packet from HTTP/1 alerts on the synthetic flush.
 

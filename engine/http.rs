@@ -686,6 +686,7 @@ pub struct State {
     inspected: [usize; 2],
     bodies: [usize; 2],
     raw_complete: [usize; 2],
+    raw_upload: bool,
     raw_body: [(usize, u64); 2],
     logged: usize,
     // Without a transaction logger the anomaly walk advances only
@@ -794,6 +795,13 @@ impl State {
         if self.raw_complete[dir] <= id && self.body_inspected.get(&id).is_some_and(|p| p[dir] > 0) {
             0
         } else { self.body_config[dir].minimum }
+    }
+
+    // Closing a regular upload sets the raw inspection depth to
+    // the absolute request edge. The next request header restores
+    // the configured minimum. Multipart closes each part separately.
+    pub(crate) fn file_raw_depth(&self, dir: usize) -> usize {
+        if dir == 0 && self.raw_upload { usize::MAX } else { self.raw_depth(dir) }
     }
 
     pub fn detected(&self) -> bool {
@@ -1107,7 +1115,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { reassembly_depth: 0, body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), multipart: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_storage: [None; 2], tx_storage: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
+        Self { reassembly_depth: 0, body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), multipart: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_storage: [None; 2], tx_storage: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_upload: false, raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1417,6 +1425,12 @@ impl State {
                 *seen = events.len();
             }
             let (request, response) = tx.progress();
+            if !self.inline && self.raw_complete[0] <= id && rules.http_raw_window() {
+                self.raw_upload = request == HtpRequestProgress::COMPLETE && upload_method(tx) &&
+                    tx.request_length() > 0 && !tx.file_open_failed(false) &&
+                    !tx.request_header(b"content-type").is_some_and(|name|
+                        name.get(..10).is_some_and(|s| s.eq_ignore_ascii_case(b"multipart/")));
+            }
             // Completing an HTTP message releases the raw stream even
             // below chunk size. The ACK parses the peer, so retain the
             // trigger until a packet in the right direction is inspected.
@@ -1619,6 +1633,7 @@ impl State {
                     }
                 }
                 let earliest = start.into_iter().chain(file_start).min();
+                let raw_depth = self.file_raw_depth(dir);
                 let window = (earliest.is_some() || files.is_some()).then_some(HttpBody {
                     id, history: &mut self.body_history, digests: &digests,
                     view: Inspection {
@@ -1645,12 +1660,17 @@ impl State {
                     let hidden = flow.transaction_passed(rank);
                     if (hidden && !rule.captures_packet()) ||
                             (rule.action == crate::rules::Action::Pass && flow.http2.is_some()) { continue }
+                    // A file or request-body selector asks the stream
+                    // inspector for the parser's full trigger window.
+                    let raw_window = rule.http_raw_window() && !self.inline && !flow.session.disable_raw &&
+                        flow.raw.as_ref().is_some_and(|raw| raw.triggered(dir) &&
+                            rule.payload_list_matches(raw.http_file_data(dir, raw_depth)));
                     if rule.header.paired {
                         // The two stream inspectors in a transaction share
                         // one match bit. Save the request result before the
                         // stream advances and the response becomes eligible.
                         if !reverse && !rule.response_pattern() {
-                            let raw = rule.transaction_payload() && rule.transaction_data_matches(flow, dir);
+                            let raw = raw_window || rule.transaction_payload() && rule.transaction_data_matches(flow, dir);
                             // Opening another file clears the shared file
                             // inspection bit, including a request filesize
                             // already recorded on this transaction.
@@ -1674,7 +1694,7 @@ impl State {
                             _ => self.inspected[1 - dir],
                         };
                         let other_body = rule.http_streaming(!reverse);
-                        if other <= id && !(other_body && !tx.body(!reverse).is_empty() &&
+                        if other <= id && !(reverse && other_body && !tx.body(!reverse).is_empty() &&
                             self.body_config[1-dir].start(!reverse, 0, tx.body(!reverse).len(), false).is_some()) { continue }
                         // Completed response files are pruned before a later
                         // request pass can fetch them again.
@@ -1798,7 +1818,7 @@ impl State {
                     } else if upload && !select && rule.part_name_test() {
                         parts = files.and_then(|items| items.get(first..));
                     }
-                    let inspection = Inspection { whole: self.whole(id), swf: self.swf, extra, parts, file_data, raw_matched, body_start: start.unwrap_or(0) };
+                    let inspection = Inspection { whole: self.whole(id), swf: self.swf, extra, parts, file_data, raw_matched: raw_matched || raw_window, body_start: start.unwrap_or(0) };
                     if !rule.http_bits_match(flow, id) { continue }
                     let matched = if upload {
                         let mut progress = match previous {
@@ -1826,7 +1846,8 @@ impl State {
                         let revisit = raw && file && streaming && !file_end && !raw_matched;
                         if revisit && remember { self.matched.remove(&key); }
                         let complete = !revisit && (streaming || raw && !rule.payload_prefilter());
-                        if !rule.tx_required.is_empty() || complete || interim || early_header || event_ready || rule.header.paired ||
+                        if !rule.tx_required.is_empty() || complete || interim || early_header || event_ready ||
+                                rule.header.paired && (!rule.payload_prefilter() || raw_matched || file_end) ||
                                 (in_trailer && !rule.http_trailer()) {
                             let count = uploads.as_ref().map_or(0, |r| r.parts.len());
                             self.matched.insert(key, RuleMatch::Complete(count));
@@ -2087,6 +2108,11 @@ impl State {
             }
             if failed { self.parser.release_file(id, true); }
             if release_upload { self.parser.release_file(id, false); }
+        }
+        // The new minimum applies even if a partial header did not
+        // schedule a raw pass. Retire the preceding upload's history.
+        if !self.inline && !self.raw_upload && rules.http_raw_window() {
+            if let Some(raw) = &mut flow.raw { raw.trim_request(self.raw_depth(0)); }
         }
         if deferred { queue.emit_http(flow, self, upgrade, None, rules.rules, output)?; }
         if packet.is_some() && self.updates.packet(usize::from(reverse), self.parsed.take()).cleanup {

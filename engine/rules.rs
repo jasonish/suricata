@@ -4079,6 +4079,11 @@ impl Rule {
         self.pair_pattern == direction::Pattern::Response
     }
 
+    pub(crate) fn http_raw_window(&self) -> bool {
+        self.header.http && self.header.paired && self.transaction_payload() &&
+            (self.file_data() || self.http_buffer(crate::http::Buffer::RequestBody))
+    }
+
     pub(crate) fn paired_stream_ready(&self, length: usize, complete: bool) -> bool {
         match self.pair_pattern {
             direction::Pattern::Response => false,

@@ -9431,3 +9431,25 @@ creation time. v3952 matched C 1699232e2e on both profiles, including
 and fast pattern suites passed, as did the CLI and inventory checks,
 5,334 Cargo tests, Clippy and 2,243 unchanged regression comparisons.
 See target/tpr3952-*.log for the report runs.
+
+### Paired HTTP across persistent connections · 2026-12-30
+
+C 1699232e2e repeated 136 cases three times. These include four cases
+where the initial implementation matched every alert but injected one
+shutdown packet instead of two. Include the shutdown counters in the
+fixed outcomes before taking this checkpoint. v3959 matched all 2,379
+outcomes. The earlier binary matched 2,329, including all 2,243 old
+cases. See target/rg23check3959.log, target/seriesh3959.jsonl and
+target/ord3959.txt.
+
+The standalone test covers 228 paired replays with 5,876 alerts and
+944 files, and another 240 reply order and logger combinations. The
+initial 240-case comparison differed on 16 counter pairs. All matched
+after honoring the log cursor. v3959 also passed 5,334 Cargo tests,
+Clippy, the CLI and inventory checks, 44 HTTP/2 SV cases, 604 HTTP/2
+limit comparisons and 182 passive frame limit replays. v3958 passed
+775 focused SV cases and 1,972 HTTP depth checks before the shutdown
+change. TCP memory limits still apply to retained HTTP bytes. A series
+of full uploads can retain all admitted request bytes when a paired
+rule also inspects the raw stream. Forced fast patterns and combinations
+with split request bodies need separate coverage.

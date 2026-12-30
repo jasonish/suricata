@@ -614,7 +614,11 @@ impl State {
             self.file_logging && (tx.pending_file(dir) ||
                 (!tx.log_disabled || self.log_cursor < self.count) && tx.pending_file(1 - dir)) ||
             self.inline && tx.stream != 0 && crate::rules::FinalInspection::inline_close(
-                self.inspect_direction, tx.inspected, self.tx_logging && !self.doh2)[dir])
+                // A response can be logged ahead of a pending stream.
+                // Once the earlier stream closes, the logger skips an
+                // already written record without advancing its cursor.
+                self.inspect_direction, tx.inspected,
+                self.tx_logging && !self.doh2 && tx.id < self.log_cursor)[dir])
     }
 
     pub fn connect(view: suricata_htp::native::View<'_>) -> Self {
@@ -1125,16 +1129,22 @@ impl State {
                     // connection cannot reopen this transaction.
                     let paired = rule.header.paired && rule.header.dns.is_none();
                     if paired && dir == 0 {
+                        let key = (rule.gid, rule.sid);
+                        if tx.sides[0].inspections.get(&key) == Some(&Inspection::Done) { continue }
                         let request = &tx.sides[0];
                         if rule.transaction_payload() && payload_updated && tx.stream != 0 &&
                                 rule.paired_stream_ready(request.length, request.progress >= 3) &&
                                 rule.transaction_data_matches(flow, dir) {
-                            tx.sides[0].inspections.insert((rule.gid, rule.sid), Inspection::Payload);
+                            tx.sides[0].inspections.insert(key, Inspection::Payload);
                         }
                         if rule.request_magic() && tx.sides[0].pending_payload(rule) {
                             tx.sides[0].magic_inspected.set(true);
                         }
-                        continue
+                        // A response can make its request eligible again
+                        // on the next inline segment. The final ACK and
+                        // stream shutdown do not supply another payload.
+                        if !self.inline || !rule.transaction_payload() || !tx.inspected[1] ||
+                                !delivery.is_some_and(|d| d.can_start) { continue }
                     }
                     if paired && tx.sides[0].file_closed() &&
                             rule.paired_request_retired(true, tx.sides[0].pending_payload(rule)) { continue }
@@ -1192,7 +1202,8 @@ impl State {
                     // after the transaction reached its inspection phase.
                     let progress = tx.sides[dir].progress;
                     let completed_file = file_payload && (progress >= 3 || tx.sides[dir].pending_payload(rule));
-                    if paired || final_attempt || completed_file ||
+                    if paired && (progress >= 3 || tx.sides[0].pending_payload(rule)) ||
+                            final_attempt || completed_file ||
                             !rule.payload_prefilter() && (!rule.negated_payload() || !file_payload && progress >= 2) &&
                             (!hook || !rule.tx_required.is_empty() || tx.complete() ||
                             (!rule.header.doh2 && rule.hook() != Some(progress))) {

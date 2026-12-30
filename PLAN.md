@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · Paired HTTP across persistent connections
+
+- Keep the HTTP/1 file inspection window separate from raw packet and
+  stream searches. A regular upload can leave the full request prefix
+  available until the next partial request resets the inspection depth.
+- Keep an inline HTTP/2 request eligible for a peer update. Account for
+  a transaction logger that finished a later stream out of order.
+- v3959 matched all 2,379 fixed checks. Of the 136 new cases, 50 differed
+  at v3952. No existing reference result changed.
+
 ### 2026-12-30 · Inspection order in paired HTTP reports
 
 - Order paired request and response buffers using inspection progress,

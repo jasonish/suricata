@@ -1,8 +1,9 @@
 """Check HTTP transaction pairs, shared file lists, and request stream lifetime."""
 from collections import Counter, defaultdict
-from itertools import product
+from itertools import permutations, product
 from pathlib import Path
 import shutil
+import struct
 import sys
 import tempfile
 
@@ -11,6 +12,8 @@ from check_analysis_files import report
 from check_rule_groups import entries
 from check_directions import fixture
 from check_file_metadata import step_h2
+from check_http_ranges import frame
+from check_protocol import write_stream
 from check_transaction_logging import CONFIG
 from transaction_replay import compare_replay
 
@@ -116,6 +119,116 @@ def signature(header, options, sid):
 PROFILES = (fields, directions, streams)
 
 
+def three_exchanges(path, version, timing, order=(0, 1, 2)):
+    """Keep three transactions on one connection with overlapping body literals."""
+    requests = []
+    responses = []
+    wire = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
+    if version == 2:
+        wire.extend([(0, 24, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + frame(4)),
+                     (1, 24, frame(4) + frame(4, 1)), (0, 24, frame(4, 1)), (1, 16, b"")])
+    for index, (name, body, status, reply) in enumerate((
+            (b"/first", b"HELLO", b"200", b"APPLE"),
+            (b"/other", b"WORLD", b"404", b"BERRY"),
+            (b"/again", b"HELLO", b"404", b"CHERRY"))):
+        if version == 1:
+            head = b"POST " + name + b" HTTP/1.1\r\nHost: test.example\r\nContent-Length: 5\r\n\r\n"
+            requests.append((head, body))
+            length = str(len(reply)).encode()
+            response = b"HTTP/1.1 " + status + b" OK\r\nContent-Length: " + length + b"\r\n\r\n"
+            responses.append((response, reply))
+        else:
+            stream = 1 + index * 2
+            headers = b"\x83\x86\x04" + bytes([len(name)]) + name + b"\x01\x0ctest.example"
+            requests.append((frame(1, 4, stream, headers), frame(0, 1, stream, body)))
+            response = b"\x88" if status == b"200" else b"\x8d"
+            responses.append((frame(1, 4, stream, response), frame(0, 1, stream, reply)))
+
+    if timing == "pipeline":
+        chunks = [(direction, b"".join(h + b for h, b in messages))
+                  for direction, messages in enumerate((requests, responses))]
+    elif timing in ("queued", "reverse"):
+        replies = responses[::-1] if timing == "reverse" else [responses[i] for i in order]
+        chunks = [(0, h + b) for h, b in requests] + [(1, h + b) for h, b in replies]
+    else:
+        chunks = []
+        for exchange in zip(requests, responses):
+            for direction, (head, body) in enumerate(exchange):
+                if timing == "split":
+                    chunks.extend([(direction, head), (direction, body)])
+                else:
+                    chunks.append((direction, head + body))
+    for direction, message in chunks:
+        wire.extend([(direction, 24, message), (1 - direction, 16, b"")])
+    wire.extend([(1, 17, b""), (0, 17, b""), (1, 16, b"")])
+    with path.open("xb") as out:
+        out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+        write_stream(out, 0, 80, wire)
+
+
+def check_reply_order(root, binaries):
+    # Detection and transaction logging can finish in different orders.
+    # Keep files, transactions and the two signature groups independent.
+    profiles = {
+        "both": signature("http", f"{METHOD} {STATUS}", 1),
+        "request": f"alert http any any -> any any ({METHOD} sid:2;)\n",
+        "response": f"alert http any any -> any any ({STATUS} sid:3;)\n",
+        "none": "",
+        "tcp": "alert tcp any any -> any any (flow:established; sid:4;)\n",
+    }
+    flags = ["--no-random", "--init-errors-fatal", "--set", "stream.midstream=true"]
+    total = 0
+    for order in permutations(range(3)):
+        label = "h2-order-" + "".join(map(str, order))
+        path = root / f"{label}.pcap"
+        three_exchanges(path, 2, "queued", order)
+        shutil.copyfile(path, root / "test.pcap")
+        for transactions, files in product((0, 1), repeat=2):
+            config = CONFIG
+            if not transactions:
+                config = config.replace(", http2,", ",")
+            if not files:
+                config = config.replace(", files,", ",")
+            (root / "check.yaml").write_text(config)
+            for name, rules in profiles.items():
+                (root / "test.rules").write_text(rules + "\n")
+                for mode, extra in (("passive", []), ("inline", ["--simulate-ips"])):
+                    key = f"{label}-{transactions}{files}-{name}-{mode}"
+                    compare_replay(*binaries, root, key, [*flags, *extra])
+                    total += 1
+    print(f"Matched {total} HTTP/2 reply orders, logger and inspection combinations")
+
+
+def series_cases(root, flags):
+    headers = [METHOD] + [f'http.uri; content:"{name}";' for name in ("first", "other", "again")]
+    data = [f'{field}; content:"{word}";' for field in ("http.request_body", "file.data:to_server")
+            for word in ("HELLO", "WORLD")]
+    raw = [f'content:"{word}"; {METHOD}'
+           for word in ("HELLO", "WORLD", "APPLE", "BERRY", "CHERRY", "first", "again")]
+    responses = [STATUS, 'http.stat_code; content:"404";'] + [
+        f'file.data:to_client; content:"{word}";' for word in ("APPLE", "BERRY", "CHERRY")]
+    groups = {"headers": headers, "data": data, "raw": raw, "mixed": headers + data + raw}
+    timings = ("normal", "split", "queued", "pipeline")
+    prefix = "app-layer.protocols.http.libhtp.default-config"
+    for version in (1, 2):
+        for timing in timings if version == 1 else (*timings, "reverse"):
+            label = f"paired-series-http{version}-{timing}"
+            path = root / f"{label}.pcap"
+            three_exchanges(path, version, timing)
+            for group, requests in groups.items():
+                rules = "".join(signature("http", f"{a} {b}", sid)
+                                for sid, (a, b) in enumerate(product(requests, responses), 1))
+                (root / "test.rules").write_text(rules)
+                for mode, extra in (("passive", []), ("inline", ["--simulate-ips"])):
+                    yield f"{label}-{group}-{mode}", path, [*flags, *extra]
+                    if version != 1 or group != "mixed":
+                        continue
+                    for size in (1, 5, 6, 32, 53, 70, 95, 140):
+                        opts = ["--set", f"{prefix}.request-body-minimal-inspect-size={size}",
+                                "--set", f"{prefix}.response-body-minimal-inspect-size={size}"]
+                        yield f"{label}-depth-{size}-{mode}", path, [*flags, *extra, *opts]
+
+
 def cases(root):
     flags = ["--no-random", "--init-errors-fatal", "--set", "stream.midstream=true",
              "--set", "packet-alert-max=128"]
@@ -178,6 +291,8 @@ def cases(root):
             for mode, extra in (("passive", []), ("inline", ["--simulate-ips"])):
                 yield f"paired-window-{field}-{size}-{mode}", path, [*flags, *extra]
 
+    yield from series_cases(root, flags)
+
 
 def declarations(root, binaries):
     accepted = total = 0
@@ -217,6 +332,7 @@ def check(reference, native):
         counts, _ = compare_replay(*binaries, root, label, args)
         totals.update(counts)
     print(f"Matched {i} paired HTTP replays, {totals['alert']} alerts and {totals['fileinfo']} files")
+    check_reply_order(root, binaries)
 
 
 if __name__ == "__main__":

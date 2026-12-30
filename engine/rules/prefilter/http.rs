@@ -45,6 +45,7 @@ pub(super) struct Index {
     hashes: FileHashes,
     frames: bool,
     payload: bool,
+    raw_window: bool,
     raw_headers: bool,
     start_hook: bool,
 }
@@ -121,6 +122,7 @@ impl Index {
             hashes: FileHashes::for_rules(http()),
             frames: rules.iter().any(Rule::http_frame),
             payload: http().any(Rule::http_payload),
+            raw_window: http().any(Rule::http_raw_window),
             raw_headers: http().any(Rule::http_raw_headers),
             start_hook: http().any(|r| r.http_hook() == Some(1)),
         }
@@ -310,6 +312,10 @@ impl<'a> Selection<'a> {
 
     pub(crate) fn http_frames(self) -> bool {
         self.http_index().map_or_else(|| self.rules.iter().any(Rule::http_frame), |i| i.frames)
+    }
+
+    pub(crate) fn http_raw_window(self) -> bool {
+        self.http_index().map_or_else(|| self.rules.iter().any(Rule::http_raw_window), |i| i.raw_window)
     }
 
     pub(crate) fn http_payload(self) -> bool {

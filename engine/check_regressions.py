@@ -1629,7 +1629,10 @@ app-layer:
     import check_paired_http
     for label, capture, args in check_paired_http.cases(root):
         shutil.copyfile(capture, root / "test.pcap")
-        yield label, ["-k", "none", *args]
+        counters = ("flow.wrk.flows_evicted_needs_work", "flow.wrk.flows_evicted_pkt_inject",
+                    "tcp.pseudo", "detect.alerts_suppressed", "detect.alert_queue_overflow")
+        extra = counters if label.startswith("paired-series-") else ()
+        yield label, ["-k", "none", *args], *extra
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

@@ -87,7 +87,7 @@ impl Rule {
         self.transaction_payload() && matches!(self.header.group_protocol(), None | Some(Protocol::Udp))
     }
 
-    pub(super) fn payload_list_matches(&self, data: &[u8]) -> bool {
+    pub(crate) fn payload_list_matches(&self, data: &[u8]) -> bool {
         let mut values = ByteValues::default();
         if data.is_empty() { return false }
         if self.payload.shared_http {
