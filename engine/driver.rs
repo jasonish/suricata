@@ -3817,7 +3817,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     // HTTP frame loggers run before detection emits a raw
                     // alert on the same packet. Preserve the borrowed frame.
                     let final_ack = flow.state() == "closed" && packet.header[13] & 0x17 == 0x10;
-                    if ((replay.log_frames || final_ack) && flow.http.is_some()) || flow.session.asynchronous ||
+                    // Inline HTTP rules combining raw content with a
+                    // parsed field need this segment in the raw window
+                    // during parser inspection. The alert queue still
+                    // emits the raw matches after frame delivery.
+                    let defer_frames = replay.log_frames && !(replay.inline && selected.http_payload());
+                    if ((defer_frames || final_ack) && flow.http.is_some()) || flow.session.asynchronous ||
                             flow.nfs.as_ref().is_some_and(|nfs| nfs.tracks_frames() ||
                                 !flow.borrow_inline(&replay, usize::from(*reverse))) ||
                             flow.smtp.is_some() && smtp_frames {

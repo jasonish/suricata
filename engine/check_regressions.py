@@ -1635,6 +1635,20 @@ app-layer:
         yield label, ["-k", "none", *args], *extra
 
     import check_http_eof_logs
+    yield from check_http_eof_logs.combined_buffers(root, tests)
+
+    # A frame and an application anomaly can share a packet without
+    # carrying explicit direction fields. Preserve their wire order.
+    from check_frames import CONFIG as frame_config
+    shutil.copyfile(capture_path((tests / "output-eve-ftp-data").resolve()), root / "test.pcap")
+    (root / "test.yaml").write_text(frame_config)
+    (root / "test.rules").write_text("")
+    held = ["-k", "none", "--no-random", "--init-errors-fatal"]
+    for state in ("new", "closed", "established"):
+        held.extend(["--set", f"flow-timeouts.tcp.{state}=50000"])
+    yield "ftp-frame-anomaly-order", held
+    yield "ftp-frame-anomaly-order-inline", [*held, "--simulate-ips"]
+
     yield from check_http_eof_logs.cases(root)
     yield from check_http_eof_logs.cases(root, actions=True)
     yield from check_http_eof_logs.cases(root, actions=True, capture=False)

@@ -5433,13 +5433,17 @@ impl Rule {
                             if self.file_selector() || self.header.paired {
                                 return inspection.raw_matched || self.transaction_data_matches(flow, dir)
                             }
-                            if let Some(raw) = &flow.raw {
-                                let data = raw.transaction_data(dir);
-                                return (flow.protocol_switching || raw.transaction_ready(dir)) &&
-                                    !data.is_empty() && content.matches_with_bytes(data, values)
+                            // The timeout packet can consume this direction
+                            // before HTP runs. The raw buffer may still be
+                            // present for the peer or for stream logging.
+                            if flow.payload_matches.as_ref().is_some_and(|hits| hits[dir].contains(&self.rank)) {
+                                return true
                             }
-                            // A final raw inspection can precede HTP at EOF.
-                            return self.transaction_data_matches(flow, dir)
+                            return flow.raw.as_ref().is_some_and(|raw| {
+                                let data = raw.transaction_data(dir);
+                                (flow.protocol_switching || raw.transaction_ready(dir)) &&
+                                    !data.is_empty() && content.matches_with_bytes(data, values)
+                            })
                         }
                         if let Some(frame) = tx.frame(reverse) { return content.matches_frame(frame, values) }
                     }

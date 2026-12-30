@@ -9758,3 +9758,32 @@ through the final reset and timeout. Additional paired coverage includes
 stream action cases, 27 SMB transaction and 250 SMB event comparisons.
 See `target/rg23stage4031.log`, `target/resets544031.jsonl` and
 `target/smbT544031.jsonl`.
+
+### Mixed HTTP and raw TCP matches at shutdown · 2026-12-30
+
+The clean archive at 12a043aae1 passed the build, client, systemd
+swap, rollback and private guest capture checks, but its stock replay
+had 3,373 passes, 96 skips and two failures. The paired group stopped
+at `bug-28`. Both it and `detect-pcre/detect-pcre-03` combine raw TCP
+searches with a request URI. The first missing alerts appeared between
+local v4026 and v4027, within d3bed1e9dc. The TCP window could remain
+attached to the flow after its contents had been inspected. Reuse the
+per-direction saved result before looking at this consumed window.
+
+The 64 new HTTP comparisons include the two SV inputs in single and
+AutoFP modes plus a request and response matrix with five end points,
+frame logging on or off, content and PCRE, IDS and simulated IPS. This
+also exposed three cases where inline HTTP inspection could not see
+the current segment when a frame logger was active. Stage those bytes
+before HTTP inspects the transaction. Keep alert emission queued.
+
+Added two FTP order cases from `output-eve-ftp-data`. The dd666c3e7e
+passive run placed an anomaly before its frame, starting at record 315
+of 419. The explicit direction fix in d3bed1e9dc already restored this
+order. Checked all 419 records and retained the inline control. The
+v4037 optimized candidate matched all 5,615 comparisons including 23
+new matches vs 12a043aae1. All 687 SV tests in nine focused groups
+passed. Paired checks include 300 mixed HTTP replays, 240 HTTP/2 orders,
+3,072 response flows, 588 stream logging comparisons and 2,112 shutdown
+comparisons. Unit tests and strict Clippy passed. See
+`target/rg23stage4037.log`, `target/sv4037-*.log` and `target/http4037-*.log`.

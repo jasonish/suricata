@@ -250,6 +250,15 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · Mixed HTTP and raw TCP matches at shutdown
+
+Restored the two mixed-content alerts in `bug-28` and the PCRE alert
+in `detect-pcre-03` lost in d3bed1e9dc. Retain the result of the final
+raw search when HTTP still owns the peer. Inline content also needs
+the arriving bytes before a frame logger emits its records. All 5,615
+fixed comparisons passed. 23 of the 66 added cases improved. The paired
+FTP frame ordering failure seen at dd666c3e7e is also covered.
+
 ### 2026-12-30 · TCP reset progress in established connections
 
 Track sequence progress on an accepted reset and its acknowledgment.
