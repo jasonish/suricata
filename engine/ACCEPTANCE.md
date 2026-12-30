@@ -10017,3 +10017,30 @@ The independent comparison matched 256,040 ordered alerts including
 and 2,112 shutdown comparisons on 133 captures. See target/hx82-*.log.
 The unit and Clippy checks passed. The extra HTTP method and header
 alerts on selected upgrades remain outside this result.
+
+### HTTP switching headers and paired DNS responses · 2026-12-30
+
+HTTP/1 switching responses expose the status line and individual
+fields before the parser retires. Aggregate header inspection requires
+more progress. For DoH2, distinguish generic HTTP, explicit HTTP/2,
+explicit DoH2 and protocol-neutral TCP file buffers. The request of a
+paired signature can be inspected before DoH2 is identified. A paired
+DNS query and HTTP status must still wait for the DNS response. The
+first attempt emitted the status match too early in three inline cases
+in target/rg23stage4086.log. No previous expectation changed.
+
+The optimized combined check with the reset correction matched all
+8,419 cases here including 354 new cases, with 174 gains against
+0d083b437a. See target/rg23stage4088.log. The other 114 cases in
+that run cover TCP resets. Independent checks in target/hh88-*.log
+matched 4,192 ordered HTTP/2 alerts, 240 reply orders and logger
+combinations, 49 paired rule forms with 802 alerts and 94 DNS and
+DoH2 filter or startup cases.
+
+The LDAP StartTLS TLS policy at index 314 again showed a C variation.
+The previous paired4058 run and target/hr85-transaction_hooks.log used
+identical rules and configuration. C logged 35 and 36 alerts including
+one extra packet default at shutdown in the latter. Both had one
+timeout packet. Nine Rust builds from v4058 to v4088 each logged 35.
+Keep the strict comparison and retain this difference. See also
+the original occurrence at 540286f7bf.

@@ -77,7 +77,7 @@ def mix_rules(stream_first):
 
 
 def mixed_cases(root, tests):
-    for case in UPGRADES[:3]:
+    for case in UPGRADES:
         setup(root, tests, case)
         (root / "test.rules").write_text(mix_rules(False))
         for log, order in enumerate(permutations(("alert", "frame", "{stream: {all: yes}}"))):
@@ -127,3 +127,73 @@ def packet_cases(root, tests):
                 if limit is not None:
                     args.extend(("--set", f"detect.stream-tx-log-limit={limit}"))
                 yield f"upgrade-proto-{label}-{inline}-{limit}-{int(guess)}", args, *TRACK
+
+
+def selections(root, name, rules):
+    (root / "test.rules").write_text(rules)
+    (root / "test.yaml").write_text(CONFIG)
+    for inline in (0, 1):
+        args = OPTIONS + (["--simulate-ips"] if inline else [])
+        yield f"upgrade-select-{name}-{inline}", args, *TRACK
+
+
+def http1_cases(root, tests):
+    from check_app_protocol import web
+
+    # A switching response can have a status and individual fields
+    # without advancing the aggregate buffers beyond response_headers.
+    flows = ("", "flow:to_server; ", "flow:to_client; ")
+    fields = ("http.header", "http.header.raw", "http.header_names", "http.protocol", "http.cookie")
+    for case in (*UPGRADES, "http-request-line"):
+        setup(root, tests, case)
+        for proto in ("http1", "http"):
+            rules = "".join(
+                f"alert {proto} any any -> any any ({flow}{field}; {test}; sid:{100*d+10*j+k};)\n"
+                for d, flow in enumerate(flows)
+                for j, field in enumerate(fields) if flow or field != "http.header.raw"
+                for k, test in enumerate(("bsize:>0", 'content:"e"; nocase', 'content:"Upgrade"; nocase'), 1))
+            yield from selections(root, f"block-{case}-{proto}", rules)
+
+    client = ("http.response_header", "http.response_line", "http.stat_msg")
+    for case in ("web", "websocket-ping", "http2-range"):
+        if case == "web":
+            web(root / "test.pcap")
+        else:
+            setup(root, tests, case)
+        for field in ("http.protocol", "http.header", "http.header_names", "http.connection", *client):
+            directions = flows[::2] if field in client else flows
+            rules = "".join(
+                f"alert http1 any any -> any any ({flow}{field}; {test}; sid:{10*d+k};)\n"
+                for d, flow in enumerate(directions)
+                for k, test in enumerate(("bsize:>0", 'content:"HTTP"; nocase', 'content:"Upgrade"; nocase'), 1))
+            yield from selections(root, f"field-{case}-{field}", rules)
+
+
+def http2_cases(root, tests):
+    # Generic HTTP can start a paired inspection on HTTP/2 before
+    # there is enough data to detect DoH2. Include a split POST and
+    # contrast http.response_body with a protocol-neutral file.data.
+    groups = {
+        "basic": ('http.method; content:"GET"', 'http.method; content:"POST"',
+                  'http.uri; content:"/"', 'http.stat_code; content:"200"', "http.header; bsize:>0"),
+        "headers": tuple(f"http.{field}; bsize:>0" for field in (
+            "host", "header_names", "protocol", "content_type", "request_body", "response_body")),
+        "files": ("flow:to_server; file.data; bsize:>0", "flow:to_client; file.data; bsize:>0"),
+        "body": ("flow:to_client; http.response_body; bsize:>0",),
+        "paired": ('http.method; content:"GET"; http.stat_code; content:"200"',
+                   'http.method; content:"POST"; http.stat_code; content:"200"',
+                   'http.uri; content:"/"; http.stat_code; content:"200"',
+                   'http.method; content:"GET"; http.stat_code; content:"101"'),
+    }
+    for case in (UPGRADES[-1], DOH2, "http2-range", "dns-over-http2",
+                 "bug-9117-doh2-split-data", "http2-doh2-tx-log"):
+        setup(root, tests, case)
+        for name, checks in groups.items():
+            arrow = "=>" if name == "paired" else "->"
+            for proto in ("http", "http1", "http2", "doh2", "tcp"):
+                if proto == "http1" and name != "basic":
+                    continue
+                rules = "".join(
+                    f"alert {proto} any any {arrow} any any ({test}; sid:{sid};)\n"
+                    for sid, test in enumerate(checks, 1))
+                yield from selections(root, f"{case}-{proto}-{name}", rules)

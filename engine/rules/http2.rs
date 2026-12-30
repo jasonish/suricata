@@ -130,6 +130,29 @@ impl Rule {
             Condition::Entropy(Buffer::Http(Http::ResponseBody), _)))
     }
 
+    pub(super) fn h2_protocol(&self, tx: &crate::http2::Transaction, dir: usize, doh2: bool) -> bool {
+        // A frame belongs to the active connection protocol even
+        // when its stream has no parsed DNS message.
+        if self.frame.is_some() { return self.header.doh2 == doh2 }
+        if self.header.doh2 {
+            // Explicit DoH2 outer fields are registered on HTTP/2 too.
+            // Only the inner buffers depend on a decoded DNS message.
+            if self.header.paired && self.conditions.iter().any(|test| matches!(test,
+                    Condition::Content(Content { buffer: Buffer::Dns(_), .. }) |
+                    Condition::Dataset(Buffer::Dns(_), _) | Condition::Dns(_) | Condition::DnsAbsent(_))) {
+                // A DNS query paired with an HTTP status still waits
+                // for the DNS response before attaching alert metadata.
+                return dir == 1 && tx.sides[dir].dns.is_some()
+            }
+            return self.h2_outer_buffer() || doh2 && (tx.stream == 0 || tx.dns().is_some())
+        }
+        // Generic HTTP cannot start on DoH2. Preserve a request
+        // inspected before the switch, and protocol-neutral TCP files.
+        !doh2 || self.header.http_version == Some(2) ||
+            self.header.paired && tx.http_request ||
+            self.header.plain_tcp && !self.http_selector || !self.h2_outer_buffer()
+    }
+
     pub(crate) fn h2_outer_buffer(&self) -> bool {
         self.conditions.iter().any(|test| matches!(test,
             Condition::Content(Content { buffer: Buffer::Http(_), .. }) |

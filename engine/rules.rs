@@ -596,6 +596,9 @@ pub struct Rule {
     // A protocol name in a packet signature does not imply a
     // transaction test. Resolve this once after parsing the options.
     http_packet: bool,
+    // file.data and http.response_body can use the same inspection
+    // buffer. Only the latter constrains a TCP signature to HTTP.
+    http_selector: bool,
     pair_pattern: direction::Pattern,
     tls_packet: bool,
     packet_app: Option<crate::app_proto::App>,
@@ -916,7 +919,7 @@ impl Rule {
                 !body.ends_with('\\')) {
             return Err(content::invalid("detect-parse", r#"no terminating ";" found"#))
         }
-        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, pair_pattern: direction::Pattern::Other, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_plan: None, frame_filter, related, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, keyword_prefilter: None, smb_version: None, tx_event_count: 0, tx_event_after_buffer: false, explicit_pkthdr: name == "pkthdr", smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, packet_hook, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
+        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, http_selector: false, pair_pattern: direction::Pattern::Other, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_plan: None, frame_filter, related, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, keyword_prefilter: None, smb_version: None, tx_event_count: 0, tx_event_after_buffer: false, explicit_pkthdr: name == "pkthdr", smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, packet_hook, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
         if flow_start { rule.conditions.push(Condition::FlowStart); }
         if let Some((_, reverse, _)) = phase { rule.conditions.push(Condition::Reverse(reverse)); }
         if rule.header.pkthdr && action == Action::Pass { rule.noalert = true; }
@@ -1452,6 +1455,7 @@ impl Rule {
                 file_instance = if matches!(selector, "file.data" | "file_data") {
                     rule.conditions.len() + 1
                 } else { 0 };
+                rule.http_selector |= file_instance == 0 && field != crate::http::Buffer::Filename;
                 if matches!(selector, "file.data" | "file_data") &&
                         (direction == Some(false) || (direction.is_none() && request) || (direction.is_none() &&
                          rule.conditions.iter().any(|c| matches!(c, Condition::Reverse(false))))) {
@@ -1911,6 +1915,7 @@ impl Rule {
                     let (_, test) = crate::detect::uri::detect_parse_urilen(v).ok().context("invalid urilen")?;
                     let field = if test.raw_buffer { crate::http::Buffer::RawUri } else { crate::http::Buffer::Uri };
                     rule.header.http = true;
+                    rule.http_selector = true;
                     rule.conditions.push(Condition::BufferSize(field, test.du16.widen(), Transforms::default(), LengthKeyword::Uri));
                 }
                 "ftpdata_command" if rule.header.transfer => {
@@ -3673,6 +3678,21 @@ impl Rule {
         self.http_buffer(crate::http::Buffer::RawHeaders)
     }
 
+    // Aggregate headers require progress beyond the header phase.
+    // A request buffer on a paired rule remains available on a 101.
+    pub(crate) fn response_header_block(&self) -> bool {
+        use crate::http::Buffer::{Headers, Names, RawHeaders};
+        self.conditions.iter().any(|test| match test {
+            Condition::Content(Content { buffer: Buffer::Http(Headers | Names | RawHeaders), side, .. }) =>
+                !self.header.paired || *side != Some(false),
+            Condition::Dataset(Buffer::Http(Headers | Names | RawHeaders), _) |
+            Condition::HttpAbsent(Headers | Names | RawHeaders) |
+            Condition::BufferSize(Headers | Names | RawHeaders, ..) |
+            Condition::Entropy(Buffer::Http(Headers | Names | RawHeaders), _) => true,
+            _ => false,
+        })
+    }
+
     pub fn http_trailer(&self) -> bool {
         self.http_raw_headers() || self.http_buffer(crate::http::Buffer::Headers)
     }
@@ -5127,12 +5147,7 @@ impl Rule {
             return dns.is_some_and(|msg| self.dns_timeout(flow, dir == 1, msg));
         }
         if !self.header.http || self.header.http_version == Some(1) ||
-            // A frame belongs to the active connection protocol, even
-            // when its enclosing stream has no parsed DNS message.
-            (self.frame.is_some() && self.header.doh2 != doh2) ||
-            (self.frame.is_none() && self.header.doh2 && (!doh2 || (tx.stream != 0 && tx.dns().is_none())) &&
-                !(self.h2_global.is_some() && self.h2_outer_buffer())) ||
-            (self.header.doh2 && self.header.paired && (dir != 1 || dns.is_none())) ||
+            !self.h2_protocol(tx, dir, doh2) ||
             self.h2_global.is_some_and(|global| global != (tx.stream == 0)) ||
             self.app_phase.is_some_and(|phase| side.progress < phase) ||
             !self.tx_required.iter().all(|key| tx.bits.contains(key)) ||

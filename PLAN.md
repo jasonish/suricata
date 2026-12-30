@@ -250,6 +250,15 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · HTTP switching headers and paired DNS responses
+
+- Scope aggregate response headers to complete HTTP/1 header blocks.
+  Preserve protocol-neutral file.data and pending pairs across a DoH2
+  switch. A paired DNS condition waits for the DNS response.
+- Added 354 stable comparisons. The combined optimized run with the TCP
+  reset change matched all 8,419 cases here, including 174 gains over
+  0d083b437a. See target/rg23stage4088.log and target/hh88-*.log.
+
 ### 2026-12-30 · Order the HTTP upgrade packets and track DoH2 loggers
 
 - Keep packet, stream, frame and transaction loggers together during

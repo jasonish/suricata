@@ -1728,6 +1728,11 @@ impl State {
                 let mut request_body_used = None;
                 for (rank, rule) in rules.http(tx, reverse, flow, after_headers, window, &mut candidates) {
                     if self.frames.is_some() && rule.http_message_frame().is_some() { continue }
+                    // The switching response retires HTP at response_headers.
+                    // The status line and individual headers are visible,
+                    // but no complete header block is available here.
+                    if reverse && handoff.is_some() && tx.status() == Some(101) &&
+                            rule.response_header_block() { continue }
                     // A parser error can precede a complete request line
                     // or header block. Inspect event rules on that packet.
                     let event_ready = rule.header.http && has_events && rule.early_http_event();

@@ -446,6 +446,8 @@ pub(crate) struct Transaction {
     // Packet numbers start at one. Zero records file logging at EOF.
     file_logged_at: [Option<u64>; 2],
     inspected: [bool; 2],
+    // Paired HTTP signatures can finish after the change to DoH2.
+    pub http_request: bool,
     payload_updated: [bool; 2],
     hook_seen: [bool; 2],
     new_bits: [bool; 2],
@@ -1125,6 +1127,9 @@ impl State {
                 // advance its cursor even when there is no more data.
                 if delivery.is_some_and(|d| d.can_start || flow.tcp_state == "closed") {
                     tx.inspected[dir] = !empty;
+                }
+                if dir == 0 && !self.doh2 && side.progress != 0 {
+                    tx.http_request = true;
                 }
                 for (rank, rule) in rules.http2(tx, dir, flow, &mut candidates) {
                     if rule.frame.is_some() || rule.dns_frame { continue }
