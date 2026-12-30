@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 4,047 cases in
+then replays the 4,441 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -497,6 +497,12 @@ The 240 pass cases in check_pass_stream.py cover TCP group selection, stream
 logging and shutdown, HTTP file hashes and persistent requests. These cases
 preserve the packet and flow decisions even when a pass ends inspection before
 the other direction has selected a rule group.
+The 394 cases in check_midstream_delivery.py start at a SYN/ACK, a
+request or a response. They check smaller and larger windows on the
+next ACK, HTTP file opening across packet boundaries, direction changes,
+CLOSE_WAIT events and inline verdicts. Each timeout packet runs its
+own loggers in configuration order. Repeat the pickup and split-response
+tests with the stream logger before and after alerts.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

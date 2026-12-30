@@ -1163,7 +1163,9 @@ fn trace_packet(flow: &mut Flow, packet: &Packet, number: u64, reverse: bool,
         }
     }
     trace_wire(output, flow, packet, number, reverse, events, reason)?;
-    if !flow.rejected_reset(packet) { crate::stream::trace::prune(flow, dir); }
+    if !flow.rejected_reset(packet) && !events.rejected_close_wait() {
+        crate::stream::trace::prune(flow, dir);
+    }
     Ok(())
 }
 
@@ -3338,7 +3340,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 if valid_transport && !flow.invalid_fin && !flow.invalid_handshake && packet.proto == Protocol::Tcp &&
                         !flow.session.repeated_fin(packet.header[13]) &&
                         !flow.finished_close() &&
-                        !stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) {
+                        !stream_events.contains(StreamEvents::EST_PKT_BEFORE_LAST_ACK) &&
+                        !stream_events.rejected_close_wait() {
                     let established = !flow.session.asynchronous && flow.midstream.is_none() &&
                         flow.window_established();
                     let base = crate::stream::ack_base(flow, usize::from(!*reverse), replay.inline);
@@ -3367,6 +3370,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 counts.events.increment(event);
                             }
                         }
+                    } else if !inline && flow.session.reversed_detection && !*reverse &&
+                            flow.packets[0] == 1 && flow.session.previous == Some("established") &&
+                            packet.header[13] & 0x17 == 0x10 {
+                        // The first ACK is still the server ACK when
+                        // passive inspection recognizes the response.
+                        flow.session.confirmed = true;
                     } else if inline && flow.session.reversed_detection && flow.packets == [0, 1] {
                         flow.progress[1].reverse_inline_pickup();
                     } else if flow.session.previous == Some("established") && !flow.session.asynchronous &&
@@ -4584,7 +4593,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if !hidden { continue }
                 }
                 if tracked.as_ref().is_some_and(|(flow, _)| flow.http2.as_ref().is_some_and(|state| state.passive_drop)) { break }
-                if stream_drop && (rule.inspects_packet_payload() ||
+                // A rejected stream packet still has a TCP header and
+                // stream events, but no application inspection buffer.
+                if stream_drop && (rule.inspects_packet_payload() || rule.protocol_only() ||
                         tracked.as_ref().is_some_and(|(flow, _)| flow.action == Some(Action::Pass))) { continue }
                 if !stream_events.contains(rule.stream_events) ||
                         decoder_events.is_empty() && rule.header.pkthdr { continue }

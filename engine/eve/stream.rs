@@ -138,6 +138,9 @@ fn side(t: Trace, dir: usize) -> Value {
     let both_fin = flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0);
     let completed = if response_pending(t) {
         false
+    } else if (both_fin || eof) && flow.session.reversed_detection && flow.http.is_some() {
+        // The last ACK closes the probe for the missing request.
+        true
     } else if passive_tls && flow.session.received_reset(dir) && !eof && flow.session.reset_pending[dir] &&
             (raw.is_some() || trace.is_none()) {
         trace.map_or(flow.session.raw_requested[dir], |s| s.detected)
@@ -175,8 +178,11 @@ fn side(t: Trace, dir: usize) -> Value {
     if disabled || encrypted || bypassed { flags.push("new_raw_disabled"); }
     let masked_eof = eof && encrypted && passive_tls && flow.session.received_reset(dir) &&
         flow.session.reset_pending[dir] && !stopped && raw.is_some();
+    let selected = !flow.session.midstream || flow.packets[dir] != 0 ||
+        eof && flow.action != Some(crate::rules::Action::Pass);
     if flow.session.raw_disabled_at_start || masked || masked_eof || bypassed && inspected ||
-            !active && !flow.session.skipped_group[dir] && (flow.session.disable_raw || flow.raw.is_none()) &&
+            !active && selected && !flow.session.skipped_group[dir] &&
+                (flow.session.disable_raw || flow.raw.is_none()) &&
                 (current.initialized() || flow.session.received_reset(1 - dir)) {
         flags.push("disable_raw");
     }
@@ -202,7 +208,10 @@ fn side(t: Trace, dir: usize) -> Value {
     // Otherwise the second timeout sees the first after pruning.
     // Inline raw inspection retains its trailing chunk across EOF.
     let probed = !failed_eof || flow.session.trace_log.as_ref().is_some_and(|log| log[0].failed_eof);
-    let release = if connect_eof && (timeout || previous) || failed_eof && probed && previous && !inline ||
+    let release = if flow.session.skipped_group[dir] && !flow.session.raw_disabled_at_start {
+        // Timeout delivery cannot advance a skipped raw inspection group.
+        None
+    } else if connect_eof && (timeout || previous) || failed_eof && probed && previous && !inline ||
             flushing && previous && (http_switch && raw.is_none() && completed ||
                 ssh_end && raw.is_some_and(|r| !r.inline())) {
         peer.last_ack()
@@ -261,20 +270,24 @@ fn session(t: Trace) -> Value {
     if flow.tcp_state == "none" { return json!({}) }
     let s = &flow.session;
     let mut flags = Vec::new();
+    // A passive pickup still has its initial orientation before
+    // the first ACK hands the response to the protocol detector.
+    let pending = t.packet.is_some_and(|p| flow.pending_orientation(p));
+    let confirmed = s.confirmed && !pending;
     if s.midstream {
         flags.push("midstream");
-        if flow.tcp_state != "syn_recv" { flags.push("midstream_established"); }
+        if flow.syn_ack.is_none() && !confirmed && flow.tcp_state != "syn_recv" { flags.push("midstream_established"); }
         if flow.syn_ack.is_some() { flags.push("midstream_synack"); }
     }
     if flow.timestamps.iter().all(Option::is_some) { flags.push("timestamp"); }
-    if flow.progress[0].window().2 != 0 { flags.push("server_wscale"); }
+    if !s.midstream && flow.progress[0].window().2 != 0 { flags.push("server_wscale"); }
     if flow.tcp_state == "closed" && (s.received_reset(0) || s.received_reset(1)) {
         flags.push("closed_by_rst");
     }
     if s.simultaneous { flags.push("4whs"); }
     if s.handshake_anomaly { flags.push("detect_evasion_attempt"); }
     if s.client_sack { flags.extend(["client_sackok", "sackok"]); }
-    if s.confirmed { flags.push("3whs_confirmed"); }
+    if confirmed { flags.push("3whs_confirmed"); }
     let failed_eof = t.packet.is_none() && t.flush_time.is_none() &&
         s.trace_log.as_ref().is_some_and(|trace| trace[usize::from(t.reverse)].failed_eof);
     if flow.app_error.is_some() || failed_eof || flow.detection.failed() && !response_pending(t) ||
@@ -289,6 +302,11 @@ fn session(t: Trace) -> Value {
     if s.ignored_syn_data { flags.push("tfo_data_ignored"); }
     let mut data = json!({"state":flow.tcp_state, "flags":{"flags":flags},
         "client":side(t, 0), "server":side(t, 1)});
+    if pending {
+        let client = data["client"].take();
+        data["client"] = data["server"].take();
+        data["server"] = client;
+    }
     if changed(t) { data["pstate"] = json!(s.previous); }
     data
 }

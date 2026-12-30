@@ -1,0 +1,103 @@
+"""Compare TCP pickup direction, HTTP file setup and close-wait verdicts."""
+from itertools import product
+import shutil
+import struct
+
+from check_http_shutdown import COUNTERS
+from check_protocol import write_stream
+from check_transaction_logging import CONFIG
+
+
+def split_response(path, cut, close):
+    message = b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nexample.test"
+    header = message.index(b"example.test")
+    at = {"whole": 0, "status": 10, "headers": header, "body": header + 2}[cut]
+    frames = [(1, 24, message[:at])] if at else []
+    frames.extend([(1, 24, message[at:]), (0, 16, b"")])
+    if close:
+        frames.extend([(0, 17, b""), (1, 17, b""), (0, 16, b"")])
+    with path.open("wb") as stream:
+        stream.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 1500, 101))
+        write_stream(stream, 0, 80, frames)
+
+
+def handshake(path, packets, window):
+    frames = [(1, 18, b""), (0, 16, b""), (0, 24, b"hello"), (1, 16, b"")]
+    with path.open("wb") as stream:
+        stream.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 1500, 101))
+        write_stream(stream, 0, 80, frames[:packets])
+        if packets >= 2:
+            # Raw IPv4, two fixed-size TCP headers. The second
+            # packet supplies the final handshake ACK's window.
+            stream.seek(24 + 16 + 40 + 16 + 20 + 14)
+            stream.write(struct.pack(">H", window))
+
+
+def signature(proto, keyword=""):
+    return f"alert {proto} any any -> any any ({keyword}sid:1;)\n"
+
+
+def profile(root, label, rule, inline, policy, raw="yes"):
+    (root / "test.rules").write_text(rule)
+    opts = ["--no-random", "--init-errors-fatal", "-k", "none", "--set", "stream.midstream=true",
+            "--set", "stream.midstream-policy=" + policy, "--set", "stream.reassembly.raw=" + raw]
+    if inline:
+        opts.append("--simulate-ips")
+    name = f"pickup-{label}-{policy}-{'ips' if inline else 'ids'}-{raw}"
+    return name, opts, *COUNTERS, "tcp.segment_from_cache"
+
+
+def cases(root, tests):
+    path = root / "test.pcap"
+    boot = (("synack", "5"), ("request", "3"), ("response", ""))
+    # Each direction has its own timeout packet and logger order.
+    trace = "{stream: {all: yes}}"
+    for order, loggers in (("first", f"{trace}, alert,"), ("last", f"alert, {trace},")):
+        config = CONFIG.replace("alert, flow, stats,", loggers + " flow, stats,")
+        assert config != CONFIG
+        (root / "test.yaml").write_text(config)
+        for packet, source in boot:
+            shutil.copyfile(tests / f"alert-testmyids-midstream{source}/input.pcap", path)
+            for group, rule in (("none", ""), ("raw", signature("tcp", 'content:"GET"; ')),
+                                ("protocol", signature("http"))):
+                label = f"{packet}-{order}-{group}"
+                for policy, inline, raw in product(("pass-flow", "ignore"), (False, True), ("yes", "no")):
+                    yield profile(root, label, rule, inline, policy, raw)
+
+        # A file opened on the first inline packet can retain the
+        # default hashes. Receiving headers alone must not select them.
+        for cut, close in product(("whole", "status", "headers", "body"), (False, True)):
+            split_response(path, cut, close)
+            for group, rule in (("none", ""), ("http", signature("http"))):
+                label = f"split-{cut}-{int(close)}-{order}-{group}"
+                for policy, inline in product(("pass-flow", "ignore"), (False, True)):
+                    yield profile(root, label, rule, inline, policy)
+
+    # At the final ACK a smaller window replaces the SYN/ACK window.
+    # A later data window instead retains its cumulative right edge.
+    for packets, window in product(range(1, 5), (180, 32768, 45000)):
+        if packets == 1 and window != 32768:
+            continue
+        handshake(path, packets, window)
+        for policy, inline, raw in product(("pass-flow", "ignore"), (False, True), ("yes", "no")):
+            yield profile(root, f"window-{packets}-{window}", "", inline, policy, raw)
+
+    (root / "test.yaml").write_text(CONFIG)
+    # TCP header and stream event rules still see a rejected packet.
+    shutil.copyfile(tests / "alert-testmyids-midstream/input.pcap", path)
+    rules = (("tcp", ""), ("tcp", "flow:established; "), ("tcp", "tcp.flags:A+; "),
+             ("tcp", "stream-event:closewait_invalid_ack; "),
+             ("tcp", "stream-event:closewait_ack_out_of_window; "),
+             ("http", ""), ("http", "flow:established; "), ("tcp", "app-layer-protocol:http; "),
+             ("tcp", "flow:to_client; "), ("tcp", "flow:to_server; "))
+    for index, (proto, keyword) in enumerate(rules):
+        yield profile(root, f"verdict-{index}", signature(proto, keyword), True, "ignore")
+
+    groups = ("", signature("tcp", "flow:to_server; "), signature("tcp", "flow:to_client; "),
+              signature("tcp"), signature("http", "flow:to_client; "),
+              signature("http", "flow:to_server; "), signature("tcp", 'content:"example"; '),
+              signature("udp"))
+    for cut in ("whole", "status", "headers", "body"):
+        split_response(path, cut, True)
+        for index, rule in enumerate(groups):
+            yield profile(root, f"shutdown-{cut}-{index}", rule, True, "ignore")

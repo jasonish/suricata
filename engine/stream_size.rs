@@ -64,9 +64,17 @@ pub(crate) fn midstream(pair: &mut [Progress; 2], dir: usize, packet: &crate::de
         pair[1 - dir].inferred_ack = Some(seq);
         pair[1 - dir].syn_window = size;
         pair[dir].pickup = true;
-    } else if let Some(scale) = crate::rules::window_scale(&packet.header[20..]) {
-        pair[dir].scale = Some(scale);
-        pair[1 - dir].scale = Some(14);
+    } else {
+        // SYN/ACK pickup attributes the unscaled window to the server.
+        // Both sequence spaces are known, but neither direction has an
+        // established receive window yet.
+        pair[dir].inferred_ack = Some(u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
+        pair[1 - dir].inferred_ack = Some(u32::from_be_bytes(packet.header[4..8].try_into().unwrap()));
+        pair[1 - dir].syn_window = u32::from(crate::decode::word(&packet.header[14..]));
+        if let Some(scale) = crate::rules::window_scale(&packet.header[20..]) {
+            pair[dir].scale = Some(scale);
+            pair[1 - dir].scale = Some(14);
+        }
     }
 }
 
@@ -101,6 +109,7 @@ pub fn window_event(pair: &mut [Progress; 2], dir: usize, packet: &crate::decode
             pair[dir].scale = scale;
         }
         pair[dir].saw_syn = true;
+        if pair[dir].inferred_ack.is_some() && pair[dir].advertised.is_none() { return None }
         pair[dir].syn_window = u32::from(crate::decode::word(&header[14..]));
     }
     if header[13] & 0x14 != 0x10 { return None }
@@ -114,6 +123,16 @@ pub fn window_event(pair: &mut [Progress; 2], dir: usize, packet: &crate::decode
         pair[0].advertised = Some(Window { ack: initial, size, end: initial.wrapping_add(size) });
     }
     let old = pair[dir].advertised;
+    if pair[1 - dir].pickup && !syn && header[13] & 1 == 0 {
+        // The first server ACK establishes the previously unknown
+        // window for that direction too. Later updates can shrink the
+        // size but the right edge is cumulative.
+        let scale_for_pickup = pair[1 - dir].scale.unwrap_or(0);
+        if let Some(w) = pair[1 - dir].advertised.as_mut().filter(|w| w.size > 0) {
+            w.size = u32::from(crate::decode::word(&header[14..])) << scale_for_pickup;
+            w.end = w.ack.wrapping_add(w.size);
+        }
+    }
     if old.is_some() { pair[dir].pickup = false; }
     pair[1 - dir].pickup = false;
     if established && !syn {
@@ -131,7 +150,23 @@ pub fn window_event(pair: &mut [Progress; 2], dir: usize, packet: &crate::decode
         pair[1].wire_next().is_some_and(|seq| (ack.wrapping_sub(seq) as i32) < 0);
     let advertised = u32::from(crate::decode::word(&header[14..])) << scale;
     let size = old.filter(|_| before_fin).map_or(advertised, |window| window.size);
-    let latest = old.map_or(ack, |w| advance_ack(w.ack, ack, base));
+    let pickup = pair[dir].inferred_ack.filter(|_| !syn && pair[1 - dir].saw_syn);
+    if pickup.is_some() && old.is_none() {
+        // The final handshake ACK supplies both scaled windows. Leave
+        // the server ACK at its ISN until the peer covers actual data.
+        let peer = &mut pair[1 - dir];
+        if let Some(ack) = peer.inferred_ack {
+            let size = u32::from(crate::decode::word(&header[14..])) << peer.scale.unwrap_or(0);
+            peer.advertised = Some(Window { ack, size, end: ack.wrapping_add(size) });
+        }
+    }
+    let latest = if let Some(initial) = pickup {
+        let base = (!pair[1 - dir].at_depth()).then(|| {
+            let first = initial.wrapping_add(1);
+            base.filter(|seq| seq.wrapping_sub(first) as i32 > 0).unwrap_or(first)
+        });
+        advance_ack(old.map_or(initial, |w| w.ack), ack, base)
+    } else { old.map_or(ack, |w| advance_ack(w.ack, ack, base)) };
     let side = &mut pair[dir];
     if !syn {
         if let Some(previous) = old {
@@ -140,7 +175,12 @@ pub fn window_event(pair: &mut [Progress; 2], dir: usize, packet: &crate::decode
         }
     }
     let edge = latest.wrapping_add(size).wrapping_add(side.sacked.bytes());
-    let end = old.filter(|w| w.end.wrapping_sub(edge) as i32 > 0).map_or(edge, |w| w.end);
+    // An inferred data window has an existing right edge. On a
+    // SYN/ACK pickup the final handshake ACK sets it from scratch.
+    let previous = old.map(|w| w.end).or_else(||
+        side.inferred_ack.filter(|_| !side.saw_syn && pickup.is_none())
+            .map(|n| n.wrapping_add(side.syn_window)));
+    let end = previous.filter(|n| n.wrapping_sub(edge) as i32 > 0).unwrap_or(edge);
     side.advertised = Some(Window { ack: latest, size, end });
     None
 }
@@ -295,6 +335,7 @@ impl Progress {
             // Until another packet arrives there is no peer window to log.
             Some(w) if self.pickup => (0, w.ack, scale),
             Some(w) => (w.size, w.end, scale),
+            None if self.saw_syn && self.inferred_ack.is_some() => (0, 0, scale),
             None => (self.syn_window, self.inferred_ack.map_or(0, |n| n.wrapping_add(self.syn_window)), scale),
         }
     }
@@ -657,6 +698,25 @@ mod tests {
         assert_eq!(pair[0].window(), (50, 180, 0));
         assert_eq!(pair[0].sacked.bytes(), 10);
         assert_eq!(pair[1].sacked.bytes(), 0);
+    }
+
+    #[test]
+    fn pickup_synack_seeds_both_windows_at_the_final_ack() {
+        let mut pair = [Progress::default(), Progress::default()];
+        let mut frames = crate::legacy::tcp_exchange(80, &[]);
+        frames[2][34..36].copy_from_slice(&180u16.to_be_bytes());
+        let synack = crate::decode::Packet::decode(101, &frames[1], false).unwrap();
+        let ack = crate::decode::Packet::decode(101, &frames[2], false).unwrap();
+        let memory = crate::memory::Pool::new(0);
+        midstream(&mut pair, 1, &synack);
+        assert_eq!(window_event(&mut pair, 1, &synack, false, None, &memory), None);
+        assert_eq!(pair[0].last_ack(), Some(400));
+        assert_eq!(pair[1].last_ack(), Some(101));
+        assert_eq!(pair[0].window(), (32768, 33168, 0));
+        assert_eq!(pair[1].window(), (0, 0, 0));
+        assert_eq!(window_event(&mut pair, 0, &ack, false, None, &memory), None);
+        assert_eq!(pair[0].window(), (180, 580, 0));
+        assert_eq!(pair[1].window(), (180, 281, 0));
     }
 
     #[test]

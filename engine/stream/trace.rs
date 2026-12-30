@@ -164,12 +164,12 @@ pub(crate) fn upgrade_complete(flow: &Flow, dir: usize) -> Option<bool> {
 }
 
 pub(crate) fn observe_http(flow: &mut Flow, dir: usize, packet: &Packet) {
-    let Some(state) = &flow.http else { return };
+    if flow.http.is_none() { return }
     let Some(isn) = flow.progress[dir].isn() else { return };
     let trace = flow.session.trace_log.get_or_insert_with(Box::default);
     for (index, side) in trace.iter_mut().enumerate() {
         side.detected |= flow.detection.side_complete(index);
-        side.trigger |= state.triggered(index);
+        side.trigger |= flow.session.raw_requested[index];
     }
     let bits = packet.header[13];
     if bits & 4 != 0 || packet.payload.is_empty() ||

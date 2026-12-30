@@ -319,7 +319,7 @@ impl<W: std::io::Write, H: crate::observe::Enrich> super::Writer<W, H> {
             files: if self.alert_rule { self.http_file_list(item) } else { None },
         };
         Self::encode(&mut self.record, &self.prefix, &event)?;
-        self.deliver_alert(None, Some((rule.gid, rule.sid)))?;
+        self.deliver_alert(None, Some((rule.gid, rule.sid)), false)?;
         Ok(true)
     }
 

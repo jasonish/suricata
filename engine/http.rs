@@ -459,6 +459,11 @@ impl<'a> Event<'a> {
         self.detached.or(self.flow.http.as_deref())
     }
 
+    pub(crate) fn default_file_hashes(&self) -> bool {
+        self.flow.session.skipped_group[usize::from(self.reverse)] ||
+            self.reverse && self.state().is_some_and(|s| self.id < s.initial_response_hashes)
+    }
+
     fn scope(&self) -> Option<StoreSelection> {
         self.state()?.scope(self.id, self.reverse)
     }
@@ -705,6 +710,7 @@ pub struct State {
     cleanup: usize,
     one_sided_log: bool,
     file_logging: bool,
+    initial_response_hashes: usize,
     reassembly_depth: usize,
     inspect_request: bool,
     inspect_response: bool,
@@ -765,8 +771,6 @@ impl State {
     pub(crate) fn counted_transactions(&self, total: u64) -> u64 {
         self.tx_before_error.unwrap_or(total)
     }
-
-    pub(crate) fn triggered(&self, dir: usize) -> bool { self.raw_complete[dir] != 0 }
 
     pub fn pending(&self, dir: usize) -> std::ops::Range<usize> {
         self.bodies[dir]..self.parser.count()
@@ -882,6 +886,10 @@ impl State {
 
     pub(crate) fn unfinished(&self, flow: &Flow, dir: usize) -> bool {
         if self.retained_frame(flow, dir) { return true }
+        // A response-first inline pickup completes a synthetic
+        // request. An empty client ACK cannot inspect that side.
+        if self.inline && flow.session.reversed_detection && flow.progress[0].stored_end.is_none() &&
+                self.parser.count() != 0 && (dir == 0 || !self.inspect_response) { return true }
         // A passive drop stops detection, but parsing and loggers still
         // consume later packets. A completed transaction can retire
         // when every direction with a rule group has caught up.
@@ -1153,7 +1161,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { reassembly_depth: 0, body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), multipart: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, inspect_response: false, drop_progress: None, drop_log_pending: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_storage: [None; 2], tx_storage: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_upload: false, raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
+        Self { initial_response_hashes: 0, reassembly_depth: 0, body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), multipart: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, inspect_response: false, drop_progress: None, drop_log_pending: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_storage: [None; 2], tx_storage: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_upload: false, raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1236,6 +1244,16 @@ impl State {
                 stream.feed_delivery(flow.raw.as_deref(), dir, ack, |data| {
                     let before = self.parser.count();
                     let (result, consumed) = self.parser.feed_stream(dir != 0, data);
+                    // In an inline response-first pickup, the parser can
+                    // open a file before detection disables unused hashes.
+                    // A header alone has not yet opened that file.
+                    if dir == 1 && self.inline && flow.packets[1] == 1 && flow.session.reversed_detection {
+                        let count = self.parser.count();
+                        if count != 0 {
+                            let open = self.parser.get(count - 1).is_some_and(|tx| tx.length() != 0);
+                            self.initial_response_hashes = count - usize::from(!open);
+                        }
+                    }
                     if consumed != 0 { self.parsed = Some(dir); }
                     if let Some(batch) = &mut self.frames { batch.sides[dir].updated |= consumed != 0; }
                     wait_for_peer = result == HtpStreamState::DATA_OTHER;
@@ -1493,7 +1511,15 @@ impl State {
                 }
                 if complete && self.raw_complete[dir] <= id {
                     self.raw_complete[dir] = id + 1;
-                    flow.trigger_raw(dir);
+                    // A synthetic request has no bytes to flush. The
+                    // first inline inspection also consumes its trigger
+                    // before disabling raw for an unused group.
+                    let synthetic = dir == 0 && flow.session.reversed_detection &&
+                        flow.progress[0].stored_end.is_none();
+                    let first = self.inline && flow.session.midstream && flow.packets[dir] == 1 &&
+                        !flow.session.raw_disabled_at_start && !flow.session.skipped_group[dir] &&
+                        flow.session.disable_raw;
+                    if !synthetic && !first { flow.trigger_raw(dir); }
                     // A passive ACK or a response selecting the parser
                     // can complete the peer's message after its last
                     // inspection pass. Only a matching signature group
@@ -2211,7 +2237,8 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         flow.file_hashes = rules.http_hashes();
         let mut state = State::new(flow, replay,
             output.storing() || flow.file_magic.iter().any(Option::is_some) || flow.file_hashes.any() ||
-                output.file_logging() && flow.session.skipped_group.contains(&true),
+                output.file_logging() && (flow.session.skipped_group.contains(&true) ||
+                    replay.inline && flow.session.reversed_detection && flow.packets[1] == 1),
             replay.firewall_headers || rules.http_raw_headers());
         state.inspect_request = rules.tcp_group(flow.ports[1], false);
         state.inspect_response = rules.tcp_group(flow.ports[1], true);

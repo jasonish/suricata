@@ -9653,3 +9653,32 @@ file hashes enabled. Retain the corresponding stream descriptors and file
 data for logging. This can increase retention, especially with unlimited
 stream and file limits. The packet view still includes data on a SYN.
 Only negotiated Fast Open data enters reassembly at that point.
+
+### TCP pickup direction and rejection at close · 2026-12-30
+
+Use engine/check_midstream_delivery.py for pickup at SYN/ACK, the first
+request and the first response. Include split file starts, default and
+disabled raw inspection, both EVE logger orders and both inspection modes.
+The SYN/ACK supplies an inferred server window before the final ACK.
+Shrink it on that ACK even if the new right edge precedes the old one.
+An inline file opened before group selection retains default hashes.
+This can retain response data longer on server-first midstream sessions,
+subject to the configured limits. CLOSE_WAIT invalid ACK and ACK outside
+the window still admit TCP header and stream-event rules, but simulated
+IPS drops the packet and skips HTTP protocol alerts.
+
+v4013 through v4015 had 110 regressions in EVE order. The queue assigned
+the response packet by top-level direction alone. Frames store it in a
+nested field and packet metadata uses the delivery direction. v4016
+restored all 110 without editing old expectations. target/rg23check4016.log
+shows 4,053 retained and 388 gains over v4006, including the 394 additions
+from three C runs each. Cargo tests and strict Clippy passed. See also
+target/ev4016-*.log for 622 packet-logging, 3,266 transaction-logging
+and 588 stream comparisons. The earlier staged pass of 45 midstream SV
+tests and 604 stream, decoder and HTTP cases is in target/sv4013-*.log.
+
+Separate mixed HTTP logger probes combine packet variables, frame logs
+and both timeout directions. Across 288 variants, v4006 matched 24,
+v4016 matched 75 with no lost matches. The 213 open results include
+missing packet metadata and early stream diagnostics. See
+target/mix524006.jsonl and target/mix524016.jsonl.

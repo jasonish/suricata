@@ -250,6 +250,13 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · TCP pickup direction and rejection at close
+
+v4016 matches all 4,441 fixed cases. All 4,047 old expectations
+are intact. The 394 new cases gained 388 over v4006. Preserve midstream
+window ownership, response-first file hashing, CLOSE_WAIT stream error
+verdicts and per-packet EVE logger order. See engine/ACCEPTANCE.md.
+
 ### 2026-12-30 · TCP pass, simultaneous open and file hashes
 
 v4006 passes 4,047 fixed cases, including 240 new pass cases with 100

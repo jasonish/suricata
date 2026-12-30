@@ -608,7 +608,7 @@ impl Flow {
     // Before detection gets its first delivery, a wire signature still
     // sees the original tuple, including the initial packet direction.
     pub(crate) fn pending_orientation(&self, packet: &Packet) -> bool {
-        self.session.reversed_detection && self.packets == [0, 1] &&
+        self.session.reversed_detection && self.packets[0] == 0 &&
             self.detection.name().is_none() && !packet.payload.is_empty()
     }
 
@@ -1753,6 +1753,7 @@ impl Table {
                     flow.session.events.contains(StreamEvents::PKT_INVALID_ACK) &&
                         (flags & 4 == 0 || flow.session.events.contains(StreamEvents::RST_INVALID_ACK)) ||
                     flow.session.events.contains(StreamEvents::CLOSEWAIT_FIN_OUT_OF_WINDOW) ||
+                    flow.session.events.contains(StreamEvents::CLOSEWAIT_ACK_OUT_OF_WINDOW) ||
                     (matches!(flow.tcp_state, "established" | "syn_recv") &&
                         flow.session.events.contains(StreamEvents::FIN_OUT_OF_WINDOW) &&
                         !flow.session.asynchronous);
@@ -2317,6 +2318,8 @@ mod tests {
         let mut packet = flow.endpoint_packet(true);
         assert!(!flow.pending_orientation(&packet));
         packet.payload = b"reply";
+        assert!(flow.pending_orientation(&packet));
+        flow.packets[1] += 1;
         assert!(flow.pending_orientation(&packet));
         flow.packets[0] = 1;
         assert!(!flow.pending_orientation(&packet));

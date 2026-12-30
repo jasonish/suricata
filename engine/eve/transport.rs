@@ -192,7 +192,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 !self.delivery.as_ref().is_some_and(|queue| queue.pending()) {
             self.out.write_all(&self.record)?;
         } else {
-            self.deliver_alert(None, Some((rule.gid, rule.sid)))?;
+            self.deliver_alert(None, Some((rule.gid, rule.sid)), false)?;
         }
         Ok(true)
     }

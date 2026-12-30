@@ -679,7 +679,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         // DetectPostInspectFileFlagsUpdate normally disables unused
         // hashes after the first packet in each direction. A flow pass
         // can prevent the peer group from ever being selected.
-        let defaults = flow.session.skipped_group[usize::from(reverse)];
+        let defaults = item.default_file_hashes();
         if complete && (defaults || self.file_md5 || flow.file_hashes.md5) {
             if let Some(data) = prefix {
                 use md5::Digest;
@@ -918,7 +918,8 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             if let (Some(value), Some(field)) = (&verdict, hook.get_mut("verdict")) {
                 *field = value.clone();
             }
-            self.serialize(&mut hook, None)?;
+            let reply = PacketOrder::response(&hook);
+            self.serialize(&mut hook, None, reply)?;
         }
         self.pending_hooks.insert(id, pending);
         Ok(())
@@ -943,6 +944,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
     }
 
     fn write_ranked(&mut self, event: &mut Value, rank: Option<usize>) -> io::Result<()> {
+        self.write_positioned(event, rank, PacketOrder::response(event))
+    }
+
+    fn write_positioned(&mut self, event: &mut Value, rank: Option<usize>, reply: bool) -> io::Result<()> {
         if !self.pending_frames.is_empty() && event.get("frame").is_some() {
             if let Some(frames) = self.pending_frames.get_mut(&crate::output::thread_id()) {
                 if frames.len() < delivery::MAX_RECORDS {
@@ -972,7 +977,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 return Ok(())
             }
         }
-        self.serialize(event, rank)
+        self.serialize(event, rank, reply)
     }
 
     // All alerts on a packet share the final verdict. The signature's
@@ -1338,9 +1343,9 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         Ok(())
     }
 
-    fn deliver_alert(&mut self, rank: Option<usize>, signature: Option<(u32, u32)>) -> io::Result<()> {
+    fn deliver_alert(&mut self, rank: Option<usize>, signature: Option<(u32, u32)>, reply: bool) -> io::Result<()> {
         if let Some(queue) = &mut self.delivery {
-            let index = self.packet_order.as_ref().map_or(0, |s| s.alert);
+            let index = self.packet_order.as_ref().map_or(0, |s| s.position(reply, s.alert));
             queue.packet_record(&mut self.out, index, rank.unwrap_or_default(), signature, &mut self.record)?;
         } else {
             self.out.write_all(&self.record)?;
@@ -1349,7 +1354,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         Ok(())
     }
 
-    fn serialize(&mut self, event: &mut Value, rank: Option<usize>) -> io::Result<()> {
+    fn serialize(&mut self, event: &mut Value, rank: Option<usize>, reply: bool) -> io::Result<()> {
         // At EOF the single packet thread also handles final synthetic
         // packets. Use the capture cursor after the logger has identified
         // the source, so a protocol switch cannot inherit it.
@@ -1417,13 +1422,13 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
             }
             let alert = &event["alert"];
             let id = alert["gid"].as_u64().zip(alert["signature_id"].as_u64());
-            return self.deliver_alert(rank, id.map(|(gid, sid)| (gid as u32, sid as u32)))
+            return self.deliver_alert(rank, id.map(|(gid, sid)| (gid as u32, sid as u32)), reply)
         }
         // JsonAlertLogger emits a tagged packet after the last alert,
         // at the same position in the configured list of packet loggers.
-        if event["event_type"] == "packet" { return self.deliver_alert(Some(usize::MAX), None) }
+        if event["event_type"] == "packet" { return self.deliver_alert(Some(usize::MAX), None, reply) }
         if let Some(queue) = &mut self.delivery {
-            if let Some(index) = self.packet_order.as_ref().and_then(|s| s.logger(event)) {
+            if let Some(index) = self.packet_order.as_ref().and_then(|s| s.logger(event, reply)) {
                 queue.packet(&mut self.out, index, rank.unwrap_or_default(), &mut self.record)?;
             } else if event["event_type"] == "drop" && queue.pending() {
                 // Ranked transaction alerts may still be queued when the
@@ -1662,6 +1667,7 @@ type Settings = std::collections::BTreeMap<String, String>;
 // Stream traces, alerts and packet anomalies originate in different
 // processing phases. Their EVE loggers still run in configuration order.
 struct PacketOrder {
+    width: usize,
     stream: usize,
     alert: usize,
     anomaly: usize,
@@ -1677,11 +1683,27 @@ impl PacketOrder {
         // A single packet logger needs no cross-logger ordering.
         if order.iter().filter(|&&index| index != usize::MAX).count() < 2 { return None }
         let [stream, alert, anomaly, drop, frame, metadata] = order;
-        Some(Self { stream, alert, anomaly, drop, frame, metadata })
+        let width = order.into_iter().filter(|&i| i != usize::MAX).max()? + 1;
+        Some(Self { width, stream, alert, anomaly, drop, frame, metadata })
     }
 
-    fn logger(&self, event: &Value) -> Option<usize> {
-        match event["event_type"].as_str()? {
+    fn response(event: &Value) -> bool {
+        // Determine the packet before the output hooks edit the
+        // record. Standalone frames carry their direction inside it.
+        event["pkt_src"] == "stream (flow timeout)" &&
+            (event["direction"] == "to_client" || event["frame"]["direction"] == "toclient")
+    }
+
+    fn position(&self, reply: bool, index: usize) -> usize {
+        // Both timeout packets share the worker queue. Finish all
+        // request loggers before running the response packet loggers.
+        if reply {
+            index.saturating_add(self.width)
+        } else { index }
+    }
+
+    fn logger(&self, event: &Value, reply: bool) -> Option<usize> {
+        let index = match event["event_type"].as_str()? {
             "stream_tcp" => Some(self.stream),
             "drop" => Some(self.drop),
             "alert" => Some(self.alert),
@@ -1689,7 +1711,8 @@ impl PacketOrder {
             "metadata" => Some(self.metadata),
             "anomaly" if event.get("tx_id").is_none() => Some(self.anomaly),
             _ => None,
-        }
+        }?;
+        Some(self.position(reply, index))
     }
 }
 
@@ -2052,7 +2075,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             flow.reverse_tuple(&mut event, self.compress_ipv6);
         }
         self.community(&mut event, flow);
-        event["direction"] = json!(if trace.reverse { "to_client" } else { "to_server" });
+        let reverse = trace.reverse && !trace.packet.is_some_and(|p| flow.pending_orientation(p));
+        event["direction"] = json!(if reverse { "to_client" } else { "to_server" });
         event["stream_tcp"] = stream::record(trace);
         self.write_event(&mut event)
     }
@@ -2797,7 +2821,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         self.community(&mut event, flow);
         event["metadata"]["pktvars"] = json!(vars.iter().map(|(name, value)|
             json!({(name):String::from_utf8_lossy(value)})).collect::<Vec<_>>());
-        self.write_event(&mut event)
+        // Packet metadata has no direction field in the EVE schema.
+        let reply = reverse && event["pkt_src"] == "stream (flow timeout)";
+        self.write_positioned(&mut event, None, reply)
     }
 
     fn raw(&mut self, flow: &Flow, rule: &crate::rules::Rule, reverse: bool, trigger: Option<crate::stream::Trigger<'_>>, context: Option<&serde_json::Value>) -> io::Result<()> {

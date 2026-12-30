@@ -121,9 +121,14 @@ impl StreamEvents {
         let mask = Self::PKT_INVALID_TIMESTAMP.0 | Self::RST_BUT_NO_SESSION.0 |
             Self::FIN_INVALID_ACK.0 | Self::FIN_OUT_OF_WINDOW.0 |
             Self::CLOSEWAIT_FIN_OUT_OF_WINDOW.0 | Self::CLOSEWAIT_PKT_BEFORE_LAST_ACK.0 |
+            Self::CLOSEWAIT_INVALID_ACK.0 | Self::CLOSEWAIT_ACK_OUT_OF_WINDOW.0 |
             Self::LASTACK_ACK_WRONG_SEQ.0 |
             Self::THREE_WRONG_SEQ_WRONG_ACK.0 | Self::THREE_ASYNC_WRONG_SEQ.0;
         self.rejected_handshake() || self.0 & mask != 0
+    }
+
+    pub(crate) fn rejected_close_wait(self) -> bool {
+        self.contains(Self::CLOSEWAIT_INVALID_ACK) || self.contains(Self::CLOSEWAIT_ACK_OUT_OF_WINDOW)
     }
 
     // A duplicate handshake on an established tuple keeps the
@@ -140,8 +145,9 @@ impl StreamEvents {
         // A rule tests an event bit once, but packet diagnostics and
         // counters retain repeated reports up to PACKET_ENGINE_EVENT_MAX.
         // ACK validation reports the packet error before the more
-        // specific FIN error. The bitset retains each event only once.
-        let early_ack = self.contains(Self::FIN_INVALID_ACK) && self.contains(Self::PKT_INVALID_ACK);
+        // specific FIN or CLOSE_WAIT error. The bitset retains each event only once.
+        let early_ack = (self.contains(Self::FIN_INVALID_ACK) || self.contains(Self::CLOSEWAIT_INVALID_ACK)) &&
+            self.contains(Self::PKT_INVALID_ACK);
         let rest = if early_ack { Self(self.0 & !Self::PKT_INVALID_ACK.0) } else { self };
         early_ack.then_some("stream.pkt_invalid_ack").into_iter().chain(rest.names()).flat_map(move |name| {
             let count = if name == "stream.reassembly_overlap_different_data" { overlaps.max(1) } else { 1 };
@@ -892,6 +898,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn close_wait_errors_keep_packet_ack_first() {
+        let mut events = StreamEvents::CLOSEWAIT_INVALID_ACK;
+        events.insert(StreamEvents::PKT_INVALID_ACK);
+        assert!(events.stream_error());
+        assert_eq!(events.packet_names(0).collect::<Vec<_>>(),
+            ["stream.pkt_invalid_ack", "stream.closewait_invalid_ack"]);
+        assert!(StreamEvents::CLOSEWAIT_ACK_OUT_OF_WINDOW.stream_error());
+        assert!(!StreamEvents::PKT_INVALID_ACK.stream_error());
+    }
 
     #[test]
     fn rejected_handshakes_are_inline_stream_errors() {
