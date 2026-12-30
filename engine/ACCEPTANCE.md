@@ -9635,3 +9635,21 @@ suite passed 5,338 tests and Clippy passed with warnings denied. The
 five selected SV runs passed 693 checks including 123 NFS and 49 SMB
 tests. See target/sv4001-*.log. The complete paired comparison at
 8bda075c2f also passed in target/paired3952.log.
+
+### TCP pass, simultaneous open and file hashes · 2026-12-30
+
+The 240 cases in engine/check_pass_stream.py use three C runs each.
+They compare stream diagnostics, shutdown work and HTTP files for both
+inspection modes, including forced hashes and raw reassembly settings.
+All 3,807 older expectations stayed unchanged. The v4001 comparison
+matched 3,947 cases and v4006 matched all 4,047. See target/rg23check4006.log.
+The focused stream, decoder, HTTP file, gap and frame SV groups passed
+604 tests. Application shutdown, 588 stream logger pairs and 408 pickup
+pairs passed in target/ps4006-*.log. The staged build passed Cargo tests
+and Clippy.
+
+A pass before rule group selection can leave raw inspection pending and
+file hashes enabled. Retain the corresponding stream descriptors and file
+data for logging. This can increase retention, especially with unlimited
+stream and file limits. The packet view still includes data on a SYN.
+Only negotiated Fast Open data enters reassembly at that point.

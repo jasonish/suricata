@@ -122,6 +122,11 @@ fn side(t: Trace, dir: usize) -> Value {
             eof && flow.tls.is_some() && flow.session.received_reset(dir) && flow.session.reset_pending[dir]
     };
     let triggered = if bypassed { !active || !inspected }
+        else if flow.session.skipped_group.contains(&true) && flow.http.is_some() {
+            // Stream delivery continues after the pass, but no later
+            // detection pass consumes the parser's flush requests.
+            triggered || flow.session.raw_requested[dir]
+        }
         else { triggered || trace.is_some_and(|s| s.trigger && (s.depth_seen || raw.is_none())) };
     if triggered { flags.push("trigger_raw"); }
     if flow.timestamps[dir].is_some() && (dir == 0 || flow.session.simultaneous) { flags.push("timestamp"); }
@@ -171,7 +176,7 @@ fn side(t: Trace, dir: usize) -> Value {
     let masked_eof = eof && encrypted && passive_tls && flow.session.received_reset(dir) &&
         flow.session.reset_pending[dir] && !stopped && raw.is_some();
     if flow.session.raw_disabled_at_start || masked || masked_eof || bypassed && inspected ||
-            !active && (flow.session.disable_raw || flow.raw.is_none()) &&
+            !active && !flow.session.skipped_group[dir] && (flow.session.disable_raw || flow.raw.is_none()) &&
                 (current.initialized() || flow.session.received_reset(1 - dir)) {
         flags.push("disable_raw");
     }
@@ -230,7 +235,8 @@ fn side(t: Trace, dir: usize) -> Value {
     let framed = retained.is_some() && (flow.http.as_ref().is_some_and(|s| s.framing()) ||
         flow.tls.as_ref().is_some_and(|s| s.framing() || flow.app_error.is_some()));
     let (base, edge, storage) = if stopped { Default::default() }
-        else { trace.filter(|_| !framed && (!http_switch || release.is_none())).and_then(|s| s.snapshot())
+        else { trace.filter(|_| !framed && !flow.session.skipped_group[dir] &&
+                (!http_switch || release.is_none())).and_then(|s| s.snapshot())
             .unwrap_or((base, edge, storage)) };
 
     let next = if dir == 0 && flow.session.ignored_syn_data && flow.tcp_state == "syn_recv" {

@@ -676,7 +676,11 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 self.identify(&mut info, data);
             }
         }
-        if complete && (self.file_md5 || flow.file_hashes.md5) {
+        // DetectPostInspectFileFlagsUpdate normally disables unused
+        // hashes after the first packet in each direction. A flow pass
+        // can prevent the peer group from ever being selected.
+        let defaults = flow.session.skipped_group[usize::from(reverse)];
+        if complete && (defaults || self.file_md5 || flow.file_hashes.md5) {
             if let Some(data) = prefix {
                 use md5::Digest;
                 info["md5"] = json!(hex::encode(md5::Md5::digest(data)));
@@ -684,7 +688,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 info["md5"] = json!(hex::encode(digest));
             }
         }
-        if complete && (self.file_sha1 || flow.file_hashes.sha1) {
+        if complete && (defaults || self.file_sha1 || flow.file_hashes.sha1) {
             if let Some(data) = prefix {
                 use sha1::Digest;
                 info["sha1"] = json!(hex::encode(sha1::Sha1::digest(data)));
@@ -695,7 +699,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         // At TCP depth the logger can observe a still-open file.
         // Closing at the HTTP body limit has already finalized SHA256.
         let at_depth = flow.streams[usize::from(reverse)].as_ref().is_some_and(|s| s.at_depth());
-        let hash = self.file_sha256 || flow.file_hashes.sha256 ||
+        let hash = defaults || self.file_sha256 || flow.file_hashes.sha256 ||
             self.file_store && (complete || !at_depth || self.storing);
         if (complete || truncated) && hash {
             if let Some(data) = prefix {

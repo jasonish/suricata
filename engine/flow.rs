@@ -299,7 +299,9 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     if flow.raw.as_ref().is_some_and(|raw| raw.awaiting_edge(flow, dir)) { return true }
     // A one-sided pickup initializes both sequence spaces. The unseen
     // side has not run a packet to disable its raw inspection group.
-    if flow.packets[dir] == 0 && !flow.session.raw_disabled_at_start &&
+    // A pass before the peer's first packet skips rule-group
+    // selection. Its raw cursor stays at the initial position.
+    if (flow.packets[dir] == 0 || flow.session.skipped_group[dir]) && !flow.session.raw_disabled_at_start &&
             flow.progress[dir].isn().is_some_and(|isn| isn != u32::MAX) { return true }
     if flow.tcp_state == "syn_sent" && !flow.session.asynchronous {
         // A Fast Open SYN may fail allocation before the first
@@ -565,7 +567,7 @@ impl Flow {
         self.session.stopped.swap(0, 1);
         self.session.probes.swap(0, 1);
         self.session.raw_requested.swap(0, 1);
-        self.session.raw_uninspected.swap(0, 1);
+        self.session.skipped_group.swap(0, 1);
         self.flags.swap(0, 1);
         self.timestamps.swap(0, 1);
         self.streams.swap(0, 1);
@@ -716,6 +718,18 @@ impl Flow {
     pub(crate) fn window_established(&self) -> bool {
         self.tcp_state == "established" && self.session.previous != Some("syn_recv") &&
             self.packet_established()
+    }
+
+    pub(crate) fn update_window(&mut self, reverse: bool, packet: &Packet, established: bool,
+                                base: Option<u32>, memory: &crate::memory::Pool) -> Option<&'static str> {
+        // During a simultaneous open the second SYN updates the same
+        // receive window as the first. Only a SYN/ACK can establish
+        // the opposing window.
+        let dir = if self.tcp_state == "syn_sent" && self.session.simultaneous {
+            if packet.header[13] & 2 == 0 { return None }
+            0
+        } else { usize::from(reverse) };
+        crate::stream_size::window_event(&mut self.progress, dir, packet, established, base, memory)
     }
 
     fn flow_state(&self) -> FlowState {
@@ -1672,9 +1686,13 @@ impl Table {
                 flow.session = session;
                 flow.packet_setup = matches!(flow.tcp_state, "none" | "syn_sent" | "syn_recv");
                 let rejected_syn = flow.session.events.rejected_handshake();
+                // A SYN consumes one sequence number. Only a Fast
+                // Open request also delivers its payload to the stream.
+                let syn_without_data = flags & 0x12 == 2 && (reverse || !flow.session.fast_open);
+                let len = if syn_without_data { 0 } else { p.payload.len() as u32 };
                 if flags & 0x12 == 2 && !reverse && !rejected_syn {
                     flow.client_seq = Some(u32::from_be_bytes(p.header[4..8].try_into().unwrap())
-                        .wrapping_add(1).wrapping_add(p.payload.len() as u32));
+                        .wrapping_add(1).wrapping_add(len));
                 }
                 flow.flags[dir] |= flags;
                 flow.invalid_fin = (flags & 0x17 == 1 && !flow.session.held_handshake &&
@@ -1792,7 +1810,9 @@ impl Table {
                                 flow.progress[0].observe_edge(ack);
                             }
                         }
-                        flow.progress[dir].observe(seq, flags & 2 != 0, p.payload.len() as u32);
+                        if flow.tcp_state != "syn_sent" || flags & 2 != 0 || flow.session.asynchronous {
+                            flow.progress[dir].observe(seq, flags & 2 != 0, len);
+                        }
                         if p.payload.is_empty() && flags & 0x17 == 0x10 && flow.tcp_state == "established" {
                             // A pure ACK can establish a later wire edge
                             // without filling holes in the parser input.
@@ -2465,7 +2485,7 @@ mod tests {
             }
             let (flow, _) = flows.track(&p, DateTime::UNIX_EPOCH, 1, 54).unwrap().unwrap();
             if flow.session.events == StreamEvents::default() {
-                crate::stream_size::window_event(&mut flow.progress, usize::from(reverse), &p, false, None, &crate::memory::Pool::new(0));
+                flow.update_window(reverse, &p, false, None, &crate::memory::Pool::new(0));
             }
             (flow.tcp_state, flow.session.events, flow.progress[1].next_seq())
         };

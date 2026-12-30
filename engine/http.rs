@@ -2210,7 +2210,8 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         }
         flow.file_hashes = rules.http_hashes();
         let mut state = State::new(flow, replay,
-            output.storing() || flow.file_magic.iter().any(Option::is_some) || flow.file_hashes.any(),
+            output.storing() || flow.file_magic.iter().any(Option::is_some) || flow.file_hashes.any() ||
+                output.file_logging() && flow.session.skipped_group.contains(&true),
             replay.firewall_headers || rules.http_raw_headers());
         state.inspect_request = rules.tcp_group(flow.ports[1], false);
         state.inspect_response = rules.tcp_group(flow.ports[1], true);

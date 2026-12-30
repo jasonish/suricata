@@ -1080,11 +1080,11 @@ fn handle_parser_failure(flow: &mut Flow, packet: &Packet, reverse: bool, inner:
     match decide(flow, policy, counts.ips) {
         Decision::Inspect => Ok(None),
         Decision::Skip => {
-            trace_drop(output, flow, packet, wire.number, reverse, events, None)?;
+            trace_wire(output, flow, packet, wire.number, reverse, events, None)?;
             Ok(Some(false))
         }
         Decision::Block(reject) => {
-            trace_drop(output, flow, packet, wire.number, reverse, events, Some("applayer error"))?;
+            trace_wire(output, flow, packet, wire.number, reverse, events, Some("applayer error"))?;
             counts.app_error_drops += 1;
             counts.app_error_rejects += u64::from(reject.is_some());
             output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject,
@@ -1146,9 +1146,28 @@ impl ReplayClock {
     }
 }
 
-/// A shutdown flush is injected only when a worker still owns flows
-/// requiring a final round of stream or application inspection.
-fn trace_drop(output: &mut impl Sink, flow: &Flow, packet: &Packet, number: u64,
+// A pass skips later detection. Logging still observes every TCP
+// state transition and the same pre-prune windows as inspected traffic.
+fn trace_packet(flow: &mut Flow, packet: &Packet, number: u64, reverse: bool,
+                transport: Option<&Replay>, (events, reason): (crate::rules::StreamEvents, Option<&str>),
+                output: &mut impl Sink) -> io::Result<()> {
+    if packet.proto != Protocol::Tcp || !output.tcp_trace_enabled() { return Ok(()) }
+    let dir = usize::from(reverse);
+    if let Some(replay) = transport.filter(|r| !r.firewall) {
+        if flow.http.is_some() && flow.session.disable_raw {
+            crate::stream::trace::observe_http(flow, dir, packet);
+        } else if replay.inline && flow.session.disable_raw {
+            crate::stream::trace::observe_tls(flow, dir, packet);
+        } else if !flow.session.disable_raw && flow.tls.is_some() {
+            crate::stream::trace::tls_notifications(flow, dir, packet);
+        }
+    }
+    trace_wire(output, flow, packet, number, reverse, events, reason)?;
+    if !flow.rejected_reset(packet) { crate::stream::trace::prune(flow, dir); }
+    Ok(())
+}
+
+fn trace_wire(output: &mut impl Sink, flow: &Flow, packet: &Packet, number: u64,
               reverse: bool, events: crate::rules::StreamEvents, reason: Option<&str>) -> io::Result<()> {
     if packet.proto == Protocol::Tcp && output.tcp_trace_enabled() {
         output.tcp_trace(crate::stream_events::Trace {
@@ -1159,6 +1178,8 @@ fn trace_drop(output: &mut impl Sink, flow: &Flow, packet: &Packet, number: u64,
     Ok(())
 }
 
+/// A shutdown flush is injected only when a worker still owns flows
+/// requiring a final round of stream or application inspection.
 fn trace_timeout(flow: &mut Flow, dir: usize, after_first: bool, output: &mut impl Sink) -> io::Result<()> {
     if let Some(trace) = flow.session.trace_log.as_mut() {
         if !trace[dir].depth_seen && (dir == 1 || !trace[1].failed_eof || trace[0].failed_eof) {
@@ -1801,7 +1822,7 @@ fn flow_drop(output: &mut impl Sink, flow: &mut Flow, packet: &Packet, reverse: 
     output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
         time: wire.time, number: counts.packets, packet, tracked: Some((flow, reverse)),
         rule: None, first, tx: None, reason })?;
-    trace_drop(output, flow, packet, counts.packets, reverse, events, reason)
+    trace_wire(output, flow, packet, counts.packets, reverse, events, reason)
 }
 
 // A filter can finish inspection before the regular alert queue is
@@ -3062,7 +3083,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if decision.alerts() { counts.firewall.stream_alert = Some(wire.number); }
                     if decision.apply(flow, &packet, *reverse, &mut counts, output)? {
                         blocked_frame = true;
-                        trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
+                        trace_wire(output, flow, &packet, counts.packets, *reverse, stream_events,
                             flow.firewall.hook_drop_reason)?;
                         finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         continue
@@ -3148,7 +3169,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject,
                             time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
                             rule: None, first: true, tx: None, reason: Some(reason) })?;
-                        trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events, Some(reason))?;
+                        trace_wire(output, flow, &packet, counts.packets, *reverse, stream_events, Some(reason))?;
                         continue
                     }
                     if !matches!(decision, Decision::Inspect) { continue }
@@ -3199,7 +3220,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         !std::mem::replace(&mut flow.drop_logged[usize::from(*reverse)], true);
                     output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject, time, number: counts.packets, packet: &packet,
                         tracked: Some((flow, *reverse)), rule: None, first, tx: None, reason: Some(reason) })?;
-                    trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events, Some(reason))?;
+                    trace_wire(output, flow, &packet, counts.packets, *reverse, stream_events, Some(reason))?;
                     continue;
                 }
                 if flow.midstream == Some(Midstream::Bypass) {
@@ -3249,7 +3270,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None, time, number: counts.packets, packet: &packet,
                             tracked: Some((flow, *reverse)), rule: None, first: false, tx: None,
                             reason: Some("exception policy flow drop") })?;
-                        trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
+                        trace_wire(output, flow, &packet, counts.packets, *reverse, stream_events,
                             Some("exception policy flow drop"))?;
                         continue;
                     }
@@ -3278,18 +3299,18 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             time, number: counts.packets, packet: &packet, tracked: Some((flow, *reverse)),
                             rule: None, first: false, tx: None, reason: Some("stream urgent") })?;
                     }
-                    trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events, Some("stream urgent"))?;
+                    trace_wire(output, flow, &packet, counts.packets, *reverse, stream_events, Some("stream urgent"))?;
                     continue;
                 }
                 // A pass suppresses detection for later packets. Continue
                 // through the same stream and application path so parsers
                 // can log transactions and release their bounded state.
                 let passed = flow.action == Some(Action::Pass) || flow.passive_drop;
-                if passed && flow.first_in_direction && packet.proto == Protocol::Tcp &&
-                        replay.raw_enabled && replay.detection_enabled {
+                if passed && flow.first_in_direction && packet.proto == Protocol::Tcp && replay.detection_enabled {
                     // A pass on the first SYN prevents selection of the
-                    // peer's initial rule group, leaving raw progress at zero.
-                    flow.session.raw_uninspected[usize::from(*reverse)] = true;
+                    // peer's initial rule group, leaving both its raw
+                    // inspection and file flags at their initial values.
+                    flow.session.skipped_group[usize::from(*reverse)] = true;
                 }
                 let groups = selected;
                 let selected = if passed { crate::rules::Selection::from(&[][..]) } else { selected };
@@ -3333,8 +3354,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::stream_size::async_ack(&mut flow.progress, &packet);
                     } else if closing {
                         flow.progress[usize::from(*reverse)].final_ack(&packet);
-                    } else if let Some(event) = crate::stream_size::window_event(&mut flow.progress,
-                            usize::from(*reverse), &packet, established, base, &stream_memory) {
+                    } else if let Some(event) = flow.update_window(*reverse, &packet, established, base, &stream_memory) {
                         // A segment outside the advertised window can
                         // still match packet rules but cannot enter the
                         // stream or advance an application transaction.
@@ -3468,7 +3488,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             alerts.emit_app_logs(flow, rules, output, &mut counts)?;
                         }
                         if denied {
-                            trace_drop(output, flow, &packet, counts.packets, *reverse, stream_events,
+                            trace_wire(output, flow, &packet, counts.packets, *reverse, stream_events,
                                 flow.firewall.hook_drop_reason)?;
                         }
                         // IP-only side effects survive packet filtering even
@@ -3609,7 +3629,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 let insert_failed = tracking && !last_byte && !budget.track_segment(flow, sender,
                     &packet, limit, different, &mut counts);
                 if insert_failed { flow.progress[sender].discarded(); }
-                let packet = if insert_failed || last_byte || compressed || ssh_bypass || tls_bypass {
+                let before_open = tracking && flow.tcp_state == "syn_sent" &&
+                    (*reverse || !flow.session.fast_open || packet.header[13] & 2 == 0);
+                let packet = if before_open || insert_failed || last_byte || compressed || ssh_bypass || tls_bypass {
                     Packet { payload: &[], ..received }
                 } else { received };
                 if headers && tracking && !alerted_before && !inner && !packet.payload.is_empty() {
@@ -4408,6 +4430,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if replay.firewall && flow.http2.is_some() {
                         crate::http2::after_firewall(flow, selected, &mut counts, output)?;
                     }
+                    trace_packet(flow, &packet, counts.packets, *reverse, valid_transport.then_some(&replay),
+                        (stream_events, None), output)?;
                     alerts.emit_app_logs(flow, rules, output, &mut counts)?;
                     if valid_transport { prune_packet(flow, &packet, *reverse, stream_events, &replay); }
                     continue;
@@ -4446,7 +4470,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         }
                         log_protocol_events(flow, &packet, *reverse, &replay, counts.packets, ignore_app_errors, output)?;
                         alerts.emit_app_logs(flow, rules, output, &mut counts)?;
-                        trace_drop(output, flow, &captured, counts.packets, *reverse, stream_events,
+                        trace_wire(output, flow, &captured, counts.packets, *reverse, stream_events,
                             flow.firewall.hook_drop_reason)?;
                         finish_filtered_alerts(output, &original, wire, flow, *reverse)?;
                         if valid_transport && !stream_drop {
@@ -4980,27 +5004,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 for name in deferred_events.names() {
                     output.wire_anomaly(flow, wire, *reverse, "stream", name)?;
                 }
-                if packet.proto == Protocol::Tcp && output.tcp_trace_enabled() {
-                    if !replay.firewall && valid_transport {
-                        let dir = usize::from(*reverse);
-                        if flow.http.is_some() && flow.session.disable_raw {
-                            crate::stream::trace::observe_http(flow, dir, &packet);
-                        } else if replay.inline && flow.session.disable_raw {
-                            crate::stream::trace::observe_tls(flow, dir, &packet);
-                        } else if !flow.session.disable_raw && flow.tls.is_some() {
-                            crate::stream::trace::tls_notifications(flow, dir, &packet);
-                        }
-                    }
-                    output.tcp_trace(crate::stream_events::Trace {
-                        flush_time: None, after_first: false,
-                        flow, packet: Some(&packet), number: Some(counts.packets), reverse: *reverse,
-                        events: stream_events,
-                        reason,
-                    })?;
-                    if !flow.rejected_reset(&packet) {
-                        crate::stream::trace::prune(flow, usize::from(*reverse));
-                    }
-                }
+                trace_packet(flow, &packet, counts.packets, *reverse, valid_transport.then_some(&replay),
+                    (stream_events, reason), output)?;
                 log_protocol_events(flow, &packet, *reverse, &replay, counts.packets, ignore_app_errors, output)?;
                 // DNS and datagram events have already been delivered. The
                 // remaining deferred loggers all belong to TCP streams.

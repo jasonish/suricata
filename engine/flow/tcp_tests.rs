@@ -29,7 +29,7 @@ impl Conversation {
                 !flow.session.events.rejected_handshake() {
             let established = flow.window_established();
             let base = crate::stream::ack_base(flow, usize::from(!reverse), false);
-            crate::stream_size::window_event(&mut flow.progress, usize::from(reverse), &p, established, base, &memory);
+            flow.update_window(reverse, &p, established, base, &memory);
         }
         flow
     }
@@ -728,6 +728,22 @@ fn tcp_13() {
     assert_eq!(flow.progress[1].last_ack(), Some(9));
     assert_eq!(flow.tcp_state, "established");
     assert!(!flow.session.asymmetric);
+}
+
+#[test]
+fn simultaneous_syns_without_fast_open_do_not_advance_payload() {
+    let mut conn = Conversation::new(&[]);
+    let flow = conn.data(0, 10, 0, 2, b"hello");
+    assert_eq!(flow.client_seq, Some(11));
+    assert_eq!(flow.progress[0].wire_next(), Some(11));
+    let flow = conn.data(1, 20, 0, 2, b"world");
+    assert!(flow.session.simultaneous);
+    assert_eq!(flow.progress[1].wire_next(), Some(21));
+    assert_eq!(flow.progress[1].window().0, 0);
+    let flow = conn.data(0, 11, 21, 24, b"before handshake");
+    assert_eq!(flow.tcp_state, "syn_sent");
+    assert_eq!(flow.progress[0].wire_next(), Some(11));
+    assert_eq!(flow.progress[0].last_ack(), None);
 }
 
 #[test]

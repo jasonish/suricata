@@ -1521,6 +1521,9 @@ impl Inspection {
     // all stored data available for inspection, still bounded by the
     // peer ACK, the inline chunk and any active file window.
     pub(crate) fn timeout_edge(&self, flow: &Flow, ack: u32) -> Option<u32> {
+        // The timeout packet of a passed flow still runs loggers,
+        // but detection cannot release the outstanding raw window.
+        if flow.action == Some(crate::rules::Action::Pass) && self.pending_at_retirement[0] { return None }
         let stream = &flow.progress[0];
         let base = stream.isn()?.wrapping_add(1);
         let depth = self.history(flow, 0);

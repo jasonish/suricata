@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · TCP pass, simultaneous open and file hashes
+
+v4006 passes 4,047 fixed cases, including 240 new pass cases with 100
+gains over v4001. Preserve raw and file flags for a peer direction whose
+rule group was skipped. Keep uninspected segments through logging under
+the configured stream limits. Ignore SYN data without Fast Open and keep
+the first window on simultaneous opens. See engine/ACCEPTANCE.md.
+
 ### 2026-12-30 · NFS file retirement and transaction limits
 
 - Keep completed transactions in the limit until cleanup. Logging a
