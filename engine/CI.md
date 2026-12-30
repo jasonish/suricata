@@ -157,6 +157,17 @@ rule descriptions and replay that set with -T. Startup checks cover
 omitted paths, /dev/null, empty files, disabled output, an unavailable
 profile destination and a rejected TCP window prefilter.
 
+check_analysis_events.py compares 473 shipped signatures, 340 registered
+event declarations, mixed DNS, TLS and HTTP rules, flow variables and
+optional template registration. Repeat the two sets of mixed declarations
+with -T in separate log directories. Retain ordered layout and
+every non-date line of both text reports. Parse the dates before skipping
+them. Compare the JSON values including every transformed group, and
+compare flowbits.json byte for byte. Check file presence independently
+for fast-pattern-only, warnings-only, an unwritable flowbits.json and a
+ruleset that uses integers alone. Run Lua registration scripts only for
+the two profiles that explicitly enable rule scripts.
+
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,

@@ -103,6 +103,14 @@ pub fn parse(text: &str, extended: bool) -> Result<Directive> {
 }
 
 impl Operation {
+    pub(crate) fn register(&self, names: &crate::rules::analysis::Names) {
+        use crate::rules::analysis::Kind;
+        names.register(match self.track {
+            Track::Src | Track::Dst => Kind::Host, Track::Pair => Kind::Pair,
+            Track::Unspecified => Kind::Unspecified,
+        }, &self.name);
+    }
+
     fn key(&self, src: IpAddr, dst: IpAddr) -> Option<Key> {
         Some(match self.track {
             Track::Src => Key::Ip(src),

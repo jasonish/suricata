@@ -250,6 +250,17 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Event, inspection and flowbit reports
+
+- Restore flowbits.json in rule analysis. Assign variable IDs at load
+  time, including captures and Lua registrations. Count uses in installed
+  rule order. Keep repeated references and zero-count names from replaced
+  revisions.
+- Share byte conditions across analysis and inspection. Preserve protocol,
+  direction, packet versus transaction event type, fast-pattern priority
+  and optional template registration. Compare 21 report sets, including
+  all 473 shipped signatures and 340 registered event declarations.
+
 ### 2026-12-29 · TLS transaction events and HTTP entropy output
 
 - Accept a TLS transaction event with a raw stream predicate. Match an

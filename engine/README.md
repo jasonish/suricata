@@ -328,6 +328,15 @@ limits retain interpreter behavior.
   patterns.json and both text reports, excluding only their date line.
   check_analysis_files.py also exercises the individual switches, combined
   and warnings-only modes, duplicates, replacements and skipped rules.
+  check_analysis_events.py compares the distribution, event registry,
+  variable names and Lua registrations. With rule analysis enabled,
+  flowbits.json lists registered flowbits in declaration order. IDs
+  include other variable types and replaced revisions. Counts and SID
+  arrays use installed rules in detection order, preserving repeated
+  uses. There is no such file for a ruleset without flowbits or for
+  fast-pattern analysis alone. The optional template configuration
+  registers template.buffer even with detection disabled, shifting
+  subsequent inspection list IDs and the start of transformed lists.
   check_rule_groups.py compares complete TCP, UDP and ICMP groups for
   ordinary replay, -T and --engine-analysis. Profiling follows rule
   ordering and is independent of engine-analysis.rules. When enabled,

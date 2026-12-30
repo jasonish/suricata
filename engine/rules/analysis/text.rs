@@ -17,7 +17,8 @@ impl Payload {
         for test in &rule.conditions {
             let Condition::Content(first) = test else { continue };
             for c in std::iter::once(first).chain(&first.following) {
-                if !matches!(c.buffer, Buffer::Payload) { continue }
+                if !matches!(c.buffer, Buffer::Payload) ||
+                        c.modifiers.as_ref().is_some_and(|m| m.operation.is_some()) { continue }
                 if c.pattern.is_some() || c.literal_pcre {
                     counts.regexes += 1;
                 } else {
@@ -117,7 +118,7 @@ pub(super) fn write(rule: &Rule, row: &Value, config: &Config, warnings_only: bo
     }
     if !to_server && !to_client {
         warnings.push("Rule has no direction indicator.\n");
-    } else if to_server && to_client && !matches!(proto.as_str(), "ip" | "ip4" | "ipv4" | "ip6" | "ipv6" | "icmp") {
+    } else if to_server && to_client && !matches!(proto.as_str(), "pkthdr" | "ip" | "ip4" | "ipv4" | "ip6" | "ipv6" | "icmp") {
         warnings.push("Rule is inspecting both the request and the response.\n");
     }
     if rule.filestore && !config.iter().any(|(k, v)| k.ends_with(".file-store.enabled") &&

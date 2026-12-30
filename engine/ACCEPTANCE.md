@@ -8970,3 +8970,30 @@ that runs after the event.
   (optimized with analysis changes) report 749 matches and 20 fixes
   against v3848, including the four host and pair fixes in b3ea4a7463.
   The earlier binary rejected all twelve combined TLS rule sets.
+
+### Event, inspection and flowbit reports · 2026-12-29
+
+Paired with 1699232e2e, the v3848 shipped-rules check differed on 224
+of 473 descriptions. v3867 matched all of them. The comparison also
+caught a missing flowbits.json and 109 misleading packet-header
+diagnostics in the text listing. Keep packet and transaction events
+distinct even when a protocol combines several events internally.
+
+- target/st3867-analysis_events.log covers 1,339 descriptions across 21
+  runs and 12 byte-identical flowbits.json files. Compare every text
+  line except its validated date, ordered JSON contents and every
+  occurrence of a group key. Include fast patterns alone, warnings,
+  unwritable supplemental output and a rule set without any bits.
+- Preserve both registration and inspection order. The optional template
+  node shifts later buffer IDs by one, including transformed lists and
+  disabled parser configurations. Test absent, disabled, detection-only
+  and enabled configurations.
+- The first event implementation regressed bug-2917. A later attempt
+  misclassified a DNS frame in rule-type-app-tx. Both were caught by
+  running the entire analysis group. Compare another 96 mixed
+  declarations through both -T and --engine-analysis.
+- target/st3867-* also includes 1,517 ordered records from the existing
+  analysis matrix, 71 rule group reports, 1,884 inspection declarations
+  and 27 Lua runtime replays. The 769 fixed cases passed, along with
+  the CLI and feature inventories, 5,323 Cargo tests and Clippy. See
+  target/rgstage3867.log, target/cli3867.log and target/inv3867.log.

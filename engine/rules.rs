@@ -563,8 +563,10 @@ pub struct Rule {
     pub action: Action,
     pub reject: Option<crate::verdict::Reject>,
     keyword_prefilter: Option<analysis::Keyword>,
-    tx_event_count: usize,
     smb_version: Option<u8>,
+    tx_event_count: usize,
+    tx_event_after_buffer: bool,
+    explicit_pkthdr: bool,
     smb_event: Option<crate::smb::events::Set>,
     pub mark: crate::verdict::Mark,
     replaces: bool,
@@ -846,7 +848,7 @@ impl Rule {
                 !body.ends_with('\\')) {
             return Err(content::invalid("detect-parse", r#"no terminating ";" found"#))
         }
-        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_plan: None, frame_filter, related, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, keyword_prefilter: None, smb_version: None, tx_event_count: 0, smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, packet_hook, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
+        let mut rule = Self { stream_plan: None, detection: catalog.detection.clone(), http_packet: false, tls_packet: false, packet_app: None, app_payload: false, payload: Default::default(), app_phase, h2_global, script: None, tags: Vec::new(), tenant: None, stream_events: StreamEvents::default(), filestore: false, store_scope: None, tls_store: false, magic_file: None, legacy_magic: false, rawbytes_pcre: false, fast_pattern_only: false, captures: None, source: analysis.then(|| line.to_string()), ftp_command: None, ftp_bounce: false, tls_frame: None, nfs_frame: None, ssh_frame: None, smtp_frame: None, smtp_base64: false, frame_rule: false, frame_plan: None, frame_filter, related, dns_frame: false, frame: None, header, action, reject, scope, suppress: Vec::new(), threshold: None, tx_set: Vec::new(), tx_required: Vec::new(), hosts: Vec::new(), host_table: None, keyword_prefilter: None, smb_version: None, tx_event_count: 0, tx_event_after_buffer: false, explicit_pkthdr: name == "pkthdr", smb_event: events.smb, mark: Default::default(), replaces: false, config_action, config: Default::default(), explicit_alert: false, noalert: config_action, bypass: false, packet_hook, rank: 0, gid: 1, priority: 3, sid: 0, rev: 0, message: String::new(), category: String::new(), vars: Default::default(), target: None, references: Vec::new(), metadata: BTreeMap::new(), conditions: Vec::new() };
         if flow_start { rule.conditions.push(Condition::FlowStart); }
         if let Some((_, reverse, _)) = phase { rule.conditions.push(Condition::Reverse(reverse)); }
         if rule.header.pkthdr && action == Action::Pass { rule.noalert = true; }
@@ -882,8 +884,13 @@ impl Rule {
             } else { option };
             let option = crate::keywords::canonical(option).unwrap_or(option);
             if events.tests.front().is_some_and(|(pos, _)| *pos == position) {
+                // SMB consolidates transaction events into a set. Preserve
+                // their number and registration order for analysis as well.
                 let (_, test) = events.tests.pop_front().unwrap();
                 if !matches!(test, Some(Condition::DetectionEvent(_))) {
+                    if rule.tx_event_count == 0 {
+                        rule.tx_event_after_buffer = !matches!(buffer, Buffer::Payload);
+                    }
                     rule.tx_event_count += 1;
                 }
                 if let Some(test) = test { rule.conditions.push(test); }
@@ -1570,7 +1577,8 @@ impl Rule {
                 "lua" => {
                     ensure!(rule.script.is_none() && packet_hook.is_none() && !pending && action != Action::Pass,
                         "unsupported lua rule placement");
-                    rule.script = Some(crate::lua::Script::detection(v, vars, dir, &mut catalog.sets, &byte_names)?);
+                    rule.script = Some(crate::lua::Script::detection(v, vars, dir, &mut catalog.sets,
+                        &byte_names, &catalog.names)?);
                 }
                 "luaxform" => {
                     ensure!(pending && matches!(buffer, Buffer::Http(_) | Buffer::Dns(_) | Buffer::Address(_)),
@@ -1601,8 +1609,6 @@ impl Rule {
                 "sctp.chunk_type" | "sctp.chunk_cnt" | "sctp.vtag" if proto == Some(Protocol::Sctp) =>
                     rule.conditions.push(Condition::Sctp(crate::sctp::Field::parse(name.trim(), v)?)),
                 "decode-event" | "engine-event" | "stream-event" => rule.add_event(name.trim(), v, catalog)?,
-                "isdataat" if analysis && v.parse::<u16>().is_ok() =>
-                    rule.conditions.push(Condition::AnalysisTest("isdataat")),
                 "requires" => ensure!(requires::available(v, vars, &catalog.keywords)?, "unmet rule requirements"),
                 "frame" if rule.header.tls || v.starts_with("tls.") => {
                     ensure!(rule.header.tls && proto == Some(Protocol::Tcp) && !pending &&
@@ -1733,6 +1739,7 @@ impl Rule {
                     if let Some(name) = capture {
                         ensure!(!name.is_empty() && name.len() <= 255 && pattern.captures_len() == 2,
                             "expected one named flow capture");
+                        catalog.names.register(analysis::Kind::FlowVar, name);
                     }
                     rule.conditions.push(Condition::HeaderPattern {
                         response: matches!(buffer, Buffer::Http(ResponseHeader)),
@@ -1783,6 +1790,7 @@ impl Rule {
                                 "expected literal header anchor");
                             captures.anchor = Some(anchor.bytes.clone());
                         }
+                        captures.register(&catalog.names);
                         rule.captures = Some(Box::new(captures));
                     }
                     let mut content = Content::new(field, Vec::new());
@@ -1984,8 +1992,12 @@ impl Rule {
                 "dsize" if rule.h2_global.is_some() =>
                     return Err(content::invalid("detect-parse", "can't use packet keywords in an app hook rule.")),
                 "dsize" if rule.app_phase.is_some() || firewall_request.is_some() => bail!("can't use packet keywords in an app hook rule."),
-                "flowvar" | "pktvar" => rule.conditions.push(Condition::Variable(
-                    Variable::parse(name.trim() == "pktvar", v)?)),
+                "flowvar" | "pktvar" => {
+                    let test = Variable::parse(name.trim() == "pktvar", v)?;
+                    let kind = if test.packet { analysis::Kind::PacketVar } else { analysis::Kind::FlowVar };
+                    catalog.names.register(kind, &test.name);
+                    rule.conditions.push(Condition::Variable(test));
+                }
                 "nfq_set_mark" => rule.mark.combine(crate::verdict::Mark::parse(v)?),
                 "replace" => {
                     ensure!(!v.starts_with('!'), "cannot negate replacement string");
@@ -2053,9 +2065,16 @@ impl Rule {
                     use crate::hostbits::Directive;
                     match crate::hostbits::parse(v, name.trim() == "xbits")? {
                         Directive::NoAlert => rule.clear_alert(),
-                        Directive::Host(op) => rule.hosts.push(op),
-                        Directive::TxSet(key) => rule.tx_set.push(key),
+                        Directive::Host(op) => {
+                            op.register(&catalog.names);
+                            rule.hosts.push(op);
+                        }
+                        Directive::TxSet(key) => {
+                            catalog.names.register(analysis::Kind::Transaction, &key);
+                            rule.tx_set.push(key);
+                        }
                         Directive::TxTest(key) => {
+                            catalog.names.register(analysis::Kind::Transaction, &key);
                             ensure!(phase.is_some() || firewall_request.is_some(), "tx xbits require an explicit rule hook");
                             rule.tx_required.push(key);
                         }
@@ -2068,8 +2087,14 @@ impl Rule {
                         log_load(vars, &message)?;
                         eprintln!("{message}");
                     }
+                    catalog.names.bits(v);
                 }
-                "flowint" => rule.vars.integer(v)?,
+                "flowint" => {
+                    rule.vars.integer(v)?;
+                    if let Some((name, _)) = v.split_once(',') {
+                        catalog.names.register(analysis::Kind::FlowInt, name.trim());
+                    }
+                }
                 "ack" | "tcp.ack" if proto == Some(Protocol::Tcp) =>
                     rule.conditions.push(Condition::Ack(crate::uint::detect_parse_uint(v).ok().context("invalid tcp.ack")?.1)),
                 "seq" | "tcp.seq" if proto == Some(Protocol::Tcp) =>
@@ -2200,6 +2225,7 @@ impl Rule {
                     ensure!(transforms.decode.is_none() && !transforms.dynamic(),
                         "unsupported entropy transform");
                     let test = crate::detect::entropy::DetectEntropyData::parse(v).context("invalid entropy arguments")?;
+                    catalog.names.register(analysis::Kind::Float, name);
                     rule.conditions.push(Condition::Entropy(buffer, Box::new(Entropy {
                         test, name, transforms: transforms.clone(),
                     })));
@@ -5829,6 +5855,7 @@ fn load_after(paths: &crate::config::RulePaths, vars: &BTreeMap<String, String>,
     let mut failures = Vec::new();
     let mut skipped = 0;
     let mut catalog = Catalog::load_checked(vars, strict, fatal, loader.config_test)?;
+    if let Some(files) = analysis { catalog.names = files.names.clone(); }
     catalog.sets.earlier = earlier;
     catalog.sets.share(active, paths.tenant.unwrap_or(0))?;
     catalog.keywords.clone_from(keywords);

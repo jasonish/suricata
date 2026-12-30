@@ -286,16 +286,18 @@ impl Script {
     }
 
     pub fn detection(value: &str, config: &BTreeMap<String, String>, dir: &Path,
-                     registry: &mut crate::rules::dataset::Registry, names: &[String]) -> Result<Self> {
+                     registry: &mut crate::rules::dataset::Registry, names: &[String],
+                     variables: &crate::rules::analysis::Names) -> Result<Self> {
         let mut program = Self::load(value.strip_prefix('!').unwrap_or(value), config, dir, registry)?;
         ensure!(program.args.is_empty(), "unexpected arguments for lua rule");
         let state = Runtime::new(&program).context("couldn't prime file")?;
         let init = state.environment.get::<Function>("init").context("no init function in script")?;
         state.reset(program.limits, 0)?;
-        state.lua.set_app_data(context::Registration::default());
+        state.lua.set_app_data(context::Registration::new(variables));
         let (options, bytevars) = bytevar::initialize(&state.lua, init, names)
             .context("couldn't run script 'init' function")?;
-        state.lua.remove_app_data::<context::Registration>();
+        let mut registration = state.lua.remove_app_data::<context::Registration>()
+            .context("missing Lua variable registration context")?;
         let mut needs = Needs { negated: value.starts_with('!'), bytevars, ..Default::default() };
         for pair in options.pairs::<Value, Value>() {
             let (key, value) = pair?;
@@ -305,7 +307,16 @@ impl Script {
             match key.to_str()?.as_ref() {
                 "packet" => needs.packet = true,
                 "payload" => needs.payload = true,
-                "flowvar" | "flowint" if value.is_table() => {},
+                kind @ ("flowvar" | "flowint") => {
+                    let table = value.as_table().context("expected a table of flow variables")?;
+                    // The table returned from init shares the registration
+                    // limit and name store with calls made during init.
+                    for pair in table.pairs::<Value, Value>() {
+                        let (_, name) = pair?;
+                        let name = state.lua.coerce_string(name)?.context("invalid flow variable name")?;
+                        registration.register(kind == "flowint", &name.to_str()?)?;
+                    }
+                }
                 "ja3" => needs.ja3 = Some(0),
                 "ja3s" => needs.ja3 = Some(1),
                 key => anyhow::bail!("unsupported data type {key}"),

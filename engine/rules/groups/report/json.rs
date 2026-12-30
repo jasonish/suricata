@@ -94,6 +94,21 @@ struct Report {
     icmpv6: BTreeMap<&'static str, Icmp>,
 }
 
+// A transport group checks TCP or UDP before inspecting its rules.
+// Such a rule can omit its own protocol check. Frames still need one
+// because some registrations span both transports. A generic IP rule
+// can acquire decoder-only handling without declaring pkthdr.
+fn any_five(rule: &Rule) -> bool {
+    let header = &rule.header;
+    if rule.explicit_pkthdr || header.wildcards() != [true; 4] { return false }
+    if header.proto.is_none() && header.ip_protocols.is_none() && !rule.app_protocol() {
+        return true
+    }
+    if header.ipv6.is_some() || rule.frame_rule { return false }
+    if let Some(set) = &header.ip_protocols { return set.contains(6) || set.contains(17) }
+    matches!(header.proto, None | Some(Protocol::Tcp | Protocol::Udp))
+}
+
 fn protocol(rule: &Rule) -> &'static str {
     match analysis::protocol(rule) {
         "unknown" => "payload",
@@ -116,10 +131,7 @@ fn stats(signatures: &[Signature], ranks: &[usize], details: bool, views: &mut a
     for &index in ranks {
         let sig = &signatures[index];
         let rule = sig.rule;
-        if rule.header.wildcards() == [true; 4] &&
-                !rule.header.proto.is_some_and(|p| p.is_icmp()) && rule.header.ip_protocols.is_none() {
-            any += 1;
-        }
+        if any_five(rule) { any += 1; }
         if analysis::prefilter(rule, sig.selected).is_some() { prefilter += 1; }
         let block = protocols.entry(protocol(rule)).or_default();
         block.total += 1;
@@ -149,7 +161,7 @@ pub(in crate::rules) fn grouping(rules: &[Rule], config: &BTreeMap<String, Strin
     let members = crate::config::flag(config, "detect.profiling.grouping.include-rules", false);
     let details = crate::config::flag(config, "detect.profiling.grouping.include-mpm-stats", false);
     let signatures = signatures(rules);
-    let mut views = analysis::Views::default();
+    let mut views = analysis::Views::new(config);
     for rule in rules { views.register(rule); }
     let mut group = |ranks: &[usize], id, score| {
         let mut rules = Vec::new();

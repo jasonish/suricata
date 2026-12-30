@@ -10,20 +10,32 @@ use std::collections::{BTreeMap, BTreeSet};
 const FIRST_TRANSFORM: usize = 470;
 
 #[derive(Default)]
-pub(in crate::rules) struct Views(Vec<(String, Transforms)>);
+pub(in crate::rules) struct Views {
+    transformed: Vec<(String, Transforms)>,
+    template: bool,
+}
 
 impl Views {
+    pub(in crate::rules) fn new(config: &super::Config) -> Self {
+        // The optional template keyword is registered between SIP and
+        // LDAP whenever its configuration node exists, even if disabled.
+        let template = config.contains_key("app-layer.protocols.template") ||
+            config.keys().any(|key| key.starts_with("app-layer.protocols.template."));
+        Self { template, ..Default::default() }
+    }
+
     pub(in crate::rules) fn id(&mut self, rule: &Rule, buffer: Buffer, transforms: &Transforms) -> (usize, String) {
         let name = buffers::name(rule, buffer);
         let id = if transforms.is_empty() {
             buffers::registration(&name).map_or(1, |(id, _)| id)
-        } else if let Some(i) = self.0.iter().position(|(n, t)| n == &name && t == transforms) {
+        } else if let Some(i) = self.transformed.iter().position(|(n, t)| n == &name && t == transforms) {
             FIRST_TRANSFORM + i
         } else {
-            self.0.push((name.clone(), transforms.clone()));
-            FIRST_TRANSFORM + self.0.len() - 1
+            self.transformed.push((name.clone(), transforms.clone()));
+            FIRST_TRANSFORM + self.transformed.len() - 1
         };
-        (id, name)
+        let extra = self.template && id >= buffers::TEMPLATE && (name != "template.buffer" || !transforms.is_empty());
+        (id + usize::from(extra), name)
     }
 
     pub(in crate::rules) fn register(&mut self, rule: &Rule) {

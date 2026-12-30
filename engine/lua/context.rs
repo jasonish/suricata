@@ -436,7 +436,28 @@ fn variables<R>(lua: &Lua, f: impl FnOnce(&mut Variables) -> R) -> Result<R> {
 }
 
 #[derive(Default)]
-pub(super) struct Registration([usize; 2]);
+pub(super) struct Registration {
+    names: crate::rules::analysis::Names,
+    counts: [usize; 2],
+}
+
+impl Registration {
+    pub(super) fn register(&mut self, integer: bool, name: &str) -> Result<()> {
+        use crate::rules::analysis::Kind;
+        let count = &mut self.counts[usize::from(integer)];
+        if *count >= 15 {
+            let kind = if integer { "flowint" } else { "flowvar" };
+            return Err(mlua::Error::runtime(format!("too many {kind}s registered")))
+        }
+        *count += 1;
+        self.names.register(if integer { Kind::FlowInt } else { Kind::FlowVar }, name);
+        Ok(())
+    }
+
+    pub(super) fn new(names: &crate::rules::analysis::Names) -> Self {
+        Self { names: names.clone(), ..Default::default() }
+    }
+}
 
 pub(super) fn flow_variables(lua: &Lua, module: &Table, integer: bool) -> Result<()> {
     for field in ["register", "get"] {
@@ -445,9 +466,7 @@ pub(super) fn flow_variables(lua: &Lua, module: &Table, integer: bool) -> Result
                 let kind = if integer { "flowint" } else { "flowvar" };
                 let mut registration = lua.app_data_mut::<Registration>()
                     .ok_or_else(|| mlua::Error::runtime(format!("{kind}.register() must be called from init()")))?;
-                let count = &mut registration.0[usize::from(integer)];
-                if *count >= 15 { return Err(mlua::Error::runtime(format!("too many {kind}s registered"))) }
-                *count += 1;
+                registration.register(integer, &name)?;
             }
             if name.is_empty() || name.len() > 255 { return Err(mlua::Error::runtime("invalid flow variable name")) }
             Ok(Variable { name, integer })

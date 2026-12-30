@@ -129,7 +129,27 @@ pub(crate) fn noalert(text: &str) -> bool {
     !suffix.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
 }
 
+pub(crate) enum BitUse { Set, Unset, IsSet, IsNotSet }
+
 impl Operations {
+    pub(crate) fn visit_bits(&self, mut visit: impl FnMut(&str, BitUse)) {
+        for test in &self.tests {
+            if let Test::Bits(names, set) = test {
+                for name in names {
+                    visit(name, if *set { BitUse::IsSet } else { BitUse::IsNotSet });
+                }
+            }
+        }
+        for (name, action) in &self.writes {
+            match action {
+                Update::Set => visit(name, BitUse::Set),
+                Update::Unset => visit(name, BitUse::Unset),
+                // Only tests expand an OR list into per-name counts.
+                Update::BitList(..) | Update::Assign(_) | Update::Add(_) | Update::Subtract(_) => (),
+            }
+        }
+    }
+
     pub fn set_bits(&self) -> impl Iterator<Item = &str> {
         self.writes.iter().filter_map(|(key, op)| matches!(op, Update::Set).then_some(key.as_ref()))
     }
@@ -388,6 +408,18 @@ pub struct Captures {
 enum Scope { Packet, Flow, Alert }
 
 impl Captures {
+    pub(crate) fn target_count(&self) -> usize { self.targets.len() }
+
+    pub(crate) fn register(&self, names: &crate::rules::analysis::Names) {
+        use crate::rules::analysis::Kind;
+        for (scope, name) in &self.targets {
+            names.register(match scope {
+                Scope::Packet => Kind::PacketVar, Scope::Flow => Kind::FlowVar,
+                Scope::Alert => Kind::AlertVar,
+            }, name);
+        }
+    }
+
     pub fn new(pattern: suricata_pcre::Regex, text: &str, field: Option<crate::http::Buffer>) -> Result<Self> {
         let mut targets = Vec::new();
         for spec in text.split(',') {

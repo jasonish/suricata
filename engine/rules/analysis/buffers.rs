@@ -3,6 +3,8 @@
 //! the 9.0 registration order, including gaps for non-content keywords.
 use super::{describe, dns_name, Buffer, Content, Protocol, Rule};
 
+pub(super) const TEMPLATE: usize = 379;
+
 pub(super) fn registration(name: &str) -> Option<(usize, &'static str)> {
     Some(match name {
         "payload" => (1, ""),
@@ -125,6 +127,7 @@ pub(super) fn registration(name: &str) -> Option<(usize, &'static str)> {
         "sip.ua" => (376, "sip.ua"),
         "sip.content_type" => (377, "sip.content_type"),
         "sip.content_length" => (378, "sip.content_length"),
+        "template.buffer" => (TEMPLATE, "template.buffer intern description"),
         "ldap.bind_request.sasl.mechanism" => (382, "LDAP BIND REQUEST SASL MECHANISM"),
         "ldap.bind_request.sasl.credentials" => (383, "LDAP BIND REQUEST SASL CREDENTIALS"),
         "ldap.request.dn" => (386, "LDAP REQUEST DISTINGUISHED_NAME"),
@@ -186,6 +189,7 @@ pub(super) fn name(rule: &Rule, buffer: Buffer) -> String {
         quic::Field as Quic, ssh::Buffer as Ssh};
     match buffer {
         Buffer::Dns(field) => return dns_name(rule, field),
+        Buffer::Template => "template.buffer",
         Buffer::Tls(field) => field.name(),
         Buffer::Http(Http::HeaderName) => "http2:header_name",
         Buffer::Http(Http::Filename) | Buffer::NfsName | Buffer::Smb("filename") |

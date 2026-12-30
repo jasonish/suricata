@@ -10,6 +10,8 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 mod buffers;
+mod flowbits;
+pub(crate) use flowbits::{Kind, Names};
 mod keyword;
 pub(super) use keyword::Keyword;
 mod patterns;
@@ -27,10 +29,22 @@ fn enabled(config: &Config, key: &str) -> bool {
 pub(super) fn protocol(rule: &Rule) -> &'static str {
     if let Some(app) = rule.packet_protocol() { return app.name() }
     let h = &rule.header;
-    if rule.generic_magic() || rule.generic_data() { "unknown" } else if h.doh2 { "doh2" } else if h.http_version == Some(2) { "http2" } else if h.http { "http" } else if h.smtp { "smtp" } else if h.ssh { "ssh" }
-    else if h.pgsql { "pgsql" } else if h.ftp { "ftp" }
-    else if h.smb { "smb" } else if h.dcerpc { "dcerpc" }
-    else if h.tls { "tls" } else if let Some(kind) = h.dns { kind.name() } else { "unknown" }
+    if rule.generic_magic() || rule.generic_data() { return "unknown" }
+    if h.template.as_deref() == Some("template") { return "template" }
+    if h.doh2 { return "doh2" }
+    if h.http_version == Some(2) { return "http2" }
+    if h.http { return "http" }
+    if let Some(kind) = h.dns { return kind.name() }
+    if let Some(kind) = h.datagram { return kind.name() }
+    [
+        (h.smtp, "smtp"), (h.ssh, "ssh"), (h.pgsql, "pgsql"), (h.ftp, "ftp"),
+        (h.smb, "smb"), (h.dcerpc, "dcerpc"), (h.tls, "tls"), (h.imap, "imap"),
+        (h.rdp, "rdp"), (h.rfb, "rfb"), (h.nfs, "nfs"), (h.ldap, "ldap"),
+        (h.enip, "enip"), (h.modbus, "modbus"), (h.dnp3, "dnp3"), (h.tftp, "tftp"),
+        (h.transfer, "ftp-data"), (h.mqtt, "mqtt"), (h.dhcp, "dhcp"), (h.sip, "sip"),
+        (h.krb, "krb5"), (h.websocket, "websocket"), (h.telnet, "telnet"),
+        (h.pop3, "pop3"), (h.ike, "ike"), (h.quic, "quic"),
+    ].into_iter().find_map(|(yes, name)| yes.then_some(name)).unwrap_or("unknown")
 }
 
 fn printable(bytes: &[u8]) -> String {
@@ -86,6 +100,7 @@ fn packet_field(c: &Condition) -> Option<Value> {
         }
         Condition::Variable(v) => json!({"name":if v.packet { "pktvar" } else { "flowvar" }}),
         Condition::EngineEvent(_) => json!({"name":"engine-event"}),
+        Condition::DetectionEvent(_) => json!({"name":"app-layer-event"}),
         Condition::AnalysisTest(key @ ("stream-event" | "engine-event")) => json!({"name":key}),
         Condition::DecodeEvent(_) => json!({"name":"decode-event"}),
         Condition::Rpc(_) => json!({"name":"rpc"}),
@@ -319,35 +334,83 @@ pub(crate) fn rule_json(rule: &Rule) -> Value {
     describe_rule(rule, None)
 }
 
+// Compilation separates variable tests from writes and from ordinary
+// packet conditions. Analysis lists retain the order of each declaration,
+// including repeated uses of a keyword on both sides of the split.
+fn declaration_order(rule: &Rule, list: &mut Vec<Value>, post: bool) {
+    if list.len() < 2 { return }
+    if rule.vars.empty() && rule.hosts.is_empty() && rule.captures.is_none() && rule.script.is_none() {
+        return
+    }
+    let Some((_, options)) = rule.source.as_deref().and_then(|line| line.split_once('(')) else { return };
+    let mut positions = BTreeMap::<_, std::collections::VecDeque<_>>::new();
+    for (i, option) in super::rule_options(options).enumerate() {
+        let (name, value) = option.split_once(':').unwrap_or((option, ""));
+        let key = match name.trim() {
+            key @ ("flowbits" | "hostbits" | "xbits") => {
+                let op = value.split(',').next().unwrap_or("").trim();
+                if op == "noalert" || post != matches!(op, "set" | "unset" | "toggle") { continue }
+                key
+            }
+            "flowint" => {
+                let op = value.split(',').nth(1).unwrap_or("").trim();
+                let write = op.starts_with(['+', '-']) || (op.starts_with('=') && !op.starts_with("=="));
+                if post != write { continue }
+                "flowint"
+            }
+            "pcre" if post => "__flowvar__postmatch__",
+            "flags" => "tcp.flags",
+            "seq" => "tcp.seq",
+            "ack" => "tcp.ack",
+            "window" => "tcp.window",
+            name => name,
+        };
+        positions.entry(key).or_default().push_back(i);
+    }
+    let mut ordered: Vec<_> = list.drain(..).map(|item| {
+        let name = item["name"].as_str().unwrap_or("");
+        let index = positions.get_mut(name).and_then(|indices| {
+            if name == "__flowvar__postmatch__" { indices.front().copied() } else { indices.pop_front() }
+        });
+        (index.unwrap_or(usize::MAX), item)
+    }).collect();
+    ordered.sort_by_key(|(i, _)| *i);
+    list.extend(ordered.into_iter().map(|(_, item)| item));
+}
+
 fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Entry<'a>>>) -> Value {
     let proto = protocol(rule);
     let app = proto != "unknown" || rule.legacy_magic;
     let selected = selected_pattern(rule);
     // DNS PDU contents use a frame window even when their backing bytes
     // are stored in a payload Content.
-    let payload = !rule.dns_frame && rule.conditions.iter().any(|c| matches!(c,
-        Condition::Content(Content { buffer: Buffer::Payload, .. })));
+    let payload = inspects_payload(rule);
     let dsize = rule.conditions.iter().find_map(|c| match c { Condition::Size(n) => Some(n), _ => None });
     let http = rule.conditions.iter().find_map(|c| match c {
         Condition::Content(Content { buffer: Buffer::Http(field), .. }) |
+        Condition::Entropy(Buffer::Http(field), _) |
         Condition::Dataset(Buffer::Http(field), _) |
         Condition::BufferSize(field, ..) | Condition::HttpAbsent(field) => Some(*field),
         _ => None,
     });
-    let data = rule.conditions.iter().any(|c| matches!(c, Condition::AnalysisTest("isdataat")));
     let dce_tx = rule.header.dcerpc && rule.conditions.iter().any(|c| matches!(c,
         Condition::DceIface(..) | Condition::DceOp(_) | Condition::DceSize(_) |
         Condition::Content(Content { buffer: Buffer::DceStub, .. })));
     let tls_tx = rule.header.tls && rule.conditions.iter().any(|c| matches!(c,
         Condition::Content(Content { buffer: Buffer::Tls(_), .. }) |
         Condition::Dataset(Buffer::Tls(_), _)));
-    let dns_tx = (rule.header.dns.is_some() || rule.header.doh2) && rule.has_app_test();
+    let dns_tx = rule.dns_frame || (rule.header.dns.is_some() || rule.header.doh2) && rule.conditions.iter().any(|c|
+        matches!(c, Condition::Dns(_) | Condition::DnsAbsent(_) | Condition::Dataset(Buffer::Dns(_), _) |
+            Condition::Content(Content { buffer: Buffer::Dns(_), .. })));
     let inspect_side = |reverse| if tls_tx || dns_tx { rule.group_direction(reverse) } else { direction(rule, reverse) };
-    let http_event = rule.conditions.iter().any(|c| matches!(c, Condition::HttpEvent(_)));
+    let packet_event = rule.conditions.iter().any(|c| matches!(c, Condition::DetectionEvent(_)));
     let smb_file = rule.header.smb && rule.conditions.iter().any(|c| matches!(c,
         Condition::Content(Content { buffer: Buffer::Smb("data"), .. })));
     let generic_data = rule.generic_data();
-    let transaction = smb_file || http_event || tls_tx || rule.magic_file.is_some() || dce_tx || http.is_some() || dns_tx || rule.ftp_bounce || rule.h2_global.is_some();
+    let template_tx = rule.header.template.is_some() && rule.conditions.iter().any(|c|
+        matches!(c, Condition::Content(Content { buffer: Buffer::Template, .. })));
+    let transaction = smb_file || rule.tx_event_count > 0 || tls_tx || template_tx ||
+        rule.magic_file.is_some() || dce_tx || http.is_some() || dns_tx || rule.ftp_bounce || rule.h2_global.is_some();
     let real_packet = needs_packet(rule);
     let tcp_flags = rule.conditions.iter().any(|c| matches!(c, Condition::Flags(..)));
     // An unconstrained payload uses the stateful match policy even on a
@@ -356,14 +419,12 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     let stream = stateful && rule.header.proto.is_none_or(|proto| proto == Protocol::Tcp);
     let flush = stream && smb_file && selected.is_some_and(|c| matches!(c.buffer, Buffer::Smb("data")));
     let packet = real_packet || (stream && anchored(rule));
-    let ip_only = rule.ip_header_only() || ip_only(rule);
+    let ip_only = !transaction && rule.vars.only_bit_sets() && (rule.ip_header_only() || ip_only(rule));
     let mut checks = Vec::new();
     let mut writes = Vec::new();
     rule.vars.describe(&mut checks, &mut writes);
     let need_var = checks.iter().any(|c| c["flowbits"]["cmd"] == "isset");
     let bit_writes = writes.iter().any(|c| c["name"] == "flowbits");
-    let packet_bit = ip_only && (checks.iter().any(|c| c["name"] == "flowbits") ||
-        writes.iter().any(|c| c["flowbits"]["cmd"] == "unset"));
     let elephant = rule.conditions.iter().any(|c| matches!(c, Condition::Elephant(_, true)));
     let packet_prefilter = Keyword::select(rule, selected).map(Keyword::name);
     let mut flags = Vec::new();
@@ -375,7 +436,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     if app { flags.push("applayer"); }
     if packet { flags.push("need_packet"); }
     let event = !rule.stream_events.empty() || rule.needs_decoder_events();
-    if stream || data || rule.header.stream == Some(true) || (event && rule.header.stream_fallback) {
+    if stream || rule.header.stream == Some(true) || (event && rule.header.stream_fallback) {
         flags.push("need_stream");
     }
     if selected.is_some_and(|c| c.negative) { flags.push("negated_mpm"); }
@@ -400,11 +461,11 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
             _ if payload || !size.matches(0) => requirements.push("payload"),
             _ => {}
         }
-    } else if payload || data { requirements.push("payload"); }
+    } else if payload { requirements.push("payload"); }
     if app || !checks.is_empty() || rule.conditions.iter().any(|c| matches!(c, Condition::Established(_) | Condition::AnalysisTest("flow"))) {
         requirements.push("flow");
     }
-    if event { requirements.push("engine_event"); }
+    if event || packet_event { requirements.push("engine_event"); }
     if tcp_flags {
         let mut mask = 0;
         for condition in &rule.conditions {
@@ -437,10 +498,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         row["engines"] = json!([{"name":"ftp:request_complete:generic","direction":"toserver",
             "is_mpm":false,"app_proto":"ftp","progress":1,"matches":[{"name":"ftpbounce"}]}]);
     }
-    if packet_bit {
-        row["type"] = json!("pkt");
-        row["match_policy"]["scope"] = json!("packet");
-    } else if ip_only && bit_writes { row["type"] = json!("ip_only"); }
+    if ip_only && bit_writes { row["type"] = json!("ip_only"); }
     for condition in &rule.conditions {
         if let Condition::Elephant(direction, explicit) = condition {
             checks.push(json!({"name":"flow.elephant","flow_elephant":{"dir":direction.name()}}));
@@ -490,8 +548,15 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         row["type"] = json!("pd_only");
         row["match_policy"]["scope"] = json!("flow");
     }
+    if rule.script.is_some() { checks.push(json!({"name":"lua"})); }
     checks.extend(rule.header.protocols.iter().map(|p| p.describe()));
     checks.extend(rule.header.sizes.iter().map(|_| json!({"name":"stream_size"})));
+    if let Some(captures) = &rule.captures {
+        for _ in 0..captures.target_count() {
+            writes.push(json!({"name":"__flowvar__postmatch__"}));
+        }
+    }
+    declaration_order(rule, &mut writes, true);
     if !writes.is_empty() { row["lists"]["postmatch"] = json!({"matches":writes}); }
     let mut matches = Vec::new();
     let mut stub = Vec::new();
@@ -503,6 +568,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     let mut buffers = Vec::new();
     let plain = super::Transforms::default();
     let mut queries = Vec::new();
+    let mut template = Vec::new();
     let mut smb_data = Vec::new();
     let mut base64 = Vec::new();
     for condition in &rule.conditions {
@@ -510,6 +576,18 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
             Condition::DceIface(..) => { generic.push(json!({"name":"dcerpc.iface"})); continue }
             Condition::DceOp(_) => { generic.push(json!({"name":"dcerpc.opnum"})); continue }
             Condition::DceSize(_) => { stub.push(json!({"name":"bsize"})); continue }
+            Condition::Entropy(Buffer::Payload, _) => {
+                matches.push(json!({"name":"entropy"}));
+                continue
+            }
+            Condition::Entropy(Buffer::Http(field), test) => {
+                inspection_list(&mut buffers, *field, &test.transforms).push(json!({"name":"entropy"}));
+                continue
+            }
+            Condition::Dataset(Buffer::Payload, test) => {
+                matches.insert(test.position.min(matches.len()), json!({"name":test.keyword()}));
+                continue
+            }
             Condition::Dataset(Buffer::Tls(field), test) => {
                 let list = inspection_list(&mut tls, (*field, field.direction()), &test.transforms);
                 list.insert(test.position.min(list.len()), json!({"name":test.keyword()}));
@@ -548,6 +626,8 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
             } else {
                 inspection_list(&mut queries, field, &first.transforms)
             }
+        } else if matches!(first.buffer, Buffer::Template) {
+            inspection_list(&mut template, (), &first.transforms)
         } else if matches!(first.buffer, Buffer::Smb("data")) {
             &mut smb_data
         } else if matches!(first.buffer, Buffer::FileMagic) {
@@ -648,6 +728,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                     Buffer::Dns(field) => dns_name(rule, field),
                     Buffer::Http(field) => describe(field).0.into(),
                     Buffer::Tls(field) => field.name().into(),
+                    Buffer::Template => "template.buffer".into(),
                     Buffer::Email("file.data") | Buffer::Smb("data") => "file_data".into(),
                     Buffer::DceStub => "dce_stub_data".into(),
                     Buffer::FileMagic => "file.magic".into(),
@@ -661,6 +742,20 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         }
     }
     if !base64.is_empty() { row["lists"]["base64_data"] = json!({"matches":base64}); }
+    if !template.is_empty() {
+        let mut engines = Vec::new();
+        for ((), transforms, checks) in template {
+            let mpm = selected.is_some_and(|c| matches!(c.buffer, Buffer::Template) &&
+                &c.transforms == transforms);
+            for (reverse, side) in [(false, "toserver"), (true, "toclient")] {
+                if !direction(rule, reverse) { continue }
+                let engine = json!({"name":"template.buffer","direction":side,"is_mpm":mpm,
+                    "app_proto":"template","progress":0,"matches":checks});
+                add_engine(&mut engines, engine, transforms);
+            }
+        }
+        row["engines"] = Value::Array(engines);
+    }
     if !queries.is_empty() || !tls.is_empty() {
         let engines = if queries.is_empty() {
             tls_engines(rule, selected, tls)
@@ -805,42 +900,41 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
             }
         }
     }
+    if rule.tx_event_count > 0 {
+        let events = vec![json!({"name":"app-layer-event"}); rule.tx_event_count];
+        let list = row.as_object_mut().unwrap().entry("engines").or_insert_with(|| json!([]))
+            .as_array_mut().unwrap();
+        // Transaction events run at progress zero. A later registration
+        // can follow the head fast pattern but precede another instance
+        // of that same pattern registered for a different protocol.
+        let mut at = if rule.tx_event_after_buffer {
+            let first = usize::from(list.first().is_some_and(|e| e["is_mpm"] == true));
+            first + list[first..].iter().take_while(|e| e["progress"] == 0).count()
+        } else {
+            list.iter().take_while(|e| e["is_mpm"] == true).count()
+        };
+        for (reverse, side) in [(false, "toserver"), (true, "toclient")] {
+            if inspect_side(reverse) && http_side(reverse) {
+                list.insert(at, json!({"name":"app-layer-events","direction":side,"is_mpm":false,
+                    "app_proto":"unknown","progress":0,"matches":events}));
+                at += 1;
+            }
+        }
+    }
     if !matches.is_empty() && rule.dns_frame {
         row["frame_engines"] = json!([{"name":format!("{}.pdu", rule.header.dns.unwrap_or_default().name()),"is_mpm":selected.is_some(),"matches":matches}]);
     } else if !matches.is_empty() && stream && row.get("engines").is_some() {
         let mpm = selected.is_some_and(|c| matches!(c.buffer, Buffer::Payload));
         let list = row["engines"].as_array_mut().unwrap();
-        let at = if mpm { 0 } else { list.len() };
-        for label in ["toclient", "toserver"] {
+        for label in ["toserver", "toclient"] {
             if !flags.contains(&label) { continue }
-            list.insert(at, json!({"name":"stream", "direction":label, "app_proto":"unknown",
+            list.insert(if mpm { 0 } else { list.len() }, json!({"name":"stream", "direction":label, "app_proto":"unknown",
                 "progress":0, "is_mpm":mpm, "matches":matches}));
         }
     } else if !matches.is_empty() {
         row["pkt_engines"].as_array_mut().unwrap().push(json!({"name":"payload", "is_mpm":selected.is_some()}));
         row["lists"]["payload"] = json!({"matches":matches});
         if !stub_notes.is_empty() { row["notes"] = json!(stub_notes); }
-    }
-    let mut engines = Vec::new();
-    for (keyword, name) in [("app-layer-event", "app-layer-events"), ("isdataat", "stream")] {
-        if rule.conditions.iter().any(|c| matches!(c, Condition::AnalysisTest(k) if *k == keyword)) {
-            for side in ["toserver", "toclient"] {
-                engines.push(json!({"name":name,"direction":side,"is_mpm":false,
-                    "app_proto":"unknown","progress":0,"matches":[{"name":keyword}]}));
-            }
-        }
-    }
-    if http_event || rule.h2_event() {
-        for (reverse, side) in [(false, "toserver"), (true, "toclient")] {
-            if direction(rule, reverse) {
-                engines.push(json!({"name":"app-layer-events","direction":side,"is_mpm":false,
-                    "app_proto":"unknown","progress":0,"matches":[{"name":"app-layer-event"}]}));
-            }
-        }
-    }
-    if !engines.is_empty() {
-        row.as_object_mut().unwrap().entry("engines").or_insert_with(|| json!([]))
-            .as_array_mut().unwrap().extend(engines);
     }
     if rule.conditions.iter().any(|c| matches!(c, Condition::Content(first) if
         std::iter::once(first).chain(&first.following).any(super::pcre::cluster))) {
@@ -864,6 +958,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     }
     if !checks.is_empty() {
         row["pkt_engines"].as_array_mut().unwrap().push(json!({"name":"packet","is_mpm":false}));
+        declaration_order(rule, &mut checks, false);
         row["lists"]["packet"] = json!({"matches":checks});
     }
     row
@@ -962,6 +1057,7 @@ fn fast_report(rule: &Rule, out: &mut impl Write) -> std::io::Result<Option<usiz
 // their handles until the compiled rules are available. JSON is an
 // independent output even when the text report selects warnings only.
 pub(crate) struct Files {
+    pub(super) names: Names,
     listings: std::sync::Mutex<Listings>,
     warnings_only: bool,
 }
@@ -989,8 +1085,11 @@ impl Files {
             .then(|| open("rules_fast_pattern.txt")).transpose()?;
         let rules = (enabled(config, "engine-analysis.rules") || warnings_only)
             .then(|| open("rules_analysis.txt")).transpose()?;
-        let listings = std::sync::Mutex::new(Listings { fast, rules, sizes: Vec::new(), views: Default::default() });
-        Ok(Self { listings, warnings_only })
+        let rules_enabled = rules.is_some();
+        let listings = std::sync::Mutex::new(Listings {
+            fast, rules, sizes: Vec::new(), views: Views::new(config),
+        });
+        Ok(Self { names: Names::new(rules_enabled), listings, warnings_only })
     }
 
     // Listings preserve source order and every accepted revision. The
@@ -1066,6 +1165,7 @@ pub(crate) fn write(files: Files, rules: &[Rule], config: &Config, firewall: Opt
         listing.flush()?;
         let mut json = open("rules.json")?;
         if let Some(fw) = firewall { fw.write_rules(&mut json)?; }
+        files.names.write(rules, dir);
         let writers = flowbit_sources(rules);
         for rule in rules {
             let mut entries = Vec::new();

@@ -127,7 +127,8 @@ fn warning_categories_are_independent() {
 fn rule_configuration_precedes_script_loading() {
     let mut registry = Default::default();
     let config = BTreeMap::from([("security.lua.allow-rules".into(), "False".into())]);
-    let Err(e) = Script::detection("unused.lua", &config, Path::new("."), &mut registry, &[]) else { panic!() };
+    let Err(e) = Script::detection("unused.lua", &config, Path::new("."), &mut registry,
+                                   &[], &Default::default()) else { panic!() };
     assert!(e.to_string().contains("security.lua.allow-rules"));
     let mut config = BTreeMap::from([("security.lua.max-bytes".into(), "-1".into())]);
     assert!(Limits::parse(&config).is_err());
