@@ -214,25 +214,23 @@ fn inspect(flow: &mut Flow, messages: &[Message], dir: usize, number: Option<u64
     // Detection orders alerts by rule rank, then by descending frame
     // ID for messages parsed together. The standalone logger walks in
     // creation order after all alerts from this packet.
-    let mut alerts = Vec::new();
+    flow.vars.begin_scores();
+    let mut alerts = crate::frames::Alerts::new("sip", reverse);
     let mut batch = crate::rules::FrameBatch::new(flow, reverse);
     for (rank, rule) in rules.ranked_sip() {
         if let Some(view) = stream.as_ref().filter(|v| v.matched(rank)) {
-            view.alert(flow, number, rule, counts, output)?;
+            if rule.frame_alert(flow, reverse, counts) { alerts.frame(rule, view.frame()); }
             continue
         }
         let frame = rule.sip_frame();
         if frame == Some("pdu") && open != 0 &&
                 flow.streams[dir].as_ref().is_some_and(|s| !s.pending().is_empty() &&
                     rule.matches_frame(flow, reverse, s.pending())) && rule.frame_alert(flow, reverse, counts) {
-            let s = flow.streams[dir].as_ref().unwrap();
-            let frame = Frame { kind: "pdu", id: open, offset: s.consumed,
-                length: s.pending().len() as u64, bytes: s.pending(), complete: false, tx: None };
-            output.application_frame(FrameEvent { flow, protocol: "sip", number, reverse,
-                frame, rule: Some(rule) })?;
+            // The open PDU borrows the stream inside the mutable flow.
+            // Resolve its preview once the remaining rules have run.
+            alerts.transaction(rule, None);
         }
-        for i in 0..messages.len() {
-            let tx = &messages[if frame.is_some() { messages.len() - 1 - i } else { i }];
+        for tx in messages.iter().rev() {
             if let Some(name) = frame {
                 let Some((index, _, data)) = tx.part(name) else { continue };
                 if !batch.allows(rule, tx.frames[index], data) { continue }
@@ -245,12 +243,20 @@ fn inspect(flow: &mut Flow, messages: &[Message], dir: usize, number: Option<u64
             if frame.is_none() {
                 if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
             } else if !rule.inspect_application(flow, reverse, counts, id.map(|id| id as usize)) { continue }
-            alerts.push((rule, tx));
+            alerts.transaction(rule, Some(tx));
         }
     }
-    for (rule, tx) in alerts {
-        output.sip(Event { flow, number, reverse, tx, rule: Some(rule) })?;
-    }
+    alerts.emit(flow, number, output, |output, rule, tx| {
+        if let Some(tx) = tx {
+            output.sip(Event { flow, number, reverse, tx, rule: Some(rule) })
+        } else {
+            let s = flow.streams[dir].as_ref().unwrap();
+            let frame = Frame { kind: "pdu", id: open, offset: s.consumed,
+                length: s.pending().len() as u64, bytes: s.pending(), complete: false, tx: None };
+            output.application_frame(FrameEvent { flow, protocol: "sip", number, reverse,
+                frame, rule: Some(rule) })
+        }
+    })?;
     if let Some(view) = stream {
         view.log_frame(flow, number, output)?;
     }

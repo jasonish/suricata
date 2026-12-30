@@ -43,6 +43,46 @@ pub struct Event<'a> {
     pub rule: Option<&'a Rule>,
 }
 
+// Apply actions and the packet alert limit when a rule matches. Keep
+// the accepted frame and transaction references in the same order
+// until all rules have had a chance to update the packet metadata.
+pub(crate) struct Alerts<'a, T> {
+    protocol: &'static str,
+    reverse: bool,
+    pending: Vec<(&'a Rule, Target<'a, T>)>,
+}
+
+enum Target<'a, T> {
+    Frame(Frame<'a>),
+    Transaction(T),
+}
+
+impl<'a, T> Alerts<'a, T> {
+    pub(crate) fn new(protocol: &'static str, reverse: bool) -> Self {
+        Self { protocol, reverse, pending: Vec::new() }
+    }
+
+    pub(crate) fn frame(&mut self, rule: &'a Rule, frame: Frame<'a>) {
+        self.pending.push((rule, Target::Frame(frame)));
+    }
+
+    pub(crate) fn transaction(&mut self, rule: &'a Rule, tx: T) {
+        self.pending.push((rule, Target::Transaction(tx)));
+    }
+
+    pub(crate) fn emit<S: crate::driver::Sink>(self, flow: &Flow, number: Option<u64>, output: &mut S,
+            mut transaction: impl FnMut(&mut S, &'a Rule, T) -> std::io::Result<()>) -> std::io::Result<()> {
+        for (rule, target) in self.pending {
+            match target {
+                Target::Frame(frame) => output.application_frame(Event { flow, protocol: self.protocol,
+                    number, reverse: self.reverse, frame, rule: Some(rule) })?,
+                Target::Transaction(tx) => transaction(output, rule, tx)?,
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The closing ACK or a reset finishes one direction on the wire.
 /// Any remaining peer data is delivered on its own timeout packet.
 pub(crate) fn closes(flow: &Flow, packet: &crate::decode::Packet) -> bool {

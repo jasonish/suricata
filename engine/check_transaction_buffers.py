@@ -99,6 +99,21 @@ def mixed(field):
 
 
 
+def mixtures(proto, key, part, byte):
+    prefix = f'alert {proto} any any -> any any ('
+    content = f'content:"|{byte}|";'
+    pdu = f'{prefix}frame:{part}; {content} sid:1;)\n' if part else ""
+    stream = f'alert tcp any any -> any any (frame:{proto}.stream; {content} sid:2;)\n'
+    field = f'{prefix}{key}; bsize:>0; sid:3;)\n'
+    score = f'{prefix}{key}; entropy: value < 8; sid:4;)\n'
+    for name, rules in (("frames", pdu + stream), ("first", field + pdu + stream),
+                        ("last", stream + pdu + field), ("transaction", field + score + pdu + stream),
+                        ("stream", stream + field + score + pdu), ("pdu", pdu + stream + field + score)):
+        yield name, rules, True, []
+        if "entropy" in rules:
+            yield name + "-limit", rules, True, ["--set", "packet-alert-max=1"]
+
+
 def profiles(proto, field, values_only):
     yield "entropy", entropy(field)
     yield "sets", sets(field)

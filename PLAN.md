@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · SIP frame order and transaction scores
+
+- The wider frame check caught a new SIP order regression in a81b0f9226.
+  Keep accepted stream, PDU and transaction alerts in the same order
+  through scoring. Fix a pre-existing transaction order difference on
+  packets carrying several SIP requests.
+- At v3917 all 1,449 fixed cases pass on both builds. Of 54 additional
+  cases, 14 failed on the previous checkpoint. The three runs used for
+  each new C snapshot agreed. No prior expectation changed.
+
 ### 2026-12-29 · Datasets and entropy in application buffers
 
 - The v3914 ruleset accepts dataset lookups, updates and entropy

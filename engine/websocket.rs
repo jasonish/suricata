@@ -300,12 +300,12 @@ impl State {
             // The two EOF deliveries each have their own packet alert queue.
             // Rules are ranked, and equal ranks visit newest transactions first.
             flow.vars.begin_scores();
-            let mut alerts = Vec::new();
+            let mut alerts = crate::frames::Alerts::new("websocket", reverse);
             let mut batch = crate::rules::FrameBatch::new(flow, reverse);
             for (rank, rule) in rules.iter().enumerate() {
                 if !rule.header.websocket {
                     if let Some(view) = stream.as_ref().filter(|s| s.matched(rank)) {
-                        view.alert(flow, number, rule, counts, output)?;
+                        if rule.frame_alert(flow, reverse, counts) { alerts.frame(rule, view.frame()); }
                     }
                     continue
                 }
@@ -328,13 +328,12 @@ impl State {
                             self.pending[1 - dir].iter().find(|item| item.id == tx.id + 1 &&
                                 (number.is_some() || item.id < old)))
                     } else { Some(tx) };
-                    alerts.push((rule, detail, frame));
+                    alerts.transaction(rule, (detail, frame));
                 }
                 if flow.action == Some(Action::Pass) { break }
             }
-            for (rule, tx, frame) in alerts {
-                output.websocket(Event { flow, number, reverse, tx, frame, rule: Some(rule) })?;
-            }
+            alerts.emit(flow, number, output, |output, rule, (tx, frame)|
+                output.websocket(Event { flow, number, reverse, tx, frame, rule: Some(rule) }))?;
             if self.log_frames {
                 if let Some(view) = stream {
                     view.log_frame(flow, number, output)?;

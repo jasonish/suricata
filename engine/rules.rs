@@ -4763,7 +4763,7 @@ impl Rule {
                 Condition::Established(want) => flow.established() == *want,
                 _ => {
                     let Some(Buffer::Sip(field)) = c.buffer() else { return false };
-                    tx.matches(field, |data| c.matches_value(flow, data))
+                    tx.matches(field, |data| c.matches_value_at(flow, data, tx.id))
                 }
             })
     }

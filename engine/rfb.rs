@@ -171,13 +171,12 @@ impl State {
             }
             return Ok(())
         }
-        let mut alerts = Vec::new();
+        let mut alerts = crate::frames::Alerts::new("rfb", reverse);
         let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (index, rule) in rules.iter().enumerate() {
             if let Some(view) = preview.as_ref().filter(|v| v.matches.binary_search(&index).is_ok()) {
                 if rule.frame_alert(flow, reverse, counts) {
-                    output.application_frame(crate::frames::Event { flow, protocol: "rfb", number, reverse,
-                        frame: view.frame(), rule: Some(rule) })?;
+                    alerts.frame(rule, view.frame());
                 }
             }
             if rule.hook().is_some() { continue }
@@ -188,17 +187,15 @@ impl State {
                 if !rule.rfb_frame() { self.alerted.push(rule.sid); }
                 if rule.rfb_frame() {
                     if !rule.frame_alert(flow, reverse, counts) { continue }
-                    output.application_frame(crate::frames::Event { flow, protocol: "rfb", number, reverse,
-                        frame: frame.view(), rule: Some(rule) })?;
+                    alerts.frame(rule, frame.view());
                 } else {
                     if !rule.scoped_alert(flow, reverse, counts, 0, &self.tx.bits) { continue }
-                    alerts.push(rule);
+                    alerts.transaction(rule, &self.tx);
                 }
             }
         }
-        for rule in alerts {
-            output.rfb(Event { flow, number, reverse, tx: &self.tx, rule: Some(rule) })?;
-        }
+        alerts.emit(flow, number, output, |output, rule, tx|
+            output.rfb(Event { flow, number, reverse, tx, rule: Some(rule) }))?;
         if let Some(view) = preview.filter(|v| v.log) {
             output.application_frame(crate::frames::Event { flow, protocol: "rfb", number, reverse,
                 frame: view.frame(), rule: None })?;

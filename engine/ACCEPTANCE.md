@@ -9183,3 +9183,28 @@ distinct even when a protocol combines several events internally.
   target/bt3914-* and target/sv3914-*.log. These are finite fixtures.
   They do not establish equivalence on every repeated field, file,
   frame, policy or rule combination.
+
+### SIP frame order and transaction scores · 2026-12-29
+
+- On a81b0f9226, record 16 of the passive SIP both-frame replay
+  (sip-tcp-invalid-header-value) differed. Packet 7 logged signature 2
+  before 1 in Rust. The older fcab230fec matched C on this fixture.
+  Both versions also emitted two SIP method alerts in ascending
+  transaction order when C used descending order. These were different
+  issues. Keep rank, cap and action decisions at match time. The v3917
+  frame and transaction queue preserves this order until the scores
+  are known. The same queue handles WebSocket, RFB, Kerberos and ENIP.
+- All 54 new passive and inline SIP outcomes stayed stable over three
+  C runs. The earlier 1,395 cases still match. Of the resulting 1,449,
+  1,435 matched on both revisions and 14 changed to match C. See
+  target/rg23check3917.log and target/regmore3917.log. Both the 380
+  mixed buffer and 260 application record comparisons passed, along
+  with 228 prefilter sharing profiles, 347 SV tests, 5,331 Cargo
+  tests and Clippy. Other mixed frame and score checks are separate.
+- The previous checkpoint passed 2,310 action and 1,184 threshold
+  comparisons. One simulated IPS sip-method application counter check
+  in target/prob3914-tcp_counters.log saw zero failed TCP and FTP data
+  flows on C and one of each on Rust. The next 24 C and 24 Rust runs
+  had the original Rust application counters (target/repeats3914-tcp.log).
+  The whole counter group also passed on repeat. Retain the first
+  difference. The wider v3914 frame run failed as above.

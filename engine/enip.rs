@@ -432,12 +432,12 @@ impl State {
         }
         self.queued[side] = None;
         let previous = self.open[side].take_if(|(_, frame)| frame.complete() || end.is_some());
-        let mut alerts = Vec::new();
+        let mut alerts = crate::frames::Alerts::new("enip", reverse);
         let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (rank, rule) in rules.iter().enumerate() {
             if !rule.header.enip {
                 if let Some(view) = stream.as_ref().filter(|s| s.matched(rank)) {
-                    view.alert(flow, number, rule, counts, output)?;
+                    if rule.frame_alert(flow, reverse, counts) { alerts.frame(rule, view.frame()); }
                 }
                 continue
             }
@@ -455,13 +455,12 @@ impl State {
                             !rule.matches_enip(flow, tx, reverse, Some(frame)) { continue }
                     if let Some(tx) = tx {
                         if rule.scoped_alert(flow, reverse, counts, id as usize, &tx.bits) {
-                            output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame: Some(frame) })?;
+                            alerts.transaction(rule, (tx, Some(frame)));
                         }
                     } else if rule.transaction_alert(flow, reverse, counts, id as usize) {
                         // Frame ID and transaction ID survive retirement.
                         // Transaction fields and metadata do not.
-                        output.application_frame(crate::frames::Event { flow, protocol: "enip", number,
-                            reverse, frame: frame.view(id), rule: Some(rule) })?;
+                        alerts.frame(rule, frame.view(id));
                     }
                 }
             } else {
@@ -470,13 +469,12 @@ impl State {
                     if !tx.pending(side) && (!inspect_limit || tx.limit_events == 0 || !rule.enip_limit()) { continue }
                     if !rule.matches_enip(flow, Some(tx), reverse, None) { continue }
                     if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
-                    alerts.push((rule, tx));
+                    alerts.transaction(rule, (tx, None));
                 }
             }
         }
-        for (rule, tx) in alerts {
-            output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame: None })?;
-        }
+        alerts.emit(flow, number, output, |output, rule, (tx, frame)|
+            output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame }))?;
         if let Some(view) = stream {
             view.log_frame(flow, number, output)?;
         }

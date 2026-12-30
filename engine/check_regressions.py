@@ -1602,6 +1602,20 @@ app-layer:
             name = f"values-{Path(case).name}-{field}-{mode}"
             yield name, ["-k", "none", *buffers.options(), *flags]
 
+    # Rank stream, PDU and transaction matches together. Inspection
+    # visits pipelined requests newest first, even with a low alert cap.
+    from check_frames import CONFIG as SIP_CONFIG
+    (root / "test.yaml").write_text(SIP_CONFIG.replace("        - dcerpc\n", "        - sip\n        - stats\n").replace("enabled: no", "enabled: yes"))
+    for case in ("sip-tcp-invalid-header-value", "sip-tcp-method", "sip-options-method"):
+        shutil.copyfile(capture_path((tests / case).resolve()), root / "test.pcap")
+        for label, rules, _, settings in buffers.mixtures("sip", "sip.method", "sip.pdu", "20"):
+            (root / "test.rules").write_text(rules)
+            opts = ["-k", "none", "--init-errors-fatal", "--no-random"]
+            for state in ("new", "closed", "established"):
+                opts += ["--set", f"flow-timeouts.tcp.{state}=50000"]
+            for mode, flags in (("passive", []), ("inline", ["--simulate-ips"])):
+                yield f"frames-{case}-{label}-{mode}", [*opts, *settings, *flags]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
