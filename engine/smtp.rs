@@ -1341,6 +1341,7 @@ impl State {
             // still runs the anomaly logger on this packet.
             if dir == 1 && self.message_data && self.progress[1] < 2 &&
                     delivery.is_some() && !self.hook_pending[1] && !self.stopped { continue }
+            let mut alerts = Vec::new();
             for rule in rules.smtp() {
                 // Firewall hooks call matches_smtp directly, including
                 // hooks with no additional transaction predicates.
@@ -1373,6 +1374,9 @@ impl State {
                 rule.vars.apply(&mut flow.vars);
                 if !rule.application_action(Some(self.id), flow, counts, decision) || rule.noalert { continue }
                 if !flow.record_alert(rule.rank, dir == 1, counts) { continue }
+                alerts.push(rule);
+            }
+            for rule in alerts {
                 output.smtp(Event { flow, state: self, number, frame: None, file: None, alert: Some((rule, dir != 0)) })?;
             }
         }

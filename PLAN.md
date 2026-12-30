@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Datasets and entropy in application buffers
+
+- The v3914 ruleset accepts dataset lookups, updates and entropy
+  comparisons on the 93 transaction fields in check_analysis_buffers.py.
+  The first alert sees scores from later signatures in the same inspection
+  batch. Preserve signature order and the last value in parser order.
+- Six report sets agree on 7,174 accepted and 209 rejected declarations.
+  The paired replays match 18,635 records across 380 comparisons. Added
+  82 repeatable C outcomes without changing the previous 1,313.
+
 ### 2026-12-29 · Mixed application and raw inspection
 
 - v3910 matches 134 transaction comparisons including positive and

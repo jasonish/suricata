@@ -214,6 +214,7 @@ fn inspect(flow: &mut Flow, messages: &[Message], dir: usize, number: Option<u64
     // Detection orders alerts by rule rank, then by descending frame
     // ID for messages parsed together. The standalone logger walks in
     // creation order after all alerts from this packet.
+    let mut alerts = Vec::new();
     let mut batch = crate::rules::FrameBatch::new(flow, reverse);
     for (rank, rule) in rules.ranked_sip() {
         if let Some(view) = stream.as_ref().filter(|v| v.matched(rank)) {
@@ -244,8 +245,11 @@ fn inspect(flow: &mut Flow, messages: &[Message], dir: usize, number: Option<u64
             if frame.is_none() {
                 if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
             } else if !rule.inspect_application(flow, reverse, counts, id.map(|id| id as usize)) { continue }
-            output.sip(Event { flow, number, reverse, tx, rule: Some(rule) })?;
+            alerts.push((rule, tx));
         }
+    }
+    for (rule, tx) in alerts {
+        output.sip(Event { flow, number, reverse, tx, rule: Some(rule) })?;
     }
     if let Some(view) = stream {
         view.log_frame(flow, number, output)?;

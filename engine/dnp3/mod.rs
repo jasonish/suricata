@@ -241,6 +241,7 @@ impl State {
             // A later framing error needs its own transaction even if
             // the parser ran on an ACK from the opposite direction.
             if inspect || rules.is_empty() {
+                let mut alerts = Vec::new();
                 for rule in rules {
                     let key = (rule.gid, rule.sid);
                     if rule.hook().is_some_and(|p| p > usize::from(finished)) ||
@@ -248,6 +249,9 @@ impl State {
                     if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Dnp3(tx))) { continue }
                     if !finished && !rule.plain_hook() { tx.matched.push(key); }
                     if !rule.scoped_alert(flow, !tx.is_request, counts, (tx.tx_num - 1) as usize, &tx.bits) { continue }
+                    alerts.push(rule);
+                }
+                for rule in alerts {
                     output.dnp3(Event { flow, tx, wire, rule: Some(rule), payload })?;
                 }
                 tx.inspected = tx.buffer.len();

@@ -214,12 +214,16 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, parse: bool,
                 Event { flow, number, reverse, tx, rule: None }.metadata(true))?;
         }
         let bits = crate::hooks::Bits::default();
+        let mut alerts = Vec::new();
         for rule in if blocked { &[] } else { rules.selected.rules } {
             if !rule.matches_ike(flow, tx, reverse) { continue }
             if rule.scoped_alert(flow, reverse, counts, tx.id as usize, &bits) {
-                output.ike(Event { flow, number, reverse, tx, rule: Some(rule) })?;
+                alerts.push(rule);
             }
             if flow.action == Some(Action::Pass) { break }
+        }
+        for rule in alerts {
+            output.ike(Event { flow, number, reverse, tx, rule: Some(rule) })?;
         }
         for event in &tx.events {
             output.anomaly(flow, number, reverse, "ike", event.to_str(), tx.id as usize)?;

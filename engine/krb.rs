@@ -220,6 +220,8 @@ impl State {
                 }
                 None
             };
+            flow.vars.begin_scores();
+            let mut alerts = Vec::new();
             for (rank, rule) in rules.iter().enumerate() {
                 if let Some(view) = stream.as_ref().filter(|v| v.matched(rank)) {
                     view.alert(flow, number, rule, counts, output)?;
@@ -227,10 +229,13 @@ impl State {
                 for tx in pending.iter().rev() {
                     if !rule.matches_krb(flow, tx, reverse) { continue }
                     if rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) {
-                        output.krb(Event { flow, tx, number, reverse, rule: Some(rule) })?;
+                        alerts.push((rule, tx));
                     }
                 }
                 if flow.action == Some(Action::Pass) { break }
+            }
+            for (rule, tx) in alerts {
+                output.krb(Event { flow, tx, number, reverse, rule: Some(rule) })?;
             }
             if let Some(view) = stream { view.log_frame(flow, number, output)?; }
             if number.is_none() && dir == 0 && flow.proto == Protocol::Tcp { output.complete_packet()?; }

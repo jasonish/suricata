@@ -519,20 +519,22 @@ fn deliver(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_
     // metadata and timestamp.
     let side = &mut flow.ssh.as_mut().unwrap().sides[dir];
     if std::mem::take(&mut side.updated) && (!side.protocol.is_empty() || side.failure.is_some()) {
+        let mut alerts = Vec::new();
         for (rank, rule) in rules.ssh() {
             if inspection.passed(rank) { break }
+            let key = (rule.gid, rule.sid);
+            let raw = rule.payload_prefilter() || rule.negated_payload();
             if rule.stream_frame().is_some() || rule.ssh_protocol_pass() || rule.protocol_hostbits() || rule.plain_hook() ||
+                    rule.ssh_record() || (!raw && flow.ssh.as_ref().unwrap().alerted[dir].contains(&key)) ||
                     !rule.matches_ssh(flow, dir) { continue }
             if !rule.frame_rule && !rule.hosts.is_empty() && !inspection.host_test(rule, flow, dir == 1) {
                 flow.ssh.as_mut().unwrap().sides[dir].updated = true;
                 continue
             }
             let state = flow.ssh.as_mut().unwrap();
-            let key = (rule.gid, rule.sid);
             // A raw prefilter can supply a new candidate for each
             // delivered stream window, even in the same SSH transaction.
-            let raw = rule.payload_prefilter() || rule.negated_payload();
-            if rule.ssh_record() || !raw && !state.alerted[dir].insert(key) { continue }
+            if !raw { state.alerted[dir].insert(key); }
             let number = if raw && state.inline && state.detect_end && !state.hook_eof {
                 if !rule.payload_prefilter() { continue }
                 Some(counts.packets)
@@ -546,6 +548,9 @@ fn deliver(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_
             let bits = &flow.ssh.as_ref().unwrap().bits;
             if !inspection.publish(rule, rank, flow, dir == 1, Some(bits)) { continue }
             if !inspection.matched(rule, rank, 0, flow, dir == 1, counts) { continue }
+            alerts.push((rule, number));
+        }
+        for (rule, number) in alerts {
             output.ssh(flow, number, Some((rule, dir == 1)), None)?;
         }
     }

@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 1,313 cases in
+then replays the 1,395 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -408,6 +408,11 @@ A further 156 profiles exercise detection only across eight protocols,
 including HTTP upgrades to WebSocket. Check the urgent byte counter,
 the last unacknowledged command, raw rule directions, protocol counts
 and worker handoff. Four upgraded captures exercise 72 combinations.
+The 82 values cases hold the results of combining size, transformed
+entropy and dataset rules in passive and inline modes. Each includes
+the score recorded on the first alert, where present. The separate
+check_transaction_buffers.py comparison also replays the dataset and
+entropy predicates independently of each other and of raw content.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

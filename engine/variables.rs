@@ -13,7 +13,7 @@ pub struct Variables {
     pub threshold: bool,
     // An entropy test records its measurement even when the comparison
     // fails. Values are keyed by inspection buffer, independent of rule ID.
-    pub entropy: std::cell::RefCell<Vec<(&'static str, f64)>>,
+    pub entropy: std::cell::RefCell<Vec<Score>>,
     pub packet: Option<Box<PacketVars>>,
     pub unnamed_bit: bool,
     named: Option<Box<Named>>,
@@ -36,7 +36,33 @@ impl Named {
     }
 }
 
+#[derive(PartialEq)]
+pub(crate) struct Score {
+    pub name: Arc<str>,
+    pub value: f64,
+    transaction: u64,
+}
+
 impl Variables {
+    // Inspection visits some groups of transactions newest first to
+    // preserve alert priority. The packet logger sees the final field
+    // value in parser order, including the last transform on that field.
+    pub(crate) fn begin_scores(&mut self) {
+        for score in self.entropy.get_mut() { score.transaction = 0; }
+    }
+
+    pub(crate) fn score(&self, name: &Arc<str>, value: f64, transaction: u64) {
+        let mut scores = self.entropy.borrow_mut();
+        if let Some(score) = scores.iter_mut().find(|s| s.name == *name) {
+            if score.transaction <= transaction {
+                score.transaction = transaction;
+                score.value = value;
+            }
+        } else {
+            scores.push(Score { name: name.clone(), value, transaction });
+        }
+    }
+
     // Application callbacks collect transaction captures first. Publish
     // them after the packet and stream rules have run in signature order.
     pub(crate) fn prepend_packet_vars(&mut self, mut vars: PacketVars) {

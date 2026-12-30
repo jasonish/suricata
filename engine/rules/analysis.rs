@@ -10,6 +10,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 mod buffers;
+pub(super) use buffers::name as buffer_name;
 mod flowbits;
 pub(crate) use flowbits::{Kind, Names};
 mod keyword;
@@ -629,12 +630,12 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                 continue
             }
             Condition::Dataset(field, test) if field.transaction_progress().is_some() => {
-                let list = inspection_list(&mut transactions, (*field, super::groups::buffer_direction(condition), 0), &test.transforms);
+                let list = inspection_list(&mut transactions, (*field, super::groups::buffer_direction(condition), test.record_instance), &test.transforms);
                 list.insert(test.position.min(list.len()), json!({"name":test.keyword()}));
                 continue
             }
             Condition::Entropy(field, test) if field.transaction_progress().is_some() => {
-                let list = inspection_list(&mut transactions, (*field, super::groups::buffer_direction(condition), 0), &test.transforms);
+                let list = inspection_list(&mut transactions, (*field, super::groups::buffer_direction(condition), test.record_instance), &test.transforms);
                 list.push(json!({"name":"entropy"}));
                 continue
             }

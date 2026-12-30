@@ -596,9 +596,11 @@ impl State {
         // Rank alerts by signature and then by descending transaction
         // ID. Keep updates visible until every signature has inspected
         // them, including pipelined requests and out-of-order replies.
+        flow.vars.begin_scores();
+        let mut alerts = Vec::new();
         for rule in rules.iter().filter(|r| r.header.ldap) {
             let hook = rule.hook();
-            for tx in self.transactions.iter_mut().rev() {
+            for (index, tx) in self.transactions.iter_mut().enumerate().rev() {
                 if let Some(phase) = hook {
                     if !inspect_hooks || tx.hook_done[dir] || phase > usize::from(tx.complete) { continue }
                 } else if !tx.dirty[dir] || tx.matched[dir].contains(&rule.sid) {
@@ -607,9 +609,13 @@ impl State {
                 if !rule.matches_ldap(flow, tx, reverse) { continue }
                 if hook.is_none() { tx.matched[dir].insert(rule.sid); }
                 if rule.scoped_alert(flow, reverse, counts, tx.id, &tx.bits) {
-                    output.ldap(Event { flow, number, reverse, tx, frame: None, rule: Some(rule) })?;
+                    alerts.push((rule, index));
                 }
             }
+        }
+        for (rule, index) in alerts {
+            let tx = &self.transactions[index];
+            output.ldap(Event { flow, number, reverse, tx, frame: None, rule: Some(rule) })?;
         }
         for tx in &mut self.transactions {
             tx.dirty[dir] = false;

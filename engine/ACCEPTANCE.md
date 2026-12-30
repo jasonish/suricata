@@ -9153,3 +9153,33 @@ distinct even when a protocol combines several events internally.
   accepted and 209 rejected declarations. See target/rawrel3910-*.log.
   Also passed 491 SV tests, 5,331 Cargo tests, Clippy, both runs of
   the 1,313 frozen checks and 3,584 paired SMTP shutdown flows.
+
+### Datasets and entropy in application buffers · 2026-12-29
+
+- Compare the same reference and SV revisions as v3910. At that snapshot
+  Rust rejected all 1,488 additional transaction declarations. The v3914
+  check shares logical buffer identity, direction and transforms with
+  content. It tests case folding, repeated views, fast patterns, body
+  length, raw matches, dataset mutation and reuse, and entropy comparisons.
+  All six sets including rule_group.json matched. The event, shipped rule,
+  variable and grouping checks also passed. See target/ba3914-*.log.
+- The first combined trial had matching alert counts. In 38 of 74
+  comparisons an early alert lacked the new score or carried an old one.
+  Hold the accepted alert references through transaction inspection so
+  the logger sees scores from later comparisons, including failed ones.
+  Use the most recent transaction when priority walks a batch backwards.
+  The SSH and RFB paths skip duplicate matches before changing a dataset.
+- Four additional PostgreSQL and QUIC captures have matching values
+  where two older cases have no such fields. The final 380 comparisons
+  include 134 prior cases and 82 each for entropy, datasets and both
+  together. On v3914, 18,635 ordered records with 8,082 alerts and the
+  selected counters match C. See target/rel3914-*.log. Each new mixed
+  case agreed on three C runs. The optimized build fixed all 82 earlier
+  rejections and preserved 1,313 cases in target/rgvalues3914.log.
+- All 5,331 Cargo tests, all-target Clippy with warnings denied, the CLI
+  and inventory comparisons and 646 selected SV tests passed. The
+  application comparisons matched 2,112 shutdown cases, 49,070 records
+  in 260 replay pairs and 2,664 state cases. See target/prob3914-*,
+  target/bt3914-* and target/sv3914-*.log. These are finite fixtures.
+  They do not establish equivalence on every repeated field, file,
+  frame, policy or rule combination.

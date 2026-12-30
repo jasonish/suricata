@@ -43,6 +43,7 @@ impl Views {
             let (buffer, transforms) = match test {
                 Condition::Content(c) => (c.buffer, &c.transforms),
                 Condition::Dataset(buffer, set) => (*buffer, &set.transforms),
+                Condition::Entropy(buffer, test) => (*buffer, &test.transforms),
                 Condition::BufferSize(field, _, transforms, _) => (Buffer::Http(*field), transforms),
                 _ => continue,
             };

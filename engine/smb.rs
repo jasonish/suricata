@@ -769,13 +769,17 @@ impl State {
         let id = tx["id"].as_u64().unwrap();
         if r.status.is_some() { packet.history.response(&tx); }
         packet.observe(version, &tx);
+        let mut alerts = Vec::new();
         for (_, rule) in packet.rules.smb() {
             if rule.hook().is_some() || self.inspected.remove(&(id, rule.gid, rule.sid)) || repeated ||
                 !rule.matches_smb(packet.flow, packet.reverse, version, &tx, false) { continue }
             if rule.transaction_alert(packet.flow, packet.reverse, packet.counts, (id - 1) as usize) {
-                packet.output.smb(Event { file: None, flow: packet.flow, number: packet.number,
-                    reverse: packet.reverse, tx: &tx, rule: Some(rule) })?;
+                alerts.push(rule);
             }
+        }
+        for rule in alerts {
+            packet.output.smb(Event { file: None, flow: packet.flow, number: packet.number,
+                reverse: packet.reverse, tx: &tx, rule: Some(rule) })?;
         }
         if tx["response_done"] == true || packet.flow.session.asynchronous || self.pipes.truncated {
             packet.log_transaction(&tx, packet.reverse)?;
@@ -1263,15 +1267,19 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
     // A request can reach detection on the next client packet
     // before the server has assigned a tree ID or named-pipe type.
     if !reverse {
+        let mut alerts = Vec::new();
         for (version, tx) in state.pending.values().filter(|(_, tx)| tx.get("share").is_some()) {
             let id = tx["id"].as_u64().unwrap();
             for (_, rule) in rules.smb() {
                 if rule.hook().is_none() && rule.matches_smb(flow, false, *version, tx, true) &&
                     state.inspected.insert((id, rule.gid, rule.sid)) &&
                     rule.transaction_alert(flow, false, counts, (id - 1) as usize) {
-                    output.smb(Event { flow, number, reverse: false, tx, rule: Some(rule), file: None })?;
+                    alerts.push((rule, tx));
                 }
             }
+        }
+        for (rule, tx) in alerts {
+            output.smb(Event { flow, number, reverse: false, tx, rule: Some(rule), file: None })?;
         }
     }
     state.pipes.inspect_pending(flow, reverse, rules.rules, counts, output)?;

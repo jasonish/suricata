@@ -491,6 +491,8 @@ impl State {
             if skip || side.is_some_and(|v| v != dir) { continue }
             // One packet can complete several replies. Alert order is
             // by signature, then newest matching transaction first.
+            flow.vars.begin_scores();
+            let mut alerts = Vec::new();
             for rule in rules.ftp().filter(|r| r.hook().is_none()) {
                 for tx in self.pending.iter().rev() {
                     if tx.inspected[dir] || tx.command.is_none() { continue }
@@ -498,8 +500,11 @@ impl State {
                             (tx.checked_preliminary || tx.preliminary == 0 && side.is_some()) { continue }
                     if !rule.matches_ftp(flow, tx, dir) ||
                             !rule.scoped_alert(flow, dir == 1, counts, tx.id, &tx.bits) { continue }
-                    output.ftp(Event { flow, tx, number, alert: Some((rule, dir == 1)) })?;
+                    alerts.push((rule, tx));
                 }
+            }
+            for (rule, tx) in alerts {
+                output.ftp(Event { flow, tx, number, alert: Some((rule, dir == 1)) })?;
             }
             for tx in &mut self.pending {
                 if dir == 1 && !tx.finished && !tx.events.contains(&"too_many_preliminary_responses") && side.is_some() {

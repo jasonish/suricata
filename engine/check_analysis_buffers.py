@@ -61,6 +61,24 @@ PROFILES = (
     '{k}; content:"abc"; flowbits:set,Seen;',
     '{k}; content:"GET /";',
 )
+VALUES = (
+    '{k}; entropy: value > 2;',
+    '{k}; dataset:isset,Alist,type string;',
+    '{k}; dataset:set,Awrite,type string;',
+    '{k}; to_lowercase; entropy: value < 3;',
+    '{k}; to_lowercase; dataset:isnotset,Blist,type string;',
+    '{k}; content:"abc"; entropy: value > 2;',
+    '{k}; content:"abc"; dataset:set,Awrite,type string;',
+    '{k}; entropy: value > 2; content:"abc";',
+    '{k}; dataset:isset,Alist,type string; content:"abc";',
+    '{k}; dataset:isnotset,Awrite,type string; dataset:set,Awrite,type string;',
+    '{k}; entropy: value > 2; dataset:isset,Alist,type string;',
+    '{k}; bsize:>2; entropy: value > 2;',
+    '{k}; to_lowercase; content:"abc"; entropy: value > 2; dataset:isset,Alist,type string;',
+    '{k}; to_lowercase; dataset:set,Awrite,type string; {k}; content:"abc";',
+    'content:"abcd"; {k}; entropy: value > 2;',
+    'content:"abcd"; {k}; dataset:set,Awrite,type string;',
+)
 COMBINATIONS = (
     'content:"wire"; {k}; content:"abc";',
     'content:"raw"; {k}; content:"abcde";',
@@ -81,6 +99,7 @@ def cases():
     yield "pairs", 3414, pairs, ('{k}; content:"bbb";', '{k}; content:"eeeeeee";', '{k}; content:"bb";')
     yield "repeated", 465, BUFFERS, COMBINATIONS[3:]
     yield "payload", 279, BUFFERS, COMBINATIONS[:3]
+    yield "values", 1488, BUFFERS, VALUES
 
 
 def generate(binary, path, out):

@@ -303,12 +303,16 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, mut rules: c
     rules.capture(crate::app_proto::App::datagram(proto), flow.transactions - 1, || Ok(tx.log.clone()))?;
     let signatures = if inspect { rules.selected.rules } else { &[] };
     let bits = crate::hooks::Bits::default();
+    let mut alerts = Vec::new();
     for rule in signatures {
         if rule.matches_datagram(flow, &tx, reverse) {
             if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Datagram(&tx))) { continue }
             if !rule.scoped_alert(flow, reverse, counts, (flow.transactions - 1) as usize, &bits) { continue }
-            output.datagram(Event { flow, number: counts.packets, reverse, tx: &tx, rule: Some(rule) })?;
+            alerts.push(rule);
         }
+    }
+    for rule in alerts {
+        output.datagram(Event { flow, number: counts.packets, reverse, tx: &tx, rule: Some(rule) })?;
     }
     for event in [ParseEvent::MalformedPacket, ParseEvent::VersionMismatch, ParseEvent::UnknownSecurityModel] {
         if tx.has_event(event) {

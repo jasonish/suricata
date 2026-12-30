@@ -191,7 +191,7 @@ pub(super) fn registration(name: &str) -> Option<(usize, &'static str)> {
     })
 }
 
-pub(super) fn name(rule: &Rule, buffer: Buffer) -> String {
+pub(in crate::rules) fn name(rule: &Rule, buffer: Buffer) -> String {
     use crate::{http::Buffer as Http, ike::Buffer as Ike, ldap::Buffer as Ldap,
         quic::Field as Quic, ssh::Buffer as Ssh};
     match buffer {

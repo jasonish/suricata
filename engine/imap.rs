@@ -426,10 +426,12 @@ impl ImapState {
         // One packet can advance several pipelined commands. Alerts are
         // ranked by signature, newest transaction first within each rank.
         // Keep progress visible to all rules before clearing update flags.
+        flow.vars.begin_scores();
+        let mut alerts = Vec::new();
         for rule in rules.iter().filter(|r| r.header.imap && !r.imap_frame()) {
             let hook = rule.hook().is_some();
             let key = (reverse, rule.gid, rule.sid);
-            for tx in self.transactions.iter_mut().rev() {
+            for (index, tx) in self.transactions.iter_mut().enumerate().rev() {
                 let data = &tx.tx_data.0;
                 if data.inspected[dir] { continue }
                 let changed = if reverse { data.updated_tc } else { data.updated_ts };
@@ -445,9 +447,13 @@ impl ImapState {
                 if !rule.matches_imap(flow, Some(tx), reverse, None) { continue }
                 if !hook { tx.tx_data.0.matches.push(key); }
                 if rule.scoped_alert(flow, reverse, counts, (tx.tx_id - 1) as usize, &tx.tx_data.0.bits) {
-                    output.imap(Event { flow, number, reverse, tx, rule: Some(rule), frame: None })?;
+                    alerts.push((rule, index));
                 }
             }
+        }
+        for (rule, index) in alerts {
+            let tx = &self.transactions[index];
+            output.imap(Event { flow, number, reverse, tx, rule: Some(rule), frame: None })?;
         }
         for tx in &mut self.transactions {
             let complete = tx.progress()[dir];

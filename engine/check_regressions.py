@@ -1590,6 +1590,18 @@ app-layer:
                     yield (name, opts, "tcp.segment_from_pool", "tcp.segment_from_cache",
                            "tcp.reassembly_memuse", "tcp.urgent_oob_data", "flow.wrk.flows_injected")
 
+    # A score from a later signature, even one that fails its final
+    # comparison, is visible on the first transaction alert of the packet.
+    from check_frames import capture_path
+    import check_transaction_buffers as buffers
+    (root / "test.yaml").write_text(buffers.CONFIG)
+    for proto, case, field in buffers.CASES + buffers.VALUE_CASES:
+        shutil.copyfile(capture_path((tests / case).resolve()), root / "test.pcap")
+        (root / "test.rules").write_text(buffers.ruleset(proto, buffers.mixed(field)))
+        for mode, flags in (("passive", []), ("inline", ["--simulate-ips"])):
+            name = f"values-{Path(case).name}-{field}-{mode}"
+            yield name, ["-k", "none", *buffers.options(), *flags]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

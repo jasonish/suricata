@@ -228,10 +228,11 @@ impl Flow {
 
     fn add_vars(&self, event: &mut Value) {
         if self.vars.threshold { event["metadata"] = json!({}); }
-        for &(name, value) in self.vars.entropy.borrow().iter() {
+        for score in self.vars.entropy.borrow().iter() {
+            let value = score.value;
             // The reference JSON builder uses the shortest representation
             // of an entropy score, including integers such as 0 and 2.
-            event["metadata"]["entropy"][name] = if value.fract() == 0.0 {
+            event["metadata"]["entropy"][score.name.as_ref()] = if value.fract() == 0.0 {
                 json!(value as i64)
             } else { json!(value) };
         }

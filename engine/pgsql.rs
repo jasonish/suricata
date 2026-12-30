@@ -338,7 +338,9 @@ impl PgsqlState {
         flow.transactions = self.tx_id;
         let payload = &self.pending[dir];
         let mut last = true;
-        for tx in self.transactions.iter_mut().rev() {
+        flow.vars.begin_scores();
+        let mut alerts = Vec::new();
+        for (index, tx) in self.transactions.iter_mut().enumerate().rev() {
             if number.is_some() && tx.incomplete_error() { continue }
             let direction = if number.is_none() && tx.events.contains(&"malformed_request") { 0 } else { dir };
             for name in &tx.events[tx.reported..] {
@@ -353,20 +355,24 @@ impl PgsqlState {
                     if !inspect_hooks || tx.hook_done[direction] || minimum > usize::from(complete) { continue }
                     if rule.matches_pgsql(flow, direction == 1, tx, events, payload, false) &&
                             rule.scoped_alert(flow, direction == 1, counts, (tx.tx_id - 1) as usize, &tx.bits) {
-                        output.pgsql(Event { flow, tx, number, rule: Some(rule), reverse: direction == 1, payload })?;
+                        alerts.push((rule, index, direction));
                     }
                     continue
                 }
                 if rule.pgsql_payload() && (!last || payload.is_empty()) { continue }
                 if rule.matches_pgsql(flow, direction == 1, tx, events, payload, tx.inspected) &&
                         rule.scoped_alert(flow, direction == 1, counts, (tx.tx_id - 1) as usize, &tx.bits) {
-                    output.pgsql(Event { flow, tx, number, rule: Some(rule), reverse: direction == 1, payload })?;
+                    alerts.push((rule, index, direction));
                 }
             }
             last = false;
             tx.hook_done[direction] |= complete && inspect_hooks;
             if dir == 0 { tx.inspected = true; }
             tx.checked[direction] = tx.events.len();
+        }
+        for (rule, index, direction) in alerts {
+            let tx = &self.transactions[index];
+            output.pgsql(Event { flow, tx, number, rule: Some(rule), reverse: direction == 1, payload })?;
         }
         let eof = number.is_none();
         self.log(flow, number, eof, output)?;

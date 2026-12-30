@@ -25,8 +25,8 @@ pub(super) fn payload(condition: &Condition) -> bool {
 }
 
 fn transaction_field(condition: &Condition) -> bool {
-    let Condition::Content(content) = condition else { return false };
-    match content.buffer {
+    let Some(buffer) = condition.buffer() else { return false };
+    match buffer {
         // File selectors inspect the raw SMTP headers with the file.
         Buffer::Email("file.data" | "file.name" | "file.ext") => false,
         Buffer::Mqtt(_) | Buffer::RfbName | Buffer::Datagram(_) | Buffer::Sip(_) |

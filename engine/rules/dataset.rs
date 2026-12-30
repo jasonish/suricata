@@ -384,6 +384,7 @@ pub(super) struct Test {
     pub transforms: super::Transforms,
     // Runtime evaluation is deferred until the other conditions succeed.
     pub position: usize,
+    pub record_instance: usize,
 }
 
 impl Registry {
@@ -589,7 +590,7 @@ impl Registry {
         };
         ensure!(!subdomain || (set.kind == Kind::String && matches!(op, Op::Test(_))),
             "match subdomain requires isset or isnotset on a string dataset");
-        Ok(Test { registry: Arc::downgrade(&self.sets.0), set, op, subdomain, context_key, transforms: Default::default(), position: 0 })
+        Ok(Test { registry: Arc::downgrade(&self.sets.0), set, op, subdomain, context_key, transforms: Default::default(), position: 0, record_instance: 0 })
     }
 }
 

@@ -432,6 +432,7 @@ impl State {
         }
         self.queued[side] = None;
         let previous = self.open[side].take_if(|(_, frame)| frame.complete() || end.is_some());
+        let mut alerts = Vec::new();
         let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (rank, rule) in rules.iter().enumerate() {
             if !rule.header.enip {
@@ -469,9 +470,12 @@ impl State {
                     if !tx.pending(side) && (!inspect_limit || tx.limit_events == 0 || !rule.enip_limit()) { continue }
                     if !rule.matches_enip(flow, Some(tx), reverse, None) { continue }
                     if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
-                    output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame: None })?;
+                    alerts.push((rule, tx));
                 }
             }
+        }
+        for (rule, tx) in alerts {
+            output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame: None })?;
         }
         if let Some(view) = stream {
             view.log_frame(flow, number, output)?;

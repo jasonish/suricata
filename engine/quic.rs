@@ -266,6 +266,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &S
     counts.quic_tx += txs.len() as u64;
     let number = counts.packets;
     let mut blocked = false;
+    let mut alerts = Vec::new();
     for (index, tx) in txs.iter().enumerate() {
         let id = start + index as u64;
         if inspect && input.blocked(flow, crate::firewall::Message::Quic(id, tx), counts, output)? {
@@ -279,10 +280,13 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, settings: &S
             if !rule.matches_quic(flow, tx, rules.selected.rules) { continue }
             if rule.script.as_ref().is_some_and(|s| !s.matches(rule, Some(flow), crate::lua::Event::Quic(tx))) { continue }
             if rule.scoped_alert(flow, reverse, counts, id as usize, &tx.bits) {
-                output.quic(Event { flow, tx, number, id, rule: Some(rule) })?;
+                alerts.push((rule, tx, id));
             }
             if rule.action == Action::Pass { break }
         }
+    }
+    for (rule, tx, id) in alerts {
+        output.quic(Event { flow, tx, number, id, rule: Some(rule) })?;
     }
     for (index, tx) in txs.iter().enumerate() {
         let id = start + index as u64;

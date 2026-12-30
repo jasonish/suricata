@@ -60,7 +60,51 @@ def ssh_fields(field):
         yield f'content:!"{value}"; {field}; bsize:>0;'
 
 
-def profiles(proto, field):
+# The original PostgreSQL and QUIC cases exercise missing fields.
+# Include transactions that provide these values in both run modes.
+VALUE_CASES = [
+    ("pgsql", "pgsql/pgsql-query-keyword-01", "pgsql.query"),
+    ("pgsql", "pgsql/pgsql-query-keyword-02", "pgsql.query"),
+    ("quic", "quic-ietf", "quic.sni"),
+    ("quic", "quic-alerts", "quic.sni"),
+]
+
+
+def entropy(field):
+    yield f'{field}; entropy: value < 8;'
+    yield f'{field}; entropy: value > 3;'
+    yield f'{field}; to_lowercase; entropy: value < 8;'
+
+
+
+def sets(field):
+    yield f'{field}; dataset:isnotset,before,type string;'
+    yield f'{field}; dataset:set,seen,type string;'
+    yield f'{field}; dataset:isset,seen,type string;'
+    yield f'{field}; dataset:set,seen,type string;'
+    yield f'{field}; to_lowercase; dataset:set,casefold,type string;'
+    yield f'{field}; to_lowercase; dataset:isset,casefold,type string;'
+
+
+
+def mixed(field):
+    yield f'{field}; bsize:>0;'
+    yield f'{field}; to_lowercase; entropy: value < 8;'
+    yield f'{field}; dataset:set,distinct_values,type string;'
+    yield f'{field}; dataset:isset,distinct_values,type string;'
+    yield f'{field}; entropy: value > 0;'
+    yield f'{field}; to_lowercase; entropy: value > 4;'
+    yield f'{field}; to_lowercase; dataset:set,normalized,type string;'
+    yield f'{field}; to_lowercase; dataset:isset,normalized,type string;'
+
+
+
+def profiles(proto, field, values_only):
+    yield "entropy", entropy(field)
+    yield "sets", sets(field)
+    yield "mixed", mixed(field)
+    if values_only:
+        return
     yield "combined", fields(field)
     if proto == "ssh":
         yield "windows", ssh_fields(field)
@@ -69,33 +113,43 @@ def profiles(proto, field):
             yield direction, [f'flow:{direction}; content:"|00|";']
 
 
+def ruleset(proto, predicates):
+    return "".join(f"alert {proto} any any -> any any ({opt} sid:{sid};)\n"
+                   for sid, opt in enumerate(predicates, 1))
+
+
+def options():
+    options = list(OPTIONS)
+    for proto in ("dnp3", "enip", "ntp", "pgsql"):
+        options.extend(["--set", f"app-layer.protocols.{proto}.enabled=yes"])
+    return options
+
+
 def check(reference, native):
     root = Path(tempfile.mkdtemp(prefix="transaction-buffers.")).resolve()
     print(root, flush=True)
     config = root / "check.yaml"
     config.write_text(CONFIG)
-    options = list(OPTIONS)
-    for proto in ("dnp3", "enip", "ntp", "pgsql"):
-        options.extend(["--set", f"app-layer.protocols.{proto}.enabled=yes"])
-    total = records = alerts = 0
-    for i, (proto, case, field) in enumerate(CASES):
-        for name, predicates in profiles(proto, field):
-            rules = "".join(f"alert {proto} any any -> any any ({opt} sid:{sid};)\n"
-                            for sid, opt in enumerate(predicates, 1))
+    totals = {}
+    for i, (proto, case, field) in enumerate(CASES + VALUE_CASES):
+        for name, predicates in profiles(proto, field, i >= len(CASES)):
+            rules = ruleset(proto, predicates)
             folder = root / f"{i}-{proto}-{name}"
             folder.mkdir()
             (folder / "check.yaml").symlink_to(config)
             (folder / "test.rules").write_text(rules)
             for mode in ("passive", "inline"):
-                flags = options + (["--simulate-ips"] if mode == "inline" else [])
+                flags = options() + (["--simulate-ips"] if mode == "inline" else [])
                 try:
                     counts, _ = compare_replay(reference, native, folder, mode, flags, case)
                 except AssertionError as error:
                     raise AssertionError((i, case, field, name, mode, str(error))) from error
-                total += 1
-                records += sum(counts.values())
-                alerts += counts["alert"]
-    assert (total, records, alerts) == (134, 6749, 2469), (total, records, alerts)
+                group = name if name in ("entropy", "sets", "mixed") else "raw"
+                total, records, alerts = totals.get(group, (0, 0, 0))
+                totals[group] = (total + 1, records + sum(counts.values()), alerts + counts["alert"])
+    assert totals == {"raw": (134, 6749, 2469), "entropy": (82, 3062, 971),
+                      "sets": (82, 3994, 1903), "mixed": (82, 4830, 2739)}, totals
+    total, records, alerts = map(sum, zip(*totals.values()))
     print(f"Matched {total} application buffer comparisons, {records} ordered records and {alerts} alerts")
 
 

@@ -367,16 +367,22 @@ fn emit(flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: Se
         }
     }
     state.frames[dir].emit(flow, reverse, number, rules, counts, output)?;
+    flow.vars.begin_scores();
+    let mut alerts = Vec::new();
     for (_, rule) in rules.mqtt() {
         if rule.mqtt_frame().is_some() || rule.stream_frame().is_some() || !rule.header.mqtt { continue }
-        for tx in state.pending.iter_mut().rev() {
+        for (index, tx) in state.pending.iter_mut().enumerate().rev() {
             if !active || !tx.dirty || tx.reverse != reverse || tx.matched.contains(&rule.sid) ||
                     rule.hook().is_some_and(|min| min > usize::from(tx.complete)) ||
                     !rule.matches_mqtt(flow, tx) { continue }
             if tx.complete || !rule.plain_hook() { tx.matched.push(rule.sid); }
             if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
-            output.mqtt(Event { flow, number, tx, rule: Some(rule) })?;
+            alerts.push((rule, index));
         }
+    }
+    for (rule, index) in alerts {
+        let tx = &state.pending[index];
+        output.mqtt(Event { flow, number, tx, rule: Some(rule) })?;
     }
     // A passive closing ACK releases messages without a packet ID.
     // A CONNECT whose reply exceeded the size limit can also be

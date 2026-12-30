@@ -139,9 +139,6 @@ impl State {
                 output.rfb(Event { flow, number, reverse, tx: &self.tx, rule: Some(rule) })?;
             }
         }
-        if self.complete || number.is_none() || flow.gap.contains(&true) {
-            self.log_transaction(flow, reverse, number, output)?;
-        }
         Ok(())
     }
 
@@ -174,6 +171,7 @@ impl State {
             }
             return Ok(())
         }
+        let mut alerts = Vec::new();
         let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (index, rule) in rules.iter().enumerate() {
             if let Some(view) = preview.as_ref().filter(|v| v.matches.binary_search(&index).is_ok()) {
@@ -185,20 +183,21 @@ impl State {
             if rule.hook().is_some() { continue }
             for frame in &frames[..inspect] {
                 if rule.rfb_frame() && !batch.allows(rule, frame.id as u64, &frame.bytes) { continue }
+                if !rule.rfb_frame() && self.alerted.contains(&rule.sid) { continue }
                 if !rule.matches_rfb(flow, &self.tx, reverse, &frame.bytes) { continue }
-                if !rule.rfb_frame() {
-                    if self.alerted.contains(&rule.sid) { continue }
-                    self.alerted.push(rule.sid);
-                }
+                if !rule.rfb_frame() { self.alerted.push(rule.sid); }
                 if rule.rfb_frame() {
                     if !rule.frame_alert(flow, reverse, counts) { continue }
                     output.application_frame(crate::frames::Event { flow, protocol: "rfb", number, reverse,
                         frame: frame.view(), rule: Some(rule) })?;
                 } else {
                     if !rule.scoped_alert(flow, reverse, counts, 0, &self.tx.bits) { continue }
-                    output.rfb(Event { flow, number, reverse, tx: &self.tx, rule: Some(rule) })?;
+                    alerts.push(rule);
                 }
             }
+        }
+        for rule in alerts {
+            output.rfb(Event { flow, number, reverse, tx: &self.tx, rule: Some(rule) })?;
         }
         if let Some(view) = preview.filter(|v| v.log) {
             output.application_frame(crate::frames::Event { flow, protocol: "rfb", number, reverse,
@@ -311,12 +310,13 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
         // here. Inline and reset closures log on the timeout packet.
         // An incomplete record still waiting for its declared length
         // must be delivered by the synthetic timeout instead.
-        if !replay.inline && packet.header[13] & 4 == 0 && crate::frames::closes(flow, packet) &&
-                flow.streams.iter().flatten().all(|s| s.pending().is_empty()) {
-            state.log_transaction(flow, reverse, number, output)?;
-        }
+        let closing = !replay.inline && packet.header[13] & 4 == 0 && crate::frames::closes(flow, packet) &&
+            flow.streams.iter().flatten().all(|s| s.pending().is_empty());
         if updated || truncated || preview.is_some() || crate::frames::closes(flow, packet) {
             state.deliver(flow, dir, number, updated && replay.inline, preview, rules, counts, output)?;
+        }
+        if state.complete || flow.gap.contains(&true) || closing {
+            state.log_transaction(flow, reverse, number, output)?;
         }
         // Once both streams have reached their depth limit, the
         // negotiation cannot provide further transaction fields.
@@ -359,6 +359,7 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
             }
             if dir == final_side { state.inspect(flow, dir == 1, None, rules, counts, output)?; }
             state.deliver(flow, dir, None, false, preview, rules, counts, output)?;
+            if dir == final_side { state.log_transaction(flow, dir == 1, None, output)?; }
             if dir == 0 { output.complete_packet()?; }
         }
         flow.rfb = Some(state);
