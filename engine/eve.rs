@@ -2077,7 +2077,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             event["timestamp"] = json!(timestamp(time));
         } else if trace.packet.is_none() {
             event["timestamp"] = json!(flow.timeout_timestamp());
-            if flow.reason == "shutdown" { event["pcap_cnt"] = json!(flow.last_packet); }
+            // Only the single packet reader owns a capture cursor
+            // when it delivers synthetic shutdown packets.
+            self.timeout_cursor(flow, &mut event);
         }
         // A detect/log packet takes the original addresses and ports
         // even when application detection has reversed the stream.

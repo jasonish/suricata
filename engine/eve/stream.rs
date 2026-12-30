@@ -158,7 +158,11 @@ fn side(t: Trace, dir: usize) -> Value {
     } else if let Some(done) = crate::stream::trace::upgrade_complete(flow, dir) {
         done || eof && !current.at_depth()
     } else if let Some(side) = trace.filter(|_| raw.is_none()) {
-        side.detected
+        // A raw signature group on just one side leaves the peer
+        // without an inspection window. Its HTTP probe can still
+        // finish when this ACK delivers the peer's message.
+        side.detected || flow.http.is_some() && !flow.session.disable_raw &&
+            flow.detection.side_complete(dir)
     } else if flow.firewall.blocked {
         flow.firewall.hook_drop_reason.is_none() || flow.detection.side_complete(dir)
     } else if let Some(smtp) = &flow.smtp {
@@ -190,7 +194,6 @@ fn side(t: Trace, dir: usize) -> Value {
         eof && flow.action != Some(crate::rules::Action::Pass);
     if flow.session.raw_disabled_at_start || masked || masked_eof || bypassed && inspected ||
             !active && selected && !flow.session.skipped_group[dir] &&
-                (flow.session.disable_raw || flow.raw.is_none()) &&
                 (current.initialized() || flow.session.received_reset(1 - dir)) {
         flags.push("disable_raw");
     }

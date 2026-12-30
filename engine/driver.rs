@@ -1487,7 +1487,8 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
     // Keep those packets separate even with no packet variables.
     let split_http = !replay.inline && !stopped && !flow.protocol_switching && !flow.tunnel &&
         flow.http.as_ref().is_some_and(|s| !s.pending_connect() &&
-            (collect || http_packets && protocol_packets || !rules.is_empty() && s.inspection_enabled()));
+            (collect || http_packets && protocol_packets || !rules.is_empty() && s.inspection_enabled() ||
+             output.tcp_trace_enabled()));
     if !flow.inspection_dropped(counts.ips) &&
             (protocol_packets || output.tcp_trace_enabled() || output.pcap_log().is_some()) {
         // Worker traces precede final protocol accounting. Project the

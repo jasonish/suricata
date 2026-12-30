@@ -250,6 +250,13 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · Capture cursor and per-direction TCP traces
+
+AutoFP shutdown packets now omit the reader's capture cursor. TCP traces
+report raw inspection and protocol detection separately for each group,
+and wait for HTTP to deliver each timeout direction. The 224 new cases
+improved by 174. All 5,839 fixed comparisons passed on the optimized build.
+
 ### 2026-12-30 · Mixed HTTP and raw TCP matches at shutdown
 
 Restored the two mixed-content alerts in `bug-28` and the PCRE alert

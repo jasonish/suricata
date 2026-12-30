@@ -47,6 +47,38 @@ def profile(root, label, rule, inline, policy, raw="yes"):
     return name, opts, *COUNTERS, "tcp.segment_from_cache"
 
 
+def trace_cases(root):
+    # A single packet reader has a PCAP cursor at shutdown. AutoFP
+    # workers do not. Check the final packet and both directions'
+    # stream flags with no raw group, a pair or just one side.
+    (root / "test.yaml").write_text(CONFIG.replace("alert, flow", "alert, {stream: {all: yes}}, flow"))
+    handshake = [(0, 2, b""), (1, 18, b""), (0, 16, b"")]
+    request = b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n"
+    response = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody"
+    for count in (1, 3):
+        for profile, data in enumerate(([], [(0, 24, b"hello")],
+                [(0, 24, request), (1, 24, response)], [(0, 24, request), (1, 24, response), (0, 16, b"")],
+                [(0, 24, request)], [(0, 24, request), (1, 16, b"")],
+                [(0, 24, request), (1, 16, b""), (1, 24, response)])):
+            with (root / "test.pcap").open("wb") as stream:
+                stream.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 1500, 101))
+                for client in range(count):
+                    write_stream(stream, client, 80 if profile >= 2 else 9000, handshake + data)
+            stream_rule = 'alert tcp any any -> any any (flow:established,only_stream; content:"body"; sid:1;)\n'
+            for rules, rule in enumerate(("", stream_rule,
+                    stream_rule.replace("only_stream", "only_stream,to_server"),
+                    stream_rule.replace("only_stream", "only_stream,to_client"))):
+                (root / "test.rules").write_text(rule)
+                for runmode in ("single", "autofp"):
+                    for mode in ("ids", "ips"):
+                        args = ["-k", "none", "--no-random", "--init-errors-fatal", "--runmode", runmode,
+                                "--set", "threading.set-cpu-affinity=yes",
+                                "--set", "threading.cpu-affinity.worker-cpu-set.threads=2"]
+                        if mode == "ips":
+                            args.append("--simulate-ips")
+                        yield f"trace-eof-{count}-{profile}-{rules}-{runmode}-{mode}", args, *COUNTERS
+
+
 def reset_cases(root):
     # A reset closes an established connection without adding a byte
     # to the parser input. Check the TCP sequence reported on the

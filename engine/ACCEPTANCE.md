@@ -9787,3 +9787,20 @@ passed. Paired checks include 300 mixed HTTP replays, 240 HTTP/2 orders,
 3,072 response flows, 588 stream logging comparisons and 2,112 shutdown
 comparisons. Unit tests and strict Clippy passed. See
 `target/rg23stage4037.log`, `target/sv4037-*.log` and `target/http4037-*.log`.
+
+### Capture cursor and per-direction TCP traces · 2026-12-30
+
+Linux v4040 compared one and three connections, no signatures, a raw
+TCP rule on either side or both, and seven request, response or bare
+TCP end points in IDS and simulated IPS. In AutoFP the worker handling
+a synthetic packet has no reader cursor. Only single mode supplies
+`pcap_cnt` for this shutdown trace. A group on one side leaves the other
+disabled for raw inspection. Its HTTP probe can still complete on a peer
+ACK. Log timeout triggers after HTTP delivery even with no rules.
+
+All 224 new cases have three identical C runs each. The optimized replay
+preserved all 5,615 older checks and corrected 174 cases. Additional
+evidence includes 34 TCP counter captures, 47 reassembly traces and 2,320
+SMTP windows with 291,048 records, CONNECT and HTTP frame profiles, bare
+unit tests and strict Clippy. See `target/rg23stage4040.log`,
+`target/trace4040-*.log` and `target/fr4040-encryption_modes.log`.
