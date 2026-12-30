@@ -232,13 +232,17 @@ impl Transfer {
             self.magic = database.as_deref().or(forced).and_then(|db| crate::http::magic(db, data, finish));
         }
         let magic = &self.magic;
-        let view = super::FileView { data, finish, magic: magic.as_deref() };
+        // Filename and type checks can run before the first file-data
+        // inspection. After that threshold, inspect just the new bytes.
+        // Keep the complete prefix for storage and file size checks.
+        let offset = if self.inspected < super::INSPECT_MIN { 0 } else { self.inspected };
+        let view = super::FileView { data, offset, finish, magic: magic.as_deref() };
         let event = self.event.take();
         for (_, rule) in packet.rules.smb() {
             if self.matched.contains(&(rule.gid, rule.sid)) { continue }
             let hit = event.is_some() && rule.matches_smb_data(packet.flow, self.read, self.version,
                 &self.tx, Some(view), event);
-            if !hit && ((!finish && data.len() < super::INSPECT_MIN && rule.magic_file.is_none()) ||
+            if !hit && ((!finish && data.len() < super::INSPECT_MIN && rule.smb_waits_for_data()) ||
                     !rule.matches_smb_data(packet.flow, self.read, self.version,
                         &self.tx, Some(view), None)) { continue }
             self.matched.insert((rule.gid, rule.sid));
@@ -316,7 +320,7 @@ impl Files {
 
     pub(super) fn view(&self, id: u64) -> Option<super::FileView<'_>> {
         let file = self.transfers.values().chain(&self.completed).find(|file| file.tx["id"] == id)?;
-        Some(super::FileView { data: file.chunks.bytes(), finish: file.closed, magic: file.magic.as_deref() })
+        Some(super::FileView { data: file.chunks.bytes(), offset: 0, finish: file.closed, magic: file.magic.as_deref() })
     }
 
     pub fn transactions(&self) -> impl Iterator<Item = &Value> {

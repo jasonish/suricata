@@ -9279,3 +9279,27 @@ distinct even when a protocol combines several events internally.
   See target/nf3924-nfs_delivery.log. This checkpoint excludes HTTP/2
   mixed names and magic on ranges and combined raw stream tests outside
   NFS. They remain separate runtime work.
+
+### SMB inspection windows and content bounds · 2026-12-30
+
+- check_file_buffers.py now covers 124 pairs with 854 alerts and 152
+  file records. The 64 SMB additions matched C three times per case.
+  v3927 retained 1,589 results and fixed 38 over v3924. See
+  target/bc3927-file_buffers.log and target/rg23check3927.log.
+  target/sb3926-*.log also covers 27 SMB comparisons with 37,379 SMB
+  records and 250 event comparisons with 183,727 records.
+- The first small window trial used offsets above 65,535 and exposed
+  a signature loading mismatch. Absolute offset and depth are unsigned
+  16-bit values. Relative values use the signed prefix and a 1 MiB
+  limit. A paired analysis of 152 attempts accepted 90 identical rows.
+  The permanent content tests cover 552 declarations, 260 compiled
+  rules and 122 alerts. All 5,332 Cargo tests, Clippy with warnings
+  denied, the CLI, analysis checks and 868 selected SV cases passed.
+- target/benchsmb3927.jsonl records seven runs per build pinned to CPU
+  3 in rotating order. Use smb2-async-read with the basic SMB rules
+  from check_file_buffers.py, single runmode, simulated IPS. Wall time
+  includes startup, replay and reading EVE. Medians were 85.57 ms for
+  C, 391.11 ms for v3924 and 20.96 ms for v3927. Each accepted 3,138
+  packets with 15 alerts. v3924 emitted late name alerts. v3927 matched
+  the C events and counters on all seven runs. These timings describe
+  this one fixture on a shared host.

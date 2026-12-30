@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 1,563 cases in
+then replays the 1,627 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -424,6 +424,9 @@ combined file tests and short writes with explicit or generic headers.
 These cases use the reference host's default magic database. Keep the
 same database for comparison. check_file_buffers.py also compares
 fresh paired runs and final counters with the local file type database.
+Another 64 SMB outcomes cover asynchronous reads, overlapping and
+out-of-order writes, file windows, type and name availability, and
+raw content tests on the same stream.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

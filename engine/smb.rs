@@ -69,6 +69,7 @@ pub(crate) const INSPECT_MIN: usize = 32768;
 #[derive(Clone, Copy)]
 pub(crate) struct FileView<'a> {
     pub data: &'a [u8],
+    pub offset: usize,
     pub finish: bool,
     pub magic: Option<&'a str>,
 }

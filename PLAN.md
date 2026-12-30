@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · SMB inspection windows and content bounds
+
+- v3927 keeps SMB filename checks independent of the first data window
+  and inspects each new portion with its absolute offset. Stream content
+  must match before a file rule alerts. Match the numeric ranges and
+  conversion used for absolute and relative content bounds.
+- All 1,627 fixed replays passed, with 38 new repairs and no lost
+  matches. File buffer coverage now includes 64 SMB comparisons.
+  The 3,138-packet SMB test improved from 391 to 21 ms median in Rust.
+
 ### 2026-12-30 · HTTP/2 upload and NFS file readiness
 
 - v3924 inspects HTTP/2 uploads for unqualified file.data, handles

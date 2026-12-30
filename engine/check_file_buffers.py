@@ -35,6 +35,15 @@ def wire(proto, key):
         yield f"{test} {key}; bsize:>0;"
 
 
+def windows(proto, key):
+    if key != "file.data":
+        return
+    for test in ('bsize:>65536;', 'bsize:>1000000;', 'bsize:>2000000;', 'content:"."; offset:55250;',
+                 'to_lowercase; content:"a"; offset:42300;', 'bsize:>900000; content:"a"; startswith;',
+                 'content:"|00|"; depth:9;', 'content:!"|fa fe fd ff|"; offset:65535;'):
+        yield f"{key}; {test}"
+
+
 def signatures(proto, kind):
     tests = (test for key in selectors(proto) for test in kind(proto, key))
     return "".join(f"alert {proto} any any -> any any ({test} sid:{sid};)\n"
@@ -42,7 +51,9 @@ def signatures(proto, kind):
 
 
 def profiles(name, proto):
-    if proto == "nfs":
+    if proto == "smb":
+        yield from (basic, mixed, wire, windows)
+    elif proto == "nfs":
         yield from (basic, mixed, wire)
     elif proto == "http2":
         yield basic

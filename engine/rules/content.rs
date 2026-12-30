@@ -116,6 +116,26 @@ pub(super) fn fast_pattern(c: &mut super::Content, arg: &str, prefilter: bool) -
     Ok(())
 }
 
+// Absolute content bounds consume the entire unsigned scalar. The
+// reference parser for relative bounds uses the signed numeric prefix,
+// including a leading zero for octal and 0x for hexadecimal.
+fn numeric_bound(value: &str, relative: bool) -> Option<i64> {
+    if !relative {
+        return crate::config::integer(value).filter(|&n| u16::try_from(n).is_ok())
+    }
+    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let skip = value.len() - digits.len();
+    let len = if (digits.starts_with("0x") || digits.starts_with("0X")) &&
+            digits.as_bytes().get(2).is_some_and(u8::is_ascii_hexdigit) {
+        2 + digits[2..].bytes().take_while(u8::is_ascii_hexdigit).count()
+    } else if digits.starts_with('0') {
+        digits.bytes().take_while(|b| matches!(b, b'0'..=b'7')).count()
+    } else {
+        digits.bytes().take_while(u8::is_ascii_digit).count()
+    };
+    crate::config::integer(&value[..skip + len]).filter(|n| n.unsigned_abs() <= 1_048_576)
+}
+
 pub(super) fn bound(conditions: &mut [Condition], key: &str, value: &str, names: &[String]) -> Result<()> {
     let module = match key {
         "depth" => "detect-depth", "offset" => "detect-offset",
@@ -144,27 +164,32 @@ pub(super) fn bound(conditions: &mut [Condition], key: &str, value: &str, names:
     if c.only {
         return Err(invalid(module, "can't have a relative keyword set along with 'fast_pattern:only;'."))
     }
-    if let Ok(n) = value.parse::<i64>() {
-        if n.unsigned_abs() > 1_048_576 || (n < 0 && !relative) {
+    if !value.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+        let Some(n) = numeric_bound(value, relative) else {
             let end = if relative { "" } else { "." };
             return Err(invalid(module, format!("invalid value for {key}: {value}{end}")))
-        }
+        };
         if key == "within" && n < c.bytes.len() as i64 {
             return Err(invalid(module, format!("within argument \"{n}\" is less than the content length \"{}\" which is invalid, since this will never match.  Invalidating signature", c.bytes.len())))
         }
-        if !relative {
-            if key == "offset" {
+        match key {
+            "distance" => c.modifiers.get_or_insert_with(Default::default).distance = Some(n as isize),
+            "within" => c.modifiers.get_or_insert_with(Default::default).within = Some(n as usize),
+            "offset" => {
                 c.offset_set = true;
                 c.offset = n as usize;
-            } else {
+            }
+            "depth" => {
                 if n < c.bytes.len() as i64 {
                     return Err(invalid(module, format!("depth:{n} smaller than content of len {}.", c.bytes.len())))
                 }
                 c.depth = Some(n as usize);
             }
-            return Ok(())
+            _ => unreachable!(),
         }
-    } else if !names.iter().any(|s| s == value) {
+        return Ok(())
+    }
+    if !names.iter().any(|s| s == value) {
         return Err(invalid(module, format!("unknown byte_ keyword var seen in {key} - {value}.")))
     }
     c.modifiers.get_or_insert_with(Default::default).set(key, value, names)

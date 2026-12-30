@@ -3363,6 +3363,850 @@
       "links": "024b892925cfc9efefb8c98cc223fd8e9afac490e53852522ee07665982dacc9",
       "order": "7abca80919fc9e9037f49c381dd7978b1cddd509bf23e2fd13b47e5408eedc7d"
     },
+    "files-smb1-ooo-write-queue-cnt-smb-basic-inline": {
+      "counters": "d0c18323da8b034a52c26152106c55f69f730270f1ae195ff33bc7b3add850bb",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "2de0ac7b1a433239c3a961994626a036db153cf2f5da408602616519f481b948",
+      "inputs": "94abb06c30ae3a27065f4144457840ff088c83e4323546d44e6a0ac801cd1626",
+      "links": "6f562dc714b7b3bb3beb8ed0fd86d4d0a88cffcfe41d4820c1ba2a626d3df1e6",
+      "order": "4f1486739b967d3e2965dd33f345aa4ff723303d95f08ae1ce620eb17486e1a9"
+    },
+    "files-smb1-ooo-write-queue-cnt-smb-basic-passive": {
+      "counters": "57ccdf8393c650cc4bc9d01f05b1d796c685e972bd58723ad7410fc67c985759",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "3bc7a5d6dcac5ce8fe923b199a8c5401b8c02ae8669ed474b56f55ebf17d938c",
+      "inputs": "70bba483bc037764809c9085c02170cd9b05b0a26cfcd37f2780abe2394c065a",
+      "links": "f551278d95d79497edcdc04e21a13522a50a0a5c146831cd29b69b6c6a520b83",
+      "order": "ce1d04c31d85ba6dc8220b437473e0026c056638b11fcb8dbe07a04db8ae161c"
+    },
+    "files-smb1-ooo-write-queue-cnt-smb-mixed-inline": {
+      "counters": "964731d6119726499f08092a227c63d12bf14aee31770d9a9b9c14db90637f43",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "f1f047040f25c6823cd41e8cd374a5e68dd4bc449d26d8fa7b7aa39a9fdf0b81",
+      "inputs": "0c44cfa915ce2af33eb26949b8a7e714df50db38a0d858cc4f9c53908128de9d",
+      "links": "15a1b229760dfeece520f6166839bd14cc0824db49d37672ea1894ef8c6a8e74",
+      "order": "5cef239a8da2d6ae2f464c5917737ce1d4ee895d33e7d73da1cae3bd4642bcc3"
+    },
+    "files-smb1-ooo-write-queue-cnt-smb-mixed-passive": {
+      "counters": "3b5fab776c095721b07c1497449ef61ac6891fbd725f92a9b92852f43a07f844",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "85ca4d983620e282c58a9155ffd55a4a76e0bcec0320c8e113c65f63b59fae62",
+      "inputs": "cfd8bc10a8ead98d1f69107d9d84771af381b5a1f479f06e5b1eef5136ae0652",
+      "links": "ecc91a865c899366020faf0df20259b6ad015252d00adc3721204a0029fac3f2",
+      "order": "f9f30a5463622817783f6e08fe36eaf495807eb5e5f73f0909ba178aeb0f7bd9"
+    },
+    "files-smb1-ooo-write-queue-cnt-smb-windows-inline": {
+      "counters": "e2442d25100c72a289611dce2d5ad8ef91a3e9d6c82c473c8ff6ff24601bb32d",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "a6e9702e6b11fbacd6aaf4c419bab6bd9a283d85298ab0890a6ec00bad8d971a",
+      "inputs": "7158e8ea5ff600ef2afdd83673b9765ee5cda6f770232911bb93dc1e2102b490",
+      "links": "ae931cf10f0a007061e00270cd8b732a66accc07ea5c591559ae397c1bd2cdbf",
+      "order": "18a19d8e78ed0554e97805963564099d712ef6a3c8da84ce4f7e2e12c68f53dc"
+    },
+    "files-smb1-ooo-write-queue-cnt-smb-windows-passive": {
+      "counters": "8864d8257cdce5df55f087f2d7057db0e0051ec8de77a971c35dc0004f3ebcd4",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "b52372bb285944e468ffcd47a713aaeaab4e9ef8b252c13a5b7dba36e10acd2e",
+      "inputs": "3f282c5048576cee4718c64754ba1d2b76a248d056135172693dabe80cd24bf7",
+      "links": "7f1e62da720c3863546078cdbf5d3d2ce58209c334728b05c07ee1230618e85b",
+      "order": "1b1f5a0cf226ccdf4d4087e4ce8f171b899930712664529418c37da4aa161727"
+    },
+    "files-smb1-ooo-write-queue-cnt-smb-wire-inline": {
+      "counters": "97de58a60145564ea19dc66f95c431e00929a49836af5a92f8646b8de7ea5d85",
+      "counts": {
+        "alert": 4,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "0b148bec2e44e372e0a3832a0ef0d1dc7b2e8d16e5beaa52bebcad0c09ac4b26",
+      "inputs": "9f0a64b076d88d9bbac9762ac8a058b3df317b65a6682abc695f9d742fc41e21",
+      "links": "281776504a5f20d2c7abf2a69d72157dbc7ec91134e340e267fcc60da2a9d1c1",
+      "order": "b629aeb262861bf2e446522a27d395a65d4722b579d336b2dbd24c78c9927dc9"
+    },
+    "files-smb1-ooo-write-queue-cnt-smb-wire-passive": {
+      "counters": "3cb1d00cc07cda3d9dd9c51c7a4c0c056ac7be415cc17e67c9b1617b2dcf578c",
+      "counts": {
+        "alert": 6,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "632ae207441aa826f1f061ccbb6072e8664261ccdfb410885d3e026d8acf707b",
+      "inputs": "b912f9fff6bf63c562e5e06da8ea5d94190b36c6dff4c31afccf5d269068df29",
+      "links": "6987532b5ca78110ce3669f9ed611bd3d0a5874a0bf40ab72a4136f2812d2a30",
+      "order": "b47d80de9767d5917245317b1401914be795367c9222489e7ab998d42ee69c70"
+    },
+    "files-smb1-ooo-write-queue-cnt-tcp-basic-inline": {
+      "counters": "d0c18323da8b034a52c26152106c55f69f730270f1ae195ff33bc7b3add850bb",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "2de0ac7b1a433239c3a961994626a036db153cf2f5da408602616519f481b948",
+      "inputs": "458ea492b73ae85f11dc3bc4b1746f3f8266f396cd777b17e281b6afb5dee9e5",
+      "links": "6f562dc714b7b3bb3beb8ed0fd86d4d0a88cffcfe41d4820c1ba2a626d3df1e6",
+      "order": "4f1486739b967d3e2965dd33f345aa4ff723303d95f08ae1ce620eb17486e1a9"
+    },
+    "files-smb1-ooo-write-queue-cnt-tcp-basic-passive": {
+      "counters": "57ccdf8393c650cc4bc9d01f05b1d796c685e972bd58723ad7410fc67c985759",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "3bc7a5d6dcac5ce8fe923b199a8c5401b8c02ae8669ed474b56f55ebf17d938c",
+      "inputs": "f1e9d4b86efc90b35f74865e705b695fbe9ac817abf82dbc125c16330bd0827c",
+      "links": "f551278d95d79497edcdc04e21a13522a50a0a5c146831cd29b69b6c6a520b83",
+      "order": "ce1d04c31d85ba6dc8220b437473e0026c056638b11fcb8dbe07a04db8ae161c"
+    },
+    "files-smb1-ooo-write-queue-cnt-tcp-mixed-inline": {
+      "counters": "964731d6119726499f08092a227c63d12bf14aee31770d9a9b9c14db90637f43",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "f1f047040f25c6823cd41e8cd374a5e68dd4bc449d26d8fa7b7aa39a9fdf0b81",
+      "inputs": "8f5f2fd100762b2b95c7d72f676aaa24799d1b18435843846387514558894bbc",
+      "links": "15a1b229760dfeece520f6166839bd14cc0824db49d37672ea1894ef8c6a8e74",
+      "order": "5cef239a8da2d6ae2f464c5917737ce1d4ee895d33e7d73da1cae3bd4642bcc3"
+    },
+    "files-smb1-ooo-write-queue-cnt-tcp-mixed-passive": {
+      "counters": "3b5fab776c095721b07c1497449ef61ac6891fbd725f92a9b92852f43a07f844",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "85ca4d983620e282c58a9155ffd55a4a76e0bcec0320c8e113c65f63b59fae62",
+      "inputs": "2ec5aa63bb6ee855bf63e14efb85c614dffe5fe4b1bb88be4698cc9984cdd90b",
+      "links": "ecc91a865c899366020faf0df20259b6ad015252d00adc3721204a0029fac3f2",
+      "order": "f9f30a5463622817783f6e08fe36eaf495807eb5e5f73f0909ba178aeb0f7bd9"
+    },
+    "files-smb1-ooo-write-queue-cnt-tcp-windows-inline": {
+      "counters": "e2442d25100c72a289611dce2d5ad8ef91a3e9d6c82c473c8ff6ff24601bb32d",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "a6e9702e6b11fbacd6aaf4c419bab6bd9a283d85298ab0890a6ec00bad8d971a",
+      "inputs": "d16e1027852aa0c209fe4f00dae2d8afc30f8134b3128c8aff4f1d8707a99c90",
+      "links": "ae931cf10f0a007061e00270cd8b732a66accc07ea5c591559ae397c1bd2cdbf",
+      "order": "18a19d8e78ed0554e97805963564099d712ef6a3c8da84ce4f7e2e12c68f53dc"
+    },
+    "files-smb1-ooo-write-queue-cnt-tcp-windows-passive": {
+      "counters": "8864d8257cdce5df55f087f2d7057db0e0051ec8de77a971c35dc0004f3ebcd4",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "b52372bb285944e468ffcd47a713aaeaab4e9ef8b252c13a5b7dba36e10acd2e",
+      "inputs": "86ce749a1fe409e19afac9395dd34730c81ef000d664029c3dfd6f8ee6190e4d",
+      "links": "7f1e62da720c3863546078cdbf5d3d2ce58209c334728b05c07ee1230618e85b",
+      "order": "1b1f5a0cf226ccdf4d4087e4ce8f171b899930712664529418c37da4aa161727"
+    },
+    "files-smb1-ooo-write-queue-cnt-tcp-wire-inline": {
+      "counters": "97de58a60145564ea19dc66f95c431e00929a49836af5a92f8646b8de7ea5d85",
+      "counts": {
+        "alert": 4,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "0b148bec2e44e372e0a3832a0ef0d1dc7b2e8d16e5beaa52bebcad0c09ac4b26",
+      "inputs": "dd7557f01e316dd9f0c5e1e3cebaf42d7014d6b03f97c0a274785c88ec3239ca",
+      "links": "281776504a5f20d2c7abf2a69d72157dbc7ec91134e340e267fcc60da2a9d1c1",
+      "order": "b629aeb262861bf2e446522a27d395a65d4722b579d336b2dbd24c78c9927dc9"
+    },
+    "files-smb1-ooo-write-queue-cnt-tcp-wire-passive": {
+      "counters": "3cb1d00cc07cda3d9dd9c51c7a4c0c056ac7be415cc17e67c9b1617b2dcf578c",
+      "counts": {
+        "alert": 6,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 5
+      },
+      "events": "632ae207441aa826f1f061ccbb6072e8664261ccdfb410885d3e026d8acf707b",
+      "inputs": "b4e597f23b833777979233de625c06d082c16a9d49a0bb0b461f3f9c65140b08",
+      "links": "6987532b5ca78110ce3669f9ed611bd3d0a5874a0bf40ab72a4136f2812d2a30",
+      "order": "b47d80de9767d5917245317b1401914be795367c9222489e7ab998d42ee69c70"
+    },
+    "files-smb2-async-read-smb-basic-inline": {
+      "counters": "c8b8deb6a0e0ab4151002044b94794484678ee2583c74a741ebcae1f8702dfd0",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "9727b395b5d794c9df8817145051de4be638c00d817572ae39694e9b7ff972e8",
+      "inputs": "6c455d1bc19ed81b623266fbcfa86e8b9bd957a402c1291716c12deaf9488001",
+      "links": "e3910608303844feb80bdf656557da2f5db4c0eb0106bff8b173cfea83ebde7a",
+      "order": "d695df21237d45e66a76f51569774a85d5933f52aecb52b8269d4a3afffdf8e3"
+    },
+    "files-smb2-async-read-smb-basic-passive": {
+      "counters": "86daf2b808bc6f8b54f19f4fcde4f48ee77a87f3a991ca2e5f7b341adffc5cc3",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "9ea414f4f73ada1452da4bb607c85386c33871bfd70b12f52563bdd4fdc5020d",
+      "inputs": "dd23a8b7e08ebf57b3eb8c94f8e199427f67cdb6140c44e1ebafcdf68e255186",
+      "links": "ef3ce1d105ccc01fe15480900b289f9940b1d911b7a16e72e6044efd8fc7a6c0",
+      "order": "8621d5f101a20d3067b04e1e46a82cdbed0930e21b99f6f56ea5dbf1a0be6a31"
+    },
+    "files-smb2-async-read-smb-mixed-inline": {
+      "counters": "174ca1ad163ff2adde3b2f6a2c2985f7580af927b983a3277507332d4080bd80",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "6954348325dd6cc3f45611b4e67c06f4ab1d2d09afa31852f467c5cef5d3cf0e",
+      "inputs": "94aae1f262ab45614d534c73c44e942d7b221bf9414cdd2b295a995c3d7aad3d",
+      "links": "1619f176e321aa195159727490eb1e8c0845022c82dd188b009eb28228c04c14",
+      "order": "a8269fc2209342062ad822e2f5604edfa45aca453ee400359f1c0bc09a660579"
+    },
+    "files-smb2-async-read-smb-mixed-passive": {
+      "counters": "32c30ffe7422ff373ac4ba1a7c6e32bac78d9e6cc113e7b539e21aaeac6b4bec",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "f786ad46f503117fdeb4f0d94c9e3d0a2882ee4b717c3a5472304c3561f444d7",
+      "inputs": "e933cfa55381a4bb6cc6a7be14ca9bbd216265fa4c51c2301a7bd5f7b945bbb4",
+      "links": "454c581ffe733126e392164b0d32b0d12043123b57d3c346eb954d0d8eb6c900",
+      "order": "30f456ed67380cb5252bf338b86a95626c9cf115a28d1fb25d5e2132057f085f"
+    },
+    "files-smb2-async-read-smb-windows-inline": {
+      "counters": "d74b642959697ef5473cfa2073917e07c785cbde9633b9906819bb2161074ef3",
+      "counts": {
+        "alert": 5,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "c562dde4294bb80521c92a6533bba3cc56a7d155c0d24a9cd059590e85212acb",
+      "inputs": "5eedae8a9da3ce9bbe038481bc524c35be7b6883027a57eb2a5e67fe99ede80e",
+      "links": "57a9e046d2f3f88e99765b26e8707131b2ac7d83a8d5a8153fad0593836d738c",
+      "order": "79a3d0f0f5907698cf808de2a06d447ce5ab185c90d72c16f9b4686633eade77"
+    },
+    "files-smb2-async-read-smb-windows-passive": {
+      "counters": "f8996e63a4f6b2f6889490c3e2cb12d3808d1133ac9d6b31407495952bdac95a",
+      "counts": {
+        "alert": 7,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "e8954cea80a39ac31e13721114e732e6a680ef0ce74f099207a40814429ca5ad",
+      "inputs": "812255a9c9fc25c2b08e6c9f98d721df0f3a082765b58213d51ae03cf5514570",
+      "links": "ed7d3908ca2bccd5da8f594c6193315624cbc372f0ed969e9d2f2807bd20913e",
+      "order": "1e0bfc4d4c981836e7a6f8748120aa189c916a393a7b88b0f9502c7155c85ea1"
+    },
+    "files-smb2-async-read-smb-wire-inline": {
+      "counters": "174ca1ad163ff2adde3b2f6a2c2985f7580af927b983a3277507332d4080bd80",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "c11d069e5a72597788a48761c99bf0f90864c65cfd2836fa47925727fa6294a1",
+      "inputs": "409a28bb9010960f881aff46d7ba95b3adb07db1bfa6cd468a4cd65a3eb247b3",
+      "links": "974454f4f9a402a2105bc2785cde7ea16a645f61fe2ed8a979bf39c896b56cf9",
+      "order": "3cd5e440cb1ea07e9ed86c7bb43dce64e1dd4ceb4149ae56fb0b883d99832b69"
+    },
+    "files-smb2-async-read-smb-wire-passive": {
+      "counters": "32c30ffe7422ff373ac4ba1a7c6e32bac78d9e6cc113e7b539e21aaeac6b4bec",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "16f9842ca1b8d8ad9d9910dcbd0551138354c31ec10c7355c9bbc909b2b7bafa",
+      "inputs": "74184382c0f12ef876cb9692ce8645391d6996e0fce2fa10b6e9b94d8685a91c",
+      "links": "b148cbf4db57493c06e0a7c4617edae4ee13a304ad75bbe882ca29b84f813196",
+      "order": "3e0583c5fb24d9d8ead45579ef6f87dfa5f063457d6c2f2a2602cf7f763c1ec7"
+    },
+    "files-smb2-async-read-tcp-basic-inline": {
+      "counters": "c8b8deb6a0e0ab4151002044b94794484678ee2583c74a741ebcae1f8702dfd0",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "9727b395b5d794c9df8817145051de4be638c00d817572ae39694e9b7ff972e8",
+      "inputs": "dea7d0278dcc738e036d96c51e2adc281785068dace740cabccff0b2963ba8be",
+      "links": "e3910608303844feb80bdf656557da2f5db4c0eb0106bff8b173cfea83ebde7a",
+      "order": "d695df21237d45e66a76f51569774a85d5933f52aecb52b8269d4a3afffdf8e3"
+    },
+    "files-smb2-async-read-tcp-basic-passive": {
+      "counters": "86daf2b808bc6f8b54f19f4fcde4f48ee77a87f3a991ca2e5f7b341adffc5cc3",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "9ea414f4f73ada1452da4bb607c85386c33871bfd70b12f52563bdd4fdc5020d",
+      "inputs": "3d3c1d91f09fc3a58976ca34783ff6dd26866257f8336ba0f84cac988d89d1d6",
+      "links": "ef3ce1d105ccc01fe15480900b289f9940b1d911b7a16e72e6044efd8fc7a6c0",
+      "order": "8621d5f101a20d3067b04e1e46a82cdbed0930e21b99f6f56ea5dbf1a0be6a31"
+    },
+    "files-smb2-async-read-tcp-mixed-inline": {
+      "counters": "174ca1ad163ff2adde3b2f6a2c2985f7580af927b983a3277507332d4080bd80",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "6954348325dd6cc3f45611b4e67c06f4ab1d2d09afa31852f467c5cef5d3cf0e",
+      "inputs": "49f2388238a8b3261e2471e981ede8a31d53b542f0445dbac0dd99da2e6392c0",
+      "links": "1619f176e321aa195159727490eb1e8c0845022c82dd188b009eb28228c04c14",
+      "order": "a8269fc2209342062ad822e2f5604edfa45aca453ee400359f1c0bc09a660579"
+    },
+    "files-smb2-async-read-tcp-mixed-passive": {
+      "counters": "32c30ffe7422ff373ac4ba1a7c6e32bac78d9e6cc113e7b539e21aaeac6b4bec",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "f786ad46f503117fdeb4f0d94c9e3d0a2882ee4b717c3a5472304c3561f444d7",
+      "inputs": "a7226653ca1f3b367c30f8a7c66ad3c227b084044ebaaafe82314e1dfe03b65a",
+      "links": "454c581ffe733126e392164b0d32b0d12043123b57d3c346eb954d0d8eb6c900",
+      "order": "30f456ed67380cb5252bf338b86a95626c9cf115a28d1fb25d5e2132057f085f"
+    },
+    "files-smb2-async-read-tcp-windows-inline": {
+      "counters": "d74b642959697ef5473cfa2073917e07c785cbde9633b9906819bb2161074ef3",
+      "counts": {
+        "alert": 5,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "c562dde4294bb80521c92a6533bba3cc56a7d155c0d24a9cd059590e85212acb",
+      "inputs": "d3bb0686ce77736df82de778748d4f10b9bff2086770e2853fbe0ab41ac82d1c",
+      "links": "57a9e046d2f3f88e99765b26e8707131b2ac7d83a8d5a8153fad0593836d738c",
+      "order": "79a3d0f0f5907698cf808de2a06d447ce5ab185c90d72c16f9b4686633eade77"
+    },
+    "files-smb2-async-read-tcp-windows-passive": {
+      "counters": "f8996e63a4f6b2f6889490c3e2cb12d3808d1133ac9d6b31407495952bdac95a",
+      "counts": {
+        "alert": 7,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "e8954cea80a39ac31e13721114e732e6a680ef0ce74f099207a40814429ca5ad",
+      "inputs": "6f2b4fbf8e69c8943357d9710758e65bb1c973aa4eb4ec5914b31377ac619116",
+      "links": "ed7d3908ca2bccd5da8f594c6193315624cbc372f0ed969e9d2f2807bd20913e",
+      "order": "1e0bfc4d4c981836e7a6f8748120aa189c916a393a7b88b0f9502c7155c85ea1"
+    },
+    "files-smb2-async-read-tcp-wire-inline": {
+      "counters": "174ca1ad163ff2adde3b2f6a2c2985f7580af927b983a3277507332d4080bd80",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "c11d069e5a72597788a48761c99bf0f90864c65cfd2836fa47925727fa6294a1",
+      "inputs": "ba32aabc54e97f345972552af4c533e4debc6570403c1de32a5c83fb1e982f0d",
+      "links": "974454f4f9a402a2105bc2785cde7ea16a645f61fe2ed8a979bf39c896b56cf9",
+      "order": "3cd5e440cb1ea07e9ed86c7bb43dce64e1dd4ceb4149ae56fb0b883d99832b69"
+    },
+    "files-smb2-async-read-tcp-wire-passive": {
+      "counters": "32c30ffe7422ff373ac4ba1a7c6e32bac78d9e6cc113e7b539e21aaeac6b4bec",
+      "counts": {
+        "alert": 9,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 11
+      },
+      "events": "16f9842ca1b8d8ad9d9910dcbd0551138354c31ec10c7355c9bbc909b2b7bafa",
+      "inputs": "6cf18871ac7365245a10f68983d75635a3a04331c343f217cc38dd8c03674147",
+      "links": "b148cbf4db57493c06e0a7c4617edae4ee13a304ad75bbe882ca29b84f813196",
+      "order": "3e0583c5fb24d9d8ead45579ef6f87dfa5f063457d6c2f2a2602cf7f763c1ec7"
+    },
+    "files-smb2-file-overlap-smb-basic-inline": {
+      "counters": "733b47673f4ad9eea7392ec962c1a4901199831a58c9ad47eeed4360bea67f68",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "662f16060422b9d881982e10d713113a838f84d77a62b9fcded83d974ad47b78",
+      "inputs": "efe70893440672bf735cb224b57413fb3b9af548b18c93a6f0909593435b2dda",
+      "links": "98721a846563138b2032cbe79537048a984b53c438b69258337f9e4d453e462c",
+      "order": "243e692776df1b47b05a999d92a3a017230052b0f9bc6c2db7a05c006171e40c"
+    },
+    "files-smb2-file-overlap-smb-basic-passive": {
+      "counters": "a0d74ff3854af89c8f29b49fa44d0fa5f232470034dbd5a616f66b39123339d0",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "4a8b157400f2c4e62dd9406117ad9cdfbf1138352f34c70b34c3f2629b42e3f5",
+      "inputs": "a7d1eadb76414b4460399e868afbf3be9089eb7bb1088662ff8f2c484faedc86",
+      "links": "5a02904ee6180ee6c6002eb21232891bc6fb52f9d6adf5ea5b7082e417c00888",
+      "order": "59b2202b3ee0f7b84a967982c9e2cbca57ac4e82e23abbf8a372c398e841a0cb"
+    },
+    "files-smb2-file-overlap-smb-mixed-inline": {
+      "counters": "55a2d0cd96eeaf7e255ea7a062e5aafd82d72e7d366b85131a7e3c79d5a57386",
+      "counts": {
+        "alert": 1,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "799f9f05af97a72356ab618c41dd0d26b9f6ae1b284bcef1970ded1b1d9777f7",
+      "inputs": "929dd18760b6f9ec2522cdd2c1a128006bf0b79475675e06f026181fc14cc6cd",
+      "links": "f972a5fb00c70d007a97125bdee2d60c60f3a322f574365657f828c9f4923cf1",
+      "order": "ea4f21bc364bbf9be8a5bbe60d3eaf313321c1a1cdc34eff225d4b0789c50451"
+    },
+    "files-smb2-file-overlap-smb-mixed-passive": {
+      "counters": "bbeade9c181d66b9980d48230e16ee0ce4d8c96b517635e5a578d1f5c8c0a098",
+      "counts": {
+        "alert": 1,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "3008ac057aded5b31c13e711c4311dd8fabfb32f4f860159322ee77057fdb000",
+      "inputs": "81ebc9fe615b4276fb7a7a267074e164d6ae88440f9810231636afda6cca99dd",
+      "links": "a1272ceeba303099782780db8bb37b4fa425c2010901754bb6d20d606f9566d9",
+      "order": "9618631b5c811f1fb7558070e30b90b9fc7ad65b2372aadc3c068e4c66cc667f"
+    },
+    "files-smb2-file-overlap-smb-windows-inline": {
+      "counters": "55a2d0cd96eeaf7e255ea7a062e5aafd82d72e7d366b85131a7e3c79d5a57386",
+      "counts": {
+        "alert": 1,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "1534820fcdeb39233088c1bc5176cc2148bfc438e93a8633718d35b782001640",
+      "inputs": "f367326ed82c4e41a7758a990755ce430cbcbf408480662433c363010512427c",
+      "links": "a9c9f4056efd1d2ff29eb89a013dcd33c21d8e57642073e99e816dd33753e553",
+      "order": "8561cc2459e2981c1efeb26805ebd3fb391e5c0994cbf3f8db9d938f6cf3c949"
+    },
+    "files-smb2-file-overlap-smb-windows-passive": {
+      "counters": "bbeade9c181d66b9980d48230e16ee0ce4d8c96b517635e5a578d1f5c8c0a098",
+      "counts": {
+        "alert": 1,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "9234bdc9b1706989380dc01917d463704006ec7b856c18fe04b2a108ce35058c",
+      "inputs": "733e269cde02f3014379d3e6b73304ea9833455426e8fd01619428dd7f4e98d2",
+      "links": "43e761b0d8b0bc0119cf6d365fd33b92dc0b60e64f617430fe9e13d865289c24",
+      "order": "f2cd760fa11b3232e8db7b0f71914c6e9cc8da31c2c544ac4987fbdeb862fc2b"
+    },
+    "files-smb2-file-overlap-smb-wire-inline": {
+      "counters": "74a04c12516917bbf7122dbb0760f51687fbc77a629d1bc7df87e689543fff0e",
+      "counts": {
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "f759e8e367b360a09259a2996db200728c42eb0fec889df6d738ff24d7d5bf97",
+      "inputs": "405784974c863fc451743ce3da5224a7e0d05fe2739ad77d389532838f884c3e",
+      "links": "6127a58d21c3e17c0d12bc9708fed859badab840567e8aef9c1fed2acdce89d8",
+      "order": "d493a7e3bdee7df1f8793e561397fa7684a557ce28fc1e6e4410e05a276082d8"
+    },
+    "files-smb2-file-overlap-smb-wire-passive": {
+      "counters": "007a1c721faa14cef7f9f257e80f3e8ac2d513911459f86b6cc39bbecfa2518d",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "ec7d58b37b32064315c48bb6294a528242910d05fadbbaa40e816654f8f5a595",
+      "inputs": "5fbae587986fcc407cbe2ac4ed67354d068a8ea0982c9970f07cb3fe63c17a93",
+      "links": "7a682afacfe6d2903afdacd8fef727bd153d17972440817ac426185e8ded2080",
+      "order": "3a7cd099ad6364bbc4440e3e05f1028283457b7bee528bace501cc4f35e45542"
+    },
+    "files-smb2-file-overlap-tcp-basic-inline": {
+      "counters": "733b47673f4ad9eea7392ec962c1a4901199831a58c9ad47eeed4360bea67f68",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "662f16060422b9d881982e10d713113a838f84d77a62b9fcded83d974ad47b78",
+      "inputs": "bc5bf2bd3e4c0cb5ae8cdb77728ff5eec0f89843c10e9b77056f04c698d4e421",
+      "links": "98721a846563138b2032cbe79537048a984b53c438b69258337f9e4d453e462c",
+      "order": "243e692776df1b47b05a999d92a3a017230052b0f9bc6c2db7a05c006171e40c"
+    },
+    "files-smb2-file-overlap-tcp-basic-passive": {
+      "counters": "a0d74ff3854af89c8f29b49fa44d0fa5f232470034dbd5a616f66b39123339d0",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "4a8b157400f2c4e62dd9406117ad9cdfbf1138352f34c70b34c3f2629b42e3f5",
+      "inputs": "dd499e5239129dd9a09df26e47ba560e99ee63f8cbb550082e810917c770b41e",
+      "links": "5a02904ee6180ee6c6002eb21232891bc6fb52f9d6adf5ea5b7082e417c00888",
+      "order": "59b2202b3ee0f7b84a967982c9e2cbca57ac4e82e23abbf8a372c398e841a0cb"
+    },
+    "files-smb2-file-overlap-tcp-mixed-inline": {
+      "counters": "55a2d0cd96eeaf7e255ea7a062e5aafd82d72e7d366b85131a7e3c79d5a57386",
+      "counts": {
+        "alert": 1,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "799f9f05af97a72356ab618c41dd0d26b9f6ae1b284bcef1970ded1b1d9777f7",
+      "inputs": "58887dd249aea96ce28604d83e903540a8a997cb21233ca40fa87817c94d6780",
+      "links": "f972a5fb00c70d007a97125bdee2d60c60f3a322f574365657f828c9f4923cf1",
+      "order": "ea4f21bc364bbf9be8a5bbe60d3eaf313321c1a1cdc34eff225d4b0789c50451"
+    },
+    "files-smb2-file-overlap-tcp-mixed-passive": {
+      "counters": "bbeade9c181d66b9980d48230e16ee0ce4d8c96b517635e5a578d1f5c8c0a098",
+      "counts": {
+        "alert": 1,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "3008ac057aded5b31c13e711c4311dd8fabfb32f4f860159322ee77057fdb000",
+      "inputs": "a2637d059793911f7c87fc9a13fa669b5f34fc56cc4890aa833f1505ab698724",
+      "links": "a1272ceeba303099782780db8bb37b4fa425c2010901754bb6d20d606f9566d9",
+      "order": "9618631b5c811f1fb7558070e30b90b9fc7ad65b2372aadc3c068e4c66cc667f"
+    },
+    "files-smb2-file-overlap-tcp-windows-inline": {
+      "counters": "55a2d0cd96eeaf7e255ea7a062e5aafd82d72e7d366b85131a7e3c79d5a57386",
+      "counts": {
+        "alert": 1,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "1534820fcdeb39233088c1bc5176cc2148bfc438e93a8633718d35b782001640",
+      "inputs": "6d16e195bcea1656c456da8df931d433b36d19007dfb32519fc8bc4b648f8e2c",
+      "links": "a9c9f4056efd1d2ff29eb89a013dcd33c21d8e57642073e99e816dd33753e553",
+      "order": "8561cc2459e2981c1efeb26805ebd3fb391e5c0994cbf3f8db9d938f6cf3c949"
+    },
+    "files-smb2-file-overlap-tcp-windows-passive": {
+      "counters": "bbeade9c181d66b9980d48230e16ee0ce4d8c96b517635e5a578d1f5c8c0a098",
+      "counts": {
+        "alert": 1,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "9234bdc9b1706989380dc01917d463704006ec7b856c18fe04b2a108ce35058c",
+      "inputs": "5412134315c749af0cf4f4bfe381d2799505a562f0fef99dbeb9c98fa48e5200",
+      "links": "43e761b0d8b0bc0119cf6d365fd33b92dc0b60e64f617430fe9e13d865289c24",
+      "order": "f2cd760fa11b3232e8db7b0f71914c6e9cc8da31c2c544ac4987fbdeb862fc2b"
+    },
+    "files-smb2-file-overlap-tcp-wire-inline": {
+      "counters": "74a04c12516917bbf7122dbb0760f51687fbc77a629d1bc7df87e689543fff0e",
+      "counts": {
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "f759e8e367b360a09259a2996db200728c42eb0fec889df6d738ff24d7d5bf97",
+      "inputs": "71e70b7da55fdfff32aba405fbcdc763d419681b9a462a6b78477cb0306d8151",
+      "links": "6127a58d21c3e17c0d12bc9708fed859badab840567e8aef9c1fed2acdce89d8",
+      "order": "d493a7e3bdee7df1f8793e561397fa7684a557ce28fc1e6e4410e05a276082d8"
+    },
+    "files-smb2-file-overlap-tcp-wire-passive": {
+      "counters": "007a1c721faa14cef7f9f257e80f3e8ac2d513911459f86b6cc39bbecfa2518d",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "ec7d58b37b32064315c48bb6294a528242910d05fadbbaa40e816654f8f5a595",
+      "inputs": "0849d2842373e3d6a40f427a144a132f585fdb16aa82978b982e8fd1ed973757",
+      "links": "7a682afacfe6d2903afdacd8fef727bd153d17972440817ac426185e8ded2080",
+      "order": "3a7cd099ad6364bbc4440e3e05f1028283457b7bee528bace501cc4f35e45542"
+    },
+    "files-smb2-ooo-write-queue-cnt-smb-basic-inline": {
+      "counters": "73dd11c32f059169364cdfe0d71ceee3281ac4cb02a24f533a12edb4056a4994",
+      "counts": {
+        "alert": 5,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "9d3a8246d0dbff9a46d4cb62742bfba2e735bbb18440801c33145361592874b1",
+      "inputs": "2ae27a5dc63d6d170a7b4f34b68435402de33db9a391a0a3514176ecc0127acd",
+      "links": "58518201407df53258257681665c255b2908c67c9812cfd294558be745e17819",
+      "order": "789f949ecd96214da22fc9ab5b1bb841e92c8713dd4caab64eebe1f3dcabc082"
+    },
+    "files-smb2-ooo-write-queue-cnt-smb-basic-passive": {
+      "counters": "6523a72cd0a5cf713b747c3402665e761f66ae0d0dca4835ab4cba52e5f31989",
+      "counts": {
+        "alert": 5,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "75d6bf33d3a843c30b29261ad0c688f3e65f7a2334ed58fecbdce34e26c4921f",
+      "inputs": "ca9bb79d4ebba481c0d1b079bf47353d2ebdb4f3b75a48ca8b8f2282051c89a4",
+      "links": "132160264663c8842feb0d29a94d8de21a781e867fadccab3fbbb70d4c4dfba7",
+      "order": "082d1d4eebf9ba894c3d9242f46af9e868aff2d63ab72e912bd6f857cdd6fb3f"
+    },
+    "files-smb2-ooo-write-queue-cnt-smb-mixed-inline": {
+      "counters": "98b28d51de99949fbac224c4b8c30b651a3f4c17c6f4bfb34a105e11ddbb2cef",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "d0f23f42a08ee5599c1b400054fdc2113a3329e32fe936394cb034ea8c69909d",
+      "inputs": "c37540e41b3959637fa450d1aa70939f54c2f0cf2533a15d9f5da6dc523033ba",
+      "links": "88ae43d7f0736a69fbeedabe784a57035c863d227b6b059d52ef4759e6392b1a",
+      "order": "38ced79b66e22cf5754c0c93a9b9ad153aec45f97d0e648dca94bd77d2d747ca"
+    },
+    "files-smb2-ooo-write-queue-cnt-smb-mixed-passive": {
+      "counters": "ed2e9b98ad5ab38cbf3ebe805797ceb680b918fce01e271b9097a8c1b3b58aa0",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "d0f23f42a08ee5599c1b400054fdc2113a3329e32fe936394cb034ea8c69909d",
+      "inputs": "277ddfb876f46e9ffe9a2865bbd4c9739314a83e1951083544f5bc959e9ae19d",
+      "links": "88ae43d7f0736a69fbeedabe784a57035c863d227b6b059d52ef4759e6392b1a",
+      "order": "38ced79b66e22cf5754c0c93a9b9ad153aec45f97d0e648dca94bd77d2d747ca"
+    },
+    "files-smb2-ooo-write-queue-cnt-smb-windows-inline": {
+      "counters": "98b28d51de99949fbac224c4b8c30b651a3f4c17c6f4bfb34a105e11ddbb2cef",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "4bc03fd1156d4bea50a24c30a793ca3bd886a75bcc3377d33accb80047e58600",
+      "inputs": "15b467576770f605e00001c77ff923dfddaa53a9b0f84fbdb22603906768cac8",
+      "links": "4e7edc50e85237478a9d183b8b82376cc96244020d7cfae7dd2c98893b7bd388",
+      "order": "ea546473b8495cf06a66d777ec50468cdd6d7f48852e12592ccd0442075a0100"
+    },
+    "files-smb2-ooo-write-queue-cnt-smb-windows-passive": {
+      "counters": "ed2e9b98ad5ab38cbf3ebe805797ceb680b918fce01e271b9097a8c1b3b58aa0",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "4bc03fd1156d4bea50a24c30a793ca3bd886a75bcc3377d33accb80047e58600",
+      "inputs": "78a4da2155dbc73aab3c34014946ff37c01a493d25d606b318e858eb9423cfd3",
+      "links": "4e7edc50e85237478a9d183b8b82376cc96244020d7cfae7dd2c98893b7bd388",
+      "order": "ea546473b8495cf06a66d777ec50468cdd6d7f48852e12592ccd0442075a0100"
+    },
+    "files-smb2-ooo-write-queue-cnt-smb-wire-inline": {
+      "counters": "d2eea32b93c131295f4c3f93a24f0f5e990df05f2d87b955f055db58d52b6bf6",
+      "counts": {
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "1107fbd5d41415adb9c6423ad0aa068a613802027e2942653ff9ef414120becd",
+      "inputs": "738b6144a56a6e08701bdd75cdcb265bc07e0daa68f09a75b3b8a41caef349df",
+      "links": "b25c86faaf55525422f960206cfd06528f09f967e69ae073ddecdcef44182cbf",
+      "order": "7ff12d2becd328a2fb0276ac410638948c9a6b169e87eae11a8a7713b9c67c45"
+    },
+    "files-smb2-ooo-write-queue-cnt-smb-wire-passive": {
+      "counters": "b2fb4ca2ec31ecc4165260817cd12bdbf475ccc7f64438cb29615efe51070935",
+      "counts": {
+        "alert": 2,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "a6dac1857b11d4f7a3416d55cf74ac55f5ca86589154f41de774ca097e1dbcb5",
+      "inputs": "07ac7b5dd0fabf12b5a8b761911d1f8d9f447e0cf42ab67efdca434a081a290c",
+      "links": "54249de15d044abce067a191bb19a9897ffd3d7d4b63fae87df84e7be2ae69a7",
+      "order": "dbfa6ce3fe06a722ac9628ad1b5e990a1982e4cc55be8514d4a7582f5b5ac9bc"
+    },
+    "files-smb2-ooo-write-queue-cnt-tcp-basic-inline": {
+      "counters": "73dd11c32f059169364cdfe0d71ceee3281ac4cb02a24f533a12edb4056a4994",
+      "counts": {
+        "alert": 5,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "9d3a8246d0dbff9a46d4cb62742bfba2e735bbb18440801c33145361592874b1",
+      "inputs": "fd0cc279ee789b08289f17f5f4a7f589f50b4dce121b86ec6c6f4c0ecd9d427e",
+      "links": "58518201407df53258257681665c255b2908c67c9812cfd294558be745e17819",
+      "order": "789f949ecd96214da22fc9ab5b1bb841e92c8713dd4caab64eebe1f3dcabc082"
+    },
+    "files-smb2-ooo-write-queue-cnt-tcp-basic-passive": {
+      "counters": "6523a72cd0a5cf713b747c3402665e761f66ae0d0dca4835ab4cba52e5f31989",
+      "counts": {
+        "alert": 5,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "75d6bf33d3a843c30b29261ad0c688f3e65f7a2334ed58fecbdce34e26c4921f",
+      "inputs": "0d556b6a25e9c6a7ae1f73f73628194c5972b4f5f88767b0bb4da32e7b422a5b",
+      "links": "132160264663c8842feb0d29a94d8de21a781e867fadccab3fbbb70d4c4dfba7",
+      "order": "082d1d4eebf9ba894c3d9242f46af9e868aff2d63ab72e912bd6f857cdd6fb3f"
+    },
+    "files-smb2-ooo-write-queue-cnt-tcp-mixed-inline": {
+      "counters": "98b28d51de99949fbac224c4b8c30b651a3f4c17c6f4bfb34a105e11ddbb2cef",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "d0f23f42a08ee5599c1b400054fdc2113a3329e32fe936394cb034ea8c69909d",
+      "inputs": "43de0693ac3fbdeabab9d54428eca6ee964ac8a09b7b72b3012ac4e331bf1963",
+      "links": "88ae43d7f0736a69fbeedabe784a57035c863d227b6b059d52ef4759e6392b1a",
+      "order": "38ced79b66e22cf5754c0c93a9b9ad153aec45f97d0e648dca94bd77d2d747ca"
+    },
+    "files-smb2-ooo-write-queue-cnt-tcp-mixed-passive": {
+      "counters": "ed2e9b98ad5ab38cbf3ebe805797ceb680b918fce01e271b9097a8c1b3b58aa0",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "d0f23f42a08ee5599c1b400054fdc2113a3329e32fe936394cb034ea8c69909d",
+      "inputs": "03069708e022149f6b2e8c769f8bdb832cf3b08792ea0ff28ebf9c6935c04249",
+      "links": "88ae43d7f0736a69fbeedabe784a57035c863d227b6b059d52ef4759e6392b1a",
+      "order": "38ced79b66e22cf5754c0c93a9b9ad153aec45f97d0e648dca94bd77d2d747ca"
+    },
+    "files-smb2-ooo-write-queue-cnt-tcp-windows-inline": {
+      "counters": "98b28d51de99949fbac224c4b8c30b651a3f4c17c6f4bfb34a105e11ddbb2cef",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "4bc03fd1156d4bea50a24c30a793ca3bd886a75bcc3377d33accb80047e58600",
+      "inputs": "83c83771e4076d4cba36e6ff9fd8b68de518eaca1264e13bbe1f3d8412a4c90a",
+      "links": "4e7edc50e85237478a9d183b8b82376cc96244020d7cfae7dd2c98893b7bd388",
+      "order": "ea546473b8495cf06a66d777ec50468cdd6d7f48852e12592ccd0442075a0100"
+    },
+    "files-smb2-ooo-write-queue-cnt-tcp-windows-passive": {
+      "counters": "ed2e9b98ad5ab38cbf3ebe805797ceb680b918fce01e271b9097a8c1b3b58aa0",
+      "counts": {
+        "alert": 1,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "4bc03fd1156d4bea50a24c30a793ca3bd886a75bcc3377d33accb80047e58600",
+      "inputs": "735be4b40a7e45a281230722565b98a65234f95d91598e8713256d53a6a35617",
+      "links": "4e7edc50e85237478a9d183b8b82376cc96244020d7cfae7dd2c98893b7bd388",
+      "order": "ea546473b8495cf06a66d777ec50468cdd6d7f48852e12592ccd0442075a0100"
+    },
+    "files-smb2-ooo-write-queue-cnt-tcp-wire-inline": {
+      "counters": "d2eea32b93c131295f4c3f93a24f0f5e990df05f2d87b955f055db58d52b6bf6",
+      "counts": {
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "1107fbd5d41415adb9c6423ad0aa068a613802027e2942653ff9ef414120becd",
+      "inputs": "b4389656afdbbd76ac0091231f117fed27667365b7cdfd78e3078317a0c691e8",
+      "links": "b25c86faaf55525422f960206cfd06528f09f967e69ae073ddecdcef44182cbf",
+      "order": "7ff12d2becd328a2fb0276ac410638948c9a6b169e87eae11a8a7713b9c67c45"
+    },
+    "files-smb2-ooo-write-queue-cnt-tcp-wire-passive": {
+      "counters": "b2fb4ca2ec31ecc4165260817cd12bdbf475ccc7f64438cb29615efe51070935",
+      "counts": {
+        "alert": 2,
+        "fileinfo": 1,
+        "flow": 1,
+        "smb": 1
+      },
+      "events": "a6dac1857b11d4f7a3416d55cf74ac55f5ca86589154f41de774ca097e1dbcb5",
+      "inputs": "f0aba9e2ef401c4eb83cd49c57162e47a4e9775e940ebbcfb0f17465e78fd9f4",
+      "links": "54249de15d044abce067a191bb19a9897ffd3d7d4b63fae87df84e7be2ae69a7",
+      "order": "dbfa6ce3fe06a722ac9628ad1b5e990a1982e4cc55be8514d4a7582f5b5ac9bc"
+    },
     "firewall-group-http1-base": {
       "counters": "3350ced7bae9d48c46c834015412e0996147874f0d1ae91c8d1766a511103a43",
       "counts": {

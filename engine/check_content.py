@@ -28,6 +28,11 @@ def declarations():
             yield signature("udp", f'content:{prefix}"{value}";')
     for value in ("abc", '!"boo"', '! "boo"', 'bad"', '"one', '""', '!', '"abc" content:"xyz"'):
         yield signature("tcp", f"content:{value};")
+    for keyword in ("offset", "depth", "within", "distance"):
+        for value in ("0", "-1", "65535", "65536", "1048576", "1048577", "-1048576", "-1048577",
+                      "0x10", "0X11", "0x10000", "010", "08", "+2", "1a", "12.5"):
+            for prefix in ("", "file.data; "):
+                yield signature("tcp", f'{prefix}content:"a"; {keyword}:{value};')
     for option in ("within:2;", "within:3;", "distance:0;", "offset:10;", "depth:100;", "nocase;",
                    "startswith;", "endswith;", "fast_pattern;"):
         for prefix in ("", 'content:"one";'):
@@ -124,6 +129,9 @@ def main(reference, native):
         options = [case.split(" ", 2)[2] for case in inputs]
         options.extend([
             'content:"test"; offset:3;',
+            'content:"a"; offset:010; depth:0x10;',
+            'content:"a"; distance:-010; within:0X11;',
+            'content:"a"; distance:08; within:12.5;',
             'content:"abc"; endswith;',
             'content:"abc"; distance:2;',
             'content:"abc"; within:7;',

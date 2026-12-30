@@ -43,10 +43,11 @@ impl Rule {
         if self.frame_rule || self.tls_frame.is_some() ||
                 !self.conditions.iter().any(payload) { return positions }
         let split = self.header.transfer || self.header.http_version == Some(2) ||
+            self.header.smb && self.magic_file.is_some() ||
             self.conditions.iter().any(transaction_field);
         self.payload.shared_http = self.header.http && self.header.http_version != Some(2) &&
             self.conditions.iter().any(|c| matches!(c,
-                Condition::Content(Content { buffer: Buffer::Http(_), .. }) |
+                Condition::Content(Content { buffer: Buffer::Http(_) | Buffer::FileMagic, .. }) |
                 Condition::BufferSize(..) | Condition::HttpAbsent(_)));
         if !split && !self.header.tls && !self.payload.shared_http { return positions }
 

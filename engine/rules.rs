@@ -3363,17 +3363,19 @@ impl Rule {
             _ => false,
         };
         if !selected ||
-            self.header.dcerpc || !self.header.flow_matches(flow, reverse) || !self.matches_variables(flow) ||
+            self.header.dcerpc || !self.transaction_matches(flow, reverse) || !self.matches_variables(flow) ||
             self.smb_version.is_some_and(|v| v != version) { return false }
         self.conditions.iter().all(|c| match c {
             Condition::FileSize(dir, test) => dir.is_none_or(|d| d == reverse) &&
                 file.is_some_and(|f| f.finish && test.matches(f.data.len() as u64)),
             Condition::Content(content) => match content.buffer {
+                Buffer::Payload => self.transaction_payload(),
                 Buffer::Http(crate::http::Buffer::Filename) => tx["filename"].as_str().is_some_and(|s| content.matches(s.as_bytes())),
                 Buffer::Http(crate::http::Buffer::Extension) => tx["filename"].as_str().and_then(|s| s.rsplit_once('.'))
                     .is_some_and(|(_, ext)| content.matches(ext.as_bytes())),
-                Buffer::Http(_) if content.file_instance != 0 => file.is_some_and(|f| content.matches(f.data)),
-                Buffer::Smb("data") => file.is_some_and(|f| content.matches(f.data)),
+                _ if content.file_buffer() == Some("file_data") => file.is_some_and(|f|
+                    f.data.get(f.offset..).is_some_and(|bytes| !bytes.is_empty() &&
+                        content.matches_at(bytes, f.offset, &mut ByteValues::default()))),
                 Buffer::Smb(field) => tx[field].as_str().is_some_and(|s| content.matches(s.as_bytes())),
                 Buffer::FileMagic => file.and_then(|f| f.magic).is_some_and(|m| content.matches(m.as_bytes())),
                 _ => false,
@@ -3382,6 +3384,22 @@ impl Rule {
             Condition::Established(want) => *want == flow.established(),
             _ => false,
         })
+    }
+
+    // A file name is present at open. The first content window
+    // becomes available later, even if the same rule also tests magic.
+    pub(crate) fn smb_waits_for_data(&self) -> bool {
+        let mut wait = self.magic_file.is_none();
+        for condition in &self.conditions {
+            if let Condition::Content(c) = condition {
+                match c.file_buffer() {
+                    Some("file_data") => return true,
+                    Some("file.name") => wait = false,
+                    _ => {}
+                }
+            }
+        }
+        wait
     }
 
     pub(crate) fn smb_filename(&self) -> bool {
@@ -4041,6 +4059,7 @@ impl Rule {
             Condition::FileHash(test) => tx.closed && tx.filename.is_some() && !tx.truncated &&
                 tx.size == tx.bytes.len() && test.matches(&tx.bytes),
             Condition::Content(content) => match content.buffer {
+                Buffer::Payload => self.transaction_payload(),
                 Buffer::FileMagic => tx.filename.is_some() && tx.magic.as_ref().map_or_else(||
                     self.matches_magic(content, &tx.bytes, tx.closed), |name| content.matches(name.as_bytes())),
                 Buffer::Http(_) if content.file_instance != 0 => tx.filename.is_some() && content.matches(&tx.bytes),
