@@ -1475,6 +1475,18 @@ alert udp any any -> any any (content:"add"; hostbits:isset,both; xbits:set,more
                     opts.append("--simulate-ips")
                 yield f"tls-event-{direction}-{order}-{mode}", opts, "tcp.segment_from_pool"
 
+    # In these mixed captures two TLS connection prefixes end inside
+    # SSLv2 records. A separate HTTP request follows a leading TCP gap.
+    # Returning all three descriptors is observable in later flows.
+    from replay_corpus import window_config
+    (root / "test.yaml").write_text(window_config("default", retain_non_tcp=True))
+    (root / "test.rules").write_text("")
+    for case in ("http-sticky-location", "http-sticky-server"):
+        shutil.copyfile(tests / case / f"{case}.pcap", root / "test.pcap")
+        for mode, flags in (("passive", []), ("inline", ["--simulate-ips"])):
+            opts = ["-k", "none", "--no-random", "--init-errors-fatal", *flags]
+            yield f"{case}-pool-{mode}", opts, "tcp.segment_from_pool", "tcp.segment_from_cache"
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

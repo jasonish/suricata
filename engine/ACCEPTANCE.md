@@ -9023,3 +9023,32 @@ distinct even when a protocol combines several events internally.
   single rule again changed sign. See engine/COMPATIBILITY.md.
 - The earlier complete archive comparison at a494fc00ef reached the
   CLI and feature inventory with no failure. See target/paired3818.log.
+
+### TCP descriptors after split headers and initial gaps · 2026-12-29
+
+- At 6c23c18672, a single worker on 14 stock capture files and four
+  combinations of passive or inline and disabled or empty detection
+  gave 56 event matches. Eight comparisons of http-sticky-location
+  and http-sticky-server each used three more pooled descriptors and
+  three fewer cached ones in Rust. See target/pools3867.jsonl.
+- Isolate each of the 455 TCP tuples with payload in http-sticky-location
+  and follow each with an independent unacknowledged stream. Two TLS
+  connections each held one extra descriptor. SSLv2Decode consumes the
+  message type in addition to its length and padding header. Returning
+  it on partial input left only one HTTP difference. A delivered gap
+  ends protocol detection for the affected stream in AppLayerHandleTCPData.
+  The peer had identified HTTP, but the request side had no protocol
+  name. Permit pruning through the consumed and acknowledged prefix.
+  See target/oneflow3867.jsonl, target/checkgap3870.jsonl and
+  target/oneflow3871.jsonl. All 455 comparisons then agreed.
+- At v3871, target/pools3871.jsonl matches all 56 profiles. Compare
+  pool and cache counters and the records in four new repeatable cases
+  against three C runs. Both Rust builds gained four and retained 769
+  matches. See target/rg23check3871.log and target/rgstage3871.log.
+- The 201 segment checks and 2,550 application windows including
+  1,314,784 records matched. See target/segA-segment_pool.log.
+  Eight TCP counters across 18 captures and the transaction and
+  shutdown counters across 34 captures matched. All 152 TLS, stream
+  and HTTP gap and event SV cases passed. Cargo ran 5,324 tests and
+  Clippy passed with warnings denied. See target/segC3871-*.log and
+  target/sv3871-*.log.

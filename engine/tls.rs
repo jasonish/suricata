@@ -1259,13 +1259,15 @@ impl State {
     fn feed(&mut self, dir: usize, bytes: &[u8], rules: Selection<'_>) -> usize {
         let consumed = self.records(dir, bytes);
         // The record parser retains a copy of the incomplete record.
-        // Reassembly can retire the header immediately. Application
-        // data streams through without waiting for the whole body.
+        // Reassembly can retire the header immediately. For SSLv2
+        // the parser also consumes the message type after the two
+        // or three length and padding bytes. TLS application data
+        // streams through without waiting for the whole body.
         let partial = &bytes[consumed..];
         self.sides[dir].partial_progress = match partial.first() {
             Some(23) => partial.len(),
-            Some(b) if b & 0x80 != 0 => partial.len().min(2),
-            Some(b) if b & 0x40 != 0 => partial.len().min(3),
+            Some(b) if b & 0x80 != 0 => partial.len().min(3),
+            Some(b) if b & 0x40 != 0 => partial.len().min(4),
             _ => partial.len().min(5),
         };
         if let Some(frames) = &mut self.frames {
@@ -2170,6 +2172,18 @@ mod tests {
         }
         assert_eq!(state.feed(0, &bytes, Default::default()), bytes.len());
         assert_eq!(state.sides[0].partial_progress, 0);
+    }
+
+    #[test]
+    fn partial_ssl2_progress_includes_the_message_type() {
+        for (first, header) in [(0x80, 3), (0x40, 4)] {
+            let mut state = State::default();
+            let bytes = [first, 8, 0, 1, 0];
+            for len in 1..=bytes.len() {
+                assert_eq!(state.feed(0, &bytes[..len], Default::default()), 0);
+                assert_eq!(state.sides[0].partial_progress, len.min(header));
+            }
+        }
     }
 
     #[test]

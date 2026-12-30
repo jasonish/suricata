@@ -5013,6 +5013,80 @@
       "links": "0c4cbd878d8a6aa4ad002cf3a6f393adb421c754b5cfc77ad19304ee816a9463",
       "order": "2f7c773a91173a5dd7fb75e062ee1f39031b36d30db49f655e95dd7dfeddad48"
     },
+    "http-sticky-location-pool-inline": {
+      "counters": "ef4be489fda5a32020720db3a03d8998f73bf196823c27878b98b13ca2263f8c",
+      "counts": {
+        "anomaly": 105,
+        "dhcp": 1,
+        "dns": 68,
+        "drop": 1672,
+        "fileinfo": 501,
+        "flow": 633,
+        "http": 577,
+        "llmnr": 4,
+        "snmp": 16,
+        "tls": 27
+      },
+      "events": "eab0d8cb37b0614f48ec9be31b58f5fb26f2c5290d660e785b201118f3d65be1",
+      "inputs": "73c0883af7302aab0285651c8cee077705c5bce52aa859548f4ecf00e5863b46",
+      "links": "8cdb4ed48698ec86901cb0e46b86bc2eecca5d49a26e95cb29cb5fb830ac687c",
+      "order": "caa13cea03041c9142e9ba367507b0f3559b94f20b81fc1716f7f5ca64329f27"
+    },
+    "http-sticky-location-pool-passive": {
+      "counters": "3926b882eb558c37724f19191f4c040c0788681da52bc3f28bd9d183e328659d",
+      "counts": {
+        "anomaly": 106,
+        "dhcp": 1,
+        "dns": 68,
+        "fileinfo": 501,
+        "flow": 633,
+        "http": 577,
+        "llmnr": 4,
+        "snmp": 16,
+        "tls": 27
+      },
+      "events": "eb0c20c06a8e8ce75bc45cacf1f53dcb81df3ca52e4dd952bbf13c2e7a23fb07",
+      "inputs": "01857beb97d731719f58dc01595fb6c01736e0e6559a2bfb219688df8e908a79",
+      "links": "b9d13b1fa3f70e2ffc25c94c398feb8c4f3addde890f0c2e178b8629f93cf148",
+      "order": "ef950aec6200226b75c91e016e39da3a7a9a5b6a38662c8569204a587969cebe"
+    },
+    "http-sticky-server-pool-inline": {
+      "counters": "8ae13c3e13a6c481c317d60405ac774e898cda71132835717cdcf7ba16fa249b",
+      "counts": {
+        "anomaly": 105,
+        "dhcp": 1,
+        "dns": 68,
+        "drop": 1672,
+        "fileinfo": 501,
+        "flow": 633,
+        "http": 577,
+        "llmnr": 4,
+        "snmp": 16,
+        "tls": 27
+      },
+      "events": "de3944727b575f59178824a27629c9bdbe97e6cabe1b1237b9464c451ae30d6d",
+      "inputs": "9e28c7ce32a411a16eb283efa9e31596adf8eb96d871a86b09f4ff4b9e5468ff",
+      "links": "8195f792c3eb05748d3102f5e31e686e56d55dbc05e800e50c6e6311b3d9c4ea",
+      "order": "05c71f1adb2fd43a7bd76645c8a6bc0489ac4069ef8076a65dcf42a30e293719"
+    },
+    "http-sticky-server-pool-passive": {
+      "counters": "4d5d6a88d5dfd362b8a74c3cfff23cf17a7b35064ed2ea3bd8e634e9ad79a943",
+      "counts": {
+        "anomaly": 106,
+        "dhcp": 1,
+        "dns": 68,
+        "fileinfo": 501,
+        "flow": 633,
+        "http": 577,
+        "llmnr": 4,
+        "snmp": 16,
+        "tls": 27
+      },
+      "events": "a74ab64e4cce6aeb509e7c0f85d66bbab0ceeac0b2188d4131f9c3dc37cf6f51",
+      "inputs": "8e18584c4ec7e1c769d79322ae07c16852afa334fb0a56b14679f021f0941a58",
+      "links": "340e2779bdc7b2d6bf40b9381453fc505a0ad120d39b112d39ed109a6d9314a0",
+      "order": "82e583cf4b3d7103c7673a400f02159af4be559bcb182ae8dcece503e944c6f9"
+    },
     "http-unconfirmed-eof-complete": {
       "counters": "88d5f9490e052b0252b6f7c20247d5f6cb05ff3c8ef405639bd57d7cf213042a",
       "counts": {

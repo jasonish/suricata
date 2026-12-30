@@ -711,8 +711,10 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     let settings = dir == 1 && flow.http2.is_some() && flow.detection.side_complete(0) &&
         flow.streams[dir].as_ref().is_some_and(|s| s.consumed != 0);
     // A one-sided parser may consume the whole stream while passive
-    // detection still awaits the peer to confirm its direction.
-    let consumed = flow.session.asynchronous &&
+    // detection still awaits the peer to confirm its direction. A
+    // delivered gap also ends protocol detection on this side, even
+    // if the peer supplied the only protocol name.
+    let consumed = (flow.session.asynchronous || flow.gap[dir]) &&
         flow.streams[dir].as_ref().is_some_and(|s| s.consumed != 0);
     if !greeting && !switched && !settings && !consumed && !flow.failed_tls_gap(dir) &&
             !flow.detection.side_complete(dir) { return }

@@ -250,6 +250,15 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · TCP descriptors after split headers and initial gaps
+
+- Return the SSLv2 message type with the record header. After a
+  delivered gap, let a parser that has consumed data release the
+  acknowledged prefix even when the other side identified the protocol.
+- Both mixed HTTP captures now agree on the pool and cache in passive
+  and inline modes. Four new fixed cases bring the total to 773.
+  The original 769 expectations are unchanged.
+
 ### 2026-12-29 · Clean archive, timing and compatibility results
 
 - Compared 6c23c18672 against 1699232e2e with SV 4419875ec.

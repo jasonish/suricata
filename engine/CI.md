@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 769 cases in
+then replays the 773 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -391,6 +391,8 @@ Twelve TLS cases replay the existing tls-too-many-sans capture. Compare
 both directions independently and together. Move a transaction event
 before and after literal, regular expression and isdataat checks. Keep
 the empty closing ACK, alert order, metadata and pooled TCP segments.
+Four passive and inline profiles use mixed HTTP captures to check the
+segment pool and cache across split SSLv2 headers and an initial gap.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,
