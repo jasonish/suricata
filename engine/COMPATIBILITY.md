@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `a494fc00ef` (v3818) builds without the retired C engine,
+The clean distribution at `6348c1fc1d` (v3837) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,313 tests ran, including
-4,519 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,317 tests ran, including
+4,523 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 194,331 Rust lines, 241 C and header lines and
+The source audit counted 194,923 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3818.log`, `target/release3818.log` and `target/embed3818.log`
+See `target/clean3837.log`, `target/release3837.log` and `target/embed3837.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -267,6 +267,7 @@ done
 | 72c55eff5d | v3803 | 1,263,908 | 169 | 59 | 21 | 38 |
 | 37370d1605 | v3812 | 1,263,910 | 168 | 61 | 20 | 41 |
 | a494fc00ef | v3818 | 1,263,911 | 165 | 58 | 20 | 38 |
+| 6348c1fc1d | v3837 | 1,263,912 | 160 | 57 | 18 | 39 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -385,6 +386,23 @@ across 34 fields. See `target/changes3818.json`, `target/pooled3818.json`,
 `target/historicalLoss3818.json` and `target/statsstock3818.json`.
 The archive passed both guest service replacement with rollback and the
 capture and inline tests in `target/vm3818-{unit,capture}.log`.
+
+The v3837 survey retained 3,315 joint matches and gained three.
+Two lost matches involved the reason for flow retirement. The same
+Rust results occurred in nine of 72 independent C runs of
+flowint-add-overflow and five of 132 runs of issue-9194-nfs-xdr-pad-split.
+All six application counter differences were seen in further reference
+runs of the SIP captures, which include FTP data connections.
+
+Of 57 projected differences, 34 involved flow retirement and four
+involved HTTP times. Twelve to 24 C repeats per case matched 18 full
+results. The separate historical check above uses up to 180 survey
+directories. Of 2,400 final statistics trees, 2,240 differed across
+34 fields. See target/changes3837.json, target/pooled3837.json,
+target/historicalLoss3837.json and target/statsstock3837.json.
+Both guest suites passed, including systemd replacement and rollback,
+AF_PACKET filters and fanout, AF_XDP and NFQUEUE. See
+target/vm3837-{unit,capture}.log.
 
 ## Installed binary swap
 
