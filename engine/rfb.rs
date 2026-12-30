@@ -105,8 +105,9 @@ impl State {
 
     pub(crate) fn complete(&self) -> bool { self.complete }
 
-    pub(crate) fn unfinished(&self) -> bool {
-        self.tx.tc_server_protocol_version.is_some() && (!self.complete || self.tx.pending_policy)
+    pub(crate) fn unfinished(&self, dir: usize) -> bool {
+        self.expired[dir].is_some() ||
+            self.tx.tc_server_protocol_version.is_some() && (!self.complete || self.tx.pending_policy)
     }
 
     fn inspect(&mut self, flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: &[Rule],
@@ -244,15 +245,23 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
         // The parser stops after setup. The next payload on the
         // other side can still expose its completion hook.
         let inspect = input.firewall.is_some() && state.hook_pending[dir];
+        let mut truncated = false;
+        let mut next_update = false;
         if state.phase != Skip || (frames || pending || inspect) && !flow.gap.contains(&true) {
             let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
             stream.observe("rfb", replay, rules);
+            let at_depth = stream.at_depth();
             stream.accept(packet);
+            truncated = !at_depth && stream.at_depth();
             let side = if replay.inline { dir } else { 1-dir };
             let ack = (!replay.inline).then(|| u32::from_be_bytes(packet.header[8..12].try_into().unwrap()));
             if let Some(stream) = &mut flow.streams[side] {
                 stream.feed(ack, |data| {
-                    state.frame_update[side] = true;
+                    // A depth transition changes the packet's update
+                    // direction after processing its ACK. Keep any
+                    // prior update, but leave new peer frames queued.
+                    state.frame_update[side] |= replay.inline || !truncated;
+                    next_update = !replay.inline && !truncated;
                     state.feed(side, data)
                 });
             }
@@ -264,7 +273,9 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
         }
         let number = Some(counts.packets);
         let mut preview = None;
-        let updated = std::mem::take(&mut state.frame_update[dir]);
+        // A normal ACK also schedules this side's next packet. An
+        // ACK without newly available peer data schedules nothing.
+        let updated = std::mem::replace(&mut state.frame_update[dir], next_update);
         let hooks = !replay.inline || updated || state.complete || packet.header[13] & 5 != 0;
         if let Some((fw, _, wire)) = input.firewall.filter(|_| hooks && state.tx.tc_server_protocol_version.is_some() &&
                 (state.hook_pending[dir] || state.error.is_some())) {
@@ -289,7 +300,11 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
             // The segment that exceeds the depth can trigger one last
             // inline inspection of the existing window. This is not an
             // EOF, and subsequent ACKs must not reopen the same frame.
-            if limit { flow.streams[dir].as_mut().unwrap().take_frame(); }
+            if limit {
+                if let Some(frame) = flow.streams[dir].as_mut().unwrap().take_frame() {
+                    state.expired[dir] = Some(frame.log);
+                }
+            }
         }
         state.inspect(flow, reverse, Some((counts.packets, hooks)), rules, counts, output)?;
         // Only a closing ACK in passive mode delivers the peer EOF
@@ -300,7 +315,15 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, settings: &Settings,
                 flow.streams.iter().flatten().all(|s| s.pending().is_empty()) {
             state.log_transaction(flow, reverse, number, output)?;
         }
-        state.deliver(flow, dir, number, updated && replay.inline, preview, rules, counts, output)?;
+        if updated || truncated || preview.is_some() || crate::frames::closes(flow, packet) {
+            state.deliver(flow, dir, number, updated && replay.inline, preview, rules, counts, output)?;
+        }
+        // Once both streams have reached their depth limit, the
+        // negotiation cannot provide further transaction fields.
+        if truncated && flow.progress.iter().all(|s| s.at_depth()) {
+            state.log_transaction(flow, reverse, number, output)?;
+            state.phase = Skip;
+        }
     } else {
         flow.finish_probe();
     }
@@ -322,11 +345,19 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
         }
         // A timeout has one packet per direction. Stream frames
         // precede PDUs within each packet, and transaction logging
-        // follows the last direction.
+        // follows the last direction. If the first timeout completes
+        // the transaction against a truncated peer, report it there.
+        let final_side = usize::from(!flow.progress[1].at_depth() || !state.complete);
         for dir in 0..2 {
             let preview = crate::frames::inspect_stream(flow, dir, "rfb", true, rules.iter().enumerate());
             crate::frames::emit_stream(flow, dir, crate::frames::End::Timeout, rules, counts, output)?;
-            if dir == 1 { state.inspect(flow, true, None, rules, counts, output)?; }
+            if state.expired[dir].take() == Some(true) {
+                let frame = crate::frames::Frame { kind: "stream", id: 1, offset: 0,
+                    bytes: &[], length: 0, complete: false, tx: None };
+                output.application_frame(crate::frames::Event { flow, protocol: "rfb", number: None,
+                    reverse: dir == 1, frame, rule: None })?;
+            }
+            if dir == final_side { state.inspect(flow, dir == 1, None, rules, counts, output)?; }
             state.deliver(flow, dir, None, false, preview, rules, counts, output)?;
             if dir == 0 { output.complete_packet()?; }
         }

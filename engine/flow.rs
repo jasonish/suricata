@@ -385,7 +385,7 @@ impl Flow {
             self.krb.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.rdp.as_ref().is_some_and(|s| s.pending_inspection[dir]) ||
             self.websocket.as_ref().is_some_and(|s| s.pending_inspection[dir]) ||
-            self.rfb.as_ref().is_some_and(|s| s.unfinished()) ||
+            self.rfb.as_ref().is_some_and(|s| s.unfinished(dir)) ||
             self.modbus.as_ref().is_some_and(|s| s.unfinished()) ||
             self.template.is_some() && self.firewall.skip_app ||
             self.dnp3.as_ref().is_some_and(|s| s.unfinished(dir)) ||

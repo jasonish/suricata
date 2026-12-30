@@ -250,6 +250,17 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · RFB shutdown and frame logging at stream depth
+
+- At the reassembly limit free the RFB stream bytes and retain the
+  directional frame cursor for timeout. Keep a prior ACK update across a
+  depth transition. Stop negotiation after both limits and log an error
+  completed by the first timeout on that packet.
+- Passed 701 fixed outcomes including 13 repairs, Clippy and 5,317 tests.
+  All 336 existing paired RFB profiles and 388 depth and EOF comparisons
+  passed. The fixed checks include a partial response that caught an
+  earlier attempt to advance all transaction logging to the first EOF.
+
 ### 2026-12-29 · Connected CIP frames across TCP deliveries
 
 - Preserve each connected item's declared length after the sequence

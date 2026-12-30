@@ -8833,3 +8833,25 @@ with its configured depth.
   short comparisons with the original timeouts passed in the earlier
   target/pcipL3828.log. Unit tests cover a split after the first suffix
   byte, a gap, a queued transaction, coalesced records and UDP isolation.
+
+### RFB shutdown and frame logging at stream depth · 2026-12-29
+
+- Same reference and SV revisions. Enabling the frame logger on
+  rfb-frames raised shutdown injections from zero to one on C and
+  now also on Rust. Keep a small marker after discarding the stream
+  at depth. An unlogged stream with no remaining bytes gets an empty
+  region at timeout. Already logged previews do not get a second event.
+  With ordinary EOF a contiguous stream larger than the EVE preview
+  can still be complete.
+- target/fo3834.log covers 336 comparisons with 78,504 records. See
+  target/rfbd3834.log (66), target/rfbp3834.log (48), target/rfba3834.log
+  (70) and target/rfbx3834.log (204) for the additional replays. The
+  last group sweeps 11 through 61 bytes with and without stream rules
+  on both delivery paths. The depth transition can consume an ACK
+  without scheduling the newly parsed peer PDU for the next packet.
+  Check both the prior update and its absence.
+- Each of 16 new fixed cases repeated identically in three C runs.
+  Both target/rg23check3834.log and target/rgstage3834.log passed
+  with 688 unchanged and 13 repaired relative to a1f4d845b6. Keep the
+  partial transaction in the gate. It exposed a change of timeout
+  direction during development.

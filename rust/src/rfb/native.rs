@@ -15,13 +15,17 @@ pub struct State {
     pub(super) logged: bool,
     pub(super) hook_pending: [bool; 2],
     pub(super) frame_update: [bool; 2],
+    // The stream reached depth. Retain only whether EVE still needs
+    // the empty region, even if the preview has already been logged.
+    pub(super) expired: [Option<bool>; 2],
 }
 
 impl State {
     pub(super) fn new(max: u32) -> Self {
         Self { tx: RFBTransaction::default(), phase: TCServerProtocolVersion, max,
             offsets: [0; 2], ids: [0; 2], frames: Default::default(), alerted: Vec::new(),
-            error: None, complete: false, logged: false, hook_pending: [false; 2], frame_update: [false; 2] }
+            error: None, complete: false, logged: false, hook_pending: [false; 2], frame_update: [false; 2],
+            expired: [None; 2] }
     }
 
     fn choose(&mut self, choice: u32) -> Phase {

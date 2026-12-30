@@ -149,7 +149,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 685 cases in
+then replays the 701 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -344,6 +344,9 @@ The next ten hold connected CIP inspections both with and without
 the frame logger and stop the same input at three earlier packet
 boundaries. The capture spans 2008 to 2020, so the tests configure
 500,000,000-second ordinary flow timeouts on both sides.
+Sixteen RFB cases compare the transaction, stream previews, shutdown
+work and injected packets at five stream depths, two earlier packet
+boundaries and a partial server response. Keep both delivery modes.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

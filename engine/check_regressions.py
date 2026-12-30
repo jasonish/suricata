@@ -1361,6 +1361,32 @@ outputs:
                 (root / "test.pcap").write_bytes(data)
                 yield f"cip-eof-{int(inline)}-{index}", ["-k", "none", *args]
 
+    # A depth-limited stream retains a frame cursor even after the
+    # logger has emitted a preview. Hold the ACK that also reaches
+    # depth and both timeout directions of a partial negotiation.
+    (root / "test.yaml").write_text(mpm.CONFIG.replace("        - quic\n", "        - rfb\n"))
+    rfb = tests / "rfb-protocol-3.8/04-vnc-openwall-3.8.pcap"
+    counters = ("flow.wrk.flows_evicted_needs_work", "flow.wrk.flows_evicted_pkt_inject")
+    for inline in (False, True):
+        mode = "inline" if inline else "passive"
+        args = ["-k", "none", *mpm.OPTIONS] + (["--simulate-ips"] if inline else [])
+        shutil.copyfile(rfb, root / "test.pcap")
+        for depth in (16, 32, 50, 128, 1048576):
+            (root / "test.rules").write_text(mpm.typed_frame_rules("rfb", "rfb.stream", "RFB")
+                                             if depth != 1048576 else "")
+            yield f"rfb-{mode}-{depth}", [*args, "--set", f"stream.reassembly.depth={depth}"], *counters
+        (root / "test.rules").write_text("")
+        for index, data in capture_prefixes(rfb):
+            if index > 38:
+                break
+            if index in (12, 38):
+                (root / "test.pcap").write_bytes(data)
+                depth = 32 if index == 12 else 65536
+                yield f"rfb-{mode}-packet-{index}", [*args, "--set", f"stream.reassembly.depth={depth}"], *counters
+        shutil.copyfile(tests / "rfb-partial-tx/in.pcap", root / "test.pcap")
+        (root / "test.rules").write_text('alert tcp any any -> any any (frame:rfb.stream; content:"|00|"; sid:2;)\n')
+        yield f"rfb-{mode}-partial", [*args, "--set", "stream.reassembly.depth=32768"], *counters
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
