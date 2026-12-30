@@ -3623,6 +3623,13 @@ queued segments. An independent frame consumer keeps its own cursor.
 SMTP can hold a partial MIME body line up to 64 KiB. The TCP stream
 retains unresolved commands and possible multipart delimiters.
 
+SMTP has file inspection on uploads. A bare file.magic with a
+flow:to_client restriction is contradictory. An explicit
+file.magic:to_client selector, like file.name and file.data on that
+side, leaves only packet conditions. C accepts it and can alert on
+reply packets regardless of the file literal. Rust warns about that
+behavior at load time. Use the server direction to inspect the file.
+
 check_segment_pool.py combines startup and descriptor tests with the
 application replay profile. The main matrix covers the defaults, zero
 preallocation, and six reassembly caps with zero preallocation. Each

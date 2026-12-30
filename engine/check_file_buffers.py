@@ -136,6 +136,25 @@ def type_profiles():
 def cases(root):
     options = ["--no-random", "--init-errors-fatal", "--set", "stream.midstream=true"]
     for name, capture, proto in captures(root):
+        if name == "mime-small":
+            # Separate the rules so a client-side packet match cannot
+            # change the alert queue for another selector.
+            for field in selectors("smtp"):
+                for suffix, condition in (
+                        ("plain", f'{field}; content:"text";'),
+                        ("server", f'{field}:to_server; content:"text";'),
+                        ("client", f'{field}:to_client; content:"text";'),
+                        ("miss", f'{field}:to_client; content:"zzzz";'),
+                        ("size", f"{field}:to_client; bsize:>0;"),
+                        ("regex", f'{field}:to_client; pcre:"/zzzz/";'),
+                        ("flow", f'flow:to_client; {field}:to_client; content:"text";'),
+                        ("alias", f'flow:from_server; {field}:to_client; content:"text";')):
+                    text = f"alert smtp any any -> any any ({condition} sid:1;)\n"
+                    (root / "test.rules").write_text(text)
+                    label = f"smtp-direction-{field}-{suffix}"
+                    yield label + "-passive", capture, options
+                    yield label + "-inline", capture, [*options, "--simulate-ips"]
+
         for profile in profiles(name, proto):
             for header in (proto, "tcp"):
                 (root / "test.rules").write_text(signatures(header, profile))

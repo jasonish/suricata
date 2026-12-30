@@ -41,6 +41,23 @@ class RegressionTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 replay(Path("old"), root, options, "config", previous=True)
 
+    def test_previous_quoted_fixture_rejection(self):
+        rule = b'alert smtp any any -> any any (file.magic:to_client; content:"text"; sid:1;)'
+        message = (b'Error: detect: error parsing signature "' + rule +
+                   b'" from file test.rules at line 1 [detect:engine/rules.rs:6091]')
+        failure = SimpleNamespace(returncode=1, stderr=message)
+        with tempfile.TemporaryDirectory() as temp, patch("check_regressions.subprocess.run", return_value=failure):
+            root = Path(temp)
+            (root / "test.rules").write_bytes(rule + b"\n")
+            options = ["--init-errors-fatal"]
+            self.assertEqual(replay(Path("old"), root, options, "old", previous=True), {"rejected_rule": True})
+            with self.assertRaises(RuntimeError):
+                replay(Path("new"), root, options, "new")
+            for i, wrong in enumerate((b"line 2", b"other.rules", b"sid:2;")):
+                failure.stderr = message.replace((b"line 1", b"test.rules", b"sid:1;")[i], wrong)
+                with self.assertRaises(RuntimeError):
+                    replay(Path("old"), root, options, f"other{i}", previous=True)
+
     def test_inventory_and_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

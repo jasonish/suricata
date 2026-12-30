@@ -1024,6 +1024,10 @@ impl Rule {
                     rule.header.transfer || rule.header.smtp || rule.header.nfs,
                     "file magic requires a file-capable protocol");
                 if (rule.header.plain_tcp || paired_tcp) && !rule.header.smb { rule.header.http = true; }
+                // The SMTP magic inspector only has an upload side.
+                // An explicit client selector leaves a packet rule, as
+                // with file.name. A bare selector requires an upload.
+                smtp_request |= direction.is_none();
                 rule.magic_file = Some(vars.get("magic-file").map_or("", String::as_str).into());
                 if let Some(value) = option.strip_prefix("filemagic:") {
                     ensure!(!pending || matches!(buffer, Buffer::FileMagic), "sticky buffer without content");
@@ -2501,7 +2505,7 @@ impl Rule {
         }
         if rule.header.tls { content::certificate(&mut rule.conditions)?; }
         if rule.header.smtp {
-            if (smtp_request || rule.filestore || rule.magic_file.is_some()) && flow_direction == Some(true) {
+            if (smtp_request || rule.filestore) && flow_direction == Some(true) {
                 return Err(content::invalid("detect-parse", "contradictory directions"))
             }
             if rule.smtp_packet() && rule.has_app_test() {
@@ -4230,6 +4234,7 @@ impl Rule {
         self.conditions.iter().all(|c| match c {
             Condition::Reverse(_) | Condition::Established(_) => true,
             Condition::Content(Content { buffer: Buffer::Email("file.data" | "file.name"), .. }) |
+            Condition::Content(Content { buffer: Buffer::FileMagic, side: Some(true), .. }) |
             Condition::FileSize(Some(true), _) => client,
             _ => false,
         })

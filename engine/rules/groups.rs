@@ -85,7 +85,7 @@ impl Rule {
                 // A generic file selector registers both directions, even
                 // when HTTP ultimately supplies a response body.
                 Condition::Content(content) if content.file_instance != 0 => None,
-                Condition::Content(c) if self.header.smtp && c.buffer == Buffer::FileMagic => Some(false),
+                Condition::Content(c) if self.header.smtp && c.buffer == Buffer::FileMagic => c.side.or(Some(false)),
                 Condition::CertValidity(_) => Some(true),
                 _ => buffer_direction(condition),
             }).all(|d| d == reverse))

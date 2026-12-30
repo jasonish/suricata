@@ -9400,3 +9400,23 @@ and 10 application rule report groups passed. Eleven focused SV groups
 passed 775 cases without skips. See target/sv3948-*.log.
 The comparison of transactional rule reports currently checks selected patterns and IDs.
 Inspection ordering in those reports needs additional work.
+
+### SMTP client selector regression · 2026-12-30
+
+The existing direction suite exposed a regression from 1678e355e5.
+The earlier rule already passed at v3914. v3922, v3936, v3942 and v3948
+rejected an explicit client selector. The reference rejects a bare
+file.magic combined with flow:to_client. A file.magic:to_client
+selector instead leaves packet conditions and may alert regardless
+of the content. v3949 preserves that distinction and warns operators.
+The older quoted diagnostic counts only as a previous rule rejection
+with exit code 1, fatal loading, and the exact test.rules line.
+The candidate and all reference runs must still succeed.
+
+The 649 direction declarations, 648 file selector pairs (18,413 alerts
+and 2,956 file records), and 2,320 SMTP windows on 58 captures passed.
+The optimized build passed 2,243 fixed cases, 12 newly matching and
+2,231 retained. It passed 89 focused SV cases. Cargo passed 5,334 tests
+including 4,540 engine tests. Clippy and the 19 survey and regression
+unit tests passed. See target/smtp3949-*.log, target/mpreg3949.jsonl
+and target/rg23check3949.log.

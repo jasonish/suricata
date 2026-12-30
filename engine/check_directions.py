@@ -50,6 +50,14 @@ def declarations():
         for flow in ("", "flow:to_server; ", "flow:to_client; "):
             yield signature("http", f"{flow}{key};")
 
+    # An explicit client selector can leave SMTP with only packet
+    # inspection. A bare selector still requires the upload direction.
+    for field, direction, flow, test in product(
+            ("file.magic", "file.data", "file.name"), ("", ":to_client", ":to_server"),
+            ("", "flow:to_client; ", "flow:from_server; ", "flow:to_server; "),
+            ('content:"text";', 'content:"zzzz";', 'bsize:>0;', 'pcre:"/zzzz/";')):
+        yield signature("smtp", f"{flow}{field}{direction}; {test}")
+
     digest = ":".join(["AB"] * 20)
     for option in ('tls.cert_serial; content:"ff";', 'tls.cert_serial:to_client; content:"AB:cd";',
                    'tls_cert_serial:to_client; content:"ff";', 'tls.cert_subject:to_client; content:"ff";',

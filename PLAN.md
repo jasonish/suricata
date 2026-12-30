@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · SMTP client selector regression
+
+- v3949 restores SMTP file.magic:to_client packet matching from
+  before 1678e355e5. A bare selector with flow:to_client still fails.
+  Added 48 fixed cases. The optimized candidate retained 2,231 outcomes
+  and fixed 12. No earlier expectation changed. Both sets of direction
+  declarations passed, including the original regression test.
+
 ### 2026-12-30 · Paired HTTP file and stream inspection
 
 - v3948 selects the same fast pattern as C in 433 accepted HTTP

@@ -3,6 +3,7 @@ import argparse
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -1724,6 +1725,19 @@ def inputs(root, options, extra=()):
     return fingerprint([options, files, *extra]).hex()
 
 
+def rejected_fixture(root, line):
+    if line.startswith(b"Error: detect: error parsing signature at test.rules:"):
+        return True
+    quoted = re.fullmatch(
+        rb'Error: detect: error parsing signature "(.+)" from file test.rules at line ([1-9][0-9]*)'
+        rb' \[detect:engine/rules.rs:[0-9]+\]', line)
+    if not quoted:
+        return False
+    rules = (root / "test.rules").read_bytes().splitlines()
+    index = int(quoted[2]) - 1
+    return index < len(rules) and rules[index].strip() == quoted[1]
+
+
 def replay(binary, root, options, label, *, previous=False, extra=()):
     output = root / label
     output.mkdir()
@@ -1737,9 +1751,8 @@ def replay(binary, root, options, label, *, previous=False, extra=()):
         # A newly supported rule may prevent the old engine from
         # starting. Record only explicit rejection of a fixture rule.
         # The candidate and all reference runs must always succeed.
-        if previous and proc.returncode == 1 and "--init-errors-fatal" in options and any(
-                line.startswith(b"Error: detect: error parsing signature at test.rules:")
-                for line in proc.stderr.splitlines()):
+        if previous and proc.returncode == 1 and rules and "--init-errors-fatal" in options and any(
+                rejected_fixture(root, line) for line in proc.stderr.splitlines()):
             return {"rejected_rule": True}
         if previous and proc.returncode == 1 and label.startswith("raw-"):
             # An older file reader may reject this capture before any
