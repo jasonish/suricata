@@ -505,6 +505,17 @@ reached 508,725 and 548,062 (7.7% higher). Median peak RSS fell
 for every series. Four paired comparisons ran concurrently.
 See `target/perf3720-*.log`.
 
+The installed 6348c1fc1d comparison repeated all ten series with
+five measured samples per binary alongside three paired verification
+runs. Median throughput was 2.5% to 58.6% higher on Rust and peak
+RSS medians were 13.9% to 60.3% lower. First-alert medians ranged
+from 28.17 to 44.36 ms on C and 5.86 to 10.70 ms on Rust. Configuration
+test medians ranged from 32.66 to 49.12 ms and 18.04 to 23.66 ms
+respectively. With 10,000 UDP flows, the one-rule pair measured
+554,387 and 568,039 packets/s. The 1,024-rule pair measured 533,381
+and 574,033. The one-rule difference has changed sign between runs.
+No packets were lost in the offline checks. See target/perf3837-*.log.
+
 These short offline measurements do not bound NIC drops,
 sustained capacity, tail latency or the cost of a deployment's own rules.
 No performance tolerance has been agreed.
