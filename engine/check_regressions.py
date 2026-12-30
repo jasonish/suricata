@@ -1636,6 +1636,9 @@ app-layer:
 
     import check_http_eof_logs
     yield from check_http_eof_logs.combined_buffers(root, tests)
+    yield from check_http_eof_logs.header_eof(root, tests)
+    yield from check_http_eof_logs.header_progress(root)
+    yield from check_http_eof_logs.capture_history(root)
 
     # A frame and an application anomaly can share a packet without
     # carrying explicit direction fields. Preserve their wire order.
@@ -1719,6 +1722,13 @@ def normalize(path, event):
     forced = event["event_type"] == "flow" and event.get("flow", {}).get("reason") == "forced"
     stamp = event.get("timestamp")
     project(event, path.parent)
+    # Each replay has its own log directory. A capture reference must
+    # name a real file in that directory. Preserve its exact basename.
+    if "capture_file" in event:
+        capture = Path(event["capture_file"])
+        if capture.parent != path.parent or not capture.is_file():
+            raise ValueError(f"invalid capture reference {capture} in {path}")
+        event["capture_file"] = capture.name
     if forced and stamp is not None:
         event["timestamp"] = stamp
 
@@ -1762,6 +1772,9 @@ def outcome(eve, *, previous=False, extra=()):
               "order": fingerprint(canonical(order)).hex()}
     if stable is not None:
         result["counters"] = fingerprint(stable).hex()
+    if "pcap_log.written" in extra:
+        result["captures"] = {p.name: sha256(p.read_bytes()).hexdigest()
+                              for p in sorted(eve.parent.glob("trace.pcap*"))}
     return result
 
 

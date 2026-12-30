@@ -830,6 +830,7 @@ pub(crate) struct TimeoutCaptures {
     protocol: [Vec<usize>; 2],
     trace: [Option<bool>; 2],
     response: Option<PendingHttpResponse>,
+    request_unalerted: bool,
 }
 
 struct PendingHttpResponse {
@@ -875,6 +876,7 @@ impl TimeoutCaptures {
                                hosts: &mut crate::hostbits::Table, guess_tx: bool)
                                -> io::Result<crate::rules::Selection<'a>> {
         let Some(response) = self.response.take() else { return Ok(rules) };
+        self.request_unalerted = !flow.alerted;
         flow.packet_action = None;
         if flow.action.is_some() || flow.passive_drop {
             if output.tcp_trace_enabled() { crate::stream::trace::skip_http(flow, 1); }
@@ -1272,6 +1274,11 @@ fn trace_wire(output: &mut impl Sink, flow: &Flow, packet: &Packet, number: u64,
 /// A shutdown flush is injected only when a worker still owns flows
 /// requiring a final round of stream or application inspection.
 fn trace_timeout(flow: &mut Flow, dir: usize, after_first: bool, output: &mut impl Sink) -> io::Result<()> {
+    // Inline EOF closes the header block after the last payload
+    // inspection. Its raw trigger remains set for the peer trace.
+    if dir == 0 && flow.http.as_ref().is_some_and(|s| s.inline_header_eof()) {
+        flow.session.trace_log.get_or_insert_with(Box::default)[0].uninspected = true;
+    }
     if let Some(trace) = flow.session.trace_log.as_mut() {
         if !trace[dir].depth_seen && (dir == 1 || !trace[1].failed_eof || trace[0].failed_eof) {
             trace[dir].detected = true;
@@ -1879,6 +1886,13 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         counts.midstream_pickups += u64::from(flow.session.midstream);
     }
     if let Some(log) = output.pcap_log() {
+        // With separate HTTP timeout deliveries the first alert can
+        // arrive after raw request inspection has returned. Exclude
+        // the already completed packet and its acknowledged history.
+        if captures.request_unalerted && flow.alerted && timeout_packets[0] {
+            timeout_packets[0] = false;
+            crate::stream::segments::prune(&mut flow, 0, replay);
+        }
         log.finish(&flow, was_alerted, timeout_packets, counts)?;
     }
     if flow.firewall.blocked { flow.action = Some(Action::Drop); }

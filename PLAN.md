@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Archive 5b753db40d passed 5,341 Cargo tests, installation, migrated clients, systemd swap and rollback, and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 163 strict differences, 57 remained after projection and 19 matched a complete C repeat in the latest two sets. All 4,441 then-fixed checks passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
+| Last result | Archive 3b1b0fe7ee passed 5,341 Cargo tests, installation, migrated clients, systemd swap and rollback, and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 172 strict differences, 62 remained after projection and 22 matched a complete C repeat. Subsequent changes repaired four request progress differences and conditional PCAP logging. All 6,167 fixed comparisons passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,16 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-30 · HTTP request progress and capture history at EOF
+
+- Before inspecting the request at passive EOF, close any pending HTTP
+  headers. Preserve the inline raw trigger for both timeout traces.
+  When the first alert occurs on the response timeout, omit the earlier
+  request timeout and its retired segments from conditional PCAP output.
+- Extend the fixed set by 176. Builds 4022 and 4026 passed 87 of those.
+  Build 4027 lost 16 and gained four. The new candidate passed all 6,167
+  fixed cases, including the 92 that differed on f04572a410.
 
 ### 2026-12-30 · SMB file and transaction completion at depth
 

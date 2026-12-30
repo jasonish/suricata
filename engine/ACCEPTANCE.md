@@ -9821,3 +9821,30 @@ operation and finite and unlimited SMB depths. All 5,991 passed. Of the
 new cases, 72 differed on 5b10d27645. The separate 27 SMB transaction,
 250 SMB event and 648 file buffer comparisons passed. Engine unit tests
 and strict Clippy passed.
+
+### HTTP request progress and capture history at EOF · 2026-12-30
+
+The clean 3b1b0fe7ee archive passed stock SV, but six alert records
+across three paired cases had request_headers in place of
+request_complete. A fourth stock comparison had the same field change
+on http-request-line. A separate conditional PCAP check saved three
+records in place of one. With the request and response delivered
+separately, the request inspection no longer waited for header EOF and
+PCAP history no longer observed the first alert on the response.
+
+Recorded 32 stock derivatives, 80 header progress cases and 64 PCAP
+histories after three identical reference runs. Each capture_file must
+resolve inside the current output directory. Only its exact directory
+prefix is excluded. All 64 include names and SHA-256 of the PCAP data.
+Across these 176 tests builds 4022 and 4026 each differed on 89.
+Build 4027 repaired four and lost eight header and eight PCAP cases.
+The same losses persisted at f04572a410. Of its 92 differences, 76
+were already present on 4022. See target/since4048.jsonl.
+
+The 6,167 fixed comparisons, all 651 focused SV cases and the engine
+unit and Clippy checks passed. The extended comparison passed after
+substituting just the limit group in the otherwise unchanged v4037
+evidence (target/replaced4037.log). Separate comparisons covered 632
+conditional PCAP pairs with 7,021 records, 588 stream logging pairs,
+300 HTTP buffer pairs and 240 HTTP/2 order cases. See
+target/rg23stage4048.log and target/pcr4048-*.log.

@@ -950,6 +950,15 @@ impl State {
         })
     }
 
+    fn open_request_headers(&self) -> bool {
+        !self.closed && self.parser.count().checked_sub(1).and_then(|id| self.parser.get(id))
+            .is_some_and(|tx| tx.progress().0 == HtpRequestProgress::HEADERS)
+    }
+
+    pub(crate) fn inline_header_eof(&self) -> bool {
+        self.inline && self.open_request_headers()
+    }
+
     pub fn needs_eof(&self, dir: usize) -> bool {
         if !self.stream_logged[dir] && self.parser.stream_frame(dir != 0).is_some_and(|f| f.length > 0) {
             return true
@@ -2845,7 +2854,11 @@ pub fn drain(flow: &mut Flow, captures: bool) {
             // releases any earlier transactions in the pipeline.
             let line = !state.inline && state.parser.get(state.parser.count() - 1)
                 .is_some_and(|tx| tx.progress().0 == HtpRequestProgress::LINE);
-            if line || flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty()) ||
+            // The request EOF can also terminate a header block.
+            // Close it before the request rules snapshot transaction
+            // progress, even when no response bytes have arrived.
+            let headers = state.defer_response && !state.inline && state.open_request_headers();
+            if line || headers || flow.streams[1].as_ref().is_some_and(|s| !s.pending().is_empty()) ||
                     state.guesses.is_some() && flow.packets[1] == 0 {
                 state.parser.finish_request();
                 state.defer_response |= line;

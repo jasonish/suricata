@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 5,991 cases in
+then replays the 6,167 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -537,6 +537,12 @@ The 152 SMB file delivery cases separate logging from file storage,
 vary TCP and SMB depth, and retain transaction timing after a truncated
 file or a response-only named pipe call. Keep file size and the packet
 that delivered each event in the comparison.
+The HTTP EOF group includes 112 cases for partial and complete request
+headers, including the stock alert limits and verdict order. For 64
+conditional PCAP runs, check every trace.pcap file by exact filename
+and SHA-256, packet counters and the associated alerts. Only strip the
+per-run output directory from capture_file after checking that it names
+a file in that directory.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,
