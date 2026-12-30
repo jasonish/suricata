@@ -1195,10 +1195,6 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
     if state.frames.is_some() {
         if let Some(peer) = flow.streams[1 - dir].as_mut() { peer.observe("smb", replay, rules.rules); }
     }
-    let stream = flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
-    // A single response can fill the 24-bit NBSS length, while the
-    // worker budget still bounds all unconsumed stream data together.
-    stream.record_window((1 << 24) + 65536);
     let tcp = replay.budget.reassembly_depth();
     let mut depth = replay.smb_settings.depth;
     if depth != 0 { depth = depth.max(tcp); }
@@ -1209,7 +1205,15 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         let file = output.file_depth().filter(|&n| n > tcp).unwrap_or(tcp);
         if file == 0 || file > depth { depth = file; }
     }
-    stream.file_depth(Some(depth));
+    // SMB changes the session depth. Raw inspection must continue
+    // through the same bytes or its cursor pins the segment queue at
+    // the old TCP limit, even after the parser has consumed the data.
+    flow.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
+    flow.select_file_depth(depth);
+    // A single response can fill the 24-bit NBSS length, while the
+    // worker budget still bounds all unconsumed stream data together.
+    let stream = flow.streams[dir].as_mut().unwrap();
+    stream.record_window((1 << 24) + 65536);
     if state.frames.is_some() { stream.observe("smb", replay, rules.rules); }
     // A large NBSS transfer can span several unacknowledged
     // segments. Use the inline buffer for contiguous delivery and

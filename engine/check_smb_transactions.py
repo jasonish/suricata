@@ -2,10 +2,11 @@
 from collections import Counter
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
-from check_frames import records
+from check_frames import capture_path, records
 
 
 CONFIG = """%YAML 1.1
@@ -38,6 +39,28 @@ CASES = [
     (NETBIOS, []),
     *((NETBIOS, ["smb.detection-ports.dp=" + ports]) for ports in ("445", "139", "139, 445")),
 ]
+
+
+def raw_depth_cases(root):
+    # This single session exceeds 1 MiB in the response direction.
+    # Only the SMB parser raises the depth. No files are stored.
+    from check_http_shutdown import COUNTERS
+
+    shutil.copyfile(capture_path("filestore-filecontainer-smb"), root / "test.pcap")
+    config = CONFIG.replace("enabled: no", "enabled: yes").replace(
+        "alert, anomaly, smb, files, flow", "alert, files, flow, stats")
+    (root / "test.yaml").write_text(config)
+    for direction in ("to_server", "to_client"):
+        rule = f'alert tcp any any -> any any (flow:established,only_stream,{direction}; content:"SMB"; sid:1;)\n'
+        (root / "test.rules").write_text(rule)
+        for tcp, smb in (("1mb", "0"), ("64kb", "0"), ("64kb", "2mb"), ("0", "0")):
+            options = ["-k", "none", "--no-random", "--init-errors-fatal",
+                       "--set", "stream.reassembly.depth=" + tcp,
+                       "--set", "app-layer.protocols.smb.stream-depth=" + smb]
+            for mode in ("ids", "ips"):
+                name = f"smb-raw-depth-{direction}-{tcp}-{smb}-{mode}"
+                args = options + (["--simulate-ips"] if mode == "ips" else [])
+                yield name, args, *COUNTERS, "tcp.segment_from_cache", "tcp.stream_depth_reached"
 
 
 def projection(rows, asynchronous):

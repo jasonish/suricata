@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 5,485 cases in
+then replays the 5,501 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -519,6 +519,10 @@ particular, a response-side pass cannot cancel a request alert.
 The 12 profiles from check_response_detection.py also run against
 the fixed results, including the order of the protocol detection
 anomaly and the status alert when HTTP is recognized on a response.
+The 16 SMB depth cases use an existing SV file transfer and raw
+TCP content rules. Verify both directions, passive and inline, with
+bounded and unlimited reassembly. Keep the segment-pool counters and
+the real alert sequence. No file-store output is enabled.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

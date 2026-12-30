@@ -1649,6 +1649,9 @@ app-layer:
     import check_pass_stream
     yield from check_pass_stream.cases(root, tests)
 
+    import check_smb_transactions
+    yield from check_smb_transactions.raw_depth_cases(root)
+
     import check_nfs_delivery
     yield from check_nfs_delivery.eviction_cases(root, tests)
 

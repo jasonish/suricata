@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · SMB reassembly depth and raw inspection
+
+The SMB parser now adjusts raw TCP inspection to its session depth. On
+the large file-container replay this restores 38 passive and 507 inline
+response matches with the default TCP limit. With unlimited SMB depth,
+raw inspection can see and hold more data within the TCP memory budget.
+All 5,501 fixed comparisons pass. Ten of the 16 new cases improved.
+
 ### 2026-12-30 · HTTP timeout decisions and anomaly order
 
 v4029 passes 5,485 fixed comparisons. It keeps all 4,729 earlier

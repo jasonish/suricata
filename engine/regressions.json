@@ -52477,6 +52477,198 @@
       "links": "14d0e00ca76130c59212c8642d2ee56098a077f55386662275043e056b2aba07",
       "order": "23a13e4b3e2e0e1305cd8e5275817c431728ee66e147274a6697090616b48275"
     },
+    "smb-raw-depth-to_client-0-0-ids": {
+      "counters": "227ff488341b38d4d83d9ccfeab55a0418d952ac2137a5fc7c0df36c50ff6c00",
+      "counts": {
+        "alert": 286,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "0d777a41940b2ebd3c72168873d8a7fc6a21cf450db2b39879d107aa22d9c7b8",
+      "inputs": "b49ac29247f24de487ede3173bfbd6f04375e60f81e0cbe0d7eb617d4769f451",
+      "links": "6905a778e48d7fb841f056fb160aa2d341e5ec6ffab23fdb7fe3c9d68e4d524a",
+      "order": "9f1bfb8ebb1d905533432aeaa7e0a7c3b19937c4c868133d378ac720b5b44979"
+    },
+    "smb-raw-depth-to_client-0-0-ips": {
+      "counters": "72011a5f2e87edf8bd50d209b063c78c2780e158d6748126f01b439a6904a991",
+      "counts": {
+        "alert": 2798,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "53c2b30ff71d5d96f9416609bc145461054d9bb2619270638ccc6434c1681b20",
+      "inputs": "bea97bb7b0fb96ffb5be0885daeb80ab166aba0cfe680a4effcd5255e24ff479",
+      "links": "5a4488fcd7222297af9d80ab9c0eaee04f05399e6429d76cdf379e8eb40682ad",
+      "order": "e97972281de9ee374338f2eaadde5f567fe289222cfb7c74760b82082dcaa71f"
+    },
+    "smb-raw-depth-to_client-1mb-0-ids": {
+      "counters": "227ff488341b38d4d83d9ccfeab55a0418d952ac2137a5fc7c0df36c50ff6c00",
+      "counts": {
+        "alert": 286,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "0d777a41940b2ebd3c72168873d8a7fc6a21cf450db2b39879d107aa22d9c7b8",
+      "inputs": "3d4f19c0082f3290eb3b5d2a1c833430817328ded25f5aefe47b5d819aa15cde",
+      "links": "6905a778e48d7fb841f056fb160aa2d341e5ec6ffab23fdb7fe3c9d68e4d524a",
+      "order": "9f1bfb8ebb1d905533432aeaa7e0a7c3b19937c4c868133d378ac720b5b44979"
+    },
+    "smb-raw-depth-to_client-1mb-0-ips": {
+      "counters": "72011a5f2e87edf8bd50d209b063c78c2780e158d6748126f01b439a6904a991",
+      "counts": {
+        "alert": 2798,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "53c2b30ff71d5d96f9416609bc145461054d9bb2619270638ccc6434c1681b20",
+      "inputs": "773b62c8d6d59688303ff1c9cf0084100574521addad3903c628fdfa25d15d8a",
+      "links": "5a4488fcd7222297af9d80ab9c0eaee04f05399e6429d76cdf379e8eb40682ad",
+      "order": "e97972281de9ee374338f2eaadde5f567fe289222cfb7c74760b82082dcaa71f"
+    },
+    "smb-raw-depth-to_client-64kb-0-ids": {
+      "counters": "227ff488341b38d4d83d9ccfeab55a0418d952ac2137a5fc7c0df36c50ff6c00",
+      "counts": {
+        "alert": 286,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "0d777a41940b2ebd3c72168873d8a7fc6a21cf450db2b39879d107aa22d9c7b8",
+      "inputs": "07cb8085e2a4e46ca41d87f3a0759a045611d16c0354d03377adc457ab4b4ca5",
+      "links": "6905a778e48d7fb841f056fb160aa2d341e5ec6ffab23fdb7fe3c9d68e4d524a",
+      "order": "9f1bfb8ebb1d905533432aeaa7e0a7c3b19937c4c868133d378ac720b5b44979"
+    },
+    "smb-raw-depth-to_client-64kb-0-ips": {
+      "counters": "72011a5f2e87edf8bd50d209b063c78c2780e158d6748126f01b439a6904a991",
+      "counts": {
+        "alert": 2798,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "53c2b30ff71d5d96f9416609bc145461054d9bb2619270638ccc6434c1681b20",
+      "inputs": "3a38edd5cb64a861a4f3240dd8e16780de66bf3d7c126e90a69c5ce6b1fb6278",
+      "links": "5a4488fcd7222297af9d80ab9c0eaee04f05399e6429d76cdf379e8eb40682ad",
+      "order": "e97972281de9ee374338f2eaadde5f567fe289222cfb7c74760b82082dcaa71f"
+    },
+    "smb-raw-depth-to_client-64kb-2mb-ids": {
+      "counters": "227ff488341b38d4d83d9ccfeab55a0418d952ac2137a5fc7c0df36c50ff6c00",
+      "counts": {
+        "alert": 286,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "0d777a41940b2ebd3c72168873d8a7fc6a21cf450db2b39879d107aa22d9c7b8",
+      "inputs": "895d58ed04710776231567be12bb61b45441ca436648cb2792ebf2f36502289e",
+      "links": "6905a778e48d7fb841f056fb160aa2d341e5ec6ffab23fdb7fe3c9d68e4d524a",
+      "order": "9f1bfb8ebb1d905533432aeaa7e0a7c3b19937c4c868133d378ac720b5b44979"
+    },
+    "smb-raw-depth-to_client-64kb-2mb-ips": {
+      "counters": "72011a5f2e87edf8bd50d209b063c78c2780e158d6748126f01b439a6904a991",
+      "counts": {
+        "alert": 2798,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "53c2b30ff71d5d96f9416609bc145461054d9bb2619270638ccc6434c1681b20",
+      "inputs": "675afccd1c17651852b87f5600b16285dcc328471a987e4cdd1d811923dce8c0",
+      "links": "5a4488fcd7222297af9d80ab9c0eaee04f05399e6429d76cdf379e8eb40682ad",
+      "order": "e97972281de9ee374338f2eaadde5f567fe289222cfb7c74760b82082dcaa71f"
+    },
+    "smb-raw-depth-to_server-0-0-ids": {
+      "counters": "a878d6392bd16d5708da9c225be8de64ad570cc3e68a2ba78ec53c9171a857a8",
+      "counts": {
+        "alert": 149,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "25c1a2fe7e5bb0c33b2c1c3f0567ee1641e0e1bb8408dc347429cb6f982cde6e",
+      "inputs": "fae78f66995730ccf6a366b34a3c61185f73866282872d53f50d96ae6219eff3",
+      "links": "a60a444e7c1b325b817b2ee3a9801b0e44010289f5bed68d6844beb29af780d6",
+      "order": "28885a2cb54b6f93f42107f115a373b748d6c23a3eb7ccbe3a08259b3063c958"
+    },
+    "smb-raw-depth-to_server-0-0-ips": {
+      "counters": "85b4e9af55029f3e76ce5a6fcb82b630f775c3f356337b560abfb17b770a725d",
+      "counts": {
+        "alert": 2795,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "4c8c48d1f289df0b0e8645bc742c697257d4c36d028d8ad02707a446e8a3678b",
+      "inputs": "806ae7f890fc0ca9a9f2eb684d6cebede48c7823b8c0fc4e60c2fb398bddcc31",
+      "links": "830ae55c4f18a54c6f20193d1cf7d1648b5215bea09adcc8f8e66e7309a274d1",
+      "order": "cca7cc8bd0af4ca97d6acee71f520d078faaf2fbcea76b9909c017ecebbbc87c"
+    },
+    "smb-raw-depth-to_server-1mb-0-ids": {
+      "counters": "a878d6392bd16d5708da9c225be8de64ad570cc3e68a2ba78ec53c9171a857a8",
+      "counts": {
+        "alert": 149,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "25c1a2fe7e5bb0c33b2c1c3f0567ee1641e0e1bb8408dc347429cb6f982cde6e",
+      "inputs": "640e1042a5534fcebdeb48f077fa9db3f1cc287296e3c8583af609107c2d6859",
+      "links": "a60a444e7c1b325b817b2ee3a9801b0e44010289f5bed68d6844beb29af780d6",
+      "order": "28885a2cb54b6f93f42107f115a373b748d6c23a3eb7ccbe3a08259b3063c958"
+    },
+    "smb-raw-depth-to_server-1mb-0-ips": {
+      "counters": "85b4e9af55029f3e76ce5a6fcb82b630f775c3f356337b560abfb17b770a725d",
+      "counts": {
+        "alert": 2795,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "4c8c48d1f289df0b0e8645bc742c697257d4c36d028d8ad02707a446e8a3678b",
+      "inputs": "8dccd41ed30fdefbbacb7463474b8d1bf54f8630104bbb520f7baf237b47fd34",
+      "links": "830ae55c4f18a54c6f20193d1cf7d1648b5215bea09adcc8f8e66e7309a274d1",
+      "order": "cca7cc8bd0af4ca97d6acee71f520d078faaf2fbcea76b9909c017ecebbbc87c"
+    },
+    "smb-raw-depth-to_server-64kb-0-ids": {
+      "counters": "a878d6392bd16d5708da9c225be8de64ad570cc3e68a2ba78ec53c9171a857a8",
+      "counts": {
+        "alert": 149,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "25c1a2fe7e5bb0c33b2c1c3f0567ee1641e0e1bb8408dc347429cb6f982cde6e",
+      "inputs": "c5c91dac59856dd94e2441cf056ff9afa15c6e89ddce8cef734ff64ce47c9bc2",
+      "links": "a60a444e7c1b325b817b2ee3a9801b0e44010289f5bed68d6844beb29af780d6",
+      "order": "28885a2cb54b6f93f42107f115a373b748d6c23a3eb7ccbe3a08259b3063c958"
+    },
+    "smb-raw-depth-to_server-64kb-0-ips": {
+      "counters": "85b4e9af55029f3e76ce5a6fcb82b630f775c3f356337b560abfb17b770a725d",
+      "counts": {
+        "alert": 2795,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "4c8c48d1f289df0b0e8645bc742c697257d4c36d028d8ad02707a446e8a3678b",
+      "inputs": "c76288606e3f6704dc94788ce08b6ce4bb34bc5ad7ab8e70fc6e31ae07657b41",
+      "links": "830ae55c4f18a54c6f20193d1cf7d1648b5215bea09adcc8f8e66e7309a274d1",
+      "order": "cca7cc8bd0af4ca97d6acee71f520d078faaf2fbcea76b9909c017ecebbbc87c"
+    },
+    "smb-raw-depth-to_server-64kb-2mb-ids": {
+      "counters": "a878d6392bd16d5708da9c225be8de64ad570cc3e68a2ba78ec53c9171a857a8",
+      "counts": {
+        "alert": 149,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "25c1a2fe7e5bb0c33b2c1c3f0567ee1641e0e1bb8408dc347429cb6f982cde6e",
+      "inputs": "6155ffd1d5a343f81223e44357a3bf8696ad78ff522f73e828f2773f9470fb61",
+      "links": "a60a444e7c1b325b817b2ee3a9801b0e44010289f5bed68d6844beb29af780d6",
+      "order": "28885a2cb54b6f93f42107f115a373b748d6c23a3eb7ccbe3a08259b3063c958"
+    },
+    "smb-raw-depth-to_server-64kb-2mb-ips": {
+      "counters": "85b4e9af55029f3e76ce5a6fcb82b630f775c3f356337b560abfb17b770a725d",
+      "counts": {
+        "alert": 2795,
+        "fileinfo": 37,
+        "flow": 1
+      },
+      "events": "4c8c48d1f289df0b0e8645bc742c697257d4c36d028d8ad02707a446e8a3678b",
+      "inputs": "65f370435c2728effaeb670bb5ee956dfe1fdb303223d48cb6ac25d217c944ed",
+      "links": "830ae55c4f18a54c6f20193d1cf7d1648b5215bea09adcc8f8e66e7309a274d1",
+      "order": "cca7cc8bd0af4ca97d6acee71f520d078faaf2fbcea76b9909c017ecebbbc87c"
+    },
     "smb2-07-frames-128kb-alerts-inline": {
       "counters": "e7eac58977237e84f147e230fd1b0d4ef7e49b0a74982f37127ae05b14f46172",
       "counts": {

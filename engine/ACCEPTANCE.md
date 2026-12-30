@@ -9731,3 +9731,17 @@ rprobe4029 logs and target/paired4022.log. Unit tests, strict Clippy,
 stream actions and application shutdown checks passed. Each new
 expectation was identical on three pinned C runs. No earlier result
 was replaced.
+
+### SMB reassembly depth and raw inspection · 2026-12-30
+
+On the Linux reference pair, replayed `filestore-filecontainer-smb`
+without file storage. Fixed C results cover a TCP stream content rule
+in each direction under IDS and simulated IPS for TCP/SMB limits
+1 MiB/unlimited, 64 KiB/unlimited, 64 KiB/2 MiB and both unlimited.
+The passive 1 MiB response tally moved from 252 to 290 and the inline
+tally from 2,291 to 2,798. Eight additional no-match controls agree
+on segment allocations and output. The old TCP limit had pinned the
+raw cursor while the parser continued. The session now updates both.
+This can increase the data available to raw rules with unlimited depth.
+The separate TCP reset trace and file storage tests are outside these
+16 cases. See `target/rg23check4030.log` and `target/smRaw544030.jsonl`.
