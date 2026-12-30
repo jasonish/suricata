@@ -40,6 +40,7 @@ pub(super) struct Index {
     body_always: Vec<u64>,
     bodies: Fields<Field>,
     uploads: Vec<usize>,
+    request_bodies: Vec<usize>,
     magic: Vec<usize>,
     hashes: FileHashes,
     frames: bool,
@@ -111,6 +112,8 @@ impl Index {
             // response inspection. DNS can also be reached via DoH2.
             endpoints: super::endpoints::Table::build(rules, |r|
                 r.header.http && !r.header.paired && r.header.dns.is_none()),
+            request_bodies: rules.iter().enumerate().filter_map(|(rank, rule)|
+                rule.http_buffer(Field::RequestBody).then_some(rank)).collect(),
             uploads: rules.iter().enumerate().filter_map(|(rank, rule)|
                 rule.h2_request_buffer().map(|_| rank)).collect(),
             magic: rules.iter().enumerate().filter_map(|(i, r)|
@@ -226,6 +229,14 @@ impl<'a> Selection<'a> {
             scratch, |field, search| field.get(tx, reverse, flow.http_limits).is_none_or(|bytes| search(&bytes)),
             |mask| body.is_none_or(|window| index.search_body(window, tx, reverse, flow.http_limits, mask))));
         self.matching(mask)
+    }
+
+    // File and URI predicates can alert on a multipart request without
+    // consuming the http.request_body inspection buffer.
+    pub(crate) fn http_request_body(self, port: u16) -> bool {
+        self.ranked(self.http_index().map(|i| i.request_bodies.as_slice())).any(|(_, r)|
+            r.header.http && r.header.http_version != Some(2) && r.tcp_group(port, false) &&
+            r.http_buffer(Field::RequestBody))
     }
 
     // HTTP/2 exposes the same request bytes through http.request_body

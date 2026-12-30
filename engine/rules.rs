@@ -3511,14 +3511,14 @@ impl Rule {
     }
 
     pub fn http_raw_headers(&self) -> bool {
-        self.http_header_buffer(crate::http::Buffer::RawHeaders)
+        self.http_buffer(crate::http::Buffer::RawHeaders)
     }
 
     pub fn http_trailer(&self) -> bool {
-        self.http_raw_headers() || self.http_header_buffer(crate::http::Buffer::Headers)
+        self.http_raw_headers() || self.http_buffer(crate::http::Buffer::Headers)
     }
 
-    fn http_header_buffer(&self, field: crate::http::Buffer) -> bool {
+    fn http_buffer(&self, field: crate::http::Buffer) -> bool {
         self.conditions.iter().any(|c| matches!(c,
             Condition::Content(Content { buffer: Buffer::Http(b), .. }) |
             Condition::Dataset(Buffer::Http(b), _) | Condition::HttpAbsent(b) |

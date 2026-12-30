@@ -3907,3 +3907,13 @@ bytes. Before the next callback a large uninspected response retains
 one inspection window plus overlap in the alert log. The stored file
 can include older bytes. check_http_depth.py compares both versions
 of the alert body and checks the stored object independently.
+
+Multipart requests enable the same pruning logic once the MIME parser
+has consumed bytes. HTTP request body inspection in the active TCP
+port group advances a separate cursor. The next callback applies the
+configured overlap. File and URI predicates alone leave pruning to
+the uninspected limit. Neither path truncates the file that the logger
+can save. The two 12,000 and 81,000 byte parts in the zero-overlap
+check remain visible in Rust. C logged only the first part with a
+128-byte minimum and 512-byte chunks. The paired window cases and the
+four separate Rust checks are in check_http_depth.py.

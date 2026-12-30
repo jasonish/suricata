@@ -1,5 +1,6 @@
 """Compare HTTP/1 file inspection, storage rules and TCP depth."""
 import gzip
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -164,6 +165,42 @@ def transfer_profiles(root, force=True):
                         yield f"{group}-{selection}", options(reverse, inline, body, tcp, storage, force)
 
 
+def multipart_profiles(root):
+    prefix = "app-layer.protocols.http.libhtp.default-config.request-body-"
+    for chunk in (512, 1600, 3200, 8192, 14000):
+        transfers(root, "multipart", False, "first", chunk)
+        body, select = (root / "test.rules").read_text().splitlines(keepends=True)
+        for kind, rule in (("body", body), ("file", ""), ("elsewhere", body.replace("-> any any", "-> any 8081"))):
+            (root / "test.rules").write_text(rule + select)
+            for minimum, window in ((2048, 512), (2048, 4096), (0, 512), (32768, 8192)):
+                for inline in (False, True):
+                    for force in (False, True):
+                        opts = options(False, inline, 0, 0, 0, force)
+                        opts.extend(["--set", f"{prefix}minimal-inspect-size={minimum}",
+                                     "--set", f"{prefix}inspect-window={window}"])
+                        yield f"multipart-{kind}-{chunk}-{minimum}-{window}", opts
+
+
+def zero_overlap(binary, root):
+    # On the reference this short window lost the second file. Keep the
+    # full checks for both saved files here, outside the paired count.
+    transfers(root, "multipart", False, "first", 512)
+    prefix = "app-layer.protocols.http.libhtp.default-config.request-body-"
+    expected = {hashlib.sha256(sample(size)).hexdigest() for size in (12000, 81000)}
+    for inline in (False, True):
+        for force in (False, True):
+            opts = options(False, inline, 0, 0, 0, force)
+            opts.extend(["--set", f"{prefix}minimal-inspect-size=128",
+                         "--set", f"{prefix}inspect-window=0"])
+            with tempfile.TemporaryDirectory(dir=root) as temp:
+                out = Path(temp) / "rust"
+                objects, _, count, _ = replay(binary, root, out, opts)
+                assert objects == expected and count == 3, (opts, objects, count)
+                rows = list(map(json.loads, (out / "eve.json").read_bytes().splitlines()))
+                assert [r["alert"]["signature_id"] for r in rows if r["event_type"] == "alert"] == [2, 1, 2]
+    print("Verified both retained multipart files with zero overlap in four Rust runs", flush=True)
+
+
 def profiles(root):
     for reverse in (False, True):
         for chunk in (600, 1400, 5200, 16000):
@@ -196,6 +233,7 @@ def profiles(root):
     # verify which files an explicit rule actually stores on its own.
     (root / "test.yaml").write_text(WITH_BODIES)
     yield from transfer_profiles(root)
+    yield from multipart_profiles(root)
     (root / "test.yaml").write_text(CONFIG)
     yield from transfer_profiles(root, force=False)
 
@@ -229,6 +267,8 @@ def check(programs):
                 diff, events, _ = compare(*(path / "eve.json" for path in paths))
                 assert events and not diff and values[0] == values[1], (count, label, opts, diff, values)
                 count += 1
+        (root / "test.yaml").write_text(WITH_BODIES)
+        zero_overlap(programs[1], root)
     print(f"Matched {count} HTTP depth profiles, file bytes, alerts, file reports and counters")
 
 

@@ -826,8 +826,7 @@ impl<'a> View<'a> {
     pub fn alert_body(self, response: bool, limit: usize) -> &'a [u8] {
         let limit = self.selected_depth(response).unwrap_or(limit);
         let data = self.inspection_body(response, limit);
-        if !response { return data }
-        let start = self.0.memory.as_deref().map_or(0, memory::Transfer::response_start);
+        let start = self.0.memory.as_deref().map_or(0, |memory| memory.alert_start(response));
         data.get(start..).unwrap_or_default()
     }
 

@@ -187,7 +187,17 @@ impl Session {
     /// the response bytes still held by the parser at the last callback.
     pub fn response_window(&mut self, minimum: usize, overlap: usize) {
         if let Some(memory) = &mut self.0.transactions.memory {
-            memory.response = Some(BodyWindow { width: minimum.max(overlap), overlap, cursor: 0 });
+            memory.response = Some(BodyWindow::new(minimum, overlap));
+        }
+    }
+
+    /// MIME processing enables request body pruning. A rule that reads
+    /// the request buffer advances its inspection cursor. Even without
+    /// such a rule, the parser limits how much uninspected data it keeps.
+    pub fn multipart_progress(&mut self, id: usize, minimum: usize, overlap: usize, inspected: bool) {
+        if let Some(memory) = self.0.tx_mut(id).and_then(|tx| tx.memory.as_mut()) {
+            let window = memory.windows[0].get_or_insert_with(|| BodyWindow::new(minimum, overlap));
+            if inspected { window.cursor = memory.inspected[0]; }
         }
     }
 
@@ -202,19 +212,21 @@ struct BodyWindow {
     width: usize,
     overlap: usize,
     cursor: usize,
+    start: usize,
 }
 
 impl BodyWindow {
-    // HTP prunes before appending the next decoded chunk. A large
-    // uninspected response keeps one full window plus the overlap.
+    fn new(minimum: usize, overlap: usize) -> Self {
+        Self { width: minimum.max(overlap), overlap, cursor: 0, start: 0 }
+    }
+
+    // HTP prunes before appending the next decoded chunk. Advancing
+    // the inspection cursor alone leaves the current alert intact.
     fn prune(&mut self, end: usize) {
         if end.saturating_sub(self.cursor) > self.width.saturating_mul(3) {
             self.cursor = end.saturating_sub(self.width);
         }
-    }
-
-    fn start(self) -> usize {
-        if self.cursor > self.width { self.cursor - self.overlap } else { 0 }
+        if self.cursor > self.width { self.start = self.cursor - self.overlap; }
     }
 }
 
@@ -232,7 +244,7 @@ impl Connection {
             return None
         };
         Some(Box::new(Transfer {
-            charge, limits: self.limits, response: self.response, body: [0; 2], inspected: [0; 2],
+            charge, limits: self.limits, windows: [None, self.response], body: [0; 2], inspected: [0; 2],
             files: Default::default(), range: None, range_refused: false,
             response_file_gaps: 0, headers_lost: [false; 2],
         }))
@@ -279,7 +291,7 @@ impl File {
 }
 
 pub(crate) struct Transfer {
-    response: Option<BodyWindow>,
+    windows: [Option<BodyWindow>; 2],
     charge: Charge,
     limits: [usize; 2],
     body: [usize; 2],
@@ -292,8 +304,8 @@ pub(crate) struct Transfer {
 }
 
 impl Transfer {
-    pub(super) fn response_start(&self) -> usize {
-        self.response.map_or(0, BodyWindow::start)
+    pub(super) fn alert_start(&self, response: bool) -> usize {
+        self.windows[usize::from(response)].map_or(0, |w| w.start)
     }
 
     pub(super) fn select_depth(&mut self, dir: usize, depth: usize) {
@@ -323,8 +335,8 @@ impl Transfer {
         // Only bytes accepted for body inspection consume its depth.
         // A file can still accept the same write after a chunk refusal.
         let start = self.inspected[dir];
-        if dir == 1 && open_file {
-            if let Some(response) = &mut self.response { response.prune(start); }
+        if dir == 0 || open_file {
+            if let Some(window) = &mut self.windows[dir] { window.prune(start); }
         }
         let len = len.min(limit.saturating_sub(start));
         if len == 0 { return Some(0) }
@@ -421,6 +433,23 @@ mod tests {
         let tx = session.get(0).unwrap();
         assert_eq!(tx.alert_body(true, PAGE), b"hijklmnop");
         assert_eq!(tx.file_data(true).unwrap(), b"abcdefghijklmnop");
+    }
+
+    #[test]
+    fn multipart_inspection_affects_only_later_alerts() {
+        for inspected in [false, true] {
+            let budget = Budget::new(0);
+            let mut session = Session::new("127.0.0.1:12345".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+            assert!(budget.attach(&mut session, [PAGE; 2]));
+            session.feed_stream(false, b"POST /a HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\n\r\nabcdefghijklm");
+            session.multipart_progress(0, 4, 2, inspected);
+            assert_eq!(session.get(0).unwrap().alert_body(false, PAGE), b"abcdefghijklm");
+            session.feed_stream(false, b"nop");
+            let tx = session.get(0).unwrap();
+            let expected: &[u8] = if inspected { b"lmnop" } else { b"hijklmnop" };
+            assert_eq!(tx.alert_body(false, PAGE), expected);
+            assert_eq!(tx.file_data(false).unwrap(), b"abcdefghijklmnop");
+        }
     }
 
     #[test]

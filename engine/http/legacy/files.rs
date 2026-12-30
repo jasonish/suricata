@@ -13,7 +13,7 @@ fn upload_01() {
     ], &[]);
     let tx = state.transaction(0).unwrap();
     assert_eq!(tx.method().unwrap(), b"POST");
-    let (files, _) = report(tx, usize::MAX).unwrap();
+    let files = report(tx, usize::MAX).unwrap().parts;
     assert!(files.last().unwrap().closed);
     assert_eq!(files[0].data, b"filecontent");
 }
@@ -31,7 +31,7 @@ fn upload_02() {
     ], &[]);
     let tx = state.transaction(0).unwrap();
     assert_eq!(tx.method().unwrap(), b"POST");
-    let (files, _) = report(tx, usize::MAX).unwrap();
+    let files = report(tx, usize::MAX).unwrap().parts;
     assert!(files.last().unwrap().closed);
     assert_eq!(files[0].data, b"filecontent");
 }
@@ -51,7 +51,7 @@ fn upload_03() {
     ], &[]);
     let tx = state.transaction(0).unwrap();
     assert_eq!(tx.method().unwrap(), b"POST");
-    let (files, _) = report(tx, usize::MAX).unwrap();
+    let files = report(tx, usize::MAX).unwrap().parts;
     assert!(files.last().unwrap().closed);
     assert_eq!(files[0].data, b"filecontent");
 }
@@ -71,7 +71,7 @@ fn upload_04() {
     ], &[]);
     let tx = state.transaction(0).unwrap();
     assert_eq!(tx.method().unwrap(), b"POST");
-    let (files, _) = report(tx, usize::MAX).unwrap();
+    let files = report(tx, usize::MAX).unwrap().parts;
     assert!(files.last().unwrap().closed);
 }
 
@@ -87,7 +87,7 @@ fn upload_05() {
     ], &[]);
     let tx = state.transaction(0).unwrap();
     assert_eq!(tx.method().unwrap(), b"POST");
-    let (files, _) = report(tx, usize::MAX).unwrap();
+    let files = report(tx, usize::MAX).unwrap().parts;
     assert!(files.last().unwrap().closed);
     assert_eq!(files.len(), 2);
     assert_eq!(files[0].data, b"filecontent");
@@ -106,7 +106,7 @@ fn upload_06() {
     ], &[]);
     let tx = state.transaction(0).unwrap();
     assert_eq!(tx.method().unwrap(), b"POST");
-    let (files, _) = report(tx, usize::MAX).unwrap();
+    let files = report(tx, usize::MAX).unwrap().parts;
     assert!(files.last().unwrap().closed);
     assert_eq!(files.len(), 2);
     assert_eq!(files[0].data, b"filecontent");
@@ -135,7 +135,7 @@ fn upload_08() {
     ], &[]);
     let tx = state.transaction(0).unwrap();
     assert_eq!(tx.method().unwrap(), b"POST");
-    let (_, warnings) = report(tx, usize::MAX).unwrap();
+    let warnings = report(tx, usize::MAX).unwrap().warnings;
     let count = ExtraEvents::collect(tx, warnings).0.count_ones() as usize + tx.events().len();
     assert_eq!(count, 2);
 }
@@ -153,7 +153,7 @@ fn upload_09() {
     ], &[]);
     let tx = state.transaction(0).unwrap();
     assert_eq!(tx.method().unwrap(), b"POST");
-    let (_, warnings) = report(tx, usize::MAX).unwrap();
+    let warnings = report(tx, usize::MAX).unwrap().warnings;
     let count = ExtraEvents::collect(tx, warnings).0.count_ones() as usize + tx.events().len();
     assert_eq!(count, 1);
 }
@@ -170,7 +170,7 @@ fn upload_10() {
     ], &[]);
     let tx = state.transaction(0).unwrap();
     assert_eq!(tx.method().unwrap(), b"POST");
-    let (_, warnings) = report(tx, usize::MAX).unwrap();
+    let warnings = report(tx, usize::MAX).unwrap().warnings;
     let count = ExtraEvents::collect(tx, warnings).0.count_ones() as usize + tx.events().len();
     assert_eq!(count, 0);
 }
@@ -195,7 +195,7 @@ fn upload_11() {
     ], &[]);
     let tx = state.transaction(0).unwrap();
     assert_eq!(tx.method().unwrap(), b"POST");
-    let (files, warnings) = report(tx, usize::MAX).unwrap();
+    let crate::multipart::Report { parts: files, warnings, .. } = report(tx, usize::MAX).unwrap();
     let count = ExtraEvents::collect(tx, warnings).0.count_ones() as usize + tx.events().len();
     assert_eq!(count, 0);
     assert!(files.last().unwrap().closed);

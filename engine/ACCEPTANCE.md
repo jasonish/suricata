@@ -8676,3 +8676,30 @@ packet cursor and provisional verdict private when summing worker stats.
   warnings denied, 154 Python checks, the CLI and registration
   inventory and all 595 fixed reference cases passed. No changes to
   the v3810 fixed set or its expected results.
+
+### Multipart request inspection and alert metadata · 2026-12-29
+
+- v3814. In 120 of 144 initial small-window multipart runs only the
+  alert request body differed. With a 2,048-byte minimum and 512-byte
+  overlap, packet 12 logged 3,712 bytes in C and 12,676 in Rust.
+  Removing the request body rule left C with 8,960 bytes at the same
+  point. A request rule on an unrelated port should also leave the
+  cursor unchanged. The comparison now checks the active TCP group
+  and applies the cursor before the next callback.
+- `target/win-http_depth.log` matched 1,872 paired transfers and 26
+  configuration declarations. The additional 300-pair window sweep at
+  v3813 had four differences. At a 128-byte minimum and zero overlap,
+  with a body rule and 512-byte chunks, C reported one file and Rust
+  both. Keep both in Rust and check their actual SHA-256 content hashes,
+  sidecars and three ordered alerts in four independent runs. The paired
+  script includes 240 nonzero-overlap cases. See `target/httpmpwin3813.jsonl`.
+- The 24 new held results were equal on three reference runs. All 619
+  matched in `target/rgstage3814.log`, including 20 gains on v3812.
+  Cargo ran 5,310 tests. Strict Clippy, 154 Python tests, 1,159 SV
+  group runs including firewall and HTTP file tests, registration,
+  CLI and configuration checks passed. The broader paired comparison
+  at 37370d1605 stopped on bug-6617. Both engines passed the original
+  SV assertions. The comparison caught different truncation, hash and
+  event timing. Replays through v3805 match C. Starting with v3806 the
+  response file incorrectly grew after truncation. Keep the failure in
+  `target/paired3812.log`.

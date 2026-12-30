@@ -9,28 +9,34 @@ pub struct Part<'a> {
     pub closed: bool,
 }
 
-pub fn parts(tx: View<'_>, limit: usize) -> Option<Vec<Part<'_>>> {
-    report(tx, limit).map(|(parts, _)| parts)
+pub struct Report<'a> {
+    pub parts: Vec<Part<'a>>,
+    pub warnings: u32,
+    pub consumed: usize,
 }
 
-pub fn report(tx: View<'_>, limit: usize) -> Option<(Vec<Part<'_>>, u32)> {
+pub fn parts(tx: View<'_>, limit: usize) -> Option<Vec<Part<'_>>> {
+    report(tx, limit).map(|r| r.parts)
+}
+
+pub fn report(tx: View<'_>, limit: usize) -> Option<Report<'_>> {
     let limit = tx.selected_depth(false).unwrap_or(limit);
     let header = tx.request_header(b"content-type")?;
     if !header.get(..10)?.eq_ignore_ascii_case(b"multipart/") { return None }
     let data = if tx.has_gap(false) { tx.body(false) }
         else { tx.file_data(false).unwrap_or_else(|| tx.body(false)) };
-    let (mut parts, warnings) = parse(header, &data[..limit.min(data.len())])?;
+    let mut report = parse(header, &data[..limit.min(data.len())])?;
     // The final body callback may reach the capture limit inside a
     // part. HTP closes that file normally if the message finishes on
     // this callback. A later callback would have truncated it.
     if data.len() > limit && tx.file_complete(false) && !tx.past_body_limit(false, limit) &&
             !tx.has_gap(false) {
-        if let Some(part) = parts.last_mut() { part.closed = true; }
+        if let Some(part) = report.parts.last_mut() { part.closed = true; }
     }
-    Some((parts, warnings))
+    Some(report)
 }
 
-fn parse<'a>(header: &[u8], data: &'a [u8]) -> Option<(Vec<Part<'a>>, u32)> {
+fn parse<'a>(header: &[u8], data: &'a [u8]) -> Option<Report<'a>> {
     let mut state = mime_state_init(header)?;
     let mut files = Vec::new();
     let mut warnings = 0;
@@ -58,7 +64,7 @@ fn parse<'a>(header: &[u8], data: &'a [u8]) -> Option<(Vec<Part<'a>>, u32)> {
     if let Some((name, start)) = open {
         files.push(Part { name, data: &data[start..offset], closed: false });
     }
-    Some((files, warnings))
+    Some(Report { parts: files, warnings, consumed: offset })
 }
 
 #[cfg(test)]
@@ -68,8 +74,9 @@ mod tests {
     #[test]
     fn separate_parts_and_trailing_prefix() {
         let data = b"--abc\r\nContent-Disposition: form-data; filename=x\r\n\r\none\r\n--abc\r\nContent-Disposition: form-data; filename*=utf-8''a%20b\r\n\r\ntwo";
-        let (parts, warnings) = parse(b"multipart/form-data; boundary=abc", data).unwrap();
+        let Report { parts, warnings, consumed } = parse(b"multipart/form-data; boundary=abc", data).unwrap();
         assert_eq!(warnings, 0);
+        assert_eq!(consumed, data.len());
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].name, b"x");
         assert_eq!(parts[0].data, b"one");

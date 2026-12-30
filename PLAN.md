@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Multipart request inspection and alert metadata
+
+- v3814 tracks MIME parser progress and request body inspection
+  separately. A later callback can slide the alert body while file
+  handling retains the full data. The 619 fixed checks kept all 595
+  earlier expectations and gained 20 matches on 24 new cases.
+- Keep the zero-overlap difference and the bug-6617 regression visible.
+  The latter appeared at v3806 in fd52782e9d, before the AF_PACKET
+  changes. A file selected after truncation must stay truncated.
+
 ### 2026-12-29 · AF_PACKET tap and IPS receive rings
 
 - Linux tap and IPS now use the same Rust V2 and V3 receive rings,

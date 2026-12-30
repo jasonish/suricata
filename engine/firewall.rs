@@ -960,8 +960,8 @@ impl<'a> Application<'a> {
             Self::Smtp(state) => rule.matches_smtp(flow, state, dir),
             Self::Http(tx, whole) => {
                 let uploads = crate::multipart::report(*tx, flow.http_limits[0]);
-                let extra = crate::http::ExtraEvents::collect(*tx, uploads.as_ref().map_or(0, |(_, w)| *w));
-                let parts = uploads.as_ref().map(|(parts, _)| parts.as_slice());
+                let extra = crate::http::ExtraEvents::collect(*tx, uploads.as_ref().map_or(0, |r| r.warnings));
+                let parts = uploads.as_ref().map(|r| r.parts.as_slice());
                 let swf = flow.http.as_ref().and_then(|s| s.swf);
                 rule.matches_http(flow, *tx, dir != 0, None, &Default::default(), crate::http::Inspection { whole: *whole, swf, extra, parts, file_data: None, body_start: 0 })
             }

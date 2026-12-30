@@ -1377,7 +1377,9 @@ impl State {
         for id in self.next..total {
             let Some(tx) = self.parser.get(id) else { continue };
             let uploads = crate::multipart::report(tx, flow.http_limits[0]);
-            let extra = ExtraEvents::collect(tx, uploads.as_ref().map_or(0, |(_, flags)| *flags));
+            let parsed = uploads.as_ref().is_some_and(|r| r.consumed != 0);
+            let mut request_inspected = false;
+            let extra = ExtraEvents::collect(tx, uploads.as_ref().map_or(0, |r| r.warnings));
             let events = if packet.is_none() { tx.events() } else { tx.reportable_events() };
             if !events.is_empty() || extra.0 != 0 {
                 let (seen, emitted) = self.reported.entry(id).or_default();
@@ -1591,10 +1593,11 @@ impl State {
                 } else { start };
                 if start.is_some() && !body && end > 0 {
                     self.body_inspected.entry(id).or_default()[dir] = config.cursor(reverse, end);
+                    if !reverse && parsed { request_inspected = rules.http_request_body(flow.ports[1]); }
                 }
                 // The final part may still be open. Its name is visible,
                 // but its contents wait for the per-file minimum or close.
-                let files = uploads.as_ref().map(|(items, _)| items.as_slice());
+                let files = uploads.as_ref().map(|r| r.parts.as_slice());
                 let first = self.parts.get(&id).map_or(0, |range| range.end);
                 let closed = files.map_or(0, |items| items.partition_point(|p| p.closed));
                 let available = closed + usize::from(files.and_then(|items| items.get(closed))
@@ -1669,7 +1672,7 @@ impl State {
                     let streaming = !body && (store_open || property_check || data_check ||
                         (file_end && rule.checks_file_size(reverse)) || (!reverse && multipart &&
                             (rule.part_name_test() || (rule.filestore && rule.store_scope.is_none() &&
-                                uploads.as_ref().is_some_and(|(parts, _)| !parts.is_empty())))) ||
+                                uploads.as_ref().is_some_and(|r| !r.parts.is_empty())))) ||
                         ((!reverse && !multipart && upload_method(tx) && tx.request_length() > 0 ||
                             reverse && tx.length() > 0) && rule.part_name_test() && rule.http_streaming(true)) ||
                         (reverse && capped &&
@@ -1772,7 +1775,7 @@ impl State {
                         if !rule.tx_required.is_empty() || (raw && !rule.payload_prefilter()) ||
                                 streaming || interim || early_header || event_ready || rule.header.paired ||
                                 (in_trailer && !rule.http_trailer()) {
-                            let count = uploads.as_ref().map_or(0, |(p, _)| p.len());
+                            let count = uploads.as_ref().map_or(0, |r| r.parts.len());
                             self.matched.insert(key, RuleMatch::Complete(count));
                         }
                         if hidden {
@@ -1793,7 +1796,7 @@ impl State {
                         if rule.filestore && !tx.selected_file(reverse) { extend[dir] = true; }
                         if select {
                             let start = self.parts.get(&id).map_or(0, |range| range.end);
-                            let end = uploads.as_ref().map_or(0, |(parts, _)| parts.len());
+                            let end = uploads.as_ref().map_or(0, |r| r.parts.len());
                             for index in start..end {
                                 if property_check && !files.is_some_and(|parts| rule.upload_matches(&parts[index])) {
                                     continue
@@ -1881,7 +1884,7 @@ impl State {
             let upload_done = packet.is_none() || closing || upload_depth || upload_error ||
                 (inspect_upload && (request == HtpRequestProgress::COMPLETE || upload_capped));
             if self.next_upload <= id && inspect_upload && multipart {
-                if let Some((parts, _)) = uploads {
+                if let Some(parts) = uploads.map(|r| r.parts) {
                     let start = self.parts.get(&id).map_or(0, |r| r.end);
                     let end = if upload_done { parts.len() } else { parts.iter().take_while(|p| p.closed).count() };
                     self.parts.insert(id, start..end);
@@ -2004,6 +2007,10 @@ impl State {
                 } else {
                     queue.http_transactions.push((id, packet.is_some_and(|(_, reverse, _)| reverse)));
                 }
+            }
+            if parsed {
+                let config = self.body_config[0];
+                self.parser.multipart_progress(id, config.minimum, config.window, request_inspected);
             }
             if failed { self.parser.release_file(id, true); }
             if release_upload { self.parser.release_file(id, false); }

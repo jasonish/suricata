@@ -1301,6 +1301,23 @@ outputs:
                 yield (f"{label}-{mode}-{save}", http_depth.options(reverse, inline, body, tcp, store, force),
                        "tcp.stream_depth_reached", "http.memcap", "http.memuse")
 
+    # Parsing a MIME boundary and inspecting a request are independent.
+    # A file selector alone leaves the request body cursor untouched.
+    (root / "test.yaml").write_text(http_depth.WITH_BODIES)
+    prefix = "app-layer.protocols.http.libhtp.default-config.request-body-"
+    for chunk, minimum, window in ((512, 2048, 512), (1600, 2048, 4096),
+                                   (3200, 2048, 512), (8192, 0, 512)):
+        http_depth.transfers(root, "multipart", False, "first", chunk)
+        body, select = (root / "test.rules").read_text().splitlines(keepends=True)
+        for kind, rule in (("body", body), ("file", ""), ("elsewhere", body.replace("-> any any", "-> any 8081"))):
+            (root / "test.rules").write_text(rule + select)
+            for inline, mode in ((False, "ids"), (True, "ips")):
+                opts = http_depth.options(False, inline, 0, 0, 0, False)
+                opts.extend(["--set", f"{prefix}minimal-inspect-size={minimum}",
+                             "--set", f"{prefix}inspect-window={window}"])
+                yield (f"multipart-window-{kind}-{chunk}-{mode}", opts,
+                       "tcp.stream_depth_reached", "http.memcap", "http.memuse")
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
