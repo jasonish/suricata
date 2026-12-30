@@ -27,6 +27,8 @@ outputs:
 """
 WITH_BODIES = CONFIG.replace("[alert, files, flow, stats]",
                              "[{alert: {http-body: yes, http-body-printable: yes}}, files, flow, stats]")
+FIRST_RULE = ('alert http any any -> any any (flow:to_server; file.name; '
+              'content:"first.txt"; filestore; sid:2;)\n')
 MARKER = b"ordinary-late-marker"
 SIZES = (">0", "<9000", ">=6000", "6000", "!42", ">7000", "<12000", "4000<>9000",
          "11999", "12100", "<=6000")
@@ -94,6 +96,7 @@ def write_messages(path, messages, chunk):
     with path.open("wb") as out:
         out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
         write_stream(out, 0, 80, frames)
+    return len(frames)
 
 
 def sample(size):
@@ -115,16 +118,30 @@ def exchange(name, data, reverse, compress=False, multipart=False):
     return request + body, b"HTTP/1.1 204 No Content\r\n\r\n"
 
 
+def multipart_message(sizes):
+    parts = []
+    for name, size in sizes:
+        header = (f'--example\r\nContent-Disposition: form-data; name="upload"; filename="{name}.txt"\r\n'
+                  'Content-Type: text/plain\r\n\r\n')
+        parts.append(header.encode() + sample(size) + b"\r\n")
+    return exchange("first", b"".join(parts) + b"--example--\r\n", False, multipart=True)
+
+
+def large_forms(root):
+    # Small deliveries on a long open part should resume the MIME scan.
+    # Keep another part before the large file in the second form.
+    for sizes in ((("first", 8388608),), (("first", 12000), ("second", 2097152))):
+        write_messages(root / "test.pcap", [multipart_message(sizes)], 1024)
+        (root / "test.rules").write_text(FIRST_RULE)
+        for inline in (False, True):
+            yield f"large-form-{len(sizes)}", options(False, inline, 0)
+
+
 def transfers(root, group, reverse, selection, chunk=3200):
     if group == "gzip":
         messages = [exchange("large", sample(121000), reverse, compress=True)]
     elif group == "multipart":
-        parts = []
-        for name, size in (("first", 12000), ("second", 81000)):
-            header = (f'--example\r\nContent-Disposition: form-data; name="upload"; filename="{name}.txt"\r\n'
-                      'Content-Type: text/plain\r\n\r\n')
-            parts.append(header.encode() + sample(size) + b"\r\n")
-        messages = [exchange("first", b"".join(parts) + b"--example--\r\n", False, multipart=True)]
+        messages = [multipart_message((("first", 12000), ("second", 81000)))]
     else:
         messages = [exchange("first", sample(40500), reverse), exchange("second", sample(81000), reverse)]
     write_messages(root / "test.pcap", messages, chunk)
@@ -251,6 +268,7 @@ def profiles(root):
     (root / "test.yaml").write_text(WITH_BODIES)
     yield from transfer_profiles(root)
     yield from multipart_profiles(root)
+    yield from large_forms(root)
     for force in (False, True):
         yield from completion_profiles(root, force)
     (root / "test.yaml").write_text(CONFIG)
@@ -258,11 +276,19 @@ def profiles(root):
 
 
 def replay(binary, root, out, opts):
+    run(binary, root, out, opts)
+    return collect(out)
+
+
+def run(binary, root, out, opts, prefix=()):
     out.mkdir()
-    args = [binary, "--runmode", "single", "-c", root / "test.yaml", "-r", root / "test.pcap",
+    args = [*prefix, binary, "--runmode", "single", "-c", root / "test.yaml", "-r", root / "test.pcap",
             "-S", root / "test.rules", "-l", out, *opts]
     p = subprocess.run(args, cwd=out, capture_output=True, timeout=45)
     assert p.returncode == 0, (args, p.returncode, p.stderr[:300])
+
+
+def collect(out):
     rows = list(map(json.loads, (out / "eve.json").read_bytes().splitlines()))
     stats = next(r["stats"] for r in reversed(rows) if r["event_type"] == "stats")
     stored = [r for r in rows if r["event_type"] == "fileinfo" and r["fileinfo"]["stored"]]

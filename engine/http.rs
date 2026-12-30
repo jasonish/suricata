@@ -672,6 +672,7 @@ pub struct State {
     body_config: [policy::Body; 2],
     body_inspected: std::collections::BTreeMap<usize, [usize; 2]>,
     body_history: BodyHistory,
+    multipart: crate::multipart::Cache,
     // A None entry is a range already accepted by the shared assembler.
     ranged: std::collections::BTreeMap<usize, Option<crate::ranges::Complete>>,
     hook_progress: [Option<(usize, usize, u64)>; 2],
@@ -1103,7 +1104,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { reassembly_depth: 0, body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_storage: [None; 2], tx_storage: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
+        Self { reassembly_depth: 0, body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), multipart: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_storage: [None; 2], tx_storage: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1276,6 +1277,7 @@ impl State {
             }
             self.reported.remove(&id);
             self.parts.remove(&id);
+            self.multipart.retire(id);
             self.scope_matches.remove(&(id, false));
             self.scope_matches.remove(&(id, true));
             self.tx_storage.remove(&(id, false));
@@ -1376,7 +1378,7 @@ impl State {
         self.retire_inspected(flow, total);
         for id in self.next..total {
             let Some(tx) = self.parser.get(id) else { continue };
-            let uploads = crate::multipart::report(tx, flow.http_limits[0]);
+            let uploads = self.multipart.report(id, tx, flow.http_limits[0]);
             let parsed = uploads.as_ref().is_some_and(|r| r.consumed != 0);
             let mut request_inspected = false;
             let extra = ExtraEvents::collect(tx, uploads.as_ref().map_or(0, |r| r.warnings));

@@ -671,3 +671,22 @@ attribution, flow relationships and final kernel and decoder counters.
 V2 reconnects wait for a counter sample before taking a link down. V3
 workers compare both builds at steady state and check a down interface at
 startup and reconnect on Rust alone. See ACCEPTANCE.md for the C result.
+
+## Multipart upload cost on Linux
+
+Use GNU time, choose an available CPU and run the same local binaries
+in one command. The first program supplies the reference output.
+
+```sh
+taskset -c 5 python3 -B engine/bench_multipart.py --runs 5 "$ref" "$build/suricata"
+```
+
+For each size, the first pass warms up each executable. Reverse the
+order on successive passes. Each command handles a single HTTP/1 file
+in 1 KiB deliveries with unlimited body and stream depth. Check all
+decoded packets, the SID and packet of the alert, the digest of the
+stored object, sidecar metadata and projected EVE. The JSON lines
+contain every measured sample and the median. Wall time in seconds
+includes the process lifetime and GNU time. It excludes capture
+generation, digest verification and EVE comparison. Peak RSS is in
+KiB. This replay does not measure live NIC capacity.

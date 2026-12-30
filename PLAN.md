@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Resume MIME parsing on large HTTP uploads
+
+- v3818 retains one bounded cursor within an open multipart file.
+  Revisit the possible split boundary and release the cursor with the
+  transaction. Verify every prefix and split against a fresh parse.
+- Median wall time for the 8 MiB upload fell from 1,213.6 to 56.6 ms
+  on CPU 5. The same C command took 131.6 ms. See bench_multipart.py
+  and the sample spread in target/bench-multipart-3818-all.jsonl.
+  All 669 fixed replays and 654 focused SV cases passed.
+
 ### 2026-12-29 · Protect file closure across filestore decisions
 
 - v3816 restored the 4,096-byte truncated file on packet 19 of

@@ -8743,3 +8743,37 @@ packet cursor and provisional verdict private when summing worker stats.
   repeat passed in `target/paired3783-after-poll.log` before a GRE flow
   differed in reason and time. The overlay comparison passed on repeat
   in `target/paired3783-after-overlay.log`.
+
+### Resume MIME parsing on large HTTP uploads · 2026-12-29
+
+- v3818. A 1 KiB packet delivery used to parse the complete upload
+  again. Cache a cursor only inside a file, retain offsets into the
+  contiguous prefix, and reconsider at most the longest delimiter on
+  each update. Bound saved filename data separately. The tests compare
+  two parts at every split and after each byte against a new parse,
+  including truncated prefixes, transaction changes and a 65-part form.
+- Cargo ran 5,313 tests including 4,519 engine tests. Clippy, 154 Python
+  tests and 669 fixed cases passed. Nine SV groups with 654 cases
+  passed against the v3812 reference output. Other groups reused
+  existing results. See `target/quick3818.log`.
+- An initial measurement including validation in the elapsed interval
+  timed the 8 MiB upload at 2,216.4 ms on v3816, 88.4 ms on v3817
+  and 159.2 ms on C. The committed benchmark excludes validation,
+  reports RSS and requires the exact packet count returned by the
+  fixture writer. The first draft overcounted the close by one packet.
+- `target/bench-multipart-3818-all.jsonl` on logical CPU 5. One warmup
+  and five measured passes per size per binary, alternating order.
+  All 90 runs matched record and file checks. Other suites ran at
+  the same time. Each value below is median wall time in milliseconds.
+
+| Upload | Packets | C 1699232e2e | Rust 31a056da45 | Rust v3818 |
+| --- | ---: | ---: | ---: | ---: |
+| 256 KiB | 522 | 88.1 | 13.7 | 11.7 |
+| 1 MiB | 2,058 | 86.4 | 30.2 | 17.6 |
+| 2 MiB | 4,106 | 86.1 | 88.5 | 23.3 |
+| 4 MiB | 8,202 | 83.5 | 338.1 | 35.7 |
+| 8 MiB | 16,394 | 131.6 | 1,213.6 | 56.6 |
+
+At 8 MiB, median peak RSS in KiB was 38,576 on C, 27,604 on the old
+build and 27,432 on the new build. Retaining the body still scales
+with its configured depth.

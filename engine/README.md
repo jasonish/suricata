@@ -3926,3 +3926,13 @@ selection can save a closed file on that packet. Flow selection applies
 at the next parser update and retains the signature for the current
 match. Force-filestore still acts independently of those selections.
 See the bug-6617 and http-closed cases in check_regressions.py.
+
+During multipart inspection Rust keeps one cursor per HTTP/1 connection
+for the open file. Only offsets and MIME parser state survive across
+callbacks. Revisit up to 259 bytes for CRLF, two dashes and a boundary
+of up to 255 bytes. A partial header must be parsed again. A different
+transaction, gap, file error or shortened prefix invalidates the cursor.
+Keep fewer than 64 earlier parts and at most 64 KiB of filename bytes
+in the saved state. If either bound is exceeded, parse the whole prefix.
+These cache bounds never limit the number or size of files logged. They
+do not cap the retained body. See bench_multipart.py for a comparison.
