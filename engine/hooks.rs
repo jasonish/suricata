@@ -183,9 +183,15 @@ impl Alerts {
         self.rates.iter().any(|&(i, _, action)| i == rank && action == crate::rules::Action::Drop)
     }
 
+    // A protocol change can merge frame and transaction matches
+    // for one synthetic direction, without enabling wire predicates.
+    pub(crate) fn rank_flush(&mut self) {
+        self.rendered = Some(Default::default());
+    }
+
     pub(crate) fn render(&mut self, rank: usize, reverse: bool, limit: u8,
                          counts: &mut crate::driver::Stats) -> bool {
-        if !self.wire { return self.record(reverse, limit, counts) }
+        if !self.wire && self.rendered.is_none() { return self.record(reverse, limit, counts) }
         let queue = self.rendered.get_or_insert_with(Default::default);
         let before = counts.overflow;
         let accepted = queue.insert(rank, limit.into(), counts);

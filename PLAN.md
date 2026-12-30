@@ -250,6 +250,17 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · HTTP upgrade ordering and shared packet limits
+
+- Separate retiring HTTP request and response delivery at a WebSocket
+  or h2c switch. Merge frame and transaction matches by signature rank
+  on each packet before applying the alert limit. Keep the HTTP log
+  between the two directions even with the frame logger disabled.
+- All 717 fixed outcomes passed, including 16 repairs relative to
+  d2813f6505. Both rule orders and low alert limits were exercised.
+  Keep the 72 original exhaustive comparisons and add C checks, using
+  long timeouts on three captures to isolate manager scheduling.
+
 ### 2026-12-29 · RFB shutdown and frame logging at stream depth
 
 - At the reassembly limit free the RFB stream bytes and retain the

@@ -20,7 +20,7 @@ from check_exceptions import SETTINGS as ERROR_CONFIG
 from check_flow_memory import pool_capture
 from check_flow_rate import traffic as rate_capture
 from check_fragment_limits import spaced as spaced_fragments
-from check_frames import CONFIG as FRAME_CONFIG
+from check_frames import CONFIG as FRAME_CONFIG, http_frame_rules
 from check_ftp_channels import handoff as ftp_handoff
 from check_http_config import unfinished_capture
 import check_http_depth as http_depth
@@ -1386,6 +1386,26 @@ outputs:
         shutil.copyfile(tests / "rfb-partial-tx/in.pcap", root / "test.pcap")
         (root / "test.rules").write_text('alert tcp any any -> any any (frame:rfb.stream; content:"|00|"; sid:2;)\n')
         yield f"rfb-{mode}-partial", [*args, "--set", "stream.reassembly.depth=32768"], *counters
+
+    # On a protocol change the HTTP transaction logs on the first
+    # synthetic packet. Rank its frame and transaction alerts together
+    # on each packet, even when the frame logger is disabled.
+    messages, stream = http_frame_rules()
+    http = ('alert http any any -> any any (http.method; content:"GET"; sid:4;)\n'
+            'alert http any any -> any any (http.stat_code; content:"101"; sid:5;)\n')
+    for label, path in (("websocket", "websocket/basic_websockets.pcap"),
+                        ("h2c", "http2-keywords2/input.pcap")):
+        shutil.copyfile(tests / path, root / "test.pcap")
+        for inline in (False, True):
+            mode = "inline" if inline else "passive"
+            for limit, rules in ((1, http + messages + stream), (2, messages + stream + http),
+                                 (255, http + messages + stream), (None, http)):
+                (root / "test.yaml").write_text(mpm.CONFIG if limit else mpm.CONFIG.replace("        - frame\n", ""))
+                (root / "test.rules").write_text(rules)
+                args = ["-k", "none", *mpm.OPTIONS, "--set", f"packet-alert-max={limit or 255}"]
+                if inline:
+                    args.append("--simulate-ips")
+                yield f"upgrade-{label}-{mode}-{limit or 'no-frame'}", args
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

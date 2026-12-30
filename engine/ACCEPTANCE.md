@@ -8855,3 +8855,28 @@ with its configured depth.
   with 688 unchanged and 13 repaired relative to a1f4d845b6. Keep the
   partial transaction in the gate. It exposed a change of timeout
   direction during development.
+
+### HTTP upgrade ordering and shared packet limits · 2026-12-29
+
+- C 1699232e2e, Rust based on d2813f6505, SV 4419875ec, Linux x86_64.
+  An h2c or WebSocket change logs the final HTTP transaction with the
+  first synthetic packet. The peer's frame and transaction matches
+  compete separately for the next packet. The original Rust behavior
+  disagreed on 72 of 84 profiles with frame logging and 60 of 84
+  without it. All 168 now agree (target/upg3837.log and upn3837.log).
+  The first split still gave frame and transaction rules separate
+  quotas. Twenty-four cases exposed extra alerts. After merging them
+  by rank, all 84 checks with limits one and two passed. Also passed
+  18 more in reversed rule order. See target/upc1-3837.log,
+  upc2-3837.log and upinv*-3837.log.
+- target/up3837c-mpm_sharing.log verifies the 72 exhaustive Rust frame
+  checks and 5,428 ordered alerts with the original timeouts. The new
+  comparisons also cover the 72 settings against C, holding the NFS,
+  ENIP and SMB flows through EOF. With ordinary timeouts eight differed
+  in the manager-sensitive runs (target/tcur3837.log). All 72 matched
+  with the longer timeouts (target/theld3837.log). Keep ordinary
+  timing differences visible in the stock survey.
+- All 717 cases in target/rg23check3837.log and target/rgstage3837.log
+  matched, including 16 new stable repairs and no changed prior
+  expectations. Passed 5,317 Cargo tests, Clippy and 97 paired SV cases
+  across change, http-frame, http-exchange, websocket, h2, rfb and enip.

@@ -190,7 +190,7 @@ def cip_checks(reference, rust, root):
     print(f"Matched {count} connected CIP and ENIP frame checks")
 
 
-def typed_checks(rust, root):
+def typed_checks(reference, rust, root):
     # The exhaustive Rust matcher is an independent check on the search.
     # A C comparison also exercises the parser and the frame logger.
     (root / "check.yaml").write_text(CONFIG)
@@ -210,7 +210,17 @@ def typed_checks(rust, root):
             hits = Counter(e["alert"]["signature_id"] for e in fast if "alert" in e)
             assert hits[1] and hits == {1: hits[1], 12: hits[1]}, (case, mode, inline, hits)
             alerts += sum(hits.values())
+            # Retain the original exhaustive comparison at ordinary
+            # timeouts. Hold short-lived sessions through EOF for the
+            # additional reference runs on long captures.
+            if case in ("smb2-07-frames", "enip-frames", "issue-9190-nfs-partial-reply-error"):
+                compare_replay(reference, rust, root, f"held-{count}", [*args, *KEEP_FLOWS], case)
+            else:
+                expected, counters = replay(reference, root, case, root / f"reference-{count}", args)
+                compare_order(case, ordered(expected), ordered(fast))
+                assert stats == counters, (case, mode, inline, stats, counters)
     print(f"Matched {count} indexed and exhaustive frame checks with {alerts} ordered alerts")
+    print(f"Matched {count} typed frame comparisons against the reference")
 
 
 def frame_checks(reference, rust, root):
@@ -243,7 +253,7 @@ def check(reference, rust):
         (root / "test.yaml").write_text("pcap: input.pcap\n")
         fixture(root / "input.pcap")
         frame_checks(reference, rust, root)
-        typed_checks(rust, root)
+        typed_checks(reference, rust, root)
         cip_checks(reference, rust, root)
         total = Counter()
         number = 0

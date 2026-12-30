@@ -902,6 +902,16 @@ impl AlertQueue {
         Ok(())
     }
 
+    pub(crate) fn emit_upgrade(&mut self, flow: &mut Flow, state: &crate::http::State,
+            trigger: Option<crate::stream::Trigger<'_>>, rules: &[Rule], counts: &mut Stats,
+            output: &mut impl Sink) -> io::Result<()> {
+        let rendered = flow.app_alerts.rendered.take();
+        let order = self.merge_rendered(rendered.as_deref(), rules, counts, None);
+        self.emit_http(flow, state, trigger, None, rules, output)?;
+        if let Some(order) = order { output.order_alerts(&order)?; }
+        Ok(())
+    }
+
     pub fn emit_http(&mut self, flow: &Flow, state: &crate::http::State,
                      upgrade: Option<crate::stream::Trigger<'_>>, files: Option<(usize, &[Vec<u32>; 2])>,
                      rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {

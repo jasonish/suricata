@@ -612,7 +612,7 @@ impl Digests {
 
 enum Delivery<'a> {
     Packet(crate::stream::Trigger<'a>, bool),
-    Upgrade(crate::stream::Trigger<'a>),
+    Upgrade(Option<crate::stream::Trigger<'a>>, &'a mut [AlertQueue; 2]),
     RequestEof,
     ResponseEof,
 }
@@ -1313,12 +1313,13 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     fn inspect(&mut self, flow: &mut Flow, delivery: Delivery<'_>, rules: Selection<'_>,
                counts: &mut Stats, output: &mut impl Sink, queue: Option<&mut AlertQueue>, hosts: &mut crate::hostbits::Table) -> io::Result<()> {
-        let (trigger, reverse) = match delivery {
-            Delivery::Packet(trigger, reverse) => (Some(trigger), reverse),
-            Delivery::RequestEof | Delivery::Upgrade(_) => (None, flow.packets[0] == 0),
-            Delivery::ResponseEof => (None, true),
+        let response_eof = matches!(delivery, Delivery::ResponseEof);
+        let (trigger, reverse, upgrade, mut handoff) = match delivery {
+            Delivery::Packet(trigger, reverse) => (Some(trigger), reverse, None, None),
+            Delivery::RequestEof => (None, flow.packets[0] == 0, None, None),
+            Delivery::ResponseEof => (None, true, None, None),
+            Delivery::Upgrade(wire, queue) => (None, flow.packets[0] == 0, wire, Some(queue)),
         };
-        let upgrade = if let Delivery::Upgrade(t) = delivery { Some(t) } else { None };
         let packet = trigger.map(|t| (t.number, reverse, t.payload));
         // A final packet from the peer can still advance inspection
         // after both FINs, without feeding the closed parser again.
@@ -1532,7 +1533,7 @@ impl State {
                 // first delivered on its own EOF also comes too late
                 // for the request side, which has already drained.
                 if dir == 0 && tx.method().is_none() &&
-                        (matches!(delivery, Delivery::ResponseEof) ||
+                        (response_eof ||
                             self.inline && packet.is_some_and(|(_, _, data)| data.is_empty())) &&
                         tx.events().contains(&HtpLogCode::UNABLE_TO_MATCH_RESPONSE_TO_REQUEST) { continue }
                 if dir == 0 && id == 0 {
@@ -1846,7 +1847,13 @@ impl State {
                         }
                         if rule.noalert { continue }
                         flow.alerted = true;
-                        queue.push(rank, false, Some((id, reverse)), counts);
+                        // The retiring HTTP parser sees both directions,
+                        // but each synthetic packet has its own alert cap.
+                        let alerts = match handoff.as_deref_mut() {
+                            Some(directions) => &mut directions[dir],
+                            None => &mut *queue,
+                        };
+                        alerts.push(rank, false, Some((id, reverse)), counts);
                     }
                 }
                 if let Some(Some(name)) = digests.magic[dir].get() {
@@ -2426,12 +2433,12 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         let trace_connect = connected && !final_connect && flow.tcp_state != "closed" &&
             state.frames.is_some() && !flow.protocol_change() && output.tcp_trace_enabled();
         flow.with_protocol_flush(|flow| {
-            if state.frames.is_some() && (websocket.is_some() || upgraded.is_some()) {
-                let next = if websocket.is_some() { App::Websocket } else { App::Http2 };
+            let next = if websocket.is_some() { App::Websocket }
+                else if upgraded.is_some() { App::Http2 } else { App::Unknown };
+            if state.frames.is_some() && next != App::Unknown {
+                flow.app_alerts.rank_flush();
                 let expected = flow.detection.replace_expected(next);
                 state.deliver_frames(flow, 0, None, rules, counts, output)?;
-                output.complete_packet()?;
-                state.deliver_frames(flow, 1, None, rules, counts, output)?;
                 flow.detection.replace_expected(expected);
             }
             flow.configure_http_flush(rules);
@@ -2439,8 +2446,6 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
                 // Acknowledged request bytes can select a logging policy
                 // on the retiring HTTP transaction. Preserve the expected
                 // protocol on any stream alerts from that inspection.
-                let next = if websocket.is_some() { App::Websocket }
-                    else if upgraded.is_some() { App::Http2 } else { App::Unknown };
                 let expected = flow.detection.replace_expected(next);
                 let flush = [false, true].into_iter().try_for_each(|dir|
                     crate::stream::protocol_flush(flow, dir, rules, counts, output));
@@ -2450,11 +2455,25 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             // Keep the synthetic packet context for every handoff,
             // including a WebSocket response with an outstanding request.
             if connected && !final_connect { state.deliver_frames(flow, 0, None, rules, counts, output)?; }
-            let delivery = if replay.inline && reverse && !packet.payload.is_empty() &&
-                    (websocket.is_some() || upgraded.is_some()) {
-                Delivery::Upgrade(wire.trigger(packet.payload))
-            } else { Delivery::RequestEof };
-            state.inspect(flow, delivery, rules, counts, output, None, hosts)?;
+            if next != App::Unknown {
+                // Log the completed HTTP transaction with the request
+                // flush. Its response alerts belong to the peer flush
+                // alongside the stream and message frames.
+                let trigger = (replay.inline && reverse && !packet.payload.is_empty())
+                    .then(|| wire.trigger(packet.payload));
+                let mut alerts = std::array::from_fn(|_| AlertQueue::new(state.alert_limit));
+                state.inspect(flow, Delivery::Upgrade(trigger, &mut alerts),
+                    rules, counts, output, None, hosts)?;
+                alerts[0].emit_upgrade(flow, &state, None, rules.rules, counts, output)?;
+                output.complete_packet()?;
+                if state.frames.is_some() { flow.app_alerts.rank_flush(); }
+                let expected = flow.detection.replace_expected(next);
+                state.deliver_frames(flow, 1, None, rules, counts, output)?;
+                flow.detection.replace_expected(expected);
+                alerts[1].emit_upgrade(flow, &state, trigger, rules.rules, counts, output)?;
+            } else {
+                state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
+            }
             if state.frames.is_some() {
                 if connected && !final_connect {
                     if trace_connect {
