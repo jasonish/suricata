@@ -291,6 +291,7 @@ impl State {
     pub(super) fn inspect_frames(&mut self, flow: &mut Flow, delivery: Option<(usize, u64)>,
                   rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         if self.frames.disabled { return Ok(()) }
+        if rules.frame_scores() { output.defer_frames()?; }
         let number = delivery.map(|v| v.1);
         let failed = self.stopped && !self.at_depth && !self.starttls;
         let rules = if failed { Selection::default() } else { rules };

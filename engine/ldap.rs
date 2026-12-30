@@ -582,7 +582,10 @@ impl State {
         }
         if self.errors != 0 { flow.parser_failure(counts, if flow.proto == Protocol::Tcp { "ldap_tcp" } else { "ldap_udp" }); }
         counts.ldap_errors[usize::from(flow.proto == Protocol::Tcp)] += std::mem::take(&mut self.errors);
-        if self.log_stream || !self.frames.is_empty() {
+        let frames = self.log_stream || !self.frames.is_empty();
+        let score_frames = frames && rules.iter().any(Rule::scores_frames);
+        if score_frames { output.defer_frames()?; }
+        if frames {
             self.inspect_frames(flow, dir, number, rules, counts, output)?;
         }
         if self.invalid {
@@ -613,6 +616,7 @@ impl State {
                 }
             }
         }
+        if score_frames { output.score_frames(flow)?; }
         for (rule, index) in alerts {
             let tx = &self.transactions[index];
             output.ldap(Event { flow, number, reverse, tx, frame: None, rule: Some(rule) })?;

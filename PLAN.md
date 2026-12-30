@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Frame metadata across transaction inspection
+
+- At v3920, MQTT, LDAP and SMTP hold EVE frame previews for scoring
+  when a matching rule set uses entropy. The queue belongs to the packet
+  worker. The 270 frame comparisons and 162 single and AutoFP checks
+  matched C. Of the 1,503 fixed outcomes, 36 gained a match and none
+  lost one. See target/rgstage3920.log.
+
 ### 2026-12-29 · SIP frame order and transaction scores
 
 - The wider frame check caught a new SIP order regression in a81b0f9226.

@@ -1265,6 +1265,7 @@ impl State {
         }
         self.previous.retain(|tx| tx.pending() || self.frames.pending_response(tx));
         self.inspect_one(flow, delivery, rules, counts, output)?;
+        if rules.frame_scores() { output.score_frames(flow)?; }
         if response { self.inspected_response(); }
         Ok(())
     }

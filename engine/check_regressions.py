@@ -1604,11 +1604,14 @@ app-layer:
 
     # Rank stream, PDU and transaction matches together. Inspection
     # visits pipelined requests newest first, even with a low alert cap.
-    from check_frames import CONFIG as SIP_CONFIG
-    (root / "test.yaml").write_text(SIP_CONFIG.replace("        - dcerpc\n", "        - sip\n        - stats\n").replace("enabled: no", "enabled: yes"))
-    for case in ("sip-tcp-invalid-header-value", "sip-tcp-method", "sip-options-method"):
+    from check_frames import CONFIG as MIXED_CONFIG
+    for proto, case, field, part, byte in buffers.FRAME_CASES:
+        if proto not in ("sip", "mqtt", "ldap", "smtp"):
+            continue
+        config = MIXED_CONFIG.replace("        - dcerpc\n", f"        - {proto}\n        - stats\n")
+        (root / "test.yaml").write_text(config.replace("enabled: no", "enabled: yes"))
         shutil.copyfile(capture_path((tests / case).resolve()), root / "test.pcap")
-        for label, rules, _, settings in buffers.mixtures("sip", "sip.method", "sip.pdu", "20"):
+        for label, rules, _, settings in buffers.mixtures(proto, field, part, byte):
             (root / "test.rules").write_text(rules)
             opts = ["-k", "none", "--init-errors-fatal", "--no-random"]
             for state in ("new", "closed", "established"):

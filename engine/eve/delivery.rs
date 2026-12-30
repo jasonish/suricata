@@ -10,7 +10,7 @@ use crate::output::thread_id;
 // file, an anomaly and a transaction. Apply this budget to ordinary
 // records. Alerts are subject to packet-alert-max and cannot be sent
 // until the packet verdict and signature order are final.
-const MAX_RECORDS: usize = 4096;
+pub(super) const MAX_RECORDS: usize = 4096;
 const MAX_BYTES: usize = 1 << 20;
 
 struct PacketRecord {

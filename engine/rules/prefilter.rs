@@ -245,6 +245,7 @@ struct Scopes {
     after_stream: [Vec<u64>; 2],
     packet_apps: std::collections::BTreeSet<crate::app_proto::App>,
     packet_captures: Vec<usize>,
+    frame_scores: bool,
     transaction_stream: Vec<usize>,
     transaction_datagram: Vec<usize>,
     stream: [Vec<u64>; 2],
@@ -270,6 +271,7 @@ impl Scopes {
     fn build(rules: &[Rule]) -> Self {
         let mask = || vec![0u64; rules.len().div_ceil(64)];
         let mut scopes = Self { groups: Default::default(), packet: mask(), headers_only: mask(), after_stream: [mask(), mask()],
+            frame_scores: rules.iter().any(Rule::scores_frames),
             packet_captures: Vec::new(), packet_apps: Default::default(), transaction_stream: Vec::new(), transaction_datagram: Vec::new(),
             stream: [mask(), mask()], timeout: Vec::new(), ip_hosts: Vec::new(), config: Vec::new(),
             dns: dns::Index::build(rules),
@@ -631,7 +633,18 @@ impl<'a> From<&'a [Rule]> for Selection<'a> {
     fn from(rules: &'a [Rule]) -> Self { Self { rules, index: None, lookup: None } }
 }
 
+impl Rule {
+    pub(crate) fn scores_frames(&self) -> bool {
+        (self.header.mqtt || self.header.ldap || self.header.smtp) &&
+            self.conditions.iter().any(|c| matches!(c, Condition::Entropy(..)))
+    }
+}
+
 impl<'a> Selection<'a> {
+    pub(crate) fn frame_scores(self) -> bool {
+        self.lookup.map_or_else(|| self.rules.iter().any(Rule::scores_frames), |i| i.scopes.frame_scores)
+    }
+
     pub(crate) fn timeout_captures(self, flow: &crate::flow::Flow) -> bool {
         self.ranked(self.lookup.map(|i| i.scopes.packet_captures.as_slice())).any(|(_, r)|
             (self.lookup.is_some() || r.captures_packet()) &&

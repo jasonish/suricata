@@ -587,6 +587,8 @@ impl Sink for Outputs<'_> {
     }
 
     dispatch!(shutdown_cursor, number: Option<u64>);
+    dispatch!(defer_frames,);
+    dispatch!(score_frames, flow: &Flow);
     dispatch!(order_alerts, order: &crate::driver::AlertOrder);
     fn alert_debug(&self) -> bool { self.files.alert_debug }
     fn alert_context(&mut self, packet: &crate::decode::Packet, wire: crate::decoder_events::Wire,

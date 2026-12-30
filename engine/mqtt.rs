@@ -366,6 +366,8 @@ fn emit(flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: Se
             if let Some(stream) = &mut flow.streams[dir] { stream.take_frame(); }
         }
     }
+    let score_frames = state.frames[dir].enabled && rules.frame_scores();
+    if score_frames { output.defer_frames()?; }
     state.frames[dir].emit(flow, reverse, number, rules, counts, output)?;
     flow.vars.begin_scores();
     let mut alerts = Vec::new();
@@ -380,6 +382,7 @@ fn emit(flow: &mut Flow, reverse: bool, delivery: Option<(u64, bool)>, rules: Se
             alerts.push((rule, index));
         }
     }
+    if score_frames { output.score_frames(flow)?; }
     for (rule, index) in alerts {
         let tx = &state.pending[index];
         output.mqtt(Event { flow, number, tx, rule: Some(rule) })?;

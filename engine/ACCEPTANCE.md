@@ -9208,3 +9208,32 @@ distinct even when a protocol combines several events internally.
   had the original Rust application counters (target/repeats3914-tcp.log).
   The whole counter group also passed on repeat. Retain the first
   difference. The wider v3914 frame run failed as above.
+
+### Frame metadata across transaction inspection · 2026-12-29
+
+- At v3917, frame records and early frame alerts in MQTT, LDAP and
+  SMTP missed scores that transaction rules produced later in the
+  packet. Keep the original frame view and alert rank in the EVE
+  destination until inspection supplies the final values. Use one
+  queue per worker, skip sidecar writers and outputs without common
+  metadata, and drain unscored records if detection ends early.
+  The ordinary 4,096-record queue limit also bounds the count of these
+  previews. A batch beyond that limit can flush before scoring. This
+  limit and the extra staging memory are outside the measured matrix.
+- check_transaction_buffers.py compared 270 single-threaded frame
+  pairs across 15 captures and 74,467 ordered records, including
+  14,658 frame alerts and 54,720 standalone frames. It also compared
+  162 single and AutoFP pairs, 5,436 records and 1,125 scored records
+  with common metadata on and off. AutoFP can interleave the two SMTP
+  sessions. Require identical numeric flow IDs and complete ordering
+  within each session. Single-threaded checks retain global ordering.
+  See target/final3920-transaction_buffers.log.
+- The 54 new MQTT, LDAP and SMTP outcomes matched three runs apiece.
+  All 1,503 fixed cases passed in the optimized build including the
+  36 repaired cases. The original expectations remain unchanged.
+  See target/rgstage3920.log. All 5,332 Cargo tests, all-target Clippy
+  with warnings denied and 361 selected SV tests passed. A new test
+  checks another worker completing a packet before scoring. It uses
+  an EVE destination since the empty prefix disables metadata for file
+  sidecars. The earlier archive at a81b0f9226 reached the known SIP
+  difference at record 16 in target/paired3914.log.

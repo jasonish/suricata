@@ -226,9 +226,8 @@ impl Flow {
         event
     }
 
-    fn add_vars(&self, event: &mut Value) {
-        if self.vars.threshold { event["metadata"] = json!({}); }
-        for score in self.vars.entropy.borrow().iter() {
+    fn add_scores(vars: &crate::variables::Variables, event: &mut Value) {
+        for score in vars.entropy.borrow().iter() {
             let value = score.value;
             // The reference JSON builder uses the shortest representation
             // of an entropy score, including integers such as 0 and 2.
@@ -236,6 +235,11 @@ impl Flow {
                 json!(value as i64)
             } else { json!(value) };
         }
+    }
+
+    fn add_vars(&self, event: &mut Value) {
+        if self.vars.threshold { event["metadata"] = json!({}); }
+        Self::add_scores(&self.vars, event);
         if !self.vars.named().strings.is_empty() {
             event["metadata"]["flowvars"] = json!(self.vars.named().strings.iter().map(|(name, value)|
                 json!({(name): String::from_utf8_lossy(value)})).collect::<Vec<_>>());
@@ -508,6 +512,7 @@ pub struct Writer<W, H = ()> {
     // Shared destinations interleave calls from different workers. Keep
     // tentative hook metadata with the worker that owns the verdict.
     pending_hooks: std::collections::HashMap<std::thread::ThreadId, Vec<Value>>,
+    pending_frames: std::collections::HashMap<std::thread::ThreadId, Vec<(Value, Option<usize>)>>,
     guess_tx: bool,
     guess_limit: u8,
     tls_fields: Vec<String>,
@@ -919,7 +924,30 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         self.write_ranked(event, None)
     }
 
+    // Several parsers retire their frame bytes before transaction
+    // detection. Retain the EVE view through that pass only for rules
+    // that publish scores. Keep worker queues independent on AutoFP.
+    fn drain_frames(&mut self, vars: Option<&crate::variables::Variables>) -> io::Result<()> {
+        if self.pending_frames.is_empty() { return Ok(()) }
+        if let Some(frames) = self.pending_frames.remove(&crate::output::thread_id()) {
+            for (mut event, rank) in frames {
+                if let Some(vars) = vars { Flow::add_scores(vars, &mut event); }
+                self.write_ranked(&mut event, rank)?;
+            }
+        }
+        Ok(())
+    }
+
     fn write_ranked(&mut self, event: &mut Value, rank: Option<usize>) -> io::Result<()> {
+        if !self.pending_frames.is_empty() && event.get("frame").is_some() {
+            if let Some(frames) = self.pending_frames.get_mut(&crate::output::thread_id()) {
+                if frames.len() < delivery::MAX_RECORDS {
+                    frames.push((event.take(), rank));
+                    return Ok(())
+                }
+                self.drain_frames(None)?;
+            }
+        }
         if self.firewall {
             // The packet filter runs before application hooks. Serialize
             // their alerts together so earlier hooks see final flowbits
@@ -1735,7 +1763,7 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
         Self {
             hooks, open_thread: None, worker_log, shutdown_cursor: None,
             ja3: matches!(config.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("yes" | "true")),
-            firewall, pending_hooks: Default::default(), origin, single: config.get("runmode").is_some_and(|mode| mode == "single"),
+            firewall, pending_hooks: Default::default(), pending_frames: Default::default(), origin, single: config.get("runmode").is_some_and(|mode| mode == "single"),
             guess_limit: crate::packet_tx::log_limit(config),
             guess_tx: crate::config::flag(config, "detect.guess-applayer-tx", false),
             // File-store sidecars have no EVE common settings.
@@ -1922,7 +1950,19 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         Ok(())
     }
 
+    fn defer_frames(&mut self) -> io::Result<()> {
+        if self.common_metadata && (self.application_frames || self.alerts) {
+            self.pending_frames.entry(crate::output::thread_id()).or_default();
+        }
+        Ok(())
+    }
+
+    fn score_frames(&mut self, flow: &Flow) -> io::Result<()> { self.drain_frames(Some(&flow.vars)) }
+
     fn has_pending(&self) -> bool {
+        if !self.pending_frames.is_empty() && self.pending_frames.contains_key(&crate::output::thread_id()) {
+            return true
+        }
         // A firewall accept can finish inspection before any transaction
         // or threat detection logger queues a serialized record.
         self.firewall && self.pending_hooks.get(&crate::output::thread_id()).is_some_and(|v| !v.is_empty()) ||
@@ -1938,6 +1978,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
 
     fn complete_capture(&mut self, files: Option<crate::pcap_log::CaptureFiles<'_>>) -> io::Result<()> {
         if !self.has_pending() { return Ok(()) }
+        self.drain_frames(None)?;
         self.drain_hooks(None)?;
         if let Some(queue) = &mut self.delivery {
             if let Some(path) = files.and_then(|files| files.at(self.capture_index?)) {
@@ -4036,6 +4077,37 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
 #[cfg(test)]
 mod hook_tests {
     use super::*;
+
+    #[test]
+    fn frame_scores_belong_to_the_packet_worker() {
+        let mut writer = Writer::new(Vec::new(), &Settings::new(), "eve", false, Default::default()).ordered();
+        writer.application_frames = true;
+        let frame = |id: u64| json!({"event_type":"frame", "pcap_cnt":id, "frame":{"id":id}});
+        writer.defer_frames().unwrap();
+        writer.write_event(&mut frame(1)).unwrap();
+        assert!(writer.has_pending());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(!writer.has_pending());
+                writer.defer_frames().unwrap();
+                writer.write_event(&mut frame(2)).unwrap();
+                // A packet can finish before transaction detection.
+                writer.complete_packet().unwrap();
+                assert!(!writer.has_pending());
+            }).join().unwrap();
+        });
+        let vars = crate::variables::Variables::default();
+        vars.score(&"smtp.helo".into(), 1.5, 0);
+        writer.drain_frames(Some(&vars)).unwrap();
+        writer.complete_packet().unwrap();
+        let rows = serde_json::Deserializer::from_slice(&writer.out).into_iter::<Value>()
+            .collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["pcap_cnt"], 2);
+        assert!(rows[0].get("metadata").is_none());
+        assert_eq!(rows[1]["pcap_cnt"], 1);
+        assert_eq!(rows[1]["metadata"]["entropy"]["smtp.helo"], 1.5);
+    }
 
     #[test]
     fn pending_firewall_alerts_belong_to_the_packet_worker() {

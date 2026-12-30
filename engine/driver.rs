@@ -434,6 +434,8 @@ pub trait Sink {
     fn alert_context(&mut self, _: &Packet, _: crate::decoder_events::Wire,
             _: Option<(&Flow, bool)>, _: &crate::variables::PacketVars) -> io::Result<()> { Ok(()) }
     fn finalize_verdict(&mut self, _: u64, _: u64, _: Action) -> io::Result<()> { Ok(()) }
+    fn defer_frames(&mut self) -> io::Result<()> { Ok(()) }
+    fn score_frames(&mut self, _: &Flow) -> io::Result<()> { Ok(()) }
     fn order_alerts(&mut self, _: &AlertOrder) -> io::Result<()> { Ok(()) }
     fn complete_packet(&mut self) -> io::Result<()> { Ok(()) }
     fn complete_capture(&mut self, _: Option<crate::pcap_log::CaptureFiles<'_>>) -> io::Result<()> {
