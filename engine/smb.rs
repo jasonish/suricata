@@ -523,6 +523,8 @@ impl State {
         pending.next().is_none().then_some(tx)
     }
 
+    pub(crate) fn tracks_frames(&self) -> bool { self.frames.is_some() }
+
     pub(crate) fn oldest_frame(&self, dir: usize) -> Option<u64> {
         self.frames.as_ref()?.oldest(dir)
     }
@@ -841,6 +843,9 @@ impl State {
         }
         if let Some(mut tail) = self.file_tail[dir].take() {
             let used = self.files.continue_file(dir, &mut tail, data, packet)?;
+            if let Some(frames) = &mut self.frames {
+                frames.continue_file(packet.flow, packet.rules, dir, &data[..used], 0, tail.left() == 0);
+            }
             self.report_event(packet, tail.version)?;
             if tail.left() > 0 {
                 self.file_tail[dir] = Some(tail);
@@ -953,10 +958,13 @@ impl State {
                             if tail.left() < remaining {
                                 self.file_end[dir] = Some(data.len() + tail.left());
                             } else if tail.streamable && dir == usize::from(r.status.is_some()) &&
-                                    rest.is_empty() && self.frames.is_none() {
-                                // The complete remainder belongs to this file.
-                                // Frame inspection and compounds still need
-                                // the NBSS header when the record completes.
+                                    rest.is_empty() {
+                                // Each open frame ends with this file. Its
+                                // offset, length and ID survive the header.
+                                if let Some(frames) = &mut self.frames {
+                                    frames.start_file(packet.flow, packet.rules, dir,
+                                        start + (initial - data.len()) as u64, data, remaining);
+                                }
                                 self.file_tail[dir] = Some(tail);
                                 return Ok(initial)
                             }
@@ -997,8 +1005,10 @@ impl State {
         // The parser updates the flow and file loggers while reading
         // from the inline window. Keep its storage outside the mutable
         // flow borrow until this delivery completes.
-        let shared = flow.raw.take_if(|raw| stream.inline_source(Some(raw), dir).is_some());
-        let source = stream.inline_source(shared.as_deref(), dir);
+        let history = flow.payloads.take_if(|_| stream.reads_history());
+        let shared = flow.raw.take_if(|raw| history.is_none() && stream.inline_source(Some(raw), dir).is_some());
+        let source = history.as_deref().and_then(|h| stream.logged_source(h, dir))
+            .or_else(|| stream.inline_source(shared.as_deref(), dir));
         let mut hooks = self.hooks.take();
         let mut packet = files::Inspection { history: std::mem::take(&mut self.history), state_event: None,
             flow, rules, counts, output, number, reverse, hooks: hooks.as_deref_mut() };
@@ -1021,7 +1031,11 @@ impl State {
                 }
                 if let Some(gap) = stream.partial_gap(edge) {
                     if let Some(tail) = &mut self.file_tail[dir] {
+                        let missing = gap.min(tail.left());
                         self.files.interrupt_file(dir, tail, gap);
+                        if let Some(frames) = &mut self.frames {
+                            frames.continue_file(packet.flow, packet.rules, dir, &[], missing, tail.left() == 0);
+                        }
                         if tail.left() == 0 { self.file_tail[dir] = None; }
                     }
                     self.resync[dir] = true;
@@ -1038,7 +1052,11 @@ impl State {
             // A gap can fall between messages or interrupt a single
             // declared NBSS record. Do not feed its tail as another PDU.
             let prefix = if let Some(mut tail) = self.file_tail[dir].take() {
+                let missing = gap_len.min(tail.left());
                 self.files.interrupt_file(dir, &mut tail, gap_len);
+                if let Some(frames) = &mut self.frames {
+                    frames.continue_file(packet.flow, packet.rules, dir, &[], missing, tail.left() == 0);
+                }
                 if tail.left() > 0 { self.file_tail[dir] = Some(tail); }
                 None
             } else if let Some(gap) = self.gaps[dir].take() {
@@ -1078,6 +1096,10 @@ impl State {
                 tx["response_done"] = json!(true);
                 packet.log_transaction(&tx, packet.reverse)?;
             }
+        }
+        if let Some(history) = history {
+            if self.partial_file[dir] { stream.own_logged(&history, dir); }
+            packet.flow.payloads = Some(history);
         }
         if shared.is_some() { packet.flow.raw = shared; }
         packet.flow.streams[dir] = Some(stream);
@@ -1187,12 +1209,18 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
     // A large NBSS transfer can span several unacknowledged
     // segments. Use the inline buffer for contiguous delivery and
     // materialize the outstanding record if a hole needs recovery.
-    let share = replay.inline && flow.session.disable_raw && !flow.session.asynchronous &&
-        state.frames.is_none() && !flow.skip_payload &&
-        flow.raw.as_ref().is_some_and(|r| r.side(dir).contiguous());
-    stream.accept_inline(flow.raw.as_deref(), dir, p, share);
+    let share = flow.session.disable_raw && !flow.session.asynchronous && !flow.skip_payload;
+    if let Some(history) = flow.payloads.as_deref().filter(|_| stream.reads_history() ||
+            flow.raw.as_ref().is_some_and(|raw| raw.history_view(dir)) ||
+            !replay.inline && share && state.frames.is_some()) {
+        stream.accept_logged(history, dir, p);
+    } else {
+        let contiguous = flow.raw.as_ref().is_some_and(|r| r.side(dir).contiguous());
+        stream.accept_inline(flow.raw.as_deref(), dir, p, replay.inline && share && contiguous);
+    }
     if let Some(frames) = &mut state.frames {
-        frames.extend_previews(dir, stream.consumed, stream.pending());
+        let pending = stream.frame_data(flow.raw.as_deref(), flow.payloads.as_deref(), dir);
+        frames.extend_previews(dir, stream.consumed, pending);
     }
     let number = Some(counts.packets);
     let cleanup = std::mem::take(&mut state.updated[dir]);
@@ -1208,8 +1236,9 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         // missing suffix for an open frame. Starting another record
         // requires acknowledged bytes on the far side of the hole.
         let gap = state.last_ack[dir].filter(|&ack| {
-            if state.frames.is_some() && state.partial_file[dir] { stream.acknowledged_gap(ack) }
-            else { stream.acknowledged_data_after_gap(ack) }
+            if state.frames.is_some() && (state.partial_file[dir] || state.file_tail[dir].is_some()) {
+                stream.acknowledged_gap(ack)
+            } else { stream.acknowledged_data_after_gap(ack) }
         });
         let ack = u32::from_be_bytes(p.header[8..12].try_into().unwrap());
         state.last_ack[1 - dir] = Some(ack);

@@ -48,6 +48,66 @@ impl<'a> Span<'a> {
     }
 }
 
+// Standalone file records can outlive the TCP bytes that contained
+// their header. Remember their frame coordinates, a logging preview,
+// and the inspection overlap. A known gap stays out of both byte runs.
+#[derive(Default)]
+struct FileFrames {
+    frames: Vec<(u64, &'static str, u64, usize)>,
+    preview: Fragment,
+    overlap: Fragment,
+}
+
+#[derive(Default)]
+struct Fragment {
+    head: Vec<u8>,
+    missing: usize,
+    tail: Vec<u8>,
+}
+
+impl Fragment {
+    fn view(&self) -> Span<'_> {
+        Span { head: &self.head, gap: self.missing, tail: &self.tail }
+    }
+
+    fn append(&mut self, bytes: &[u8], missing: usize) {
+        if self.missing == 0 { self.head.extend_from_slice(bytes); }
+        else { self.tail.extend_from_slice(bytes); }
+        if missing != 0 {
+            // As for a second gap in a queued NBSS record, do not
+            // concatenate the surviving nonadjacent runs.
+            self.missing += self.tail.len() + missing;
+            self.tail.clear();
+        }
+    }
+
+    fn last(span: Span) -> Self {
+        let tail = span.skip(span.len().saturating_sub(2500));
+        Self { head: tail.head.into(), missing: tail.gap, tail: tail.tail.into() }
+    }
+}
+
+impl FileFrames {
+    fn extend_preview(&mut self, bytes: &[u8], missing: usize) {
+        // The innermost payload starts after NBSS and the SMB2 header.
+        // Missing bytes contribute only a marker, not a run of zeros.
+        let held = self.preview.head.len() + self.preview.tail.len();
+        let room = (PREVIEW + 4 + 64).saturating_sub(held);
+        if room != 0 { self.preview.append(&bytes[..room.min(bytes.len())], missing); }
+    }
+}
+
+struct FramePart<'a> {
+    id: u64,
+    kind: &'static str,
+    offset: u64,
+    length: usize,
+    preview: Span<'a>,
+    data: Span<'a>,
+    skipped: usize,
+    complete: bool,
+}
+
 struct Report {
     kind: &'static str,
     id: u64,
@@ -64,6 +124,7 @@ struct Report {
 // IDs are fixed by the enabled frame types and the start of the record.
 #[derive(Default)]
 struct Partial {
+    file: Option<Box<FileFrames>>,
     start: u64,
     available: usize,
     retained_from: u64,
@@ -107,23 +168,39 @@ impl Frames {
         let kind = TYPES[kind];
         let side = &mut self.sides[dir];
         let id = side.next;
-        let queued = if side.partial.is_some() {
-            side.pending.iter().position(|report| report.id == id)
-        } else { None };
-        if queued.is_none() && side.pending.len() + usize::from(self.enabled[0]) >= MAX_PENDING { return }
+        if side.pending.len() + usize::from(self.enabled[0]) >= MAX_PENDING &&
+                (side.partial.is_none() || !side.pending.iter().any(|report| report.id == id)) { return }
         side.next += 1;
         let (flow, rules, partial) = context;
         let complete = !partial || span.gap == 0;
         if !complete {
-            if let Some(open) = &mut side.partial { open.first_open.get_or_insert(offset); }
+            if let Some(open) = &mut side.partial {
+                open.first_open.get_or_insert(offset);
+                if let Some(file) = &mut open.file {
+                    file.frames.push((id, kind, offset, span.len()));
+                }
+            }
         }
+        let data = if partial { Span::new(span.head) } else { span };
+        self.present(flow, rules, dir, FramePart {
+            id, kind, offset, length: span.len(), preview: data, data, skipped: 0, complete,
+        });
+    }
+
+    fn present(&mut self, flow: &Flow, rules: Selection<'_>, dir: usize, part: FramePart) {
+        let FramePart { id, kind, offset, length, preview, data: span, skipped, complete } = part;
+        let side = &mut self.sides[dir];
+        let queued = if side.partial.is_some() {
+            side.pending.iter().position(|report| report.id == id)
+        } else { None };
+        let available = skipped + span.len();
         // Inline inspection overlaps the previous window by 2500
         // bytes. A growing WRITE may legitimately match again. Its
         // completed header, however, has already been inspected.
-        let cursor = side.partial.as_ref().and_then(|p| p.inspected.get(&id)).copied().unwrap_or(0);
+        let cursor = side.partial.as_ref().and_then(|p| p.inspected.get(&id)).copied().unwrap_or(0).max(skipped);
         let mut matches = Vec::new();
-        if cursor < span.len() && (complete || self.inline || span.head.len() >= cursor + 2500) {
-            let window = span.skip(cursor);
+        if cursor < available && (complete || self.inline || available >= cursor + 2500) {
+            let window = span.skip(cursor - skipped);
             // A complete span with a hole can also match its tail.
             // Never exclude it from the separate scalar checks.
             let mut candidates = crate::rules::FrameCandidates::new(flow, dir != 0, window.head);
@@ -132,16 +209,16 @@ impl Frames {
                 r.matches_smb_frame(flow, dir != 0, kind, window, complete, cursor).then_some(idx)
             }));
             if let Some(open) = &mut side.partial {
-                let next = if complete { span.len() } else if self.inline {
-                    span.head.len().saturating_sub(2500)
-                } else { span.head.len() };
+                let next = if complete { length } else if self.inline {
+                    available.saturating_sub(2500)
+                } else { available };
                 open.inspected.insert(id, next);
             }
         }
         // A declared file transfer can span many inspections. Report
         // its prefix once the logger's window fills, even while detection
         // still needs the tail for an end-anchored match.
-        let log = self.log && (complete || span.head.len() >= 2500) &&
+        let log = self.log && (complete || available >= 2500) &&
             side.partial.as_mut().is_none_or(|p| p.logged.insert(id));
         let waiting = self.log && !complete && !log &&
             side.partial.as_ref().is_some_and(|p| !p.logged.contains(&id));
@@ -150,11 +227,9 @@ impl Frames {
         if offset != 0 && side.partial.as_ref().is_some_and(|p| offset < p.retained_from) {
             // StreamReassembleLog cannot read a frame whose start has
             // already slid out of the contiguous stream buffer.
-            if complete { data = format!("[{} bytes missing]", span.len()).into_bytes(); }
-        } else if partial {
-            Span::new(span.head).preview(&mut data);
+            if complete { data = format!("[{length} bytes missing]").into_bytes(); }
         } else {
-            span.preview(&mut data);
+            preview.preview(&mut data);
         }
         if let Some(i) = queued {
             let report = &mut side.pending[i];
@@ -164,7 +239,7 @@ impl Frames {
             report.waiting = waiting;
             report.data = data;
         } else {
-            side.pending.push(Report { kind, id, offset, length: span.len() as u64, data, matches, complete, log, waiting });
+            side.pending.push(Report { kind, id, offset, length: length as u64, data, matches, complete, log, waiting });
         }
     }
 
@@ -211,6 +286,43 @@ impl Frames {
         // is pending data, distinct from a confirmed hole in record().
         self.inspect((flow, rules, true), dir, offset, Span { head: data, gap: remaining, tail: &[] });
         self.sides[dir].next = first;
+    }
+
+    pub(super) fn start_file(&mut self, flow: &Flow, rules: Selection<'_>, dir: usize,
+                             offset: u64, data: &[u8], remaining: usize) {
+        let mut file = Box::<FileFrames>::default();
+        file.extend_preview(data, 0);
+        file.overlap = Fragment::last(Span::new(data));
+        let side = &mut self.sides[dir];
+        side.partial = Some(Partial { start: offset, available: data.len(), file: Some(file),
+            ..Default::default() });
+        self.inspect((flow, rules, true), dir, offset, Span { head: data, gap: remaining, tail: &[] });
+    }
+
+    pub(super) fn continue_file(&mut self, flow: &Flow, rules: Selection<'_>, dir: usize,
+                                bytes: &[u8], missing: usize, complete: bool) {
+        let Some(open) = &mut self.sides[dir].partial else { return };
+        let Some(mut file) = open.file.take() else { return };
+        let start = open.start;
+        let base = open.available - file.overlap.view().len();
+        open.available += bytes.len() + missing;
+        file.extend_preview(bytes, missing);
+        file.overlap.append(bytes, missing);
+        for &(id, kind, offset, length) in &file.frames {
+            let pos = (offset - start) as usize;
+            self.present(flow, rules, dir, FramePart {
+                id, kind, offset, length, complete,
+                preview: file.preview.view().skip(pos),
+                data: file.overlap.view().skip(pos.saturating_sub(base)),
+                skipped: base.saturating_sub(pos),
+            });
+        }
+        if complete {
+            self.sides[dir].partial = None;
+        } else if let Some(open) = &mut self.sides[dir].partial {
+            file.overlap = Fragment::last(file.overlap.view());
+            open.file = Some(file);
+        }
     }
 
     pub fn record(&mut self, flow: &Flow, rules: Selection<'_>, dir: usize, offset: u64, span: Span) {
@@ -285,7 +397,7 @@ impl Frames {
         // Frame completion is based on received bytes, including
         // unacknowledged data. Only acknowledged data was inspected.
         if let Some(stream) = &packet.flow.streams[dir] {
-            let end = stream.consumed + stream.pending().len() as u64;
+            let end = stream.consumed + stream.frame_pending(packet.flow, dir).len() as u64;
             for report in &mut side.pending {
                 if report.offset + report.length <= end {
                     report.complete = true;
@@ -388,6 +500,48 @@ mod tests {
         assert_eq!(side.pending[0].matches, [1]);
         assert_eq!(side.pending[1].matches, [2]);
         assert!(side.pending.iter().all(|report| report.complete));
+    }
+
+    #[test]
+    fn streamed_write_keeps_the_declared_ranges_until_the_last_fragment() {
+        let flow = crate::legacy::tcp_flow(445);
+        let rules = [
+            Rule::parse(r#"alert smb any any -> any any (frame:smb2.pdu; content:"|fe|SMB"; startswith; sid:1;)"#).unwrap(),
+            Rule::parse(r#"alert smb any any -> any any (frame:smb2.data; content:"done"; endswith; sid:2;)"#).unwrap(),
+        ];
+        let rules = Selection::from(&rules[..]);
+        for inline in [false, true] {
+            let mut frames = Frames::new(false, inline, rules).unwrap();
+            let mut start = [0; 3100];
+            start[4..8].copy_from_slice(b"\xfeSMB");
+            frames.start_file(&flow, rules, 0, 50, &start, 10004);
+            assert_eq!(frames.sides[0].pending[0].matches, [0]);
+            assert_eq!(frames.oldest(0), Some(54));
+            frames.sides[0].pending.clear();
+            frames.continue_file(&flow, rules, 0, &[0; 10000], 0, false);
+            let file = frames.sides[0].partial.as_ref().unwrap().file.as_ref().unwrap();
+            assert_eq!(file.overlap.view().len(), 2500);
+            assert_eq!(file.preview.view().len(), PREVIEW + 68);
+            assert!(frames.sides[0].pending.is_empty());
+            frames.continue_file(&flow, rules, 0, b"done", 0, true);
+            let report = &frames.sides[0].pending[0];
+            assert_eq!((report.id, report.offset, report.length), (2, 118, 13036));
+            assert_eq!(report.matches, [1]);
+            assert!(report.complete);
+            assert_eq!(frames.sides[0].next, 3);
+            assert_eq!(frames.oldest(0), None);
+        }
+    }
+
+    #[test]
+    fn missing_file_bytes_never_consume_the_frame_preview() {
+        let mut file = FileFrames::default();
+        file.extend_preview(&[b'a'; 2800], 9000);
+        file.extend_preview(b"tail", 0);
+        let mut rendered = Vec::new();
+        file.preview.view().preview(&mut rendered);
+        assert!(rendered.ends_with(b"[9000 bytes missing]tail"));
+        assert_eq!(file.preview.view().len(), 11804);
     }
 
     #[test]

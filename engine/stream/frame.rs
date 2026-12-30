@@ -132,6 +132,22 @@ impl Capture {
         ((self.data.len() as u64).saturating_sub(self.length.saturating_sub(ack)), ack)
     }
 
+    // A logging-only cursor can read the inline stream without
+    // retaining its whole record. Unlike discard(), the source keeps
+    // the original reassembly charge for normalization.
+    pub(super) fn append_borrowed(&mut self, offset: u64, bytes: &[u8]) {
+        debug_assert!(!self.inspect);
+        let n = bytes.len().min(self.limit - self.data.len());
+        if self.retained.reserve(n, self.budget) {
+            let kept = self.append(offset, bytes);
+            self.retained.release(n - kept);
+        } else {
+            self.retained.failure.set(Some(super::Failure::Memory));
+            self.limit = self.data.len();
+            self.append(offset, bytes);
+        }
+    }
+
     pub(super) fn append(&mut self, offset: u64, bytes: &[u8]) -> usize {
         self.updated |= !bytes.is_empty();
         let start = self.data.len();
@@ -351,6 +367,28 @@ mod tests {
             assert_eq!(budget.usage().0, kept);
         }
         drop(stream);
+        assert_eq!(budget.usage().0, 0);
+    }
+
+    #[test]
+    fn borrowed_preview_charges_only_the_runs_it_keeps() {
+        let budget = Budget::new(0, 512);
+        let mut frame = Capture {
+            protocol: "smb", log: true, inspect: false, inline: true, updated: false, offered: 0, progress: 0,
+            left: 0, preview_left: 0, preview_limit: u64::MAX, data: Vec::new(), prefix: None, base: 0,
+            length: 0, contiguous: 0, gaps: Vec::new(), limit: 512, budget: 512,
+            retained: Rc::clone(&budget.0),
+        };
+        // The gap list represents missing data separately. Once full
+        // it cannot retain a further noncontiguous run.
+        for i in 0..=257 {
+            frame.append_borrowed(i * 2, b"x");
+        }
+        assert_eq!(frame.gaps.len(), 256);
+        assert_eq!(frame.length, 515);
+        assert_eq!(frame.data.len(), 257);
+        assert_eq!(budget.usage().0, 257);
+        drop(frame);
         assert_eq!(budget.usage().0, 0);
     }
 

@@ -3945,11 +3945,11 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if let Some(policy) = flow.session.slot.policy {
             exceptions.push(json!({"target":"stream_memcap", "policy":policy.name()}));
         }
-        if let Some(policy) = flow.midstream {
-            exceptions.push(json!({"target":"stream_midstream", "policy":policy.name()}));
-        }
         if let Some(policy) = flow.reassembly_error {
             exceptions.push(json!({"target":"stream_reassembly_memcap", "policy":policy.name()}));
+        }
+        if let Some(policy) = flow.midstream {
+            exceptions.push(json!({"target":"stream_midstream", "policy":policy.name()}));
         }
         if let Some(policy) = flow.app_error {
             exceptions.push(json!({"target":"app_layer_error", "policy":policy.name()}));

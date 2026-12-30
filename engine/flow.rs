@@ -318,7 +318,7 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     let parsing = flow.app_error.is_none() && !flow.detection.failed() && !flow.unidentified_tunnel() &&
         !flow.rdp.as_ref().is_some_and(|s| s.stopped) &&
         !flow.mqtt.as_ref().is_some_and(|s| s.stopped());
-    let unread = side.is_some_and(|s| s.pending_len(flow.raw.as_deref(), dir) != 0) &&
+    let unread = side.is_some_and(|s| !s.frame_pending(flow, dir).is_empty()) &&
         !(dir == 0 && flow.progress[dir].at_depth() && flow.smtp.as_ref().is_some_and(|s| s.request_retired())) &&
         (!flow.session.received_reset(1 - dir) || flow.session.reset_pending[dir]);
     // SMTP buffers a tentative server greeting before the port or
@@ -1860,7 +1860,7 @@ impl Table {
                     };
                     if flags & 4 != 0 && flow.tcp_state == "closed" && before != "closed" {
                         let pending = [0, 1].map(|d| flow.streams[d].as_ref()
-                            .is_some_and(|s| s.pending_len(flow.raw.as_deref(), d) != 0));
+                            .is_some_and(|s| !s.frame_pending(flow, d).is_empty()));
                         // The accepted reset advances the peer's ACK
                         // edge below. Save outstanding TLS data first,
                         // including bytes tracked without buffering.

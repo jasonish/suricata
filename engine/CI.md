@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 773 cases in
+then replays the 1061 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -393,6 +393,14 @@ before and after literal, regular expression and isdataat checks. Keep
 the empty closing ACK, alert order, metadata and pooled TCP segments.
 Four passive and inline profiles use mixed HTTP captures to check the
 segment pool and cache across split SSLv2 headers and an initial gap.
+A further 96 IMAP and SMB comparisons reuse four stock captures,
+four memory limits, three logging choices and both detection modes.
+These freeze alert and frame previews, ordered policy targets,
+TCP allocations, inline decisions and parser counters.
+Another 192 profiles apply eight additional reassembly limits
+from 6 KiB to 1 MiB and also compare flow.wrk.flows_injected.
+At shutdown an unread reply in EVE payload history must still go
+back to the worker for final inspection.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

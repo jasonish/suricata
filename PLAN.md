@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · SMB and IMAP frame retention across gaps
+
+- v3892 shares TCP bytes between the SMB parser, inline normalization
+  and EVE payload history when their cursors agree. The worker still
+  sees a reply awaiting acknowledgement at shutdown. Keep declared
+  frame IDs and lengths across streamed file transfers and gaps.
+- All 1,061 fixed comparisons passed on two builds. Against v3871,
+  164 improved and 897 stayed green. All 773 previously committed
+  expectations are unchanged. See engine/CI.md and engine/ACCEPTANCE.md.
+
 ### 2026-12-29 · TCP descriptors after split headers and initial gaps
 
 - Return the SSLv2 message type with the record header. After a

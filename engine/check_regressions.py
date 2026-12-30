@@ -1487,6 +1487,35 @@ alert udp any any -> any any (content:"add"; hostbits:isset,both; xbits:set,more
             opts = ["-k", "none", "--no-random", "--init-errors-fatal", *flags]
             yield f"{case}-pool-{mode}", opts, "tcp.segment_from_pool", "tcp.segment_from_cache"
 
+    # Pending frame IDs and payloads survive a lost segment or a
+    # sliding TCP window. Include the actions and exception targets
+    # when the worker cannot grow another buffer.
+    for case, capture in (
+            ("imap-gaps", "imap-gaps/input.pcap"),
+            ("smb2-07-frames", "smb2-07/20171220_smb_psexec_add_user.pcap"),
+            ("smb2-frames-gap-payload-logging",
+             "smb2-frames-gap-payload-logging/smb2-peter-minus-p191.pcap"),
+            ("smb2-frames-gap-payload-logging-02",
+             "smb2-frames-gap-payload-logging-02/smb2-peter-minus-p191-p192.pcap")):
+        shutil.copyfile(tests / capture, root / "test.pcap")
+        shutil.copyfile(tests / case / "test.rules", root / "test.rules")
+        settings = ["--set", "app-layer.protocols.imap.enabled=yes"] if case == "imap-gaps" else [
+            "--set", "stream.midstream=true", "--set", "stream.reassembly.depth=0"]
+        # Check worker handoff at the other allocation boundaries,
+        # including a final unread reply in the shared payload window.
+        extra = ("6kb", "8kb", "12kb", "24kb", "32kb", "96kb", "128kb", "1mb")
+        for cap in ("default", "4kb", "16kb", "64kb", *extra):
+            handoff = ("flow.wrk.flows_injected",) if cap in extra else ()
+            base = window_config(cap, retain_non_tcp=True)
+            for log, alert in (("alerts", "alert"), ("payload", "{alert: {payload: yes}}"),
+                               ("frames", "alert, frame")):
+                config = base.replace("flow, stats, http", f"{alert}, flow, stats, http")
+                (root / "test.yaml").write_text(config)
+                for mode, flags in (("passive", []), ("inline", ["--simulate-ips"])):
+                    opts = ["-k", "none", "--no-random", "--init-errors-fatal", *settings, *flags]
+                    yield (f"{case}-{cap}-{log}-{mode}", opts, "tcp.segment_from_pool",
+                           "tcp.segment_from_cache", "tcp.reassembly_memuse", *handoff)
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

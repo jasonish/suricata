@@ -249,7 +249,8 @@ impl crate::stream::frame::Capture {
         let pending = if switched && (flow.bypassed ||
                 !(matches!(protocol, "ssh" | "http" | "ftp") || protocol == "imap" && flow.imap_tls)) {
             &[][..]
-        } else { stream.pending() };
+        } else if protocol == "smb" { stream.frame_pending(flow, dir) }
+        else { stream.pending() };
         let length = self.length + pending.len() as u64;
         if length == 0 { return None }
         let ack = stream.base_seq().zip(flow.progress[1 - dir].last_ack()).map_or(self.length,
@@ -268,7 +269,15 @@ impl crate::stream::frame::Capture {
             self.preview_left = self.preview_left.max(usable.saturating_sub(WINDOW).min(ack));
         }
         let inspect = usable > offset && (finished || partial || self.inline || available - offset >= WINDOW);
-        let log = self.log && (finished || matches!(end, Some(End::LastPartial)) ||
+        // A closing ACK can expose retained SMB data without
+        // completing the stream after a lost tail. Only log a preview
+        // once it has reached the ordinary inspection window.
+        let truncated = finished && protocol == "smb" && flow.progress[dir].missing_data_at_eof() &&
+            (!pending.is_empty() || flow.session.segments.as_ref().is_some_and(|window|
+                window.reported_edge(dir, None).zip(flow.progress[dir].stored_end)
+                    .is_some_and(|(edge, stored)| edge.wrapping_sub(stored) as i32 > 0)));
+        let last = dir == 1 && matches!(end, Some(End::Timeout));
+        let log = self.log && (finished && (!truncated || last) || matches!(end, Some(End::LastPartial)) ||
                 !partial && usable >= WINDOW);
         if !inspect && !log {
             self.slide(ack);
@@ -353,7 +362,7 @@ impl crate::stream::frame::Capture {
                     bytes.extend_from_slice(&pending[start..end]);
                 }
             }
-            let complete = finished && !switched && !invalid;
+            let complete = finished && !switched && !invalid && !truncated;
             if complete && (pruned || visible < length) && bytes.len() < PREVIEW {
                 let missing = if bytes.is_empty() { length } else { length - visible };
                 bytes.extend_from_slice(format!("[{missing} bytes missing]").as_bytes());

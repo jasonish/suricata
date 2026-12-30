@@ -232,11 +232,16 @@ impl Budget {
 
     pub fn stream(&self) -> Stream {
         Stream {
-            window: self.2, depth: self.1, limit: self.2, reached: false, tail_only: false, inline_view: false, budget: Rc::clone(&self.0), next: None, bytes: Default::default(), queued: Default::default(), max_regions: 1,
+            window: self.2, depth: self.1, limit: self.2, reached: false, tail_only: false, source: None, budget: Rc::clone(&self.0), next: None, bytes: Default::default(), queued: Default::default(), max_regions: 1,
             segments: None, capture: None, retained: 0, consumed: 0, stopped: false, policies: self.3.clone(), policy: Default::default(),
         }
     }
 }
+
+// An application cursor can point into either TCP reader. Track
+// the owner explicitly even when both are present on the same flow.
+#[derive(Clone, Copy, PartialEq)]
+enum Source { Inline, History }
 
 pub struct Stream {
     policies: Option<Policies>,
@@ -246,9 +251,7 @@ pub struct Stream {
     depth: usize,
     reached: bool,
     tail_only: bool,
-    // The inline window owns the payload. This stream holds only the
-    // application cursor until the parser finishes.
-    inline_view: bool,
+    source: Option<Source>,
     budget: Rc<Retained>,
     next: Option<u32>,
     bytes: storage::Dense,
@@ -401,7 +404,7 @@ impl Stream {
     }
 
     pub(crate) fn stop(&mut self) {
-        self.inline_view = false;
+        self.source = None;
         self.stopped = true;
         self.segments = None;
         self.bytes = storage::Dense::default();
@@ -469,7 +472,7 @@ impl Stream {
     }
 
     fn advance_tail(&mut self, seq: u32, data: &[u8]) {
-        self.inline_view = false;
+        self.source = None;
         self.tail_only = true;
         if self.capture.is_none() && self.next == Some(seq) && self.bytes.is_empty() &&
                 self.queued.is_empty() && !self.stopped && !self.reached {
@@ -494,11 +497,11 @@ impl Stream {
         if source.queued.is_empty() || source.stopped || source.reached || self.stopped ||
                 self.reached || self.capture.is_some() || self.depth != source.depth ||
                 !self.bytes.is_empty() || !self.queued.is_empty() { return false }
-        if self.inline_view { return true }
+        if self.source.is_some() { return self.source == Some(Source::Inline) }
         if self.next != source.next || self.consumed != source.consumed + source.bytes.len() as u64 {
             return false
         }
-        self.inline_view = true;
+        self.source = Some(Source::Inline);
         true
     }
 
@@ -511,7 +514,7 @@ impl Stream {
     // window and advance the parser to its start without copying it.
     pub(crate) fn resume_delivery(&mut self, raw: Option<&mut Inspection>, dir: usize,
                                  edge: u32, discard_prefix: bool) -> Option<usize> {
-        if !self.inline_view {
+        if self.source.is_none() {
             return if discard_prefix { self.resume_line_gap(edge) }
                 else { self.resume_gap(edge).or_else(|| self.partial_gap(edge)) }
         }
@@ -558,18 +561,20 @@ impl Stream {
                                ack: Option<u32>, consume: impl FnOnce(&[u8]) -> usize) {
         let source = self.inline_source(raw, dir);
         self.feed_from(source, ack.filter(|_| source.is_none()), consume);
-        if let Some(source) = source.filter(|_| self.inline_view &&
+        if let Some(source) = source.filter(|_| self.source.is_some() &&
                 self.pending_len(raw, dir) != 0) {
-            self.own_inline(source);
+            self.materialize(source);
         }
     }
 
     // Inline normalization runs before the application. It already
     // owns these bytes and any out-of-order segments. Join only at an
     // empty, aligned cursor so a protocol change cannot skip a prefix.
-    fn use_inline(&mut self, raw: &Stream, packet: &Packet) -> bool {
-        if self.inline_view { return true }
-        if self.stopped || raw.stopped || raw.reached || self.reached || self.capture.is_some() ||
+    fn borrow_from(&mut self, source: Source, raw: &Stream, packet: &Packet) -> bool {
+        if let Some(owner) = self.source { return source == owner }
+        let separate = self.capture.as_ref().is_some_and(|c|
+            c.protocol != "smb" || !c.inline || c.inspect);
+        if self.stopped || raw.stopped || raw.reached || self.reached || separate ||
                 !self.bytes.is_empty() || !self.queued.is_empty() || packet.payload.is_empty() ||
                 packet.header[13] & 6 != 0 { return false }
         let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
@@ -579,24 +584,48 @@ impl Stream {
                 raw.bytes.get(offset as usize..).is_none_or(|s| !s.starts_with(packet.payload)) {
             return false
         }
-        self.inline_view = true;
+        self.source = Some(source);
         self.next = Some(seq);
         true
+    }
+
+    // Passive frame inspection may borrow a contiguous view of the
+    // bytes already stored for alert payloads. Materialize the suffix
+    // before resuming independent reassembly across a gap.
+    pub(crate) fn accept_logged(&mut self, history: &History, dir: usize, packet: &Packet) {
+        let src = &history.sides[dir];
+        let end = src.consumed + src.bytes.len() as u64;
+        if src.contiguous() && src.consumed <= self.consumed &&
+                end.saturating_sub(self.consumed) <= self.window as u64 &&
+                (self.depth == 0 || src.depth != 0 && src.depth <= self.depth) &&
+                self.borrow_from(Source::History, src, packet) { return }
+        self.own_logged(history, dir);
+        self.accept(packet);
+    }
+
+    pub(crate) fn own_logged(&mut self, history: &History, dir: usize) {
+        if self.reads_history() { self.materialize(&history.sides[dir]); }
+    }
+
+    pub(crate) fn reads_history(&self) -> bool { self.source == Some(Source::History) }
+
+    pub(crate) fn logged_source<'a>(&self, history: &'a History, dir: usize) -> Option<&'a Stream> {
+        self.reads_history().then_some(&history.sides[dir])
     }
 
     pub(crate) fn accept_inline(&mut self, raw: Option<&Inspection>, dir: usize,
                                 packet: &Packet, share: bool) {
         if let Some(raw) = raw.map(|r| r.side(dir)) {
-            if share && self.use_inline(raw, packet) { return }
+            if share && self.borrow_from(Source::Inline, raw, packet) { return }
             // Raw inspection can stop on one side's first encrypted
             // record while the peer still has an incomplete message.
-            if self.inline_view { self.own_inline(raw); }
+            if self.source == Some(Source::Inline) { self.materialize(raw); }
         }
         self.accept(packet);
     }
 
-    fn own_inline(&mut self, raw: &Stream) {
-        self.inline_view = false;
+    fn materialize(&mut self, raw: &Stream) {
+        self.source = None;
         let offset = self.consumed.saturating_sub(raw.consumed) as usize;
         if let Some(data) = raw.bytes.get(offset..).filter(|s| !s.is_empty()) {
             self.push(self.next.unwrap(), data);
@@ -605,10 +634,10 @@ impl Stream {
     }
 
     pub(crate) fn inline_source<'a>(&self, raw: Option<&'a Inspection>, dir: usize) -> Option<&'a Stream> {
-        raw.filter(|_| self.inline_view).map(|r| r.side(dir))
+        raw.filter(|_| self.source == Some(Source::Inline)).map(|r| r.side(dir))
     }
 
-    pub(crate) fn incomplete(&self) -> bool { self.inline_view || !self.bytes.is_empty() }
+    pub(crate) fn incomplete(&self) -> bool { self.source.is_some() || !self.bytes.is_empty() }
 
     pub(crate) fn contiguous(&self) -> bool {
         self.queued.is_empty() && !self.reached && !self.stopped
@@ -616,8 +645,24 @@ impl Stream {
 
     pub(crate) fn pending_data<'a>(&'a self, raw: Option<&'a Inspection>, dir: usize) -> &'a [u8] {
         let Some(source) = self.inline_source(raw, dir) else { return self.pending() };
+        self.remaining(source)
+    }
+
+    fn remaining<'a>(&self, source: &'a Stream) -> &'a [u8] {
         let offset = self.consumed.saturating_sub(source.consumed) as usize;
         source.bytes.get(offset..).unwrap_or_default()
+    }
+
+    pub(crate) fn frame_pending<'a>(&'a self, flow: &'a Flow, dir: usize) -> &'a [u8] {
+        self.frame_data(flow.raw.as_deref(), flow.payloads.as_deref(), dir)
+    }
+
+    pub(crate) fn frame_data<'a>(&'a self, raw: Option<&'a Inspection>,
+                                history: Option<&'a History>, dir: usize) -> &'a [u8] {
+        if let Some(src) = history.and_then(|h| self.logged_source(h, dir)) {
+            return self.remaining(src)
+        }
+        self.pending_data(raw, dir)
     }
 
     pub(crate) fn pending_len(&self, raw: Option<&Inspection>, dir: usize) -> usize {
@@ -627,14 +672,18 @@ impl Stream {
     pub(crate) fn feed_from(&mut self, raw: Option<&Stream>, ack: Option<u32>,
                             consume: impl FnOnce(&[u8]) -> usize) {
         let Some(raw) = raw else { return self.feed(ack, consume) };
-        debug_assert!(self.inline_view && ack.is_none());
+        debug_assert!(self.source.is_some());
         if raw.stopped { self.stop(); return }
         let offset = self.consumed.saturating_sub(raw.consumed) as usize;
-        if let Some(data) = raw.bytes.get(offset..).filter(|s| !s.is_empty()) {
+        let available = raw.available(ack);
+        if let Some(data) = raw.bytes.get(offset..available).filter(|s| !s.is_empty()) {
             let used = consume(data).min(data.len());
+            if let Some(frame) = &mut self.capture {
+                frame.append_borrowed(self.consumed, &data[..used]);
+            }
             self.consumed += used as u64;
             self.next = self.next.map(|n| n.wrapping_add(used as u32));
-            self.inline_view = used < data.len() || !raw.queued.is_empty();
+            if offset + used == raw.bytes.len() && raw.queued.is_empty() { self.source = None; }
         }
     }
 
@@ -936,7 +985,7 @@ impl Flow {
         let share = self.borrow_inline(replay, dir);
         let stream = self.streams[dir].get_or_insert_with(|| Box::new(replay.budget.stream()));
         stream.accept_delivery(self.raw.as_deref(), dir, packet, share);
-        self.session.borrowed_probe |= stream.inline_view;
+        self.session.borrowed_probe |= stream.source.is_some();
     }
 
     // A parser can inspect either stream before accepting the packet
@@ -946,7 +995,7 @@ impl Flow {
             for (dir, stream) in self.streams.iter_mut().enumerate() {
                 let Some(stream) = stream else { continue };
                 if let Some(source) = stream.inline_source(self.raw.as_deref(), dir) {
-                    stream.own_inline(source);
+                    stream.materialize(source);
                 }
             }
         }
@@ -1119,6 +1168,7 @@ struct Window {
     inline_end: Option<usize>,
     raw_progress: usize,
     shared: usize,
+    history_view: bool,
 }
 
 impl Window {
@@ -1134,7 +1184,7 @@ impl Window {
     // normalize retransmissions. An incomplete application message can
     // hold the same bytes. Keep just one copy of the acknowledged prefix.
     fn app_offset(&self, app: &Stream) -> Option<usize> {
-        if app.inline_view || app.stopped || self.stream.stopped { return None }
+        if app.source.is_some() || app.stopped || self.stream.stopped { return None }
         let offset = self.stream.base_seq()?.wrapping_sub(app.base_seq()?);
         (app.consumed + u64::from(offset) == self.stream.consumed).then_some(offset as usize)
     }
@@ -1347,6 +1397,10 @@ impl Inspection {
         !self.inline && (side.stream.bytes.len() > side.scanned || !side.stream.queued.is_empty())
     }
 
+    pub(crate) fn history_view(&self, dir: usize) -> bool {
+        self.sides[dir].history_view
+    }
+
     pub fn normalize(&self, flow: &Flow, dir: usize, packet: &Packet) -> Option<Vec<u8>> {
         if !self.inline || packet.proto != crate::decode::Protocol::Tcp ||
             packet.payload.is_empty() || packet.header[13] & 0x06 != 0 { return None }
@@ -1355,15 +1409,17 @@ impl Inspection {
         // both the peer and the application have advanced past its head.
         // Do not rewrite a retransmission from those pruned bytes.
         let side = &self.sides[dir];
+        let source = if side.history_view { &flow.payloads.as_ref()?.sides[dir] } else { &side.stream };
         let app = flow.streams[dir].as_ref().map_or(0, |s|
-            s.consumed.saturating_sub(side.stream.consumed) as usize);
-        let acked = flow.progress[1-dir].last_ack().map_or(0, |ack| side.stream.available(Some(ack)));
-        let pruned = side.raw_progress.saturating_sub(side.base)
-            .saturating_sub(side.chunk).min(acked).min(app);
+            s.consumed.saturating_sub(source.consumed) as usize);
+        let acked = flow.progress[1-dir].last_ack().map_or(0, |ack| source.available(Some(ack)));
+        let pruned = if side.history_view { acked.min(app) } else {
+            side.raw_progress.saturating_sub(side.base).saturating_sub(side.chunk).min(acked).min(app)
+        };
         let prefix = if side.shared != 0 && pruned == 0 {
             flow.streams[dir].as_ref().and_then(|s| side.prefix(s)).unwrap_or_default()
         } else { &[] };
-        let rewrite = |start, bytes: &[u8]| side.stream.normalize(start, bytes, pruned, prefix);
+        let rewrite = |start, bytes: &[u8]| source.normalize(start, bytes, pruned, prefix);
         if let Some(urgent) = &flow.urgent {
             urgent.normalize(dir, seq, packet.payload, rewrite)
         } else {
@@ -1425,7 +1481,7 @@ impl Inspection {
 
     fn new(budget: &Budget, inline: bool, chunk: [usize; 2]) -> Self {
         Self {
-            sides: std::array::from_fn(|dir| Window { chunk: chunk[dir], urgent_cursor: 0, stream: budget.stream(), ack: None, base: 0, scanned: 0, logged: 0, inline_end: None, raw_progress: 0, shared: 0 }),
+            sides: std::array::from_fn(|dir| Window { chunk: chunk[dir], urgent_cursor: 0, stream: budget.stream(), ack: None, base: 0, scanned: 0, logged: 0, inline_end: None, raw_progress: 0, shared: 0, history_view: false }),
             inline,
             syn: [None; 2],
             triggered: [false; 2],
@@ -1497,7 +1553,7 @@ impl Inspection {
         }
         // A peer may ACK an incomplete record. Keep its bytes until
         // the parser has consumed them, independent of the raw chunk.
-        if let Some(app) = flow.streams[dir].as_ref().filter(|s| s.inline_view) {
+        if let Some(app) = flow.streams[dir].as_ref().filter(|s| s.source == Some(Source::Inline)) {
             discard = discard.min(app.consumed.saturating_sub(side.stream.consumed) as usize);
         }
         if output.streaming(false) {
@@ -1659,6 +1715,7 @@ pub(crate) fn payload_progress(flow: &mut Flow, reverse: bool, log_frames: bool)
     let partial = flow.smb.as_ref().map_or(0, |s| s.file_progress(dir, stream.consumed));
     let base = stream.capture.as_ref().map(|c| c.base).or_else(|| log_frames.then_some(0))
         .or_else(|| flow.http2.as_ref().and_then(|s| s.oldest_frame(dir)))
+        .or_else(|| flow.imap.as_ref().and_then(|s| s.oldest_frame(dir)))
         .or_else(|| flow.smb.as_ref().and_then(|s| s.oldest_frame(dir)));
     history.frame_progress(dir, stream.consumed + u64::from(partial), base);
 }
@@ -1736,11 +1793,23 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
             side.share_prefix(app, ack);
         }
     }
+    // Once an idle normalization window and the payload logger
+    // agree on their next byte, one stream can service both readers.
+    if replay.inline && flow.session.disable_raw && !replay.check_overlap &&
+            !flow.session.asynchronous && !output.streaming(false) &&
+            flow.smb.as_ref().is_some_and(|s| s.tracks_frames()) && !side.history_view && side.shared == 0 &&
+            flow.streams[dir].as_ref().is_some_and(|app| app.source.is_none()) &&
+            side.stream.contiguous() && side.stream.bytes.is_empty() && !packet.payload.is_empty() &&
+            flags & 6 == 0 && side.stream.next == Some(u32::from_be_bytes(packet.header[4..8].try_into().unwrap())) &&
+            flow.payloads.as_ref().is_some_and(|h| h.sides[dir].contiguous() &&
+                h.sides[dir].next == side.stream.next.map(|seq| seq.wrapping_add(packet.payload.len() as u32))) {
+        side.history_view = true;
+    }
     let reached = side.stream.at_depth();
     let queued = side.stream.queued.len();
     let replay_segment = replay.inline && side.stream.retransmission(packet);
     if flags & 4 == 0 {
-        side.stream.accept(packet);
+        if !side.history_view { side.stream.accept(packet); }
     } else if flow.tcp_state == "closed" {
         // An accepted reset releases the preceding bytes. The payload
         // of the reset itself belongs only to packet inspection.
@@ -2061,6 +2130,59 @@ mod tests {
             drop(flow);
             assert_eq!(budget.0.get(), 0);
         }
+    }
+
+    #[test]
+    fn payload_reader_delivers_only_newly_acknowledged_bytes() {
+        let packets = crate::legacy::tcp_exchange(445, &[(false, b"abcde"), (false, b"fg")]);
+        let first = Packet::decode(101, &packets[3], false).unwrap();
+        let next = Packet::decode(101, &packets[5], false).unwrap();
+        let budget = Budget::new(0, 7);
+        let mut log = History::new(&budget, 4096);
+        let mut app = budget.stream();
+        log.accept(&first, 0, None, 0);
+        app.accept_logged(&log, 0, &first);
+        app.feed_from(app.logged_source(&log, 0), Some(103), |data| {
+            assert_eq!(data, b"ab");
+            data.len()
+        });
+        assert!(app.incomplete());
+        assert_eq!(app.frame_data(None, Some(&log), 0), b"cde");
+        log.accept(&next, 0, None, 0);
+        app.accept_logged(&log, 0, &next);
+        app.feed_from(app.logged_source(&log, 0), Some(108), |data| {
+            assert_eq!(data, b"cdefg");
+            data.len()
+        });
+        assert_eq!(app.consumed, 7);
+        assert!(!app.incomplete());
+        assert_eq!(budget.0.get(), 7);
+        assert!(budget.take_failure().is_none());
+    }
+
+    #[test]
+    fn payload_reader_keeps_unread_bytes_when_the_next_segment_has_a_gap() {
+        let packets = crate::legacy::tcp_exchange(445, &[(false, b"abcd"), (false, b"ef"), (false, b"gh")]);
+        let first = Packet::decode(101, &packets[3], false).unwrap();
+        let later = Packet::decode(101, &packets[7], false).unwrap();
+        let budget = Budget::new(0, 1024);
+        let mut log = History::new(&budget, 4096);
+        let mut app = budget.stream();
+        log.accept(&first, 0, None, 0);
+        app.accept_logged(&log, 0, &first);
+        app.feed_from(app.logged_source(&log, 0), Some(103), <[u8]>::len);
+        assert!(app.reads_history());
+        log.accept(&later, 0, None, 0);
+        app.accept_logged(&log, 0, &later);
+        assert!(!app.reads_history());
+        drop(log);
+        assert_eq!(app.pending(), b"cd");
+        app.feed(Some(109), <[u8]>::len);
+        assert_eq!(app.resume_gap(109), Some(2));
+        assert_eq!(app.pending(), b"gh");
+        assert_eq!(app.consumed, 6);
+        drop(app);
+        assert_eq!(budget.usage().0, 0);
     }
 
     #[test]

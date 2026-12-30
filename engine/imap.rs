@@ -264,6 +264,12 @@ pub struct Inspection<'a> {
 }
 
 impl ImapState {
+    // A gap can interrupt an open PDU without ever closing its frame.
+    // Keep the parser's oldest unfinished frame visible to reassembly.
+    pub(crate) fn oldest_frame(&self, dir: usize) -> Option<u64> {
+        self.state_data.pdus[dir].queue.iter().find(|p| !p.complete).map(|p| p.offset)
+    }
+
     // Publish the transition when the delivery reaches inspection.
     pub(crate) fn compressed(&self) -> bool {
         self.compressed && self.state_data.parsed.is_none()

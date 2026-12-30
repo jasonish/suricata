@@ -9052,3 +9052,30 @@ distinct even when a protocol combines several events internally.
   and HTTP gap and event SV cases passed. Cargo ran 5,324 tests and
   Clippy passed with warnings denied. See target/segC3871-*.log and
   target/sv3871-*.log.
+
+### SMB and IMAP frame retention across gaps · 2026-12-29
+
+- The four stock captures in the new 288 profiles exercise passive
+  and inline delivery, alert payloads, frame logging and twelve TCP
+  memory limits including the default. Generate the C additions in
+  three runs per case. Check the order of exception policy targets,
+  the retained frame and alert fields, parser counters and TCP pool
+  use. The additional eight limits include the number of flows sent
+  to workers at shutdown.
+- On smb2-07-frames at 6 and 8 KiB, a 72-byte reply was still in
+  payload history on close. Looking only in the parser queue let the
+  recycler release a segment directly. Including the unread reply
+  restored the final worker delivery and 168-byte pool total. The
+  debug and optimized builds both matched all 1,061 saved C outcomes
+  (target/rg23check3892.log and target/rgstage3892.log).
+- For standalone file transfers, retain the declared frame coordinates,
+  a bounded preview and the last 2,500 bytes for overlapping inspection.
+  Mark missing ranges separately from their printable previews. Do not
+  match across a hole. Keep the right edge of an inserted descriptor
+  when its buffer growth fails. A refused descriptor has no such edge.
+- Passed 5,329 Cargo tests including 4,535 engine tests, Clippy with
+  warnings denied and 160 focused SV cases. The IMAP and SMB paired
+  frame checks passed, including 1,372 SMB replays and 2,097,870
+  records. Matched 201 segment pool checks and 2,550 TCP application
+  window pairs with 1,314,784 records. These comparisons use existing
+  offline captures and do not establish live performance.

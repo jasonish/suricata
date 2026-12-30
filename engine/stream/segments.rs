@@ -569,7 +569,10 @@ impl Window {
 
         if let Err(failure) = side.reserve(span, &self.budget, limit)
                 .and_then(|_| side.track_blocks(span, &self.budget, limit)) {
-            if failure == Failure::Regions {
+            // The descriptor entered the sequence tree before the
+            // buffer insertion. Its right edge survives that failure,
+            // unlike an allocation refused by the segment pool.
+            if matches!(failure, Failure::Regions | Failure::Buffer) {
                 let edge = seq.wrapping_add(len as u32);
                 let extra = side.extra.get_or_insert_with(Default::default);
                 if extra.refused_end.is_none_or(|old| edge.wrapping_sub(old) as i32 > 0) {
@@ -753,13 +756,17 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
                 else if let Some(tls) = &flow.tls { tls.sides[dir].partial_progress }
                 else if let Some(ssh) = &flow.ssh { ssh.sides[dir].partial_progress }
                 else { 0 };
-            let progress = parsed.min(stream.pending_len(flow.raw.as_deref(), dir));
+            let progress = parsed.min(stream.frame_pending(flow, dir).len());
             let mut cursor = base.wrapping_add(progress as u32);
             // An open stream frame pins the last 2500 bytes of parser
             // progress even after its prefix was logged. Retransmits
             // inside that window still overlap retained descriptors.
             let frame = stream.capture.as_ref().filter(|c| c.length != 0).map(|c| c.base)
                 .or_else(|| flow.http2.as_ref().and_then(|s| s.oldest_frame(dir)))
+                .or_else(|| flow.imap.as_ref().filter(|_| flow.tcp_state != "closed")
+                    .and_then(|s| s.oldest_frame(dir)))
+                .or_else(|| flow.smb.as_ref().filter(|_| flow.tcp_state != "closed")
+                    .and_then(|s| s.oldest_frame(dir)))
                 .or_else(|| flow.smtp.as_ref().filter(|_| flow.tcp_state != "closed")
                     .and_then(|s| s.oldest_frame(dir)))
                 .or_else(|| flow.tls.as_ref().and_then(|s| s.oldest_frame(dir)));
