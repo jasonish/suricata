@@ -228,6 +228,24 @@ def ssh_delivery_cases(root, tests):
                             yield f"{prefix}-{log}-{m}-{ips}", args, *COUNTERS
 
 
+def connect_reset_cases(root, tests):
+    """Mixed CONNECT and direct TLS flows share the worker segment cache."""
+    from paired_profiles import configuration
+
+    shutil.copyfile(capture_path((tests / "bug-2482-01").resolve()), root / "test.pcap")
+    for trace in (False, True):
+        (root / "test.yaml").write_text(configuration(validate=True, frames=True, trace=trace))
+        for group, signatures in enumerate((None, DETECTION, STREAM)):
+            (root / "test.rules").write_text(signatures or "")
+            for inline in (False, True):
+                args = ["--no-random", "--init-errors-fatal"]
+                if signatures is None:
+                    args.append("--disable-detection")
+                if inline:
+                    args.append("--simulate-ips")
+                yield f"connect-reset-{int(trace)}-{group}-{int(inline)}", args, *COUNTERS, "tcp.segment_from_cache"
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="encryption-modes.", dir="target")).resolve()
     print(root, flush=True)

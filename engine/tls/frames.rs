@@ -86,9 +86,16 @@ impl Frames {
     // on the sender's next packet. A flow drop clears both current
     // update flags but leaves that request. Until delivery the frames
     // still pin their previous left edge in the TCP buffer.
-    pub(super) fn passive_update(&mut self, peer: bool, dropped: bool) -> bool {
+    pub(super) fn passive_update(&mut self, flow: &Flow, dir: usize, peer: bool) -> bool {
         let queued = std::mem::replace(&mut self.next_update, peer);
-        self.held = dropped && !queued && !self.closed;
+        self.held = flow.passive_drop && !queued && !self.closed;
+        // The worker prunes frames after a reset only on an actual
+        // application update. A rejected packet can reach the logger
+        // without releasing any of the closed side's TCP descriptors.
+        if !self.held && (queued || self.updated) && flow.session.previous == Some("closed") &&
+                flow.session.received_reset(dir) {
+            self.unpinned = true;
+        }
         !self.held
     }
 
@@ -241,11 +248,9 @@ impl Frames {
         let peer_reset = !self.inline && !retired && number.is_some() &&
             flow.session.previous == Some("closed") && flow.session.received_reset(dir);
         if peer_reset {
-            // The worker retires the closed direction after logging.
             // A FIN can still leave a partial record for EOF. On a
             // passive drop the queued update releases complete frames
             // now, even if there are bytes outstanding beyond them.
-            self.unpinned = true;
             let tail = !flow.passive_drop && flow.streams[dir].as_ref().is_some_and(|s| !s.pending().is_empty());
             if flow.flags[dir] & 1 != 0 && !self.inspect_stream && (!self.updated || tail) {
                 return Ok(())

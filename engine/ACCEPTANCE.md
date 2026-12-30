@@ -9963,3 +9963,16 @@ modes. The 378 new comparisons had 153 fixes and no regressions in
 target/rg23stage4070.log, with 7,613 cases total. Root tests and strict
 Clippy passed. The earlier b90d050d3d CONNECT counter discrepancy also
 reproduced on this binary and is tracked separately.
+
+### TLS frame retirement after a peer reset · 2026-12-30
+
+The CONNECT-frames profile on bug-2482-01 used 861 segments from the
+pool and 4,300 from the cache in the C build. Rust at d2c26a3618 used
+852 and 4,309. A reset could release the closed side before the worker
+had a pending update. Limit release to the same update path as frame
+delivery. The shared configuration in paired_profiles.py supplies the
+same trace and frame settings for twelve frozen checks with detection
+disabled, protocol detection rules and stream content. Each has three
+identical C observations. All six passive changes restored both counts.
+The six inline controls and the 7,613 existing cases stayed matched.
+See target/rg23stage4072.log.

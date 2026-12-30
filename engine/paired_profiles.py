@@ -16,9 +16,7 @@ STREAM = 'alert tcp any any -> any any (content:"test marker"; sid:1;)\n'
 SIZE = 'alert tcp any any -> any any (dsize:>0; sid:2;)\n'
 
 
-def batch(programs, root, cases, *, validate=False, frames=False, http=False, trace=False, timeout=86400):
-    root.mkdir()
-    config = root / "config.yaml"
+def configuration(*, validate=False, frames=False, http=False, trace=False, timeout=86400):
     settings = CONFIG.replace("ssh, tls]", "ssh, tls, frame]") if frames else CONFIG
     if http:
         settings = settings.replace("ssh, tls", "http, tls")
@@ -35,6 +33,13 @@ def batch(programs, root, cases, *, validate=False, frames=False, http=False, tr
         settings += "\nflow-timeouts:\n"
         for proto in ("tcp", "udp", "icmp", "default"):
             settings += f"  {proto}: {{new: {timeout}, established: {timeout}, closed: {timeout}}}\n"
+    return settings
+
+
+def batch(programs, root, cases, *, validate=False, frames=False, http=False, trace=False, timeout=86400):
+    root.mkdir()
+    config = root / "config.yaml"
+    settings = configuration(validate=validate, frames=frames, http=http, trace=trace, timeout=timeout)
     config.write_text(settings)
 
     def pair(item):

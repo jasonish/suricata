@@ -1458,6 +1458,7 @@ alert udp any any -> any any (content:"add"; hostbits:isset,both; xbits:set,more
     yield from check_encryption_modes.repeat_cases(root, tests)
     yield from check_encryption_modes.close_cases(root, tests)
     yield from check_encryption_modes.ssh_delivery_cases(root, tests)
+    yield from check_encryption_modes.connect_reset_cases(root, tests)
 
     # The TLS transaction event is shared across directions. A literal
     # can match before the event, while a later byte test needs a raw

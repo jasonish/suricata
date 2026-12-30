@@ -1311,7 +1311,7 @@ impl State {
             rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         let Some(frames) = &mut self.frames else { return Ok(()) };
         if !self.inline && number.is_some() &&
-                !frames[dir].passive_update(self.hooks.parsed_side() == Some(1 - dir), flow.passive_drop) {
+                !frames[dir].passive_update(flow, dir, self.hooks.parsed_side() == Some(1 - dir)) {
             return Ok(())
         }
         // An inline drop ends frame delivery with the wire verdict.

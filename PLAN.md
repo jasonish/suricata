@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · TLS frame retirement after a peer reset
+
+- Keep the frame window pinned until the worker has a parser update
+  or a queued passive delivery. This restores nine TCP pool allocations
+  in the proxy replay that changed in b90d050d3d.
+- All 7,625 fixed cases passed. The six passive profiles improved over
+  d2c26a3618 and their six inline controls stayed equal.
+
 ### 2026-12-30 · SSH delivery on protocol change and worker shutdown
 
 - Complete each NEWKEYS delivery before starting the next direction.
