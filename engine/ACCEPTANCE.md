@@ -10218,3 +10218,25 @@ The optimized checkpoint passed 5,347 unit tests and strict Clippy.
 `target/rg23stage4141.log` records 9,445 matches retained, 178 gained
 and none lost against the earlier SSH checkpoint. The 180 additions
 leave every older expectation in place.
+
+### Parser configuration and transport header inference · 2026-12-30
+
+C `1699232e2e`, SV `4419875ec`, x86-64 Linux. The parser configuration
+matrix includes detection-only and disabled combinations. Static analysis
+agreed on the 48,052 accepted declarations and their full ordered reports,
+with the creation dates parsed independently. The generic matrix accepted
+3,124 of 7,065 declarations. It includes independently enabled TLS and QUIC
+buffers and a header with no explicit application protocol. See
+`target/fmatrix4145-both-buffer_registration.log` and
+`target/gen4150-generic_buffers.log`.
+
+The same rule with an incompatible transport header can match a positive
+application literal when the local group runs a shared search of that
+buffer. An isolated rule, a different list or a per-group search does
+not produce that alert. The implementation indexes coverage per ruleset.
+The 274 paired replays at `a2f1607dd4` matched 15,076 ordered records
+including 10,138 alerts. Three C passes agreed on all additions.
+`target/rg23stage4150.log` compares the optimized binary with the fixed
+corpus and the previous optimized build at `4eef2842f1`. Of the 144
+gains, 92 had failed to load in the older version. No existing result
+changed. 5,349 unit tests and strict Clippy passed.

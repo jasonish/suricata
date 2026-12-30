@@ -250,6 +250,18 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · Parser configuration and transport header inference
+
+At `4eef2842f1` rule compilation uses registered parsers to select
+transforms and fast patterns. Header reachability through a carrier does
+not imply every keyword is enabled. All 52,528 declarations agreed in
+67 configurations. `117163f74f` adds generic application inference.
+`a2f1607dd4` shares eligible pattern searches by list, direction and
+server port. The 9,897 fixed comparisons retained 9,753 matches, gained
+144 and lost none. The 274 additions cover both generic headers and
+the effect of another group searching the same buffer. Numeric condition
+reports and empty DCE/RPC stubs still need separate checks.
+
 ### 2026-12-30 · Missing and optional application fields
 
 Checkpoint `9bcf9b6107` extends `absent` and `absent:or_else` to
