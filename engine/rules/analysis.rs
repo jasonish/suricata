@@ -227,6 +227,7 @@ fn uri_depth(rule: &Rule, field: crate::http::Buffer) -> Option<u64> {
 
 pub(super) fn describe(field: crate::http::Buffer) -> (&'static str, usize) {
     use crate::http::Buffer::*;
+    if let Some(name) = field.frame_name() { return (name, 0) }
     match field {
         Method => ("http_method", 1),
         Line => ("http_request_line", 1),
@@ -780,7 +781,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                 entries.push(patterns::Entry::new(c, &info, mpm));
             }
             matches.push(json!({"name":"content","content":info}));
-            if mpm && !rule.dns_frame {
+            if mpm && !rule.dns_frame && !rule.http_frame() {
                 info["buffer"] = Value::String(match c.buffer {
                     _ if c.file_buffer().is_some() => buffers::name(rule, c.buffer),
                     field if field.transaction_progress().is_some() => buffers::name(rule, field),
@@ -858,13 +859,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
             let mpm = selected.is_some_and(|c| matches!(c.buffer, Buffer::Http(f) if f == field) &&
                 &c.transforms == transforms);
             let ops: Vec<_> = transforms.names().map(|name| json!({"name":name})).collect();
-            let frame = match field {
-                crate::http::Buffer::Message(false) => Some("http1.request"),
-                crate::http::Buffer::Message(true) => Some("http1.response"),
-                crate::http::Buffer::Stream => Some("http1.stream"),
-                _ => None,
-            };
-            if let Some(name) = frame {
+            if let Some(name) = field.frame_name() {
                 let mut engine = json!({"name":name, "is_mpm":mpm, "matches":checks});
                 if !ops.is_empty() { engine["transforms"] = json!(ops); }
                 for reverse in [false, true] {

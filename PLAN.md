@@ -250,6 +250,20 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · HTTP frame lifetime and pass ordering
+
+- v3967 checks 2,956 fixed cases. Compared with v3960, 2,753 stayed
+  equal and 203 newly covered outcomes now match. All 2,451 original
+  expectations are unchanged. Cargo passed 5,335 tests and Clippy,
+  the CLI and inventory passed. The 11 focused groups passed 775 SV tests.
+- Preserve the inspection cursors and the logger dependency at a passive
+  drop, the uninspected raw edge on a pass and retained HTTP frames across
+  a TCP gap. Count only the first accepted pass and suppression decisions
+  reached before it. Check full report output for HTTP frame buffers.
+- Additional HTTP gap runs with simultaneous raw and frame rules show
+  differences in repeated alerts, packet timing and frame previews.
+  Keep those separate from the fixed urgent-data matrix.
+
 ### 2026-12-30 · Paired HTTP fast patterns and split bodies
 
 - Gate a forced raw fast pattern on the new chunk. Retry paired response

@@ -1,0 +1,88 @@
+"""HTTP frame, stream and transaction order at pass, drop and shutdown."""
+from itertools import product
+import shlex
+import shutil
+
+import yaml
+
+from check_transaction_logging import CONFIG
+
+
+COUNTERS = ("flow.wrk.flows_evicted_needs_work", "flow.wrk.flows_evicted_pkt_inject",
+            "tcp.urgent_oob_data", "tcp.reassembly_gap", "tcp.pseudo", "tcp.segment_from_pool",
+            "detect.alerts_suppressed", "detect.alert_queue_overflow")
+
+
+def passes(source):
+    # Vary each of the stream, URI and frame signatures independently.
+    # In particular an implicit pass consumes one slot without an event.
+    lines = source.splitlines()
+    assert len(lines) == 3 and all(line.startswith("drop tcp ") for line in lines)
+    for modes in product(("pass", "report", "alert", "silent", "omit"), repeat=3):
+        if modes.count("omit") > 1 or not {"pass", "report"}.intersection(modes):
+            continue
+        rules = []
+        for line, mode in zip(lines, modes):
+            if mode == "omit":
+                continue
+            action = "pass" if mode in ("pass", "report") else "alert"
+            option = {"report": "alert; ", "silent": "noalert; "}.get(mode, "")
+            rules.append(line.replace("drop tcp", action + " tcp").replace("sid:", option + "sid:"))
+        yield "-".join(modes), "\n".join(rules) + "\n"
+
+
+def cases(root, tests):
+    case = tests / "tcp-urgp-01-oob"
+    shutil.copyfile(case / "tcp-urgent1.pcap", root / "test.pcap")
+    actions = (case / "suricata.rules").read_text()
+    groups = {
+        "drop": actions, "alert": actions.replace("drop tcp", "alert tcp"), "empty": "",
+        "tcp": "alert tcp any any -> any any (flow:established; sid:11;)\n",
+        "http": "alert http any any -> any any (http.method; bsize:>0; sid:12;)\n",
+        "raw": 'alert tcp any any -> any any (content:"HTTP"; sid:13;)\n',
+        "pass": "pass tcp any any -> any 9090 (flow:established; sid:14;)\n",
+    }
+    for logging in (("http", "files"), ("http",), ("files",), ()):
+        types = ", ".join(("alert", "flow", *logging, "stats"))
+        (root / "test.yaml").write_text(
+            "%YAML 1.1\n---\noutputs:\n  - eve-log:\n      enabled: yes\n"
+            f"      filename: eve.json\n      types: [{types}]\n")
+        profiles = groups.copy()
+        if len(logging) == 2:
+            profiles.update(passes(actions))
+        for name, text in profiles.items():
+            (root / "test.rules").write_text(text)
+            for mode, ips in product(("oob", "inline"), ("ids", "ips")):
+                args = ["--no-random", "--init-errors-fatal", "-k", "none",
+                        "--set", f"stream.reassembly.urgent.policy={mode}"]
+                if ips == "ips":
+                    args.append("--simulate-ips")
+                yield f"urgent-{'-'.join(logging) or 'basic'}-{name}-{mode}-{ips}", args, *COUNTERS
+
+    # Use the unchanged rule sets and options, including the two default
+    # policy checks that refer back to the older captures.
+    for name in ("tcp-urgp-01-oob", "tcp-urgp-02-drop-ips", "tcp-urgp-03-inline",
+                 "tcp-urgp-04-2byte-XY", "tcp-urgp-06-oob-within-limit",
+                 "tcp-urgp-07-oob-exceed-limit", "tcp-urgp-08-oob-exceed-limit-gap",
+                 "tcp-urgp-09-oob-exceed-limit-inline", "tcp/issue-8978-urgent-default-policy",
+                 "tcp/issue-8978-urgent-default-oob-limit-ips"):
+        case = tests / name
+        cfg = yaml.safe_load((case / "test.yaml").read_text())
+        source = case / cfg["pcap"] if "pcap" in cfg else next(case.glob("*.pcap"))
+        rules = case / cfg.get("rules", "suricata.rules")
+        shutil.copyfile(source, root / "test.pcap")
+        (root / "test.yaml").write_text(CONFIG)
+        shutil.copyfile(rules, root / "test.rules")
+        args = ["--no-random", "--init-errors-fatal"]
+        for arg in cfg["args"]:
+            args.extend(shlex.split(arg))
+        yield f"tcp-end-{case.name}", args, *COUNTERS
+        if name == "tcp-urgp-07-oob-exceed-limit":
+            # Separate the lifetime of the retained request frame from
+            # that of the raw search window and its last acknowledgment.
+            lines = rules.read_text().splitlines()
+            assert len(lines) == 4
+            for mask in range(15):
+                (root / "test.rules").write_text("".join(
+                    line + "\n" for i, line in enumerate(lines) if mask & (1 << i)))
+                yield f"tcp-end-gap-{mask}", args, *COUNTERS

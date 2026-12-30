@@ -140,6 +140,14 @@ impl Rendered {
     }
 }
 
+// These decisions do not necessarily have an EVE record to rank in
+// the visible queue. Keep them on the same packet as its rate changes.
+enum Effect {
+    Rate(usize, Option<usize>, crate::rules::Action),
+    Suppressed(usize),
+    SilentPass(usize),
+}
+
 /// Frame and transaction inspection can finish in different orders.
 /// Merge their wire matches before logging. EOF has separate synthetic
 /// packets for the two directions. Rule side effects precede selection.
@@ -151,7 +159,7 @@ pub(crate) struct Alerts {
     pub(crate) overflow: u64,
     // Rate filters change the action on a match without modifying the
     // shared signature. Deferred HTTP records also need the transaction.
-    rates: Vec<(usize, Option<usize>, crate::rules::Action)>,
+    effects: Vec<Effect>,
 }
 
 impl Alerts {
@@ -162,25 +170,60 @@ impl Alerts {
         self.used = [0; 2];
         self.rendered = None;
         self.overflow = 0;
-        self.rates.clear();
+        self.effects.clear();
     }
 
     pub(crate) fn rate(&mut self, rank: usize, tx: Option<usize>, action: crate::rules::Action) {
-        self.rates.push((rank, tx, action));
+        self.effects.push(Effect::Rate(rank, tx, action));
+    }
+
+    fn rates(&self) -> impl DoubleEndedIterator<Item = (usize, Option<usize>, crate::rules::Action)> + '_ {
+        self.effects.iter().filter_map(|e| match *e {
+            Effect::Rate(i, tx, action) => Some((i, tx, action)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn suppressed(&mut self, rank: usize) {
+        if self.wire { self.effects.push(Effect::Suppressed(rank)); }
+    }
+
+    pub(crate) fn silent_pass(&mut self, rank: usize, counts: &mut crate::driver::Stats) {
+        counts.alerts += 1;
+        counts.silent_pass += 1;
+        if self.wire { self.effects.push(Effect::SilentPass(rank)); }
+    }
+
+    // A frame, stream or transaction can finish before an earlier pass.
+    // Only the first accepted pass consumes a slot. Later matches still
+    // publish their variables but never reach suppression accounting.
+    pub(crate) fn finish_pass(&self, rank: usize, counts: &mut crate::driver::Stats) {
+        let mut accepted = false;
+        for effect in &self.effects {
+            match *effect {
+                Effect::Suppressed(i) if i > rank => counts.suppressed -= 1,
+                Effect::SilentPass(i) if i == rank && !accepted => accepted = true,
+                Effect::SilentPass(_) => {
+                    counts.alerts -= 1;
+                    counts.silent_pass -= 1;
+                }
+                _ => {}
+            }
+        }
     }
 
     pub(crate) fn rate_action(&self, rank: usize, tx: Option<usize>) -> Option<crate::rules::Action> {
-        self.rates.iter().rev().find(|(i, id, _)| rank == *i && tx == *id).map(|v| v.2)
+        self.rates().rev().find(|(i, id, _)| rank == *i && tx == *id).map(|v| v.2)
     }
 
     pub(crate) fn rate_verdict(&self, ips: bool) -> Option<crate::rules::Action> {
         use crate::rules::Action;
-        self.rates.iter().map(|v| v.2).find(|action|
+        self.rates().map(|v| v.2).find(|action|
             *action == Action::Pass || ips && *action == Action::Drop)
     }
 
     pub(crate) fn rate_drop(&self, rank: usize) -> bool {
-        self.rates.iter().any(|&(i, _, action)| i == rank && action == crate::rules::Action::Drop)
+        self.rates().any(|(i, _, action)| i == rank && action == crate::rules::Action::Drop)
     }
 
     // A protocol change can merge frame and transaction matches
@@ -279,6 +322,33 @@ mod tests {
         session.parsed(1);
         assert!(session.deliver(1));
         assert!(!session.deliver(0));
+    }
+
+    #[test]
+    fn earlier_pass_retires_only_later_packet_counts() {
+        let mut packet = Alerts::default();
+        let mut counts = crate::driver::Stats::default();
+        // Separate synthetic delivery and the previous wire packet.
+        packet.silent_pass(9, &mut counts);
+        packet.reset();
+        packet.silent_pass(7, &mut counts);
+        packet.reset();
+        packet.silent_pass(6, &mut counts);
+        packet.rate(5, Some(1), crate::rules::Action::Drop);
+        for rank in [8, 2, 9] {
+            counts.suppressed += 1;
+            packet.suppressed(rank);
+        }
+        packet.silent_pass(4, &mut counts);
+        packet.silent_pass(4, &mut counts);
+        packet.finish_pass(4, &mut counts);
+        assert_eq!((counts.alerts, counts.silent_pass, counts.suppressed), (3, 3, 1));
+        assert_eq!(packet.rate_action(5, Some(1)), Some(crate::rules::Action::Drop));
+        packet.reset();
+        packet.silent_pass(6, &mut counts);
+        packet.finish_pass(3, &mut counts);
+        assert_eq!((counts.alerts, counts.silent_pass, counts.suppressed), (3, 3, 1));
+        assert!(packet.rate_action(5, Some(1)).is_none());
     }
 
     #[test]

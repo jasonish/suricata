@@ -24,6 +24,15 @@ pub enum Buffer {
 }
 
 impl Buffer {
+    pub(crate) fn frame_name(self) -> Option<&'static str> {
+        match self {
+            Self::Message(false) => Some("http1.request"),
+            Self::Message(true) => Some("http1.response"),
+            Self::Stream => Some("http1.stream"),
+            _ => None,
+        }
+    }
+
     pub fn direction(self) -> Option<bool> {
         match self {
             Self::Message(reverse) => Some(reverse),
@@ -698,6 +707,9 @@ pub struct State {
     file_logging: bool,
     reassembly_depth: usize,
     inspect_request: bool,
+    inspect_response: bool,
+    drop_progress: Option<[usize; 2]>,
+    drop_log_pending: bool,
     tx_logging: bool,
     next_file: usize,
     // A capped file can be logged before a to-client packet gets to
@@ -852,6 +864,15 @@ impl State {
     }
 
     pub(crate) fn unfinished(&self, flow: &Flow, dir: usize) -> bool {
+        if self.retained_frame(flow, dir) { return true }
+        // A passive drop stops detection, but parsing and loggers still
+        // consume later packets. A completed transaction can retire
+        // when every direction with a rule group has caught up.
+        if let Some(at) = self.drop_progress {
+            let seen = at.map(|cursor| cursor >= self.parser.count());
+            if crate::rules::FinalInspection::inline_close([self.inspect_request, self.inspect_response],
+                    seen, !self.drop_log_pending)[dir] { return true }
+        }
         // A disabled logger cannot advance through the first transaction
         // until both groups have caught up on the last delivery.
         if self.final_inspection.pending(dir) ||
@@ -1115,7 +1136,7 @@ impl State {
         let storing = storing || flow.http_limits.iter().any(|&limit| limit > 65536);
         let parser = profile.parser.open(SocketAddr::new(flow.src, flow.ports[0]),
             SocketAddr::new(flow.dst, flow.ports[1]), storing, raw_headers);
-        Self { reassembly_depth: 0, body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), multipart: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_storage: [None; 2], tx_storage: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_upload: false, raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
+        Self { reassembly_depth: 0, body_config: profile.body, ranged: Default::default(), body_inspected: Default::default(), body_history: Default::default(), multipart: Default::default(), swf: profile.swf, guesses: guess_tx.then(Default::default), connect_h2: None, previous: None, inline, hook_progress: [None; 2], stream_logged: [false; 2], frames: None, body_logged: Default::default(), reported: Default::default(), matched: Default::default(), log_disabled: Default::default(), alert_limit, parser, next: 0, logged: 0, updates: Default::default(), parsed: None, cleanup: 0, one_sided_log: false, file_logging: false, inspect_request: false, inspect_response: false, drop_progress: None, drop_log_pending: false, tx_logging: false, next_file: 0, inspected_files: 0, file_types: Default::default(), last_file_packet: None, response_prefix: Vec::new(), request_probe: RequestProbe::None, initial_request_gap: false, delivered_request_gap: 0, counted_response_probe: false, probe_dcerpc: false, probe_sip: false, tunnel_request: false, next_upload: 0, size_data: None, parts: Default::default(), part_sids: Default::default(), scope_matches: Default::default(), upload_sids: Default::default(), flow_storage: [None; 2], tx_storage: Default::default(), download_sids: Default::default(), defer_response: false, final_inspection: Default::default(), passive_drop: false, reset_eof: false, response_eof: false, closed: false, alloc_error: false, lines: [0; 2], inspected: [0; 2], bodies: [0; 2], raw_complete: [0; 2], raw_upload: false, raw_body: [(0, 0); 2], stopped: false, tx_before_error: None }
     }
 
     // A worker timeout still runs the transaction loggers if both
@@ -1340,6 +1361,7 @@ impl State {
         let pending_replay = self.inline && !reverse && packet.is_some_and(|(_, _, payload)| payload.is_empty()) &&
             (self.request_probe == RequestProbe::Retry || flow.tcp_state != "closed" ||
                 flow.session.previous == Some("closed") || self.pending_unmatched_request());
+        if flow.passive_drop { self.drop_progress.get_or_insert(self.bodies); }
         if packet.is_some() && !pending_replay { self.final_inspection.inspect(usize::from(reverse)); }
         let mut pending = AlertQueue::new(self.alert_limit);
         let deferred = queue.is_none();
@@ -2041,6 +2063,7 @@ impl State {
             };
             if self.next_file <= id && (closing || failed || download_depth || ready) {
                 if tx.length() > 0 && filename(tx, true).is_some() {
+                    self.drop_log_pending |= flow.passive_drop && self.tx_logging && self.file_logging;
                     // Stream and packet rules can still set variables on
                     // this packet, including captures from noalert rules.
                     // Run the file logger after detection, as for uploads.
@@ -2172,6 +2195,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             output.storing() || flow.file_magic.iter().any(Option::is_some) || flow.file_hashes.any(),
             replay.firewall_headers || rules.http_raw_headers());
         state.inspect_request = rules.tcp_group(flow.ports[1], false);
+        state.inspect_response = rules.tcp_group(flow.ports[1], true);
         state.tx_logging = output.transaction_logs().http;
         state.probe_dcerpc = replay.dcerpc[1].enabled();
         state.probe_sip = replay.sip[1].enabled();

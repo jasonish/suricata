@@ -767,6 +767,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
             // progress even after its prefix was logged. Retransmits
             // inside that window still overlap retained descriptors.
             let frame = stream.capture.as_ref().filter(|c| c.length != 0).map(|c| c.base)
+                .or_else(|| flow.http.as_ref().and_then(|s| s.oldest_frame(dir)))
                 .or_else(|| flow.http2.as_ref().and_then(|s| s.oldest_frame(dir)))
                 .or_else(|| flow.imap.as_ref().filter(|_| flow.tcp_state != "closed")
                     .and_then(|s| s.oldest_frame(dir)))

@@ -82,6 +82,10 @@ impl Rule {
     pub(crate) fn group_direction(&self, reverse: bool) -> bool {
         direction(self, reverse) && (self.header.paired ||
             self.conditions.iter().filter_map(|condition| match condition {
+                // HTTP/1 message frames can be selected by either
+                // port group. The frame itself owns the direction.
+                Condition::Content(super::Content { buffer: Buffer::Http(field), .. }) |
+                Condition::BufferSize(field, ..) if field.frame_name().is_some() => None,
                 // A generic file selector registers both directions, even
                 // when HTTP ultimately supplies a response body.
                 Condition::Content(content) if content.file_instance != 0 => None,

@@ -1436,8 +1436,7 @@ impl State {
                     }
                     if !rule.noalert && decision != crate::threshold::Decision::Silent {
                         if pass && !rule.explicit_alert {
-                            counts.alerts += 1;
-                            counts.silent_pass += 1;
+                            flow.app_alerts.silent_pass(index, counts);
                         } else {
                             flow.alerted = true;
                             if let Some((_, queue)) = &mut packet {

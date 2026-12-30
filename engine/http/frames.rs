@@ -30,6 +30,8 @@ pub(super) struct Side {
     serial: u64,
     pending: std::collections::BTreeMap<usize, Pending>,
     left: u64,
+    oldest: Option<u64>,
+    gap_end: u64,
     reset_limit: Option<u64>,
 }
 
@@ -135,6 +137,21 @@ fn preview(message: &Message, data: &[u8], length: usize, complete: bool,
 }
 
 impl State {
+    pub(crate) fn oldest_frame(&self, dir: usize) -> Option<u64> {
+        let side = &self.frames.as_ref()?.sides[dir];
+        if side.done { None } else { side.oldest }
+    }
+
+    // A complete inline message can span several runs. The frame is
+    // logged once but survives until the first contiguous run reaches
+    // its end or TCP slides past it. A peer FIN cannot prune this side.
+    pub(super) fn retained_frame(&self, flow: &Flow, dir: usize) -> bool {
+        let Some(batch) = &self.frames else { return false };
+        let side = &batch.sides[dir];
+        !side.done && side.gap_end != 0 && flow.session.segments.as_ref().is_some_and(|s|
+            s.retained_length(dir) != 0 && s.contiguous_end(dir) < side.gap_end)
+    }
+
     // The TCP reset advances sequence tracking without supplying any
     // more acknowledged input to HTP's final completion callback.
     pub(crate) fn before_reset(&mut self, progress: &[crate::stream_size::Progress; 2]) {
@@ -281,7 +298,11 @@ impl State {
                 length = length.min(limit.saturating_sub(offset) as usize);
             }
             let complete = declared && offset + length as u64 <= received;
-            if !complete { oldest.get_or_insert(offset); }
+            if !complete {
+                oldest.get_or_insert(offset);
+            } else if self.inline && flow.gap[dir] {
+                side.gap_end = side.gap_end.max(offset + length as u64);
+            }
             let mut data = std::borrow::Cow::Borrowed(contiguous(message, stream_message, length));
             if upgrade && reverse && length > message.length && message.gaps.is_empty() {
                 if let Some(stream) = flow.streams[dir].as_ref() {
@@ -335,6 +356,7 @@ impl State {
                 side.pending.insert(id, pending);
             }
         }
+        side.oldest = oldest;
         if let Some(history) = flow.payloads.as_mut().filter(|_| !batch.stream) {
             history.frame_progress(dir, consumed, oldest);
         }

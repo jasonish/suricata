@@ -26,7 +26,8 @@ impl Views {
 
     pub(in crate::rules) fn id(&mut self, rule: &Rule, buffer: Buffer, transforms: &Transforms) -> (usize, String) {
         let name = buffers::name(rule, buffer);
-        let id = if transforms.is_empty() {
+        let frame = matches!(buffer, Buffer::Http(field) if field.frame_name().is_some());
+        let id = if transforms.is_empty() && !frame {
             buffers::registration(&name).map_or(1, |(id, _)| id)
         } else if let Some(i) = self.transformed.iter().position(|(n, t)| n == &name && t == transforms) {
             FIRST_TRANSFORM + i
@@ -47,6 +48,11 @@ impl Views {
                 Condition::BufferSize(field, _, transforms, _) => (Buffer::Http(*field), transforms),
                 _ => continue,
             };
+            // The first use of a frame selector allocates its base
+            // list before any transforms, in signature order.
+            if matches!(buffer, Buffer::Http(field) if field.frame_name().is_some()) {
+                self.id(rule, buffer, &Transforms::default());
+            }
             if !transforms.is_empty() && !transforms.decode.is_some_and(|d| d.legacy) {
                 self.id(rule, buffer, transforms);
             }
@@ -105,6 +111,9 @@ fn copies(row: &Value, name: &str, c: &Content, paired: bool) -> usize {
     let raw = matches!(c.buffer, Buffer::Payload);
     let packet = row["pkt_engines"].as_array().into_iter().flatten()
         .filter(|e| e["name"] == name).count();
+    let frames = row["frame_engines"].as_array().into_iter().flatten()
+        .filter(|e| e["name"] == name && c.transforms.names().eq(e["transforms"].as_array()
+            .into_iter().flatten().filter_map(|op| op["name"].as_str()))).count();
     let engine = if raw { "stream" } else { name };
     let mut app = BTreeSet::new();
     for e in row["engines"].as_array().into_iter().flatten() {
@@ -118,7 +127,7 @@ fn copies(row: &Value, name: &str, c: &Content, paired: bool) -> usize {
             app.insert((e["app_proto"].as_str(), e["direction"].as_str(), e["sub_state"].as_str()));
         }
     }
-    (packet + app.len() + usize::from(raw && !row["lists"]["payload"].is_null())).max(1)
+    (packet + frames + app.len() + usize::from(raw && !row["lists"]["payload"].is_null())).max(1)
 }
 
 impl Patterns {

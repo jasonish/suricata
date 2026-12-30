@@ -4730,7 +4730,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             let order = tracked.as_mut().and_then(|(flow, _)| {
                 let rendered = flow.app_alerts.rendered.take();
                 let order = alerts.merge_rendered(rendered.as_deref(), rules, &mut counts, packet_pass);
-                if packet_pass.is_some() {
+                if let Some(rank) = packet_pass {
+                    flow.app_alerts.finish_pass(rank, &mut counts);
                     // A pass ends the alert walk before lower priority
                     // matches can count toward the packet's alert limit.
                     // A protocol switch can flush its own synthetic

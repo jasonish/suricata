@@ -9474,3 +9474,25 @@ with split response data. Six of the 72 newly repeated outcomes
 differed on 64bb3d3177. The old 2,379 stayed identical. The complete
 declarations, CLI and inventory still match. See target/se3960-paired_http.log,
 target/rg23check3960.log and target/sv3960-*.log.
+
+### HTTP frame lifetime and pass ordering · 2026-12-30
+
+- The 505 additions in check_http_shutdown.py each agreed across three
+  offline release reference runs. They include 112 action/logger checks,
+  368 permutations of stream, URI and frame signatures and 25 urgent-data
+  captures and rule subsets. Compare IDS, simulated IPS, both default
+  settings, urgent-byte counters, TCP descriptor counts, worker injections,
+  suppression and overflow. The earlier 2,451 outcomes remain frozen.
+- For tcp-urgp-07-oob-exceed-limit the debug build of main reported
+  631 bytes of raw and application progress with or without the request
+  frame. Only the combined rule group retained a frame across the gap
+  at shutdown. This was a separate inspection of counters under GDB
+  with leak detection off. Only the ordinary release supplies baselines.
+- Intermediate checks include 2,112 shutdown comparisons on 133 captures,
+  201 segment pool checks and 2,550 delivery windows, 7,783 of 8,025
+  declarations accepted with 11 report sets, 456 action-order replays,
+  34 pass/logging checks and 4,640 alert queue comparisons. v3967 passed
+  5,335 unit tests including 4,541 engine tests, Clippy, CLI, inventory
+  and 775 selected SV cases. The full fixed comparison with v3960 passed
+  2,956 cases with 203 gains and no losses. This does not establish general
+  equivalence for HTTP message frames around missing data.

@@ -1634,6 +1634,9 @@ app-layer:
         extra = counters if label.startswith("paired-series-") else ()
         yield label, ["-k", "none", *args], *extra
 
+    import check_http_shutdown
+    yield from check_http_shutdown.cases(root, tests)
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

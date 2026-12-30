@@ -137,6 +137,18 @@ def cases():
         '{k}; content:"open"; flowbits:set,seen;',
     )
 
+    # HTTP/1 frame lists are registered on demand in the order of
+    # first use. A frame can appear in either direction's port group.
+    frames = [("tcp", "frame:http1." + field) for field in ("request", "response", "stream")]
+    yield "httpframes", 18, frames, (
+        '{k}; to_lowercase; content:"http";',
+        '{k}; content:"http";',
+        'flow:to_server; {k}; content:"http";',
+        'flow:to_client; {k}; content:"http";',
+        'flow:to_server; {k}; to_lowercase; content:"http";',
+        'flow:to_client; {k}; to_lowercase; content:"http";',
+    )
+
 
 def generate(binary, path, out):
     out.mkdir()

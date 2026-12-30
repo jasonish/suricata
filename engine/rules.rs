@@ -3195,7 +3195,9 @@ impl Rule {
         if self.threshold.as_ref().is_some_and(|filter| filter.by_flow()) {
             flow.vars.threshold = true;
         }
+        let suppressed = counts.suppressed;
         let decision = self.decide(Some((flow, reverse)), counts);
+        if counts.suppressed != suppressed { flow.app_alerts.suppressed(self.rank); }
         if flow.protocol_switching && !self.tags.is_empty() && decision != Decision::Skip {
             crate::tag::defer(flow, self, Some(reverse));
         } else if self.silent_tag(decision) {
@@ -3231,8 +3233,7 @@ impl Rule {
         self.stage_action(tx, flow, counts.ips, decision);
         if decision.action(self.action) == Action::Pass && !self.explicit_alert {
             if decision != Decision::Silent && !self.noalert {
-                counts.alerts += 1;
-                counts.silent_pass += 1;
+                flow.app_alerts.silent_pass(self.rank, counts);
             }
             return false
         }
@@ -3325,8 +3326,7 @@ impl Rule {
         if self.noalert || decision == crate::threshold::Decision::Silent { return false }
         let action = decision.action(self.action);
         if action == Action::Pass && !self.explicit_alert {
-            counts.alerts += 1;
-            counts.silent_pass += 1;
+            flow.app_alerts.silent_pass(self.rank, counts);
             return false
         }
         flow.record_alert(self.rank, reverse, counts)

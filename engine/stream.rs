@@ -1332,7 +1332,7 @@ pub struct Inspection {
     wire_ready: bool,
     raw_group: [bool; 2],
     mask_done: [bool; 2],
-    pending_at_depth: [bool; 2],
+    pending_at_retirement: [bool; 2],
     pub(crate) http_history: [usize; 2],
     pub(crate) size_visible: bool,
     sides: [Window; 2],
@@ -1352,7 +1352,7 @@ impl Inspection {
         self.triggered.swap(0, 1);
         self.raw_group.swap(0, 1);
         self.mask_done.swap(0, 1);
-        self.pending_at_depth.swap(0, 1);
+        self.pending_at_retirement.swap(0, 1);
         self.http_history.swap(0, 1);
     }
 
@@ -1418,7 +1418,7 @@ impl Inspection {
         let Some(n) = flow.progress[dir].isn() else { return false };
         self.raw_group[dir] && n != u32::MAX &&
             (flow.progress[dir].stored_end.is_none() || flow.tcp_state == "syn_sent" ||
-                self.pending_at_depth[dir] ||
+                self.pending_at_retirement[dir] ||
                 self.inline && flow.gap[dir] && !self.sides[dir].stream.queued.is_empty() &&
                     flow.progress[dir].stored_end.is_some_and(|end|
                         end.wrapping_sub(n.wrapping_add(1)) as usize > self.inspected(dir)))
@@ -1427,7 +1427,7 @@ impl Inspection {
     // A later ACK cannot inspect bytes released on reaching depth.
     // Preserve the outstanding work for the final worker delivery.
     fn retire_depth(&mut self, dir: usize) {
-        self.pending_at_depth[dir] |= self.pending(dir);
+        self.pending_at_retirement[dir] |= self.pending(dir);
     }
 
     // The opposite direction can own buffered data for logging or a
@@ -1533,7 +1533,7 @@ impl Inspection {
             wire_ready: false,
             raw_group: [false; 2],
             mask_done: [false; 2],
-            pending_at_depth: [false; 2],
+            pending_at_retirement: [false; 2],
             http_history: [0; 2],
             size_visible: false,
             matched: Vec::new(),
@@ -1568,6 +1568,13 @@ impl Inspection {
         let side = &mut self.sides[dir];
         let available = side.stream.available(side.ack);
         if available <= side.scanned { return Ok(()) }
+        // A pass suppresses later raw searches. Release the storage
+        // normally, but keep the uninspected edge for the same worker
+        // delivery as a stream retired at the reassembly depth.
+        if trigger.is_some() && flow.action == Some(crate::rules::Action::Pass) &&
+                rules.rules.is_empty() && self.raw_group[dir] && !self.mask_done[dir] {
+            self.pending_at_retirement[dir] = true;
+        }
         // An HTTP body trigger changes when the raw matcher runs. Its
         // packet and stream literals still start at the last reported
         // progress. HTTP file rules have their own inspection window.
