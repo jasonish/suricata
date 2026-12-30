@@ -5,6 +5,15 @@ use super::{describe, dns_name, Buffer, Content, Protocol, Rule};
 
 pub(super) const TEMPLATE: usize = 379;
 
+// Registration numbers below assume both fingerprint features. Compiling
+// them out removes their slots, including from the base for transforms.
+// A runtime override leaves the lists registered.
+pub(super) fn list_id(id: usize) -> usize {
+    let ja3 = !cfg!(feature = "ja3") && id > 278;
+    let ja4 = !cfg!(feature = "ja4") && id > 302;
+    id - 4 * usize::from(ja3) - usize::from(ja4)
+}
+
 pub(super) fn registration(name: &str) -> Option<(usize, &'static str)> {
     Some(match name {
         "payload" => (1, ""),

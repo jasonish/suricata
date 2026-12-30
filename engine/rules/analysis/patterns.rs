@@ -36,7 +36,7 @@ impl Views {
             FIRST_TRANSFORM + self.transformed.len() - 1
         };
         let extra = self.template && id >= buffers::TEMPLATE && (name != "template.buffer" || !transforms.is_empty());
-        (id + usize::from(extra), name)
+        (buffers::list_id(id) + usize::from(extra), name)
     }
 
     pub(in crate::rules) fn register(&mut self, rule: &Rule) {

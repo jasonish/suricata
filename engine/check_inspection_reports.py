@@ -73,12 +73,23 @@ def reports(binary, root, rules, label):
     return result
 
 
+def fingerprint_counts(reference, native):
+    from check_tls_features import built
+    features = built(reference)
+    assert features == built(native), (reference, native)
+    # The matrix includes directional and transformed uses of each selector.
+    # Track accepted declarations and distinct pattern lists separately.
+    ja3, ja4 = "ja3" in features, "ja4" in features
+    return 28 * ja3 + 8 * ja4, 6 * ja3 + 2 * ja4
+
+
 def check(reference, native):
+    fingerprints, _ = fingerprint_counts(reference, native)
     root = Path(tempfile.mkdtemp(prefix="inspection-reports.", dir="target")).resolve()
     print(root, flush=True)
     (root / "config.yaml").write_text("%YAML 1.1\n---\nunix-command:\n  enabled: no\n")
     checked = accepted = 0
-    for group, expected in ((directions, 394), (selection, 84), (http_fields, 1012)):
+    for group, expected in ((directions, 358 + fingerprints), (selection, 84), (http_fields, 1012)):
         rules = root / f"{group.__name__}.rules"
         rows = [f"alert {proto} any any -> any any ({opts} sid:{i};)\n"
                 for i, (proto, opts) in enumerate(group(), 1)]

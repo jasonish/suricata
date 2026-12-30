@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from check_fast_pattern import report_options
-from check_inspection_reports import directions, http_fields, selection
+from check_inspection_reports import directions, fingerprint_counts, http_fields, selection
 
 
 MIXED = r"""alert tcp any any -> any any (content:"raw"; sid:999; rev:1;)
@@ -71,15 +71,17 @@ def check(reference, native):
     (root / "config.yaml").write_text("%YAML 1.1\n---\nunix-command: {enabled: no}\n")
     matrix = root / "inspection.rules"
     inspection_matrix(matrix)
+    fingerprints, lists = fingerprint_counts(reference, native)
+    rules, patterns = 1481 + fingerprints, 101 + lists
     for mode in ("yes", "warnings-only"):
         counts = compare(reference, native, root, matrix, mode, "yes")
-        assert counts["rules.json"] == 1517 and counts["patterns.json"] == 109, counts
+        assert counts["rules.json"] == rules and counts["patterns.json"] == patterns, counts
     mixed = root / "mixed.rules"
     mixed.write_text(MIXED)
     for mode, fast in (("yes", "yes"), ("warnings-only", "no"), ("yes", "no"),
                        ("no", "yes"), ("no", "no")):
         compare(reference, native, root, mixed, mode, fast)
-    print("Matched 1,517 ordered JSON reports, 109 pattern lists and seven analysis file sets")
+    print(f"Matched {rules:,} ordered JSON reports, {patterns} pattern lists and seven analysis file sets")
 
 
 if __name__ == "__main__":

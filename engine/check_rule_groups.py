@@ -207,12 +207,14 @@ def check(reference, native):
     # Feed the same rule matrix to both engines, including declarations
     # which are expected to fail. Repeat -T with just the accepted ones.
     from check_analysis_files import inspection_matrix
+    from check_inspection_reports import fingerprint_counts
     inspection_matrix(root / "test.rules")
     args = ["--set", "detect.profiling.grouping.dump-to-disk=yes",
             "--set", "detect.profiling.grouping.include-rules=yes",
             "--set", "detect.profiling.grouping.include-mpm-stats=yes"]
     rows, loaded = compare(reference, native, root, "matrix", args, ["--engine-analysis"], strict=False)
-    assert len(loaded) == 1517
+    fingerprints, _ = fingerprint_counts(reference, native)
+    assert len(loaded) == 1481 + fingerprints
     (root / "test.rules").write_text("".join(r["raw"] + "\n" for r in loaded))
     repeated, _ = compare(reference, native, root, "matrix-test", args, ["-T"])
     assert repeated == rows
