@@ -1619,6 +1619,12 @@ app-layer:
             for mode, flags in (("passive", []), ("inline", ["--simulate-ips"])):
                 yield f"frames-{case}-{label}-{mode}", [*opts, *settings, *flags]
 
+    import check_file_buffers as file_buffers
+    (root / "test.yaml").write_text(file_buffers.CONFIG)
+    for label, capture, args in file_buffers.cases(root):
+        shutil.copyfile(capture, root / "test.pcap")
+        yield label, ["-k", "none", *args]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

@@ -9259,3 +9259,23 @@ distinct even when a protocol combines several events internally.
 - This checkpoint covers rule setup. Exploratory file replays under
   target/fb3921.dir still show differences in alerts and metadata.
   Discard the earlier fb3915 trial that enabled two file loggers.
+
+### HTTP/2 upload and NFS file readiness · 2026-12-30
+
+- Reused check_file_metadata.py captures and the held-flow transaction
+  configuration. Compare complete alerts and file records in packet and
+  per-flow order, plus the final transaction, IPS, detection, pseudo-packet
+  and eviction counters. A preliminary script picked the first stats
+  record in long runs. The committed checker uses the final one.
+- target/regfb3924-file_buffers.log matched 60 runs, 514 alerts and 88
+  file records across passive and inline modes with explicit and generic
+  TCP headers. All 60 complete outcomes repeated three times against C.
+  target/rg23check3924.log shows 1,521 retained and 42 improved over v3922.
+  No existing reference was replaced. These tests depend on the host
+  magic database. The 353 existing metadata comparisons passed unchanged.
+- All 5,332 Cargo tests, all-target Clippy with warnings denied, CLI and
+  664 selected SV tests passed. The dedicated NFS suite still records
+  376 C anomaly packet numbers in its 512-record AutoFP comparison.
+  See target/nf3924-nfs_delivery.log. This checkpoint excludes HTTP/2
+  mixed names and magic on ranges and combined raw stream tests outside
+  NFS. They remain separate runtime work.

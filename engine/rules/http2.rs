@@ -155,6 +155,8 @@ impl Rule {
     pub(super) fn h2_request_buffer(&self) -> Option<Http> {
         if !self.header.http || self.header.http_version == Some(1) || self.app_payload { return None }
         self.conditions.iter().find_map(|test| match test {
+            Condition::Content(Content { buffer: Buffer::Http(Http::ResponseBody), file_instance: 1.., .. })
+                if self.group_direction(false) => Some(Http::Upload),
             Condition::Content(Content { buffer: Buffer::Http(field), .. }) |
             Condition::BufferSize(field, ..) | Condition::HttpAbsent(field) |
             Condition::Dataset(Buffer::Http(field), _) | Condition::Entropy(Buffer::Http(field), _)

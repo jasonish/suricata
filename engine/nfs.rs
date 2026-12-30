@@ -253,6 +253,7 @@ pub struct Transaction {
     errors_logged: u8,
     repeated_errors: u8,
     inspected: bool,
+    pub(crate) data_ready: bool,
     done: bool,
     hooks: crate::hooks::Transaction,
     pub(crate) policy: crate::firewall::MessageStatus,
@@ -1495,6 +1496,26 @@ impl State {
         // Flow shutdown delivers request EOF before response EOF.
         // Keep indexes into the pending list until the response hooks
         // have run. The first timeout packet logs completed writes.
+        // A short WRITE can expose its filename before file data
+        // reaches the inspection threshold. Flush deferred data tests
+        // on close, in signature order and then newest transaction first.
+        if tcp && (self.closing || eof) {
+            let mut deferred = Vec::new();
+            for (index, tx) in self.pending.iter_mut().enumerate() {
+                if tx.write() && tx.inspected && !tx.file_logged && !tx.last && !tx.data_ready &&
+                        tx.data.as_ref().is_some_and(|data| data.len() < INSPECT_MIN) {
+                    tx.data_ready = true;
+                    deferred.push(index);
+                }
+            }
+            if !deferred.is_empty() {
+                for rule in rules.nfs().filter(|r| r.hook().is_none() && !r.nfs_event() && r.nfs_delayed_data()) {
+                    for &index in deferred.iter().rev() {
+                        self.pending[index].inspect_rule(flow, false, (wire, &[]), rule, counts, output)?;
+                    }
+                }
+            }
+        }
         let mut responses = Vec::new();
         for (index, tx) in self.pending.iter_mut().enumerate() {
             if tx.id == 0 { continue }
@@ -1563,6 +1584,7 @@ impl State {
             // RPC transaction can still be waiting for its reply.
             let at_depth = self.at_depth[sender] && reverse == tx.is_read();
             let file_ready = !wait_for_file && (at_depth || ((tx.last || tx.partial_terminal || tx.queue_closed) && (tx.is_read() || !reverse)) || (finish && (tcp || !tx.write())));
+            tx.data_ready |= file_ready;
             if file_ready && (tcp || output.forced() || tx.last) && !tx.queued.is_empty() {
                 tx.data.get_or_insert_with(Vec::new);
             }

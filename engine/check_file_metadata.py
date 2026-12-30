@@ -200,7 +200,7 @@ def replay(binary, root, capture, out, case, inline, overrides):
     return first, lua, sidecars, objects
 
 
-def rules_for(name):
+def protocol_for(name):
     protocol = "http1"
     if name in SHARES:
         protocol = SHARES[name]
@@ -210,6 +210,11 @@ def rules_for(name):
         protocol = "smtp"
     elif name == "ftp":
         protocol = "ftp-data"
+    return protocol
+
+
+def rules_for(name):
+    protocol = protocol_for(name)
     # Match the system database on this host. Results are compared
     # directly and never hard-code its MIME or descriptive strings.
     for header in (protocol, "tcp"):

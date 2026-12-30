@@ -3950,12 +3950,13 @@ impl Rule {
             Condition::Content(Content {
                 buffer: Buffer::Http(crate::http::Buffer::Filename | crate::http::Buffer::Extension), .. }));
         self.header.plain_tcp && self.header.http && self.conditions.iter().any(file) &&
-            self.conditions.iter().all(|c| file(c) || matches!(c, Condition::Reverse(_) | Condition::Established(_)))
+            self.conditions.iter().all(|c| file(c) || matches!(c, Condition::Reverse(_) | Condition::Established(_) |
+                Condition::Content(Content { buffer: Buffer::FileMagic | Buffer::Payload, .. })))
     }
 
     fn generic_magic(&self) -> bool {
         self.header.plain_tcp && self.magic_file.is_some() && self.conditions.iter().all(|c|
-            matches!(c, Condition::Content(Content { buffer: Buffer::FileMagic, .. }) |
+            matches!(c, Condition::Content(Content { buffer: Buffer::FileMagic | Buffer::Payload, .. }) |
                 Condition::Established(_) | Condition::Reverse(_)))
     }
 
@@ -4377,7 +4378,13 @@ impl Rule {
     }
 
     pub fn nfs_payload(&self) -> bool {
-        self.header.nfs && self.conditions.iter().any(|c|
+        self.header.nfs && self.magic_file.is_none() && !self.nfs_file_buffer() &&
+            self.conditions.iter().any(|c| matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))
+    }
+
+    pub(crate) fn nfs_delayed_data(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Content(Content { buffer: Buffer::Nfs, .. } |
+            Content { file_instance: 1.., .. }))) && !self.conditions.iter().any(|c|
             matches!(c, Condition::Content(Content { buffer: Buffer::Payload, .. })))
     }
 
@@ -4391,7 +4398,7 @@ impl Rule {
     }
 
     pub fn matches_nfs(&self, flow: &crate::flow::Flow, tx: &crate::nfs::Transaction, reverse: bool, payload: &[u8]) -> bool {
-        self.nfs_frame.is_none() && (self.header.nfs || self.generic_magic()) && self.matches_variables(flow) &&
+        self.nfs_frame.is_none() && (self.header.nfs || self.generic_file() || self.generic_magic()) && self.matches_variables(flow) &&
             (!self.filestore || (tx.data.is_some() && reverse == tx.is_read())) &&
             self.header.flow_matches(flow, reverse) &&
             self.conditions.iter().find_map(|c| match c { Condition::Reverse(r) => Some(*r), _ => None })
@@ -4400,11 +4407,14 @@ impl Rule {
                 Condition::Nfs(test) => test.matches(tx),
                 Condition::FileSize(_, test) => tx.last && reverse == tx.is_read() &&
                     tx.data.as_ref().is_some_and(|data| test.matches(data.len() as u64)),
-                Condition::Content(content @ Content { buffer: Buffer::Nfs, .. }) =>
+                Condition::Content(content) if matches!(content.buffer, Buffer::Nfs) || content.file_instance != 0 =>
                     reverse == tx.is_read() && tx.data.as_deref().is_some_and(|data|
-                        (self.app_phase.is_none() || tx.last || data.len() >= crate::nfs::INSPECT_MIN) && content.matches(data)),
-                Condition::Content(content @ Content { buffer: Buffer::NfsName, .. }) =>
-                    reverse == tx.is_read() && tx.data.is_some() && !tx.name.is_empty() && content.matches(&tx.name),
+                        (tx.last || tx.data_ready || data.len() >= crate::nfs::INSPECT_MIN) && content.matches(data)),
+                Condition::Content(content @ Content { buffer: Buffer::NfsName | Buffer::Http(crate::http::Buffer::Filename), .. }) =>
+                    reverse == tx.is_read() && tx.data.is_some() && content.matches(&tx.name),
+                Condition::Content(content @ Content { buffer: Buffer::Http(crate::http::Buffer::Extension), .. }) =>
+                    reverse == tx.is_read() && tx.data.is_some() && tx.name.iter().rposition(|&b| b == b'.')
+                        .is_some_and(|i| content.matches(&tx.name[i+1..])),
                 Condition::Reverse(want) => *want == reverse,
                 Condition::Established(want) => flow.established() == *want,
                 Condition::Content(content) if matches!(content.buffer, Buffer::Payload) => content.matches(payload),
@@ -5070,9 +5080,25 @@ impl Rule {
                 let Buffer::Http(field) = content.buffer else { return false };
                 let target = content.side.map_or(dir, usize::from);
                 if !self.header.paired && target != dir { return false }
-                if field == crate::http::Buffer::ResponseBody {
-                    if let Some(data) = object { return content.matches(data) }
-                }
+                // A file selector without a direction sees files on
+                // both sides of the stream. The response-body keyword
+                // itself stays bound to the response.
+                let field = match field {
+                    crate::http::Buffer::ResponseBody if content.file_instance != 0 && target == 0 =>
+                        crate::http::Buffer::Upload,
+                    crate::http::Buffer::ResponseBody => {
+                        if let Some(data) = object { return content.matches(data) }
+                        field
+                    }
+                    crate::http::Buffer::Filename => {
+                        // HTTP/2 DATA files have an empty name. A file
+                        // assembled from ranges inherits the request path.
+                        if side.length == 0 { return false }
+                        let name = object.and_then(|_| tx.sides[0].field(b":path"));
+                        return content.matches(name.unwrap_or_default())
+                    }
+                    _ => field,
+                };
                 let mut present = false;
                 let matched = tx.sides[target].matches(field, target, tx.stream, |data| {
                     present = true;

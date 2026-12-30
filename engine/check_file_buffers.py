@@ -1,0 +1,87 @@
+"""Replay file selectors with explicit protocol headers and generic TCP rules."""
+from collections import Counter
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+from check_file_metadata import inputs, protocol_for
+from check_transaction_logging import CONFIG
+from transaction_replay import compare_order, ordered, replay
+
+
+def selectors(proto):
+    yield "file.data"
+    yield "file.magic"
+    # An explicit HTTP/2 rule rejects file.name during signature setup.
+    if proto != "http2":
+        yield "file.name"
+
+
+def basic(proto, key):
+    for test in ('bsize:>0;', 'pcre:"/./s";', 'bsize:>4096;', 'to_lowercase; bsize:>0;',
+                 'to_lowercase; content:"text";', 'content:".";', 'content:!"|f8 fd fe fd|";'):
+        yield f"{key}; {test}"
+
+
+def mixed(proto, key):
+    for second in ("file.data", "file.name", "file.magic"):
+        if second != "file.name" or proto != "http2":
+            yield f"{key}; bsize:>0; {second}; bsize:>0;"
+
+
+def wire(proto, key):
+    for test in ('content:"|00|";', 'content:!"|f8 fd fe fd|";', 'content:"|0d 0a|";', 'content:"Hello";'):
+        yield f"{test} {key}; bsize:>0;"
+
+
+def signatures(proto, kind):
+    tests = (test for key in selectors(proto) for test in kind(proto, key))
+    return "".join(f"alert {proto} any any -> any any ({test} sid:{sid};)\n"
+                   for sid, test in enumerate(tests, 1))
+
+
+def profiles(name, proto):
+    if proto == "nfs":
+        yield from (basic, mixed, wire)
+    elif proto == "http2":
+        yield basic
+        if not name.startswith("range-"):
+            yield mixed
+
+
+def cases(root):
+    options = ["--no-random", "--init-errors-fatal", "--set", "stream.midstream=true"]
+    for name, capture in inputs(root):
+        proto = protocol_for(name)
+        for profile in profiles(name, proto):
+            for header in (proto, "tcp"):
+                (root / "test.rules").write_text(signatures(header, profile))
+                label = f"files-{name}-{header}-{profile.__name__}"
+                yield label + "-passive", capture, options
+                yield label + "-inline", capture, [*options, "--simulate-ips"]
+
+
+def files(records):
+    return [e for e in records if e["event_type"] in ("fileinfo", "alert")]
+
+
+def check(reference, native):
+    root = Path(tempfile.mkdtemp(prefix="file-buffers.")).resolve()
+    print(root, flush=True)
+    (root / "check.yaml").write_text(CONFIG)
+    (root / "test.yaml").write_text("pcap: test.pcap\n")
+    totals = Counter()
+    for i, (label, capture, opts) in enumerate(cases(root), 1):
+        shutil.copyfile(capture, root / "test.pcap")
+        results = [replay(Path(binary).resolve(), root, root, root / (label + suffix), opts)
+                   for binary, suffix in ((reference, "-c"), (native, "-rust"))]
+        (left, counters), (right, actual) = results
+        assert counters == actual, (label, counters, actual)
+        compare_order(label, ordered(files(left)), ordered(files(right)))
+        totals.update(e["event_type"] for e in files(left))
+    print(f"Matched {i} file buffer pairs, {totals['alert']} alerts and {totals['fileinfo']} file records")
+
+
+if __name__ == "__main__":
+    check(*sys.argv[1:])

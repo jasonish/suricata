@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · HTTP/2 upload and NFS file readiness
+
+- v3924 inspects HTTP/2 uploads for unqualified file.data, handles
+  unnamed files and uses the path of a reassembled HTTP/2 range. Generic
+  TCP file rules also visit NFS. Inspect small NFS writes on completion
+  or close, separately from filename and magic checks.
+- check_file_buffers.py covers 60 paired runs. The fixed suite grew to
+  1,563 outcomes. Against v3922, 42 new cases improved and none regressed.
+  Further tests include mixed file rules in SMB, FTP, SMTP and HTTP.
+
 ### 2026-12-30 · File selectors and rule reports
 
 - v3922 compares file selectors across eight header protocols, including

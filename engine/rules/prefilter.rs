@@ -313,7 +313,7 @@ impl Scopes {
                     rule.related_frame("http2").is_some() || rule.related_frame("doh2").is_some() {
                 scopes.h2_frames.push(rank);
             }
-            if rule.header.nfs || rule.generic_magic() || rule.nfs_event() { scopes.nfs.push(rank); }
+            if rule.header.nfs || rule.generic_file() || rule.generic_magic() || rule.nfs_event() { scopes.nfs.push(rank); }
             if rule.header.mqtt || rule.mqtt_frame().is_some() || rule.stream_frame() == Some("mqtt") {
                 scopes.mqtt.push(rank);
             }
