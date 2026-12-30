@@ -9889,3 +9889,19 @@ were changed. The build including the independent TLS logger changes
 passed check_protocol_packets.py (256,040 ordered alerts, 20,603 guessed,
 1,186 flows across 622 replays) and check_connect.py including 12 proxy
 replays with 186,684 alerts and 34,558 guesses. See target/pk58-*.log.
+
+### TLS output registrations and resumed sessions · 2026-12-30
+
+Repeated TLS registrations previously produced a single record with
+shared options. Each registration now selects its own fields and runs
+the output hook on a fresh record. Alert metadata stays independent.
+A bare logger skips resumed sessions. A mapping with options enables
+resumption unless explicitly disabled. The final client ACK can close
+both sides in passive mode. Inline inspection still needs a server EOF
+to finish a resumed session.
+
+The new 128 comparisons include selected fields, resumption, identical
+and distinct options, alerts and transactions, with and without inline
+inspection. Against c010258f69 all 128 changed to match C, and the
+existing 6,723 remained matched (target/rg23stage4058.log). Root unit
+tests and Clippy with warnings denied passed on the combined build.

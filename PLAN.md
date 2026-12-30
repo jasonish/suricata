@@ -250,6 +250,15 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · TLS output registrations and resumed sessions
+
+- Keep every TLS logger and its selection in numeric configuration order.
+  Match the bare type and options mapping defaults independently. Wait
+  for the server EOF on an inline resumed connection.
+- The 6,851 fixed comparisons passed. All 128 additional registrations
+  expose changes against c010258f69. Stream trace checks with frame
+  output and drop rules are separate work.
+
 ### 2026-12-30 · HTTP packet guesses and single logger delivery
 
 - Restore timeout packet order for a sole alert logger. Count queued HTTP

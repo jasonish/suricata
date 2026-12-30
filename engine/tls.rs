@@ -1481,10 +1481,11 @@ impl State {
             (!self.smtp_reply && self.sides[1].version >= 0x304) || (ended && self.session_ticket);
         let ready = self.decided && (self.cert.is_some() || self.sides[1].data)
             && (!self.requested || self.client.is_some() || self.sides[0].data);
-        // A clean final ACK can release a resumed session. A reset
-        // after a client FIN or a partial server record still needs
-        // the parser's EOF pass before logging.
-        let closed = flow.state() == "closed" && dir == 0 && flow.flags[0] & 5 != 5 &&
+        // A passive final ACK can also close the peer parser. Inline
+        // inspection closes only the sender. A resumed session still
+        // needs the server's EOF before its log fields are final.
+        let closed = flow.state() == "closed" && dir == 0 && (!self.inline || self.packet_eof[1]) &&
+            flow.flags[0] & 5 != 5 &&
             flow.streams[1].as_ref().is_none_or(|s| !s.incomplete());
         // A CONNECT response can identify TLS after reassembly
         // discarded the entire client handshake.

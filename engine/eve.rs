@@ -520,10 +520,7 @@ pub struct Writer<W, H = ()> {
     pending_frames: std::collections::HashMap<std::thread::ThreadId, Vec<(Value, Option<usize>)>>,
     guess_tx: bool,
     guess_limit: u8,
-    tls_fields: Vec<String>,
-    tls_extended: bool,
-    tls_resumption: bool,
-    tls: bool,
+    tls: Vec<TlsLogger>,
     ja3: bool,
     anomalies: bool,
     transaction_loggers: Option<std::collections::BTreeSet<String>>,
@@ -1548,10 +1545,11 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
         event["tx_guessed"] = json!(true);
         event["tx_id"] = json!(0);
         tls_progress(event, state, state.packet_eof);
-        event["tls"] = self.tls_metadata(flow, state, true);
+        event["tls"] = self.tls_metadata(flow, state, None);
     }
 
-    fn tls_metadata(&self, flow: &Flow, state: &crate::tls::State, alert: bool) -> Value {
+    fn tls_metadata(&self, flow: &Flow, state: &crate::tls::State, logger: Option<&TlsLogger>) -> Value {
+        let alert = logger.is_none();
         let mut tls = state.cert.as_ref().map_or_else(|| json!({}), |cert| json!(cert));
         tls["version"] = json!(state.version());
         if !alert {
@@ -1569,7 +1567,7 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
         if state.resumed && !alert {
             tls["session_resumed"] = json!(true);
         }
-        let custom = |name| !alert && self.tls_fields.iter().any(|field| field == name);
+        let custom = |name| logger.is_some_and(|log| log.fields.iter().any(|field| field == name));
         for (dir, key) in ["client_handshake", "server_handshake"].into_iter().enumerate() {
             if !custom(key) { continue }
             let Some(hello) = &state.sides[dir].hello else { continue };
@@ -1617,12 +1615,12 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
                 tls[*name] = json!(values.iter().map(|v| String::from_utf8_lossy(v)).collect::<Vec<_>>());
             }
         }
-        if !alert && (!self.tls_fields.is_empty() || !self.tls_extended) {
+        if let Some(log) = logger.filter(|log| !log.fields.is_empty() || !log.extended) {
             tls.as_object_mut().unwrap().retain(|k, _| {
-                matches!(k.as_str(), "session_resumed" | "from_proto") || if self.tls_fields.is_empty() {
+                matches!(k.as_str(), "session_resumed" | "from_proto") || if log.fields.is_empty() {
                     matches!(k.as_str(), "subject" | "issuerdn" | "subjectaltname")
                 } else {
-                    self.tls_fields.contains(k) || (k == "client" && (custom("client_certificate") || custom("client_chain")))
+                    log.fields.contains(k) || (k == "client" && (custom("client_certificate") || custom("client_chain")))
                 }
             });
         }
@@ -1728,6 +1726,44 @@ impl PacketOrder {
     }
 }
 
+#[derive(Default)]
+struct TlsLogger {
+    fields: Vec<String>,
+    extended: bool,
+    resumption: Option<bool>,
+}
+
+impl TlsLogger {
+    fn configured(config: &Settings, types: &str) -> Vec<Self> {
+        if types == ".types." { return vec![Self::default()] }
+        // A repeated type installs another logger. Keep the options
+        // together by list index, even for non-adjacent declarations.
+        let mut entries = std::collections::BTreeMap::<usize, Self>::new();
+        for (key, value) in config {
+            let Some(local) = key.strip_prefix(types) else { continue };
+            let (slot, name) = local.split_once('.').unwrap_or((local, value.as_str()));
+            let Ok(index) = slot.parse() else { continue };
+            if name == "tls" {
+                entries.entry(index).or_default();
+            } else if let Some(field) = name.strip_prefix("tls.") {
+                // The reference enables resumed sessions by default
+                // for an options mapping but not for a bare type name.
+                let logger = entries.entry(index).or_default();
+                logger.resumption.get_or_insert(true);
+                match field {
+                    "extended" => logger.extended = crate::config::boolean(value) == Some(true),
+                    "session-resumption" => logger.resumption = Some(crate::config::boolean(value) == Some(true)),
+                    k if k.starts_with("custom.") => logger.fields.push(match value.as_str() {
+                        "issuer" => "issuerdn", "not_before" => "notbefore", "not_after" => "notafter", other => other,
+                    }.to_string()),
+                    _ => (),
+                }
+            }
+        }
+        entries.into_values().collect()
+    }
+}
+
 fn logger_index(config: &Settings, types: &str, name: &str) -> Option<usize> {
     config.iter().filter_map(|(key, value)| {
         let mut parts = key.strip_prefix(types)?.split('.');
@@ -1814,14 +1850,6 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
             alert_rule: metadata && type_option(".alert.metadata.rule.metadata", true),
             alert_references: metadata && type_option(".alert.metadata.rule.reference", false),
             alert_raw: metadata && type_option(".alert.metadata.rule.raw", false),
-            tls_extended: type_option(".tls.extended", false),
-            tls_resumption: config.keys().any(|k| k.starts_with(&types) && k.contains(".tls.")) &&
-                !config.iter().any(|(k, v)| k.starts_with(&types) && k.ends_with(".tls.session-resumption")
-                && matches!(v.as_str(), "no" | "false")),
-            tls_fields: config.iter().filter(|(k, _)| k.starts_with(&types) && k.contains(".tls.custom."))
-                .map(|(_, v)| match v.as_str() {
-                    "issuer" => "issuerdn", "not_before" => "notbefore", "not_after" => "notafter", other => other,
-                }.to_string()).collect(),
             anomaly_header: type_option(".anomaly.packethdr", false),
             transaction_loggers: None,
             anomalies: anomaly("applayer"), decode_anomaly: anomaly("decode"), stream_anomaly: anomaly("stream"),
@@ -1901,7 +1929,7 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
             arp: enabled("arp") && !config.iter().any(|(k, v)| k.starts_with(&types) &&
                 k.ends_with(".arp.enabled") && matches!(v.as_str(), "no" | "false" | "0")),
             ssh: enabled("ssh"),
-            tls: enabled("tls"),
+            tls: TlsLogger::configured(config, &types),
             http2: enabled("http2"),
             http: enabled("http"), files: enabled("files"),
             drops: enabled("drop"),
@@ -2059,7 +2087,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
     }
     fn transaction_logs(&self) -> crate::driver::TransactionLogs {
         crate::driver::TransactionLogs {
-            enip: self.enip, tls: self.tls, nfs: self.nfs || self.files, http: self.http,
+            enip: self.enip, tls: !self.tls.is_empty(), nfs: self.nfs || self.files, http: self.http,
             smb: self.smb, dcerpc: self.dcerpc, smtp: self.smtp, pgsql: self.pgsql,
             http2: self.http2, ftp_data: self.ftp || self.ftp_data,
         }
@@ -2988,7 +3016,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
 
     fn tls(&mut self, item: crate::tls::Event<'_>) -> io::Result<()> {
         let crate::tls::Event { flow, state, number, trigger, alert, blocked } = item;
-        if (alert.is_some() && !self.alerts) || (alert.is_none() && !self.tls) { return Ok(()) }
+        if (alert.is_some() && !self.alerts) || (alert.is_none() && self.tls.is_empty()) { return Ok(()) }
         let mut event = self.application_event(flow, "tls", number, alert.map(|a| a.0), alert.is_some_and(|a| a.1 == 1));
         if number.is_none() && !self.single && !flow.bypassed { event["timestamp"] = json!(flow.timeout_timestamp()); }
         if number.is_none() && flow.bypassed { event["pkt_src"] = json!("stream (detect/log)"); }
@@ -2996,8 +3024,6 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             self.timeout_cursor(flow, &mut event);
         }
         self.community(&mut event, flow);
-        if (state.resumed || (state.session_ticket && state.cert.is_none() &&
-                (state.sides[1].version < 0x304 || state.smtp_reply))) && alert.is_none() && !self.tls_resumption { return Ok(()) }
         if let Some((_, dir)) = alert {
             self.log_payload(&mut event, trigger.map_or(&[], |t| t.payload), Some((flow, dir == 1)));
             if self.packet {
@@ -3019,10 +3045,26 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 [closing_hook; 2]
             };
             tls_progress(&mut event, state, closed);
+            event["tls"] = self.tls_metadata(flow, state, None);
+            return self.write_event(&mut event)
         }
-        let tls = self.tls_metadata(flow, state, alert.is_some());
-        event["tls"] = tls;
-        self.write_event(&mut event)
+        let resumed = state.resumed || (state.session_ticket && state.cert.is_none() &&
+            (state.sides[1].version < 0x304 || state.smtp_reply));
+        for i in 0..self.tls.len() {
+            let logger = &self.tls[i];
+            if resumed && logger.resumption != Some(true) { continue }
+            let tls = self.tls_metadata(flow, state, Some(logger));
+            // Hooks can edit a transaction record. Each logger starts
+            // with the same envelope and adds its own selection.
+            if i + 1 == self.tls.len() {
+                event["tls"] = tls;
+                return self.write_event(&mut event)
+            }
+            let mut record = event.clone();
+            record["tls"] = tls;
+            self.write_event(&mut record)?;
+        }
+        Ok(())
     }
 
     fn transfer(&mut self, item: crate::ftp::data::Event<'_>) -> io::Result<()> {
@@ -3606,7 +3648,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
             }
             if let Some(state) = &alert.flow.tls {
                 tls_progress(&mut event, state, [false; 2]);
-                event["tls"] = self.tls_metadata(alert.flow, state, true);
+                event["tls"] = self.tls_metadata(alert.flow, state, None);
             }
             if let Some(state) = &alert.flow.ssh {
                 ssh_metadata(&mut event, state);

@@ -151,6 +151,25 @@ def transition_cases(root, tests):
                     yield f"{proto}-ack-{index}-{group}-{mode or 'default'}-{int(inline)}", args, *COUNTERS
 
 
+def repeat_cases(root, tests):
+    """Preserve the field selection and resumption setting of each TLS logger."""
+    cases = ("tls/tls-cert-issuer", "sslv2-tls-upgrade-01", "tls/tls-fin-close-data-01", "tls-alpn-log-detect-02")
+    loggers = ("tls", "{tls: {extended: yes}}", "{tls: {custom: [version]}}",
+               "{tls: {session-resumption: no, custom: [version, serial]}}")
+    for index, case in enumerate(cases):
+        shutil.copyfile(capture_path((tests / case).resolve()), root / "test.pcap")
+        for group, rules in enumerate(("", "alert tls any any -> any any (sid:1;)\n")):
+            (root / "test.rules").write_text(rules)
+            for i, j in ((0, 0), (0, 1), (1, 0), (1, 1), (2, 3), (3, 2), (1, 2), (2, 0)):
+                cfg = CONFIG.replace("dns, tls, files", f"dns, {loggers[i]}, {loggers[j]}, files")
+                (root / "test.yaml").write_text(cfg)
+                for inline in (False, True):
+                    args = ["-k", "none", "--no-random", "--init-errors-fatal"]
+                    if inline:
+                        args.append("--simulate-ips")
+                    yield f"tls-log-{index}-{group}-{i}-{j}-{int(inline)}", args, *COUNTERS
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="encryption-modes.", dir="target")).resolve()
     print(root, flush=True)
