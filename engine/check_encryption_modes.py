@@ -210,7 +210,14 @@ def ssh_delivery_cases(root, tests):
               "alert tcp any any -> any any (flow:established; sid:1;)\n",
               'alert tcp any any -> any any (flow:only_stream; content:"SSH"; sid:1;)\n')
     outputs = ("{stream: {all: yes}}, ", "frame, {stream: {all: yes}}, ")
+    # The per-side stream flush also delivers alerts combining TCP
+    # data with a transaction selector. Check the position of the SSH
+    # record between the two batches with and without frame logging.
+    from check_transaction_buffers import fields, ruleset, ssh_fields
+    mixed = tuple(ruleset("ssh", checks("ssh.software")) for checks in (fields, ssh_fields))
     profiles = [("wire-ssh", captures, groups, outputs, opts),
+                ("mixed-ssh", captures[1:], mixed, ("", *outputs),
+                 [*opts, "--set", "stream.midstream=true", "--set", "app-layer.protocols.template.enabled=yes"]),
                 ("nodetect-ssh", captures[:-1], ("",), ("", *outputs), opts + ["--disable-detection"])]
     for label, cases, declarations, logs, options in profiles:
         for index, case in enumerate(cases):
@@ -226,6 +233,12 @@ def ssh_delivery_cases(root, tests):
                             if ips:
                                 args.append("--simulate-ips")
                             yield f"{prefix}-{log}-{m}-{ips}", args, *COUNTERS
+                            if label != "mixed-ssh" or log or mode == "bypass":
+                                continue
+                            for size in (128, 512, 1024):
+                                chunks = [item for side in ("toserver", "toclient")
+                                          for item in ("--set", f"stream.reassembly.{side}-chunk-size={size}")]
+                                yield f"chunk-{prefix}-{size}-{m}-{ips}", args + chunks, *COUNTERS
 
 
 def connect_reset_cases(root, tests):

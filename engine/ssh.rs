@@ -344,6 +344,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         // Inline mode waits for the next data packet in each direction.
         for side in 0..2 { flow.trigger_raw(side); }
         let first = reverse ^ replay.inline;
+        let wire_payload = replay.inline && flow.ssh.as_ref().unwrap().sides[dir].updated &&
+            rules.ssh().any(|(_, rule)| rule.payload_prefilter());
         crate::driver::account_flush(flow, first, flow.end, counts, output)?;
         // The two stream-end pseudo packets have distinct alert
         // limits. Resume the triggering packet's budget afterwards.
@@ -351,8 +353,9 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         let inspect_packets = rules.packet_app(crate::app_proto::App::Ssh) || flow.raw.is_some() ||
             rules.rules.iter().any(Rule::protocol_flush);
         let framing = flow.ssh.as_ref().unwrap().framing;
-        // A passive transaction with raw tests still needs both
-        // acknowledged windows before the transaction can retire.
+        // A passive rule can combine an acknowledged window with an
+        // SSH field. Complete the first window before logging, but let
+        // the other direction still inspect the same transaction.
         let pending_raw = inspect_packets && !replay.inline &&
             rules.ssh().any(|(_, r)| r.transaction_payload());
         // NEWKEYS ends inspection on two synthetic packets. Keep each
@@ -378,7 +381,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
                 hook_alerts(flow, side, None, rules, counts, output, inspection)?;
             }
             deliver(flow, side, None, rules, counts, output, inspection)?;
-            if !deferred && (!pending_raw || direction != first) { flush(flow, None, output)?; }
+            if !deferred { flush(flow, None, output)?; }
             output.complete_packet()?;
             if !replay.inline && crate::stream::segments::track_ssh(flow, side) {
                 crate::stream::segments::prune(flow, side, replay);
@@ -401,6 +404,11 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             }
         }
         flow.app_alerts = wire;
+        // The raw match still belongs to the wire segment. Its alert
+        // follows both synthetic stream-end packets, including traces.
+        if wire_payload {
+            transactions(flow, dir, Some(counts.packets), rules, counts, output, inspection, true)?;
+        }
         if replay.ssh_handling == ENCRYPTION_HANDLING_BYPASS {
             // The transition belongs to the wire packet. Its packet
             // rules still run before later packets bypass the engine.
@@ -408,7 +416,17 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             flow.bypass_pending = true;
         }
     } else {
+        // Full inspection keeps the transaction open after the metadata
+        // parser stops. An inline segment can supply another raw match.
+        // In passive mode the FIN itself only closes that direction.
+        let state = flow.ssh.as_ref().unwrap();
+        let data = if replay.inline { !packet.payload.is_empty() } else { packet.header[13] & 1 == 0 };
+        let raw = data && state.full && state.sides[dir].new_keys && !state.sides[dir].updated &&
+            flow.raw.as_ref().is_some_and(|r| r.transaction_ready(dir));
         deliver(flow, dir, Some(counts.packets), rules, counts, output, inspection)?;
+        if raw {
+            transactions(flow, dir, Some(counts.packets), rules, counts, output, inspection, true)?;
+        }
     }
     if flow.ssh.as_mut().unwrap().hooks.deliver(dir) {
         hook_alerts(flow, dir, Some(counts.packets), rules, counts, output, inspection)?;
@@ -466,6 +484,13 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
             }
             deliver(flow, dir, None, rules, counts, output, inspection)?;
         }
+        // TCP has already released the window for a timeout packet.
+        // Use the ranks saved by the final pass over that direction.
+        let state = flow.ssh.as_ref().unwrap();
+        if !inline && state.full && state.sides[dir].new_keys &&
+                flow.payload_matches.as_ref().is_some_and(|m| !m[dir].is_empty()) {
+            transactions(flow, dir, None, rules, counts, output, inspection, true)?;
+        }
         hook_alerts(flow, dir, None, rules, counts, output, inspection)?;
         if dir == 0 && !full_frames && flow.ssh.as_ref().unwrap().framing { output.complete_packet()?; }
     }
@@ -507,6 +532,52 @@ pub(crate) fn log_records(flow: &mut Flow, dir: usize, number: Option<u64>, outp
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn transactions(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_>,
+                counts: &mut Stats, output: &mut impl Sink, inspection: &mut crate::driver::Inspection,
+                raw_only: bool) -> io::Result<()> {
+    let mut alerts = Vec::new();
+    for (rank, rule) in rules.ssh() {
+        if inspection.passed(rank) { break }
+        let key = (rule.gid, rule.sid);
+        let raw = rule.payload_prefilter() || rule.negated_payload();
+        let state = flow.ssh.as_ref().unwrap();
+        if raw_only {
+            // Passive delivery may also complete a pending SSH field
+            // test. A negated literal needs a parser update of its own.
+            if !rule.payload_prefilter() &&
+                    (state.inline || !rule.transaction_payload() || rule.negated_payload()) { continue }
+        } else if raw && state.inline && state.detect_end && !state.hook_eof {
+            continue
+        }
+        if rule.stream_frame().is_some() || rule.ssh_protocol_pass() || rule.protocol_hostbits() || rule.plain_hook() ||
+                rule.ssh_record() || (!raw && state.alerted[dir].contains(&key)) ||
+                !rule.matches_ssh(flow, dir) { continue }
+        if !rule.frame_rule && !rule.hosts.is_empty() && !inspection.host_test(rule, flow, dir == 1) {
+            flow.ssh.as_mut().unwrap().sides[dir].updated = true;
+            continue
+        }
+        let state = flow.ssh.as_mut().unwrap();
+        // A raw prefilter can supply a new candidate for each
+        // delivered stream window, even in the same SSH transaction.
+        if !raw { state.alerted[dir].insert(key); }
+        if let Some(script) = &rule.script {
+            let state = flow.ssh.take().unwrap();
+            let matched = script.matches(rule, Some(flow), crate::lua::Event::Ssh(&state));
+            flow.ssh = Some(state);
+            if !matched { continue }
+        }
+        let bits = &flow.ssh.as_ref().unwrap().bits;
+        if !inspection.publish(rule, rank, flow, dir == 1, Some(bits)) { continue }
+        if !inspection.matched(rule, rank, 0, flow, dir == 1, counts) { continue }
+        alerts.push(rule);
+    }
+    for rule in alerts {
+        output.ssh(flow, number, Some((rule, dir == 1)), None)?;
+    }
+    Ok(())
+}
+
 fn deliver(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_>,
            counts: &mut Stats, output: &mut impl Sink, inspection: &mut crate::driver::Inspection) -> io::Result<()> {
     let mut pending = std::mem::take(&mut flow.ssh.as_mut().unwrap().pending[dir]);
@@ -536,40 +607,7 @@ fn deliver(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_
     // metadata and timestamp.
     let side = &mut flow.ssh.as_mut().unwrap().sides[dir];
     if std::mem::take(&mut side.updated) && (!side.protocol.is_empty() || side.failure.is_some()) {
-        let mut alerts = Vec::new();
-        for (rank, rule) in rules.ssh() {
-            if inspection.passed(rank) { break }
-            let key = (rule.gid, rule.sid);
-            let raw = rule.payload_prefilter() || rule.negated_payload();
-            if rule.stream_frame().is_some() || rule.ssh_protocol_pass() || rule.protocol_hostbits() || rule.plain_hook() ||
-                    rule.ssh_record() || (!raw && flow.ssh.as_ref().unwrap().alerted[dir].contains(&key)) ||
-                    !rule.matches_ssh(flow, dir) { continue }
-            if !rule.frame_rule && !rule.hosts.is_empty() && !inspection.host_test(rule, flow, dir == 1) {
-                flow.ssh.as_mut().unwrap().sides[dir].updated = true;
-                continue
-            }
-            let state = flow.ssh.as_mut().unwrap();
-            // A raw prefilter can supply a new candidate for each
-            // delivered stream window, even in the same SSH transaction.
-            if !raw { state.alerted[dir].insert(key); }
-            let number = if raw && state.inline && state.detect_end && !state.hook_eof {
-                if !rule.payload_prefilter() { continue }
-                Some(counts.packets)
-            } else { number };
-            if let Some(script) = &rule.script {
-                let state = flow.ssh.take().unwrap();
-                let matched = script.matches(rule, Some(flow), crate::lua::Event::Ssh(&state));
-                flow.ssh = Some(state);
-                if !matched { continue }
-            }
-            let bits = &flow.ssh.as_ref().unwrap().bits;
-            if !inspection.publish(rule, rank, flow, dir == 1, Some(bits)) { continue }
-            if !inspection.matched(rule, rank, 0, flow, dir == 1, counts) { continue }
-            alerts.push((rule, number));
-        }
-        for (rule, number) in alerts {
-            output.ssh(flow, number, Some((rule, dir == 1)), None)?;
-        }
+        transactions(flow, dir, number, rules, counts, output, inspection, false)?;
     }
     if pending.is_empty() && preview.is_none() { return log_records(flow, dir, number, output) }
     for (rank, rule) in rules.ssh() {

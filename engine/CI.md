@@ -190,7 +190,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 9,143 cases in
+then replays the 9,443 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -610,6 +610,11 @@ packet and flow pass and drop actions, alert counts including silent
 matches, TCP traces and buffers retained by file and frame loggers.
 The 74 WebSocket batch checks compare frame capacity, frame ID reuse
 across batches, passive drop, alerts and complete transaction logging.
+The mixed SSH profiles check the order of alerts from raw TCP and SSH
+fields, frame and stream records and transaction logs. They replay five
+captures on both TCP paths under each encryption handling mode.
+For 120 additional comparisons the TCP chunks are 128, 512 or 1,024
+bytes in both directions in track-only and full inspection modes.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

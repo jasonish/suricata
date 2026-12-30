@@ -140,10 +140,9 @@ fn side(t: Trace, dir: usize) -> Value {
         else { triggered || trace.is_some_and(|s| s.trigger && (s.depth_seen || raw.is_none())) };
     if triggered { flags.push("trigger_raw"); }
     // The third packet of a one-sided handshake moves the timestamp
-    // flag from the client stream to the session. A SYN/ACK pickup
-    // supplies both clocks without a client SYN.
-    let offered = dir == 0 && !flow.session.async_timestamp &&
-        !(flow.session.midstream && flow.syn_ack.is_some());
+    // flag from the client stream to the session. A SYN/ACK or midstream
+    // ACK pickup supplies both clocks without a client SYN.
+    let offered = dir == 0 && !flow.session.async_timestamp && !flow.session.midstream;
     if flow.timestamps[dir].is_some() && (offered || flow.session.simultaneous) { flags.push("timestamp"); }
     if flow.timestamps[dir] == Some(0) { flags.push("zero_timestamp"); }
     let disabled = flow.skip_payload && flow.reassembly_error.is_some();
