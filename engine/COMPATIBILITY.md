@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `f1ae91763a` (v3989) builds without the retired C engine,
+The clean distribution at `7b720179dd` (v4001) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,337 tests ran, including
-4,542 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,338 tests ran, including
+4,543 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 197,562 Rust lines, 241 C and header lines and
+The source audit counted 197,638 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3989.log`, `target/release3989.log` and `target/embed3989.log`
+See `target/clean4001.log`, `target/release4001.log` and `target/embed4001.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -276,6 +276,7 @@ done
 | 8bda075c2f | v3952 | 1,263,911 | 160 | 55 | 17 | 38 |
 | f19152c0ac | v3967 | 1,263,909 | 157 | 55 | 19 | 36 |
 | f1ae91763a | v3989 | 1,263,910 | 163 | 56 | 20 | 36 |
+| 7b720179dd | v4001 | 1,263,910 | 165 | 60 | 21 | 39 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -562,6 +563,21 @@ target/historicalLoss3989.json and target/statsstock3989.json. The
 archive passed the service swap and rollback, packet filters, AF_XDP
 and NFQUEUE in target/vm3989-unit.log and target/vm3989-capture.log.
 
+At 7b720179dd the clean installation, migrated clients, service swap,
+rollback and guest delivery checks passed. Of the 60 projected
+differences, 56 had 24 C comparisons across the two latest sets and
+four had 12. A complete C replay reproduced 21 of the Rust results.
+Keep the remaining 39 open. Four cases lost
+agreement since f1ae91763a in the initial survey. In the repeats,
+detection_filter-distinct-srcport and issue-9190-nfs-partial-reply-error
+matched six and three of the latest 12 C runs respectively. Earlier
+samples also reproduced smb2-07-frames. For modbus-keywords the first
+flow ended at timeout on Rust and at shutdown on C. The extra Rust
+batch ended it at shutdown. Both isolated replays reported timeout.
+No repeat replaces the original result. See target/changes4001.json,
+target/pooled4001.json, target/repeat4001*.log, target/vm4001-unit.log
+and target/vm4001-capture.log.
+
 ## Installed binary swap
 
 `check_swap.py` stages the Cargo package privately. It expands the
@@ -695,6 +711,15 @@ between checkpoints. First-alert medians ranged from 30.60 to 43.68 ms
 on C and 5.88 to 10.41 ms on Rust. Configuration checks took 32.24 to
 47.38 ms and 16.89 to 20.25 ms respectively. Other verification and
 builds were running. See target/perf3942-*.log.
+
+At f1ae91763a another seven alternating samples on CPU 3 after warmup
+showed 4.2% to 60.1% higher median throughput and 13.6% to 59.4%
+lower median peak RSS for Rust across the ten offline workloads.
+Both builds lost zero packets. Rust had a lower first-alert median
+in all ten series. At 10,000 UDP flows the one-rule medians were
+553,155 packets/s on C and 576,308 on Rust. With 1,024 rules the
+medians were 533,029 and 584,221 respectively. These trials ran
+alongside other verification. See target/perf3989-*.log.
 
 These short offline measurements do not bound NIC drops,
 sustained capacity, tail latency or the cost of a deployment's own rules.
