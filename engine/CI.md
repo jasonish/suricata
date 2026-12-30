@@ -651,3 +651,15 @@ done
 Run audit_records.py and audit_counters.py on each output directory.
 Compare default and extended timeouts separately. A match on extended
 timeouts alone leaves ordinary flow retirement unverified.
+
+## AF_PACKET copy and reconnect
+
+Run `engine/check_packet_copy.py` through `qa/ci/isolated.sh` in a
+disposable network namespace. The paired run takes the reference binary
+as its argument. Two veth pairs connect the sensor to separate endpoints.
+The test checks the sender, port, bytes and destination in both directions,
+including withheld IPS packets. It checks fanout, ring layout, interface
+attribution, flow relationships and final kernel and decoder counters.
+V2 reconnects wait for a counter sample before taking a link down. V3
+workers compare both builds at steady state and check a down interface at
+startup and reconnect on Rust alone. See ACCEPTANCE.md for the C result.

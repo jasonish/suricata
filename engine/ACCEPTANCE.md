@@ -8644,3 +8644,35 @@ packet cursor and provisional verdict private when summing worker stats.
   output pairs, 11 PCAP combinations, five stream logs and both
   CLI and inventory checks. See target/sv3810-*.log and
   target/py3810.log.
+
+### AF_PACKET tap and IPS receive rings · 2026-12-29
+
+- v3812, main 1699232e2e, Linux. Replaced the copy-mode libpcap reader.
+  Rust now defaults to V2 on paired devices, honors explicit V3 in
+  workers and warns on latency or capture filters. A duplicate for the
+  receiving socket is held only while the peer can use it, including
+  queued shutdown verdicts. Rejoin withdraws it before dropping the
+  old reader so a duplicate cannot keep a stale fanout member alive.
+- `target/copy3812-packet_copy.log` covers 16 C and Rust runs per side
+  on private veth pairs plus four Rust V3 startup and reconnect cases.
+  The paired tests check both directions in tap and IPS, the flow of
+  each alert, packet and byte counts, interface, send errors, ring
+  geometry and verdicts. Workers and AutoFP reconnect with V2. AutoFP
+  also selects V2 when asked for V3. With workers and V3 the comparison
+  uses steady state. On two separate reconnects C did not deliver the
+  return packet in the two-worker tap case (`target/sample3811-packet_copy.log`
+  and `target/copyV33811-packet_copy.log`). The Rust checks still require
+  both directions at startup and after a V3 reconnect. This supplies
+  no C equivalence claim for V3 recovery. The traffic is sent after
+  recovery, with no loss guarantee during an outage.
+- Wait for a complete stats sample before taking a link down. An early
+  run on C reported three kernel packets for four decoded packets when
+  a socket was replaced before its first sample. A passive recovery run
+  also saw nine kernel packets for eight decoded on C, then matched on
+  repeat. See `target/copytest3811-packet_copy.log` and
+  `target/passive{Retry,Again}3811-packet_recovery.log`. Keep the
+  exact counters. This is a software test with no NIC loss benchmark.
+- Cargo passed 5,309 tests including 4,516 engine tests. Clippy with
+  warnings denied, 154 Python checks, the CLI and registration
+  inventory and all 595 fixed reference cases passed. No changes to
+  the v3810 fixed set or its expected results.

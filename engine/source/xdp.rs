@@ -121,7 +121,7 @@ impl<'a> PacketDevice<'a> {
         Ok(Self { name, buffer: None, filter, checksum: get("checksum-checks"),
             promisc, packet: true, threads, snaplen: 4096, cluster_id: None,
             distribution: suricata_packet::Distribution::Queue, ebpf: [None, None], xdp_filter: None,
-            forward: None, immediate: false, ring: None, xdp: Some(Settings { socket, busy }) })
+            forward: None, ring: None, xdp: Some(Settings { socket, busy }) })
     }
 }
 

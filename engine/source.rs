@@ -216,8 +216,6 @@ pub struct PacketDevice<'a> {
     ring: Option<ring::Config<'a>>,
     #[cfg(target_os = "linux")]
     forward: Option<forward::Settings<'a>>,
-    #[cfg(target_os = "linux")]
-    immediate: bool,
 }
 
 impl<'a> PacketDevice<'a> {
@@ -439,11 +437,9 @@ impl<'a> PacketDevice<'a> {
             #[cfg(target_os = "linux")]
             xdp: None,
             #[cfg(target_os = "linux")]
-            ring: (packet && forward.is_none()).then_some(ring::Config { config, selected, default }),
+            ring: packet.then_some(ring::Config { config, selected, default }),
             #[cfg(target_os = "linux")]
             forward,
-            #[cfg(target_os = "linux")]
-            immediate: packet && !boolean("tpacket-v3", forward.is_none()),
         })
     }
 
@@ -459,77 +455,29 @@ impl<'a> PacketDevice<'a> {
         })
     }
 
-    fn sockets(&self, count: usize, _mode: &str, programs: SocketPrograms) -> Result<(u32, Vec<Socket>)> {
+    fn sockets(&self, count: usize, _mode: &str, _programs: SocketPrograms) -> Result<(u32, Vec<Socket>)> {
         #[cfg(target_os = "linux")]
         if let Some(ring) = &self.ring {
-            return Ok((1, ring.open(self, _mode, count, programs)?))
+            return Ok((1, ring.open(self, _mode, count, _programs)?))
         }
-        let first = self.open(&programs).with_context(|| format!("opening capture on {}", self.name))?;
-        let peers = self.peers(&first, count, &programs)?;
-        Ok((link_type(first.get_datalink().0)?, std::iter::once(first).chain(peers).map(Socket::Pcap).collect()))
+        #[cfg(not(target_os = "linux"))]
+        ensure!(!self.packet || count == 1, "multiple capture sockets require Linux packet fanout");
+        // Plain pcap relies on the configured device to divide traffic.
+        // Distinct handles can each receive a copy.
+        let first = self.open().with_context(|| format!("opening capture on {}", self.name))?;
+        let link = link_type(first.get_datalink().0)?;
+        let mut sockets = Vec::with_capacity(count);
+        sockets.push(Socket::Pcap(first));
+        for _ in 1..count { sockets.push(Socket::Pcap(self.open()?)); }
+        Ok((link, sockets))
     }
 
-    fn open(&self, _programs: &SocketPrograms) -> Result<Capture<Active>> {
-        let name = self.name;
-        let mut builder = Capture::from_device(name)?.snaplen(self.snaplen).promisc(self.promisc).timeout(PCAP_TIMEOUT_MS as i32);
+    fn open(&self) -> Result<Capture<Active>> {
+        let mut builder = Capture::from_device(self.name)?.snaplen(self.snaplen).promisc(self.promisc).timeout(PCAP_TIMEOUT_MS as i32);
         if let Some(size) = self.buffer { builder = builder.buffer_size(size); }
-        #[cfg(target_os = "linux")]
-        if self.immediate { builder = builder.immediate_mode(true); }
         let mut capture = builder.open()?.setnonblock()?;
-        #[cfg(target_os = "linux")]
-        if self.packet {
-            // Require libpcap's Linux packet socket on the selected device.
-            use nix::sys::socket::{getsockname, SockaddrStorage};
-            use std::os::fd::AsRawFd;
-            // Linux returns only the used bytes of sockaddr_ll for Ethernet.
-            let storage: SockaddrStorage = getsockname(capture.as_raw_fd())?;
-            let address = storage.as_link_addr().context("capture did not open an AF_PACKET socket")?;
-            ensure!(address.ifindex() == nix::net::if_::if_nametoindex(name)? as usize &&
-                    capture.get_datalink() == pcap::Linktype::ETHERNET,
-                    "AF_PACKET requires an Ethernet capture on {name}");
-            // The peer socket also transmits. Never feed its forwarded
-            // packets back through inspection or the reverse copy path.
-            if self.forward.is_some() { capture.direction(pcap::Direction::In)?; }
-            // A socket filter takes precedence over the classic pcap
-            // expression. Share the same program and maps across readers.
-            if let Some(filter) = &_programs.filter {
-                use std::os::fd::AsFd;
-                filter.attach(capture.as_fd()).with_context(|| format!("attaching filter on {name}"))?;
-                return Ok(capture)
-            }
-        }
         if let Some(filter) = self.filter.filter(|s| !s.is_empty()) { capture.filter(filter, true)?; }
         Ok(capture)
-    }
-
-    /// Activate all readers before advertising readiness. AF_PACKET uses
-    /// kernel fanout. Plain pcap relies on the configured device to divide
-    /// traffic, so distinct handles can each receive a copy.
-    fn peers(&self, first: &Capture<Active>, n: usize, programs: &SocketPrograms) -> Result<Vec<Capture<Active>>> {
-        if n == 1 { return Ok(Vec::new()) }
-        if !self.packet { return (1..n).map(|_| self.open(programs)).collect() }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = first;
-            anyhow::bail!("multiple capture sockets require Linux packet fanout")
-        }
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsFd;
-            let group = self.distribution.join(first.as_fd(), self.cluster_id)
-                .with_context(|| format!("starting packet fanout on {}", self.name))?;
-            if let Some(balance) = &programs.balance {
-                balance.attach(first.as_fd()).with_context(|| format!("setting fanout for {}", self.name))?;
-            }
-            let mut sockets = Vec::with_capacity(n - 1);
-            for _ in 1..n {
-                let socket = self.open(programs)?;
-                self.distribution.join(socket.as_fd(), Some(group))
-                    .with_context(|| format!("joining packet fanout group {group} on {}", self.name))?;
-                sockets.push(socket);
-            }
-            Ok(sockets)
-        }
     }
 }
 

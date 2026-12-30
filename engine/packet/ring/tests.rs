@@ -2,7 +2,7 @@ use super::*;
 
 fn settings(version: Version) -> Settings {
     Settings { version, frames: 3, snaplen: 1400, block_size: None, timeout: 10, locked: false,
-        emergency: false, hardware_timestamp: false, promisc: false, buffer: None }
+        emergency: false, hardware_timestamp: false, promisc: false, inbound_only: false, buffer: None }
 }
 
 fn slots(shape: Layout, bytes: &[u8], v3: bool) -> Slots {

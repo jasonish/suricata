@@ -250,6 +250,17 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · AF_PACKET tap and IPS receive rings
+
+- Linux tap and IPS now use the same Rust V2 and V3 receive rings,
+  fanout, filter setup and reconnect path as passive capture. Publish
+  each peer only after its receiver opens, withdraw on link loss and
+  preserve queued verdicts through shutdown.
+- v3812 passed 5,309 Cargo tests and all 595 fixed checks. Sixteen
+  isolated comparisons cover both directions, flow ownership, ring
+  settings and delivery. Keep the extra V3 startup and recovery checks
+  on Rust. The C reference missed return traffic after two V3 rejoins.
+
 ### 2026-12-29 · Decoded files, storage scope and alert bodies
 
 - fd52782e9d applies the selected depth to decoded HTTP/1 data. File

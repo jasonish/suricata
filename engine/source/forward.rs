@@ -4,14 +4,14 @@ use super::{PacketDevice, Reader, Socket};
 use anyhow::{ensure, Context, Result};
 use nix::sys::socket::{send, MsgFlags};
 use std::collections::{BTreeMap, VecDeque};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Settings<'a> {
-    peer: &'a str,
-    inline: bool,
+    pub(super) peer: &'a str,
+    pub(super) inline: bool,
 }
 
 impl<'a> Settings<'a> {
@@ -61,7 +61,7 @@ pub(super) fn validate(devices: &[PacketDevice<'_>]) -> Result<()> {
 
 #[derive(Debug)]
 pub(crate) struct Port {
-    socket: OwnedFd,
+    socket: Mutex<Option<OwnedFd>>,
     name: Arc<str>,
     inline: bool,
     errors: AtomicU64,
@@ -70,8 +70,20 @@ pub(crate) struct Port {
 impl Port {
     pub(super) fn errors(&self) -> u64 { self.errors.load(Ordering::Relaxed) }
 
+    pub(super) fn publish(&self, fd: BorrowedFd<'_>) -> std::io::Result<()> {
+        let socket = fd.try_clone_to_owned()?;
+        *self.socket.lock().unwrap_or_else(|e| e.into_inner()) = Some(socket);
+        Ok(())
+    }
+
+    pub(super) fn withdraw(&self) {
+        *self.socket.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     fn transmit(&self, bytes: &[u8]) -> std::io::Result<()> {
-        let n = send(self.socket.as_raw_fd(), bytes, MsgFlags::MSG_DONTWAIT)?;
+        let guard = self.socket.lock().unwrap_or_else(|e| e.into_inner());
+        let socket = guard.as_ref().ok_or(std::io::ErrorKind::NotConnected)?;
+        let n = send(socket.as_raw_fd(), bytes, MsgFlags::MSG_DONTWAIT)?;
         if n != bytes.len() { return Err(std::io::ErrorKind::WriteZero.into()) }
         Ok(())
     }
@@ -90,13 +102,14 @@ pub(super) fn connect(devices: &[PacketDevice<'_>], readers: &mut VecDeque<Reade
     let settings: BTreeMap<_, _> = devices.iter().filter_map(|d| Some((d.name, d.forward?))).collect();
     if settings.is_empty() { return Ok(()) }
     let mut ports = BTreeMap::new();
-    for reader in readers.iter() {
+    for reader in readers.iter_mut() {
         let Some((&name, copy)) = settings.get_key_value(reader.interface.name.as_ref()) else { continue };
-        let Socket::Pcap(handle) = &reader.capture else { anyhow::bail!("expected AF_PACKET reader") };
-        ports.insert((name, reader.number), Arc::new(Port {
-            socket: handle.as_fd().try_clone_to_owned()?,
+        let Socket::Ring(handle) = &mut reader.capture else { anyhow::bail!("expected AF_PACKET reader") };
+        let port = Arc::new(Port { socket: Mutex::new(None),
             name: reader.interface.name.clone(), inline: copy.inline, errors: AtomicU64::new(0),
-        }));
+        });
+        handle.pair(port.clone())?;
+        ports.insert((name, reader.number), port);
     }
     for reader in readers {
         let Some((&name, copy)) = settings.get_key_value(reader.interface.name.as_ref()) else { continue };
@@ -159,11 +172,31 @@ mod tests {
     }
 
     #[test]
+    fn withdrawal_releases_the_old_endpoint_before_reopening() {
+        use std::os::fd::AsFd;
+        use std::os::unix::net::UnixDatagram;
+        let port = Port { socket: Mutex::new(None), name: "test".into(),
+            inline: true, errors: Default::default() };
+        for _ in 0..2 {
+            assert_eq!(port.transmit(b"test").unwrap_err().kind(), std::io::ErrorKind::NotConnected);
+            let (socket, receive) = UnixDatagram::pair().unwrap();
+            receive.set_nonblocking(true).unwrap();
+            port.publish(socket.as_fd()).unwrap();
+            drop(socket);
+            port.transmit(b"test").unwrap();
+            let mut bytes = [0; 4];
+            assert_eq!(receive.recv(&mut bytes).unwrap(), 4);
+            assert_eq!(&bytes, b"test");
+            port.withdraw();
+        }
+    }
+
+    #[test]
     fn failed_transmission_is_charged_only_for_forwarded_verdicts() {
         for inline in [true, false] {
             // A non-socket must fail every attempted transmission. The
             // namespace tests cover actual delivery on paired sockets.
-            let port = Arc::new(Port { socket: std::fs::File::open("/dev/null").unwrap().into(),
+            let port = Arc::new(Port { socket: Mutex::new(Some(std::fs::File::open("/dev/null").unwrap().into())),
                 name: "test".into(), inline, errors: Default::default() });
             let ticket = || Ticket { port: port.clone(), frame: Arc::from([0; 64]) };
             ticket().finish(true);

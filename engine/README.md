@@ -418,9 +418,9 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
 - `source.rs` uses libpcap for live capture, BPF and PCAPNG. Run
   check_live.py and check_affinity.py only in a disposable network
   namespace with just loopback.
-  Linux -i and --af-packet use a Rust packet-mmap receiver for passive
-  capture on Ethernet and loopback. Explicit --pcap and AF_PACKET copy
-  mode use libpcap. Repeated -i, --af-packet=name and --pcap=name
+  Linux -i and --af-packet use a Rust packet-mmap receiver on Ethernet
+  and loopback, including AF_PACKET tap and IPS pairs. Explicit --pcap
+  uses libpcap. Repeated -i, --af-packet=name and --pcap=name
   register devices in argument order. A bare first --af-packet or
   --af-xdp appends the configured list after explicit names. Pcap uses
   the last option to decide whether to append the list. A bare --pcap
@@ -448,9 +448,10 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   socket and the Linux kernel distributes packets using PACKET_FANOUT.
   engine/packet isolates the socket options and supports kernel-assigned
   and explicit cluster IDs. Each AF_PACKET reader drains buffered
-  packets between polls. Passive capture supports V2 frames and V3
-  blocks. The configured interface defaults to V3 when tpacket-v3 is
-  absent. Explicit V3 outside workers falls back to V2. block-size
+  packets between polls. Capture supports V2 frames and V3 blocks.
+  When tpacket-v3 is absent, a configured passive interface defaults to
+  V3 and copy modes default to V2 for immediate delivery. Explicit V3
+  outside workers falls back to V2. block-size
   and v2-block-size are page multiples. block-timeout is in milliseconds.
   ring-size is a frame target per reader, increased when needed to hold
   max-pending-packets over the fanout group. mmap-locked requests
@@ -475,11 +476,13 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   for the paired socket. The worker verdict releases the original frame
   once. Tap forwards both actions, IPS only accepted frames. Truncated
   frames stay local and send_errors counts failures on the transmitting
-  interface. IPS disables per-device flow tracking. The default copy-mode
-  ring uses immediate delivery unless tpacket-v3 is enabled. Copy mode
-  still uses libpcap buffer and delivery behavior. The passive reader's
-  ring tuning and retry logic do not apply to that path. Live alerts
-  and flows include in_iface. Device
+  interface. IPS disables per-device flow tracking. Copy mode shares
+  the ring settings and retry behavior above. The receiver withdraws
+  the duplicate descriptor before leaving its fanout group. It publishes
+  the replacement only after successfully opening the new ring. A peer
+  that is down cannot forward traffic. Selecting V3 in workers can add
+  block latency. A capture filter excludes unmatched frames from copying.
+  Live alerts and flows include in_iface. Device
   identity partitions flows and fragment queues unless disabled by
   livedev.use-for-tracking. With shared flow keys, a dispatcher keeps
   traffic from all devices for a tuple on the same worker. The socket

@@ -21,6 +21,8 @@ pub struct Settings {
     pub emergency: bool,
     pub hardware_timestamp: bool,
     pub promisc: bool,
+    /// Exclude locally transmitted packets on a forwarding pair.
+    pub inbound_only: bool,
     pub buffer: Option<i32>,
 }
 
@@ -289,7 +291,7 @@ impl Slots {
         }
     }
 
-    fn pull(&mut self, loopback: bool, emergency: bool) -> io::Result<Option<Packet>> {
+    fn pull(&mut self, inbound_only: bool, emergency: bool) -> io::Result<Option<Packet>> {
         let mut flush = false;
         let mut skipped = 0;
         loop {
@@ -327,7 +329,7 @@ impl Slots {
                 flush |= emergency && packet.status & libc::TP_STATUS_LOSING != 0;
                 packet
             };
-            if !(flush || loopback && packet.outgoing) {
+            if !(flush || inbound_only && packet.outgoing) {
                 packet.start += base;
                 return Ok(Some(packet))
             }
@@ -347,7 +349,7 @@ pub struct Frame<'a> {
 pub struct Receiver {
     slots: Slots,
     fd: OwnedFd,
-    loopback: bool,
+    inbound_only: bool,
     emergency: bool,
     vlan: Vec<u8>,
 }
@@ -402,13 +404,13 @@ impl Receiver {
             size_of::<libc::sockaddr_ll>() as libc::socklen_t) };
         if rc != 0 { return Err(io::Error::last_os_error()) }
         let slots = Slots { map, shape, v3, index: 0, block: None, retire: false };
-        Ok(Self { slots, fd, loopback, emergency: settings.emergency, vlan: Vec::new() })
+        Ok(Self { slots, fd, inbound_only: loopback || settings.inbound_only, emergency: settings.emergency, vlan: Vec::new() })
     }
 
     pub fn layout(&self) -> Layout { self.slots.shape }
 
     pub fn receive(&mut self) -> io::Result<Option<Frame<'_>>> {
-        let Some(packet) = self.slots.pull(self.loopback, self.emergency)? else { return Ok(None) };
+        let Some(packet) = self.slots.pull(self.inbound_only, self.emergency)? else { return Ok(None) };
         let data = self.slots.map.owned(packet.start, packet.captured);
         Ok(Some(packet.frame(data, &mut self.vlan)))
     }

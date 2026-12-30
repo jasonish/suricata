@@ -33,9 +33,12 @@ impl Config<'_> {
                 Version::V2
             }
             Some(false) => Version::V2,
-            None if self.selected.is_none() && self.default.is_none() => Version::V2,
+            None if device.forward.is_some() || (self.selected.is_none() && self.default.is_none()) => Version::V2,
             _ => Version::V3,
         };
+        if device.forward.is_some() && version == Version::V3 {
+            warn("using tpacket-v3 in IPS or TAP mode will result in high latency")?;
+        }
         let page = page_size()?;
         let block = |key| -> Result<Option<u32>> {
             let value = numeric(key)?;
@@ -80,7 +83,8 @@ impl Config<'_> {
         Ok(Settings { version, frames: u32::try_from(frames).context("ring size overflow")?,
             snaplen, block_size, timeout: numeric("block-timeout")?.unwrap_or(10),
             locked: flag("mmap-locked"), emergency: flag("use-emergency-flush"),
-            hardware_timestamp: flag("enable-hwtimestamp"), promisc: device.promisc, buffer: device.buffer })
+            hardware_timestamp: flag("enable-hwtimestamp"), promisc: device.promisc,
+            inbound_only: device.forward.is_some(), buffer: device.buffer })
     }
 
     pub(super) fn open(&self, device: &PacketDevice<'_>, mode: &str, count: usize,
@@ -88,6 +92,10 @@ impl Config<'_> {
         let settings = self.settings(device, mode, count)?;
         let name = device.name;
         let filter = device.filter.filter(|s| !s.is_empty() && programs.filter.is_none());
+        if let Some(peer) = device.forward {
+            let mode = if peer.inline { "IPS" } else { "TAP" };
+            crate::logging::write(self.config, &format!("Info: af-packet: {name}: AF_PACKET {mode} mode activated {name}->{}", peer.peer))?;
+        }
         if let Some(size) = settings.buffer.filter(|n| *n > 0) {
             crate::logging::write(self.config, &format!("Perf: af-packet: {name}: setting socket buffer to {size}"))?;
         }
@@ -99,6 +107,9 @@ impl Config<'_> {
         });
         let mut sockets = Vec::with_capacity(count);
         for slot in 0..count {
+            if settings.inbound_only && filter.is_some() {
+                crate::logging::write(self.config, "Warning: af-packet: Enabling a BPF filter in IPS mode result in dropping all non matching packets.")?;
+            }
             let active = match group.connect(slot) {
                 Ok(active) => Some(active),
                 Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|error|
@@ -108,7 +119,7 @@ impl Config<'_> {
                 }
                 Err(error) => return Err(error),
             };
-            let reader = Reader { group: Arc::clone(&group), slot, active, retry: Instant::now() + RETRY,
+            let reader = Reader { group: Arc::clone(&group), slot, active, port: None, retry: Instant::now() + RETRY,
                 attempts: 0, received: 0, dropped: 0, errors: 0 };
             sockets.push(Socket::Ring(Box::new(reader)));
         }
@@ -190,6 +201,7 @@ pub(super) struct Reader {
     group: Arc<Group>,
     slot: usize,
     active: Option<Receiver>,
+    port: Option<Arc<super::forward::Port>>,
     retry: Instant,
     attempts: u32,
     received: u64,
@@ -198,6 +210,12 @@ pub(super) struct Reader {
 }
 
 impl Reader {
+    pub(super) fn pair(&mut self, port: Arc<super::forward::Port>) -> Result<()> {
+        if let Some(receiver) = &self.active { port.publish(receiver.as_fd())?; }
+        self.port = Some(port);
+        Ok(())
+    }
+
     fn collect(&mut self) {
         let Some(receiver) = &self.active else { return };
         match receiver.statistics() {
@@ -224,6 +242,14 @@ impl Reader {
         }
         match self.group.connect(self.slot) {
             Ok(receiver) => {
+                if let Some(port) = &self.port {
+                    if let Err(error) = port.publish(receiver.as_fd()) {
+                        self.group.close(self.slot, receiver);
+                        self.retry = Instant::now() + RETRY;
+                        self.group.log("Warning", &format!("can't reopen copy socket: {error}"))?;
+                        return Ok(())
+                    }
+                }
                 self.active = Some(receiver);
                 self.attempts = 0;
                 self.group.log("Info", "interface is back up")?;
@@ -243,6 +269,9 @@ impl Reader {
         if events.intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL) {
             stats.signal += 1;
             self.collect();
+            // Release the copy descriptor before leaving the fanout
+            // group. A duplicate would keep the old socket registered.
+            if let Some(port) = &self.port { port.withdraw(); }
             if let Some(receiver) = self.active.take() { self.group.close(self.slot, receiver); }
             self.retry = Instant::now() + RETRY;
             self.group.log("Warning", &format!("failed to poll interface: {events:?}"))?;
@@ -374,6 +403,22 @@ mod tests {
             let cfg = options(&[("0.cluster-type", kind), ("1.threads", "auto")]);
             assert_eq!(PacketDevice::load("test0", &cfg).unwrap().threads, 1);
         }
+    }
+
+    #[test]
+    fn copy_defaults_to_ingress_only_and_immediate_delivery() {
+        for mode in ["tap", "ips"] {
+            let mut cfg = options(&[("0.copy-mode", mode), ("1.copy-iface", "test1")]);
+            let default = settings(&cfg, "workers", 1);
+            assert_eq!(default.version, Version::V2);
+            assert!(default.inbound_only);
+            cfg.insert("af-packet.1.tpacket-v3".into(), "yes".into());
+            let v3 = settings(&cfg, "workers", 2);
+            assert_eq!(v3.version, Version::V3);
+            assert!(v3.inbound_only);
+            assert_eq!(settings(&cfg, "autofp", 2).version, Version::V2);
+        }
+        assert!(!settings(&options(&[]), "workers", 1).inbound_only);
     }
 
     #[test]
