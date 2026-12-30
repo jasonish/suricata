@@ -3377,7 +3377,10 @@ sessions leave handlers to the host. A trace for SIGABRT or SIGSEGV
 uses standard error directly, with a maximum of 4,096 bytes including
 the newline. Configure the service to retain standard error if needed.
 Normal logger filtering, file rotation and JSON formatting do not run
-in a signal handler. The static client flags from libsuricata-config
+in a signal handler. On Linux with libunwind, check_engine_logging.py
+compares caught signals on active directory replays using procfs. It
+tests the default, both YAML values and both command-line overrides.
+It never raises a fatal signal. The static client flags from libsuricata-config
 include `-lunwind` when enabled.
 
 ### Installed Unix queue and inspection groups

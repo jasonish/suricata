@@ -9,6 +9,33 @@ import tempfile
 from check_dataset_limits import fixture
 
 
+def check_dispositions(reference, native):
+    # Inspect the kernel's dispositions in a running service. SIGSEGV
+    # can already be caught by the Rust runtime for stack overflow.
+    # SIGABRT tells us when Suricata has installed its own handlers.
+    import signal
+    from control_replay import active
+
+    if not Path("/proc/self/status").exists():
+        return
+    cases = (("", (), True), ("no", (), False), ("yes", (), True),
+             ("no", ("--set", "logging.stacktrace-on-signal=true"), True),
+             ("yes", ("--set", "logging.stacktrace-on-signal=false"), False))
+    for binary in (reference, native):
+        for trace, extra, enabled in cases:
+            config = "%YAML 1.1\n---\nunix-command: {enabled: yes}\n"
+            if trace:
+                config += f"logging:\n  stacktrace-on-signal: {trace}\n"
+            with tempfile.TemporaryDirectory(prefix="sc-trace-") as tmp:
+                with active(binary, Path(tmp), config, "", extra=extra) as (_, _, _, proc):
+                    status = Path(f"/proc/{proc.pid}/status").read_text().splitlines()
+                    caught = int(next(line.split()[1] for line in status if line.startswith("SigCgt:")), 16)
+                    assert bool(caught & (1 << (signal.SIGABRT - 1))) == enabled, (binary, trace, extra)
+                    if enabled:
+                        assert caught & (1 << (signal.SIGSEGV - 1)), (binary, trace, extra)
+    print(f"Matched {len(cases)} active signal configurations without raising a fatal signal")
+
+
 def run(binary, args, outputs, global_level, settings, invalid):
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         root = Path(tmp).resolve()
@@ -181,6 +208,7 @@ def check_startup(reference, native):
     if sys.platform.startswith("linux") and all(
             "libunwind.so" in subprocess.check_output(["readelf", "-d", binary], text=True)
             for binary in (reference, native)):
+        check_dispositions(reference, native)
         for mode in ("-T", "single", "autofp"):
             for trace in ("", "yes", "no"):
                 rows = pair(mode, True, False, ANALYSIS, trace)
