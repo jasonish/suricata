@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `37370d1605` (v3812) builds without the retired C engine,
+The clean distribution at `a494fc00ef` (v3818) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,309 tests ran, including
-4,516 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,313 tests ran, including
+4,519 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 194,137 Rust lines, 241 C and header lines and
+The source audit counted 194,331 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3812.log`, `target/release3812.log` and `target/embed3812.log`
+See `target/clean3818.log`, `target/release3818.log` and `target/embed3818.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -266,6 +266,7 @@ done
 | e743c75d7e | v3791 | 1,263,913 | 162 | 60 | 20 | 40 |
 | 72c55eff5d | v3803 | 1,263,908 | 169 | 59 | 21 | 38 |
 | 37370d1605 | v3812 | 1,263,910 | 168 | 61 | 20 | 41 |
+| a494fc00ef | v3818 | 1,263,911 | 165 | 58 | 20 | 38 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -369,6 +370,21 @@ filters, XDP ownership, AF_XDP and NFQUEUE delivery. See
 `target/vm3812-{unit,capture}.log`. The v3812 AF_PACKET copy comparisons
 include startup and reconnect. The C two-worker V3 tap reconnect
 missed a return packet twice. That case still runs separately on Rust.
+
+The v3818 survey retained 3,313 joint matches and gained four, including
+bug-6617. The only lost match was the linked flow order in passive FTP
+download (firewall 112). One of 12 fresh C replays gave the Rust order.
+The larger retained sample contains 28 matches in 144 reference runs.
+The three SIP anomaly differences account for the net extra event.
+All application counter differences occurred in additional C runs.
+
+Among 58 projected differences, 32 involved flow retirement and four
+involved HTTP event times. Twelve to 24 independent C runs per case
+matched 20 full results. Of 2,400 statistics trees, 2,237 differed
+across 34 fields. See `target/changes3818.json`, `target/pooled3818.json`,
+`target/historicalLoss3818.json` and `target/statsstock3818.json`.
+The archive passed both guest service replacement with rollback and the
+capture and inline tests in `target/vm3818-{unit,capture}.log`.
 
 ## Installed binary swap
 
