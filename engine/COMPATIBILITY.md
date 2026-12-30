@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `733845580b` (v3927) builds without the retired C engine,
+The clean distribution at `ed3b80d869` (v3942) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,332 tests ran, including
-4,538 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,333 tests ran, including
+4,539 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 196,628 Rust lines, 241 C and header lines and
+The source audit counted 196,830 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3927.log`, `target/release3927.log` and `target/embed3927.log`
+See `target/clean3942.log`, `target/release3942.log` and `target/embed3942.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -272,6 +272,7 @@ done
 | cde4a10a23 | v3892 | 1,263,914 | 169 | 58 | 20 | 38 |
 | a81b0f9226 | v3914 | 1,263,911 | 162 | 59 | 19 | 40 |
 | 733845580b | v3927 | 1,263,908 | 163 | 56 | 16 | 40 |
+| ed3b80d869 | v3942 | 1,263,907 | 165 | 57 | 18 | 39 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -494,6 +495,27 @@ target/changes3927.json, target/pooled3927.json and
 target/historicalLoss3927.json. Across 2,400 final statistics trees,
 2,241 differed on 35 fields.
 
+For ed3b80d869, the clean Cargo distribution, installation, migrated
+clients and guest checks passed. The systemd guest started, reloaded
+and stopped both binaries, then rolled back to C. The capture guest
+checked AF_PACKET filters and fanout, XDP ownership, AF_XDP delivery
+and NFQUEUE replacement. See target/vm3942-{unit,capture}.log.
+All 2,103 fixed reference comparisons passed on the optimized build.
+
+Stock SV retained 3,316 joint matches and gained two. Three cases
+lost a match against the original C survey. The distinct source-port
+filter matched two of twelve C repeats and the passive FTP download
+matched three. PCAP multi-file BPF logged 116 flows instead of 117.
+The smaller repeat suite moved its output path from batch 8 to batch
+0. Preserving the original batch number using the survey option from
+8545ca8799 yielded one complete match in six C repeats. Across the
+57 projected differences, 17 matched the two most recent sets of
+12 C repeats where available. The extra batch 8 match brings that to
+18 and leaves 39 open. The original comparison stays unchanged. Of
+2,400 final statistics trees, 2,240 differed across 34 fields.
+See target/changes3942.json, target/pooled3942.json and
+target/layoutaudit3942.json.
+
 ## Installed binary swap
 
 `check_swap.py` stages the Cargo package privately. It expands the
@@ -616,6 +638,17 @@ C and 6.49 to 20.92 ms on Rust. Configuration test medians ranged
 from 35.45 to 76.80 ms and 18.09 to 44.08 ms respectively. Both
 builds accounted for all packets. Concurrent verification and builds
 shared this host. See target/perf3867-*.log.
+
+For ed3b80d869, seven alternating samples per build after a warmup
+on CPU 3 showed 2.9% to 52.4% higher median throughput and 13.9% to
+59.3% lower median peak RSS on Rust across the ten series. Neither
+build lost packets. The 10,000-flow UDP case with one rule reached
+556,424 packets/s on C and 572,828 on Rust. With 1,024 rules those
+figures were 532,789 and 577,445. The one-rule result has changed sign
+between checkpoints. First-alert medians ranged from 30.60 to 43.68 ms
+on C and 5.88 to 10.41 ms on Rust. Configuration checks took 32.24 to
+47.38 ms and 16.89 to 20.25 ms respectively. Other verification and
+builds were running. See target/perf3942-*.log.
 
 These short offline measurements do not bound NIC drops,
 sustained capacity, tail latency or the cost of a deployment's own rules.
