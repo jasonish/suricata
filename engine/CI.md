@@ -728,7 +728,13 @@ python3 -B engine/audit_repeats.py "$TMPDIR/variation.json" "$repeat1" "$repeat2
 ```
 
 Repeats can use `survey.py --focus` with a file of residual test names,
-one per line. Keep the same reference executable, default YAML, SV
+one per line. Pass --layout "$reference/batches.tsv" to keep the original
+batch numbers, too. PCAP log initialization records the full output
+directory. A case from batch 8 may otherwise move to batch 0 in a
+smaller run and change the projected message. A layout only assigns
+directories to selected runnable tests. It cannot add tests or hooks.
+
+Keep the same reference executable, default YAML, SV
 revision, platform and replay settings. The recorded compiler on PATH
 can change if the binary fingerprint and build information still match.
 Run single-worker and fixed-seed diagnostics separately.

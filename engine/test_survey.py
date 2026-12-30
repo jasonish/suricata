@@ -3,10 +3,23 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from survey import SV_SOURCES, check_coverage, fixed_replay, ok_status, runner_totals, single_replay, stage
+from survey import SV_SOURCES, check_coverage, fixed_replay, ok_status, runner_totals, single_replay, stage, survey_batches
 
 
 class SummaryTests(unittest.TestCase):
+    def test_repeat_preserves_output_path_without_adding_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            layout = Path(tmp) / "batches.tsv"
+            layout.write_text("test\tbatch\n/a/test\t0\n/b/test\t8\n/other\t8\n")
+            self.assertEqual(survey_batches(["/b/test"], layout), {8: {"test": "/b/test"}})
+            self.assertEqual(survey_batches(["/b/test"], None), {0: {"test": "/b/test"}})
+            with self.assertRaises(ValueError):
+                survey_batches(["/missing"], layout)
+            for number in ("0", "../bad"):
+                layout.write_text(f"test\tbatch\n/a/test\t0\n/b/test\t{number}\n")
+                with self.assertRaises(ValueError):
+                    survey_batches(["/a/test", "/b/test"], layout)
+
     def test_single_replay_is_an_explicit_diagnostic(self):
         original = {"args": ["-k none"], "checks": []}
         self.assertEqual(single_replay(original), {"args": ["--runmode single", "-k none"], "checks": []})

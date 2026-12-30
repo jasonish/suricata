@@ -78,6 +78,32 @@ def offline_hook(case, config, directory, private_tmp):
     return not re.search(r"[$;&|\x60<>\n]", command)
 
 
+def survey_batches(cases, layout):
+    """Keep the original output paths in diagnostics from focused replays."""
+    if layout is None:
+        return dict(enumerate(batches_for(cases)))
+    remaining = set(cases)
+    batches = {}
+    with layout.open() as rows:
+        if next(rows, "").rstrip() != "test\tbatch":
+            raise ValueError("expected a survey batches.tsv file")
+        for line in rows:
+            case, number = line.rstrip("\n").split("\t")
+            if case not in remaining:
+                continue
+            remaining.remove(case)
+            if not re.fullmatch("[0-9]+", number):
+                raise ValueError(f"invalid batch for {case}")
+            batch = batches.setdefault(int(number), {})
+            name = Path(case).name
+            if name in batch or len(batch) == 350:
+                raise ValueError(f"invalid survey layout at {case}")
+            batch[name] = case
+    if remaining:
+        raise ValueError(f"missing survey layout for {sorted(remaining)}")
+    return batches
+
+
 def batches_for(cases):
     """Reproduce SV output directories, including duplicate basenames."""
     batches = []
@@ -194,6 +220,7 @@ def main():
                         help="stage this executable and engine/suricata.yaml for SV, leaving the checkout untouched")
     parser.add_argument("--config", type=Path,
                         help="stage this exact default YAML, preserving all per-test overrides")
+    parser.add_argument("--layout", type=Path, help="preserve batch numbers from a full survey batches.tsv")
     parser.add_argument("--focus", type=Path, help="one exact survey test path per line, including leading slash")
     parser.add_argument("--single", action="store_true",
                         help="diagnostic only: request single mode for fixtures without a custom command or runmode")
@@ -277,10 +304,10 @@ def main():
         parser.error(f"unknown survey cases: {sorted(selection)}")
     for name, cases in changed.items():
         (out / f"{name}.txt").write_text("".join(case + "\n" for case in cases))
-    batches = batches_for(runnable)
+    batches = survey_batches(runnable, args.layout)
     with (out / "batches.tsv").open("w") as report:
         print("test\tbatch", file=report)
-        for index, batch in enumerate(batches):
+        for index, batch in batches.items():
             for case in batch.values():
                 print(case, index, sep="\t", file=report)
     with (out / "versions.txt").open("w") as log:
@@ -293,7 +320,7 @@ def main():
         print("Engine SHA256", hashlib.sha256(binary.read_bytes()).hexdigest(), file=log)
         print("Default YAML SHA256", hashlib.sha256(config.read_bytes()).hexdigest(), file=log)
     discrepancies = []
-    for index, batch in enumerate(batches):
+    for index, batch in batches.items():
         folder = out / str(index)
         folder.mkdir()
         command = [sys.executable, sv / "run.py", "--skip-unix-socket", "--testdir", tests,
