@@ -9420,3 +9420,14 @@ The optimized build passed 2,243 fixed cases, 12 newly matching and
 including 4,540 engine tests. Clippy and the 19 survey and regression
 unit tests passed. See target/smtp3949-*.log, target/mpreg3949.jsonl
 and target/rg23check3949.log.
+
+### Inspection order in paired HTTP reports · 2026-12-30
+
+The paired HTTP declaration test now compares complete analysis files.
+Compare JSON records including list order and duplicate groups using
+the existing report and group readers. The text reports omit their
+creation time. v3952 matched C 1699232e2e on both profiles, including
+433 accepted rules, 634 alerts and 128 files. The other six analysis
+and fast pattern suites passed, as did the CLI and inventory checks,
+5,334 Cargo tests, Clippy and 2,243 unchanged regression comparisons.
+See target/tpr3952-*.log for the report runs.

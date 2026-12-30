@@ -445,8 +445,8 @@ length independently of the next file's data and name.
 The paired HTTP group adds 92 outcomes for request and response
 selectors, raw content, file predicates and inspection order. It
 checks complete records on HTTP/1 and HTTP/2. The separate
-check_paired_http.py checks acceptance and fast pattern selection for
-576 declarations against both builds.
+check_paired_http.py checks acceptance, fast pattern selection and all
+five analysis reports for 576 declarations against both builds.
 The SMTP selector group adds 48 comparisons of bare and explicitly
 directed file buffers, including the case where a client selector leaves
 only packet conditions. Keep the direction declarations in the paired

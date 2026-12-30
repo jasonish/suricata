@@ -2955,7 +2955,12 @@ impl Rule {
             log_load(vars, &message)?;
             eprintln!("{message}");
         }
-        if analysis { rule.restore_payload(payload_positions); }
+        if analysis {
+            // The inspection report lists all eligible parsers when
+            // a paired TCP rule contains only generic file selectors.
+            rule.header.plain_tcp |= paired_tcp && rule.header.http;
+            rule.restore_payload(payload_positions);
+        }
         analysis::Keyword::register(&mut rule, &mut catalog.registered_filters);
         // The reference prepends each metadata value to its key's list.
         for values in rule.metadata.values_mut() { values.reverse(); }

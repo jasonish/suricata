@@ -101,13 +101,18 @@ pub(super) struct Patterns {
 
 // The static payload array and each inspection engine using that array
 // count separately. Multiple transforms can share the same engine name.
-fn copies(row: &Value, name: &str, c: &Content) -> usize {
+fn copies(row: &Value, name: &str, c: &Content, paired: bool) -> usize {
     let raw = matches!(c.buffer, Buffer::Payload);
     let packet = row["pkt_engines"].as_array().into_iter().flatten()
         .filter(|e| e["name"] == name).count();
     let engine = if raw { "stream" } else { name };
     let mut app = BTreeSet::new();
     for e in row["engines"].as_array().into_iter().flatten() {
+        // Each side of a paired list owns its own match array even
+        // when both appear in the report under the same buffer name.
+        if paired && c.side.is_some_and(|s| e["direction"] != if s { "toclient" } else { "toserver" }) {
+            continue
+        }
         if e["name"] == engine && c.transforms.names().eq(e["transforms"].as_array()
                 .into_iter().flatten().filter_map(|op| op["name"].as_str())) {
             app.insert((e["app_proto"].as_str(), e["direction"].as_str(), e["sub_state"].as_str()));
@@ -134,7 +139,7 @@ impl Patterns {
         }
         for Entry { content, mpm, key } in entries {
             let list = self.views.id(rule, content.buffer, &content.transforms);
-            let count = copies(row, &list.1, content);
+            let count = copies(row, &list.1, content, rule.header.paired && rule.header.http);
             let entry = self.lists.entry(list).or_default().entry(key).or_default();
             entry.total += count;
             if mpm { entry.mpm += count; }

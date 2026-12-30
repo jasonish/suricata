@@ -135,6 +135,18 @@ fn inspection_list<'a, 'b, T: PartialEq>(lists: &'a mut Vec<InspectionList<'b, T
     &mut lists[index].2
 }
 
+// A new fast pattern goes to the front. Only the first engine
+// stays ahead of later checks with earlier parser progress.
+fn insert_by_progress(engines: &mut Vec<Value>, engine: Value) {
+    let mut at = 0;
+    if engine["is_mpm"] != true {
+        at = usize::from(engines.first().is_some_and(|e| e["is_mpm"] == true));
+        let progress = engine["progress"].as_u64();
+        at += engines[at..].iter().take_while(|e| e["progress"].as_u64() <= progress).count();
+    }
+    engines.insert(at, engine);
+}
+
 fn engine_order(engine: &Value) -> u64 {
     if engine["is_mpm"] == true { 0 } else { 1 + engine["progress"].as_u64().unwrap_or_default() }
 }
@@ -440,7 +452,8 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     // datagram. Only TCP-capable rules also request stream inspection.
     let stateful = payload && !real_packet;
     let stream = stateful && rule.header.proto.is_none_or(|proto| proto == Protocol::Tcp);
-    let flush = stream && file_data;
+    let paired_http = rule.header.paired && rule.header.http && rule.header.dns.is_none();
+    let flush = stream && (file_data || paired_http && rule.http_buffer(crate::http::Buffer::RequestBody));
     let packet = real_packet || (stream && anchored(rule));
     let ip_only = !transaction && rule.vars.only_bit_sets() && (rule.ip_header_only() || ip_only(rule));
     let mut checks = Vec::new();
@@ -586,6 +599,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     let mut matches = Vec::new();
     let mut stub = Vec::new();
     let mut files = Vec::new();
+    let mut paired = Vec::new();
     let mut payload_bounds = super::sequence::payload_bounds(&rule.conditions).into_iter();
     let mut stub_notes = Vec::new();
     let mut generic = Vec::new();
@@ -600,13 +614,17 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         let first = match condition {
             Condition::DceIface(..) => { generic.push(json!({"name":"dcerpc.iface"})); continue }
             Condition::DceOp(_) => { generic.push(json!({"name":"dcerpc.opnum"})); continue }
+            Condition::FileSize(side, _) if paired_http => {
+                inspection_list(&mut files, ("files", 0, 0, *side), &plain).push(json!({"name":"filesize"}));
+                continue
+            }
             Condition::DceSize(_) => { stub.push(json!({"name":"bsize"})); continue }
             Condition::Entropy(Buffer::Payload, _) => {
                 matches.push(json!({"name":"entropy"}));
                 continue
             }
             Condition::Entropy(Buffer::Http(field), test) => {
-                inspection_list(&mut buffers, *field, &test.transforms).push(json!({"name":"entropy"}));
+                inspection_list(&mut buffers, (*field, None), &test.transforms).push(json!({"name":"entropy"}));
                 continue
             }
             Condition::Dataset(Buffer::Payload, test) => {
@@ -628,17 +646,17 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                 continue
             }
             Condition::Dataset(Buffer::Http(field), test) => {
-                let list = inspection_list(&mut buffers, *field, &test.transforms);
+                let list = inspection_list(&mut buffers, (*field, None), &test.transforms);
                 list.insert(test.position.min(list.len()), json!({"name":test.keyword()}));
                 continue
             }
             Condition::BufferSize(field, _, transforms, kind) => {
                 let keyword = if *kind == super::LengthKeyword::Uri { "urilen" } else { "bsize" };
-                inspection_list(&mut buffers, *field, transforms).push(json!({"name":keyword}));
+                inspection_list(&mut buffers, (*field, None), transforms).push(json!({"name":keyword}));
                 continue
             }
             Condition::HttpAbsent(field) => {
-                inspection_list(&mut buffers, *field, &plain).push(json!({"name":"absent","absent":{"or_else":false}}));
+                inspection_list(&mut buffers, (*field, None), &plain).push(json!({"name":"absent","absent":{"or_else":false}}));
                 continue
             }
             Condition::Dataset(field, test) if field.transaction_progress().is_some() => {
@@ -667,7 +685,8 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         } else if matches!(first.buffer, Buffer::Template) {
             inspection_list(&mut template, (), &first.transforms)
         } else if let Some(name) = first.file_buffer() {
-            let key = (name, first.record_instance, first.file_instance);
+            let side = if paired_http { first.side } else { None };
+            let key = (name, first.record_instance, first.file_instance, side);
             inspection_list(&mut files, key, &first.transforms)
         } else if matches!(first.buffer, Buffer::DceStub) {
             &mut stub
@@ -675,11 +694,12 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
             let side = first.side.or(field.direction());
             inspection_list(&mut tls, (field, side), &first.transforms)
         } else if let Buffer::Http(field) = first.buffer {
+            let side = if paired_http && field.direction().is_none() { first.side } else { None };
             if first.transforms.decode.is_some_and(|d| d.legacy) {
-                inspection_list(&mut buffers, field, &plain).push(json!({"name":"base64_decode"}));
+                inspection_list(&mut buffers, (field, side), &plain).push(json!({"name":"base64_decode"}));
                 &mut base64
             } else {
-                let list = inspection_list(&mut buffers, field, &first.transforms);
+                let list = inspection_list(&mut buffers, (field, side), &first.transforms);
                 if first.or_absent { list.push(json!({"name":"absent","absent":{"or_else":true}})); }
                 list
             }
@@ -833,7 +853,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     }
     if !buffers.is_empty() {
         let mut engines = Vec::new();
-        for (field, transforms, checks) in buffers {
+        for ((field, side), transforms, checks) in buffers {
             let (name, progress) = describe(field);
             let mpm = selected.is_some_and(|c| matches!(c.buffer, Buffer::Http(f) if f == field) &&
                 &c.transforms == transforms);
@@ -870,10 +890,16 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                     [(2, false), (2, true), (1, false), (1, true)],
                 _ => [(1, false), (1, true), (2, false), (2, true)],
             };
+            let position = paired_http.then(|| rule.conditions.iter().position(|test| match test {
+                Condition::Content(c) => c.buffer == Buffer::Http(field) &&
+                    side.is_none_or(|s| c.side == Some(s)) && c.transforms == *transforms,
+                Condition::BufferSize(f, ..) | Condition::Entropy(Buffer::Http(f), _) => *f == field,
+                _ => false,
+            }).unwrap_or(usize::MAX));
             for (version, reverse) in registration {
                 if rule.header.http_version.is_some_and(|v| v != version) ||
                         !direction(rule, reverse) ||
-                        field.direction().is_some_and(|d| d != reverse) {
+                        side.or(field.direction()).is_some_and(|d| d != reverse) {
                     continue
                 }
                 let mut engine = json!({"name":name,"direction":if reverse { "toclient" } else { "toserver" },
@@ -884,7 +910,9 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                     engine["progress"] = json!(h2_progress);
                 }
                 if !ops.is_empty() { engine["transforms"] = json!(ops); }
-                if mpm { engines.insert(0, engine); } else { engines.push(engine); }
+                if let Some(index) = position {
+                    paired.push((index, engine));
+                } else if mpm { engines.insert(0, engine); } else { engines.push(engine); }
             }
         }
         if !stub_notes.is_empty() { row["notes"] = json!(stub_notes.repeat(engines.len())); }
@@ -913,12 +941,18 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         row["engines"] = Value::Array(engines);
     }
     if rule.filestore {
-        files.push((("files", 0, 0), &plain, vec![json!({"name":"filestore"})]));
+        files.push((("files", 0, 0, None), &plain, vec![json!({"name":"filestore"})]));
     }
     if !files.is_empty() {
         let mut engines = Vec::new();
-        for ((name, _, _), transforms, checks) in files {
+        for ((name, record, file, bound), transforms, checks) in files {
             let mpm = selected.is_some_and(|c| c.file_buffer() == Some(name) && &c.transforms == transforms);
+            let position = paired_http.then(|| rule.conditions.iter().position(|test| match test {
+                Condition::FileSize(..) => name == "files",
+                Condition::Content(c) => c.file_buffer() == Some(name) && c.side == bound &&
+                    c.record_instance == record && c.file_instance == file && c.transforms == *transforms,
+                _ => false,
+            }).unwrap_or(usize::MAX));
             // File buffers are shared across parsers. Register in the
             // same order as the transaction inspector. Its fast patterns
             // go to the head and the other checks follow parser progress.
@@ -934,18 +968,18 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                     _ => rule.header.http && rule.header.http_version != Some(1),
                 } { continue }
                 for (reverse, side) in [(true, "toclient"), (false, "toserver")] {
-                    if !inspect_side(reverse) || (reverse && app == "smtp") { continue }
+                    if !inspect_side(reverse) || (reverse && app == "smtp") ||
+                            bound.is_some_and(|dir| dir != reverse) { continue }
                     let mut engine = json!({"name":name,"direction":side,"is_mpm":mpm,
                         "app_proto":app,"progress":progress,"matches":checks});
                     if app == "http2" { engine["sub_state"] = json!("stream"); }
                     let ops: Vec<_> = transforms.names().map(|n| json!({"name":n})).collect();
                     if !ops.is_empty() { engine["transforms"] = Value::Array(ops); }
-                    let mut at = 0;
-                    if !mpm {
-                        at = usize::from(engines.first().is_some_and(|e: &Value| e["is_mpm"] == true));
-                        at += engines[at..].iter().take_while(|e| e["progress"].as_u64().unwrap() <= progress).count();
+                    if let Some(index) = position {
+                        paired.push((index, engine));
+                    } else {
+                        insert_by_progress(&mut engines, engine);
                     }
-                    engines.insert(at, engine);
                 }
             }
         }
@@ -955,6 +989,16 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         }
         row.as_object_mut().unwrap().entry("engines").or_insert_with(|| json!([]))
             .as_array_mut().unwrap().extend(engines);
+    }
+    if paired_http {
+        // HTTP fields and file selectors register in declaration order.
+        paired.sort_by_key(|(index, _)| *index);
+        let mut engines = Vec::new();
+        for (_, engine) in paired { insert_by_progress(&mut engines, engine); }
+        if flush && selected.is_some_and(|c| c.buffer == Buffer::Http(crate::http::Buffer::RequestBody)) {
+            row["notes"] = json!(["mpm in http_client_body combined with stream match leads to stream buffering"]);
+        }
+        if !engines.is_empty() { row["engines"] = Value::Array(engines); }
     }
     if rule.tx_event_count > 0 {
         let events = vec![json!({"name":"app-layer-event"}); rule.tx_event_count];

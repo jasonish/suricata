@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · Inspection order in paired HTTP reports
+
+- Order paired request and response buffers using inspection progress,
+  put the selected fast pattern first and count shared file patterns by
+  direction. Include generic TCP declarations in the same comparison.
+- v3952 matched all five analysis reports for 433 accepted of 576 rules,
+  92 paired HTTP replays and all 2,243 fixed outcomes.
+
 ### 2026-12-30 · SMTP client selector regression
 
 - v3949 restores SMTP file.magic:to_client packet matching from

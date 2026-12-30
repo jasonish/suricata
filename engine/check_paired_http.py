@@ -1,13 +1,14 @@
 """Check HTTP transaction pairs, shared file lists, and request stream lifetime."""
 from collections import Counter, defaultdict
 from itertools import product
-import json
 from pathlib import Path
 import shutil
 import sys
 import tempfile
 
 from check_analysis_buffers import generate
+from check_analysis_files import report
+from check_rule_groups import entries
 from check_directions import fixture
 from check_file_metadata import step_h2
 from check_transaction_logging import CONFIG
@@ -188,13 +189,19 @@ def declarations(root, binaries):
         valid = [sid for sid, (_, _, use) in enumerate(specs, 1) if use]
         reports = [generate(binary, path, root / f"{profile.__name__}-{side}")
                    for binary, side in zip(binaries, ("c", "rust"))]
-        rows = [list(map(json.loads, report["rules.json"].read_text().splitlines())) for report in reports]
-        for group in rows:
-            assert sorted(row["id"] for row in group) == valid, profile.__name__
-        assert {r["id"]: r.get("mpm") for r in rows[0]} == {r["id"]: r.get("mpm") for r in rows[1]}
+        left, right = reports
+        assert left.keys() == right.keys() == {
+            "patterns.json", "rules.json", "rule_group.json", "rules_analysis.txt", "rules_fast_pattern.txt",
+        }
+        for name in left:
+            read = entries if name == "rule_group.json" else report
+            a, b = read(left[name]), read(right[name])
+            assert a == b, (profile.__name__, name, left[name], right[name])
+            if name == "rules.json":
+                assert sorted(row["id"] for row in a) == valid, profile.__name__
         accepted += len(valid)
         total += len(specs)
-    print(f"Matched {accepted} accepted of {total} paired HTTP declarations and their fast patterns")
+    print(f"Matched {accepted} accepted of {total} paired HTTP declarations and all five reports")
 
 
 def check(reference, native):
