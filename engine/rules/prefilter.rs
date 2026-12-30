@@ -44,7 +44,7 @@ pub(super) fn strength(bytes: &[u8]) -> usize {
 
 // Equal length and strength patterns are chosen in buffer registration
 // order. A transformed view is registered after the built-in buffers.
-fn buffer_order(c: &Content) -> usize {
+fn buffer_order(rule: &Rule, c: &Content) -> usize {
     use crate::{dns_detect::Buffer as Dns, tls::Buffer as Tls};
     if !c.transforms.is_empty() { return c.view_order + 1 }
     match c.buffer {
@@ -58,6 +58,7 @@ fn buffer_order(c: &Content) -> usize {
             Dns::Queries, Dns::Answers, Dns::Additionals, Dns::Authorities, Dns::QueryName,
             Dns::AnswerName, Dns::Response, Dns::MdnsResponse, Dns::Query,
         ].iter().position(|f| *f == field).unwrap_or(usize::MAX),
+        field if field.transaction_progress().is_some() => super::analysis::buffer_order(rule, field),
         _ => 0,
     }
 }
@@ -69,11 +70,17 @@ pub(super) fn pattern(rule: &Rule) -> Option<&Content> {
     }).flat_map(|c| std::iter::once(c).chain(&c.following))
         .filter(|c| !c.bytes.is_empty() && !c.literal_pcre && c.pattern.is_none() &&
             !c.transforms.dynamic() && !c.transforms.decode.is_some_and(|d| d.legacy))
-        .enumerate().max_by_key(|(i, c)| (c.fast_pattern, !c.negative,
-            matches!(c.buffer, Buffer::Http(_) | Buffer::DceStub | Buffer::FileMagic),
-            matches!(c.buffer, Buffer::Tls(_) | Buffer::Dns(_)),
-            rule.header.paired && c.side == Some(false), c.bytes.len(), strength(&c.bytes),
-            c.transforms.is_empty(), std::cmp::Reverse(buffer_order(c)), std::cmp::Reverse(*i))).map(|(_, c)| c)
+        .enumerate().max_by(|(i, a), (j, b)| {
+            let rank = |c: &Content| (c.fast_pattern, !c.negative,
+                matches!(c.buffer, Buffer::Http(_) | Buffer::DceStub | Buffer::FileMagic),
+                c.buffer.transaction_progress().is_some() || matches!(c.buffer, Buffer::Tls(_) | Buffer::Dns(_)),
+                rule.header.paired && c.side == Some(false), c.bytes.len());
+            rank(a).cmp(&rank(b))
+                .then_with(|| strength(&a.bytes).cmp(&strength(&b.bytes)))
+                .then_with(|| a.transforms.is_empty().cmp(&b.transforms.is_empty()))
+                .then_with(|| buffer_order(rule, b).cmp(&buffer_order(rule, a)))
+                .then_with(|| j.cmp(i))
+        }).map(|(_, c)| c)
 }
 
 impl Rule {

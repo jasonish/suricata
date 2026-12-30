@@ -155,7 +155,7 @@ pub(super) fn write(rule: &Rule, row: &Value, config: &Config, warnings_only: bo
                 _ => "payload",
             }.to_string()
         } else { buffers::label(rule, c) };
-        write!(out, "    Fast Pattern \"{}\" on \"{label}\" ", fast_text(c.fast_bytes()))?;
+        write!(out, "    Fast Pattern \"{}\" on \"{label}\" ", fast_text(c.fast_bytes(), c.nocase))?;
         let count = c.transforms.names().count();
         if count != 0 { write!(out, "(with {count} transform(s)) ")?; }
         writeln!(out, "buffer.")?;

@@ -22,6 +22,10 @@ pub(super) use text::prefilter;
 
 type Config = BTreeMap<String, String>;
 
+pub(super) fn buffer_order(rule: &Rule, field: Buffer) -> usize {
+    buffers::registration(&buffers::name(rule, field)).map_or(usize::MAX, |(id, _)| id)
+}
+
 fn enabled(config: &Config, key: &str) -> bool {
     crate::config::flag(config, key, false)
 }
@@ -402,14 +406,21 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     let dns_tx = rule.dns_frame || (rule.header.dns.is_some() || rule.header.doh2) && rule.conditions.iter().any(|c|
         matches!(c, Condition::Dns(_) | Condition::DnsAbsent(_) | Condition::Dataset(Buffer::Dns(_), _) |
             Condition::Content(Content { buffer: Buffer::Dns(_), .. })));
-    let inspect_side = |reverse| if tls_tx || dns_tx { rule.group_direction(reverse) } else { direction(rule, reverse) };
+    let application = rule.conditions.iter().any(|test| match test {
+        Condition::Content(c) => c.buffer.transaction_progress().is_some(),
+        Condition::Dataset(b, _) | Condition::Entropy(b, _) => b.transaction_progress().is_some(),
+        _ => false,
+    });
+    let inspect_side = |reverse| if tls_tx || dns_tx || application {
+        rule.group_direction(reverse)
+    } else { direction(rule, reverse) };
     let packet_event = rule.conditions.iter().any(|c| matches!(c, Condition::DetectionEvent(_)));
     let smb_file = rule.header.smb && rule.conditions.iter().any(|c| matches!(c,
         Condition::Content(Content { buffer: Buffer::Smb("data"), .. })));
     let generic_data = rule.generic_data();
     let template_tx = rule.header.template.is_some() && rule.conditions.iter().any(|c|
         matches!(c, Condition::Content(Content { buffer: Buffer::Template, .. })));
-    let transaction = smb_file || rule.tx_event_count > 0 || tls_tx || template_tx ||
+    let transaction = application || smb_file || rule.tx_event_count > 0 || tls_tx || template_tx ||
         rule.magic_file.is_some() || dce_tx || http.is_some() || dns_tx || rule.ftp_bounce || rule.h2_global.is_some();
     let real_packet = needs_packet(rule);
     let tcp_flags = rule.conditions.iter().any(|c| matches!(c, Condition::Flags(..)));
@@ -569,6 +580,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     let plain = super::Transforms::default();
     let mut queries = Vec::new();
     let mut template = Vec::new();
+    let mut transactions = Vec::new();
     let mut smb_data = Vec::new();
     let mut base64 = Vec::new();
     for condition in &rule.conditions {
@@ -616,10 +628,23 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                 inspection_list(&mut buffers, *field, &plain).push(json!({"name":"absent","absent":{"or_else":false}}));
                 continue
             }
+            Condition::Dataset(field, test) if field.transaction_progress().is_some() => {
+                let list = inspection_list(&mut transactions, (*field, super::groups::buffer_direction(condition), 0), &test.transforms);
+                list.insert(test.position.min(list.len()), json!({"name":test.keyword()}));
+                continue
+            }
+            Condition::Entropy(field, test) if field.transaction_progress().is_some() => {
+                let list = inspection_list(&mut transactions, (*field, super::groups::buffer_direction(condition), 0), &test.transforms);
+                list.push(json!({"name":"entropy"}));
+                continue
+            }
             Condition::Content(first) => first,
             _ => continue,
         };
-        let matches = if let Buffer::Dns(field) = first.buffer {
+        let matches = if first.buffer.transaction_progress().is_some() {
+            let side = first.side.or_else(|| super::groups::buffer_direction(condition));
+            inspection_list(&mut transactions, (first.buffer, side, first.record_instance), &first.transforms)
+        } else if let Buffer::Dns(field) = first.buffer {
             if first.transforms.decode.is_some() {
                 inspection_list(&mut queries, field, &plain).push(json!({"name":"base64_decode"}));
                 &mut base64
@@ -696,8 +721,8 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                 }
             }
             if index == 0 && super::sequence::convertible(distance, within) {
-                if matches!(c.buffer, Buffer::Http(_) | Buffer::Dns(_) | Buffer::Tls(_) |
-                        Buffer::DceStub | Buffer::FileMagic | Buffer::Payload) {
+                if c.buffer.transaction_progress().is_some() || matches!(c.buffer,
+                        Buffer::Http(_) | Buffer::Dns(_) | Buffer::Tls(_) | Buffer::DceStub | Buffer::FileMagic | Buffer::Payload) {
                     if within.is_some() {
                         stub_notes.push("'within' option for pattern w/o previous content was converted to 'depth'");
                     }
@@ -725,6 +750,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
             matches.push(json!({"name":"content","content":info}));
             if mpm && !rule.dns_frame {
                 info["buffer"] = Value::String(match c.buffer {
+                    field if field.transaction_progress().is_some() => buffers::name(rule, field),
                     Buffer::Dns(field) => dns_name(rule, field),
                     Buffer::Http(field) => describe(field).0.into(),
                     Buffer::Tls(field) => field.name().into(),
@@ -742,6 +768,28 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         }
     }
     if !base64.is_empty() { row["lists"]["base64_data"] = json!({"matches":base64}); }
+    if !transactions.is_empty() {
+        let mut engines = Vec::new();
+        for ((field, side, _), transforms, checks) in transactions {
+            let name = buffers::name(rule, field);
+            let progress = field.transaction_progress().unwrap();
+            let mpm = selected.is_some_and(|c| c.buffer == field && &c.transforms == transforms);
+            // The public MPM summary describes the first instance only.
+            if mpm && !engines.iter().any(|e: &Value| e["name"] == name) &&
+                    !checks.iter().any(|m| m["content"]["is_mpm"] == true) {
+                row["mpm"] = json!({"buffer":name});
+            }
+            for (reverse, label) in [(false, "toserver"), (true, "toclient")] {
+                if !inspect_side(reverse) || side.is_some_and(|s| s != reverse) { continue }
+                let engine = json!({"name":name, "direction":label, "is_mpm":mpm,
+                    "app_proto":proto, "progress":progress, "matches":checks});
+                add_engine(&mut engines, engine, transforms);
+            }
+        }
+        engines.sort_by_key(engine_order);
+        if !stub_notes.is_empty() { row["notes"] = json!(stub_notes.repeat(engines.len())); }
+        row["engines"] = Value::Array(engines);
+    }
     if !template.is_empty() {
         let mut engines = Vec::new();
         for ((), transforms, checks) in template {
@@ -923,7 +971,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     }
     if !matches.is_empty() && rule.dns_frame {
         row["frame_engines"] = json!([{"name":format!("{}.pdu", rule.header.dns.unwrap_or_default().name()),"is_mpm":selected.is_some(),"matches":matches}]);
-    } else if !matches.is_empty() && stream && row.get("engines").is_some() {
+    } else if !matches.is_empty() && (stream || application && stateful) && row.get("engines").is_some() {
         let mpm = selected.is_some_and(|c| matches!(c.buffer, Buffer::Payload));
         let list = row["engines"].as_array_mut().unwrap();
         for label in ["toserver", "toclient"] {
@@ -1004,10 +1052,11 @@ fn add_dependencies(rule: &Rule, row: &mut Value, writers: &BTreeMap<&str, Vec<(
     row["engines"] = Value::Array(engines);
 }
 
-fn fast_text(bytes: &[u8]) -> String {
+fn fast_text(bytes: &[u8], nocase: bool) -> String {
     use std::fmt::Write;
     let mut text = String::new();
     for &byte in bytes {
+        let byte = if nocase { byte.to_ascii_lowercase() } else { byte };
         match byte {
             b'\\' => text.push_str("\\\\"),
             b' '..=b'~' if byte != b'"' => text.push(char::from(byte)),
@@ -1047,8 +1096,8 @@ fn fast_report(rule: &Rule, out: &mut impl Write) -> std::io::Result<Option<usiz
     if let Some((offset, length)) = c.fast_slice {
         writeln!(out, "        Fast pattern offset, length: {offset}, {length}")?;
     }
-    writeln!(out, "        Original content: {}", fast_text(&c.bytes))?;
-    writeln!(out, "        Final content: {}\n", fast_text(c.fast_bytes()))?;
+    writeln!(out, "        Original content: {}", fast_text(&c.bytes, c.nocase))?;
+    writeln!(out, "        Final content: {}\n", fast_text(c.fast_bytes(), c.nocase))?;
     // Only static match lists take part in the summary.
     Ok(raw.then(|| c.fast_bytes().len()))
 }

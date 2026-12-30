@@ -250,6 +250,15 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Application buffer selection and analysis
+
+- v3903 carries direction, progress, instance and prefilter selection
+  from compiled transaction buffers into the operator reports. Across 93
+  fields, the five report sets agree on all 5,665 accepted and 209
+  rejected declarations. The earlier fixed 1,313 checks all passed.
+- Follow up mixed raw content on SSH, IKE and Kerberos and buffer tests
+  using datasets or entropy. Startup agreement alone cannot cover them.
+
 ### 2026-12-29 · TCP detection-only lifetime and raw inspection
 
 - v3899 releases application probes after detection, preserves raw TCP

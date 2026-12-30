@@ -136,16 +136,36 @@ enum Buffer {
 }
 
 impl Buffer {
+    // Transaction buffers registered by one application. A frame can
+    // share the same parser enum without using a transaction engine.
+    // File and cross-protocol buffers have their own registration lists.
+    pub(super) fn transaction_progress(self) -> Option<u8> {
+        if self.is_frame() { return None }
+        Some(match self {
+            Buffer::Email(name) if name.starts_with("smtp.") => 0,
+            Buffer::Email("file.data" | "file.name" | "file.ext") |
+            Buffer::Ftp("data" | "name" | "ext") | Buffer::Smb("data" | "filename") => return None,
+            Buffer::Ftp(_) | Buffer::Email(_) | Buffer::Krb(_) |
+            Buffer::Ssh(_) | Buffer::Datagram(_) => 1,
+            Buffer::Imap(_) | Buffer::Smb(_) | Buffer::Mqtt(_) | Buffer::Sip(_) |
+            Buffer::Ldap(_) | Buffer::Quic(_) | Buffer::PgsqlQuery | Buffer::Ike(_) |
+            Buffer::RfbName | Buffer::EnipName(_) | Buffer::Dnp3 | Buffer::Websocket(_) => 0,
+            _ => return None,
+        })
+    }
+
     fn multi_record(self) -> bool {
         use crate::ldap::Buffer as Ldap;
         matches!(self, Self::Dns(_) | Self::Http(crate::http::Buffer::Filename) |
-            Self::Email("file.data" | "file.name") | Self::Ftp("data" | "name") |
+            Self::Email("file.data" | "file.name" | "smtp.rcpt_to" | "received" | "url") | Self::Ftp("data" | "name") |
             Self::Smb("data" | "filename") | Self::Nfs | Self::NfsName |
             Self::Tls(crate::tls::Buffer::Certs | crate::tls::Buffer::AltName | crate::tls::Buffer::Alpn) |
             Self::Mqtt("subscribe.topic" | "unsubscribe.topic") |
             Self::Imap("request" | "response") | Self::Krb(_) | Self::Ike(crate::ike::Buffer::Vendor) |
             Self::Ldap(Ldap::ResponseDn | Ldap::Message | Ldap::RequestAttribute | Ldap::ResponseAttribute) |
-            Self::Sip("sip.from" | "sip.to" | "sip.via" | "sip.user_agent" | "sip.content_type" | "sip.content_length") |
+            Self::Sip("sip.from" | "sip.to" | "sip.via" | "sip.user_agent" | "sip.content_type" | "sip.content_length" |
+                "sdp.bandwidth" | "sdp.time" | "sdp.repeat_time" | "sdp.attribute" | "sdp.media.media" |
+                "sdp.media.media_info" | "sdp.media.connection_data" | "sdp.media.encryption_key") |
             Self::Quic(crate::quic::Field::Cyu(_)))
     }
 
@@ -1096,6 +1116,7 @@ impl Rule {
                 ensure!(rule.header.smtp && !pending, "expected SMTP envelope buffer");
                 smtp_request = true;
                 transforms = Transforms::default();
+                selected_at = position + 1;
                 buffer = Buffer::Email(if option == "smtp.helo" { "smtp.helo" } else if option == "smtp.mail_from" { "smtp.mail_from" } else { "smtp.rcpt_to" });
                 pending = true;
                 continue;
@@ -1105,6 +1126,7 @@ impl Rule {
                 ensure!(rule.header.smtp && !pending, "expected SMTP buffer");
                 smtp_request = true;
                 transforms = Transforms::default();
+                selected_at = position + 1;
                 buffer = Buffer::Email(match key { "x_mailer" => "x-mailer", "message_id" => "message-id", k => k });
                 pending = true;
                 continue;
@@ -2487,7 +2509,9 @@ impl Rule {
                 }
             }
         } else if !rule.header.paired && (rule.header.tls || rule.header.dns.is_some() || rule.header.doh2 ||
-                rule.header.imap || rule.header.ldap || rule.header.sip || rule.header.ssh) {
+                rule.header.imap || rule.header.ldap || rule.header.sip || rule.header.ssh ||
+                rule.header.mqtt || rule.header.smb || rule.header.pgsql || rule.header.ike ||
+                rule.header.krb || rule.header.quic || rule.header.rfb) {
             let mut required = flow_direction;
             for condition in &rule.conditions {
                 if let Some(side) = groups::buffer_direction(condition) {

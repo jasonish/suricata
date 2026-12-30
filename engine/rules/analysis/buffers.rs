@@ -82,6 +82,7 @@ pub(super) fn registration(name: &str) -> Option<(usize, &'static str)> {
         "ether.hdr" => (297, ""),
         "ipv4.hdr" => (298, ""),
         "ipv6.hdr" => (299, ""),
+        "dnp3_data" => (261, ""),
         "sip.method" => (300, "sip request method"),
         "sip.uri" => (301, "sip request uri"),
         "ja4.hash" => (302, "TLS JA4 hash"),
@@ -157,6 +158,7 @@ pub(super) fn registration(name: &str) -> Option<(usize, &'static str)> {
         "dns.answer.name" => (411, "dns answer name"),
         "dns.query.name" => (413, "dns query name"),
         "dns_query" => (416, "dns request query"),
+        "pgsql.query" => (417, "pgsql query request content"),
         "ssh_software" => (418, "ssh software field"),
         "ssh.proto" => (419, "ssh protocol version field"),
         "ssh.hassh.string" => (420, "Ssh Client Key Exchange methods For ssh Clients"),
@@ -180,6 +182,11 @@ pub(super) fn registration(name: &str) -> Option<(usize, &'static str)> {
         "dce_stub_data" => (444, "dcerpc stub data"),
         "krb5_sname" => (446, "krb5_sname"),
         "krb5_cname" => (447, "krb5_cname"),
+        "ntp.reference_id" => (464, "NTP reference ID"),
+        "snmp.usm" => (466, "SNMP USM"),
+        "snmp.community" => (467, "SNMP Community identifier"),
+        "snmp.trap_oid" => (468, "SNMP Trap OID"),
+        "snmp.trap_address" => (469, "SNMP Trap Address"),
         _ => return None,
     })
 }
@@ -190,6 +197,9 @@ pub(super) fn name(rule: &Rule, buffer: Buffer) -> String {
     match buffer {
         Buffer::Dns(field) => return dns_name(rule, field),
         Buffer::Template => "template.buffer",
+        Buffer::Dnp3 => "dnp3_data",
+        Buffer::PgsqlQuery => "pgsql.query",
+        Buffer::Datagram(field) => return format!("{}.{field}", rule.header.datagram.map_or("unknown", |p| p.name())),
         Buffer::Tls(field) => field.name(),
         Buffer::Http(Http::HeaderName) => "http2:header_name",
         Buffer::Http(Http::Filename) | Buffer::NfsName | Buffer::Smb("filename") |

@@ -9111,3 +9111,25 @@ distinct even when a protocol combines several events internally.
   runs. At v3898 the 640 protocol notification pairs matched 31,991
   alerts. Also passed 288 transport modes, 170 DNP3 comparisons, 37
   detection profiles and 157 flow and exception startup reports.
+
+### Application buffer selection and analysis · 2026-12-29
+
+- The new `check_analysis_buffers.py` runs five complete report sets
+  against 1699232e2e with PostgreSQL, ENIP, DNP3 and NTP enabled. It
+  compares ordered rules, pattern lists and counts, groups retaining
+  duplicate keys, both text reports except their dates, and flowbits
+  bytes when present. Of 5,874 signatures, both accepted 5,665. Includes
+  both orders of every distinct field pair within a protocol, explicit
+  direction conflicts, repeated selectors, nocase, transformations,
+  relative positions and 258 payload combinations. The v3900 prototype
+  accepted 21 inappropriate directions and 12 conflicting pairs and
+  selected the wrong pattern for 569 equal-strength field pairs.
+- Optimized v3903 passed 570 SV cases in 19 groups and matched 49,070
+  application events in 260 paired comparisons (two with variable
+  retirement). Existing analysis, directions, rule protocols, SMTP,
+  fast-pattern and all 1,313 fixed regressions passed alongside 5,331
+  Cargo tests and Clippy. See target/an3903-*.log and rgstage3903.log.
+- Additional mixed bsize, PCRE and raw content checks showed the same
+  missing SSH shutdown alerts, rejected IKE and Kerberos combinations
+  and FTP, SMTP and RFB counter differences on v3899 and v3903. Those
+  inputs remain separate from the fixed checks.

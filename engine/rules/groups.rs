@@ -56,7 +56,13 @@ pub(super) fn buffer_direction(condition: &Condition) -> Option<bool> {
         Condition::FtpReceived(_) => return Some(true),
         _ => return None,
     };
+    use crate::{ike::Buffer as Ike, quic::Field as Quic};
     match buffer {
+        Buffer::Mqtt("publish.topic" | "publish.message") => None,
+        Buffer::Mqtt(_) | Buffer::Smb(_) if buffer.transaction_progress().is_some() => Some(false),
+        Buffer::PgsqlQuery | Buffer::Ike(Ike::Initiator | Ike::Vendor) |
+        Buffer::Quic(Quic::Sni | Quic::UserAgent | Quic::Cyu(_)) => Some(false),
+        Buffer::RfbName | Buffer::Krb(_) | Buffer::Ike(Ike::Responder) => Some(true),
         Buffer::Email(_) | Buffer::Imap("request") | Buffer::Ftp("ftp.command" | "ftp.command_data") => Some(false),
         Buffer::Imap("response") | Buffer::Ftp("ftp.completion_code" | "ftp.reply") => Some(true),
         Buffer::Ldap(field) => Some(field.reverse()),

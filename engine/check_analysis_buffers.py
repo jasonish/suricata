@@ -1,0 +1,134 @@
+"""Compare application buffer reports, including direction and pattern selection."""
+from itertools import zip_longest
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from check_analysis_files import report
+from check_rule_groups import entries
+from check_shipped_rules import BASE
+
+
+FIELDS = {
+    "mqtt": (
+        "subscribe.topic unsubscribe.topic connect.protocol_string publish.topic publish.message "
+        "connect.willtopic connect.willmessage connect.username connect.clientid"),
+    "ftp": "command command_data completion_code reply",
+    "sip": (
+        "method uri protocol stat_code stat_msg request_line response_line from to via "
+        "user_agent content_type content_length"),
+    "ldap": (
+        "request.dn responses.dn responses.message request.attribute_type "
+        "responses.attribute_type bind_request.sasl.mechanism"),
+    "dnp3": "data",
+    "rfb": "name",
+    "snmp": "community usm trap_oid trap_address",
+    "ntp": "reference_id",
+    "enip": "product_name service_name",
+    "pgsql": "query",
+    "imap": "request response",
+    "smtp": "helo mail_from rcpt_to",
+    "email": "from subject to cc date message_id x_mailer url received",
+    "smb": "ntlmssp_user ntlmssp_domain share named_pipe",
+    "krb5": "sname cname",
+    "ike": "nonce_payload init_spi resp_spi key_exchange_payload vendor",
+    "ssh": "software proto hassh.string hassh.server.string",
+    "quic": "version sni ua cyu.string",
+    "websocket": "payload",
+    "sdp": (
+        "session_name session_info origin uri email phone_number connection_data bandwidth time "
+        "repeat_time timezone encryption_key attribute media.media media.media_info "
+        "media.connection_data media.encryption_key"),
+}
+BUFFERS = [({"email": "smtp", "sdp": "sip"}.get(proto, proto), f"{proto}.{field}")
+           for proto, fields in FIELDS.items() for field in fields.split()]
+PROFILES = (
+    '{k}; content:"abc";',
+    '{k}; content:"ABC"; nocase;',
+    '{k}; content:!"xyz";',
+    '{k}; pcre:"/abc/i";',
+    '{k}; content:"test"; startswith;',
+    '{k}; content:"foo"; content:"bar"; distance:2; within:12;',
+    '{k}; to_lowercase; content:"abc";',
+    '{k}; bsize:>2; content:"abc";',
+    '{k}; content:"abc"; endswith;',
+    '{k}; content:"one"; fast_pattern; content:"abcd";',
+    'flow:to_server; {k}; content:"req";',
+    'flow:to_client; {k}; content:"resp";',
+    '{k}; content:"abc"; fast_pattern:1,2;',
+    '{k}; content:"abc"; distance:0; within:6;',
+    '{k}; content:"abc"; flowbits:set,Seen;',
+    '{k}; content:"GET /";',
+)
+COMBINATIONS = (
+    'content:"wire"; {k}; content:"abc";',
+    'content:"raw"; {k}; content:"abcde";',
+    '{k}; content:"a"; pkt_data; content:"long";',
+    '{k}; content:"t"; {k}; to_lowercase; content:"abc";',
+    '{k}; to_lowercase; content:"foo"; {k}; content:"bar";',
+    '{k}; content:"foo"; {k}; content:"bar";',
+    '{k}; content:"foo"; {k}; pcre:"/bar/";',
+    '{k}; content:"foo"; pcre:"/bar/";',
+)
+
+
+def cases():
+    yield "fields", 93, BUFFERS, PROFILES[:1]
+    yield "patterns", 1435, BUFFERS, PROFILES
+    pairs = [(proto, f'{a}; content:"aaa"; {b}') for proto, a in BUFFERS
+             for other, b in BUFFERS if proto == other and a != b]
+    yield "pairs", 3414, pairs, ('{k}; content:"bbb";', '{k}; content:"eeeeeee";', '{k}; content:"bb";')
+    yield "repeated", 465, BUFFERS, COMBINATIONS[3:]
+    yield "payload", 258, [(p, k) for p, k in BUFFERS if p not in ("krb5", "ike")], COMBINATIONS[:3]
+
+
+def generate(binary, path, out):
+    out.mkdir()
+    args = [binary, "-c", BASE, "-S", path, "-l", out, "--engine-analysis",
+            "--set", "engine-analysis.rules=yes"]
+    for proto in ("pgsql", "enip", "dnp3", "ntp"):
+        args.extend(("--set", f"app-layer.protocols.{proto}.enabled=yes"))
+    for option in ("dump-to-disk", "include-rules", "include-mpm-stats"):
+        args.extend(("--set", f"detect.profiling.grouping.{option}=yes"))
+    with (out / "log").open("wb") as log:
+        subprocess.run(args, cwd=out, stdout=log, stderr=log, check=True, timeout=60)
+    return {p.name: p for p in out.iterdir() if p.suffix in (".txt", ".json") and p.name != "eve.json"}
+
+
+def check(reference, native):
+    root = Path(tempfile.mkdtemp(prefix="analysis-buffers.")).resolve()
+    print(root, flush=True)
+    accepted = attempted = groups = 0
+    for label, count, fields, profiles in cases():
+        rules = [f"alert {proto} any any -> any any ({profile.format(k=field)} sid:{i};)\n"
+                 for i, (proto, field, profile) in enumerate(
+                     ((p, f, s) for s in profiles for p, f in fields), 1)]
+        path = root / f"{label}.rules"
+        path.write_text("".join(rules))
+        a, b = [generate(Path(binary).resolve(), path, root / (label + "-" + side))
+                for binary, side in ((reference, "c"), (native, "rust"))]
+        expected = {"rules.json", "patterns.json", "rules_analysis.txt", "rules_fast_pattern.txt",
+                    "rule_group.json"}
+        if label == "patterns":
+            expected.add("flowbits.json")
+        assert a.keys() == b.keys() == expected, (label, a.keys(), b.keys())
+        for name in sorted(a):
+            if name == "flowbits.json":
+                assert a[name].read_bytes() == b[name].read_bytes(), label
+            elif name == "rule_group.json":
+                assert entries(a[name]) == entries(b[name]), (label, name)
+                groups += 1
+            else:
+                left, right = report(a[name]), report(b[name])
+                for i, (x, y) in enumerate(zip_longest(left, right), 1):
+                    assert x == y, (label, name, i, x, y)
+                if name == "rules.json":
+                    assert len(left) == count, (label, len(left), count)
+        accepted += count
+        attempted += len(rules)
+    print(f"Matched {accepted} of {attempted} application buffer rules and {groups} complete report sets")
+
+
+if __name__ == "__main__":
+    check(*sys.argv[1:])
