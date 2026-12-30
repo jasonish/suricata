@@ -9905,3 +9905,24 @@ and distinct options, alerts and transactions, with and without inline
 inspection. Against c010258f69 all 128 changed to match C, and the
 existing 6,723 remained matched (target/rg23stage4058.log). Root unit
 tests and Clippy with warnings denied passed on the combined build.
+
+### TLS frame delivery after a flow verdict · 2026-12-30
+
+flow-worker.c clears the current application flags on a dropped flow,
+but a passive ACK can still schedule the next update on the sender.
+Keep the prior frame edge until that packet, including during TCP
+pruning. An inline drop ends wire delivery. Check the broken ACK
+diagnostic before ignoring the dropped stream, as in stream-tcp.c.
+
+A long TLS flow filled its frame list before logging the next group.
+The reference reserves three static and up to 256 dynamic slots. A
+stream occupies the first one. Apply this bound to the TLS and SSH
+record queues. The old TLS unit assertion counted attempted allocations.
+Check the last allocated ID and the next ID after freeing the queue
+instead, matching the allocation behavior in app-layer-frames.c.
+Delayed frame delivery can keep TCP data longer under existing caps.
+
+Root tests and strict Clippy passed. The 384 new fixed comparisons
+cover 12 captures. target/rg23stage4065.log has 84 fixes and 7,151
+unchanged matches. The paired frame and SSH transition checks are
+separate from this sample.

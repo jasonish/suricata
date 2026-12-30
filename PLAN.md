@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · TLS frame delivery after a flow verdict
+
+- Carry the scheduled TLS update across passive drops, holding the last
+  frame edge until delivery. A reset can retire a frame while the parser
+  still has a partial record. Do not add inline frames after a drop.
+- Match the 259-slot frame list including its optional stream slot.
+  Check the broken ACK flag before short-circuiting an inline drop.
+  On the optimized candidate 7,235 fixed comparisons passed including
+  84 repairs against dfb72c04a2.
+
 ### 2026-12-30 · TLS output registrations and resumed sessions
 
 - Keep every TLS logger and its selection in numeric configuration order.

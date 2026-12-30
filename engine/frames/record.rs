@@ -4,7 +4,9 @@
 use super::Frame;
 use crate::stream::frame::{PREVIEW, WINDOW};
 
-pub(crate) const MAX_PENDING: usize = 256;
+// Three static slots and 256 dynamic slots per direction. A stream
+// frame, when enabled, occupies one of the static slots.
+pub(crate) const MAX_PENDING: usize = 3 + 256;
 const MAX_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct Record {

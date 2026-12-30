@@ -86,6 +86,8 @@ impl Session {
         self.clean[side] = false;
     }
 
+    pub(crate) fn parsed_side(&self) -> Option<usize> { self.parsed }
+
     pub(crate) fn deliver(&mut self, dir: usize) -> bool {
         let delivery = self.updates.packet(dir, self.parsed.take());
         let inspect = !self.clean[dir] && delivery.active;

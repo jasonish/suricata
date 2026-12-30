@@ -18,6 +18,9 @@ pub(super) struct Frames {
     pub(super) observe_stream: bool,
     inspect_stream: bool,
     updated: bool,
+    next_update: bool,
+    held: bool,
+    unpinned: bool,
     pub(super) depth: bool,
     deferred: bool,
     next: u64,
@@ -71,12 +74,22 @@ impl Frames {
     }
 
     pub(super) fn oldest_frame(&self) -> Option<u64> {
-        if self.closed || self.failed { return None }
+        if self.closed || self.failed || self.unpinned { return None }
         self.payload_progress().1
     }
 
     pub(super) fn deferred_edge(&self) -> Option<u64> {
-        (self.deferred && self.pending_stream()).then_some(self.left.max(self.origin))
+        ((self.deferred || self.held) && !self.unpinned && self.pending_stream()).then_some(self.left.max(self.origin))
+    }
+
+    // A passive ACK that parses peer data requests another delivery
+    // on the sender's next packet. A flow drop clears both current
+    // update flags but leaves that request. Until delivery the frames
+    // still pin their previous left edge in the TCP buffer.
+    pub(super) fn passive_update(&mut self, peer: bool, dropped: bool) -> bool {
+        let queued = std::mem::replace(&mut self.next_update, peer);
+        self.held = dropped && !queued && !self.closed;
+        !self.held
     }
 
     pub(super) fn pending_update(&self) -> bool { self.updated && !self.deferred }
@@ -143,9 +156,10 @@ impl Frames {
     fn push(&mut self, kind: &'static str, offset: u64, length: usize, rules: Selection<'_>) {
         let inspect = rules.tls_frames().any(|r| r.tls_frame == Some(kind));
         if self.selective && !inspect { return }
+        let stream = !self.selective || self.stream;
+        if self.pending.len() + usize::from(stream) >= MAX_PENDING { return }
         self.next += 1;
-        if self.pending.len() >= MAX_PENDING { return }
-        let id = self.next + u64::from(!self.selective || self.stream);
+        let id = self.next + u64::from(stream);
         self.pending.push(Record::new(id, kind, self.origin + offset, length as u64, inspect));
     }
 
@@ -227,10 +241,13 @@ impl Frames {
         let peer_reset = !self.inline && !retired && number.is_some() &&
             flow.session.previous == Some("closed") && flow.session.received_reset(dir);
         if peer_reset {
-            // A FIN following a reset can still leave a pending
-            // record. EOF drains that tail with the previous reports.
-            if flow.flags[dir] & 1 != 0 && !self.inspect_stream &&
-                    (!self.updated || flow.streams[dir].as_ref().is_some_and(|s| !s.pending().is_empty())) {
+            // The worker retires the closed direction after logging.
+            // A FIN can still leave a partial record for EOF. On a
+            // passive drop the queued update releases complete frames
+            // now, even if there are bytes outstanding beyond them.
+            self.unpinned = true;
+            let tail = !flow.passive_drop && flow.streams[dir].as_ref().is_some_and(|s| !s.pending().is_empty());
+            if flow.flags[dir] & 1 != 0 && !self.inspect_stream && (!self.updated || tail) {
                 return Ok(())
             }
             self.logged = true;
@@ -422,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn frames_keep_wire_offsets_and_count_omitted_previews() {
+    fn frames_keep_wire_offsets_and_number_only_allocated_slots() {
         let mut side = Frames::default();
         side.records(&[22, 3, 3, 0, 2, 0, 1, 21, 3, 3, 0, 1, 2], 13, Default::default());
         assert_eq!(side.pending.len(), 7);
@@ -431,8 +448,11 @@ mod tests {
         assert_eq!(side.pending[6].kind, "alert");
         assert_eq!(side.pending[6].bytes, [2]);
         for _ in 0..1024 { side.records(&[23, 3, 3, 0, 1, 1], 6, Default::default()); }
-        assert_eq!(side.pending.len(), MAX_PENDING);
-        assert_eq!(side.next, 7 + 3 * 1024);
+        assert_eq!(side.pending.len(), 258);
+        assert_eq!(side.pending.last().unwrap().id, 259);
+        side.pending.clear();
+        side.records(&[23, 3, 3, 0, 1, 1], 6, Default::default());
+        assert_eq!(side.pending[0].id, 260);
         assert_eq!(side.preview.len(), PREVIEW);
     }
 }

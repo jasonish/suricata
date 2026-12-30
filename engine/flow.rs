@@ -1689,6 +1689,10 @@ impl Table {
                         !(self.policy.ips && matches!(flow.midstream, Some(crate::midstream::Policy::Drop |
                             crate::midstream::Policy::Reject | crate::midstream::Policy::RejectBoth))) {
                     session.observe(flow, dir, p, &self.policy);
+                } else if flags & 0x10 == 0 && p.header[8..12] != [0; 4] {
+                    // StreamTcpPacket reports a broken ACK before
+                    // short-circuiting an inherited inline drop.
+                    session.events.insert(crate::stream_events::StreamEvents::PKT_BROKEN_ACK);
                 }
                 flow.session = session;
                 flow.packet_setup = matches!(flow.tcp_state, "none" | "syn_sent" | "syn_recv");

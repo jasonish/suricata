@@ -27,7 +27,7 @@ impl Records {
         for (kind, start, size) in [("record.hdr", offset, 6), ("record.data", offset + 6, length - 6),
                                    ("record.pdu", offset, length)] {
             let bit = frame_bit(kind);
-            if enabled & bit == 0 || self.queue.len() >= MAX_PENDING { continue }
+            if enabled & bit == 0 || self.queue.len() + usize::from(enabled >> 3) >= MAX_PENDING { continue }
             id += 1;
             self.queue.push(Record::new(id, kind, start, size, inspect & bit != 0));
         }

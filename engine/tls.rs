@@ -661,6 +661,7 @@ impl State {
         // A packet-scope firewall verdict skips the transaction pass.
         // Accepting the entire flow still advances the sender's cursor.
         if flow.firewall.skip_app && !flow.firewall.accepted { return true }
+        if flow.passive_drop { return true }
         if self.frames.as_ref().is_some_and(|frames| frames[dir].pending_stream()) { return true }
         // A truncated server handshake can leave the transaction
         // logger active on both sides even after inspection reaches
@@ -1309,6 +1310,12 @@ impl State {
     fn flush_frames(&mut self, flow: &mut Flow, dir: usize, number: Option<u64>,
             rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         let Some(frames) = &mut self.frames else { return Ok(()) };
+        if !self.inline && number.is_some() &&
+                !frames[dir].passive_update(self.hooks.parsed_side() == Some(1 - dir), flow.passive_drop) {
+            return Ok(())
+        }
+        // An inline drop ends frame delivery with the wire verdict.
+        if number.is_none() && self.inline && flow.action == Some(Action::Drop) { return Ok(()) }
         if let Some(packet) = self.frame_gap {
             // A passive ACK updates the other direction. The first
             // following application update drains its frames before

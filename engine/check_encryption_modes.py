@@ -170,6 +170,37 @@ def repeat_cases(root, tests):
                     yield f"tls-log-{index}-{group}-{i}-{j}-{int(inline)}", args, *COUNTERS
 
 
+def close_cases(root, tests):
+    """Check frame and TCP logging during passive and inline shutdown."""
+    both = "pass tls any any -> any any (sid:1;)\n"
+    reply = "pass tls any any -> any any (flow:to_client; sid:1;)\n"
+    request = "pass tls any any -> any any (flow:to_server; sid:1;)\n"
+    tcp = "pass tcp any any -> any any (flow:established; sid:1;)\n"
+    alert = both.replace("pass ", "alert ")
+    drop = both.replace("pass ", "drop ")
+    close = ("tls-extra-alert", "sslv2-tls-upgrade-01", "tls/tls-fin-close-data-01", "tls/tls-cert-issuer")
+    delivery = ("tls/tls-client-hello-frag-01", "tls/tls-certs-alert", "tls-fragmented-9167", "tls/tls-store-02",
+                "tls-alpn-log-detect-02", "tls/tls-cert-chain-len", "tls/tls13-draft28-frames", "tls-dual-match-sni-cert")
+    profiles = (
+        ("close", close, (both, reply, request, tcp, alert, drop), ("", "tls, ", "frame, ", "frame, tls, ")),
+        ("delivery", delivery, (alert, drop, reply.replace("pass ", "drop "), request.replace("pass ", "drop "),
+                                tcp.replace("pass ", "drop "), both), ("", "frame, ")),
+    )
+    for label, captures, groups, outputs in profiles:
+        for index, case in enumerate(captures):
+            shutil.copyfile(capture_path((tests / case).resolve()), root / "test.pcap")
+            for group, rules in enumerate(groups):
+                (root / "test.rules").write_text(rules)
+                for log, logger in enumerate(outputs):
+                    cfg = CONFIG.replace("alert, flow,", f"alert, {logger}{{stream: {{all: yes}}}}, flow,")
+                    (root / "test.yaml").write_text(cfg)
+                    for inline in (False, True):
+                        args = ["-k", "none", "--no-random", "--init-errors-fatal"]
+                        if inline:
+                            args.append("--simulate-ips")
+                        yield f"tls-{label}-{index}-{group}-{log}-{int(inline)}", args, *COUNTERS
+
+
 def check(programs):
     root = Path(tempfile.mkdtemp(prefix="encryption-modes.", dir="target")).resolve()
     print(root, flush=True)
