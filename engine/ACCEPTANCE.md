@@ -8608,3 +8608,39 @@ packet cursor and provisional verdict private when summing worker stats.
   59 remained after projection. Extra C runs matched 21 whole cases.
   See engine/COMPATIBILITY.md for the fixed reference comparison,
   counters and isolated guest checks.
+
+### Decoded files, storage scope and alert bodies · 2026-12-29
+
+- With gzip encoding and a selected file, v3803 matched 112 of
+  160 ordinary upload and download profiles. A 121,000-byte entity
+  carried in under 64,000 wire bytes was stored in full instead of
+  truncating at the selected 64,000 bytes. A rule firing in the
+  missing suffix raised an extra alert. The body and file now use
+  the decoded depth. TCP still counts reassembled wire bytes.
+- Repeated requests exposed a second distinction. A URI condition
+  can select a file as soon as it opens. The session can keep
+  storage enabled for later uploads while each file retains its
+  own body limit and signature list. The next transaction does not
+  inherit a new signature match. A multipart file still in the
+  container can receive the same ID again when another part opens.
+  Preserve alert ordering when the configured inspection minimum
+  exceeds the original body limit.
+- The intermediate v3808 omitted a hash in the existing multipart
+  test at request-body-limit 110. v3809 omitted a requested digest
+  in the metadata test at stream depth 16,384. fd52782e9d keeps
+  forced hashes and distinguishes administrative TCP truncation
+  from the HTTP callback closing the file. The unchanged selection
+  and metadata comparisons passed all 268 and 353 profiles.
+- The C reference produced 48 new stable outcomes across three runs.
+  v3810 matched 595 of 595, preserving all 547 previous fixtures.
+  The 1,632 paired transfers include 592 alert-body comparisons and
+  592 with selective storage. The matrix checks the pruned response
+  window and the stored bytes separately. Compressed captures remain
+  paired to allow for different compressor versions. See
+  target/rgstage3810.log, target/depth3810-*.log and
+  target/store3810-*.log for storage, gap and range checks.
+- Cargo ran 5,307 tests and Clippy passed. All 654 tests across
+  nine SV groups passed, along with 154 Python tests, 156 IPv6
+  output pairs, 11 PCAP combinations, five stream logs and both
+  CLI and inventory checks. See target/sv3810-*.log and
+  target/py3810.log.

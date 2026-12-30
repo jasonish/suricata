@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Decoded files, storage scope and alert bodies
+
+- fd52782e9d applies the selected depth to decoded HTTP/1 data. File
+  storage on a later transaction does not confer another signature
+  match or raise that transaction's body limit. Preserve the separate
+  HTTP cursor when logging a large response.
+- v3810 passed 5,307 Cargo tests, Clippy, 654 selected SV tests,
+  1,632 transfer profiles and 595 fixed profiles. Compared with
+  72c55eff5d, 40 gained a match and 555 retained one.
+
 ### 2026-12-29 · File retention, transfer limits and the archive survey
 
 - 6d904b4da3 admits larger HTTP/1 files under the HTTP memory budget.

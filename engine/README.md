@@ -3891,3 +3891,16 @@ the HTTP budget admits it. The short parser view still exposes at most
 retain a complete entity in memory. These limits do not bound process
 RSS. The standalone parser without a memory budget retains its one
 MiB storage cap. See check_http_depth.py and check_http_ranges.py.
+
+A matching rule switches inspection for the current side, including
+decoded gzip data and multipart uploads. A flow selection can save
+later files without attaching the original signature ID or switching
+their body depth. The configured request limit still participates in
+the decision to start inspection. The first response can reapply an
+unlimited parser depth to TCP after a finite upload override.
+
+An HTTP/1 response file and its alert body may expose different
+bytes. Before the next callback a large uninspected response retains
+one inspection window plus overlap in the alert log. The stored file
+can include older bytes. check_http_depth.py compares both versions
+of the alert body and checks the stored object independently.
