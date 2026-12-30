@@ -3983,6 +3983,10 @@ impl Rule {
             .is_some_and(|name| content.matches(name.as_bytes()))
     }
 
+    pub(crate) fn magic_prefilter(&self) -> bool {
+        prefilter::pattern(self).is_some_and(|c| c.buffer == Buffer::FileMagic)
+    }
+
     // A signature group can request file metadata before the full
     // header and content checks decide whether the signature matches.
     pub(crate) fn file_magic_group(&self, port: u16, reverse: bool) -> Option<std::sync::Arc<str>> {
@@ -5086,8 +5090,14 @@ impl Rule {
             Condition::BufferSize(crate::http::Buffer::Frame(_), ..) => true,
             Condition::HeaderPattern { response, pattern, .. } => *response == (dir == 1) &&
                 side.headers.iter().any(|h| pattern.is_match(&[h.name(), b": ", h.value()].concat())),
-            Condition::Content(content @ Content { buffer: Buffer::FileMagic, .. }) =>
-                self.matches_magic(content, object.unwrap_or(&side.body), side.progress >= 3),
+            Condition::Content(content @ Content { buffer: Buffer::FileMagic, .. }) => {
+                if let Some(whole) = side.assembled.as_ref().filter(|_| object.is_some()) {
+                    whole.magic_inspected.set(true);
+                } else {
+                    side.magic_inspected.set(true);
+                }
+                self.matches_magic(content, object.unwrap_or(&side.body), side.progress >= 3)
+            }
             Condition::Variable(test) => test.matches(Some(flow), None),
             Condition::FileHash(_) | Condition::FileSize(None | Some(true), _) if side.assembled.is_some() => true,
             Condition::FileHash(test) => match test {
@@ -5166,7 +5176,13 @@ impl Rule {
             Condition::Established(want) => flow.established() == *want,
             _ => false,
         });
-        inspect(None) || side.assembled.as_deref().is_some_and(|data| inspect(Some(data)))
+        // Single-frame responses publish the complete range before
+        // the last fragment. File selectors stop at their first match.
+        if side.single_data && self.magic_file.is_some() {
+            side.assembled.as_deref().is_some_and(|data| inspect(Some(data))) || inspect(None)
+        } else {
+            inspect(None) || side.assembled.as_deref().is_some_and(|data| inspect(Some(data)))
+        }
     }
 
     pub fn dns_context(&self, msg: &crate::dns::Message, event: &mut serde_json::Value) {

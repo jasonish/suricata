@@ -269,6 +269,7 @@ pub struct Flow {
     pub http2: Option<Box<crate::http2::State>>,
     pub http_limits: [usize; 2],
     pub file_magic: [Option<std::sync::Arc<str>>; 2],
+    pub file_magic_prefilter: [bool; 2],
     pub file_hashes: crate::rules::FileHashes,
     pub http: Option<Box<crate::http::State>>,
     pub transactions: u64,
@@ -351,6 +352,12 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
 }
 
 impl Flow {
+    /// A fast pattern requests type detection on each file in the
+    /// group. Scalar rules can stop after the first matching file.
+    pub(crate) fn magic_db(&self, dir: usize, inspected: bool) -> Option<&str> {
+        if inspected || self.file_magic_prefilter[dir] { self.file_magic[dir].as_deref() } else { None }
+    }
+
     // Protocols signal record boundaries even with no raw signatures
     // in this direction. A stream logger can observe that request until
     // a raw inspection pass consumes it.
@@ -522,7 +529,7 @@ impl Flow {
             spi: None, macs: None, ttl: [[255, 0]; 2], packets: [0; 2], bytes: [0; 2], response: None, alerted: false,
             firewall: Default::default(), vars: Default::default(), action: None, passive_drop: false, packet_action: None, packet_reject: None, drop_logged: [false; 2], tcp_state: "none", urgent: None, invalid_fin: false, invalid_handshake: false, syn_ack: None, client_seq: None, session: Default::default(), progress: Default::default(), packet_setup: true, first_stream_packet: true,
             awaiting_payload: false, reassembled: false, midstream: None,
-            flags: [0; 2], gap: [false; 2], gap_count: [0; 2], skip_payload: false, bypassed: false, capture_bypass: false, bypass_pending: false, timestamps: [None; 2], transfer: None, ftp: None, smtp: None, dns: None, smb: None, mqtt: None, tftp: false, pgsql: None, rdp: None, rfb: None, dcerpc: None, nfs: None, ldap: None, enip: None, modbus: None, dnp3: None, template: None, pgsql_tls: false, ldap_tls: false, pop3_tls: false, imap_tls: false, imap: None, datagram: None, snmp_version: None, krb: None, websocket: None, telnet: None, pop3: None, ike: None, quic: None, app_error: None, parser_failed: false, reassembly_error: None, dhcp: false, sip: None, ssh: None, tls: None, http2: None, http_limits: [0; 2], file_magic: [None, None], file_hashes: Default::default(), http: None, tunnel: false, connect_pending: false, connect_http: None, protocol_switching: false, transactions: 0, raw: None, payloads: None, streams: [None, None], deadline: time, scheduled: time, reason: "shutdown", recycle: false, seen: [false; 2],
+            flags: [0; 2], gap: [false; 2], gap_count: [0; 2], skip_payload: false, bypassed: false, capture_bypass: false, bypass_pending: false, timestamps: [None; 2], transfer: None, ftp: None, smtp: None, dns: None, smb: None, mqtt: None, tftp: false, pgsql: None, rdp: None, rfb: None, dcerpc: None, nfs: None, ldap: None, enip: None, modbus: None, dnp3: None, template: None, pgsql_tls: false, ldap_tls: false, pop3_tls: false, imap_tls: false, imap: None, datagram: None, snmp_version: None, krb: None, websocket: None, telnet: None, pop3: None, ike: None, quic: None, app_error: None, parser_failed: false, reassembly_error: None, dhcp: false, sip: None, ssh: None, tls: None, http2: None, http_limits: [0; 2], file_magic: [None, None], file_magic_prefilter: [false; 2], file_hashes: Default::default(), http: None, tunnel: false, connect_pending: false, connect_http: None, protocol_switching: false, transactions: 0, raw: None, payloads: None, streams: [None, None], deadline: time, scheduled: time, reason: "shutdown", recycle: false, seen: [false; 2],
             direction_seen: [false; 2], first_in_direction: false,
         }
     }

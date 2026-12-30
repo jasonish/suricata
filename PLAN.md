@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · File type inspection on assembled HTTP ranges
+
+- Report type information for the objects reached by a scalar rule.
+  A file.magic fast pattern inspects the full group. Preserve the
+  assembled file order for a single HTTP/2 DATA frame and keep the
+  inspection result through storage and Lua delivery.
+- v3936 retained all previous checks and passed all 1,983 fixed
+  outcomes, gaining 64 over v3935. Six focused SV groups passed 690
+  tests. Continue with SMTP attachment inspection.
+
 ### 2026-12-30 · HTTP/2 file and stream conditions
 
 - Keep a pending payload match with the HTTP/2 stream and direction.

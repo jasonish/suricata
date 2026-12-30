@@ -269,11 +269,20 @@ impl<'a> Selection<'a> {
             request.is_none_or(|list| rule.h2_request_buffer().is_none_or(|field| field == list)))
     }
 
-    pub(crate) fn http_magic(self, port: u16, reverse: bool, version: u8) -> Option<Arc<str>> {
-        self.ranked(self.http_index().map(|i| i.magic.as_slice())).find_map(|(_, rule)| {
-            if !rule.header.http || rule.header.http_version.is_some_and(|v| v != version) { return None }
-            rule.file_magic_group(port, reverse)
-        })
+    pub(crate) fn http_magic(self, flow: &mut crate::flow::Flow, version: u8) {
+        flow.file_magic = [None, None];
+        flow.file_magic_prefilter = [false; 2];
+        for (_, rule) in self.ranked(self.http_index().map(|i| i.magic.as_slice())) {
+            if !rule.header.http || rule.header.http_version.is_some_and(|v| v != version) { continue }
+            for dir in 0..2 {
+                if flow.file_magic_prefilter[dir] { continue }
+                if let Some(db) = rule.file_magic_group(flow.ports[1], dir != 0) {
+                    flow.file_magic[dir] = Some(db);
+                    flow.file_magic_prefilter[dir] = rule.magic_prefilter();
+                }
+            }
+            if flow.file_magic_prefilter == [true; 2] { break }
+        }
     }
 
     pub(crate) fn http_hashes(self) -> FileHashes {

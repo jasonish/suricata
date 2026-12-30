@@ -464,7 +464,7 @@ impl<'a> Event<'a> {
     /// response-side inspection. At that point only a forced lookup
     /// can supply its type. A later alert still sees the inspected file.
     fn magic_db(&self) -> Option<&'a str> {
-        let db = self.flow.file_magic[usize::from(self.reverse)].as_deref()?;
+        let db = self.flow.magic_db(usize::from(self.reverse), self.part.is_some())?;
         if self.file && self.reverse && self.number.is_some() &&
                 self.flow.http.as_ref().is_some_and(|s| s.inspected_files <= self.id &&
                     !s.hook_progress[1].is_some_and(|(id, phase, bytes)|
@@ -476,7 +476,7 @@ impl<'a> Event<'a> {
 
     pub(crate) fn file_type(&self, data: &[u8], complete: bool) -> Option<String> {
         if self.part.is_none() {
-            if let Some(name) = self.flow.http.as_ref().and_then(|s| s.file_types.get(&self.id))
+            if let Some(name) = self.state().and_then(|s| s.file_types.get(&self.id))
                     .and_then(|names| names[usize::from(self.reverse)].as_ref()) {
                 return Some(name.to_string())
             }
@@ -1876,6 +1876,9 @@ impl State {
                         alerts.push(rank, false, Some((id, reverse)), counts);
                     }
                 }
+                if reverse && digests.whole.get().is_some_and(|w| w.magic[1].get().is_some()) {
+                    if let Some(whole) = self.whole(id) { whole.magic_inspected.set(true); }
+                }
                 if let Some(Some(name)) = digests.magic[dir].get() {
                     self.file_types.entry(id).or_default()[dir].get_or_insert_with(|| name.clone());
                 }
@@ -2096,8 +2099,13 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
     let response_first = first_tunnel && reverse;
     let failed = flow.http.as_ref().is_some_and(|s| s.alloc_error || s.parser_error());
     let mut state = flow.http.take().unwrap_or_else(|| {
-        flow.file_magic = [false, true].map(|reverse| rules.http_magic(flow.ports[1], reverse, 1)
-            .or_else(|| replay.firewall_magic[usize::from(reverse)].clone()));
+        rules.http_magic(flow, 1);
+        for (dir, db) in replay.firewall_magic.iter().enumerate() {
+            if let Some(db) = db {
+                flow.file_magic[dir] = Some(db.clone());
+                flow.file_magic_prefilter[dir] = true;
+            }
+        }
         flow.file_hashes = rules.http_hashes();
         let mut state = State::new(flow, replay,
             output.storing() || flow.file_magic.iter().any(Option::is_some) || flow.file_hashes.any(),

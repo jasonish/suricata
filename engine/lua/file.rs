@@ -52,7 +52,7 @@ impl FileOptions {
                  whole: &crate::ranges::Complete) -> Info {
         let info = Info { tx: tx.id, protocol: "http2", stored: whole.stored.map(|s| s.id),
             name: tx.sides[0].field(b":path").map(Vec::from),
-            magic: flow.file_magic[1].as_ref().and_then(|db| crate::http::magic(db, whole, true)),
+            magic: flow.magic_db(1, whole.magic_inspected.get()).and_then(|db| crate::http::magic(db, whole, true)),
             size: whole.len() as u64, closed: true, ..Info::default() };
         self.finish(info, Some(whole), flow.file_hashes)
     }
@@ -108,7 +108,7 @@ impl FileOptions {
         let side = &tx.sides[dir];
         let mut info = Info { tx: tx.id, protocol: "http2", name: Some(Vec::new()),
             stored: stored.map(|s| s.id), size: side.length as u64, closed: side.file_closed(),
-            magic: flow.file_magic[dir].as_deref().or(self.magic.as_deref())
+            magic: flow.magic_db(dir, side.magic_inspected.get()).or(self.magic.as_deref())
                 .and_then(|db| crate::http::magic(db, &side.body, true)),
             ..Info::default() };
         // The parser's running digests include DATA beyond the retained

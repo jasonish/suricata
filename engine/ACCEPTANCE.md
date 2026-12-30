@@ -9342,3 +9342,21 @@ distinct even when a protocol combines several events internally.
   cases and 1,430 FTP memory and line limit cases in
   `target/depth3932-*.log`. The full paired comparison at cde4a10a23
   completed successfully in `target/paired3892.log`.
+
+### File type inspection on assembled HTTP ranges · 2026-12-30
+
+- The new HTTP/1 and HTTP/2 cases pair both fragment orders, raw
+  matches, type fast patterns and scalar hits and misses. The 480
+  pairs matched 10,193 alerts and 1,064 file records. In 353 metadata
+  pairs all 744 Lua callbacks matched, as did 268 file selection pairs.
+  See `target/mgr3936-file_buffers.log` and `target/mg3936-*.log`.
+- Three reference runs agreed on 96 added outcomes. v3936 kept
+  1,919 matches and gained 64 against v3935 in `target/rg23check3936.log`.
+  All 5,332 Cargo tests, Clippy, CLI and inventory passed. The six
+  focused groups in `target/sv3936-*.log` passed 690 tests.
+- The v3920 rerun passed all 324 TLS policies. In ENIP policy 23
+  on enip_cip_example.pcap one C run timed out a 2015 flow during
+  the jump to 2020. The earlier C and both Rust runs emitted four
+  shutdown records. A fresh run matched all 92 ENIP policies and
+  176 MQTT policies with the original comparison. See
+  `target/paired3920-after-tls.log` and `target/paired3920-txfinal.log`.

@@ -54,9 +54,20 @@ def profiles(name, proto):
     if proto == "smb":
         yield from (basic, mixed, wire, windows)
     elif proto in ("nfs", "ftp-data", "http1", "http2"):
-        yield basic
-        if not name.startswith("range-"):
-            yield from (mixed, wire)
+        yield from (basic, mixed, wire)
+
+
+def type_profiles():
+    # A scalar test can stop at the first matching object. A missing
+    # fast pattern on another buffer can skip type detection entirely.
+    yield "exists", ["file.magic; bsize:>0;"]
+    yield "miss", ["file.magic; bsize:>512;"]
+    yield "fast", ['file.magic; content:"text";']
+    yield "pattern", ['file.magic; pcre:"/text/";']
+    yield "absent", ['file.magic; pcre:"/ABCDEF/";']
+    yield "data", ['file.data; content:"1234567890"; file.magic; bsize:>0;']
+    yield "stream", ['content:"1234567890"; file.magic; bsize:>0;']
+    yield "both", ["file.magic; bsize:>0;", "file.magic; bsize:>512;"]
 
 
 def cases(root):
@@ -67,6 +78,15 @@ def cases(root):
             for header in (proto, "tcp"):
                 (root / "test.rules").write_text(signatures(header, profile))
                 label = f"files-{name}-{header}-{profile.__name__}"
+                yield label + "-passive", capture, options
+                yield label + "-inline", capture, [*options, "--simulate-ips"]
+
+        if name.startswith("range-"):
+            for profile, tests in type_profiles():
+                signatures_for_type = "".join(f"alert {proto} any any -> any any ({test} sid:{sid};)\n"
+                                              for sid, test in enumerate(tests, 1))
+                (root / "test.rules").write_text(signatures_for_type)
+                label = f"type-{name}-{profile}"
                 yield label + "-passive", capture, options
                 yield label + "-inline", capture, [*options, "--simulate-ips"]
 

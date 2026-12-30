@@ -273,6 +273,7 @@ pub(crate) struct Side {
     file_bytes: Option<crate::stream::Reservation>,
     pub dns: Option<Box<crate::dns::Message>>,
     pub assembled: Option<crate::ranges::Complete>,
+    pub magic_inspected: std::cell::Cell<bool>,
     ranged: bool,
     pub file_sids: Vec<u32>,
     digest: Md5,
@@ -1454,7 +1455,7 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                 stream.observe_from_here("http2", replay, rules.rules);
             }
         }
-        flow.file_magic = [false, true].map(|reverse| rules.http_magic(flow.ports[1], reverse, 2));
+        rules.http_magic(flow, 2);
         flow.file_hashes = rules.http_hashes();
     }
     let mut state = flow.http2.take().or_else(|| flow.connect_http.as_mut()?.connect_h2.take()).unwrap_or_default();

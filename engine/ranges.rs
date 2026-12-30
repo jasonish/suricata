@@ -171,7 +171,7 @@ impl Shared {
         // continues to count against the same budget as partial ranges.
         table.held.fetch_add(bytes.len(), Ordering::Relaxed);
         let data = Arc::new(Body { bytes, _stream: object.stream, used: Arc::clone(&table.held) });
-        Some(Complete { data, stored: None })
+        Some(Complete { data, stored: None, magic_inspected: Default::default() })
     }
 }
 
@@ -199,6 +199,7 @@ pub(crate) struct Stored {
 pub(crate) struct Complete {
     data: Arc<Body>,
     pub stored: Option<Stored>,
+    pub magic_inspected: std::cell::Cell<bool>,
 }
 
 impl std::ops::Deref for Complete {
@@ -228,7 +229,7 @@ impl Complete {
     pub fn publish(&self, output: &mut impl crate::driver::Sink, counts: &mut crate::driver::Stats,
                    save: bool) -> Self {
         let stored = if save { Stored::write(output, counts, self) } else { None };
-        Self { data: Arc::clone(&self.data), stored }
+        Self { stored, ..self.clone() }
     }
 }
 

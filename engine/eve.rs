@@ -617,8 +617,8 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         }
     }
 
-    fn inspected_magic(&self, flow: &Flow, dir: usize, info: &mut Value, data: &[u8], log: bool) {
-        if let Some(db) = &flow.file_magic[dir] {
+    fn inspected_magic(&self, db: Option<&str>, info: &mut Value, data: &[u8], log: bool) {
+        if let Some(db) = db {
             if let Some(name) = crate::http::magic(db, data, info["state"] != "UNKNOWN") {
                 info["magic"] = json!(name);
             }
@@ -639,7 +639,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         if let Some(digest) = side.sha256.filter(|_| self.file_sha256 || flow.file_hashes.sha256 || self.file_store) {
             info["sha256"] = json!(hex::encode(digest));
         }
-        self.inspected_magic(flow, dir, &mut info, &side.body, file);
+        self.inspected_magic(flow.magic_db(dir, side.magic_inspected.get()), &mut info, &side.body, file);
         info
     }
 
@@ -1499,7 +1499,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         if (self.file_sha256 || flow.file_hashes.sha256 || self.file_store) && whole.stored.is_none() {
             info["sha256"] = json!(hex::encode(sha2::Sha256::digest(body)));
         }
-        self.inspected_magic(flow, 1, &mut info, body, true);
+        self.inspected_magic(flow.magic_db(1, whole.magic_inspected.get()), &mut info, body, true);
         Self::stored(&mut info, whole.stored);
         info
     }
