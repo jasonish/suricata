@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `cde4a10a23` (v3892) builds without the retired C engine,
+The clean distribution at `a81b0f9226` (v3914) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,329 tests ran, including
-4,535 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,331 tests ran, including
+4,537 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 196,048 Rust lines, 241 C and header lines and
+The source audit counted 196,350 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3892.log`, `target/release3892.log` and `target/embed3892.log`
+See `target/clean3914.log`, `target/release3914.log` and `target/embed3914.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -270,6 +270,7 @@ done
 | 6348c1fc1d | v3837 | 1,263,912 | 160 | 57 | 18 | 39 |
 | 6c23c18672 | v3867 | 1,263,911 | 164 | 58 | 21 | 37 |
 | cde4a10a23 | v3892 | 1,263,914 | 169 | 58 | 20 | 38 |
+| a81b0f9226 | v3914 | 1,263,911 | 162 | 59 | 19 | 40 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -444,6 +445,33 @@ four SIP cases with a differing application counter, the Rust value
 matched 18 to 20 of the additional 24 C runs. See
 `target/changes3892.json`, `target/pooled3892.json` and
 `target/statsstock3892.json`.
+
+At a81b0f9226 the clean build passed 5,331 tests, installation and the
+migration examples. Both diskless guest checks passed, including the
+service swap and rollback. See target/vm3914-{unit,capture}.log.
+The existing 1,395 fixed cases passed. A wider replay caught a SIP
+frame order regression in this build. See 8ad8c7833e for the repair
+and the expanded gate.
+
+The survey retained 3,312 joint matches, gained four and lost five.
+In the pool of 12 to 24 additional C results per case, 19 of 59
+projected differences matched a full additional result. Keep the
+other 40 in the table. The larger history reproduced four of the
+five lost matches, including the active FTP download in 38 of 180
+earlier runs. See target/changes3914.json, target/pooled3914.json
+and target/historicalLoss3914.json. Of 2,400 statistics trees,
+2,244 differed across 34 fields.
+
+The remaining lost match in pcap-log-uncompressed-02-multi reported
+116 recycled flows instead of 117. Three of 24 additional C runs with
+the original settings reported 116. On 24 more runs per build with
+detailed logging, every run accounted for 265 distinct flows including
+two C runs with 116 recycled. Four held runs per build reported 117
+recycled and 265 shutdown summaries. All 104 runs matched all 13,675
+original packets and the positions and contents of the 426 synthetic
+packets with the checksum exception described in ACCEPTANCE.md.
+The filename comparison excludes the thread identifier. See
+target/flows3914.log.
 
 ## Installed binary swap
 
