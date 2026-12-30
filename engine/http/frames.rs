@@ -423,6 +423,9 @@ impl State {
         if let Some(history) = flow.payloads.as_mut().filter(|_| !batch.stream) {
             history.frame_progress(dir, consumed, oldest);
         }
+        // Packet and HTTP captures are published after frame inspection.
+        // Keep only the logger view until the packet variables are final.
+        if rules.packet_captures() { output.defer_frames()?; }
         let mut candidates = crate::rules::FrameBatch::new(flow, reverse);
         for (rank, rule) in rules.http_frame_rules() {
             if let Some(stream) = view.as_ref().filter(|v| v.matched(rank)) {

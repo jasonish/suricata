@@ -122,6 +122,8 @@ fn side(t: Trace, dir: usize) -> Value {
             eof && flow.tls.is_some() && flow.session.received_reset(dir) && flow.session.reset_pending[dir]
     };
     let triggered = if bypassed { !active || !inspected }
+        else if timeout && !t.reverse && dir == 1 && flow.http.is_some() &&
+                trace.is_some_and(|s| s.trigger) { true }
         else if flow.session.skipped_group.contains(&true) && flow.http.is_some() {
             // Stream delivery continues after the pass, but no later
             // detection pass consumes the parser's flush requests.
@@ -138,6 +140,10 @@ fn side(t: Trace, dir: usize) -> Value {
     let both_fin = flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0);
     let completed = if response_pending(t) {
         false
+    } else if eof && !current.at_depth() && flow.http.as_ref().is_some_and(|s| s.detected() && !s.parser_error()) {
+        // An EOF handed to the HTTP parser finishes detection on
+        // this side, even without a separate raw trace window.
+        true
     } else if (both_fin || eof) && flow.session.reversed_detection && flow.http.is_some() {
         // The last ACK closes the probe for the missing request.
         true

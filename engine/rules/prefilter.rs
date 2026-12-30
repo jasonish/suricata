@@ -676,6 +676,11 @@ impl<'a> Selection<'a> {
         self.lookup.map_or_else(|| self.rules.iter().any(Rule::scores_frames), |i| i.scopes.frame_scores)
     }
 
+    pub(crate) fn packet_captures(self) -> bool {
+        self.lookup.map_or_else(|| self.rules.iter().any(Rule::captures_packet),
+            |i| !i.scopes.packet_captures.is_empty())
+    }
+
     pub(crate) fn timeout_captures(self, flow: &crate::flow::Flow) -> bool {
         self.ranked(self.lookup.map(|i| i.scopes.packet_captures.as_slice())).any(|(_, r)|
             (self.lookup.is_some() || r.captures_packet()) &&

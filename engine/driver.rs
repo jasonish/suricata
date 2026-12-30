@@ -823,15 +823,21 @@ pub struct AlertQueue {
 // Reassembly and the HTTP parser finish independently. A timeout
 // packet can receive captures from both, but never from its peer.
 #[derive(Default)]
-pub(crate) struct TimeoutCaptures([Option<Box<AlertQueue>>; 2]);
+pub(crate) struct TimeoutCaptures {
+    alerts: [Option<Box<AlertQueue>>; 2],
+    // Protocol rules decide on the packet header. A later stream or
+    // transaction match can still contribute packet variables.
+    protocol: [Vec<usize>; 2],
+    trace: [Option<bool>; 2],
+}
 
 impl TimeoutCaptures {
     pub(crate) fn queue(&mut self, dir: usize, limit: usize) -> &mut AlertQueue {
-        self.0[dir].get_or_insert_with(|| Box::new(AlertQueue::new(limit)))
+        self.alerts[dir].get_or_insert_with(|| Box::new(AlertQueue::new(limit)))
     }
 
     pub(crate) fn activate(&mut self, flow: &mut Flow, dir: usize) {
-        if let Some(queue) = &mut self.0[dir] {
+        if let Some(queue) = &mut self.alerts[dir] {
             let mut vars = Vec::new();
             queue.stream_vars.publish(usize::MAX, &mut vars);
             if !vars.is_empty() { flow.vars.prepend_packet_vars(vars); }
@@ -839,7 +845,7 @@ impl TimeoutCaptures {
     }
 
     pub(crate) fn emit_raw(&mut self, flow: &Flow, dir: usize, rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
-        if let Some(queue) = self.0[dir].take() {
+        if let Some(queue) = self.alerts[dir].take() {
             for item in queue.items {
                 if let AlertSource::Raw(context) = item.source {
                     output.raw(flow, &rules[item.rank], dir == 1, None, context.as_deref())?;
@@ -851,6 +857,12 @@ impl TimeoutCaptures {
 
     pub(crate) fn emit(&mut self, flow: &mut Flow, dir: usize, rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
         self.emit_raw(flow, dir, rules, output)?;
+        for rank in self.protocol[dir].drain(..) {
+            output.raw(flow, &rules[rank], dir == 1, None, None)?;
+        }
+        if let Some(after_first) = self.trace[dir].take() {
+            trace_timeout(flow, dir, after_first, output)?;
+        }
         if let Some(vars) = flow.vars.packet.take() {
             output.packet_vars(flow, dir == 1, None, &vars)?;
         }
@@ -1386,6 +1398,13 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         flow.pending_starttls().is_none() &&
         !flow.http2.as_ref().is_some_and(|s| s.passive_drop) &&
         selected.timeout_rules().any(|r| r.config_timeout() || (http && r.protocol_only()) || r.packet_protocol_matches(&flow));
+    let mut captures = TimeoutCaptures::default();
+    let collect = selected.timeout_captures(&flow);
+    // A protocol rule can alert on either timeout packet. Keep
+    // those packets separate even when no packet variable is set.
+    let http_captures = !replay.inline && !stopped && !flow.protocol_switching && !flow.tunnel &&
+        (collect || http_packets && protocol_packets) &&
+        flow.http.as_ref().is_some_and(|s| !s.pending_connect());
     if !flow.inspection_dropped(counts.ips) &&
             (protocol_packets || output.tcp_trace_enabled() || output.pcap_log().is_some()) {
         // Worker traces precede final protocol accounting. Project the
@@ -1407,6 +1426,16 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                 *timeout = true;
                 if !output.tcp_trace_enabled() { continue }
                 if dir == 0 && traced_request {
+                    after_first = true;
+                    continue
+                }
+                if http_captures {
+                    // The raw pass will finish both directions before
+                    // the HTTP timeout loggers see the request packet.
+                    if dir == 0 && flow.raw.as_ref().is_some_and(|raw| raw.triggered(1)) {
+                        flow.session.trace_log.get_or_insert_with(Box::default)[1].trigger = true;
+                    }
+                    captures.trace[dir] = Some(after_first);
                     after_first = true;
                     continue
                 }
@@ -1439,9 +1468,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             flow.http.as_ref().is_some_and(|h| !h.detected()) {
         flow.http = None;
     }
-    let mut captures = TimeoutCaptures::default();
-    let collect = selected.timeout_captures(&flow);
-    crate::http::drain(&mut flow, collect);
+    crate::http::drain(&mut flow, collect || http_captures);
     let mut http_finished = false;
     // A stream policy can end an inline flow before a transaction
     // completes. The worker still owns it, but there is no timeout
@@ -1516,6 +1543,9 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                 if reverse && !replay.guess_tx && !reassembly_drop && !flow.firewall.blocked &&
                         (flow.nfs.is_some() || flow.dcerpc.is_some()) {
                     response_alerts.push(rule);
+                } else if (http_captures || reverse && connect_reply_trace.is_some()) &&
+                        !http_finished && rule.protocol_only() && flow.action.is_none() {
+                    captures.protocol[dir].push(rule.rank);
                 } else {
                     output.raw(&flow, rule, reverse, None, None)?;
                 }
@@ -1553,7 +1583,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             flow.raw = Some(raw);
             crate::stream::segments::prune(&mut flow, 0, replay);
             flow.raw = None;
-        } else if ordered_http || smtp_reply_trace.is_some() || connect_reply_trace.is_some() || tls_reply_trace.is_some() ||
+        } else if ordered_http || http_captures || smtp_reply_trace.is_some() || connect_reply_trace.is_some() || tls_reply_trace.is_some() ||
                 flow.streams.iter().enumerate().any(|(dir, s)|
                 s.as_ref().is_some_and(|s| s.inline_source(Some(&raw), dir).is_some())) {
             // An incomplete application record still refers to the raw

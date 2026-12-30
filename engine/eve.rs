@@ -155,9 +155,9 @@ impl Flow {
             if tags.is_empty() { event.as_object_mut().unwrap().remove("vlan"); }
             else { event["vlan"] = json!(tags); }
         }
-        if let Some(vars) = self.vars.packet.as_ref().filter(|_| number.is_some() || rule.is_some() || proto == "http") {
-            event["metadata"]["pktvars"] = json!(vars.iter().map(|(name, value)|
-                json!({(name):String::from_utf8_lossy(value)})).collect::<Vec<_>>());
+        if let Some(vars) = self.vars.packet.as_ref().filter(|_| number.is_some() || rule.is_some() ||
+                matches!(proto, "http" | "stream_tcp")) {
+            Self::add_packet_vars(vars, &mut event);
         }
         if number.is_none() {
             // A timeout is a synthetic packet on the inner flow. The
@@ -224,6 +224,11 @@ impl Flow {
             event["dest_port"] = json!(self.ports[1]);
         }
         event
+    }
+
+    fn add_packet_vars(vars: &[(String, Vec<u8>)], event: &mut Value) {
+        event["metadata"]["pktvars"] = json!(vars.iter().map(|(name, value)|
+            json!({(name):String::from_utf8_lossy(value)})).collect::<Vec<_>>());
     }
 
     fn add_scores(vars: &crate::variables::Variables, event: &mut Value) {
@@ -929,14 +934,16 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         self.write_ranked(event, None)
     }
 
-    // Several parsers retire their frame bytes before transaction
-    // detection. Retain the EVE view through that pass only for rules
-    // that publish scores. Keep worker queues independent on AutoFP.
-    fn drain_frames(&mut self, vars: Option<&crate::variables::Variables>) -> io::Result<()> {
+    // Several parsers retire frame bytes before transaction detection.
+    // Hold the EVE view until scores or packet variables are available.
+    // Keep worker queues independent on AutoFP.
+    fn drain_frames(&mut self, vars: Option<&crate::variables::Variables>,
+                    packet: Option<&crate::variables::PacketVars>) -> io::Result<()> {
         if self.pending_frames.is_empty() { return Ok(()) }
         if let Some(frames) = self.pending_frames.remove(&crate::output::thread_id()) {
             for (mut event, rank) in frames {
                 if let Some(vars) = vars { Flow::add_scores(vars, &mut event); }
+                if let Some(packet) = packet { Flow::add_packet_vars(packet, &mut event); }
                 self.write_ranked(&mut event, rank)?;
             }
         }
@@ -954,7 +961,7 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                     frames.push((event.take(), rank));
                     return Ok(())
                 }
-                self.drain_frames(None)?;
+                self.drain_frames(None, None)?;
             }
         }
         if self.firewall {
@@ -1984,7 +1991,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         Ok(())
     }
 
-    fn score_frames(&mut self, flow: &Flow) -> io::Result<()> { self.drain_frames(Some(&flow.vars)) }
+    fn score_frames(&mut self, flow: &Flow) -> io::Result<()> { self.drain_frames(Some(&flow.vars), None) }
 
     fn has_pending(&self) -> bool {
         if !self.pending_frames.is_empty() && self.pending_frames.contains_key(&crate::output::thread_id()) {
@@ -2005,7 +2012,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
 
     fn complete_capture(&mut self, files: Option<crate::pcap_log::CaptureFiles<'_>>) -> io::Result<()> {
         if !self.has_pending() { return Ok(()) }
-        self.drain_frames(None)?;
+        self.drain_frames(None, None)?;
         self.drain_hooks(None)?;
         if let Some(queue) = &mut self.delivery {
             if let Some(path) = files.and_then(|files| files.at(self.capture_index?)) {
@@ -2815,12 +2822,12 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
 
     fn packet_vars(&mut self, flow: &Flow, reverse: bool, number: Option<u64>,
                    vars: &crate::variables::PacketVars) -> io::Result<()> {
+        self.drain_frames(None, Some(vars))?;
         if !self.packet_vars { return Ok(()) }
         let mut event = flow.application("metadata", number, None, false, self.compress_ipv6);
         if reverse { flow.reverse_tuple(&mut event, self.compress_ipv6); }
         self.community(&mut event, flow);
-        event["metadata"]["pktvars"] = json!(vars.iter().map(|(name, value)|
-            json!({(name):String::from_utf8_lossy(value)})).collect::<Vec<_>>());
+        Flow::add_packet_vars(vars, &mut event);
         // Packet metadata has no direction field in the EVE schema.
         let reply = reverse && event["pkt_src"] == "stream (flow timeout)";
         self.write_positioned(&mut event, None, reply)
@@ -2968,7 +2975,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         // packet. Each direction completes its own packet queue.
         let rank = (flow.smtp.is_some() && rule.app_payload ||
             flow.protocol_switching && number.is_none() || flow.nfs.is_some() && number.is_some() ||
-            flow.http.is_some() && number.is_none() && !rule.protocol_only()).then_some(rule.rank);
+            flow.http.is_some() && number.is_none() && (!rule.protocol_only() || flow.vars.packet.is_some())).then_some(rule.rank);
         self.write_ranked(&mut event, rank)
     }
 
@@ -3512,8 +3519,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         event["alert"] = fields;
         rule.packet_context(p, &mut event);
         if let Some(vars) = packet_vars.filter(|vars| !vars.is_empty()) {
-            event["metadata"]["pktvars"] = json!(vars.iter().map(|(name, value)|
-                json!({(name): String::from_utf8_lossy(value)})).collect::<Vec<_>>());
+            Flow::add_packet_vars(vars, &mut event);
         }
         if let Some((_, message)) = dns { rule.dns_context(message, &mut event); }
         if self.alert_verdict {
@@ -4128,7 +4134,7 @@ mod hook_tests {
         });
         let vars = crate::variables::Variables::default();
         vars.score(&"smtp.helo".into(), 1.5, 0);
-        writer.drain_frames(Some(&vars)).unwrap();
+        writer.drain_frames(Some(&vars), None).unwrap();
         writer.complete_packet().unwrap();
         let rows = serde_json::Deserializer::from_slice(&writer.out).into_iter::<Value>()
             .collect::<Result<Vec<_>, _>>().unwrap();

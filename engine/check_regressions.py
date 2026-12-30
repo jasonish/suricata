@@ -1634,6 +1634,9 @@ app-layer:
         extra = counters if label.startswith("paired-series-") else ()
         yield label, ["-k", "none", *args], *extra
 
+    import check_http_eof_logs
+    yield from check_http_eof_logs.cases(root)
+
     import check_midstream_delivery
     yield from check_midstream_delivery.cases(root, tests)
 

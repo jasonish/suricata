@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · HTTP packet variables across loggers
+
+v4022 matches all 4,729 fixed cases. Added 288 comparisons of alert,
+metadata, frame and TCP stream output during an incomplete exchange and
+after both ACKs. Restored the depth limit on the detection-completed
+trace flag after a CONNECT comparison caught an earlier trial setting
+it too soon. Keep mixed pass and drop actions on the follow-up list.
+
 ### 2026-12-30 · TCP pickup direction and rejection at close
 
 v4016 matches all 4,441 fixed cases. All 4,047 old expectations

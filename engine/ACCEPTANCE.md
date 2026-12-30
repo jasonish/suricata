@@ -9682,3 +9682,24 @@ and both timeout directions. Across 288 variants, v4006 matched 24,
 v4016 matched 75 with no lost matches. The 213 open results include
 missing packet metadata and early stream diagnostics. See
 target/mix524006.jsonl and target/mix524016.jsonl.
+
+### HTTP packet variables across loggers · 2026-12-30
+
+At v4022 all 4,441 prior cases held. The 288 additions matched three
+identical reference recordings per case. v4016 matched 75 of them.
+Vary the six orders of alert, metadata and stream loggers, enable and
+disable frames, and deliver the same HTTP exchange in passive and
+inline modes. Retain the raw and protocol matches until captures from
+that direction have been published. The loggers can share packet
+variables without letting one timeout packet see values from the
+other. Frame output uses the existing limit of 4,096 pending views
+per worker packet. Frames flushed at the limit can lack later packet
+variables. A separate 240-case control omitted individual loggers.
+The 2,112 application shutdown cases, 4,620 stream action comparisons,
+588 streaming outputs, unit suite and strict Clippy passed. See
+target/rg23check4022.log, target/less524022.jsonl and the tx4022 and
+ss4022 logs. An initial build incorrectly marked a depth-limited
+CONNECT side as fully detected. The depth check restored all 72
+CONNECT trace comparisons at v4021. A separate 264-case mixed action
+trial improved from 43 to 127 matches, with no previous match lost.
+Keep the 137 remaining differences separate from these fixtures.
