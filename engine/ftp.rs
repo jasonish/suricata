@@ -495,7 +495,7 @@ impl State {
             let mut alerts = Vec::new();
             for rule in rules.ftp().filter(|r| r.hook().is_none()) {
                 for tx in self.pending.iter().rev() {
-                    if tx.inspected[dir] || tx.command.is_none() { continue }
+                    if tx.inspected[dir] || tx.command.is_none() && (dir == 0 || !rule.tests_absence()) { continue }
                     if dir == 1 && !tx.finished && !tx.events.contains(&"too_many_preliminary_responses") &&
                             (tx.checked_preliminary || tx.preliminary == 0 && side.is_some()) { continue }
                     if !rule.matches_ftp(flow, tx, dir) ||

@@ -433,6 +433,7 @@ pub(super) fn stub_matches(first: &Content, data: &[u8], little: bool) -> bool {
 // Retry overlapping occurrences when a later test fails. Cap both the chain
 // depth at compile time and the number of match attempts per inspection.
 fn search(c: &Content, data: &[u8], values: &mut Values, bounds: Window) -> bool {
+    if c.presence == super::Presence::Absent { return false }
     let mut used = c.minimum_calls;
     if let Some(index) = c.inspection_group {
         if values.calls.len() <= index { values.calls.resize(index + 1, 0); }

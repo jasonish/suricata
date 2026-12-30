@@ -1722,6 +1722,9 @@ outputs:
         "--set", "max-pending-packets=64", "--set", "flow-timeouts.udp.established=10",
     ]
 
+    import check_absent_buffers
+    yield from check_absent_buffers.fixtures(root, tests)
+
 
 def canonical(value):
     # summarize returns counters keyed by digests and by pairs of

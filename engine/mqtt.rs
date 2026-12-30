@@ -521,13 +521,16 @@ impl Transaction {
                 .take(self.topic_limits[1]).any(|v| test(v.as_bytes())),
             _ => {}
         }
+        // Single-value CONNECT and PUBLISH buffers are only published
+        // for nonempty fields. A zero-length client ID is an absent list.
+        let test = |data: &[u8]| !data.is_empty() && test(data);
         messages.iter().any(|m| match (&m.op, field) {
             (Op::CONNECT(c), "connect.protocol_string") => test(c.protocol_string.as_bytes()),
             (Op::CONNECT(c), "connect.clientid") => test(c.client_id.as_bytes()),
             (Op::CONNECT(c), "connect.username") => c.username.as_ref().is_some_and(|s| test(s.as_bytes())),
-            (Op::CONNECT(c), "connect.password") => c.password.as_deref().is_some_and(&test),
+            (Op::CONNECT(c), "connect.password") => c.password.as_deref().is_some_and(test),
             (Op::CONNECT(c), "connect.willtopic") => c.will_topic.as_ref().is_some_and(|s| test(s.as_bytes())),
-            (Op::CONNECT(c), "connect.willmessage") => c.will_message.as_deref().is_some_and(&test),
+            (Op::CONNECT(c), "connect.willmessage") => c.will_message.as_deref().is_some_and(test),
             (Op::PUBLISH(p), "publish.topic") => test(p.topic.as_bytes()),
             (Op::PUBLISH(p), "publish.message") => test(&p.message),
             _ => false,

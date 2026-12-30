@@ -44,7 +44,7 @@ impl Rule {
         self.payload.shared_http = self.header.http && self.header.http_version != Some(2) &&
             self.conditions.iter().any(|c| matches!(c,
                 Condition::Content(Content { buffer: Buffer::Http(_) | Buffer::FileMagic, .. }) |
-                Condition::BufferSize(..) | Condition::HttpAbsent(_)));
+                Condition::BufferSize(..)));
         if !split && !self.header.tls && !self.payload.shared_http { return positions }
 
         // Choose the fast pattern with all lists visible. TLS already

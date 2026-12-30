@@ -21,6 +21,8 @@ pub(crate) mod analysis;
 mod groups;
 pub(crate) use groups::{startup as report_groups, FirewallStreams};
 mod prefilter;
+mod presence;
+use presence::Presence;
 mod payload;
 mod plugin;
 pub(crate) use prefilter::{FrameBatch, FrameCandidates, BodyHistory, HttpBody, Compiled, FinalInspection, PacketInspection, Selection};
@@ -234,7 +236,7 @@ struct Content {
     pattern: Option<Box<suricata_pcre::Regex>>,
     transforms: Transforms,
     negative: bool,
-    or_absent: bool,
+    presence: Presence,
     buffer: Buffer,
     bytes: Vec<u8>,
     offset: usize,
@@ -286,7 +288,7 @@ impl Content {
     fn new(buffer: Buffer, bytes: Vec<u8>) -> Self {
         Self { shifts: None, attempts: settings::DEFAULT_LIMIT - 1, minimum_calls: 0, inspection_group: None, view_order: 0,
             record_instance: 0, file_instance: 0, replacement: None, rawbytes: false, fast_pattern: false, fast_slice: None, explicit_prefilter: false, only: false, offset_set: false, sizes: Box::default(), side: None, modifiers: None, following: Vec::new(), literal_pcre: false, pattern: None, transforms: Transforms::default(),
-            negative: false, or_absent: false, buffer, bytes, offset: 0, depth: None, nocase: false, start: false, end: false }
+            negative: false, presence: Presence::Required, buffer, bytes, offset: 0, depth: None, nocase: false, start: false, end: false }
     }
 
     fn same_list(&self, other: &Self) -> bool {
@@ -502,7 +504,6 @@ enum Condition {
     Modbus(crate::modbus::Field),
     Dnp3(crate::dnp3::Field),
     ImapEvent(u8),
-    DatagramAbsent(&'static str),
     Datagram(crate::datagram::Field),
     Dhcp(crate::dhcp::Field),
     FtpMode(bool),
@@ -523,7 +524,6 @@ enum Condition {
     ChainLength(Comparison),
     CertValidity(crate::tls::Validity),
     BufferSize(crate::http::Buffer, Comparison, Transforms, LengthKeyword),
-    HttpAbsent(crate::http::Buffer),
     Ip(ip::Field),
     Rpc(rpc::Call),
     EngineEvent(String),
@@ -533,7 +533,6 @@ enum Condition {
     Sctp(crate::sctp::Field),
     FileSize(Option<bool>, Comparison),
     Dns(crate::dns_detect::Field),
-    DnsAbsent(crate::dns_detect::Buffer),
     Reverse(bool),
     Established(bool),
     FlowAge(crate::uint::DetectUintData<u32>),
@@ -708,6 +707,17 @@ fn quoted_message(s: &str) -> Result<String> {
 }
 
 impl Condition {
+    fn inspection(&self) -> Option<(Buffer, &Transforms)> {
+        Some(match self {
+            Self::Content(c) => (c.buffer, &c.transforms),
+            Self::Dataset(buffer, test) => (*buffer, &test.transforms),
+            Self::Entropy(buffer, test) => (*buffer, &test.transforms),
+            Self::BufferSize(field, _, transforms, _) =>
+                (Buffer::Http(*field), transforms),
+            _ => return None,
+        })
+    }
+
     fn buffer(&self) -> Option<Buffer> {
         match self {
             Self::Content(content) => Some(content.buffer),
@@ -751,7 +761,7 @@ impl Condition {
         let field = match self {
             Self::Content(Content { buffer: Buffer::Http(field), .. }) |
             Self::Dataset(Buffer::Http(field), _) | Self::Entropy(Buffer::Http(field), _) |
-            Self::BufferSize(field, ..) | Self::HttpAbsent(field) => *field,
+            Self::BufferSize(field, ..) => *field,
             _ => return None,
         };
         match field {
@@ -1331,12 +1341,6 @@ impl Rule {
                 if proto == Protocol::Snmp && matches!(option, "snmp.version" | "snmp.pdu_type" | "snmp.trap_type") {
                     bail!("invalid formatting or malformed option to {option} keyword: '{option}'")
                 }
-                if option == "absent" && pending {
-                    let Buffer::Datagram(key) = buffer else { bail!("expected datagram field") };
-                    rule.conditions.push(Condition::DatagramAbsent(key));
-                    pending = false;
-                    continue;
-                }
                 if let Some(field) = Field::parse(proto, option)? {
                     rule.conditions.push(Condition::Datagram(field));
                     continue;
@@ -1486,20 +1490,18 @@ impl Rule {
                 }
                 continue;
             }
-            if option == "absent" && pending {
-                if let Buffer::Dns(field) = buffer {
-                    rule.conditions.push(Condition::DnsAbsent(field));
-                    pending = false;
-                    continue;
-                }
-            }
             if pending && (option == "absent" || option.split_once(':').is_some_and(|(name, arg)|
                     name == "absent" && arg.trim() == "or_else")) {
-                let Buffer::Http(field) = buffer else { bail!("expected HTTP buffer") };
-                ensure!(!rule.header.paired && !or_absent,
-                    "unsupported absent condition");
+                ensure!(buffer.transformable() && !buffer.is_frame() && !or_absent,
+                    "absent requires an inspection buffer");
                 if option == "absent" {
-                    rule.conditions.push(Condition::HttpAbsent(field));
+                    let mut test = Content::new(buffer, Vec::new());
+                    if buffer.multi_record() { test.record_instance = selected_at; }
+                    if matches!(buffer, Buffer::Http(_)) { test.file_instance = file_instance; }
+                    if matches!(buffer, Buffer::Http(_) | Buffer::Tls(_) | Buffer::FileMagic) { test.side = side; }
+                    test.transforms = transforms.clone();
+                    test.presence = Presence::Absent;
+                    rule.conditions.push(Condition::Content(test));
                     pending = false;
                 } else {
                     or_absent = true;
@@ -1879,7 +1881,7 @@ impl Rule {
                     content.transforms = transforms.clone();
                     content.side = side;
                     if matches!(content.buffer, Buffer::Http(_)) { content.file_instance = file_instance; }
-                    content.or_absent = std::mem::take(&mut or_absent);
+                    if std::mem::take(&mut or_absent) { content.presence = Presence::OrElse; }
                     // Literal stream patterns have a finite overlap, so the
                     // ordinary stream matcher can deliver them on ACK or EOF.
                     if matches!(field, Buffer::Payload) && !negative && !relative &&
@@ -2316,13 +2318,16 @@ impl Rule {
                     ensure!(pending, "expected a Base64 buffer");
                     decoded_sizes.push(RecordSize { test: Comparison::parse_bound(v, u64::MAX)?, position: 0 });
                 }
-                "bsize" if buffer.transformable() && (!matches!(buffer, Buffer::Http(_)) ||
-                        buffer.multi_record() || file_instance != 0) => {
+                "bsize" if buffer.transformable() && (or_absent || !matches!(buffer, Buffer::Http(_)) ||
+                        buffer.multi_record() || file_instance != 0 || rule.conditions.iter().any(|c|
+                            matches!(c, Condition::Content(c) if c.optional() && c.buffer == buffer &&
+                                c.transforms.same_registration(&transforms)))) => {
                     let mut content = Content::new(buffer, Vec::new());
                     if buffer.multi_record() { content.record_instance = selected_at; }
                     if matches!(buffer, Buffer::Http(_)) { content.file_instance = file_instance; }
                     if matches!(buffer, Buffer::Http(_) | Buffer::Tls(_) | Buffer::FileMagic) { content.side = side; }
                     content.transforms = transforms.clone();
+                    if std::mem::take(&mut or_absent) { content.presence = Presence::OrElse; }
                     let position = rule.conditions.iter().filter(|item| matches!(item,
                         Condition::Content(c) if c.same_list(&content) && !c.size_only())).count();
                     content.sizes = Box::new([RecordSize {
@@ -2342,7 +2347,7 @@ impl Rule {
                     let mut content = Content::parse(v, buffer)?;
                     if buffer.multi_record() { content.record_instance = selected_at; }
                     if matches!(buffer, Buffer::Http(_)) { content.file_instance = file_instance; }
-                    content.or_absent = std::mem::take(&mut or_absent);
+                    if std::mem::take(&mut or_absent) { content.presence = Presence::OrElse; }
                     if matches!(buffer, Buffer::Http(_) | Buffer::Tls(_) | Buffer::FileMagic) { content.side = side; }
                     if buffer.transformable() || matches!(buffer, Buffer::Address(_)) || rule.smtp_frame.is_some() ||
                             (matches!(buffer, Buffer::Payload) && transforms.decode.is_some()) {
@@ -2419,6 +2424,7 @@ impl Rule {
                     let mut content = Content::new(target, Vec::new());
                     content.transforms = transforms.clone();
                     if target.multi_record() { content.record_instance = selected_at; }
+                    if std::mem::take(&mut or_absent) { content.presence = Presence::OrElse; }
                     if matches!(target, Buffer::Http(_)) { content.file_instance = file_instance; }
                     content.side = side;
                     let op = if key == "asn1" {
@@ -2485,16 +2491,7 @@ impl Rule {
             return Err(content::invalid("detect-flow", error))
         }
         content::validate_host(&rule.conditions, rule.sid)?;
-        for condition in &rule.conditions {
-            let absent = match condition {
-                Condition::HttpAbsent(field) => Buffer::Http(*field),
-                Condition::DnsAbsent(field) => Buffer::Dns(*field),
-                Condition::DatagramAbsent(field) => Buffer::Datagram(field),
-                _ => continue,
-            };
-            ensure!(!rule.conditions.iter().any(|other| matches!(other,
-                Condition::Content(c) if c.buffer == absent)), "absent requires an empty inspection buffer");
-        }
+        presence::validate(&mut rule.conditions, &datasets)?;
         if flow_direction == Some(true) && rule.conditions.iter().any(|c| matches!(c,
                 Condition::Content(Content { buffer: Buffer::Tls(crate::tls::Buffer::Ja4) |
                     Buffer::Quic(crate::quic::Field::Ja4), .. }))) {
@@ -2781,7 +2778,7 @@ impl Rule {
         }
         if rule.header.datagram.is_some() {
             ensure!(rule.conditions.iter().all(|c| matches!(c.buffer(), Some(Buffer::Datagram(_))) ||
-                matches!(c, Condition::Datagram(_) | Condition::DatagramAbsent(_) | Condition::Established(_) | Condition::Reverse(_))),
+                matches!(c, Condition::Datagram(_) | Condition::Established(_) | Condition::Reverse(_))),
                 "unsupported datagram condition");
         }
         if rule.header.dhcp {
@@ -2916,10 +2913,10 @@ impl Rule {
                 Condition::Content(Content { buffer: Buffer::Http(_) | Buffer::Address(_) | Buffer::Payload | Buffer::Header(_) | Buffer::FileMagic, .. }) |
                 Condition::Variable(_) | Condition::Entropy(Buffer::Http(_), _) |
                 Condition::Dataset(Buffer::Http(_) | Buffer::Address(_), _) |
-                Condition::Reverse(_) | Condition::Established(_) | Condition::HeaderPattern { .. } | Condition::FileHash(_) | Condition::HttpEvent(_) | Condition::Http2(_) | Condition::FileSize(..) | Condition::HttpAbsent(_) | Condition::BufferSize(..)) ||
+                Condition::Reverse(_) | Condition::Established(_) | Condition::HeaderPattern { .. } | Condition::FileHash(_) | Condition::HttpEvent(_) | Condition::Http2(_) | Condition::FileSize(..) | Condition::BufferSize(..)) ||
                 (matches!(c, Condition::Size(_)) && rule.app_payload) ||
                 rule.header.doh2 && matches!(c, Condition::Content(Content { buffer: Buffer::Dns(_), .. }) |
-                    Condition::Dns(_) | Condition::DnsAbsent(_) | Condition::Dataset(Buffer::Dns(_), _))),
+                    Condition::Dns(_) | Condition::Dataset(Buffer::Dns(_), _))),
                 "unsupported condition for HTTP inspection");
         }
         if rule.script.is_some() {
@@ -2986,12 +2983,11 @@ impl Rule {
                 Condition::Reverse(dir) => *dir == reverse,
                 Condition::FrameSize(_, size) if self.dns_frame => size.matches(msg.bytes.len() as u64),
                 Condition::Dns(field) => field.matches(msg),
-                Condition::DnsAbsent(field) => !field.matches(msg, |_| true),
                 Condition::Dataset(Buffer::Address(src), test) =>
                     test.address(if *src != reverse { flow.src } else { flow.dst }).is_some_and(|data| test.matches(&data)),
                 Condition::Dataset(Buffer::Dns(field), test) => field.matches(msg, |data| test.matches(data)),
                 Condition::Content(content) => match content.buffer {
-                    Buffer::Dns(field) => field.matches(msg, |data| content.matches(data)),
+                    Buffer::Dns(field) => content.matches_dns(field, msg),
                     Buffer::Payload if self.dns_frame => content.matches(&msg.bytes),
                     _ => false,
                 },
@@ -3460,6 +3456,11 @@ impl Rule {
         self.matches_smb(flow, reverse, tx.version, tx.tx, metadata)
     }
 
+    pub(crate) fn smb_metadata(&self) -> bool {
+        self.header.smb && self.conditions.iter().any(|c| c.buffer().is_some_and(|b|
+            matches!(b, Buffer::Smb(_)) && b.transaction_progress().is_some()))
+    }
+
     pub fn matches_smb(&self, flow: &crate::flow::Flow, reverse: bool, version: u8,
                        tx: &serde_json::Value, pending: bool) -> bool {
         if self.smb_event.is_some() || self.smb_frame().is_some() || self.smb_file() { return false }
@@ -3474,8 +3475,17 @@ impl Rule {
                 Condition::Established(want) => flow.established() == *want,
                 _ => {
                     let Some(Buffer::Smb(field)) = c.buffer() else { return false };
-                    let object = if matches!(field, "user" | "domain") { &tx["ntlmssp"] } else { tx };
-                    object[field].as_str().is_some_and(|value| c.matches_value(flow, value.as_bytes()))
+                    // File logs inherit the tree name. Only TREE_CONNECT
+                    // transactions publish the share and named-pipe buffers.
+                    let object = if matches!(field, "user" | "domain") {
+                        &tx["ntlmssp"]
+                    } else if tx["command"].as_str().is_some_and(|name|
+                            name.ends_with("_TREE_CONNECT") || name.ends_with("_TREE_CONNECT_ANDX")) {
+                        tx
+                    } else {
+                        return c.optional()
+                    };
+                    c.values(flow, 0, false, |test| object[field].as_str().is_some_and(|value| test(value.as_bytes())))
                 }
             })
     }
@@ -3676,14 +3686,13 @@ impl Rule {
     // Aggregate headers require progress beyond the header phase.
     // A request buffer on a paired rule remains available on a 101.
     pub(crate) fn response_header_block(&self) -> bool {
-        use crate::http::Buffer::{Headers, Names, RawHeaders};
+        use crate::http::Buffer::{Headers, Names, RawHeaders, Start};
         self.conditions.iter().any(|test| match test {
-            Condition::Content(Content { buffer: Buffer::Http(Headers | Names | RawHeaders), side, .. }) =>
+            Condition::Content(Content { buffer: Buffer::Http(Headers | Names | RawHeaders | Start), side, .. }) =>
                 !self.header.paired || *side != Some(false),
-            Condition::Dataset(Buffer::Http(Headers | Names | RawHeaders), _) |
-            Condition::HttpAbsent(Headers | Names | RawHeaders) |
-            Condition::BufferSize(Headers | Names | RawHeaders, ..) |
-            Condition::Entropy(Buffer::Http(Headers | Names | RawHeaders), _) => true,
+            Condition::Dataset(Buffer::Http(Headers | Names | RawHeaders | Start), _) |
+            Condition::BufferSize(Headers | Names | RawHeaders | Start, ..) |
+            Condition::Entropy(Buffer::Http(Headers | Names | RawHeaders | Start), _) => true,
             _ => false,
         })
     }
@@ -3695,7 +3704,7 @@ impl Rule {
     fn http_buffer(&self, field: crate::http::Buffer) -> bool {
         self.conditions.iter().any(|c| matches!(c,
             Condition::Content(Content { buffer: Buffer::Http(b), .. }) |
-            Condition::Dataset(Buffer::Http(b), _) | Condition::HttpAbsent(b) |
+            Condition::Dataset(Buffer::Http(b), _) |
             Condition::BufferSize(b, ..) | Condition::Entropy(Buffer::Http(b), _) if *b == field))
     }
 
@@ -3744,6 +3753,19 @@ impl Rule {
 
     pub fn http_ready(&self) -> usize { self.http_phase(None) }
 
+    // At a protocol switch HTP can retire with an unfinished header
+    // block. Inspect published values but do not infer missing ones.
+    fn http_missing(tx: suricata_htp::native::View<'_>, reverse: bool, field: crate::http::Buffer) -> bool {
+        use crate::http::Buffer::*;
+        let (request, response) = tx.progress();
+        let progress = if reverse { response as usize } else { request as usize };
+        progress >= match field {
+            Line | ResponseLine | Method | Uri | RawUri | Status | StatusMessage => 2,
+            Upload | RequestBody | ResponseBody | Filename | Extension => 4,
+            _ => 3,
+        }
+    }
+
     // A complete header value can be inspected while the parser is
     // waiting for the next header. Absence still requires the end of headers.
     pub fn early_header(&self, reverse: bool) -> bool {
@@ -3752,8 +3774,7 @@ impl Rule {
         for condition in &self.conditions {
             match condition {
                 Condition::Content(Content { buffer: Buffer::Payload, .. }) => continue,
-                Condition::HttpAbsent(_) |
-                Condition::Content(Content { negative: true, .. } | Content { or_absent: true, .. }) |
+                Condition::Content(c) if c.negative || c.presence == Presence::Absent => return false,
                 Condition::Content(Content { buffer: Buffer::Http(Names | Headers | RawHeaders), .. }) |
                 Condition::BufferSize(Names | Headers | RawHeaders, ..) => return false,
                 _ if condition.header_instance() == Some(reverse) => individual = true,
@@ -3766,8 +3787,7 @@ impl Rule {
     pub fn early_user_agent(&self) -> bool {
         self.conditions.iter().any(|c| matches!(c, Condition::Content(Content {
             buffer: Buffer::Http(crate::http::Buffer::UserAgent), negative: false, .. }))) &&
-            !self.conditions.iter().any(|c| matches!(c, Condition::HttpAbsent(_) |
-                Condition::Content(Content { negative: true, .. })))
+            !self.conditions.iter().any(|c| matches!(c, Condition::Content(c) if c.negative || c.optional()))
     }
 
     pub fn early_http_event(&self) -> bool {
@@ -3792,7 +3812,7 @@ impl Rule {
             let field = match condition {
                 Condition::Content(Content { buffer: Buffer::Http(field), side: dir, .. })
                     if side.is_none() || *dir == side => field,
-                Condition::HttpAbsent(field) | Condition::Dataset(Buffer::Http(field), _) => field,
+                Condition::Dataset(Buffer::Http(field), _) => field,
                 Condition::BufferSize(field, ..) | Condition::Entropy(Buffer::Http(field), _)
                     if side.is_none() || field.direction() == side => field,
                 Condition::FileHash(_) => return Some(4),
@@ -4212,11 +4232,15 @@ impl Rule {
             Condition::Reverse(want) => *want == (dir == 1),
             Condition::Established(want) => *want == flow.established(),
             _ => match c.buffer() {
-                Some(Buffer::Ftp("ftp.command")) => (paired || dir == 0) && tx.command.is_some_and(|cmd| c.matches_value_at(flow, cmd.as_bytes(), tx.id as u64)),
-                Some(Buffer::Ftp("ftp.command_data")) => (paired || dir == 0) && tx.command_data().is_some_and(|data| c.matches_value_at(flow, data, tx.id as u64)),
+                Some(Buffer::Ftp("ftp.command")) => (paired || dir == 0) &&
+                    c.values(flow, tx.id as u64, false, |test| tx.command.is_some_and(|cmd| test(cmd.as_bytes()))),
+                Some(Buffer::Ftp("ftp.command_data")) => (paired || dir == 0) &&
+                    c.values(flow, tx.id as u64, false, |test| tx.command_data().is_some_and(test)),
                 Some(Buffer::Payload) if self.ftp_bounce => c.matches_value_at(flow, &tx.port_payload, tx.id as u64),
-                Some(Buffer::Ftp("ftp.reply")) => dir == 1 && tx.finished && tx.replies.iter().any(|s| c.matches_value_at(flow, s.as_bytes(), tx.id as u64)),
-                Some(Buffer::Ftp("ftp.completion_code")) => dir == 1 && tx.finished && tx.codes.iter().any(|s| c.matches_value_at(flow, s.as_bytes(), tx.id as u64)),
+                Some(Buffer::Ftp("ftp.reply")) => dir == 1 && tx.finished &&
+                    c.values(flow, tx.id as u64, true, |test| tx.command.is_some() && tx.replies.iter().any(|s| test(s.as_bytes()))),
+                Some(Buffer::Ftp("ftp.completion_code")) => dir == 1 && tx.finished &&
+                    c.values(flow, tx.id as u64, true, |test| tx.command.is_some() && tx.codes.iter().any(|s| test(s.as_bytes()))),
                 _ => false,
             },
         })
@@ -4305,7 +4329,16 @@ impl Rule {
                     .any(|(offset, bytes)| test(offset, bytes, true)) ||
                     state.file_window().is_some_and(|(offset, bytes)| test(offset, bytes, false))
             } else {
-                state.values(key).any(|v| test(0, v, true))
+                let mut values = state.values(key).peekable();
+                if values.peek().is_none() {
+                    let progress = if key.starts_with("smtp.") { 0 } else { 1 };
+                    state.progress[0] > progress && self.conditions.iter().all(|c| match c {
+                        Condition::Content(content) if content.mail_field() == Some(key) => content.optional(),
+                        _ => true,
+                    })
+                } else {
+                    values.any(|v| test(0, v, true))
+                }
             }
         };
         self.conditions.iter().all(|c| match c {
@@ -4369,7 +4402,7 @@ impl Rule {
                 Condition::Established(want) => flow.established() == *want,
                 _ => {
                     let Some(Buffer::Mqtt(field)) = c.buffer() else { return false };
-                    tx.matches(field, |data| c.matches_value_at(flow, data, tx.id))
+                    c.values_when(flow, tx.id, tx.reverse, tx.complete, |test| tx.matches(field, test))
                 }
             })
     }
@@ -4390,7 +4423,7 @@ impl Rule {
             self.conditions.iter().all(|c| match c {
                 Condition::PgsqlEvent(name) => events.contains(&name.as_str()),
                 _ if c.buffer() == Some(Buffer::PgsqlQuery) =>
-                    !reverse && tx.query().is_some_and(|q| c.matches_value_at(flow, q, tx.tx_id)),
+                    !reverse && c.values(flow, tx.tx_id, false, |test| tx.query().is_some_and(test)),
                 Condition::Content(c) => c.matches(data),
                 Condition::Reverse(want) => *want == reverse,
                 Condition::Established(want) => flow.established() == *want,
@@ -4474,7 +4507,7 @@ impl Rule {
                 Condition::FrameSize(Buffer::RfbFrame, size) => size.matches(pdu.len() as u64),
                 Condition::Content(content) if matches!(content.buffer, Buffer::RfbFrame) => content.matches(pdu),
                 _ => c.buffer() == Some(Buffer::RfbName) && reverse &&
-                    tx.tc_server_init.as_ref().is_some_and(|v| c.matches_value(flow, &v.name)),
+                    c.values(flow, 0, reverse, |test| tx.tc_server_init.as_ref().is_some_and(|v| test(&v.name))),
             })
     }
 
@@ -4597,7 +4630,7 @@ impl Rule {
                 Condition::Reverse(want) => reverse == *want,
                 Condition::Established(want) => flow.established() == *want,
                 _ => matches!(c.buffer(), Some(Buffer::Ike(buffer))
-                    if buffer.matches(tx, |data| c.matches_value(flow, data))),
+                    if c.values(flow, 0, reverse, |test| buffer.matches(tx, test))),
             })
     }
 
@@ -4608,7 +4641,7 @@ impl Rule {
                 Condition::Reverse(want) => reverse == *want,
                 Condition::Established(want) => flow.established() == *want,
                 _ => matches!(c.buffer(), Some(Buffer::Krb(client))
-                    if reverse && tx.names(client).any(|name| c.matches_value_at(flow, name, tx.id))),
+                    if reverse && c.values(flow, tx.id, true, |test| tx.names(client).any(test))),
             })
     }
 
@@ -4621,7 +4654,8 @@ impl Rule {
                 Condition::Reverse(want) => *want == reverse,
                 Condition::Established(want) => flow.established() == *want,
                 _ => matches!(c.buffer(), Some(Buffer::Ldap(buf))
-                    if buf.matches(tx, if paired { buf.reverse() } else { reverse }, |data| c.matches_value_at(flow, data, tx.id as u64))),
+                    if c.values_when(flow, tx.id as u64, if paired { buf.reverse() } else { reverse }, tx.complete,
+                        |test| buf.matches(tx, if paired { buf.reverse() } else { reverse }, test))),
             })
     }
 
@@ -4647,7 +4681,8 @@ impl Rule {
             Condition::Established(want) => (flow.established() ||
                 (flow.midstream.is_some() && flow.tcp_state == "established")) == *want,
             _ => match c.buffer() {
-                Some(Buffer::EnipName(product)) => tx.and_then(|tx| tx.name(product)).is_some_and(|n| c.matches_value(flow, n)),
+                Some(Buffer::EnipName(product)) => tx.is_some_and(|tx|
+                    c.values(flow, 0, reverse, |test| tx.name(product).is_some_and(test))),
                 Some(Buffer::EnipFrame(kind)) => frame.is_some_and(|f| f.kind == kind && c.matches_value(flow, f.bytes())),
                 _ => false,
             },
@@ -4728,9 +4763,9 @@ impl Rule {
                         content.matches_at(v, offset, &mut ByteValues::default())),
                 _ => match c.buffer() {
                     Some(Buffer::Imap("request")) if paired || !reverse => tx.is_some_and(|tx|
-                        tx.requests.iter().any(|r| c.matches_value_at(flow, &r.raw_line, tx.tx_id))),
+                        c.values(flow, tx.tx_id, false, |test| tx.requests.iter().any(|r| test(&r.raw_line)))),
                     Some(Buffer::Imap("response")) if reverse => tx.is_some_and(|tx|
-                        tx.response_lines.iter().any(|r| c.matches_value_at(flow, r, tx.tx_id))),
+                        c.values(flow, tx.tx_id, true, |test| tx.response_lines.iter().any(|r| test(r)))),
                     _ => false,
                 },
             })
@@ -4758,11 +4793,11 @@ impl Rule {
                 _ => match c.buffer() {
                     Some(Buffer::Quic(crate::quic::Field::Ja3(server, hash)) |
                         Buffer::Tls(crate::tls::Buffer::Ja3(server, hash))) if self.header.quic || shared_fingerprint =>
-                        crate::quic::Field::Ja3(if paired { tx.reverse } else { server }, hash)
-                            .matches(tx, |v| c.matches_value(flow, v)),
-                    Some(Buffer::Quic(field)) => field.matches(tx, |v| c.matches_value(flow, v)),
+                        c.values(flow, 0, tx.reverse, |test|
+                            crate::quic::Field::Ja3(if paired { tx.reverse } else { server }, hash).matches(tx, test)),
+                    Some(Buffer::Quic(field)) => c.values(flow, 0, tx.reverse, |test| field.matches(tx, test)),
                     Some(Buffer::Tls(crate::tls::Buffer::Ja4)) if shared_fingerprint =>
-                        crate::quic::Field::Ja4.matches(tx, |v| c.matches_value(flow, v)),
+                        c.values(flow, 0, tx.reverse, |test| crate::quic::Field::Ja4.matches(tx, test)),
                     _ => false,
                 },
             })
@@ -4858,8 +4893,8 @@ impl Rule {
                 Condition::Websocket(_) |
                 Condition::Krb(_) | Condition::Content(Content { buffer: Buffer::Krb(_), .. }) |
                 Condition::Dhcp(crate::dhcp::Field::Seconds(..)) => 1,
-                Condition::Dns(_) | Condition::Datagram(_) | Condition::DnsAbsent(_) |
-                Condition::DatagramAbsent(_) | Condition::Content(Content {
+                Condition::Dns(_) | Condition::Datagram(_) |
+                Condition::Content(Content {
                     buffer: Buffer::Dns(_) | Buffer::Datagram(_), ..
                 }) | Condition::Dataset(Buffer::Dns(_), _) => 1,
                 _ => continue,
@@ -4878,11 +4913,10 @@ impl Rule {
             self.transaction_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
                 Condition::Established(want) => flow.established() == *want,
                 Condition::Datagram(field) => field.matches(msg),
-                Condition::DatagramAbsent(key) => msg.buffer(key).is_none(),
                 Condition::Reverse(want) => *want == reverse,
                 _ => {
                     let Some(Buffer::Datagram(key)) = c.buffer() else { return false };
-                    msg.buffer(key).is_some_and(|bytes| c.matches_value(flow, bytes))
+                    msg.buffer(key).map_or_else(|| c.optional(), |bytes| c.matches_value(flow, bytes))
                 }
             })
     }
@@ -4905,7 +4939,7 @@ impl Rule {
                 Condition::Established(want) => flow.established() == *want,
                 _ => {
                     let Some(Buffer::Sip(field)) = c.buffer() else { return false };
-                    tx.matches(field, |data| c.matches_value_at(flow, data, tx.id))
+                    c.values(flow, tx.id, reverse, |test| tx.matches(field, test))
                 }
             })
     }
@@ -4971,7 +5005,7 @@ impl Rule {
                 let Some(Buffer::Ssh(field)) = c.buffer() else { return false };
                 let target = if self.header.paired { groups::buffer_direction(c).unwrap_or(reverse) } else { reverse };
                 let data = &flow.ssh.as_ref().unwrap().sides[usize::from(target)];
-                field.get(data, target).is_some_and(|value| c.matches_value(flow, value))
+                c.values_when(flow, 0, target, data.progress() > 1, |test| field.get(data, target).is_some_and(test))
             }
         })
     }
@@ -5066,7 +5100,10 @@ impl Rule {
             Condition::Content(content) => {
                 let Buffer::Tls(field) = content.buffer else { return false };
                 let side = content.side.map_or(dir, usize::from);
-                (self.header.paired || side == dir) && field.matches(state, side, |data| content.matches(data))
+                if !self.header.paired && side != dir { return false }
+                let missing = content.optional() && field.direction().is_none_or(|d| d == (side == 1)) &&
+                    state.progress(side, flow.state() == "closed") > field.progress();
+                presence::any(missing, |test| field.matches(state, side, test), |bytes| content.matches(bytes))
             }
             Condition::Reverse(want) => *want == (dir == 1),
             Condition::Established(want) => flow.established() == *want,
@@ -5187,13 +5224,12 @@ impl Rule {
                 tx.sides.iter().any(|s| test.inspect(s, tx.complete())),
             Condition::Http2(test) => test.inspect(side, tx.complete()),
             Condition::Dns(field) => dns.is_some_and(|msg| field.matches(msg)),
-            Condition::DnsAbsent(field) => dns.is_some_and(|msg| !field.matches(msg, |_| true)),
             Condition::Dataset(Buffer::Dns(field), test) =>
                 dns.is_some_and(|msg| field.matches(msg, |data| test.matches(data))),
             Condition::Content(content @ Content { buffer: Buffer::Dns(field), .. }) => {
                 let target = content.side.map_or(dir, usize::from);
                 (self.header.paired || dir == target) && tx.sides[target].dns.as_deref()
-                    .is_some_and(|msg| field.matches(msg, |data| content.matches(data)))
+                    .is_some_and(|msg| content.matches_dns(*field, msg))
             }
             Condition::Content(content) => {
                 let Buffer::Http(field) = content.buffer else { return false };
@@ -5223,9 +5259,8 @@ impl Rule {
                     present = true;
                     content.matches(data)
                 });
-                matched || (content.or_absent && !present && tx.sides[target].absent(field, target, tx.stream))
+                matched || (content.optional() && !present && tx.sides[target].absent(field, target, tx.stream))
             }
-            Condition::HttpAbsent(field) => side.absent(*field, dir, tx.stream),
             Condition::FileSize(reverse, cmp) => {
                 let target = reverse.map_or(dir, usize::from);
                 let side = &tx.sides[target];
@@ -5367,8 +5402,7 @@ impl Rule {
         let tests = || self.conditions.iter().filter(|c| c.header_instance() == Some(reverse));
         let mut fields = tx.fields(reverse).peekable();
         if fields.peek().is_none() {
-            return tests().all(|c| matches!(c, Condition::HttpAbsent(_) |
-                Condition::Content(Content { or_absent: true, .. })))
+            return tests().all(|c| matches!(c, Condition::Content(content) if content.optional()))
         }
         let mut data = Vec::new();
         for (name, value) in fields {
@@ -5442,7 +5476,8 @@ impl Rule {
                 std::mem::replace(&mut seen[usize::from(response)], true) ||
                     self.header_matches(tx, response, flow, values)
             }
-            Condition::HttpAbsent(field) => field.direction().is_none_or(|dir| dir == reverse) &&
+            Condition::Content(Content { buffer: Buffer::Http(field), presence: Presence::Absent, .. }) => field.direction().is_none_or(|dir| dir == reverse) &&
+                Self::http_missing(tx, reverse, *field) &&
                 field.get(tx, reverse, flow.http_limits).is_none_or(|data| data.is_empty()),
             Condition::HttpEvent(code) => code.matches(flow, tx, extra),
             Condition::Content(content) => {
@@ -5511,15 +5546,15 @@ impl Rule {
                     }
                 }
                 if !self.header.paired && target != reverse { return false }
-                if content.or_absent && field.direction().is_some_and(|dir| dir != target) { return false }
+                if content.optional() && field.direction().is_some_and(|dir| dir != target) { return false }
                 match field.get(tx, target, flow.http_limits) {
                     Some(data) if data.is_empty() && matches!(field, crate::http::Buffer::RequestBody |
-                        crate::http::Buffer::ResponseBody | Upload) => content.or_absent,
+                        crate::http::Buffer::ResponseBody | Upload) => content.optional(),
                     Some(data) if body_start != 0 && reverse == target && matches!(field,
                             crate::http::Buffer::RequestBody | crate::http::Buffer::ResponseBody | Upload) =>
                         data.get(body_start..).is_some_and(|slice| content.matches_at(slice, body_start, values)),
                     Some(data) => content.matches_with_bytes(&data, values),
-                    None => content.or_absent,
+                    None => content.optional() && Self::http_missing(tx, target, field),
                 }
             }
             Condition::Dataset(Buffer::Http(field), test) =>
@@ -5702,15 +5737,14 @@ impl Rule {
             Condition::Entropy(..) => false,
             Condition::FrameSize(_, size) if self.dns_frame => dns.is_some_and(|msg| size.matches(msg.bytes.len() as u64)),
             Condition::FtpPort(_) | Condition::FtpReceived(_) | Condition::FtpMode(_) | Condition::FtpEvent(_) |
-            Condition::TemplateLimit | Condition::FrameSize(..) | Condition::Pop3(_) | Condition::Websocket(_) | Condition::Ike(_) | Condition::Krb(_) | Condition::DceIface(..) | Condition::DceOp(_) | Condition::DceSize(_) | Condition::Mqtt(_) | Condition::PgsqlEvent(_) | Condition::SshEvent(_) | Condition::SshSize(_) | Condition::RfbEvent(_) | Condition::QuicEvent(_) | Condition::RfbType(_) | Condition::RfbResult(_) | Condition::Nfs(_) | Condition::Enip(_) | Condition::EnipSize(..) | Condition::Ldap(_) | Condition::Modbus(_) | Condition::Dnp3(_) | Condition::ImapEvent(_) | Condition::Datagram(_) | Condition::DatagramAbsent(_) | Condition::Dhcp(_) | Condition::SipEvent(_) | Condition::AnalysisTest(_) | Condition::SmtpEvent(_) | Condition::SslVersion(_) | Condition::SslState(_) | Condition::TlsEvent(_) | Condition::TlsState(..) | Condition::Version(..) | Condition::ChainLength(_) | Condition::CertValidity(_) |
-            Condition::HeaderPattern { .. } | Condition::FileHash(_) | Condition::HttpEvent(_) | Condition::Http2(_) | Condition::FileSize(..) | Condition::HttpAbsent(_) | Condition::BufferSize(..) => false,
+            Condition::TemplateLimit | Condition::FrameSize(..) | Condition::Pop3(_) | Condition::Websocket(_) | Condition::Ike(_) | Condition::Krb(_) | Condition::DceIface(..) | Condition::DceOp(_) | Condition::DceSize(_) | Condition::Mqtt(_) | Condition::PgsqlEvent(_) | Condition::SshEvent(_) | Condition::SshSize(_) | Condition::RfbEvent(_) | Condition::QuicEvent(_) | Condition::RfbType(_) | Condition::RfbResult(_) | Condition::Nfs(_) | Condition::Enip(_) | Condition::EnipSize(..) | Condition::Ldap(_) | Condition::Modbus(_) | Condition::Dnp3(_) | Condition::ImapEvent(_) | Condition::Datagram(_) | Condition::Dhcp(_) | Condition::SipEvent(_) | Condition::AnalysisTest(_) | Condition::SmtpEvent(_) | Condition::SslVersion(_) | Condition::SslState(_) | Condition::TlsEvent(_) | Condition::TlsState(..) | Condition::Version(..) | Condition::ChainLength(_) | Condition::CertValidity(_) |
+            Condition::HeaderPattern { .. } | Condition::FileHash(_) | Condition::HttpEvent(_) | Condition::Http2(_) | Condition::FileSize(..) | Condition::BufferSize(..) => false,
             Condition::Dataset(Buffer::Dns(field), test) =>
                 dns.is_some_and(|msg| field.matches(msg, |data| test.matches(data))),
             Condition::Dataset(Buffer::Address(src), test) =>
                 test.address(if *src { p.src } else { p.dst }).is_some_and(|data| test.matches(&data)),
             Condition::Dataset(..) => false,
             Condition::Dns(field) => dns.is_some_and(|msg| field.matches(msg)),
-            Condition::DnsAbsent(field) => dns.is_some_and(|msg| !field.matches(msg, |_| true)),
             Condition::Reverse(dir) => tracked.map_or(
                 HOOK || !*dir && (!p.proto.wants_flow() || p.proto.is_icmp()),
                 |(_, reverse)| reverse == *dir),
@@ -5772,7 +5806,7 @@ impl Rule {
                     ctx.wire.frame.get(..14).is_some_and(|data| content.matches_with_bytes(data, slots))),
                 Buffer::IpHeader(v6) => p.src.is_ipv6() == v6 && content.matches_with_bytes(p.ip_header, slots),
                 Buffer::Payload => content.matches_with_bytes(p.payload, slots),
-                Buffer::Dns(field) => dns.is_some_and(|msg| field.matches(msg, |v| content.matches(v))),
+                Buffer::Dns(field) => dns.is_some_and(|msg| content.matches_dns(field, msg)),
             },
         })
     }

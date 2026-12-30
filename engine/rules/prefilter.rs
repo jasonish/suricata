@@ -95,7 +95,7 @@ pub(super) fn pattern(rule: &Rule) -> Option<&Content> {
     let contents = rule.conditions.iter().filter_map(|c| match c {
         Condition::Content(c) => Some(c),
         _ => None,
-    }).flat_map(|c| std::iter::once(c).chain(&c.following))
+    }).filter(|c| !c.optional()).flat_map(|c| std::iter::once(c).chain(&c.following))
         .filter(|c| !c.bytes.is_empty() && !c.literal_pcre && c.pattern.is_none() &&
             !c.transforms.dynamic() && !c.transforms.decode.is_some_and(|d| d.legacy));
     if rule.header.paired && rule.header.http && rule.header.dns.is_none() {
@@ -192,12 +192,12 @@ fn field_literal<F>(rule: &Rule, select: impl Fn(&Buffer) -> Option<F>) -> Optio
     }
     rule.conditions.iter().filter_map(|condition| {
         let Condition::Content(head) = condition else { return None };
-        if head.or_absent { return None }
+        if head.optional() { return None }
         let field = select(&head.buffer)?;
         // Relative byte tests move within the same instance. Stop at a
         // decoder or transform that may change the bytes for later steps.
         let tail = head.following.iter().take_while(|part|
-            head.transforms.is_empty() && part.transforms.is_empty() && !part.or_absent);
+            head.transforms.is_empty() && part.transforms.is_empty() && !part.optional());
         let literal = std::iter::once(head).chain(tail).filter(|c|
             !c.negative && c.pattern.is_none() && !c.literal_pcre &&
             (c.transforms.is_empty() || c.transforms.single_text().is_some()) &&
@@ -665,9 +665,12 @@ impl<'a> From<&'a [Rule]> for Selection<'a> {
 }
 
 impl Rule {
+    pub(crate) fn scores_metadata(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Entropy(..)))
+    }
+
     pub(crate) fn scores_frames(&self) -> bool {
-        (self.header.mqtt || self.header.ldap || self.header.smtp) &&
-            self.conditions.iter().any(|c| matches!(c, Condition::Entropy(..)))
+        (self.header.mqtt || self.header.ldap || self.header.smtp) && self.scores_metadata()
     }
 }
 
@@ -964,7 +967,7 @@ fn mandatory(rule: &Rule) -> Option<&Content> {
             rule.conditions.iter().any(|part| match part {
                 Condition::Dataset(..) | Condition::Entropy(..) => true,
                 Condition::Content(head) => std::iter::once(head).chain(&head.following).any(|c|
-                    !matches!(c.buffer, Buffer::Payload) || c.or_absent),
+                    !matches!(c.buffer, Buffer::Payload) || c.optional()),
                 _ => false,
             }) {
         return None;

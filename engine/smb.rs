@@ -187,7 +187,6 @@ pub struct State {
     inspect_request: bool,
     responses_inspected: bool,
     pending_policy: bool,
-    inspected: std::collections::BTreeSet<(u64, u32, u32)>,
     dialect: Option<String>,
 }
 
@@ -563,7 +562,7 @@ impl State {
             resync: [false; 2], delivered: [0; 2], partial_file: [false; 2], file_end: [None; 2],
             file_tail: [None, None], last_version: 0,
             files: files::Files::new(settings, budget),
-            inspected: Default::default(), pipes: pipes::Pipes::new(settings), negotiated: None,
+            pipes: pipes::Pipes::new(settings), negotiated: None,
             outstanding: Vec::new(), completed_pipe: None, inspect_request: false, responses_inspected: false, pending_policy: false, guess_tx: false, completed: None, reply_pending: false, updated: [false; 2], delivered_reply: false, pending_cleanup: [0; 2], stopped_pending: [false; 2], last_logged: 0, final_inspection: Default::default(), pending: Default::default(), dialect: None,
         }
     }
@@ -792,7 +791,7 @@ impl State {
         packet.observe(version, &tx);
         let mut alerts = Vec::new();
         for (_, rule) in packet.rules.smb() {
-            if rule.hook().is_some() || self.inspected.remove(&(id, rule.gid, rule.sid)) || repeated ||
+            if rule.hook().is_some() || rule.smb_metadata() || repeated ||
                 !rule.matches_smb(packet.flow, packet.reverse, version, &tx, false) { continue }
             if rule.transaction_alert(packet.flow, packet.reverse, packet.counts, (id - 1) as usize) {
                 alerts.push(rule);
@@ -1320,24 +1319,6 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, replay: &Rep
         }
     }
     let rules = if blocked { Selection::from(&[][..]) } else { rules };
-    // A request can reach detection on the next client packet
-    // before the server has assigned a tree ID or named-pipe type.
-    if !reverse {
-        let mut alerts = Vec::new();
-        for (version, tx) in state.pending.values().filter(|(_, tx)| tx.get("share").is_some()) {
-            let id = tx["id"].as_u64().unwrap();
-            for (_, rule) in rules.smb() {
-                if rule.hook().is_none() && rule.matches_smb(flow, false, *version, tx, true) &&
-                    state.inspected.insert((id, rule.gid, rule.sid)) &&
-                    rule.transaction_alert(flow, false, counts, (id - 1) as usize) {
-                    alerts.push((rule, tx));
-                }
-            }
-        }
-        for (rule, tx) in alerts {
-            output.smb(Event { flow, number, reverse: false, tx, rule: Some(rule), file: None })?;
-        }
-    }
     state.pipes.inspect_pending(flow, reverse, rules.rules, counts, output)?;
     let closed = p.header[13] & 4 != 0 || (flow.state() == "closed" && p.header[13] & 0x17 == 0x10);
     let mut packet = files::Inspection { history: Default::default(), state_event: None, flow, rules, counts, output, number, reverse, hooks: None };

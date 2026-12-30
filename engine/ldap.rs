@@ -107,9 +107,12 @@ impl Buffer {
         use ProtocolOp::*;
         if reverse {
             return tx.responses.iter().any(|msg| {
+                // The response message list has a slot for every reply.
+                // A search entry has an empty diagnostic message.
                 let result = match &msg.protocol_op {
                     SearchResultEntry(entry) => return match self {
                         Self::ResponseDn => test(entry.object_name.0.as_bytes()),
+                        Self::Message => test(b""),
                         Self::ResponseAttribute => entry.attributes.iter().any(|a| test(a.attr_type.0.as_bytes())),
                         _ => false,
                     },
@@ -117,7 +120,7 @@ impl Buffer {
                     ExtendedResponse(r) => &r.result,
                     ModifyResponse(r) => &r.result,
                     SearchResultDone(r) | AddResponse(r) | DelResponse(r) | ModDnResponse(r) | CompareResponse(r) => r,
-                    _ => return false,
+                    _ => return self == Self::Message && test(b""),
                 };
                 match self {
                     Self::ResponseDn => test(result.matched_dn.0.as_bytes()),
@@ -601,12 +604,14 @@ impl State {
         // them, including pipelined requests and out-of-order replies.
         flow.vars.begin_scores();
         let mut alerts = Vec::new();
+        let missing = rules.iter().any(|r| r.header.ldap && r.tests_absence());
         for rule in rules.iter().filter(|r| r.header.ldap) {
             let hook = rule.hook();
             for (index, tx) in self.transactions.iter_mut().enumerate().rev() {
                 if let Some(phase) = hook {
                     if !inspect_hooks || tx.hook_done[dir] || phase > usize::from(tx.complete) { continue }
-                } else if !tx.dirty[dir] || tx.matched[dir].contains(&rule.sid) {
+                } else if !inspect_hooks && rule.tests_absence() || tx.matched[dir].contains(&rule.sid) ||
+                        !(tx.dirty[dir] || rule.tests_absence() && tx.complete && !tx.hook_done[dir]) {
                     continue
                 }
                 if !rule.matches_ldap(flow, tx, reverse) { continue }
@@ -622,7 +627,10 @@ impl State {
             output.ldap(Event { flow, number, reverse, tx, frame: None, rule: Some(rule) })?;
         }
         for tx in &mut self.transactions {
-            tx.dirty[dir] = false;
+            if !missing || inspect_hooks { tx.dirty[dir] = false; }
+            if missing && tx.complete && !tx.hook_done[1 - dir] {
+                tx.dirty[1 - dir] = true;
+            }
             if inspect_hooks { tx.hook_done[dir] = tx.complete; }
             for name in &tx.events[tx.reported..] {
                 output.anomaly(flow, number, reverse, "ldap", name, tx.id)?;

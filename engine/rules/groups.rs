@@ -50,8 +50,7 @@ pub(super) fn buffer_direction(condition: &Condition) -> Option<bool> {
         Condition::Content(c) => &c.buffer,
         Condition::Dataset(field, _) | Condition::Entropy(field, _) |
         Condition::FrameSize(field @ Buffer::Sip(_), _) => field,
-        Condition::BufferSize(field, ..) | Condition::HttpAbsent(field) => return field.direction(),
-        Condition::DnsAbsent(field) => return field.direction(),
+        Condition::BufferSize(field, ..) => return field.direction(),
         Condition::Ldap(field) => return field.direction(),
         Condition::FtpReceived(_) => return Some(true),
         _ => return None,

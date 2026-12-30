@@ -210,11 +210,7 @@ fn tls_engines(rule: &Rule, selected: Option<&Content>,
     for ((field, dir), transforms, checks) in lists {
         let mpm = selected.is_some_and(|c| matches!(c.buffer, Buffer::Tls(f) if f == field) &&
             c.side.or(field.direction()) == dir && &c.transforms == transforms);
-        let progress = match field {
-            Tls::Subject | Tls::Issuer | Tls::Serial | Tls::Fingerprint | Tls::AltName | Tls::Certs => 2,
-            Tls::Random => 0,
-            _ => 1,
-        };
+        let progress = field.progress();
         // The raw chain, serial and digest register the server certificate first.
         let server_first = matches!(field, Tls::Certs | Tls::Serial | Tls::Fingerprint);
         for reverse in [server_first, !server_first] {
@@ -436,7 +432,7 @@ fn describe_rule<'a>(rule: &'a Rule, states: SubStates,
         Condition::Content(Content { buffer: Buffer::Http(field), .. }) |
         Condition::Entropy(Buffer::Http(field), _) |
         Condition::Dataset(Buffer::Http(field), _) |
-        Condition::BufferSize(field, ..) | Condition::HttpAbsent(field) => Some(*field),
+        Condition::BufferSize(field, ..) => Some(*field),
         _ => None,
     });
     let dce_tx = rule.header.dcerpc && rule.conditions.iter().any(|c| matches!(c,
@@ -446,7 +442,7 @@ fn describe_rule<'a>(rule: &'a Rule, states: SubStates,
         Condition::Content(Content { buffer: Buffer::Tls(_), .. }) |
         Condition::Dataset(Buffer::Tls(_), _)));
     let dns_tx = rule.dns_frame || (rule.header.dns.is_some() || rule.header.doh2) && rule.conditions.iter().any(|c|
-        matches!(c, Condition::Dns(_) | Condition::DnsAbsent(_) | Condition::Dataset(Buffer::Dns(_), _) |
+        matches!(c, Condition::Dns(_) | Condition::Dataset(Buffer::Dns(_), _) |
             Condition::Content(Content { buffer: Buffer::Dns(_), .. })));
     let application = rule.conditions.iter().any(|test| match test {
         Condition::Content(c) => c.buffer.transaction_progress().is_some(),
@@ -661,10 +657,6 @@ fn describe_rule<'a>(rule: &'a Rule, states: SubStates,
                 list.insert(test.position.min(list.len()), json!({"name":test.keyword()}));
                 continue
             }
-            Condition::DnsAbsent(field) => {
-                inspection_list(&mut queries, *field, &plain).push(json!({"name":"absent","absent":{"or_else":false}}));
-                continue
-            }
             Condition::Dataset(Buffer::Http(field), test) => {
                 let list = inspection_list(&mut buffers, (*field, None), &test.transforms);
                 list.insert(test.position.min(list.len()), json!({"name":test.keyword()}));
@@ -673,10 +665,6 @@ fn describe_rule<'a>(rule: &'a Rule, states: SubStates,
             Condition::BufferSize(field, _, transforms, kind) => {
                 let keyword = if *kind == super::LengthKeyword::Uri { "urilen" } else { "bsize" };
                 inspection_list(&mut buffers, (*field, None), transforms).push(json!({"name":keyword}));
-                continue
-            }
-            Condition::HttpAbsent(field) => {
-                inspection_list(&mut buffers, (*field, None), &plain).push(json!({"name":"absent","absent":{"or_else":false}}));
                 continue
             }
             Condition::Dataset(field, test) if field.transaction_progress().is_some() => {
@@ -719,11 +707,13 @@ fn describe_rule<'a>(rule: &'a Rule, states: SubStates,
                 inspection_list(&mut buffers, (field, side), &plain).push(json!({"name":"base64_decode"}));
                 &mut base64
             } else {
-                let list = inspection_list(&mut buffers, (field, side), &first.transforms);
-                if first.or_absent { list.push(json!({"name":"absent","absent":{"or_else":true}})); }
-                list
+                inspection_list(&mut buffers, (field, side), &first.transforms)
             }
         } else { &mut matches };
+        if first.optional() && matches.is_empty() {
+            matches.push(json!({"name":"absent","absent":{"or_else":first.presence == super::Presence::OrElse}}));
+        }
+        if first.presence == super::Presence::Absent { continue }
         let start = matches.len();
         let mut chain_bounds = super::sequence::chain_bounds(first).into_iter();
         let mut decoded = false;

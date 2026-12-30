@@ -6,6 +6,7 @@ import sys
 import tempfile
 
 from check_analysis_files import report
+from check_inspection_reports import FIELDS as PROTOCOL_FIELDS, HTTP_FIELDS
 from check_rule_groups import entries
 from check_shipped_rules import BASE
 
@@ -136,6 +137,21 @@ def cases():
         '{k}; content:"open"; filestore;',
         '{k}; content:"open"; flowbits:set,seen;',
     )
+
+    selectors = BUFFERS + [(p, f) for p, fields in PROTOCOL_FIELDS.items() for f in fields]
+    selectors += [("http", f"http.{f}") for f in HTTP_FIELDS] + files
+    yield "absent", 1807, selectors, tuple(
+        f"{{k}}; {transform}{test}" for transform in ("", "to_lowercase; ") for test in (
+            'absent;', 'absent:or_else; content:"abc";', 'absent:or_else; bsize:>1;',
+            'absent:or_else; pcre:"/abc/";', 'absent:or_else; content:!"abc";'))
+    yield "transforms", 16, [("http", "http.uri")] * 2, tuple(
+        f'{{k}}; {step}; content:"abc"; content:"abc";' for step in (
+            "subslice:1,2", "to_lowercase", 'pcrexform:"(.*)"', "from_base64",
+            "from_base64:mode rfc4648", "url_decode", "strip_whitespace", "xor:01"))
+    yield "raw", 160, [(p, "http.header.raw") for p in ("http", "http1", "http2", "tcp")], tuple(
+        f"{flow}{{k}}; {transform}{test}" for flow in ("", "flow:to_server; ", "flow:to_client; ")
+        for transform in ("", "to_lowercase; ", "subslice:1,2; ") for test in
+        ('content:"abc";', 'bsize:>1;', 'pcre:"/abc/";', 'entropy:value > 1;', 'absent;'))
 
     # HTTP/1 frame lists are registered on demand in the order of
     # first use. A frame can appear in either direction's port group.

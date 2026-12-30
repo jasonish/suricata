@@ -1,5 +1,5 @@
 //! Aggregate the compiled pattern lists in inspection order.
-use super::{buffers, printable, Buffer, Condition, Content, Rule};
+use super::{buffers, printable, Buffer, Content, Rule};
 use super::super::Transforms;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
@@ -37,7 +37,7 @@ impl Views {
         let frame = matches!(buffer, Buffer::Http(field) if field.frame_name().is_some());
         let id = if transforms.is_empty() && !frame {
             buffers::registration(&name).map_or(1, |(id, _)| id)
-        } else if let Some(i) = self.transformed.iter().position(|(n, t)| n == &name && t == transforms) {
+        } else if let Some(i) = self.transformed.iter().position(|(n, t)| n == &name && t.same_registration(transforms)) {
             FIRST_TRANSFORM + i
         } else {
             self.transformed.push((name.clone(), transforms.clone()));
@@ -51,13 +51,7 @@ impl Views {
 
     pub(in crate::rules) fn register(&mut self, rule: &Rule) {
         for test in &rule.conditions {
-            let (buffer, transforms) = match test {
-                Condition::Content(c) => (c.buffer, &c.transforms),
-                Condition::Dataset(buffer, set) => (*buffer, &set.transforms),
-                Condition::Entropy(buffer, test) => (*buffer, &test.transforms),
-                Condition::BufferSize(field, _, transforms, _) => (Buffer::Http(*field), transforms),
-                _ => continue,
-            };
+            let Some((buffer, transforms)) = test.inspection() else { continue };
             // The first use of a frame selector allocates its base
             // list before any transforms, in signature order.
             if matches!(buffer, Buffer::Http(field) if field.frame_name().is_some()) {

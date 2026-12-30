@@ -20,6 +20,10 @@ pub(super) enum Step {
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Transforms {
     steps: Vec<Step>,
+    // Parameterized transforms allocate a distinct inspection list for
+    // each declaration. Its predicates keep the same token when cloned.
+    // Value equality still permits sharing the actual transformation.
+    registration: Option<Arc<()>>,
     pub(super) decode: Option<encoded::Settings>,
 }
 
@@ -27,8 +31,17 @@ impl Transforms {
     pub(super) fn push(&mut self, step: Step) -> Result<()> {
         ensure!(self.decode.is_none(), "transform after base64_data");
         ensure!(self.steps.len() < 16, "too many transforms");
+        if !matches!(step, Step::Text(_)) { self.registration = Some(Arc::new(())); }
         self.steps.push(step);
         Ok(())
+    }
+
+    pub(super) fn same_registration(&self, other: &Self) -> bool {
+        match (&self.registration, &other.registration) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) && self == other,
+            (None, None) => self == other,
+            _ => false,
+        }
     }
 
     pub(super) fn validate(&self, content: &[u8]) -> Result<()> {

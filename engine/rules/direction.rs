@@ -42,7 +42,7 @@ pub(super) fn validate_http(rule: &super::Rule, bound: Option<bool>, flow_seen: 
             Condition::Content(Content { buffer: Buffer::Http(Http::ResponseBody | Http::Upload),
                 file_instance, .. }) if *file_instance != 0 => continue,
             Condition::Content(Content { buffer: Buffer::Http(field), .. }) |
-            Condition::BufferSize(field, ..) | Condition::HttpAbsent(field) |
+            Condition::BufferSize(field, ..) |
             Condition::Dataset(Buffer::Http(field), _) | Condition::Entropy(Buffer::Http(field), _) => field,
             _ => continue,
         };
@@ -55,7 +55,10 @@ pub(super) fn validate_http(rule: &super::Rule, bound: Option<bool>, flow_seen: 
             return Err(invalid("detect-parse", "contradictory directions"))
         }
     }
-    if rule.http_raw_headers() && bound.is_none() && !response {
+    // The raw-header direction check is attached to the original
+    // inspection list. A transformed view has its own list.
+    if bound.is_none() && !response && rule.conditions.iter().any(|c|
+            matches!(c.inspection(), Some((Buffer::Http(Http::RawHeaders), t)) if t.is_empty())) {
         return Err(invalid("detect-http-raw-header", "http_raw_header signature without a flow direction. Use flow:to_server for inspecting request headers or flow:to_client for inspecting response headers."))
     }
     Ok(())

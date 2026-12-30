@@ -32,7 +32,7 @@ fn transaction_cleanup() {
             .min().unwrap_or(flow.transactions);
         assert_eq!(minimum, cleaned);
         assert_eq!(state.pending.len() + output.completed.len(), flow.transactions as usize);
-        assert!(state.outstanding.is_empty() && state.inspected.is_empty());
+        assert!(state.outstanding.is_empty() && state.hooks.is_none());
     }
     output.completed.sort_unstable();
     assert_eq!(output.completed, [1, 2, 3, 4, 5, 6, 7, 8, 9]);

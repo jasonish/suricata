@@ -22,10 +22,23 @@ def replay(binary, root, case, out, args):
     return events, counters
 
 
-def compare_replay(reference, rust, root, name, args, case=None):
+def compare_replay(reference, rust, root, name, args, case=None, *, redacted_pgsql=False):
     """Preserve packet order, per-flow order, and selected deterministic counters."""
     a, left = replay(reference, root, case or root, root / (name + "-reference"), args)
     b, right = replay(rust, root, case or root, root / (name + "-rust"), args)
+    if redacted_pgsql:
+        # The reference can expose a password in alert metadata despite
+        # the logger setting. Require native redaction and compare every
+        # other field, including the standalone transaction logs.
+        for rows in (a, b):
+            for event in rows:
+                if event["event_type"] != "alert":
+                    continue
+                request = event.get("pgsql", {}).get("request", {})
+                if "password" in request:
+                    assert rows is a, (case, name, "unredacted PostgreSQL alert")
+                    del request["password"]
+                    request["password_redacted"] = True
     expected = Counter(e["event_type"] for e in a)
     actual = Counter(e["event_type"] for e in b)
     assert expected == actual, (name, expected, actual)

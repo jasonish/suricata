@@ -190,7 +190,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 9,443 cases in
+then replays the 9,623 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -615,6 +615,16 @@ fields, frame and stream records and transaction logs. They replay five
 captures on both TCP paths under each encryption handling mode.
 For 120 additional comparisons the TCP chunks are 128, 512 or 1,024
 bytes in both directions in track-only and full inspection modes.
+The missing-field comparison in check_absent_buffers.py covers 44
+captures in both modes. Check a missing list separately from a zero-byte
+instance and from a list on which no values match. Repeat after conversion
+to lowercase, with positive and negative content, size and PCRE tests.
+Eight additional high-volume replays also raise packet-alert-max to 128.
+All 184 pairs compare ordered EVE records and selected counters. Of these,
+180 have fixed reference outcomes. Four PostgreSQL cases only run in the
+paired test. As in check_message_hooks.py, replace the C alert password
+field by the redaction marker and require Rust to supply the marker itself.
+Keep the standalone PostgreSQL events strict.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

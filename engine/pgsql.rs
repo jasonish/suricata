@@ -377,7 +377,11 @@ impl PgsqlState {
         let eof = number.is_none();
         self.log(flow, number, eof, output)?;
         let hooks = self.firewall || rules.iter().any(|r| r.header.pgsql && r.hook().is_some());
+        // Terminate can complete and log on a passive response ACK.
+        // The next request inspection still needs its empty query list.
+        let query = rules.iter().any(|r| r.header.pgsql && r.tests_absence());
         while self.transactions.front().is_some_and(|tx| tx.logged &&
+                (!query || eof || tx.inspected) &&
                 (!hooks || eof || tx.hook_done == [true; 2]) &&
                 (eof || tx.events.iter().enumerate().all(|(i, name)|
                     tx.checked[usize::from(*name != "malformed_request")] > i))) {
@@ -546,6 +550,9 @@ pub(crate) fn drain(flow: &mut Flow, counts: &mut Stats) {
 pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
     if flow.firewall.blocked { return Ok(()) }
     if let Some(mut state) = flow.pgsql.take() {
+        if state.pending_terminal(0) && rules.iter().any(|r| r.header.pgsql && r.tests_absence()) {
+            state.inspect(flow, 0, None, rules, counts, output)?;
+        }
         state.inspect(flow, 1, None, rules, counts, output)?;
         flow.pgsql = Some(state);
     }

@@ -87,7 +87,7 @@ impl Registration {
     fn condition(test: &Condition, end: usize) -> Option<Self> {
         Some(match test {
             Condition::Content(Content { buffer: Buffer::Http(field), .. }) |
-            Condition::BufferSize(field, ..) | Condition::HttpAbsent(field) |
+            Condition::BufferSize(field, ..) |
             Condition::Dataset(Buffer::Http(field), _) | Condition::Entropy(Buffer::Http(field), _) =>
                 return Self::http(*field),
             Condition::HeaderPattern { response, .. } => Self::stream("http_header", Some(*response), 1),
@@ -97,7 +97,7 @@ impl Registration {
             Condition::Dns(Dns::Event(_)) | Condition::AnalysisTest("app-layer-event") => Self::shared(0),
             Condition::Http2(_) => Self::shared(end),
             Condition::Content(Content { buffer: Buffer::Dns(field), .. }) |
-            Condition::DnsAbsent(field) | Condition::Dataset(Buffer::Dns(field), _) =>
+            Condition::Dataset(Buffer::Dns(field), _) =>
                 Self::stream(field.name(), field.direction(), 3),
             Condition::Dns(Dns::Rcode(_)) => Self::stream("dns.rcode", None, 3),
             Condition::Dns(Dns::Opcode(_)) => Self::stream("dns.opcode", None, 3),
@@ -125,7 +125,7 @@ impl Rule {
     pub(crate) fn h2_response_body(&self) -> bool {
         self.conditions.iter().any(|test| matches!(test,
             Condition::Content(Content { buffer: Buffer::Http(Http::ResponseBody), .. }) |
-            Condition::BufferSize(Http::ResponseBody, ..) | Condition::HttpAbsent(Http::ResponseBody) |
+            Condition::BufferSize(Http::ResponseBody, ..) |
             Condition::Dataset(Buffer::Http(Http::ResponseBody), _) |
             Condition::Entropy(Buffer::Http(Http::ResponseBody), _)))
     }
@@ -139,7 +139,7 @@ impl Rule {
             // Only the inner buffers depend on a decoded DNS message.
             if self.header.paired && self.conditions.iter().any(|test| matches!(test,
                     Condition::Content(Content { buffer: Buffer::Dns(_), .. }) |
-                    Condition::Dataset(Buffer::Dns(_), _) | Condition::Dns(_) | Condition::DnsAbsent(_))) {
+                    Condition::Dataset(Buffer::Dns(_), _) | Condition::Dns(_))) {
                 // A DNS query paired with an HTTP status still waits
                 // for the DNS response before attaching alert metadata.
                 return dir == 1 && tx.sides[dir].dns.is_some()
@@ -156,7 +156,7 @@ impl Rule {
     pub(crate) fn h2_outer_buffer(&self) -> bool {
         self.conditions.iter().any(|test| matches!(test,
             Condition::Content(Content { buffer: Buffer::Http(_), .. }) |
-            Condition::BufferSize(..) | Condition::HttpAbsent(_) | Condition::HeaderPattern { .. } |
+            Condition::BufferSize(..) | Condition::HeaderPattern { .. } |
             Condition::Dataset(Buffer::Http(_), _) | Condition::Entropy(Buffer::Http(_), _) |
             Condition::Http2(Test::Error(..) | Test::Frame(..) | Test::Priority(_) | Test::Window(_) |
                 Test::Setting(_) | Test::SizeUpdate(_)) | Condition::FileSize(..) | Condition::FileHash(_)))
@@ -181,7 +181,7 @@ impl Rule {
             Condition::Content(Content { buffer: Buffer::Http(Http::ResponseBody), file_instance: 1.., side, .. })
                 if *side != Some(true) && self.group_direction(false) => Some(Http::Upload),
             Condition::Content(Content { buffer: Buffer::Http(field), .. }) |
-            Condition::BufferSize(field, ..) | Condition::HttpAbsent(field) |
+            Condition::BufferSize(field, ..) |
             Condition::Dataset(Buffer::Http(field), _) | Condition::Entropy(Buffer::Http(field), _)
                 if matches!(field, Http::RequestBody | Http::Upload) => Some(*field),
             _ => None,
@@ -196,7 +196,7 @@ impl Rule {
         let side = &tx.sides[dir];
         self.conditions.iter().find_map(|test| {
             let Condition::Content(c) = test else { return None };
-            if c.negative || c.or_absent || c.bytes.is_empty() || c.pattern.is_some() { return None }
+            if c.negative || c.optional() || c.bytes.is_empty() || c.pattern.is_some() { return None }
             match c.buffer {
                 Buffer::Http(field) => Some(side.matches(field, dir, tx.stream, |data| c.matches(data))),
                 Buffer::Dns(field) => Some(side.dns.as_ref().is_some_and(|msg|

@@ -183,6 +183,7 @@ impl State {
             for frame in &frames[..inspect] {
                 if rule.rfb_frame() && !batch.allows(rule, frame.id as u64, &frame.bytes) { continue }
                 if !rule.rfb_frame() && self.alerted.contains(&rule.sid) { continue }
+                if !self.complete && rule.tests_absence() { continue }
                 if !rule.matches_rfb(flow, &self.tx, reverse, &frame.bytes) { continue }
                 if !rule.rfb_frame() { self.alerted.push(rule.sid); }
                 if rule.rfb_frame() {

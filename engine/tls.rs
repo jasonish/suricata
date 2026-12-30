@@ -137,6 +137,14 @@ impl Buffer {
         }
     }
 
+    pub(crate) fn progress(self) -> usize {
+        match self {
+            Self::Subject | Self::Issuer | Self::Serial | Self::Fingerprint | Self::AltName | Self::Certs => 2,
+            Self::Random => 0,
+            _ => 1,
+        }
+    }
+
     pub fn matches(self, state: &State, dir: usize, mut test: impl FnMut(&[u8]) -> bool) -> bool {
         let side = &state.sides[dir];
         match self {
