@@ -8928,3 +8928,19 @@ with its configured depth.
   473 active rules in 33 files. Compared SID order, all pattern lists
   and every JSON field. 224 descriptions and the group statistics
   differed. See the run directory in target/distgroup3848.dir.
+
+### Independent host and IP-pair rule ordering · 2026-12-29
+
+The 355 variable-related rule descriptions exposed 72 displaced signatures
+when host and IP-pair access shared a single sort key. An independent UDP
+replay used the existing hostbits fixture and six rules. Each address family
+has two matching datagrams. At packet-alert-max 1, 2 and 3 the old build
+retained different signature IDs. At 15 it emitted 24 alerts instead of 20.
+Three C runs agreed for each cap. The changed ordering matches all four
+complete outcomes, along with 737 existing cases. The signature order
+matches across the 355 rules too.
+
+The v3854 replay also matched 129 hostbits/xbits declarations, 680 alerts,
+508 variable declarations, 115 variable alerts, 257 shared-state alerts and
+128 tagged packets. See target/hb3854final3854.log, target/verifyhb3854-*
+and target/hbvars3854-*.

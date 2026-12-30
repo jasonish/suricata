@@ -133,12 +133,25 @@ impl Operation {
             "name":self.name, "cmd":cmd, "track":track, "expire":self.seconds}}));
     }
 
-    pub fn order(ops: &[Self]) -> u8 {
-        let reads = ops.iter().any(|op| matches!(op.action, Action::Test(_)));
-        let writes = ops.iter().any(|op| !matches!(op.action, Action::Test(_)));
-        match (reads, writes) {
-            (false, true) => 0, (true, true) => 1, (true, false) => 2, (false, false) => 3,
+    // Signature ordering compares host usage first, then pair usage.
+    // In each scope, writers precede read-modify-write rules and readers.
+    pub fn order(ops: &[Self]) -> (u8, u8) {
+        let (mut host, mut pair) = ((false, false), (false, false));
+        for op in ops {
+            let (reads, writes) = match op.track {
+                Track::Src | Track::Dst => &mut host,
+                Track::Pair => &mut pair,
+                Track::Unspecified => continue,
+            };
+            match op.action {
+                Action::Test(_) => *reads = true,
+                _ => *writes = true,
+            }
         }
+        let rank = |usage| match usage {
+            (false, true) => 0, (true, true) => 1, (true, false) => 2, (false, false) => 3,
+        };
+        (rank(host), rank(pair))
     }
 }
 
@@ -365,6 +378,22 @@ fn operation(text: &str, extended: bool) -> Operation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_writers_precede_pair_writers_even_when_reading_a_pair() {
+        let mut rules = [
+            "xbits:set,p,track ip_pair;",
+            "hostbits:set,h;",
+            "hostbits:set,h; xbits:isset,p,track ip_pair;",
+            "hostbits:isset,h;",
+            "xbits:isset,p,track ip_pair;",
+            "hostbits:isset,h; xbits:set,p,track ip_pair;",
+        ].into_iter().enumerate().map(|(i, opts)| crate::rules::Rule::parse(
+            &format!("alert udp any any -> any any ({opts} sid:{};)", i + 1)).unwrap())
+            .collect::<Vec<_>>();
+        crate::rules::order(&mut rules, &Default::default()).unwrap();
+        assert_eq!(rules.iter().map(|r| r.sid).collect::<Vec<_>>(), [3, 2, 6, 4, 1, 5]);
+    }
 
     #[test]
     fn a_test_and_update_has_one_winner_across_workers() {

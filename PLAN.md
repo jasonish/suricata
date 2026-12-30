@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Independent host and IP-pair rule ordering
+
+- Order host and IP-pair operations separately, with the host comparison
+  first. Preserve the other signature ordering criteria. A rule reading a
+  pair while writing a host now precedes a rule writing only the pair.
+- Added four repeatable regression cases. Snapshot v3854 matched all
+  741 cases, including the unchanged 737 earlier expectations.
+
 ### 2026-12-29 · Rule group reports during analysis and ordinary startup
 
 - v3848 writes the configured rule_group.json in configuration tests

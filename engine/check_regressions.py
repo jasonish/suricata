@@ -1420,6 +1420,22 @@ outputs:
                 yield (f"raw-{kind}-{link}-v{version}", ["-k", "none", "--no-random", "--init-errors-fatal"],
                        "decoder.raw", "decoder.ipv4", "decoder.ipv6", "decoder.tcp")
 
+    # Host bits and IP-pair bits have independent ordering criteria.
+    # A host writer that tests a pair runs before a pair-only writer.
+    from check_hostbits import fixture as host_pairs
+    host_pairs(root / "test.pcap")
+    (root / "test.yaml").write_text(VERDICT_CONFIG.replace("VERDICT", "yes"))
+    (root / "test.rules").write_text('''alert udp any any -> any any (content:"add"; xbits:set,pair,track ip_pair; sid:1;)
+alert udp any any -> any any (content:"add"; hostbits:set,host; sid:2;)
+alert udp any any -> any any (content:"add"; hostbits:set,both; xbits:isset,pair,track ip_pair; sid:3;)
+alert udp any any -> any any (content:"add"; hostbits:isset,host; sid:4;)
+alert udp any any -> any any (content:"add"; xbits:isset,pair,track ip_pair; sid:5;)
+alert udp any any -> any any (content:"add"; hostbits:isset,both; xbits:set,more,track ip_pair; sid:6;)
+''')
+    for cap in (1, 2, 3, 15):
+        yield f"host-pair-order-{cap}", ["-k", "none", "--no-random", "--init-errors-fatal",
+                                         "--set", f"packet-alert-max={cap}"]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

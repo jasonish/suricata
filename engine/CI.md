@@ -160,7 +160,7 @@ profile destination and a rejected TCP window prefilter.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 737 cases in
+then replays the 741 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -368,6 +368,10 @@ that it rejected an input link type. check_raw_links.py covers
 single and AutoFP replays and checks pcap-log bytes for these inputs.
 For GRE_RAW only, if libpcap on the C side does not write that link
 type, compare the native capture records against the input directly.
+Four cases combine host and IP-pair operations on IPv4 and IPv6.
+They check the signature IDs retained at packet-alert-max 1, 2, 3 and 15, plus
+flow ownership and alert counters on the first and second packets with
+matching payloads.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,
