@@ -2694,7 +2694,10 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         let state = flow.ssh.as_ref().unwrap();
         let reverse = alert.is_some_and(|a| a.1);
         let hook = alert.is_some_and(|(rule, _)| rule.plain_hook());
-        let transition = state.detect_end && (!hook || (number.is_none() && !state.hook_eof));
+        // Inline stream candidates belong to the packet carrying the
+        // bytes, even when the same packet also completed NEWKEYS.
+        let wire = number.is_some() && alert.is_some_and(|(rule, _)| rule.payload_prefilter());
+        let transition = state.detect_end && !wire && (!hook || (number.is_none() && !state.hook_eof));
         let tunneled = flow.context.gre.is_some() || flow.context.overlay.is_some();
         let mut event = flow.application("ssh", number.filter(|_| !transition || tunneled), alert.map(|a| a.0), reverse, self.compress_ipv6);
         if let Some((rule, _)) = alert {

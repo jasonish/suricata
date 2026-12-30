@@ -331,11 +331,14 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         let wire = std::mem::take(&mut flow.app_alerts);
         if rules.packet_app(crate::app_proto::App::Ssh) || flow.raw.is_some() ||
                 rules.rules.iter().any(Rule::protocol_flush) {
+            // A passive transaction with raw tests still has to inspect
+            // both acknowledged windows after the stream cursors advance.
+            let pending_raw = !replay.inline && rules.ssh().any(|(_, r)| r.transaction_payload());
             flow.protocol_switching = true;
             for direction in [reverse ^ replay.inline, !reverse ^ replay.inline] {
                 crate::stream::protocol_flush(flow, direction, rules, counts, output)?;
                 inspection.protocol_flush(flow, direction, rules.rules, replay.guess_tx, counts, output)?;
-                if !deferred && !flow.ssh.as_ref().unwrap().framing { flush(flow, None, output)?; }
+                if !deferred && !pending_raw && !flow.ssh.as_ref().unwrap().framing { flush(flow, None, output)?; }
                 output.complete_packet()?;
                 flow.app_alerts = Default::default();
             }
@@ -526,7 +529,14 @@ fn deliver(flow: &mut Flow, dir: usize, number: Option<u64>, rules: Selection<'_
             }
             let state = flow.ssh.as_mut().unwrap();
             let key = (rule.gid, rule.sid);
-            if rule.ssh_record() || !state.alerted[dir].insert(key) { continue }
+            // A raw prefilter can supply a new candidate for each
+            // delivered stream window, even in the same SSH transaction.
+            let raw = rule.payload_prefilter() || rule.negated_payload();
+            if rule.ssh_record() || !raw && !state.alerted[dir].insert(key) { continue }
+            let number = if raw && state.inline && state.detect_end && !state.hook_eof {
+                if !rule.payload_prefilter() { continue }
+                Some(counts.packets)
+            } else { number };
             if let Some(script) = &rule.script {
                 let state = flow.ssh.take().unwrap();
                 let matched = script.matches(rule, Some(flow), crate::lua::Event::Ssh(&state));

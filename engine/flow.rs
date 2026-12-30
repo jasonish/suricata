@@ -334,7 +334,7 @@ pub(crate) fn needs_timeout(flow: &Flow, dir: usize, http_packets: bool) -> bool
     // transition. The last plaintext window is no longer a reason to
     // schedule another timeout packet.
     let raw_enabled = !(flow.skip_payload && flow.tls.is_some());
-    let pending = raw_enabled && flow.raw.as_ref().is_some_and(|raw| raw.pending(dir)) ||
+    let pending = raw_enabled && flow.raw.as_ref().is_some_and(|raw| raw.pending_inspection(dir)) ||
         parsing && !flow.gap[dir] && (unread || first_delivery || pending_probe);
     let active = !matches!(flow.tcp_state, "syn_sent" | "syn_recv" | "closed");
     // A transaction that has not been retired by both parsers needs

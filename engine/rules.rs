@@ -4420,7 +4420,7 @@ impl Rule {
     }
 
     pub fn matches_ike(&self, flow: &crate::flow::Flow, tx: &crate::ike::Transaction, reverse: bool) -> bool {
-        self.header.ike && self.matches_variables(flow) && self.header.flow_matches(flow, reverse) &&
+        self.header.ike && self.matches_variables(flow) && self.transaction_matches(flow, reverse) &&
             self.conditions.iter().all(|c| match c {
                 Condition::Ike(test) => test.matches(tx),
                 Condition::Content(content) => matches!(content.buffer, Buffer::Ike(buffer)
@@ -4432,7 +4432,7 @@ impl Rule {
     }
 
     pub fn matches_krb(&self, flow: &crate::flow::Flow, tx: &crate::krb::Transaction, reverse: bool) -> bool {
-        self.header.krb && self.matches_variables(flow) && self.header.flow_matches(flow, reverse) &&
+        self.header.krb && self.matches_variables(flow) && self.transaction_matches(flow, reverse) &&
             self.conditions.iter().all(|c| match c {
                 Condition::Krb(test) => test.matches(tx),
                 Condition::Content(content) => matches!(content.buffer, Buffer::Krb(client)

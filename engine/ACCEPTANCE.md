@@ -9133,3 +9133,23 @@ distinct even when a protocol combines several events internally.
   missing SSH shutdown alerts, rejected IKE and Kerberos combinations
   and FTP, SMTP and RFB counter differences on v3899 and v3903. Those
   inputs remain separate from the fixed checks.
+
+### Mixed application and raw inspection · 2026-12-29
+
+- Kerberos and IKE now bind raw conditions to the same transaction.
+  The SSH encryption transition preserves matches before advancing the
+  raw cursor. Stream candidates can recur on later records. The first
+  synthetic passive delivery precedes the SSH log. A final inline raw
+  match belongs to the wire packet. On ssh-frames, v3903 missed eight
+  passive and thirteen inline alerts in a seven-rule batch. v3905 got
+  the counts right with the wrong record order or packet source.
+- Only schedule raw work at EOF on a side with a raw inspection group.
+  A reset before the first FTP or SMTP command can complete detection
+  when the server gets its own timeout delivery. Request-only rules
+  and response-only rules give different results on both quit cases.
+- On v3910 the new check_transaction_buffers.py matched 6,749 ordered
+  records including 2,469 alerts, application counters and shutdown
+  work in 134 comparisons. The five analysis sets now match 5,686
+  accepted and 209 rejected declarations. See target/rawrel3910-*.log.
+  Also passed 491 SV tests, 5,331 Cargo tests, Clippy, both runs of
+  the 1,313 frozen checks and 3,584 paired SMTP shutdown flows.

@@ -32,7 +32,7 @@ fn transaction_field(condition: &Condition) -> bool {
         Buffer::Mqtt(_) | Buffer::RfbName | Buffer::Datagram(_) | Buffer::Sip(_) |
         Buffer::Imap(_) | Buffer::Ftp(_) | Buffer::Ssh(_) | Buffer::Websocket(_) |
         Buffer::Ldap(_) | Buffer::EnipName(_) | Buffer::Dnp3 | Buffer::Smb(_) |
-        Buffer::Quic(_) | Buffer::Email(_) => true,
+        Buffer::Quic(_) | Buffer::Email(_) | Buffer::Krb(_) | Buffer::Ike(_) => true,
         _ => false,
     }
 }

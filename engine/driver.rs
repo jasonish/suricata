@@ -1275,13 +1275,12 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
     let late_response = flow.session.asymmetric && flow.packets[0] == 0 &&
         flow.http.as_ref().is_some_and(|http| !http.detected());
     let stopped = flow.action == Some(Action::Drop) || flow.firewall.blocked || flow.bypassed;
-    // A reset before the first command or RPC fragment is parsed
-    // leaves the peer unresolved. A pending raw request gets another
-    // delivery at EOF and can complete FTP or SMTP detection there.
-    let pending_request = flow.raw.as_ref().is_some_and(|s| s.pending(0));
+    // A reset before the first command leaves the peer unresolved.
+    // Passive detection can complete on the server timeout packet even
+    // when the raw byte cursor has already reached the end of the reply.
     let reset_command = flow.transactions == 0 &&
         ((flow.ftp.as_ref().is_some_and(|s| !replay.inline || !s.saw_request()) || flow.smtp.is_some()) &&
-            !pending_request && flow.flags[1] & 4 != 0 ||
+            flow.flags[1] & 4 != 0 && (replay.inline || !crate::flow::needs_timeout(&flow, 1, false)) ||
          flow.dcerpc.as_ref().is_some_and(|s| s.partial_first_request()) &&
             flow.flags[0] & 4 != 0 && !flow.detection.side_complete(1));
     let mut timeout_packets = [false; 2];

@@ -80,7 +80,7 @@ def cases():
              for other, b in BUFFERS if proto == other and a != b]
     yield "pairs", 3414, pairs, ('{k}; content:"bbb";', '{k}; content:"eeeeeee";', '{k}; content:"bb";')
     yield "repeated", 465, BUFFERS, COMBINATIONS[3:]
-    yield "payload", 258, [(p, k) for p, k in BUFFERS if p not in ("krb5", "ike")], COMBINATIONS[:3]
+    yield "payload", 279, BUFFERS, COMBINATIONS[:3]
 
 
 def generate(binary, path, out):

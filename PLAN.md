@@ -250,6 +250,15 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Mixed application and raw inspection
+
+- v3910 matches 134 transaction comparisons including positive and
+  negated stream contents, repeated SSH candidates and directional
+  shutdown. The static matrix now includes 279 mixed rules. All 1,313
+  fixed checks passed with the debug and optimized binaries.
+- Continue on dataset and entropy predicates. In a separate matrix,
+  C accepted all 1,488 variants and v3910 accepted none.
+
 ### 2026-12-29 · Application buffer selection and analysis
 
 - v3903 carries direction, progress, instance and prefilter selection

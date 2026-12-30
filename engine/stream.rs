@@ -60,6 +60,11 @@ pub(crate) fn protocol_flush(flow: &mut Flow, reverse: bool, rules: Selection<'_
             if raw.pending(dir) && flow.imap.as_ref().is_some_and(|s| s.compressed()) {
                 raw.mask_done[dir] = true;
             }
+            // Inspection of the final acknowledged slice consumes the
+            // raw cursor before SSH delivers its transaction on NEWKEYS.
+            if flow.ssh.is_some() && !flow.session.disable_raw && raw.pending(dir) {
+                rules.match_transaction_payload(flow, dir, raw.transaction_data(dir));
+            }
             raw.inspect(flow, dir, None, rules, counts, output, None)?;
         }
         flow.raw = Some(raw);
@@ -1389,6 +1394,12 @@ impl Inspection {
     // Preserve the outstanding work for the final worker delivery.
     fn retire_depth(&mut self, dir: usize) {
         self.pending_at_depth[dir] |= self.pending(dir);
+    }
+
+    // The opposite direction can own buffered data for logging or a
+    // parser without having any raw signature to inspect at EOF.
+    pub(crate) fn pending_inspection(&self, dir: usize) -> bool {
+        self.raw_group[dir] && self.pending(dir)
     }
 
     pub fn pending(&self, dir: usize) -> bool {
