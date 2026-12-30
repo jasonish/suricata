@@ -1946,11 +1946,6 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
         // SYN data becomes eligible for raw inspection once the client
         // acknowledges response bytes. Packet-only rules still see the SYN.
         let fast_open = flow.session.acknowledges_response(packet, reverse, flow.syn_ack);
-        // A partial HTTP frame can be inspected by the parser before
-        // the raw TCP chunk is due. Advancing raw progress here would
-        // cut a contiguous stream search at an unrelated frame update.
-        let frame_gap = flow.http.is_some() && rules.http_frames() &&
-            side.ack.is_some_and(|ack| side.stream.acknowledged_gap(ack.wrapping_sub(1)));
         // The close states after TIME_WAIT in the reference force
         // inspection. A server-to-client FTP data stream can still
         // need the peer's FIN.
@@ -1964,8 +1959,11 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
         // On the packet crossing the limit, inspect the acknowledged
         // prefix before retirement. No later ACK can retry that window.
         let depth = !reached && side.stream.at_depth();
+        // An HTTP frame can cross a confirmed hole before a raw
+        // chunk is due. Only the parser notification or ordinary
+        // stream limits can advance the raw search on that packet.
         if replay.inline || http_ready || fast_open || closing || depth || raw.triggered[dir] ||
-                ready + skipped >= replay.chunk[dir] || frame_gap {
+                ready + skipped >= replay.chunk[dir] {
             raw.wire_ready = true;
         }
     }

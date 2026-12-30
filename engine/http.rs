@@ -804,9 +804,19 @@ impl State {
     // body inspection advances, the parser no longer needs that prefix.
     pub(crate) fn raw_depth(&self, dir: usize) -> usize {
         let (id, _) = self.raw_body[dir];
-        if self.raw_complete[dir] <= id && self.body_inspected.get(&id).is_some_and(|p| p[dir] > 0) {
+        // A response file reaching its capture limit advances the
+        // file cursor. HTP retains the minimum TCP history until the
+        // body itself has grown enough to prune its in-flight bytes.
+        let config = self.body_config[dir];
+        let inspected = if dir == 1 {
+            // Pruning happens before appending a callback. A single
+            // delivery can contain more than one HTTP chunk.
+            self.parser.get(id).is_some_and(|tx|
+                tx.past_body_limit(true, config.prune_after().saturating_add(1)))
+        } else { self.body_inspected.get(&id).is_some_and(|p| p[dir] > 0) };
+        if self.raw_complete[dir] <= id && inspected {
             0
-        } else { self.body_config[dir].minimum }
+        } else { config.minimum }
     }
 
     // Closing a regular upload sets the raw inspection depth to
@@ -1462,13 +1472,13 @@ impl State {
                 // growing body can trigger a raw pass before completion.
                 // Track body growth separately from the file inspection
                 // cursor, including callbacks after the capture limit.
-                if !complete && !self.inline && self.raw_complete[dir] <= id && packet.is_some() {
+                if !complete && (!self.inline || dir == 1) && self.raw_complete[dir] <= id && packet.is_some() {
                     let length = if dir == 0 { tx.request_length() } else { tx.length() };
                     let (last, previous) = self.raw_body[dir];
                     let before = if last == id { previous } else { 0 };
                     if length > before {
                         self.raw_body[dir] = (id, length);
-                        if self.body_config[dir].release_raw(before, length) {
+                        if !self.inline && self.body_config[dir].release_raw(before, length) {
                             flow.trigger_raw(dir);
                         }
                     }

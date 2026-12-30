@@ -250,6 +250,17 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · HTTP reassembly and frame previews across missing data
+
+- v3977 adds 146 fixed C outcomes and preserves all 2,956 prior cases.
+  All 3,102 passed, with 60 gains over v3967. Preserve HTTP inspection
+  history separately from the file cursor. Use retained TCP regions to
+  report previews and completion and keep a completed frame across a
+  gap until pruning reaches its end.
+- Two larger captures, http-sticky-location and http-sticky-server,
+  still have timing, repeated alert and TCP descriptor differences under
+  additional combinations of HTTP/1 message and raw signatures.
+
 ### 2026-12-30 · Clean archive f19152c0ac
 
 - At v3967 the installed service and isolated capture checks passed.

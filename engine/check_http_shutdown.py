@@ -86,3 +86,45 @@ def cases(root, tests):
                 (root / "test.rules").write_text("".join(
                     line + "\n" for i, line in enumerate(lines) if mask & (1 << i)))
                 yield f"tcp-end-gap-{mask}", args, *COUNTERS
+
+
+def mixed_gaps(root, tests):
+    # The raw window and the message frames share TCP storage. A gap
+    # can leave one live when the other has finished inspecting it.
+    from check_frames import http_frame_rules
+
+    frames, _ = http_frame_rules()
+    raw = 'alert tcp any any -> any any (content:"HTTP"; sid:3;)\n'
+    file = 'alert http any any -> any any (flow:to_client; file.data; content:"test"; sid:4;)\n'
+    uri = 'alert http any any -> any any (http.uri; bsize:>1; sid:6;)\n'
+    base = ["--no-random", "-k", "none", "--init-errors-fatal"]
+    (root / "test.yaml").write_text(CONFIG)
+    for case in ("http-gap-simple", "http-gap-double", "http-gap-whole-body",
+                 "http-gap-beyond-body", "http-pipeline-files-with-gap"):
+        shutil.copyfile(tests / case / "input.pcap", root / "test.pcap")
+        for group, text in (("raw", raw), ("frames", frames), ("mixed", frames + raw)):
+            (root / "test.rules").write_text(text)
+            for chunk, mode in product((None, 128, 2048), ("ids", "ips")):
+                args = base.copy()
+                if chunk:
+                    for side in ("toserver", "toclient"):
+                        args.extend(["--set", f"stream.reassembly.{side}-chunk-size={chunk}"])
+                if mode == "ips":
+                    args.append("--simulate-ips")
+                yield f"{case}-{group}-{chunk or 'default'}-{mode}", args, *COUNTERS
+
+    # In the pipelined capture the third response outlives the first
+    # gap. Compare preview bytes, markers, frame completion, repeat
+    # alerts and segment counts as the response window slides.
+    shutil.copyfile(tests / "http-pipeline-files-with-gap/input.pcap", root / "test.pcap")
+    settings = "app-layer.protocols.http.libhtp.default-config.response-body-"
+    sizes = ((4096, 32768), (0, 32768), (65536, 256), (0, 1024),
+             (2048, 8192), (4096, 4096), (0, 131072))
+    for group, other in (("raw", ""), ("file", file), ("uri", uri), ("frames", frames)):
+        (root / "test.rules").write_text(raw + other)
+        for (limit, minimum), mode in product(sizes, ("ids", "ips")):
+            args = [*base, "--set", f"{settings}limit={limit}",
+                    "--set", f"{settings}minimal-inspect-size={minimum}"]
+            if mode == "ips":
+                args.append("--simulate-ips")
+            yield f"http-gap-history-{group}-{limit}-{minimum}-{mode}", args, *COUNTERS

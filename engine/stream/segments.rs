@@ -435,6 +435,10 @@ impl Window {
         side.spans.last().map_or(0, |&(_, end)| end.saturating_sub(side.offset))
     }
 
+    pub(crate) fn left_edge(&self, dir: usize) -> u64 {
+        self.sides[dir].offset
+    }
+
     pub(crate) fn contiguous_end(&self, dir: usize) -> u64 {
         self.sides[dir].contiguous_end()
     }

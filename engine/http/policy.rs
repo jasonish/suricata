@@ -36,11 +36,15 @@ pub(super) struct Body {
 }
 
 impl Body {
+    pub(super) fn prune_after(self) -> usize {
+        self.minimum.max(self.window).saturating_mul(3)
+    }
+
     // HTP's body callback can release the raw TCP stream below its
     // normal chunk size. The callback continues after the configured
     // capture limit. Only retained bytes count towards the minimum.
     pub(super) fn release_raw(self, previous: u64, end: u64) -> bool {
-        let pruning = self.minimum.max(self.window).saturating_mul(3);
+        let pruning = self.prune_after();
         previous < end && end.min(self.limit as u64) >= self.minimum as u64 &&
             previous.min(self.limit as u64) <= pruning as u64
     }

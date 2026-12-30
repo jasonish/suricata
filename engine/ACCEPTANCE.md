@@ -9527,3 +9527,24 @@ target/rg23check3960.log and target/sv3960-*.log.
   of 36 AutoFP runs. Both v3942 and v3967 matched on all 36. The strict
   retry passed 129 declarations and 680 alerts. Preserve the failures,
   target/hosts3942-rep.log and target/host3942third-hostbits.log.
+
+### HTTP reassembly and frame previews across missing data · 2026-12-30
+
+- The 146 additions use three identical reference runs per case.
+  Include four short gap captures and http-pipeline-files-with-gap,
+  with default, 128 and 2,048 byte chunks. Test both modes, raw TCP,
+  frame and combined rules, seven response limits and minima and four
+  rule sets on the pipelined download. Check full EVE records, markers
+  for missing bytes, TCP descriptor counts and worker delivery.
+- At v3977 the fixed comparison with f19152c0ac recorded 3,042 matches,
+  60 gains and no losses. All 5,336 Cargo tests, Clippy, inventory,
+  CLI and 775 focused SV cases passed. target/hframe3977.log covers
+  16 automatic frame replays, 1,320 rule and logging combinations,
+  720 packet comparisons and 432 depth checks. Intermediate v3970
+  passed 1,972 HTTP depth profiles, 192 range files, 240 HTTP/2 reply
+  combinations, 201 segment checks, 2,550 TCP application windows and
+  588 stream logging pairs.
+- The independent large capture checks in target/st463977.jsonl
+  still show differences on http-sticky-location and http-sticky-server.
+  Retain those for follow-up, including the issue of raw alert
+  placement on a late ACK and repeated request frames after gaps.

@@ -90,22 +90,45 @@ fn contiguous<'a>(message: &'a Message, stream: Option<&'a Message>, length: usi
     &message.data[..message.data.len().min(length)]
 }
 
-fn preview(message: &Message, data: &[u8], length: usize, complete: bool,
-        left: u64, ack: u64, start: u64) -> Vec<u8> {
+#[derive(Clone, Copy)]
+struct PreviewWindow {
+    left: u64,
+    ack: u64,
+    sparse: bool,
+}
+
+fn preview(window: PreviewWindow, data: &[u8], holes: &[(usize, usize)],
+        length: usize, complete: bool, start: u64) -> Vec<u8> {
     let mut bytes = Vec::new();
-    let available = (ack.saturating_sub(start) as usize).min(length);
-    if start == 0 && left != 0 && available as u64 <= left { return bytes }
-    if start != 0 && start < left {
-        if complete { bytes.extend_from_slice(format!("[{length} bytes missing]").as_bytes()); }
-        return bytes
-    }
+    let available = (window.ack.saturating_sub(start) as usize).min(length);
+    let mut holes = holes.iter().peekable();
     let mut cursor = 0;
-    if start == 0 && left > 0 && available as u64 > left && message.gaps.is_empty() {
-        bytes.extend_from_slice(format!("[{left} bytes missing]").as_bytes());
-        cursor = left as usize;
-    }
     let mut gaps = 0;
-    for &(offset, gap) in &message.gaps {
+    if window.left > start {
+        // An ordinary buffer cannot seek behind its base. A sparse
+        // buffer can find the next retained block instead, even for
+        // a frame with a nonzero start.
+        if !window.sparse && start != 0 {
+            if complete { bytes.extend_from_slice(format!("[{length} bytes missing]").as_bytes()); }
+            return bytes
+        }
+        let mut missing = (window.left - start) as usize;
+        // Offsets in the HTP buffer exclude missing ranges. Coalesce
+        // any holes before the first surviving byte into one marker.
+        while let Some(&&(offset, gap)) = holes.peek() {
+            if offset + gaps > missing { break }
+            gaps += gap;
+            missing = missing.max(offset + gaps);
+            holes.next();
+        }
+        if available <= missing {
+            if complete { bytes.extend_from_slice(format!("[{length} bytes missing]").as_bytes()); }
+            return bytes
+        }
+        bytes.extend_from_slice(format!("[{missing} bytes missing]").as_bytes());
+        cursor = missing - gaps;
+    }
+    for &(offset, gap) in holes {
         let end = offset.min(available.saturating_sub(gaps));
         if end > cursor {
             let n = (end - cursor).min(PREVIEW - bytes.len());
@@ -142,14 +165,14 @@ impl State {
         if side.done { None } else { side.oldest }
     }
 
-    // A complete inline message can span several runs. The frame is
+    // A complete message can span several runs. The frame is
     // logged once but survives until the first contiguous run reaches
     // its end or TCP slides past it. A peer FIN cannot prune this side.
     pub(super) fn retained_frame(&self, flow: &Flow, dir: usize) -> bool {
         let Some(batch) = &self.frames else { return false };
         let side = &batch.sides[dir];
         !side.done && side.gap_end != 0 && flow.session.segments.as_ref().is_some_and(|s|
-            s.retained_length(dir) != 0 && s.contiguous_end(dir) < side.gap_end)
+            s.retained_length(dir) != 0 && s.left_edge(dir) < side.gap_end)
     }
 
     // The TCP reset advances sequence tracking without supplying any
@@ -227,7 +250,14 @@ impl State {
         let ack = stream.base_seq().zip(last).map_or(stream.consumed, |(seq, ack)|
             stream.consumed.saturating_add_signed(i64::from(ack.wrapping_sub(seq) as i32)));
         let received = stream.consumed + stream.pending().len() as u64;
-        let left = side.left;
+        let retained = flow.session.segments.as_ref().filter(|s| s.retained_length(dir) != 0);
+        let left = retained.map_or(side.left, |s| s.left_edge(dir));
+        let contiguous_end = retained.map(|s| s.contiguous_end(dir));
+        let window = PreviewWindow { left, ack, sparse: flow.gap[dir] && retained.is_some() };
+        // Prune completed frames before sliding the TCP window. A
+        // slide can uncover another run, but only a later delivery
+        // can use its contiguous edge to finish the frame.
+        if contiguous_end.is_some_and(|end| end >= side.gap_end) { side.gap_end = 0; }
         side.left = left.max(stream.consumed.saturating_sub(WINDOW).min(ack));
         side.done = closed;
         side.replayed = false;
@@ -241,6 +271,12 @@ impl State {
         } else {
             crate::frames::inspect_stream_end(flow, dir, "http", end, rules.http_frame_rules())
         };
+        // An inline raw search retains its window across a gap. The
+        // completed frame stays available for the next delivery until
+        // that window releases the first run.
+        let raw_gap = self.inline && flow.gap[dir] &&
+            flow.raw.as_ref().is_some_and(|r| r.raw_group(dir)) &&
+            contiguous_end.is_some_and(|end| end < received);
         let mut oldest = None;
         let mut reports = Vec::new();
         let stream_message = self.parser.stream_frame(reverse);
@@ -265,6 +301,10 @@ impl State {
                 tx.progress().1 == super::HtpResponseProgress::COMPLETE
             } else { tx.progress().0 == super::HtpRequestProgress::COMPLETE });
             let offset = side.base + message.offset as u64;
+            if resumed && message.ends_in_gap() && (contiguous_end.is_some_and(|end|
+                    end >= offset + message.length as u64) || left >= offset + message.data.len() as u64) {
+                continue
+            }
             if discarded {
                 // The parser can complete on EOF after TCP discarded
                 // the region. EVE has only the open frame's offset.
@@ -300,7 +340,7 @@ impl State {
             let complete = declared && offset + length as u64 <= received;
             if !complete {
                 oldest.get_or_insert(offset);
-            } else if self.inline && flow.gap[dir] {
+            } else if flow.gap[dir] && contiguous_end.is_some_and(|end| end < offset + length as u64) {
                 side.gap_end = side.gap_end.max(offset + length as u64);
             }
             let mut data = std::borrow::Cow::Borrowed(contiguous(message, stream_message, length));
@@ -316,7 +356,7 @@ impl State {
                 (complete || self.inline || available - progress >= WINDOW as usize || closed && !declared);
             let log = batch.log && !pending.logged && (closed || complete || message.length >= WINDOW as usize);
             if updated || log {
-                let mut preview = preview(message, &data, length, complete, left, ack, offset);
+                let mut preview = preview(window, &data, &message.gaps, length, complete, offset);
                 if !upgrade && length > message.length && ack > offset + message.length as u64 {
                     let extra = length.min((ack - offset) as usize) - message.length;
                     let start = message.offset + message.length;
@@ -333,7 +373,9 @@ impl State {
                 }
                 // Unknown-length frames use the first contiguous edge.
                 // Only the serialized length uses unsigned subtraction.
-                let length = if !declared && message.missing_prefix {
+                let length = if let Some(end) = contiguous_end.filter(|_| !declared && flow.gap[dir]) {
+                    end.wrapping_sub(offset)
+                } else if !declared && message.missing_prefix {
                     if resumed && !batch.stream {
                         // A stream frame pins the first region. Without
                         // it the hole falls off after this delivery.
@@ -348,7 +390,7 @@ impl State {
             }
             // An inline frame ending in a hole remains eligible for
             // inspection. It has already logged its one record.
-            if !closed && (!complete || batch.stream && self.inline && message.ends_in_gap()) {
+            if !closed && (!complete || (batch.stream && self.inline || raw_gap) && message.ends_in_gap()) {
                 if updated {
                     pending.progress = if self.inline { available.saturating_sub(WINDOW as usize) } else { available };
                 }
@@ -402,5 +444,30 @@ impl State {
                 frame: report.frame(reverse), rule: None })?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_preview_combines_released_prefix_and_gaps() {
+        let data = b"abcdEFgh";
+        let holes = [(4, 3), (6, 2)];
+        for (left, expected) in [
+            (2, "cd[3 bytes missing]EF[2 bytes missing]gh"),
+            (4, "EF[2 bytes missing]gh"),
+            (5, "EF[2 bytes missing]gh"),
+            (8, "F[2 bytes missing]gh"),
+            (12, "h"),
+        ] {
+            let window = PreviewWindow { left: 10 + left, ack: 23, sparse: true };
+            let prefix = if (4..7).contains(&left) { 7 } else { left };
+            assert_eq!(preview(window, data, &holes, 13, true, 10),
+                format!("[{prefix} bytes missing]{expected}").as_bytes());
+        }
+        let window = PreviewWindow { left: 11, ack: 23, sparse: false };
+        assert_eq!(preview(window, data, &[], 8, true, 10), b"[8 bytes missing]");
     }
 }

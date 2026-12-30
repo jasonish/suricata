@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 2,956 cases in
+then replays the 3,102 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -471,6 +471,12 @@ urgent cases, including both defaults, and the fifteen other subsets
 of the four rules in tcp-urgp-07-oob-exceed-limit. In addition to the
 ordinary output, check queued worker deliveries, TCP segments, gaps,
 out-of-band data, pseudo packets and suppression and overflow counts.
+The 146 mixed HTTP gap cases check frame and raw stream inspection
+independently and together on four short connections and a pipelined
+download. Use default, small and large chunks. Include seven response
+body limit and minimum combinations with raw, file, URI and frame
+rules. Match alert placement, EVE frame bytes and missing-data markers,
+repeated frame alerts, shutdown work and TCP descriptor counts.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,
