@@ -111,7 +111,11 @@ fn side(t: Trace, dir: usize) -> Value {
             dir == 1 && flow.failed_tls_gap() || trace.is_some_and(|s| s.raw_trigger(eof && !stopped))
         } else if flushing && http_switch {
             let ack = if flow.protocol_switching { peer.last_ack() } else { None };
-            !inspected || (flow.protocol_switching || raw.triggered(dir)) && !raw.flush_ready(dir, ack)
+            // A WebSocket or h2c upgrade has already inspected
+            // the request before tracing the response. CONNECT
+            // logs both traces ahead of raw inspection.
+            let pending = flow.protocol_switching && !(previous && flow.detection.http_upgrade());
+            !inspected || (pending || raw.triggered(dir)) && !raw.flush_ready(dir, ack)
         } else if flushing && ssh_end {
             raw.inline() || !previous && usize::from(t.reverse) != dir
         } else if raw.inline() && current.at_depth() {
@@ -155,6 +159,10 @@ fn side(t: Trace, dir: usize) -> Value {
     } else if failed_eof || connect_eof || flushing && flow.protocol_switching ||
             passive_tls && both_fin && !current.at_depth() {
         true
+    } else if flow.http2.as_ref().is_some_and(|s| s.forced_probe(dir)) {
+        // The forced protocol supplies both labels. A peer which
+        // never ran a TCP probe cannot report probe completion.
+        false
     } else if let Some(done) = crate::stream::trace::upgrade_complete(flow, dir) {
         done || eof && !current.at_depth()
     } else if let Some(side) = trace.filter(|_| raw.is_none()) {

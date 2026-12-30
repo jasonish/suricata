@@ -53,7 +53,7 @@ pub(crate) fn message_boundary(flow: &mut Flow, dir: usize, before: u64) {
 // A negotiated protocol change delivers a detect/log packet per
 // direction. Only bytes acknowledged by the triggering packet qualify.
 pub(crate) fn protocol_flush(flow: &mut Flow, reverse: bool, rules: Selection<'_>,
-                             counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+                             counts: &mut Stats, output: &mut impl Sink, alerts: Option<&mut AlertQueue>) -> io::Result<()> {
     if let Some(mut raw) = flow.raw.take() {
         let dir = usize::from(reverse);
         if !raw.inline && raw.sides[dir].ack.is_some() {
@@ -65,7 +65,7 @@ pub(crate) fn protocol_flush(flow: &mut Flow, reverse: bool, rules: Selection<'_
             if flow.ssh.is_some() && !flow.session.disable_raw && raw.pending(dir) {
                 rules.match_transaction_payload(flow, dir, raw.transaction_data(dir));
             }
-            raw.inspect(flow, dir, None, rules, counts, output, None)?;
+            raw.inspect(flow, dir, None, rules, counts, output, alerts)?;
         }
         flow.raw = Some(raw);
     }
@@ -1125,7 +1125,7 @@ impl RawView<'_> {
                 // Wire alerts consume transaction slots in the ranked
                 // packet queue. EOF accounts here, including noalert,
                 // even when captures defer rendering until HTTP finishes.
-                if trigger.is_none() {
+                if trigger.is_none() && !(flow.protocol_switching && alerts.is_some()) {
                     if flow.packet_guess.is_some() { flow.record_packet_guess(); }
                     if let Some(state) = &mut flow.tls {
                         state.packet_alerts = state.packet_alerts.saturating_add(1);

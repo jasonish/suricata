@@ -1452,6 +1452,12 @@ alert udp any any -> any any (content:"add"; hostbits:isset,both; xbits:set,more
                 opts.append("--simulate-ips")
             yield f"http-entropy-{field}-{mode}", opts
 
+    import check_upgrade_delivery
+    yield from check_upgrade_delivery.cases(root, tests)
+    yield from check_upgrade_delivery.logger_cases(root, tests)
+    yield from check_upgrade_delivery.mixed_cases(root, tests)
+    yield from check_upgrade_delivery.packet_cases(root, tests)
+
     import check_encryption_modes
     yield from check_encryption_modes.pass_cases(root, tests)
     yield from check_encryption_modes.transition_cases(root, tests)

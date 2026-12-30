@@ -9991,3 +9991,29 @@ unmatched cases in the compatibility report. The same workload
 varied across C runs even when the only change concerned counters
 or the assignment of alerts to packets. No allowances were added
 to the fixed comparison.
+
+### Order the HTTP upgrade packets and track DoH2 loggers · 2026-12-30
+
+On HTTP upgrade the first detect/log packet must finish before the
+response frame or alert. Reuse the packet queue for ranked stream
+and packet alerts and keep the retiring HTTP state available while
+serializing their transaction guesses. Store the raw inspection
+cursor through the final response trace when needed. Run the same
+trace independently for both halves of subsequent flushes. Limit
+the change in trace behavior to h2c and WebSocket handoffs. The
+CONNECT-frames controls caught a difference when both CONNECT traces
+ran before stream inspection. The broader protocol comparison also
+caught a delayed WebSocket guess on an earlier iteration.
+
+A pending SETTINGS transaction may need logging after a forced
+DoH2 change. Track the DoH2 logger separately from HTTP/2 and files.
+Keep the probe flag unset if the peer never ran protocol detection.
+In target/rg23stage4082.log all 8,065 cases passed on the optimized
+build with 411 gains against 8d98a61ecf. The new 440 include 160
+DoH2 logger combinations, 132 protocol changes or controls, 120
+mixed signatures and 28 packet profiles. No earlier snapshot changed.
+The independent comparison matched 256,040 ordered alerts including
+20,603 transaction guesses over 622 replays, 640 notification pairs
+and 2,112 shutdown comparisons on 133 captures. See target/hx82-*.log.
+The unit and Clippy checks passed. The extra HTTP method and header
+alerts on selected upgrades remain outside this result.

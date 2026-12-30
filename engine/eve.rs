@@ -1104,7 +1104,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
                 event["tx_id"] = json!(id);
                 event["tx_guessed"] = json!(true);
                 http_progress(event, tx);
-                if flow.websocket.as_ref().is_some_and(|ws| ws.previous.is_some()) { event["tc_progress"] = json!("response_headers"); }
+                if flow.websocket.as_ref().is_some_and(|ws| ws.previous.is_some()) ||
+                        flow.protocol_switching && flow.detection.http_upgrade() {
+                    event["tc_progress"] = json!("response_headers");
+                }
                 if self.metadata {
                     self.http_log.alert(event, tx, reverse, flow.http_limits);
                     self.http_alert_files(event, crate::http::Event { frame: None,
@@ -2089,7 +2092,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         crate::driver::TransactionLogs {
             enip: self.enip, tls: !self.tls.is_empty(), nfs: self.nfs || self.files, http: self.http,
             smb: self.smb, dcerpc: self.dcerpc, smtp: self.smtp, pgsql: self.pgsql,
-            http2: self.http2, ftp_data: self.ftp || self.ftp_data,
+            http2: self.http2, doh2: self.doh2.is_some(), ftp_data: self.ftp || self.ftp_data,
         }
     }
     fn file_logging(&self) -> bool { self.files }
@@ -2979,7 +2982,8 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
                 self.guessed_tls(&mut event, flow, state, reverse);
             }
         }
-        if self.guess_tx && !rule.protocol_guess() && !rule.protocol_only() && flow.http_guess().is_none() {
+        if self.guess_tx && !rule.protocol_guess() && !rule.protocol_only() &&
+                (flow.http_guess().is_none() || flow.protocol_switching && flow.detection.http_upgrade()) {
             if let Some(state) = flow.tls.as_deref() {
                 self.guessed_tls(&mut event, flow, state, reverse);
             } else {

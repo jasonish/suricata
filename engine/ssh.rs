@@ -367,7 +367,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
             flow.app_alerts = Default::default();
             if inspect_packets {
                 flow.protocol_switching = true;
-                crate::stream::protocol_flush(flow, direction, rules, counts, output)?;
+                crate::stream::protocol_flush(flow, direction, rules, counts, output, None)?;
                 inspection.protocol_flush(flow, direction, rules.rules, replay.guess_tx, counts, output)?;
                 flow.protocol_switching = false;
                 if !deferred && !pending_raw && !framing { flush(flow, None, output)?; }

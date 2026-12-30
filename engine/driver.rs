@@ -421,6 +421,7 @@ pub struct TransactionLogs {
     pub smb: bool,
     pub dcerpc: bool,
     pub http2: bool,
+    pub doh2: bool,
     pub ftp_data: bool,
     pub smtp: bool,
 }
@@ -599,7 +600,7 @@ pub(crate) struct Inspection<'a> {
 }
 
 impl<'a> Inspection<'a> {
-    fn packet(hosts: &'a mut crate::hostbits::Table, queue: &'a mut AlertQueue, rules: &'a [Rule]) -> Self {
+    pub(crate) fn packet(hosts: &'a mut crate::hostbits::Table, queue: &'a mut AlertQueue, rules: &'a [Rule]) -> Self {
         Self { hosts, queue: Some(queue), rules }
     }
 
@@ -625,34 +626,44 @@ impl<'a> Inspection<'a> {
         // deliveries or affect later wire packets.
         let tls_bypass = flow.bypassed && flow.tls.is_some();
         if tls_bypass { account_flush(flow, first, flow.end, counts, output)?; }
+        let trace_pair = tls_bypass || flow.changing_from_http() &&
+            (flow.http2.is_some() || flow.websocket.is_some());
         for direction in [first, !first] {
             // The trace belongs to this packet's logger queue. Even
             // when a pass suppresses inspection of the second packet,
             // the worker still delivers its trace.
-            if tls_bypass && output.tcp_trace_enabled() {
+            if trace_pair && output.tcp_trace_enabled() {
                 trace_change(flow, direction, direction != first, flow.end, output)?;
             }
             if direction != first && (flow.passive_drop || flow.action.is_some()) {
-                if tls_bypass { output.complete_packet()?; }
+                if trace_pair { output.complete_packet()?; }
                 break
             }
             flow.with_protocol_flush(|flow| -> io::Result<()> {
                 if !flow.bypassed && (flow.pgsql_tls || flow.pop3_tls) {
                     crate::frames::finish_upgrade(flow, usize::from(direction), selected.rules, counts, output)?;
                 }
-                crate::stream::protocol_flush(flow, direction, selected, counts, output)?;
-                self.protocol_flush(flow, direction, selected.rules, replay.guess_tx, counts, output)?;
-                if flow.bypassed && flow.tls.is_some() {
-                    crate::tls::inspect_pending(flow, direction, selected, counts, output, self.hosts, None)?;
-                }
-                if !flow.passive_drop && flow.action.is_none() &&
-                        replay.tags.borrow_mut().flush(flow, direction) {
-                    output.tagged_flush(flow, direction)?;
-                }
+                self.flush_inspection(flow, direction, selected, replay, counts, output)?;
                 output.complete_packet()
             })?;
         }
         flow.finish_flush_guess();
+        Ok(())
+    }
+
+    pub(crate) fn flush_inspection(&mut self, flow: &mut Flow, direction: bool,
+            selected: crate::rules::Selection<'_>, replay: &Replay, counts: &mut Stats,
+            output: &mut impl Sink) -> io::Result<()> {
+        if let Some(queue) = &mut self.queue { queue.guess_tx = replay.guess_tx; }
+        crate::stream::protocol_flush(flow, direction, selected, counts, output, self.queue.as_deref_mut())?;
+        self.protocol_flush(flow, direction, selected.rules, replay.guess_tx, counts, output)?;
+        if flow.bypassed && flow.tls.is_some() {
+            crate::tls::inspect_pending(flow, direction, selected, counts, output, self.hosts, None)?;
+        }
+        if !flow.passive_drop && flow.action.is_none() &&
+                replay.tags.borrow_mut().flush(flow, direction) {
+            output.tagged_flush(flow, direction)?;
+        }
         Ok(())
     }
 
@@ -663,8 +674,14 @@ impl<'a> Inspection<'a> {
         flow.prepare_flush_guess(usize::from(direction));
         let packet = flow.endpoint_packet(direction);
         for rule in rules.iter().filter(|r| r.protocol_flush()) {
-            if rule.matches(&packet, Some((flow, direction)), None) &&
-                    self.host_match(rule, flow, direction) && rule.application_alert(flow, direction, counts) {
+            if !rule.matches(&packet, Some((flow, direction)), None) ||
+                    !self.host_match(rule, flow, direction) { continue }
+            if let Some(queue) = self.queue.as_deref_mut().filter(|_| flow.detection.http_upgrade()) {
+                if rule.apply_packet_alert(flow, direction, counts) {
+                    flow.alerted = true;
+                    queue.raw(rule.rank, counts, None);
+                }
+            } else if rule.application_alert(flow, direction, counts) {
                 if guess_tx { flow.record_packet_guess(); }
                 output.raw(flow, rule, direction, None, None)?;
             }
@@ -1008,12 +1025,26 @@ impl AlertQueue {
         Ok(())
     }
 
-    pub(crate) fn emit_upgrade(&mut self, flow: &mut Flow, state: &crate::http::State,
+    pub(crate) fn emit_upgrade(&mut self, flow: &mut Flow, reverse: bool,
             trigger: Option<crate::stream::Trigger<'_>>, rules: &[Rule], counts: &mut Stats,
             output: &mut impl Sink) -> io::Result<()> {
         let rendered = flow.app_alerts.rendered.take();
         let order = self.merge_rendered(rendered.as_deref(), rules, counts, None);
-        self.emit_http(flow, state, trigger, None, rules, output)?;
+        // Packet and stream matches share the transaction log limit.
+        // Assign slots after sorting and applying packet-alert-max.
+        self.include_silent();
+        for item in &self.items {
+            match &item.source {
+                AlertSource::Raw(context) => {
+                    if self.guess_tx { flow.record_packet_guess(); }
+                    output.raw(flow, &rules[item.rank], reverse, None, context.as_deref())?;
+                }
+                AlertSource::SilentRaw if self.guess_tx => flow.record_packet_guess(),
+                _ => {}
+            }
+        }
+        self.items.retain(|item| matches!(item.source, AlertSource::Http(..)));
+        self.emit_http(flow, flow.http.as_ref().unwrap(), trigger, None, rules, output)?;
         if let Some(order) = order { output.order_alerts(&order)?; }
         Ok(())
     }
@@ -1430,6 +1461,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
     let mut timeout_packets = [false; 2];
     let mut smtp_reply_trace = None;
     let mut connect_reply_trace = None;
+    let mut upgrade_reply_trace = None;
     let mut tls_reply_trace = None;
     let mut ssh_reply_trace = false;
     let was_alerted = flow.alerted;
@@ -1554,6 +1586,12 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                 if dir == 1 && flow.http.as_ref().is_some_and(|s| s.pending_connect() || s.framing() ||
                         flow.action == Some(Action::Pass) || flow.passive_drop) {
                     connect_reply_trace = Some(after_first);
+                    continue
+                }
+                // HTTP/2 and WebSocket finish their request loggers
+                // before delivering a pending response frame.
+                if dir == 1 && (flow.http2.is_some() || flow.websocket.is_some()) {
+                    upgrade_reply_trace = Some(after_first);
                     continue
                 }
                 // SMTP frame inspection closes the request group
@@ -1692,12 +1730,13 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             flow.raw = Some(raw);
             crate::stream::segments::prune(&mut flow, 0, replay);
             flow.raw = None;
-        } else if ordered_http || split_http || smtp_reply_trace.is_some() || connect_reply_trace.is_some() || tls_reply_trace.is_some() ||
+        } else if ordered_http || split_http || upgrade_reply_trace.is_some() ||
+                smtp_reply_trace.is_some() || connect_reply_trace.is_some() || tls_reply_trace.is_some() ||
                 flow.streams.iter().enumerate().any(|(dir, s)|
                 s.as_ref().is_some_and(|s| s.inline_source(Some(&raw), dir).is_some())) {
             // An incomplete application record still refers to the raw
-            // buffer during the protocol-specific EOF delivery. A pending
-            // SMTP reply trace also needs its inspection cursor.
+            // buffer during the protocol-specific EOF delivery. Pending
+            // reply traces also need their inspection cursors.
             flow.raw = Some(raw);
         }
     }
@@ -1741,6 +1780,9 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
     }
     crate::websocket::finish(&mut flow, rules, counts, output)?;
     crate::http2::finish(&mut flow, selected, counts, output, &replay.ranges)?;
+    if let Some(after_first) = upgrade_reply_trace {
+        trace_timeout(&mut flow, 1, after_first, output)?;
+    }
     if !http_finished { crate::http::finish(&mut flow, selected, counts, output, hosts, replay, &mut captures)?; }
     // A final unacknowledged request can reach the parser for the
     // first time on a timeout packet. Record the same exception policy.
@@ -4204,8 +4246,12 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         // may identify the parser that will need these bytes.
                         flow.accept_probe(&replay, dir, &packet);
                     }
-                    crate::stream::message_boundary(flow, delivery_dir, before_delivery);
                     let changed = !upgrading && flow.protocol_change();
+                    // The HTTP upgrade consumed response headers, not
+                    // a WebSocket message. Its raw flush already ran.
+                    if !(changed && flow.websocket.is_some()) {
+                        crate::stream::message_boundary(flow, delivery_dir, before_delivery);
+                    }
                     if changed || flow.session.change_at.is_some() {
                         let visible = std::array::from_fn(|i|
                             flow.progress[i].detection_bytes(&flow.progress[1 - i], inline));
@@ -4230,7 +4276,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     let flushing = flow.session.change_at.is_some() && (flow.tcp_state != "closed" || flow.connect_at_depth(inline)) ||
                             (!flushed && flow.inspection_finished());
                     let http_switch = flushing && flow.changing_from_http();
-                    if http_switch {
+                    let upgrade = http_switch && (flow.websocket.is_some() || flow.http2.is_some());
+                    if http_switch && !(upgrade && changed) {
                         // The frame logger delays wire inspection, but the
                         // upgrade pair already sees this packet's ACK.
                         if after_frames.is_some() {
@@ -4256,9 +4303,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         // TLS bypass emitted both flushes before draining
                         // its pending packet and transaction loggers.
                         if !tls_bypass {
-                            // With HTTP frames the first CONNECT pair
-                            // has already logged its two stream traces.
-                            if http_switch && changed && flow.session.trace_log.as_ref()
+                            // HTTP upgrades trace each synthetic packet
+                            // during inspection. CONNECT does so on its
+                            // first pair when frames are enabled.
+                            if upgrade || http_switch && changed && flow.session.trace_log.as_ref()
                                     .is_some_and(|trace| trace[0].change_traced) {
                                 account_flush(flow, *reverse ^ inline, time, &mut counts, output)?;
                             } else {
@@ -4273,8 +4321,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 fw.change_packet(flow, input, true, [], &mut counts, output)?;
                                 fw.change_packet(flow, input, false, [], &mut counts, output)?;
                             }
-                            Inspection::finish(&mut control.hosts).flush_pair(flow, *reverse ^ inline,
-                                selected, &replay, &mut counts, output)?;
+                            if !(changed && upgrade) {
+                                Inspection::finish(&mut control.hosts).flush_pair(flow, *reverse ^ inline,
+                                    selected, &replay, &mut counts, output)?;
+                            }
                             if http_switch {
                                 // Both synthetic packets have finished logging
                                 // before the triggering wire packet is logged.

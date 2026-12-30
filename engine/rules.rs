@@ -3300,6 +3300,13 @@ impl Rule {
     /// Apply a transaction or frame match, including silent decisions.
     /// Return true if the output sink should receive an alert.
     pub fn application_alert(&self, flow: &mut crate::flow::Flow, reverse: bool, counts: &mut crate::driver::Stats) -> bool {
+        self.apply_packet_alert(flow, reverse, counts) && flow.record_alert(self.rank, reverse, counts)
+    }
+
+    // An upgrade can queue the packet match alongside stream and
+    // transaction rules. The queue accounts for visible matches.
+    pub(crate) fn apply_packet_alert(&self, flow: &mut crate::flow::Flow, reverse: bool,
+                                     counts: &mut crate::driver::Stats) -> bool {
         let decision = self.application_decision(flow, reverse, counts);
         if decision == crate::threshold::Decision::Skip { return false }
         self.vars.apply(&mut flow.vars);
@@ -3318,18 +3325,22 @@ impl Rule {
         } else if (counts.ips && action == Action::Drop) || action == Action::Pass {
             flow.action = Some(action);
         }
-        self.report_application_alert(flow, reverse, counts, decision)
+        self.visible_packet_alert(flow, counts, decision)
     }
 
     pub(crate) fn report_application_alert(&self, flow: &mut crate::flow::Flow, reverse: bool,
                                            counts: &mut crate::driver::Stats, decision: crate::threshold::Decision) -> bool {
+        self.visible_packet_alert(flow, counts, decision) && flow.record_alert(self.rank, reverse, counts)
+    }
+
+    fn visible_packet_alert(&self, flow: &mut crate::flow::Flow, counts: &mut crate::driver::Stats,
+                            decision: crate::threshold::Decision) -> bool {
         if self.noalert || decision == crate::threshold::Decision::Silent { return false }
-        let action = decision.action(self.action);
-        if action == Action::Pass && !self.explicit_alert {
+        if decision.action(self.action) == Action::Pass && !self.explicit_alert {
             flow.app_alerts.silent_pass(self.rank, counts);
             return false
         }
-        flow.record_alert(self.rank, reverse, counts)
+        true
     }
 
     pub fn smb_frame(&self) -> Option<&'static str> {

@@ -250,6 +250,17 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · Order the HTTP upgrade packets and track DoH2 loggers
+
+- Keep packet, stream, frame and transaction loggers together during
+  h2c and WebSocket upgrades. Retain each HTTP transaction through the
+  corresponding packet and apply metadata limits in rule order.
+- Account for the DoH2 transaction logger independently of HTTP/2.
+  Record a skipped peer probe when a request forces the switch.
+- All 8,065 fixed cases passed, including 440 new cases. Compared to
+  8d98a61ecf there were 411 gains and no losses. HTTP rule selection
+  after the protocol change is a separate follow-up.
+
 ### 2026-12-30 · Clean installation and stock SV at 8d98a61ecf
 
 - The clean archive passed bare Cargo, package, plugin, embedding and

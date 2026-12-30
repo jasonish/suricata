@@ -2604,7 +2604,10 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
         // the parser hands off its retained data to the tunnel.
         let trace_connect = connected && !final_connect && flow.tcp_state != "closed" &&
             state.frames.is_some() && !flow.protocol_change() && output.tcp_trace_enabled();
-        flow.with_protocol_flush(|flow| {
+        let inspect_upgrade = (upgraded.is_some() || websocket.is_some()) &&
+            flow.tcp_state != "closed" && !flow.protocol_change();
+        let trace_upgrade = inspect_upgrade && output.tcp_trace_enabled();
+        state = flow.with_protocol_flush(|flow| -> io::Result<_> {
             let next = if websocket.is_some() { App::Websocket }
                 else if upgraded.is_some() { App::Http2 } else { App::Unknown };
             if state.frames.is_some() && next != App::Unknown {
@@ -2620,7 +2623,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
                 // protocol on any stream alerts from that inspection.
                 let expected = flow.detection.replace_expected(next);
                 let flush = [false, true].into_iter().try_for_each(|dir|
-                    crate::stream::protocol_flush(flow, dir, rules, counts, output));
+                    crate::stream::protocol_flush(flow, dir, rules, counts, output, None));
                 flow.detection.replace_expected(expected);
                 flush?;
             }
@@ -2636,13 +2639,37 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
                 let mut alerts = std::array::from_fn(|_| AlertQueue::new(state.alert_limit));
                 state.inspect(flow, Delivery::Upgrade(trigger, &mut alerts),
                     rules, counts, output, None, hosts)?;
-                alerts[0].emit_upgrade(flow, &state, None, rules.rules, counts, output)?;
-                output.complete_packet()?;
-                if state.frames.is_some() { flow.app_alerts.rank_flush(); }
-                let expected = flow.detection.replace_expected(next);
-                state.deliver_frames(flow, 1, None, rules, counts, output)?;
-                flow.detection.replace_expected(expected);
-                alerts[1].emit_upgrade(flow, &state, trigger, rules.rules, counts, output)?;
+                // Both detect/log packets use the ACK from the wire
+                // packet, including when frame logging delays normal
+                // stream inspection. Drain each logger group once.
+                if inspect_upgrade {
+                    if let Some(raw) = flow.raw.as_mut() { raw.acknowledge(usize::from(reverse), packet); }
+                }
+                for (dir, alerts) in alerts.iter_mut().enumerate() {
+                    let reply = dir == 1;
+                    let expected = flow.detection.replace_expected(next);
+                    if reply {
+                        if state.frames.is_some() { flow.app_alerts.rank_flush(); }
+                        state.deliver_frames(flow, dir, None, rules, counts, output)?;
+                    }
+                    if trace_upgrade {
+                        crate::driver::trace_change(flow, reply, reply, flow.packet_time, output)?;
+                    }
+                    if inspect_upgrade && !state.passive_drop &&
+                            (!reply || !flow.passive_drop && flow.action.is_none()) {
+                        flow.trigger_raw(dir);
+                        if replay.guess_tx { state.prepare_upgrade_guess(dir); }
+                        crate::driver::Inspection::packet(hosts, alerts, rules.rules)
+                            .flush_inspection(flow, reply, rules, replay, counts, output)?;
+                    }
+                    flow.http = Some(state);
+                    alerts.emit_upgrade(flow, reply, if reply { trigger } else { None },
+                        rules.rules, counts, output)?;
+                    state = flow.http.take().unwrap();
+                    flow.detection.replace_expected(expected);
+                    if !reply { output.complete_packet()?; }
+                }
+                if inspect_upgrade { flow.finish_flush_guess(); }
             } else {
                 state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
             }
@@ -2659,7 +2686,8 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
                 }
                 for s in flow.streams.iter_mut().flatten() { s.take_frame(); }
             }
-            output.complete_packet()
+            output.complete_packet()?;
+            Ok(state)
         })?;
         if let Some((fw, _, _)) = firewall {
             state.bodies = inspection;
@@ -2686,7 +2714,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             raw.http_history = [state.raw_depth(0), state.raw_depth(1)];
         }
         if output.tcp_trace_enabled() {
-            crate::stream::trace::upgrade_http(flow, replay.inline, trace_connect);
+            crate::stream::trace::upgrade_http(flow, replay.inline, trace_connect || trace_upgrade);
         }
         if websocket.is_some() || upgraded.is_some() {
             let protocol = if websocket.is_some() { "websocket" } else { "http2" };

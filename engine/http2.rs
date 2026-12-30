@@ -1036,6 +1036,10 @@ impl State {
         offset
     }
 
+    pub(crate) fn forced_probe(&self, dir: usize) -> bool {
+        self.doh2 && (!self.seen[dir] || self.skipped_probe(dir))
+    }
+
     pub(crate) fn skipped_probe(&self, dir: usize) -> bool {
         self.decoders[dir].skipped_probe
     }
@@ -1586,20 +1590,25 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
                 stream.feed_record(flow.raw.as_deref(), inspect, ack,
                     |data| state.parse(inspect, data, base, counts));
                 delivered = stream.consumed > base;
-                if std::mem::take(&mut state.decoders[inspect].raw_ready) && !replay.inline {
+                if std::mem::take(&mut state.decoders[inspect].raw_ready) && (!replay.inline ||
+                        flow.raw.as_ref().is_none_or(|raw| !raw.raw_group(inspect))) {
                     flow.trigger_raw(inspect);
                 }
             }
         }
     }
-    // A passive ACK can switch to DoH2 with a connection transaction
-    // already logged as HTTP/2 but still awaiting request inspection.
-    // The two protocols do not have the same file and transaction
-    // logger sets. Keep that outstanding transaction through EOF.
-    if protocol == "http2" && state.doh2 && !state.inline && state.tx_logging &&
-            state.file_logging && state.inspect_direction[0] {
-        state.protocol_log_pending = state.transactions.values().any(|tx|
-            tx.stream == 0 && tx.origin == 0 && tx.logged && !tx.inspected[0]);
+    // A passive ACK can force DoH2 while a SETTINGS transaction
+    // still awaits request inspection. A newly registered DoH2
+    // logger can see that transaction on the switching packet. If
+    // the logger disappeared, the file logger can no longer advance
+    // past the old transaction mask.
+    if protocol == "http2" && state.doh2 && !state.inline && state.inspect_direction[0] {
+        let doh2 = output.transaction_logs().doh2;
+        for tx in state.transactions.values_mut().filter(|tx|
+                tx.stream == 0 && tx.origin == 0 && tx.logged && !tx.inspected[0]) {
+            if doh2 && !state.tx_logging { tx.logged = false; }
+            state.protocol_log_pending = state.file_logging && state.tx_logging && !doh2;
+        }
     }
     // A preface consumed by the HTTP/1 handoff selects HTTP/2 on
     // the next packet. Until then the old protocol owns the flush.
@@ -1686,7 +1695,7 @@ pub(crate) fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, 
             // before the last unacknowledged server bytes are parsed.
             if !rules.rules.is_empty() || state.frames.log || dir == 0 && state.file_logging {
                 state.inspect(flow, None, Some(dir), rules, counts, output)?;
-                output.complete_packet()?;
+                if dir == 0 { output.complete_packet()?; }
             }
         }
         // A one-sided flow is accounted when the undecided peer reaches EOF.
