@@ -100,6 +100,42 @@ def cases():
     yield "repeated", 465, BUFFERS, COMBINATIONS[3:]
     yield "payload", 279, BUFFERS, COMBINATIONS[:3]
     yield "values", 1488, BUFFERS, VALUES
+    files = [(p, f) for p in ("ftp-data", "smtp", "smb", "nfs", "http", "http1", "http2", "tcp")
+             for f in ("file.name", "file.data", "file.magic")]
+    yield "files", 158, files, (
+        '{k}; content:"abc";',
+        '{k}; content:"ABC"; nocase;',
+        '{k}; content:!"xyz";',
+        '{k}; pcre:"/abc/i";',
+        '{k}; content:"test"; startswith;',
+        'flow:to_server; {k}; content:"req";',
+        'flow:to_client; {k}; content:"resp";',
+    )
+    yield "fileviews", 184, files, (
+        '{k}; to_lowercase; content:"name";',
+        '{k}; bsize:>2;',
+        '{k}; bsize:>2; content:"one";',
+        '{k}; content:"abc"; content:"def"; endswith;',
+        '{k}; content:"abc"; {k}; content:"def";',
+        '{k}; content:"abc"; {k}; to_lowercase; content:"hello";',
+        '{k}; content:"open"; fast_pattern;',
+        '{k}; content:"open"; fast_pattern:1,2;',
+    )
+    yield "filepairs", 134, files, (
+        '{k}; content:"abc"; file.name; content:"aaa";',
+        '{k}; content:"abc"; file.data; content:"aaa";',
+        '{k}; content:"abc"; file.magic; content:"aaa";',
+        '{k}; content:"abc"; file.name; content:"aaaaa";',
+        '{k}; content:"abc"; file.data; content:"aaaaa";',
+        '{k}; content:"abc"; file.magic; content:"aaaaa";',
+    )
+    yield "filewire", 115, files, (
+        'content:"raw"; {k}; content:"value";',
+        'content:"wire"; {k}; content:"xx";',
+        'content:"word"; {k}; bsize:>0;',
+        '{k}; content:"open"; filestore;',
+        '{k}; content:"open"; flowbits:set,seen;',
+    )
 
 
 def generate(binary, path, out):
@@ -129,7 +165,7 @@ def check(reference, native):
                 for binary, side in ((reference, "c"), (native, "rust"))]
         expected = {"rules.json", "patterns.json", "rules_analysis.txt", "rules_fast_pattern.txt",
                     "rule_group.json"}
-        if label == "patterns":
+        if label in ("patterns", "filewire"):
             expected.add("flowbits.json")
         assert a.keys() == b.keys() == expected, (label, a.keys(), b.keys())
         for name in sorted(a):

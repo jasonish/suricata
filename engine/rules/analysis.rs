@@ -31,10 +31,17 @@ fn enabled(config: &Config, key: &str) -> bool {
     crate::config::flag(config, key, false)
 }
 
+fn generic_files(rule: &Rule) -> bool {
+    rule.header.plain_tcp && rule.header.http && rule.conditions.iter().any(|c|
+        matches!(c, Condition::Content(content) if content.file_buffer().is_some())) &&
+        !rule.conditions.iter().any(|c| matches!(c, Condition::Content(content)
+            if matches!(content.buffer, Buffer::Http(_)) && content.file_buffer().is_none()))
+}
+
 pub(super) fn protocol(rule: &Rule) -> &'static str {
     if let Some(app) = rule.packet_protocol() { return app.name() }
     let h = &rule.header;
-    if rule.generic_magic() || rule.generic_data() { return "unknown" }
+    if generic_files(rule) { return "unknown" }
     if h.template.as_deref() == Some("template") { return "template" }
     if h.doh2 { return "doh2" }
     if h.http_version == Some(2) { return "http2" }
@@ -236,7 +243,8 @@ pub(super) fn describe(field: crate::http::Buffer) -> (&'static str, usize) {
         Uri => ("http_uri", 1),
         RawUri => ("http_raw_uri", 1),
         RequestBody => ("http_client_body", 3),
-        ResponseBody => ("file_data", 3),
+        ResponseBody | Upload => ("file_data", 3),
+        Filename => ("file.name", 3),
         _ => ("http_header", 2),
     }
 }
@@ -392,6 +400,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     let payload = inspects_payload(rule);
     let dsize = rule.conditions.iter().find_map(|c| match c { Condition::Size(n) => Some(n), _ => None });
     let http = rule.conditions.iter().find_map(|c| match c {
+        Condition::Content(c) if c.file_buffer().is_some() => None,
         Condition::Content(Content { buffer: Buffer::Http(field), .. }) |
         Condition::Entropy(Buffer::Http(field), _) |
         Condition::Dataset(Buffer::Http(field), _) |
@@ -412,16 +421,18 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         Condition::Dataset(b, _) | Condition::Entropy(b, _) => b.transaction_progress().is_some(),
         _ => false,
     });
-    let inspect_side = |reverse| if tls_tx || dns_tx || application {
+    let file = rule.conditions.iter().any(|c| matches!(c, Condition::Content(content)
+        if content.file_buffer().is_some()));
+    let inspect_side = |reverse| if tls_tx || dns_tx || application || file {
         rule.group_direction(reverse)
     } else { direction(rule, reverse) };
     let packet_event = rule.conditions.iter().any(|c| matches!(c, Condition::DetectionEvent(_)));
-    let smb_file = rule.header.smb && rule.conditions.iter().any(|c| matches!(c,
-        Condition::Content(Content { buffer: Buffer::Smb("data"), .. })));
-    let generic_data = rule.generic_data();
+    let file_data = rule.conditions.iter().any(|c| matches!(c,
+        Condition::Content(content) if content.file_buffer() == Some("file_data")));
+    let shared_file = generic_files(rule);
     let template_tx = rule.header.template.is_some() && rule.conditions.iter().any(|c|
         matches!(c, Condition::Content(Content { buffer: Buffer::Template, .. })));
-    let transaction = application || smb_file || rule.tx_event_count > 0 || tls_tx || template_tx ||
+    let transaction = application || file || rule.tx_event_count > 0 || tls_tx || template_tx ||
         rule.magic_file.is_some() || dce_tx || http.is_some() || dns_tx || rule.ftp_bounce || rule.h2_global.is_some();
     let real_packet = needs_packet(rule);
     let tcp_flags = rule.conditions.iter().any(|c| matches!(c, Condition::Flags(..)));
@@ -429,7 +440,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     // datagram. Only TCP-capable rules also request stream inspection.
     let stateful = payload && !real_packet;
     let stream = stateful && rule.header.proto.is_none_or(|proto| proto == Protocol::Tcp);
-    let flush = stream && smb_file && selected.is_some_and(|c| matches!(c.buffer, Buffer::Smb("data")));
+    let flush = stream && file_data;
     let packet = real_packet || (stream && anchored(rule));
     let ip_only = !transaction && rule.vars.only_bit_sets() && (rule.ip_header_only() || ip_only(rule));
     let mut checks = Vec::new();
@@ -452,11 +463,12 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         flags.push("need_stream");
     }
     if selected.is_some_and(|c| c.negative) { flags.push("negated_mpm"); }
+    if rule.filestore { flags.push("filestore"); }
     if flush { flags.push("flush"); }
     if need_var { flags.push("need_flowvar"); }
     // Frame selectors choose a frame type. The signature itself can
     // still run on both packet directions unless flow restricts it.
-    let http_side = |reverse| generic_data || rule.header.paired || rule.http_frame() ||
+    let http_side = |reverse| shared_file || rule.header.paired || rule.http_frame() ||
         http.and_then(crate::http::Buffer::direction).is_none_or(|d| d == reverse);
     if inspect_side(false) && http_side(false) { flags.push("toserver"); }
     if inspect_side(true) && !rule.ftp_bounce && http_side(true) { flags.push("toclient"); }
@@ -497,7 +509,7 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     let scope = if dsize.is_some() { "packet" } else if transaction || dce_tx || rule.magic_file.is_some() { "flow" } else if stateful { "flow_if_stateful" } else if app || ip_only { "flow" } else { "packet" };
     let mut row = json!({
         "class":"threat detection", "raw":rule.source, "id":rule.sid, "gid":rule.gid, "rev":rule.rev,
-        "app_proto":if rule.header.http && rule.header.http_version.is_none() && !rule.generic_magic() && !generic_data { "http_any" } else { proto }, "requirements":requirements,
+        "app_proto":if rule.header.http && rule.header.http_version.is_none() && !shared_file { "http_any" } else { proto }, "requirements":requirements,
         "match_policy":{"actions":actions, "scope":scope},
         "type":if ip_only {
             if rule.header.complex_addresses() { "like_ip_only" } else { "ip_only" }
@@ -568,11 +580,12 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
             writes.push(json!({"name":"__flowvar__postmatch__"}));
         }
     }
+    if rule.filestore { writes.push(json!({"name":"__filestore__postmatch__"})); }
     declaration_order(rule, &mut writes, true);
     if !writes.is_empty() { row["lists"]["postmatch"] = json!({"matches":writes}); }
     let mut matches = Vec::new();
     let mut stub = Vec::new();
-    let mut magic = Vec::new();
+    let mut files = Vec::new();
     let mut payload_bounds = super::sequence::payload_bounds(&rule.conditions).into_iter();
     let mut stub_notes = Vec::new();
     let mut generic = Vec::new();
@@ -582,7 +595,6 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
     let mut queries = Vec::new();
     let mut template = Vec::new();
     let mut transactions = Vec::new();
-    let mut smb_data = Vec::new();
     let mut base64 = Vec::new();
     for condition in &rule.conditions {
         let first = match condition {
@@ -654,10 +666,9 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
             }
         } else if matches!(first.buffer, Buffer::Template) {
             inspection_list(&mut template, (), &first.transforms)
-        } else if matches!(first.buffer, Buffer::Smb("data")) {
-            &mut smb_data
-        } else if matches!(first.buffer, Buffer::FileMagic) {
-            &mut magic
+        } else if let Some(name) = first.file_buffer() {
+            let key = (name, first.record_instance, first.file_instance);
+            inspection_list(&mut files, key, &first.transforms)
         } else if matches!(first.buffer, Buffer::DceStub) {
             &mut stub
         } else if let Buffer::Tls(field) = first.buffer {
@@ -751,17 +762,23 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
             matches.push(json!({"name":"content","content":info}));
             if mpm && !rule.dns_frame {
                 info["buffer"] = Value::String(match c.buffer {
+                    _ if c.file_buffer().is_some() => buffers::name(rule, c.buffer),
                     field if field.transaction_progress().is_some() => buffers::name(rule, field),
                     Buffer::Dns(field) => dns_name(rule, field),
                     Buffer::Http(field) => describe(field).0.into(),
                     Buffer::Tls(field) => field.name().into(),
                     Buffer::Template => "template.buffer".into(),
-                    Buffer::Email("file.data") | Buffer::Smb("data") => "file_data".into(),
                     Buffer::DceStub => "dce_stub_data".into(),
-                    Buffer::FileMagic => "file.magic".into(),
                     _ => "payload".into(),
                 });
-                row["mpm"] = info;
+                // With repeated selectors the summary looks in the
+                // first instance. A later fast pattern has only a name
+                // here, but its complete entry stays in the engine.
+                let earlier = c.file_buffer().is_some() && rule.conditions.iter()
+                    .take_while(|test| !std::ptr::eq(*test, condition))
+                    .any(|test| matches!(test, Condition::Content(p)
+                        if p.file_buffer() == c.file_buffer() && p.transforms == c.transforms));
+                row["mpm"] = if earlier { json!({"buffer":info["buffer"]}) } else { info };
             }
         }
         for size in first.sizes.iter().rev() {
@@ -837,22 +854,6 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
                 }
                 continue
             }
-            if generic_data {
-                // The file buffer is registered for each file-capable
-                // parser. Only SMTP has a single inspection direction.
-                for (app, progress) in [("smtp", 1), ("http2", 2), ("http", 3),
-                        ("ftp-data", 0), ("ftp", 0), ("smb", 0), ("nfs", 0)] {
-                    for (reverse, label) in [(false, "toserver"), (true, "toclient")] {
-                        if !direction(rule, reverse) || (reverse && app == "smtp") { continue }
-                        let mut engine = json!({"name":"file_data", "direction":label, "is_mpm":mpm,
-                            "app_proto":app, "progress":progress, "matches":checks});
-                        if app == "http2" { engine["sub_state"] = json!("stream"); }
-                        if !ops.is_empty() { engine["transforms"] = json!(ops); }
-                        engines.push(engine);
-                    }
-                }
-                continue
-            }
             use crate::http::Buffer as H;
             let h2_progress = match field {
                 H::Line | H::ResponseLine | H::RequestBody | H::ResponseBody => 2,
@@ -911,43 +912,49 @@ fn describe_rule<'a>(rule: &'a Rule, mut contents: Option<&mut Vec<patterns::Ent
         }
         row["engines"] = Value::Array(engines);
     }
-    if !magic.is_empty() {
-        let mpm = selected.is_some_and(|c| matches!(c.buffer, Buffer::FileMagic));
+    if rule.filestore {
+        files.push((("files", 0, 0), &plain, vec![json!({"name":"filestore"})]));
+    }
+    if !files.is_empty() {
         let mut engines = Vec::new();
-        // Files are registered at each protocol's data inspection progress.
-        // FTP control and data channels use the same transfer expectation.
-        for (app, progress) in [("smtp", 1), ("http2", 2), ("http", 3), ("ftp-data", 0),
-                               ("ftp", 0), ("smb", 0), ("nfs", 0)] {
-            if !rule.generic_magic() && !match app {
-                "smtp" => rule.header.smtp, "smb" => rule.header.smb, "nfs" => rule.header.nfs,
-                "ftp" | "ftp-data" => rule.header.transfer,
-                "http" => rule.header.http && rule.header.http_version != Some(2),
-                _ => rule.header.http && rule.header.http_version != Some(1),
-            } { continue }
-            for (reverse, side) in [(false, "toserver"), (true, "toclient")] {
-                if !direction(rule, reverse) || (reverse && app == "smtp") { continue }
-                let mut engine = json!({"name":"file.magic","direction":side,"is_mpm":mpm,
-                    "app_proto":app,"progress":progress,"matches":magic});
-                if app == "http2" { engine["sub_state"] = json!("stream"); }
-                engines.push(engine);
+        for ((name, _, _), transforms, checks) in files {
+            let mpm = selected.is_some_and(|c| c.file_buffer() == Some(name) && &c.transforms == transforms);
+            // File buffers are shared across parsers. Register in the
+            // same order as the transaction inspector. Its fast patterns
+            // go to the head and the other checks follow parser progress.
+            for (app, progress) in [("nfs", 0), ("smb", 0), ("ftp", 0), ("ftp-data", 0),
+                                    ("http", 3), ("http2", 2), ("smtp", 1)] {
+                if !shared_file && !match app {
+                    "smtp" => rule.header.smtp,
+                    "smb" => rule.header.smb,
+                    "nfs" => rule.header.nfs,
+                    "ftp" => rule.header.ftp,
+                    "ftp-data" => rule.header.transfer,
+                    "http" => rule.header.http && rule.header.http_version != Some(2),
+                    _ => rule.header.http && rule.header.http_version != Some(1),
+                } { continue }
+                for (reverse, side) in [(true, "toclient"), (false, "toserver")] {
+                    if !inspect_side(reverse) || (reverse && app == "smtp") { continue }
+                    let mut engine = json!({"name":name,"direction":side,"is_mpm":mpm,
+                        "app_proto":app,"progress":progress,"matches":checks});
+                    if app == "http2" { engine["sub_state"] = json!("stream"); }
+                    let ops: Vec<_> = transforms.names().map(|n| json!({"name":n})).collect();
+                    if !ops.is_empty() { engine["transforms"] = Value::Array(ops); }
+                    let mut at = 0;
+                    if !mpm {
+                        at = usize::from(engines.first().is_some_and(|e: &Value| e["is_mpm"] == true));
+                        at += engines[at..].iter().take_while(|e| e["progress"].as_u64().unwrap() <= progress).count();
+                    }
+                    engines.insert(at, engine);
+                }
             }
         }
         if !stub_notes.is_empty() { row["notes"] = json!(stub_notes.repeat(engines.len())); }
-        row.as_object_mut().unwrap().entry("engines").or_insert_with(|| json!([]))
-            .as_array_mut().unwrap().extend(engines);
-    }
-    if !smb_data.is_empty() {
-        if flush {
+        if flush && selected.is_some_and(|c| c.file_buffer() == Some("file_data")) {
             row["notes"] = json!(["mpm in file_data combined with stream match leads to stream buffering"]);
         }
-        let mpm = selected.is_some_and(|c| matches!(c.buffer, Buffer::Smb("data")));
-        for (reverse, side) in [(false, "toserver"), (true, "toclient")] {
-            if direction(rule, reverse) {
-                row.as_object_mut().unwrap().entry("engines").or_insert_with(|| json!([]))
-                    .as_array_mut().unwrap().push(json!({"name":"file_data", "direction":side,
-                        "app_proto":"smb", "is_mpm":mpm, "progress":0, "matches":smb_data}));
-            }
-        }
+        row.as_object_mut().unwrap().entry("engines").or_insert_with(|| json!([]))
+            .as_array_mut().unwrap().extend(engines);
     }
     if rule.tx_event_count > 0 {
         let events = vec![json!({"name":"app-layer-event"}); rule.tx_event_count];

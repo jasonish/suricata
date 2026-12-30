@@ -205,6 +205,7 @@ pub(in crate::rules) fn name(rule: &Rule, buffer: Buffer) -> String {
         Buffer::Http(Http::Filename) | Buffer::NfsName | Buffer::Smb("filename") |
             Buffer::Ftp("name") | Buffer::Email("file.name") => "file.name",
         Buffer::Http(Http::Extension) | Buffer::Email("file.ext") | Buffer::Ftp("ext") => "file.name",
+        Buffer::Http(Http::Upload) => "file_data",
         Buffer::Http(field) => describe(field).0,
         Buffer::Nfs | Buffer::Smb("data") | Buffer::Email("file.data") | Buffer::Ftp("data") => "file_data",
         Buffer::FileMagic => "file.magic",

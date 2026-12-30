@@ -156,7 +156,7 @@ impl Buffer {
 
     fn multi_record(self) -> bool {
         use crate::ldap::Buffer as Ldap;
-        matches!(self, Self::Dns(_) | Self::Http(crate::http::Buffer::Filename) |
+        matches!(self, Self::Dns(_) | Self::Http(crate::http::Buffer::Filename) | Self::FileMagic |
             Self::Email("file.data" | "file.name" | "smtp.rcpt_to" | "received" | "url") | Self::Ftp("data" | "name") |
             Self::Smb("data" | "filename") | Self::Nfs | Self::NfsName |
             Self::Tls(crate::tls::Buffer::Certs | crate::tls::Buffer::AltName | crate::tls::Buffer::Alpn) |
@@ -183,7 +183,7 @@ impl Buffer {
             Self::Ssh(_) | Self::Tls(_) | Self::Ike(_) | Self::Krb(_) | Self::Websocket(_) |
             Self::Imap(_) | Self::Mqtt(_) | Self::Smb(_) | Self::Ftp(_) | Self::PgsqlQuery |
             Self::RfbName | Self::Datagram(_) | Self::Ldap(_) | Self::EnipName(_) |
-            Self::Dnp3 | Self::Quic(_) | Self::Nfs | Self::NfsName | Self::Template |
+            Self::Dnp3 | Self::Quic(_) | Self::Nfs | Self::NfsName | Self::FileMagic | Self::Template |
             Self::DceStub | Self::Header(_) | Self::IpHeader(_) | Self::SctpData)
     }
 }
@@ -252,6 +252,20 @@ fn last_literal(conditions: &mut [Condition]) -> Option<&mut Content> {
 }
 
 impl Content {
+    // HTTP response bodies share the data engine, but only an explicit
+    // file selector registers inspection in both directions.
+    fn file_buffer(&self) -> Option<&'static str> {
+        use crate::http::Buffer as Http;
+        Some(match self.buffer {
+            Buffer::Http(Http::Filename) | Buffer::Ftp("name") | Buffer::Email("file.name") |
+            Buffer::NfsName | Buffer::Smb("filename") => "file.name",
+            Buffer::Http(Http::Upload | Http::ResponseBody) if self.file_instance != 0 => "file_data",
+            Buffer::Ftp("data") | Buffer::Email("file.data") | Buffer::Nfs | Buffer::Smb("data") => "file_data",
+            Buffer::FileMagic => "file.magic",
+            _ => return None,
+        })
+    }
+
     fn parse(value: &str, buffer: Buffer) -> Result<Self> {
         let negative = value.starts_with('!');
         let bytes = content::parse(value)?;
@@ -1010,6 +1024,8 @@ impl Rule {
                 } else {
                     ensure!(!pending, "sticky buffer without content");
                     buffer = Buffer::FileMagic;
+                    transforms = Transforms::default();
+                    selected_at = position + 1;
                     side = direction;
                     pending = true;
                 }
@@ -2472,7 +2488,7 @@ impl Rule {
         }
         if rule.header.tls { content::certificate(&mut rule.conditions)?; }
         if rule.header.smtp {
-            if (smtp_request || rule.filestore) && flow_direction == Some(true) {
+            if (smtp_request || rule.filestore || rule.magic_file.is_some()) && flow_direction == Some(true) {
                 return Err(content::invalid("detect-parse", "contradictory directions"))
             }
             if rule.smtp_packet() && rule.has_app_test() {
@@ -2492,6 +2508,10 @@ impl Rule {
         }
         if rule.header.http && phase.is_none() && !request {
             direction::validate_http(&rule, flow_direction, flow_seen)?;
+            if rule.header.http_version == Some(2) && rule.conditions.iter().any(|c|
+                    matches!(c.buffer(), Some(Buffer::Http(crate::http::Buffer::Filename)))) {
+                return Err(content::invalid("detect-parse", "protocol HTTP2 doesn't support file name matching"))
+            }
         }
         if rule.header.transfer && rule.filestore {
             for condition in &mut rule.conditions {
@@ -2864,7 +2884,7 @@ impl Rule {
                 "replace requires raw packet inspection");
         }
         if rule.filestore && !rule.header.nfs && !rule.header.smb && !rule.header.transfer && !rule.header.smtp {
-            ensure!((rule.header.http || rule.conditions.is_empty()) && rule.header.http_version != Some(2) &&
+            ensure!((rule.header.http || rule.conditions.is_empty()) &&
                 rule.vars.empty() && rule.threshold.is_none() && rule.hosts.is_empty(),
                 "unsupported filestore condition");
             rule.header.http = true;
@@ -4011,7 +4031,7 @@ impl Rule {
         if self.filestore && self.conditions.is_empty() && self.header.plain_tcp {
             return self.header.flow_matches(flow, reverse);
         }
-        if !(self.header.transfer || self.generic_magic() || self.generic_file()) || !self.header.flow_matches(flow, reverse) ||
+        if !(self.header.transfer || self.generic_magic() || self.generic_file()) || !self.transaction_matches(flow, reverse) ||
             !self.matches_variables(flow) ||
             self.ftp_command.as_ref().is_some_and(|c| c != tx.command) { return false }
         self.conditions.iter().all(|c| match c {

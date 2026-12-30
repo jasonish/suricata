@@ -72,7 +72,7 @@ pub(super) fn pattern(rule: &Rule) -> Option<&Content> {
             !c.transforms.dynamic() && !c.transforms.decode.is_some_and(|d| d.legacy))
         .enumerate().max_by(|(i, a), (j, b)| {
             let rank = |c: &Content| (c.fast_pattern, !c.negative,
-                matches!(c.buffer, Buffer::Http(_) | Buffer::DceStub | Buffer::FileMagic),
+                matches!(c.buffer, Buffer::Http(_) | Buffer::DceStub) || c.file_buffer().is_some(),
                 c.buffer.transaction_progress().is_some() || matches!(c.buffer, Buffer::Tls(_) | Buffer::Dns(_)),
                 rule.header.paired && c.side == Some(false), c.bytes.len());
             rank(a).cmp(&rank(b))

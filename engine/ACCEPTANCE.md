@@ -9237,3 +9237,25 @@ distinct even when a protocol combines several events internally.
   an EVE destination since the empty prefix disables metadata for file
   sidecars. The earlier archive at a81b0f9226 reached the known SIP
   difference at record 16 in target/paired3914.log.
+
+### File selectors and rule reports · 2026-12-30
+
+- Extended check_analysis_buffers.py by 624 signatures. The four extra
+  groups accepted 158, 184, 134 and 115 rules on each build. Check full
+  ordered rules, fast patterns, analysis text, pattern totals and grouping
+  reports, plus flowbits where present. Only report creation times and
+  the existing group representation are normalized. The first v3921
+  file-pair comparison still reversed two pattern entries. v3922 visits
+  repeated fast-pattern lists in engine registration order.
+- target/ab3922-*.log also covers 1,517 other JSON reports, 109 pattern
+  lists, 1,339 event and variable descriptions and 71 group reports.
+  The file metadata, dispatch and selection checks passed 353, 24 and
+  268 comparisons respectively. See target/ft3922-*.log.
+- All 5,332 tests and all-target Clippy with warnings denied passed.
+  The optimized executable retained all 1,503 fixed outcomes against
+  v3920, passed the CLI and inventory checks and passed all 868 SV
+  tests selected from the ten file and HTTP groups. See
+  target/rgstage3922.log and target/sv3922-*.log.
+- This checkpoint covers rule setup. Exploratory file replays under
+  target/fb3921.dir still show differences in alerts and metadata.
+  Discard the earlier fb3915 trial that enabled two file loggers.

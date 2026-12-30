@@ -14,7 +14,7 @@ deployments. Keep the independent ICMP baseline and paired SV checks.
 See the [compatibility report](engine/COMPATIBILITY.md) for release
 evidence, reproduction commands, performance and rollback.
 
-| Item | Last checked 2026-12-29 |
+| Item | Last checked 2026-12-30 |
 | --- | --- |
 | Worktree | `~/oisf/dev/suricata/rust-rewrite` on `rust-rewrite/v1` |
 | Base and reference source | `1699232e2e` |
@@ -249,6 +249,16 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-30 · File selectors and rule reports
+
+- v3922 compares file selectors across eight header protocols, including
+  transforms, repeated selectors, mixed packet and transaction tests,
+  filestore and flowbits. All 7,765 accepted rules out of 8,007 attempts
+  matched across ten report sets. All 1,503 fixed comparisons passed.
+- Further replay exposed separate issues in file timing, empty filenames,
+  metadata and generic TCP inspection, including HTTP/2 uploads.
+  Keep these separate from signature acceptance.
 
 ### 2026-12-29 · Frame metadata across transaction inspection
 

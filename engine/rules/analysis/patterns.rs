@@ -119,7 +119,19 @@ fn copies(row: &Value, name: &str, c: &Content) -> usize {
 impl Patterns {
     pub(super) fn new(views: Views) -> Self { Self { views, lists: BTreeMap::new() } }
 
-    pub(super) fn add(&mut self, rule: &Rule, row: &Value, entries: Vec<Entry<'_>>) {
+    pub(super) fn add(&mut self, rule: &Rule, row: &Value, mut entries: Vec<Entry<'_>>) {
+        // Fast-pattern file engines are prepended on registration. When
+        // a rule requests several instances of the same list, the last
+        // one contributes patterns first. Keep order within each instance.
+        if let Some(fast) = entries.iter().find(|e| e.mpm && e.content.file_buffer().is_some())
+                .map(|e| e.content) {
+            entries.sort_by_key(|e| {
+                let c = e.content;
+                std::cmp::Reverse(if c.file_buffer() == fast.file_buffer() && c.transforms == fast.transforms {
+                    (c.record_instance, c.file_instance)
+                } else { (0, 0) })
+            });
+        }
         for Entry { content, mpm, key } in entries {
             let list = self.views.id(rule, content.buffer, &content.transforms);
             let count = copies(row, &list.1, content);

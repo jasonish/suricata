@@ -40,9 +40,9 @@ fn transaction_field(condition: &Condition) -> bool {
 impl Rule {
     pub(super) fn prepare_payload(&mut self, analysis: bool) -> Vec<usize> {
         let mut positions = Vec::new();
-        if self.frame_rule || self.header.transfer || self.tls_frame.is_some() ||
+        if self.frame_rule || self.tls_frame.is_some() ||
                 !self.conditions.iter().any(payload) { return positions }
-        let split = self.header.http_version == Some(2) ||
+        let split = self.header.transfer || self.header.http_version == Some(2) ||
             self.conditions.iter().any(transaction_field);
         self.payload.shared_http = self.header.http && self.header.http_version != Some(2) &&
             self.conditions.iter().any(|c| matches!(c,
