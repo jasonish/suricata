@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 3,102 cases in
+then replays the 3,369 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -477,6 +477,12 @@ download. Use default, small and large chunks. Include seven response
 body limit and minimum combinations with raw, file, URI and frame
 rules. Match alert placement, EVE frame bytes and missing-data markers,
 repeated frame alerts, shutdown work and TCP descriptor counts.
+The 267 sparse HTTP cases retain the original records of thirteen
+TCP connections from http-sticky-location. Check gaps preceding a
+request, out-of-order blocks, late ACKs, resets and the order of
+alerts at shutdown. Vary raw and frame rules, direction, chunk size
+and capture mode. Fifteen cases omit different subsets of four close
+packets without changing the headers or bytes of retained packets.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

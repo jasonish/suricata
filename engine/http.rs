@@ -842,6 +842,13 @@ impl State {
         else { u64::from(flow.gap_count[1].max(1)) }
     }
 
+    // A response may already be complete while a hole at the
+    // beginning of its request has kept the client probe open.
+    pub(crate) fn request_gap_eof(&self, flow: &Flow) -> bool {
+        flow.gap[0] && !flow.detection.side_complete(0) &&
+            !self.response_prefix.is_empty() && self.logged < self.parser.count()
+    }
+
     pub(crate) fn pending_unmatched_request(&self) -> bool {
         self.inline && self.final_inspection.pending(0) && self.logged.checked_sub(1)
             .and_then(|id| self.parser.get(id)).is_some_and(|tx| tx.method().is_none() &&
@@ -1220,6 +1227,7 @@ impl State {
                     flow.gap_count[0] += 1;
                     self.delivered_request_gap = flow.gap_count[0];
                     self.parsed = Some(dir);
+                    stream.skip_initial_gap(start);
                     self.parser.gap(false, start as usize);
                 }
             }
@@ -2696,6 +2704,18 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
     Ok(())
 }
 
+// A rejected ACK can release frame work from the previous parser
+// update without feeding the rejected segment to the parser.
+pub(crate) fn pending_frames(flow: &mut Flow, dir: usize, trigger: crate::stream::Trigger,
+        rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+    let Some(mut state) = flow.http.take() else { return Ok(()) };
+    if state.frames.as_ref().is_some_and(|batch| batch.sides[dir].updated) {
+        state.deliver_frames(flow, dir, Some(trigger), rules, counts, output)?;
+    }
+    flow.http = Some(state);
+    Ok(())
+}
+
 // An accepted reset can close the sender's stream without a delivery
 // to HTP. In passive mode a reset from the other side of an already
 // closed session releases pending message frames on the wire packet.
@@ -2783,6 +2803,10 @@ pub fn drain(flow: &mut Flow, captures: bool) {
             }
         }
         state.finish_delivered_request();
+        if !state.closed && state.request_gap_eof(flow) {
+            state.parser.finish_request();
+            state.defer_response = true;
+        }
         if !state.closed && state.response_prefix.is_empty() && state.parser.count() > 0 {
             // A passive request line can end at EOF. Its anomalies
             // belong to the request packet, before the response EOF

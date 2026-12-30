@@ -9548,3 +9548,28 @@ target/rg23check3960.log and target/sv3960-*.log.
   still show differences on http-sticky-location and http-sticky-server.
   Retain those for follow-up, including the issue of raw alert
   placement on a late ACK and repeated request frames after gaps.
+
+### HTTP frames following missing requests · 2026-12-30
+
+- The v3989 root tests passed 5,337 cases including 4,542 engine
+  tests and a new HTP gap test. Clippy with warnings denied, CLI and
+  inventory passed. The HTTP SV selection passed 775 with no skips.
+  The direct v3988 replay passed 2,488 HTTP frame and depth checks,
+  201 segment pool and 2,550 application window checks, 260 paired
+  application log checks and 2,112 shutdown comparisons.
+- C 1699232e2e produced the same 267 new reference results three times
+  with SV 4419875ec. No prior snapshot changed. Across all 3,369 cases
+  v3989 matched all 3,231 that v3977 matched and repaired 138. See
+  target/rg23check3989.log and check_http_shutdown.py. The existing whole-body gap cases caught six premature deliveries
+  during development. The final implementation waits for a pending
+  inspection on the correct side.
+- On the complete http-sticky-location and http-sticky-server inputs,
+  all six inline profiles and both passive message-only profiles agreed
+  at v3988. Both passive profiles using raw TCP content on each input
+  overcounted segment_from_pool by 423. The server input also differed
+  in the order of an alert and a gap anomaly at shutdown. All twelve
+  agreed on alert counts, packet placement and HTTP flow counts.
+  These complete captures are additional comparisons. They are not
+  part of the 267 isolated-connection cases. The HTTP raw group can
+  keep an earlier frame preview through final logging, subject to the
+  reassembly budget.

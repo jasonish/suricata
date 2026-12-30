@@ -31,6 +31,7 @@ pub struct Session(ConnectionParser, #[cfg(feature = "native-only")] Option<Capt
 struct Capture {
     offsets: [usize; 2],
     leading: [usize; 2],
+    skipped: [usize; 2],
     deferred: [Vec<(usize, Box<Frame>)>; 2],
     streams: [Frame; 2],
     inline: bool,
@@ -55,6 +56,8 @@ pub struct Frame {
     pub complete: bool,
     /// The beginning of this message was inside a gap in the previous body.
     pub missing_prefix: bool,
+    /// A gap before this message, after the previous completion callback.
+    pub skipped: usize,
     truncated: bool,
 }
 
@@ -268,7 +271,8 @@ impl Session {
             let frame = tx.frames[dir].get_or_insert_with(|| {
                 let leading = std::mem::take(&mut capture.leading[dir]);
                 Box::new(Frame { offset: capture.offsets[dir] + cursor, length: leading,
-                    missing_prefix: leading != 0, ..Frame::default() })
+                    missing_prefix: leading != 0, skipped: std::mem::take(&mut capture.skipped[dir]),
+                    ..Frame::default() })
             });
             frame.complete = boundary.is_some();
             frame.pending = if capture.inline { data.len() } else { 0 };
@@ -385,6 +389,10 @@ impl Session {
                 capture.leading[dir] += length - part;
             } else if capture.leading[dir] > 0 {
                 capture.leading[dir] += length;
+            } else {
+                // Completion measures the distance from the previous
+                // callback even if there was no frame open in the gap.
+                capture.skipped[dir] += length;
             }
             capture.offsets[dir] += length;
         }
@@ -1045,6 +1053,23 @@ mod event_tests {
         let mut parser = session();
         parser.feed(true, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         assert_eq!(parser.get(0).unwrap().raw_path(), Some(b"/libhtp::request_uri_not_seen".as_slice()));
+    }
+
+    #[test]
+    fn leading_gap_counts_once_and_does_not_prefix_request_bytes() {
+        let mut parser = Session::new("127.0.0.1:1234".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+        parser.enable_frames(false);
+        parser.feed(true, b"HTTP/1.1 204 No Content\r\n\r\n");
+        parser.gap(false, 37);
+        let request = b"GET /a HTTP/1.1\r\nHost: example.org\r\n\r\n";
+        parser.feed(false, request);
+        parser.feed(false, request);
+        let first = parser.get(1).unwrap().frame(false).unwrap();
+        let second = parser.get(2).unwrap().frame(false).unwrap();
+        assert_eq!((first.offset, first.skipped, first.length), (37, 37, request.len()));
+        assert_eq!(first.data, request);
+        assert!(first.gaps.is_empty());
+        assert_eq!((second.offset, second.skipped), (37 + request.len(), 0));
     }
 
     #[test]

@@ -1272,6 +1272,11 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
     // A parser first selected on the synthetic EOF packet contributes
     // transactions, but no protocol-detection counter on a wire packet.
     let reset_inspection = flow.reset_inspection();
+    // A passive raw group on the missing side supplies an EOF packet
+    // even after the peer reset. That probe still counts the flow.
+    let reset_probe = !replay.inline && flow.session.received_reset(0) &&
+        flow.raw.as_ref().is_some_and(|raw| (0..2).any(|dir|
+            flow.progress[dir].stored_end.is_none() && raw.awaiting_edge(&flow, dir)));
     let reset_before_parse = !replay.inline && flow.session.reset_before_parse &&
         (flow.session.received_reset(0) || flow.session.received_reset(1));
     let late_response = flow.session.asymmetric && flow.packets[0] == 0 &&
@@ -1500,7 +1505,12 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         if raw_guess && selected.packet_app(Application::Pgsql) && (raw.pending(0) || raw.pending(1)) {
             crate::pgsql::drain(&mut flow, counts);
         }
-        let first = raw.finish(&mut flow, selected, counts, output, raw_guess, collect.then_some(&mut captures))?;
+        // A frame matched on the synthetic packet is emitted
+        // before raw content alerts on the same side.
+        let ordered_http = !http_finished && flow.http.as_ref().is_some_and(|http|
+            http.request_gap_eof(&flow) || http.framing() && selected.http_frame_rules().next().is_some());
+        let first = raw.finish(&mut flow, selected, counts, output, raw_guess,
+            (collect || ordered_http).then_some(&mut captures))?;
         if flow.http.is_none() || http_finished || flow.bypassed || flow.action == Some(Action::Drop) {
             for dir in 0..2 {
                 captures.activate(&mut flow, dir);
@@ -1515,7 +1525,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             flow.raw = Some(raw);
             crate::stream::segments::prune(&mut flow, 0, replay);
             flow.raw = None;
-        } else if smtp_reply_trace.is_some() || connect_reply_trace.is_some() || tls_reply_trace.is_some() ||
+        } else if ordered_http || smtp_reply_trace.is_some() || connect_reply_trace.is_some() || tls_reply_trace.is_some() ||
                 flow.streams.iter().enumerate().any(|(dir, s)|
                 s.as_ref().is_some_and(|s| s.inline_source(Some(&raw), dir).is_some())) {
             // An incomplete application record still refers to the raw
@@ -1593,7 +1603,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         // A final inspection of an unmatched response can still
         // complete protocol detection on the absent request side.
         let reset_response = (flow.session.received_reset(0) || server_close) &&
-            !paired_probe && !http.pending_unmatched_request() &&
+            !paired_probe && !reset_probe && !http.pending_unmatched_request() &&
             (!flow.detection.side_complete(0) || reset_before_parse && !reset_inspection);
         let failed_change = flow.detection.failed_change.is_some() && flow.detection.failed();
         // Either side can identify HTTP first. A reassembly drop
@@ -3649,7 +3659,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::http::release_fast_open(flow, &packet);
                     }
                     let segment = crate::stream::Segment { packet: &packet, reverse: *reverse, wire,
-                        firewall, normalized: normalized.is_some() };
+                        firewall, normalized: normalized.is_some(),
+                        out_of_window: stream_events.contains(StreamEvents::EST_PACKET_OUT_OF_WINDOW) };
                     // HTTP frame loggers run before detection emits a raw
                     // alert on the same packet. Preserve the borrowed frame.
                     let final_ack = flow.state() == "closed" && packet.header[13] & 0x17 == 0x10;
@@ -4173,6 +4184,10 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                          stream_events.contains(StreamEvents::PKT_BAD_WINDOW_UPDATE));
                     let log_reset = packet.header[13] & 4 != 0 && flow.tcp_state == "closed";
                     if *reverse && !inline && (log_ack || log_reset) {
+                        if log_ack && !flow.skip_payload && flow.http.is_some() {
+                            crate::http::pending_frames(flow, 1, wire.trigger(packet.payload),
+                                selected, &mut counts, output)?;
+                        }
                         if let Some(state) = &mut flow.http { state.flush_responses(&mut alerts); }
                     }
                     if flow.smtp.is_some() && packet.header[13] & 4 != 0 {
@@ -4338,7 +4353,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // The bytes exposed on this delivery can identify the
                 // application for a raw signature on the same packet.
                 if !flow.skip_payload && packet.proto == Protocol::Tcp && checksum_ok && !stream_drop &&
-                        (crate::stream::late_ack(flow, &packet, usize::from(*reverse)) || valid_transport) {
+                        (crate::stream::late_ack(flow, &packet, usize::from(*reverse)) || valid_transport ||
+                            stream_events.contains(StreamEvents::EST_INVALID_ACK) &&
+                            crate::stream::pending_ack(flow, &packet, usize::from(*reverse))) {
                     let trigger = wire.trigger(app_packet.payload);
                     crate::stream::deliver(flow, *reverse, trigger, selected, &mut counts, output, &mut alerts)?;
                 }

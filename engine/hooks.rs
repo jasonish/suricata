@@ -17,6 +17,8 @@ impl Delivery {
 }
 
 impl Updates {
+    pub(crate) fn pending(&self, dir: usize) -> bool { self.pending[dir] }
+
     pub(crate) fn packet(&mut self, dir: usize, parsed: Option<usize>) -> Delivery {
         let queued = std::mem::take(&mut self.pending[dir]);
         if parsed == Some(1 - dir) {

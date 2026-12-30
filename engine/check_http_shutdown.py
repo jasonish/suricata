@@ -2,6 +2,7 @@
 from itertools import product
 import shlex
 import shutil
+import struct
 
 import yaml
 
@@ -128,3 +129,75 @@ def mixed_gaps(root, tests):
             if mode == "ips":
                 args.append("--simulate-ips")
             yield f"http-gap-history-{group}-{limit}-{minimum}-{mode}", args, *COUNTERS
+
+
+def sticky_connections(tests, wanted):
+    # Select both directions by the first packet in the SV capture.
+    # Keep each original record header, timestamp, checksum and payload.
+    from check_pcap_history import packets
+
+    source = tests / "http-sticky-location/http-sticky-location.pcap"
+    with source.open("rb") as handle:
+        header = handle.read(24)
+    assert header[:4] == b"\xd4\xc3\xb2\xa1" and struct.unpack_from("<I", header, 20)[0] == 1
+    selected = {}
+    records = {}
+    for number, (fields, data) in enumerate(packets(source), 1):
+        if len(data) < 54 or data[12:14] != b"\x08\x00" or data[23] != 6:
+            continue
+        tcp = 14 + (data[14] & 15) * 4
+        key = frozenset((data[26:30] + data[tcp:tcp + 2], data[30:34] + data[tcp + 2:tcp + 4]))
+        if number in wanted:
+            assert key not in selected
+            selected[key] = number
+            records[number] = []
+        if key in selected:
+            records[selected[key]].append(struct.pack("<4I", *fields) + data)
+    assert records.keys() == set(wanted)
+    return header, records
+
+
+def sparse_http(root, tests):
+    from check_frames import http_frame_rules
+
+    # Missing requests, stale FIN/ACKs, an out-of-order response and
+    # server resets. HTTP and raw inspection share the same TCP window.
+    streams = (1190, 195, 3363, 8282)
+    resets = (1214, 2677, 3226, 6925, 7021, 7168, 7559, 7618)
+    header, records = sticky_connections(tests, (*streams, *resets, 11475))
+    frames, stream = http_frame_rules()
+    raw = 'alert tcp any any -> any any (content:"HTTP"; sid:3;)\n'
+    all_rules = frames + stream + raw.replace("sid:3", "sid:4")
+    groups = {"raw": raw, "messages": frames, "both": frames + raw, "frames": frames + stream,
+              "all": all_rules, "empty": ""}
+    base = ["--no-random", "--init-errors-fatal", "-k", "none"]
+    (root / "test.yaml").write_text(CONFIG)
+    for first, packets in records.items():
+        (root / "test.pcap").write_bytes(header + b"".join(packets))
+        name = f"http-sparse-{first}"
+        for group, rules in groups.items():
+            (root / "test.rules").write_text(rules)
+            chunks = [0]
+            if first in streams and group in ("raw", "both", "all"):
+                chunks.extend((128, 2048, 8192))
+            for chunk, mode in product(chunks, ("ids", "ips")):
+                args = base.copy()
+                if chunk:
+                    for side in ("toserver", "toclient"):
+                        args.extend(["--set", f"stream.reassembly.{side}-chunk-size={chunk}"])
+                if mode == "ips":
+                    args.append("--simulate-ips")
+                yield f"{name}-{group}-{chunk or 'default'}-{mode}", args, *COUNTERS
+        if first in resets:
+            for direction in ("to_server", "to_client", "no_stream"):
+                (root / "test.rules").write_text(raw.replace("content:", f"flow:{direction}; content:"))
+                yield f"{name}-{direction}", base, *COUNTERS
+
+    # An out-of-window ACK can consume a notification for the next
+    # packet without advancing raw inspection. Omit each combination of
+    # the four close packets. The unmodified case is already above.
+    (root / "test.rules").write_text(frames)
+    for mask in range(1, 16):
+        kept = (p for i, p in enumerate(records[1190]) if not (53 <= i < 57 and mask & (1 << (i - 53))))
+        (root / "test.pcap").write_bytes(header + b"".join(kept))
+        yield f"http-sparse-1190-omit-{mask}", base, *COUNTERS

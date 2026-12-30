@@ -53,7 +53,8 @@ impl Capture {
     }
 
     pub(crate) fn resumes(&self) -> bool {
-        matches!(self.protocol, "nfs" | "dnp3" | "pop3" | "smb")
+        matches!(self.protocol, "nfs" | "dnp3" | "pop3" | "smb") ||
+            self.protocol == "http" && self.base != 0
     }
 
     pub(super) fn offer(&mut self, end: u64) {
@@ -199,6 +200,15 @@ impl Stream {
         self.capture = Some(Box::new(Capture { protocol, log, inspect, inline: replay.inline, updated: false, offered: 0,
             progress: 0, left: 0, preview_left: 0, preview_limit: u64::MAX, limit, budget: self.limit, base: self.consumed, length: 0,
             data: Vec::new(), prefix: None, contiguous: 0, gaps: Vec::new(), retained: Rc::clone(&self.budget) }));
+    }
+
+    // Detection can open the stream after the peer response, with
+    // no byte at the SYN sequence. Keep parser and TCP coordinates
+    // aligned without making a stream frame for the missing request.
+    pub(crate) fn skip_initial_gap(&mut self, start: u32) {
+        debug_assert_eq!(self.consumed, 0);
+        self.consumed = u64::from(start);
+        if let Some(capture) = &mut self.capture { capture.base = self.consumed; }
     }
 
     pub(crate) fn keep_frame_prefix(&mut self) {

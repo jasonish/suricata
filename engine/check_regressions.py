@@ -1637,6 +1637,7 @@ app-layer:
     import check_http_shutdown
     yield from check_http_shutdown.cases(root, tests)
     yield from check_http_shutdown.mixed_gaps(root, tests)
+    yield from check_http_shutdown.sparse_http(root, tests)
 
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.

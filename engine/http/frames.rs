@@ -32,6 +32,7 @@ pub(super) struct Side {
     left: u64,
     oldest: Option<u64>,
     gap_end: u64,
+    awaiting_gap: bool,
     reset_limit: Option<u64>,
 }
 
@@ -171,8 +172,9 @@ impl State {
     pub(super) fn retained_frame(&self, flow: &Flow, dir: usize) -> bool {
         let Some(batch) = &self.frames else { return false };
         let side = &batch.sides[dir];
-        !side.done && side.gap_end != 0 && flow.session.segments.as_ref().is_some_and(|s|
-            s.retained_length(dir) != 0 && s.left_edge(dir) < side.gap_end)
+        !side.done && (side.awaiting_gap || side.gap_end != 0 &&
+            flow.session.segments.as_ref().is_some_and(|s|
+                s.retained_length(dir) != 0 && s.left_edge(dir) < side.gap_end))
     }
 
     // The TCP reset advances sequence tracking without supplying any
@@ -243,7 +245,10 @@ impl State {
             history.frame_progress(dir, consumed, Some(side.base));
         }
         let last = flow.progress[1 - dir].last_ack();
-        if !std::mem::take(&mut side.updated) && !closed {
+        // A gap before a message extends the declared frame. A
+        // later ACK can release it before HTP receives more input.
+        if !std::mem::take(&mut side.updated) && !closed &&
+                (self.inline || !side.awaiting_gap || !self.updates.pending(dir)) {
             stream.slide_frame(last);
             return Ok(())
         }
@@ -252,8 +257,10 @@ impl State {
         let received = stream.consumed + stream.pending().len() as u64;
         let retained = flow.session.segments.as_ref().filter(|s| s.retained_length(dir) != 0);
         let left = retained.map_or(side.left, |s| s.left_edge(dir));
+        let queued_end = retained.map_or(received, |s| received.max(left + s.retained_length(dir)));
+        side.awaiting_gap = false;
         let contiguous_end = retained.map(|s| s.contiguous_end(dir));
-        let window = PreviewWindow { left, ack, sparse: flow.gap[dir] && retained.is_some() };
+        let window = PreviewWindow { left, ack, sparse: retained.is_some_and(|s| s.sparse(dir)) };
         // Prune completed frames before sliding the TCP window. A
         // slide can uncover another run, but only a later delivery
         // can use its contiguous edge to finish the frame.
@@ -301,8 +308,9 @@ impl State {
                 tx.progress().1 == super::HtpResponseProgress::COMPLETE
             } else { tx.progress().0 == super::HtpRequestProgress::COMPLETE });
             let offset = side.base + message.offset as u64;
-            if resumed && message.ends_in_gap() && (contiguous_end.is_some_and(|end|
-                    end >= offset + message.length as u64) || left >= offset + message.data.len() as u64) {
+            let trailing = message.ends_in_gap() || message.skipped != 0;
+            if resumed && trailing && (contiguous_end.is_some_and(|end|
+                    end >= offset + (message.length + message.skipped) as u64) || left >= offset + message.data.len() as u64) {
                 continue
             }
             if discarded {
@@ -329,6 +337,7 @@ impl State {
             let declared = if upgrade { !reverse && message.complete }
                 else { (message.complete || finished) && !(switched && !reverse) };
             let mut length = message.length;
+            if declared { length += message.skipped; }
             if declared && message.offset == 0 { length += side.base as usize; }
             if !declared { length = length.max(received.saturating_sub(offset) as usize); }
             if closed && !switched && !self.inline && !message.complete && !flow.gap[dir] && side.base == 0 {
@@ -337,9 +346,16 @@ impl State {
                 let limit = side.reset_limit.filter(|_| flow.tcp_state == "closed").unwrap_or(ack);
                 length = length.min(limit.saturating_sub(offset) as usize);
             }
-            let complete = declared && offset + length as u64 <= received;
+            // In IDS a short message waits for the peer ACK. Once a
+            // full window is acknowledged, inspection can see the
+            // declared end in a later block before HTP consumes it.
+            let edge = if message.skipped == 0 { received }
+                else if self.inline || ack >= offset + WINDOW { queued_end }
+                else { queued_end.min(ack) };
+            let complete = declared && offset + length as u64 <= edge;
             if !complete {
                 oldest.get_or_insert(offset);
+                side.awaiting_gap |= message.skipped != 0;
             } else if flow.gap[dir] && contiguous_end.is_some_and(|end| end < offset + length as u64) {
                 side.gap_end = side.gap_end.max(offset + length as u64);
             }
@@ -356,8 +372,11 @@ impl State {
                 (complete || self.inline || available - progress >= WINDOW as usize || closed && !declared);
             let log = batch.log && !pending.logged && (closed || complete || message.length >= WINDOW as usize);
             if updated || log {
-                let mut preview = preview(window, &data, &message.gaps, length, complete, offset);
-                if !upgrade && length > message.length && ack > offset + message.length as u64 {
+                let preview_window = if message.skipped != 0 {
+                    PreviewWindow { ack: ack.min(offset + message.length as u64), ..window }
+                } else { window };
+                let mut preview = preview(preview_window, &data, &message.gaps, length, complete, offset);
+                if !upgrade && message.skipped == 0 && length > message.length && ack > offset + message.length as u64 {
                     let extra = length.min((ack - offset) as usize) - message.length;
                     let start = message.offset + message.length;
                     if let Some(rest) = self.parser.stream_frame(reverse).filter(|s| s.gaps.is_empty())
@@ -390,7 +409,9 @@ impl State {
             }
             // An inline frame ending in a hole remains eligible for
             // inspection. It has already logged its one record.
-            if !closed && (!complete || (batch.stream && self.inline || raw_gap) && message.ends_in_gap()) {
+            let end_seen = message.skipped != 0 && flow.session.segments.as_ref()
+                .is_some_and(|s| s.covered_end(dir, offset + length as u64));
+            if !closed && (!complete || (batch.stream && self.inline || raw_gap) && trailing && !end_seen) {
                 if updated {
                     pending.progress = if self.inline { available.saturating_sub(WINDOW as usize) } else { available };
                 }

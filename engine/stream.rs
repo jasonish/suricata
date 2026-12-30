@@ -1180,6 +1180,12 @@ struct Window {
 }
 
 impl Window {
+    fn acknowledged_edge(&self, ack: Option<u32>) -> usize {
+        let distance = ack.zip(self.stream.base_seq())
+            .map_or(0, |(ack, start)| (ack.wrapping_sub(start) as i32).max(0) as usize);
+        self.base + distance
+    }
+
     // An ACK can cover a hole, including a range beyond the last stored
     // byte. It can make the chunk due, but the search itself is still
     // bounded by the data retained in each contiguous run.
@@ -1592,7 +1598,11 @@ impl Inspection {
             view.scan(flow, dir, trigger, rules, counts, output, &mut self.matched, alerts)?
         };
         if self.inline {
-            side.raw_progress = view.progress(side.raw_progress, None);
+            // Even after a retransmission fills a gap, the sparse
+            // buffer advances only as far as its acknowledged block.
+            let ack = flow.session.segments.as_ref().filter(|s| s.sparse(dir))
+                .map(|_| side.acknowledged_edge(flow.progress[1 - dir].last_ack()));
+            side.raw_progress = view.progress(side.raw_progress, ack);
         }
         // Retain the inspection window and all unacknowledged bytes.
         // A single segment can exceed the window, and a retransmission
@@ -1720,6 +1730,18 @@ pub(crate) fn payload_mask(flow: &mut Flow, reverse: bool, packet: &Packet, insp
     raw.mask_done[dir] = stop && ready;
 }
 
+// The parser may have scheduled a raw flush on the last peer
+// packet. The next pure ACK can release it even if its own number
+// was rejected. Inspect only the previously acknowledged bytes.
+pub(crate) fn pending_ack(flow: &mut Flow, packet: &Packet, dir: usize) -> bool {
+    if flow.session.disable_raw || packet.header[13] & 0x17 != 0x10 || !packet.payload.is_empty() {
+        return false
+    }
+    let Some(raw) = &mut flow.raw else { return false };
+    raw.wire_ready = !raw.inline && raw.triggered(dir) && raw.pending_inspection(dir);
+    raw.wire_ready
+}
+
 // An additional ACK, including FIN/ACK, after a close can run detection
 // on the existing window. No bytes from this packet enter reassembly.
 pub(crate) fn late_ack(flow: &mut Flow, packet: &Packet, dir: usize) -> bool {
@@ -1755,6 +1777,7 @@ pub struct Segment<'a> {
     pub reverse: bool,
     pub wire: crate::decoder_events::Wire<'a>,
     pub normalized: bool,
+    pub out_of_window: bool,
 }
 
 // The HTTP and SMTP parsers supply their own partial message edges.
@@ -1798,7 +1821,7 @@ pub(crate) fn record_payload(flow: &mut Flow, packet: &Packet, reverse: bool, re
 
 pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
                rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink, alerts: &mut AlertQueue) -> io::Result<bool> {
-    let Segment { packet, reverse, wire, normalized, firewall } = segment;
+    let Segment { packet, reverse, wire, normalized, firewall, out_of_window } = segment;
     let flags = packet.header[13];
     // Once both halves are closed, further packets on this tuple
     // aren't added to the old stream. They remain eligible for packet
@@ -1897,7 +1920,10 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
         let suffix = side.stream.next.unwrap().wrapping_sub(end) as usize;
         side.inline_end = side.stream.bytes.len().checked_sub(suffix);
     }
-    raw.acknowledge(dir, packet);
+    // A pure ACK whose own sequence is outside the advertised
+    // window can release earlier work, but its ACK number cannot
+    // authorize inspection of unseen bytes on the opposite side.
+    if !out_of_window { raw.acknowledge(dir, packet); }
     let asynchronous = flow.session.asynchronous;
     if asynchronous && !replay.inline && flags & 4 == 0 {
         // In one-sided capture next_seq acts as the ACK boundary.
@@ -1926,9 +1952,8 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
             let mut bytes = Vec::new();
             if let Some(run) = side.queued_view(&mut bytes) {
                 run.scan(flow, dir, trigger, rules, counts, output, &mut raw.matched, Some(alerts))?;
-                let ack = flow.progress[1-dir].last_ack().zip(side.stream.base_seq())
-                    .map_or(0, |(ack, start)| (ack.wrapping_sub(start) as i32).max(0) as usize);
-                side.raw_progress = run.progress(side.raw_progress, Some(side.base + ack));
+                let ack = side.acknowledged_edge(flow.progress[1 - dir].last_ack());
+                side.raw_progress = run.progress(side.raw_progress, Some(ack));
             }
         }
         let ready = side.acknowledged_len();

@@ -435,6 +435,21 @@ impl Window {
         side.spans.last().map_or(0, |&(_, end)| end.saturating_sub(side.offset))
     }
 
+    pub(crate) fn sparse(&self, dir: usize) -> bool {
+        self.sides[dir].sparse()
+    }
+
+    // The right edge of a completed frame can fall inside a later
+    // run even though the stream still has a hole before that run.
+    pub(crate) fn covered_end(&self, dir: usize, end: u64) -> bool {
+        let side = &self.sides[dir];
+        if let Some(extra) = side.extra.as_ref().filter(|e| !e.blocks.is_empty()) {
+            extra.blocks.range(..end).next_back().is_some_and(|(_, &right)| right >= end)
+        } else {
+            side.contiguous_end() >= end
+        }
+    }
+
     pub(crate) fn left_edge(&self, dir: usize) -> u64 {
         self.sides[dir].offset
     }

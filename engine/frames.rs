@@ -293,8 +293,9 @@ impl crate::stream::frame::Capture {
         else { stream.pending() };
         let length = self.length + pending.len() as u64;
         if length == 0 { return None }
-        let ack = stream.base_seq().zip(flow.progress[1 - dir].last_ack()).map_or(self.length,
-            |(seq, ack)| self.length.saturating_add_signed(i64::from(ack.wrapping_sub(seq) as i32)).min(length));
+        let confirmed = stream.base_seq().zip(flow.progress[1 - dir].last_ack()).map_or(self.length,
+            |(seq, ack)| self.length.saturating_add_signed(i64::from(ack.wrapping_sub(seq) as i32)));
+        let ack = confirmed.min(length);
         // A parser can inspect the start of a record and then request
         // more bytes before it consumes the remaining input.
         let available = if self.inline || finished { length } else { ack };
@@ -303,12 +304,27 @@ impl crate::stream::frame::Capture {
         let usable = if gap && !resume { self.contiguous.min(available) }
             else if finished || partial || matches!(protocol, "tls" | "ssh" | "krb5") { available }
             else { parser_end.unwrap_or(self.length).min(available) };
+        // Raw HTTP searches can keep a longer prefix than frame
+        // inspection. Honor the TCP edge before building the preview.
+        let retained = flow.session.segments.as_ref().filter(|s| s.retained_length(dir) != 0);
+        if protocol == "http" && flow.raw.as_ref().is_some_and(|raw| raw.raw_group(dir)) {
+            self.preview_limit = retained.map_or(u64::MAX, |s| s.left_edge(dir).saturating_sub(self.base));
+            self.slide(ack);
+        }
         let offset = self.progress.max(self.left);
         let left = self.preview_left.min(self.preview_limit).max(self.left);
         if matches!(protocol, "tls" | "ssh" | "smtp") && !gap || self.resumes() {
             self.preview_left = self.preview_left.max(usable.saturating_sub(WINDOW).min(ack));
         }
-        let inspect = usable > offset && (finished || partial || self.inline || available - offset >= WINDOW);
+        // A queued run beyond a hole counts towards the threshold,
+        // even when only the first block is available for this search.
+        let offered = if protocol == "http" && self.base != 0 && flow.gap[dir] {
+            retained.map_or(available, |s| {
+                let queued = (s.left_edge(dir) + s.retained_length(dir)).saturating_sub(self.base);
+                available.max(confirmed.min(queued))
+            })
+        } else { available };
+        let inspect = usable > offset && (finished || partial || self.inline || offered - offset >= WINDOW);
         // A closing ACK can expose retained SMB data without
         // completing the stream after a lost tail. Only log a preview
         // once it has reached the ordinary inspection window.
@@ -408,7 +424,10 @@ impl crate::stream::frame::Capture {
                 bytes.extend_from_slice(format!("[{missing} bytes missing]").as_bytes());
             }
             self.log &= !log;
-            let length = if gap && !finished {
+            let length = if let Some(s) = retained.filter(|_| protocol == "http" && !finished &&
+                    self.base != 0 && flow.gap[dir]) {
+                s.contiguous_end(dir).wrapping_sub(self.base)
+            } else if gap && !finished {
                 self.contiguous_end(left, length)
             } else { length };
             Some(StreamInspection { protocol, reverse, matches, log, bytes, offset: self.base, length, complete })

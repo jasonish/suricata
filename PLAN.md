@@ -250,6 +250,17 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · HTTP frames following missing requests
+
+- Preserve wire offsets for the initial hole and count missing bytes
+  once in the next declared frame. Use the acknowledged TCP blocks,
+  peer updates and the outstanding raw window for alerts and previews.
+- The v3989 comparison fixes 138 outcomes relative to v3977. All 3,369
+  fixed cases pass. The 267 new cases select thirteen connections from
+  http-sticky-location. The two full captures agree on alert placement
+  but still differ in passive TCP segment reuse and one shutdown order.
+  See engine/ACCEPTANCE.md for the distinction.
+
 ### 2026-12-30 · HTTP reassembly and frame previews across missing data
 
 - v3977 adds 146 fixed C outcomes and preserves all 2,956 prior cases.
