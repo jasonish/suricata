@@ -309,6 +309,7 @@ pub struct Session {
     // Without a SYN/ACK, the client ACK bootstraps next_win.
     // A later FIN must still fit the recorded unscaled window.
     async_window_end: Option<u32>,
+    pub(crate) async_timestamp: bool,
     pub asymmetric: bool,
     pub midstream: bool,
     pub reverse_pickup: bool,
@@ -615,6 +616,7 @@ impl Session {
                     if self.asynchronous {
                         let window = u16::from_be_bytes(packet.header[14..16].try_into().unwrap());
                         self.async_window_end = Some(seq.wrapping_add(u32::from(window)));
+                        self.async_timestamp = ts.is_some() && flow.timestamps[0].is_some();
                         if !flow.progress[1].initialized() {
                             flow.progress[1].restart(ack.wrapping_sub(1));
                         }

@@ -10059,3 +10059,22 @@ against 0d083b437a, 174 cover the preceding HTTP change and 33 of
 Unit tests and Clippy passed. The separate target/rr87-*.log checks
 matched counters across 34 captures, 408 pickup comparisons with
 103,773 alerts, 588 stream logging pairs and 2,112 shutdown cases.
+
+### One-sided handshakes and delivery on FIN · 2026-12-30
+
+A SYN/ACK pickup can carry its first response on the segment establishing
+the one-sided session. That segment supplies the window and initial
+ACK. Advance the inferred ACK on later data, leaving the window edge
+untouched. Keep the first response through post-log cleanup. Reflect the
+timestamp and scale negotiation in stream traces.
+
+In stream-async-6063-srv-01, a FIN carried 86 bytes beyond the last ACK.
+Passive inspection matched the raw stream and logged the file early.
+Use the ACK boundary for both, and skip the raw trigger for a missing
+request. Inline delivery still sees the payload on the wire.
+All 8,677 comparisons passed in target/rg23stage4092.log, including
+144 additional cases with 98 gains over 6cfcf36406. Unit tests and
+Clippy passed. The independent checks matched 408 pickup cases with
+103,773 alerts, 588 stream logger pairs, transaction and shutdown
+counters across 34 captures and 2,112 shutdown comparisons. See
+target/at92-*.log.

@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · One-sided handshakes and delivery on FIN
+
+- Advance the ACK of a one-sided established sender while preserving
+  the peer window. Keep passive FIN payload until acknowledged or at EOF.
+- All 8,677 fixed comparisons matched, 98 gained against 6cfcf36406.
+  See target/rg23stage4092.log and target/at92-*.log. The next low-limit
+  SMB comparisons include paired file completion and passive inspection.
+
 ### 2026-12-30 · TCP inspection on an accepted reset with zero ACK
 
 - Use the same ACK validity decision for TCP state and inspection. A

@@ -367,6 +367,14 @@ impl Flow {
     // Protocols signal record boundaries even with no raw signatures
     // in this direction. A stream logger can observe that request until
     // a raw inspection pass consumes it.
+    // A FIN advances next_seq without acknowledging the payload on
+    // that segment. A one-sided passive parser must wait for EOF.
+    pub(crate) fn async_fin_ack(&self, dir: usize) -> Option<u32> {
+        if self.session.asynchronous && self.flags[dir] & 1 != 0 && self.tcp_state != "closed" {
+            self.progress[1 - dir].last_ack()
+        } else { None }
+    }
+
     pub(crate) fn trigger_raw(&mut self, dir: usize) {
         if self.packet_action.is_none() && (self.action == Some(crate::rules::Action::Pass) || self.passive_drop) {
             if let Some(trace) = &mut self.session.trace_log { trace[dir].uninspected = true; }
@@ -1827,7 +1835,7 @@ impl Table {
                             // without filling holes in the parser input.
                             flow.progress[dir].observe_ack_seq(seq);
                         }
-                        if server_fin {
+                        if server_fin || first && flags & 1 != 0 && flow.session.midstream {
                             flow.progress[dir].observe_edge(seq.wrapping_add(p.payload.len() as u32 + 1));
                         }
                     }

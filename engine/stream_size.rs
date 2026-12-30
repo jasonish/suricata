@@ -85,8 +85,33 @@ pub(crate) fn async_ack(pair: &mut [Progress; 2], packet: &crate::decode::Packet
     let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
     let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
     let size = u32::from(crate::decode::word(&packet.header[14..]));
+    // A scaling offer on the SYN is the only negotiation visible.
+    if pair[0].scale.is_some() { pair[1].scale = Some(14); }
     pair[1].advertised = Some(Window { ack: seq, size, end: seq.wrapping_add(size) });
     pair[0].advertised = Some(Window { ack, size: pair[0].syn_window, end: ack });
+}
+
+// A server-only handshake starts with a SYN/ACK. Its next segment
+// supplies the missing receive window. Apply the offered scale to
+// that packet and use the maximum scale for subsequent updates.
+pub(crate) fn async_synack(pair: &mut [Progress; 2], packet: &crate::decode::Packet) {
+    let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
+    let ack = u32::from_be_bytes(packet.header[8..12].try_into().unwrap());
+    let size = u32::from(crate::decode::word(&packet.header[14..]));
+    let offered = size << pair[1].scale.unwrap_or(0);
+    pair[1].advertised = Some(Window { ack, size: offered, end: 0 });
+    pair[0].advertised = Some(Window { ack: seq, size, end: seq.wrapping_add(size) });
+    for side in pair { side.scale = Some(14); }
+}
+
+// Without a visible peer, the sender's sequence supplies the ACK
+// cursor. This does not extend the right edge of its receive window.
+pub(crate) fn async_progress(pair: &mut [Progress; 2], dir: usize) {
+    if let Some(next) = pair[dir].sender_position() {
+        if let Some(window) = &mut pair[1 - dir].advertised {
+            window.ack = advance_ack(window.ack, next, None);
+        }
+    }
 }
 
 fn advance_ack(previous: u32, ack: u32, base: Option<u32>) -> u32 {

@@ -3549,6 +3549,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                     if flow.session.previous == Some("syn_sent") && flow.session.asynchronous &&
                             flow.tcp_state == "established" {
                         crate::stream_size::async_ack(&mut flow.progress, &packet);
+                    } else if *reverse && flow.session.previous == Some("syn_recv") &&
+                            flow.session.asynchronous && flow.session.midstream && flow.tcp_state == "established" {
+                        crate::stream_size::async_synack(&mut flow.progress, &packet);
                     } else if closing {
                         flow.progress[usize::from(*reverse)].final_ack(&packet);
                     } else if let Some(event) = flow.update_window(*reverse, &packet, established, base, &stream_memory) {
@@ -3564,6 +3567,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                                 counts.events.increment(event);
                             }
                         }
+                    } else if flow.session.asynchronous && flow.session.previous == Some("established") &&
+                            packet.header[13] & 0x17 == 0x10 {
+                        crate::stream_size::async_progress(&mut flow.progress, usize::from(*reverse));
                     } else if !inline && flow.session.reversed_detection && !*reverse &&
                             flow.packets[0] == 1 && flow.session.previous == Some("established") &&
                             packet.header[13] & 0x17 == 0x10 {

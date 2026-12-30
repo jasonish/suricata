@@ -755,10 +755,11 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
         return
     }
     let peer = &flow.progress[1 - dir];
-    // A one-sided session infers its ACK from contiguous data until
-    // a packet actually arrives from the other direction.
-    let ack = if flow.session.asynchronous { flow.progress[dir].wire_next() }
-        else { peer.last_ack() };
+    // The server segment that establishes a one-sided SYN/ACK
+    // pickup still has its ACK at the start of the payload.
+    let ack = if flow.session.asynchronous && flow.session.previous != Some("syn_recv") {
+        flow.async_fin_ack(dir).or_else(|| flow.progress[dir].wire_next())
+    } else { peer.last_ack() };
     let Some(ack) = ack else { return };
     // The raw queue may retain history for inline retransmissions
     // beyond the raw inspection cursor. It cannot delay the application

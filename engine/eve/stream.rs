@@ -135,7 +135,12 @@ fn side(t: Trace, dir: usize) -> Value {
         }
         else { triggered || trace.is_some_and(|s| s.trigger && (s.depth_seen || raw.is_none())) };
     if triggered { flags.push("trigger_raw"); }
-    if flow.timestamps[dir].is_some() && (dir == 0 || flow.session.simultaneous) { flags.push("timestamp"); }
+    // The third packet of a one-sided handshake moves the timestamp
+    // flag from the client stream to the session. A SYN/ACK pickup
+    // supplies both clocks without a client SYN.
+    let offered = dir == 0 && !flow.session.async_timestamp &&
+        !(flow.session.midstream && flow.syn_ack.is_some());
+    if flow.timestamps[dir].is_some() && (offered || flow.session.simultaneous) { flags.push("timestamp"); }
     if flow.timestamps[dir] == Some(0) { flags.push("zero_timestamp"); }
     let disabled = flow.skip_payload && flow.reassembly_error.is_some();
     let failed_eof = timeout && flow.session.trace_log.as_ref()
@@ -146,6 +151,9 @@ fn side(t: Trace, dir: usize) -> Value {
         true
     } else if response_pending(t) {
         false
+    } else if eof && !current.at_depth() && (flow.smb.is_some() ||
+            flow.session.asynchronous && flow.packets[dir] == 0 && flow.imap.is_some()) {
+        true
     } else if eof && !current.at_depth() && flow.http.as_ref().is_some_and(|s| s.detected() && !s.parser_error()) {
         // An EOF handed to the HTTP parser finishes detection on
         // this side, even without a separate raw trace window.
@@ -198,11 +206,12 @@ fn side(t: Trace, dir: usize) -> Value {
     if disabled || encrypted || bypassed { flags.push("new_raw_disabled"); }
     let masked_eof = eof && encrypted && passive_tls && flow.session.received_reset(dir) &&
         flow.session.reset_pending[dir] && !stopped && raw.is_some();
-    let selected = !flow.session.midstream || flow.packets[dir] != 0 ||
+    let selected = (!flow.session.midstream && (!flow.session.asynchronous || flow.tcp_state == "syn_sent")) || flow.packets[dir] != 0 ||
         eof && flow.action != Some(crate::rules::Action::Pass);
     if flow.session.raw_disabled_at_start || masked || masked_eof || bypassed && inspected ||
             !active && selected && !flow.session.skipped_group[dir] &&
-                (current.initialized() || flow.session.received_reset(1 - dir)) {
+                (current.initialized() || flow.session.received_reset(1 - dir) ||
+                 flow.tcp_state == "syn_sent" && dir == 1 && flow.packets[dir] != 0) {
         flags.push("disable_raw");
     }
     if flow.session.received_reset(dir) { flags.push("rst_recv"); }
@@ -304,7 +313,7 @@ fn session(t: Trace) -> Value {
         if flow.syn_ack.is_none() && !confirmed && flow.tcp_state != "syn_recv" { flags.push("midstream_established"); }
         if flow.syn_ack.is_some() { flags.push("midstream_synack"); }
     }
-    if flow.timestamps.iter().all(Option::is_some) { flags.push("timestamp"); }
+    if s.async_timestamp || flow.timestamps.iter().all(Option::is_some) { flags.push("timestamp"); }
     if !s.midstream && flow.progress[0].window().2 != 0 { flags.push("server_wscale"); }
     if flow.tcp_state == "closed" && (s.received_reset(0) || s.received_reset(1)) {
         flags.push("closed_by_rst");

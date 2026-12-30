@@ -79,6 +79,37 @@ def trace_cases(root):
                         yield f"trace-eof-{count}-{profile}-{rules}-{runmode}-{mode}", args, *COUNTERS
 
 
+def one_sided_cases(root, tests):
+    from check_frames import capture_path
+
+    # Include handshakes that begin with either SYN or SYN/ACK,
+    # a response ending on a FIN, and an IMAP response with data
+    # immediately after the SYN/ACK.
+    captures = ("tcp-async-01", "alert-testmyids-async", "http-async-cli",
+                "http-async-srv", "http-async", "stream-async/http/stream-async-6063-cli-01",
+                "stream-async/http/stream-async-6063-srv-01", "stream-async/stream-async-8339-02",
+                "stream-async/stream-async-8339-03")
+    trace = "{stream: {all: yes}}, "
+    for case in (*captures, "bug-8629-async-oneside"):
+        path = (tests / case).resolve()
+        shutil.copyfile(capture_path(path), root / "test.pcap")
+        smb = case == "bug-8629-async-oneside"
+        keyword = "SMB" if smb else "HTTP"
+        rules = ("", "alert tcp any any -> any any (flow:established; sid:1;)\n",
+                 f'alert tcp any any -> any any (flow:only_stream; content:"{keyword}"; sid:1;)\n')
+        options = ("app-layer.protocols.smb.max-tx=3", "app-layer.protocols.smb.max-tx=128") if smb else (
+            "stream.midstream=false", "stream.midstream=true")
+        loggers = ("", trace, "frame, " + trace) if smb else (trace,)
+        for opt, group, log, inline in product(range(2), range(len(rules)), range(len(loggers)), range(2)):
+            args = ["-k", "none", "--no-random", "--init-errors-fatal",
+                    "--set", options[opt], "--set", "stream.async-oneside=true"]
+            if inline:
+                args.append("--simulate-ips")
+            (root / "test.rules").write_text(rules[group])
+            (root / "test.yaml").write_text(CONFIG.replace("alert, flow,", f"alert, {loggers[log]}flow,"))
+            yield f"async-{path.name}-{opt}-{group}-{log}-{inline}", args, *COUNTERS, "tcp.segment_from_cache"
+
+
 def reset_ack_cases(root, tests):
     # An accepted RST with zero ACK can carry a diagnostic. Ensure the
     # pending stream match belongs to the reset instead of a timeout.

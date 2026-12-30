@@ -1944,7 +1944,7 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
     if asynchronous && !replay.inline && flags & 4 == 0 {
         // In one-sided capture next_seq acts as the ACK boundary.
         // This still uses passive chunk scheduling.
-        raw.sides[dir].ack = raw.sides[dir].stream.next;
+        raw.sides[dir].ack = flow.async_fin_ack(dir).or(raw.sides[dir].stream.next);
     }
     let established = flow.midstream.is_some() || asynchronous ||
         (flow.tcp_state != "syn_sent" && raw.syn.iter().all(Option::is_some));
@@ -1995,8 +1995,8 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
             (!wait_for_peer || flow.gap[dir] || flow.tcp_state != "close_wait");
         // HTTP notifies raw inspection at a message boundary even
         // when only the sending half of a connection is captured.
-        let http_ready = asynchronous && flow.packets[dir] > 1 &&
-            flow.http.as_ref().is_some_and(|http| http.detected());
+        let http_ready = asynchronous && flow.packets[dir] > 1 && flow.http.is_some() &&
+            flow.session.raw_requested[dir];
         // On the packet crossing the limit, inspect the acknowledged
         // prefix before retirement. No later ACK can retry that window.
         let depth = !reached && side.stream.at_depth();

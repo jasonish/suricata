@@ -1527,7 +1527,8 @@ impl State {
                     // A synthetic request has no bytes to flush. The
                     // first inline inspection also consumes its trigger
                     // before disabling raw for an unused group.
-                    let synthetic = dir == 0 && flow.session.reversed_detection &&
+                    let synthetic = dir == 0 && (flow.session.reversed_detection ||
+                        flow.session.asynchronous && flow.packets[0] == 0) &&
                         flow.progress[0].stored_end.is_none();
                     let first = self.inline && flow.session.midstream && flow.packets[dir] == 1 &&
                         !flow.session.raw_disabled_at_start && !flow.session.skipped_group[dir] &&
@@ -2411,6 +2412,7 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
             state.drain_side(flow, dir);
         } else if reverse || state.request_probe != RequestProbe::Retry {
             // A pure ACK does not retry a registered client probe.
+            let end = if replay.inline { end } else { end.or_else(|| flow.async_fin_ack(dir)) };
             state.process(flow, dir, end);
         }
         if reset && flow.tcp_state == "closed" && flow.session.previous != Some("closed") {
