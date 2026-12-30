@@ -250,6 +250,18 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · SSH alert ordering and parser-dependent reports
+
+- `f0b06ac2b9`, `8d4b4a8693`, `37bea50ac3` check validation in
+  optimized builds, fingerprint-dependent pattern IDs and dynamic hook
+  registration for disabled and detection-only parsers. The report tests
+  cover 36 parser configurations. Runtime support still needs separate
+  checks for each combination.
+- `f15b7a5b3f` fixes a regression first observed with `d2c26a3618`.
+  In passive mode the SSH transaction can be logged before later stream
+  matches. Verify that boundary with mixed transaction and raw rules.
+  9,443 fixed comparisons pass, including 300 added here.
+
 ### 2026-12-30 · Release checks at 5e882fbdc3 and optional fingerprints
 
 - The clean release passed 5,343 Cargo tests, static and shared

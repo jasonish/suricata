@@ -10179,3 +10179,23 @@ target/stock4088rust.log and the evidence in COMPATIBILITY.md.
   156 alerts and 49 paired rule forms over eight protocols. See
   target/tf4117-*.log. Detailed checks and startup message handling
   are in CI.md.
+
+### SSH alert ordering and parser-dependent reports · 2026-12-30
+
+Reference `1699232e2e`, SV `4419875ec`, x86-64 Linux. The builds with
+JA3 and JA4 independently enabled and disabled agreed on 5,996 JSON
+reports and 420 pattern lists. Optimized builds at `8d4b4a8693` without
+either feature, with all features, with validation and with the default
+features passed 5,339, 5,346, 5,346 and 5,345 tests respectively. See
+`target/matrix4121-*.log` and `target/fmatrix4123-both-*.log`.
+
+The passive ssh-frames replay used to place the SSH record after alert 14.
+All 15 C repetitions placed it after alert 10. Archived Rust builds through
+the TLS frame changes agreed. The first differing build added full SSH
+frame retention. Keep the transaction logging boundary separate from
+the last inspection of encrypted stream bytes. Three reference passes
+for each new case agreed. `target/rg23stage4127.log` compared the optimized
+fix against `45bdf2548e` and the saved C records. 9,193 cases retained a
+match, 250 gained one, none lost one. Every previous case and digest is
+unchanged. The separate transaction, frame metadata, TCP pickup, stream
+logging and encryption mode comparisons passed on the optimized binary.
