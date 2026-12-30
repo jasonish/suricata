@@ -4036,12 +4036,22 @@ impl Rule {
             matches!(c, Condition::Established(_) | Condition::Reverse(_)))
     }
 
+    pub(crate) fn file_selector(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Content(content)
+            if content.file_buffer().is_some()))
+    }
+
+    pub(crate) fn file_data(&self) -> bool {
+        self.conditions.iter().any(|c| matches!(c, Condition::Content(content)
+            if content.file_buffer() == Some("file_data")))
+    }
+
     pub(crate) fn transfer_name_only(&self) -> bool {
         use crate::http::Buffer::{Extension, Filename};
         self.conditions.iter().any(|c| matches!(c, Condition::Content(_))) &&
             self.conditions.iter().all(|c| matches!(c,
                 Condition::Established(_) | Condition::Reverse(_) |
-                Condition::Content(Content { buffer: Buffer::Ftp("name" | "ext") |
+                Condition::Content(Content { buffer: Buffer::Payload | Buffer::Ftp("name" | "ext") |
                     Buffer::Http(Filename | Extension), file_instance: 0, .. })))
     }
 
@@ -5345,6 +5355,9 @@ impl Rule {
                         if self.transaction_payload() {
                             let dir = usize::from(reverse);
                             if flow.session.disable_raw { return false }
+                            if self.file_selector() {
+                                return inspection.raw_matched || self.transaction_data_matches(flow, dir)
+                            }
                             if let Some(raw) = &flow.raw {
                                 let data = raw.transaction_data(dir);
                                 return (flow.protocol_switching || raw.transaction_ready(dir)) &&

@@ -9303,3 +9303,23 @@ distinct even when a protocol combines several events internally.
   packets with 15 alerts. v3924 emitted late name alerts. v3927 matched
   the C events and counters on all seven runs. These timings describe
   this one fixture on a shared host.
+
+### Stream matches before HTTP and FTP file inspection · 2026-12-30
+
+- v3932 matched 256 pairs including 5,080 alerts and 648 file
+  records in `target/fs3932-file_buffers.log`. Split and combined
+  HTTP headers used 512, 1,448, 4,096, 5,000 and 8,192 byte deliveries.
+  The tests cover requests and responses in passive and inline mode.
+  FTP also distinguishes data delivery from the final empty ACK.
+- The 132 added outcomes agreed across three reference runs. Compared
+  with v3927 the 1,759 checks showed 1,683 retained and 76 new matches
+  (`target/rg23check3932.log`). All 5,332 Cargo tests, Clippy, CLI,
+  inventory, FTP upgrade, FTP probe, file dispatch, transaction buffer
+  and HTTP field checks passed. The 868 passes in `target/sv3932-*.log`
+  count group runs, including overlaps.
+- In `target/paired3920.log`, TLS policy 126 on the firewall 157
+  capture produced a second shutdown flush alert for SID 2201000
+  after the flow record on C. The previous C comparison and Rust both
+  had one. The identical settings and pinned builds matched in all
+  36 repeats (`target/repeat3920-tls.log`). Keep the original failure
+  and require complete comparisons including shutdown alerts.

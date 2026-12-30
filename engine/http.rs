@@ -79,7 +79,8 @@ impl Buffer {
     pub fn get(self, tx: View<'_>, reverse: bool, limits: [usize; 2]) -> Option<std::borrow::Cow<'_, [u8]>> {
         let value = match (self, reverse) {
             (Self::Filename | Self::Extension, _) => {
-                if (if reverse { tx.length() } else { tx.request_length() }) == 0 { return None }
+                if (if reverse { tx.length() } else { tx.request_length() }) == 0 ||
+                        !reverse && !upload_method(tx) { return None }
                 let path = inspect_filename(tx, reverse)?;
                 if self == Self::Filename { return Some(path) }
                 let offset = path.iter().rposition(|&b| b == b'.')?;
@@ -262,6 +263,7 @@ pub struct Inspection<'a> {
     pub whole: Option<&'a crate::ranges::Complete>,
     pub swf: Option<swf::Settings>,
     pub body_start: usize,
+    pub raw_matched: bool,
     pub extra: ExtraEvents,
     pub parts: Option<&'a [crate::multipart::Part<'a>]>,
     pub file_data: Option<&'a [crate::multipart::Part<'a>]>,
@@ -656,7 +658,7 @@ struct Guesses {
 
 #[derive(Clone, Copy)]
 enum RuleMatch {
-    Partial(crate::rules::UploadProgress),
+    Partial { progress: crate::rules::UploadProgress, raw: bool },
     Complete(usize),
 }
 
@@ -1620,7 +1622,7 @@ impl State {
                     id, history: &mut self.body_history, digests: &digests,
                     view: Inspection {
                         whole: self.ranged.get(&id).and_then(Option::as_ref), swf: self.swf,
-                        extra, parts: files, file_data: None, body_start: earliest.unwrap_or(0),
+                        extra, parts: files, file_data: None, raw_matched: false, body_start: earliest.unwrap_or(0),
                     },
                 });
                 // After the line and headers have been inspected, only
@@ -1656,6 +1658,24 @@ impl State {
                     let early_header = !headers && progress == 2 && advanced && extent != 0 &&
                         (rule.early_header(reverse) || (!reverse && rule.early_user_agent() &&
                             tx.request_header(b"user-agent").is_some()));
+                    // A stream prefilter can match the headers before
+                    // the file is available. Keep that result in the
+                    // transaction and direction that produced it.
+                    let file = !rule.header.paired && rule.file_selector();
+                    // A later raw chunk cannot inspect a truncated
+                    // file that was already released on an earlier pass.
+                    let raw = rule.transaction_payload();
+                    let retired = if reverse { self.next_file } else { self.next_upload };
+                    if file && raw && file_end && retired > id { continue }
+                    let key = (id, rule.gid, rule.sid, (file || event_ready) && reverse);
+                    let previous = self.matched.get(&key).copied();
+                    let raw_matched = matches!(previous, Some(RuleMatch::Partial { raw: true, .. }));
+                    let remember = previous.is_none() && file && raw &&
+                        (rule.payload_prefilter() || rule.negated_payload()) && rule.group_direction(reverse) &&
+                        rule.transaction_data_matches(flow, dir);
+                    if remember {
+                        self.matched.insert(key, RuleMatch::Partial { progress: Default::default(), raw: true });
+                    }
                     let upload = !reverse && !rule.header.paired && files.is_some();
                     let property_check = upload && rule.upload_properties();
                     let data_check = upload && rule.upload_data();
@@ -1668,11 +1688,12 @@ impl State {
                             files.is_some_and(|items| !items.is_empty())
                         } else { tx.request_length() > 0 };
                     let start = if !reverse && !multipart && rule.upload_data() { file_start } else { start };
-                    let magic_ready = rule.magic_file.is_some() && if upload {
+                    let magic_ready = rule.magic_file.is_some() && (!rule.file_data() || start.is_some()) && if upload {
                         files.is_some_and(|items| items.iter().skip(first)
                             .any(|p| p.closed || p.data.len() >= 512))
                     } else { tx.body(reverse).len() >= 512 };
                     let streaming = !body && (store_open || property_check || data_check ||
+                        (reverse && start.is_some() && rule.file_data()) ||
                         (file_end && rule.checks_file_size(reverse)) || (!reverse && multipart &&
                             (rule.part_name_test() || (rule.filestore && rule.store_scope.is_none() &&
                                 uploads.as_ref().is_some_and(|r| !r.parts.is_empty())))) ||
@@ -1687,7 +1708,6 @@ impl State {
                     // Raw inspection in IPS needs the actual data packet.
                     // On a 101 response, the line has already passed the
                     // negated stream prefilter on the synthetic packet.
-                    let raw = rule.transaction_payload();
                     if raw && self.inline && flow.protocol_switching &&
                             (!reverse || upgrade.is_none() || rule.negated_payload() && rule.http_ready() < 3) {
                         continue
@@ -1725,15 +1745,11 @@ impl State {
                     if !(ready || event_ready) || (rule.protocol_only() && (!switching ||
                             rule.action == crate::rules::Action::Alert || !rule.packet_flow_action(true))) ||
                             !rule.http_candidate(rules.rules, flow.ports[1], reverse, 1) { continue }
-                    // Parser events can match once in each inspection
-                    // direction. Paired signatures share a completion.
-                    let key = (id, rule.gid, rule.sid, event_ready && reverse);
                     let mut parts = files;
                     if rule.filestore && !reverse && multipart && parts.is_none_or(|p| p.is_empty()) { continue }
                     // A later file in a multipart transaction can satisfy the
                     // same signature. Do not inspect the matched prefix again.
                     let select = !reverse && multipart && rule.filestore && rule.store_scope.is_none();
-                    let previous = self.matched.get(&key).copied();
                     if let Some(RuleMatch::Complete(start)) = previous {
                         if !(rule.filestore || property_check) || start >= parts.map_or(0, <[_]>::len) { continue }
                         // A file-store match can remain active across a
@@ -1752,18 +1768,18 @@ impl State {
                     } else if upload && !select && rule.part_name_test() {
                         parts = files.and_then(|items| items.get(first..));
                     }
-                    let inspection = Inspection { whole: self.whole(id), swf: self.swf, extra, parts, file_data, body_start: start.unwrap_or(0) };
+                    let inspection = Inspection { whole: self.whole(id), swf: self.swf, extra, parts, file_data, raw_matched, body_start: start.unwrap_or(0) };
                     if !rule.http_bits_match(flow, id) { continue }
                     let matched = if upload {
                         let mut progress = match previous {
-                            Some(RuleMatch::Partial(saved)) => saved,
+                            Some(RuleMatch::Partial { progress, .. }) => progress,
                             _ => Default::default(),
                         };
                         let side = crate::rules::FileSide::Request(&mut progress);
                         let matched = rule.matches_http_file(flow, tx, side, packet.map(|p| p.2),
                             &digests, inspection);
                         if !matched && progress != Default::default() && !matches!(previous, Some(RuleMatch::Complete(_))) {
-                            self.matched.insert(key, RuleMatch::Partial(progress));
+                            self.matched.insert(key, RuleMatch::Partial { progress, raw: raw_matched || remember });
                         }
                         matched
                     } else {
@@ -1775,8 +1791,12 @@ impl State {
                         if !hosts.evaluate_ips(&rule.hosts, src, dst, flow.end.timestamp_micros()) { continue }
                         // A split trailer exposes the combined header block
                         // again, but the last file bytes were already tested.
-                        if !rule.tx_required.is_empty() || (raw && !rule.payload_prefilter()) ||
-                                streaming || interim || early_header || event_ready || rule.header.paired ||
+                        // A fresh prefilter hit on an open file can
+                        // run again. A pending stream match completes once.
+                        let revisit = raw && file && streaming && !file_end && !raw_matched;
+                        if revisit && remember { self.matched.remove(&key); }
+                        let complete = !revisit && (streaming || raw && !rule.payload_prefilter());
+                        if !rule.tx_required.is_empty() || complete || interim || early_header || event_ready || rule.header.paired ||
                                 (in_trailer && !rule.http_trailer()) {
                             let count = uploads.as_ref().map_or(0, |r| r.parts.len());
                             self.matched.insert(key, RuleMatch::Complete(count));

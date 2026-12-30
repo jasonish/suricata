@@ -345,7 +345,7 @@ mod tests {
         let mut check = |parser: &Session, id, compiled: &Compiled, start, wanted: &[usize]| {
             let tx = parser.get(id).unwrap();
             let digests = Digests::default();
-            let view = Inspection { body_start: start, parts: None, file_data: None,
+            let view = Inspection { body_start: start, parts: None, file_data: None, raw_matched: false,
                 extra: Default::default(), swf: None, whole: None };
             let selection = compiled.select(None);
             let scalar = selection.rules.iter().enumerate()
@@ -402,7 +402,7 @@ mod tests {
         let digests = Digests::default();
         let mut scratch = Vec::new();
         for (body_start, wanted) in [(0, vec![0, 66]), (6, vec![66]), (18, vec![])] {
-            let view = Inspection { body_start, parts: None, file_data: None,
+            let view = Inspection { body_start, parts: None, file_data: None, raw_matched: false,
                 extra: Default::default(), swf: None, whole: None };
             let matches = selected.rules.iter().enumerate()
                 .filter(|(_, r)| r.matches_http(&flow, tx, true, None, &digests, view))
@@ -427,7 +427,7 @@ mod tests {
         parser.feed(false, b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 6\r\n\r\nsample");
         parser.feed(true, b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsample");
         let tx = parser.get(0).unwrap();
-        let view = Inspection { body_start: 0, parts: None, file_data: None,
+        let view = Inspection { body_start: 0, parts: None, file_data: None, raw_matched: false,
             extra: Default::default(), swf: None, whole: None };
         let digests = Digests::default();
         for (reverse, want) in [(false, vec![0, 3, 4]), (true, vec![0, 1, 2])] {
@@ -479,7 +479,7 @@ item2item3item4");
         for (reverse, start, wanted) in [(false, 0, vec![0, 1, 25, 26]),
                 (false, 5, vec![1, 25, 26]), (true, 5, vec![13, 17, 18])] {
             let view = Inspection { body_start: start, parts: (!reverse).then_some(&parts),
-                file_data: None, extra: Default::default(), swf: None, whole: reverse.then_some(&whole) };
+                file_data: None, raw_matched: false, extra: Default::default(), swf: None, whole: reverse.then_some(&whole) };
             let digests = Digests::default();
             let matches = |s: Selection<'_>, v: &mut Vec<u64>| s.http(tx, reverse, &flow, false, Some(window(view, &digests, &mut BodyHistory::default())), v)
                 .filter(|(_, rule)| rule.matches_http(&flow, tx, reverse, None, &digests, view))
@@ -524,7 +524,7 @@ item2item3item4");
             // inspection. Returning to the full pass restores those ranks.
             let digests = Digests::default();
             let view = Inspection { whole: None, swf: None, body_start: 0,
-                extra: Default::default(), parts: None, file_data: None };
+                extra: Default::default(), parts: None, file_data: None, raw_matched: false };
             let ranks = fast.http(h1, true, &flow, true, Some(window(view, &digests, &mut BodyHistory::default())), &mut scratch)
                 .map(|(rank, _)| rank).collect::<Vec<_>>();
             assert_eq!(ranks, [fast.rules.len() - 1]);
@@ -532,7 +532,7 @@ item2item3item4");
                 let mut check = |selection: Selection<'_>| {
                     let mut hits = Vec::new();
                     let view = Inspection { whole: None, swf: None, body_start: 0,
-                        extra: Default::default(), parts: None, file_data: None };
+                        extra: Default::default(), parts: None, file_data: None, raw_matched: false };
                     let digests = Digests::default();
                     for (rank, rule) in selection.http(h1, dir == 1, &flow, false, Some(window(view, &digests, &mut BodyHistory::default())), &mut scratch) {
                         if rule.matches_http(&flow, h1, dir == 1, None, &digests, view) {

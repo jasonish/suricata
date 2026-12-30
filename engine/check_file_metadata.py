@@ -50,8 +50,8 @@ function deinit(args) out:close() end
 """
 
 
-def large_h1(path, upload):
-    body = bytes(range(256)) * 352
+def large_h1(path, upload, *, chunk=8192, separate=False, blocks=352):
+    body = bytes(range(256)) * blocks
     header = f"Content-Type: application/octet-stream\r\nContent-Length: {len(body)}\r\n\r\n".encode()
     request = (b"POST" if upload else b"GET") + b" /plain.bin HTTP/1.1\r\nHost: sample.local\r\n"
     reply = b"HTTP/1.1 200 OK\r\n"
@@ -59,8 +59,11 @@ def large_h1(path, upload):
     for direction, message in enumerate((request, reply)):
         carries_body = (direction == 0) == upload
         data = message + (header + body if carries_body else b"Content-Length: 0\r\n\r\n")
-        for offset in range(0, len(data), 8192):
-            stream += [(direction, 24, data[offset:offset + 8192]), (1 - direction, 16, b"")]
+        if separate and carries_body:
+            stream += [(direction, 24, message + header), (1 - direction, 16, b"")]
+            data = body
+        for offset in range(0, len(data), chunk):
+            stream += [(direction, 24, data[offset:offset + chunk]), (1 - direction, 16, b"")]
     stream += [(1, 17, b""), (0, 17, b""), (1, 16, b"")]
     with path.open("xb") as out:
         out.write(struct.pack(">IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 101))

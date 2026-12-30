@@ -5,7 +5,7 @@ import shutil
 import sys
 import tempfile
 
-from check_file_metadata import inputs, protocol_for
+from check_file_metadata import inputs, large_h1, protocol_for
 from check_transaction_logging import CONFIG
 from transaction_replay import compare_order, ordered, replay
 
@@ -53,8 +53,10 @@ def signatures(proto, kind):
 def profiles(name, proto):
     if proto == "smb":
         yield from (basic, mixed, wire, windows)
-    elif proto == "nfs":
-        yield from (basic, mixed, wire)
+    elif proto in ("nfs", "ftp-data", "http1"):
+        yield basic
+        if not name.startswith("range-"):
+            yield from (mixed, wire)
     elif proto == "http2":
         yield basic
         if not name.startswith("range-"):
@@ -71,6 +73,19 @@ def cases(root):
                 label = f"files-{name}-{header}-{profile.__name__}"
                 yield label + "-passive", capture, options
                 yield label + "-inline", capture, [*options, "--simulate-ips"]
+
+    # Check that a stream hit can precede file creation, that its
+    # direction is retained, and that close retires the file.
+    (root / "test.rules").write_text(signatures("http1", wire))
+    for separate in (False, True):
+        for chunk in (512, 1448, 4096, 5000, 8192):
+            for upload in (True, False):
+                side = "request" if upload else "response"
+                label = f"file-stream-{side}-{chunk}-{'split' if separate else 'together'}"
+                path = root / f"{label}.pcap"
+                large_h1(path, upload, chunk=chunk, separate=separate, blocks=53)
+                yield label + "-passive", path, options
+                yield label + "-inline", path, [*options, "--simulate-ips"]
 
 
 def files(records):

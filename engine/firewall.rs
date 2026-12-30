@@ -963,7 +963,7 @@ impl<'a> Application<'a> {
                 let extra = crate::http::ExtraEvents::collect(*tx, uploads.as_ref().map_or(0, |r| r.warnings));
                 let parts = uploads.as_ref().map(|r| r.parts.as_slice());
                 let swf = flow.http.as_ref().and_then(|s| s.swf);
-                rule.matches_http(flow, *tx, dir != 0, None, &Default::default(), crate::http::Inspection { whole: *whole, swf, extra, parts, file_data: None, body_start: 0 })
+                rule.matches_http(flow, *tx, dir != 0, None, &Default::default(), crate::http::Inspection { whole: *whole, swf, extra, parts, file_data: None, raw_matched: false, body_start: 0 })
             }
             Self::Ssh(_) => !rule.ssh_record() && rule.matches_ssh(flow, dir),
             Self::Tls(state) => rule.matches_tls(flow, state, dir, false),

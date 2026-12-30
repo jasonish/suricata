@@ -108,7 +108,7 @@ impl Rule {
         self.header.flow_matches(flow, reverse) && self.transaction_data_matches(flow, usize::from(reverse))
     }
 
-    pub(super) fn transaction_data_matches(&self, flow: &Flow, dir: usize) -> bool {
+    pub(crate) fn transaction_data_matches(&self, flow: &Flow, dir: usize) -> bool {
         if !self.transaction_payload() { return true }
         flow.payload_matches.as_ref().is_some_and(|matches| matches[dir].contains(&self.rank)) ||
             flow.proto == Protocol::Tcp && !flow.session.disable_raw &&

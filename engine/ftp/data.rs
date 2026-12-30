@@ -146,6 +146,13 @@ impl Shared {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Delivery {
+    reverse: bool,
+    number: u64,
+    new_data: bool,
+}
+
 pub struct Transfer {
     storage: Storage,
     pub(crate) file_failed: bool,
@@ -353,10 +360,10 @@ impl Transfer {
         Ok(())
     }
 
-    fn emit(&mut self, flow: &mut Flow, delivery: Option<(bool, u64)>, inline: bool, rules: Selection<'_>,
+    fn emit(&mut self, flow: &mut Flow, delivery: Option<Delivery>, inline: bool, rules: Selection<'_>,
             counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         if self.closed { return Ok(()) }
-        let number = delivery.map(|p| p.1);
+        let number = delivery.map(|p| p.number);
         self.closed = self.truncated || delivery.is_none() || flow.state() == "closed";
         if self.closed && self.size == 0 {
             // Traffic in the opposite direction can identify FTP data
@@ -369,7 +376,7 @@ impl Transfer {
         // Inline file inspection sees the data on its original
         // packet. A partial file needs at least 512 bytes to identify.
         let inspect = self.closed || (inline && self.bytes.len() >= 512 &&
-            delivery.is_some_and(|(reverse, _)| reverse == self.reverse));
+            delivery.is_some_and(|p| p.reverse == self.reverse));
         if inspect && self.magic.is_none() && self.filename.is_some() {
             self.magic = rules.ftp_data().find_map(|rule| rule.file_magic_group(flow.ports[1], self.reverse))
                 .and_then(|db| crate::http::magic(&db, &self.bytes, self.closed));
@@ -378,7 +385,7 @@ impl Transfer {
             flow.file_hashes = crate::rules::FileHashes::for_rules(rules.ftp_data().filter(|r| r.header.transfer));
         }
         let file_ready = self.size > 0 && self.filename.is_some() &&
-            (self.closed || delivery.is_some_and(|p| p.0 == self.reverse));
+            (self.closed || delivery.is_some_and(|p| p.reverse == self.reverse));
         if file_ready && self.file_sids.is_empty() {
             for rule in rules.ftp_data() {
                 if !rule.filestore || !rule.matches_transfer(flow, self, self.reverse) { continue }
@@ -403,7 +410,7 @@ impl Transfer {
         // File state and hashes are final when the closing ACK
         // delivers the completion hooks in its own direction.
         if inline && self.closed {
-            if let Some((reverse, n)) = delivery {
+            if let Some(Delivery { reverse, number: n, .. }) = delivery {
                 self.command(flow, (reverse, Some(n)), true, rules, counts, output)?;
                 let groups = [false, true].map(|rev| rules.tcp_group(flow.ports[1], rev));
                 self.pending_inspection = crate::rules::FinalInspection::inline_close(
@@ -413,7 +420,7 @@ impl Transfer {
         // Passive reassembly inspects a command on the packet that
         // acknowledges the data. At EOF the client side flushes first.
         if !inline && self.size > 0 {
-            let first = delivery.is_some_and(|p| p.0);
+            let first = delivery.is_some_and(|p| p.reverse);
             for reverse in [first, !first] {
                 if !self.closed && reverse != first { continue }
                 if delivery.is_none() && !reverse && self.reverse && !self.inspected[1] { continue }
@@ -426,7 +433,13 @@ impl Transfer {
             // direction. File contents, lengths and hashes wait for EOF.
             if !self.closed {
                 let magic_ready = inspect && rule.magic_file.is_some() && self.magic.is_some();
-                if !(magic_ready || file_ready && rule.transfer_name_only()) { continue }
+                if rule.file_data() {
+                    if !file_ready || self.bytes.len() < 32768 { continue }
+                } else if !(magic_ready || file_ready && rule.transfer_name_only()) { continue }
+            } else if inline && rule.transaction_payload() && !delivery.is_some_and(|p| p.new_data) {
+                // The inline delivery already inspected the raw data.
+                // A final empty ACK cannot start another stream match.
+                continue
             }
             let key = (rule.gid, rule.sid);
             let reverse = self.reverse;
@@ -484,6 +497,7 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         if output.forced() || !transfer.file_sids.is_empty() {
             stream.file_depth(output.file_depth());
         }
+        let before = transfer.size;
         if transfer.reverse == reverse { stream.accept(packet); }
         transfer.truncated |= stream.at_depth();
         if replay.inline || reverse != transfer.reverse && packet.header[13] & 16 != 0 {
@@ -501,7 +515,8 @@ pub fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &Replay,
         }
         if flow.state() != "closed" || (packet.header[13] & 1 == 0 &&
                 (replay.inline || !transfer.awaits_eof(flow))) {
-            transfer.emit(flow, Some((reverse, counts.packets)), replay.inline, rules, counts, output)?;
+            let delivery = Delivery { reverse, number: counts.packets, new_data: transfer.size > before };
+            transfer.emit(flow, Some(delivery), replay.inline, rules, counts, output)?;
             if replay.firewall && transfer.closed {
                 transfer.pending_inspection[usize::from(!reverse)] = true;
             }

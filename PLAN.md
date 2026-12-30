@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · Stream matches before HTTP and FTP file inspection
+
+- Keep early HTTP/1 payload matches with their transaction and
+  direction, and retire them with the file. FTP data tests wait for
+  the inspection window or close. Inline ACKs cannot seed a new match.
+- v3932 passed all 1,759 frozen outcomes. The 132 additions include
+  76 new matches versus v3927. All original expectations are unchanged.
+  The file checker matched 256 pairs. Ten focused SV groups passed
+  868 tests. Continue with HTTP/2 and SMTP file delivery.
+
 ### 2026-12-30 · SMB inspection windows and content bounds
 
 - v3927 keeps SMB filename checks independent of the first data window
