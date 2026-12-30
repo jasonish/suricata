@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `dfb72c04a2` (v4058) builds without the retired C engine,
+The clean distribution at `8d98a61ecf` (v4072) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
 `suricatasc` and `libsuricata-config`. All 5,341 tests ran, including
 4,546 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 198,229 Rust lines, 241 C and header lines and
+The source audit counted 198,279 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean4058.log`, `target/release4058.log` and `target/embed4058.log`
+See `target/clean4072.log`, `target/release4072.log` and `target/embed4072.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -280,6 +280,7 @@ done
 | 5b753db40d | v4016 | 1,263,907 | 163 | 57 | 19 | 38 |
 | 3b1b0fe7ee | v4037 | 1,263,910 | 172 | 62 | 22 | 40 |
 | dfb72c04a2 | v4058 | 1,263,908 | 155 | 55 | 17 | 38 |
+| 8d98a61ecf | v4072 | 1,263,906 | 156 | 59 | 19 | 40 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -643,6 +644,24 @@ used three fresh descriptors on both. The Rust hash scheduler currently
 keeps configured UDP tunnel envelopes and children on one worker. This
 avoids splitting replies across owners when a relay or UDP source port
 changes, but limits parallelism on tunnel-heavy deployments.
+
+The clean build at 8d98a61ecf passed 3,375 stock SV cases and
+skipped 96. Across the shared passes Rust produced 1,263,906 non-stats
+records and the reference produced 1,263,910. With identical projections
+19 of 59 differences matched a complete C repeat. Of 40 open cases,
+28 differed on flow end reason. The final counter comparison differed
+on 34 fields in 2,244 of 2,400 pairs. See target/varstock4072.json,
+target/statsstock4072.json and target/pooled4072.json.
+
+Four projected matches at dfb72c04a2 changed. The two distinct port
+detection filters matched 3 and 9 of 12 C repeats, respectively, and
+firewall-114 matched 2 of 12. The changed Modbus flow end reason in
+modbus-keywords-enum did not recur in 24 retained C samples. Keep
+that case open. All four still had application counters observed on C.
+The 55 previously reviewed cases each have 24 samples in this comparison.
+See target/changes4072.json, target/historicalLoss4072.json and
+target/repeat4072*.log. The installed C to Rust to C service swap
+and guest capture checks passed in target/vm4072-{unit,capture}.log.
 
 ## Installed binary swap
 

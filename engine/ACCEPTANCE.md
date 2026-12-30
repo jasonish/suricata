@@ -9976,3 +9976,18 @@ disabled, protocol detection rules and stream content. Each has three
 identical C observations. All six passive changes restored both counts.
 The six inline controls and the 7,613 existing cases stayed matched.
 See target/rg23stage4072.log.
+
+### Clean installation and stock SV at 8d98a61ecf · 2026-12-30
+
+At 8d98a61ecf the release archive passed all 5,341 tests including
+4,546 engine tests, plus the installation and client checks. See
+target/{clean,embed,release}4072.log. The service swap matched the
+reference and rollback across 24 packets, 16 alerts, two flows and
+four control replies. The isolated guest exercised AF_PACKET socket
+and XDP filters, VLANs, fanout, AF_XDP and NFQUEUE. See
+target/vm4072-{unit,capture}.log. The stock SV run passed 3,375
+and skipped 96, with 1,263,906 non-statistics records. Keep the 40
+unmatched cases in the compatibility report. The same workload
+varied across C runs even when the only change concerned counters
+or the assignment of alerts to packets. No allowances were added
+to the fixed comparison.

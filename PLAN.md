@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · Clean installation and stock SV at 8d98a61ecf
+
+- The clean archive passed bare Cargo, package, plugin, embedding and
+  isolated guest checks. Stock SV passed 3,375 cases and skipped 96.
+  The 59 projected differences include 19 complete C repeat matches.
+  Of the 40 open cases, 28 differ in flow end reason. See the
+  [Linux comparison](engine/COMPATIBILITY.md) for the new cases.
+
 ### 2026-12-30 · TLS frame retirement after a peer reset
 
 - Keep the frame window pinned until the worker has a parser update
