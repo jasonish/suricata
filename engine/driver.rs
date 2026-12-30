@@ -829,9 +829,73 @@ pub(crate) struct TimeoutCaptures {
     // transaction match can still contribute packet variables.
     protocol: [Vec<usize>; 2],
     trace: [Option<bool>; 2],
+    response: Option<PendingHttpResponse>,
+}
+
+struct PendingHttpResponse {
+    headers: bool,
+    guess_raw: bool,
+}
+
+fn timeout_matches<'a>(flow: &mut Flow, dir: usize, selected: crate::rules::Selection<'a>,
+                       counts: &mut Stats, hosts: &mut crate::hostbits::Table,
+                       packet_actions: bool) -> Vec<&'a Rule> {
+    let reverse = dir == 1;
+    let packet = flow.endpoint_packet(reverse);
+    let mut matches = Vec::new();
+    for rule in selected.timeout_rules() {
+        if !rule.matches(&packet, Some((flow, reverse)), None) ||
+                !hosts.evaluate(&rule.hosts, &packet, flow.timeout_time.timestamp_micros()) { continue }
+        if rule.disables_tx_log() { flow.confirm_config(Some(reverse)); }
+        if rule.application_alert(flow, reverse, counts) {
+            matches.push(rule);
+        }
+        if flow.action.is_some() || flow.passive_drop {
+            if packet_actions {
+                let actions = flow.packet_action.get_or_insert_with(Box::default);
+                if flow.action == Some(Action::Pass) {
+                    actions.record_pass(rule.rank, true);
+                } else {
+                    actions.record_drop(crate::flow::TransactionDrop { rank: rule.rank, tx: None,
+                        visible: !rule.noalert }, true, counts.ips);
+                }
+            }
+            break
+        }
+    }
+    matches
 }
 
 impl TimeoutCaptures {
+    // Finish the second timeout packet only after the request has
+    // committed its flow decision. A pass still publishes captures
+    // from its own packet, but suppresses inspection on later packets.
+    pub(crate) fn resume_http<'a>(&mut self, flow: &mut Flow, mut rules: crate::rules::Selection<'a>,
+                               counts: &mut Stats, output: &mut impl Sink,
+                               hosts: &mut crate::hostbits::Table, guess_tx: bool)
+                               -> io::Result<crate::rules::Selection<'a>> {
+        let Some(response) = self.response.take() else { return Ok(rules) };
+        flow.packet_action = None;
+        if flow.action.is_some() || flow.passive_drop {
+            if output.tcp_trace_enabled() { crate::stream::trace::skip_http(flow, 1); }
+            rules = crate::rules::Selection::from(&[][..]);
+        } else if response.headers {
+            if guess_tx { flow.prepare_packet_guess(1, true, true); }
+            for rule in timeout_matches(flow, 1, rules, counts, hosts, true) {
+                if guess_tx {
+                    flow.record_packet_guess();
+                    if let Some(state) = &mut flow.http { state.record_guess(None); }
+                }
+                self.protocol[1].push(rule.rank);
+            }
+        }
+        if let Some(mut raw) = flow.raw.take() {
+            raw.finish(flow, rules, counts, output, response.guess_raw, Some(self), 1..2)?;
+            flow.raw = Some(raw);
+        }
+        Ok(rules)
+    }
+
     pub(crate) fn queue(&mut self, dir: usize, limit: usize) -> &mut AlertQueue {
         self.alerts[dir].get_or_insert_with(|| Box::new(AlertQueue::new(limit)))
     }
@@ -844,9 +908,21 @@ impl TimeoutCaptures {
         }
     }
 
-    pub(crate) fn emit_raw(&mut self, flow: &Flow, dir: usize, rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
+    // Header and raw matches were counted when they entered the
+    // queue. A later inspection may have found a higher priority pass.
+    // An explicit alert on the pass itself still occupies its slot.
+    fn visible(flow: &Flow, rank: usize, counts: &mut Stats) -> bool {
+        if flow.packet_action.as_ref().and_then(|a| a.pass).is_some_and(|stop| rank > stop) {
+            counts.alerts -= 1;
+            return false
+        }
+        true
+    }
+
+    pub(crate) fn emit_raw(&mut self, flow: &Flow, dir: usize, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         if let Some(queue) = self.alerts[dir].take() {
             for item in queue.items {
+                if !Self::visible(flow, item.rank, counts) { continue }
                 if let AlertSource::Raw(context) = item.source {
                     output.raw(flow, &rules[item.rank], dir == 1, None, context.as_deref())?;
                 }
@@ -855,9 +931,10 @@ impl TimeoutCaptures {
         Ok(())
     }
 
-    pub(crate) fn emit(&mut self, flow: &mut Flow, dir: usize, rules: &[Rule], output: &mut impl Sink) -> io::Result<()> {
-        self.emit_raw(flow, dir, rules, output)?;
+    pub(crate) fn emit(&mut self, flow: &mut Flow, dir: usize, rules: &[Rule], counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
+        self.emit_raw(flow, dir, rules, counts, output)?;
         for rank in self.protocol[dir].drain(..) {
+            if !Self::visible(flow, rank, counts) { continue }
             output.raw(flow, &rules[rank], dir == 1, None, None)?;
         }
         if let Some(after_first) = self.trace[dir].take() {
@@ -1203,7 +1280,8 @@ fn trace_timeout(flow: &mut Flow, dir: usize, after_first: bool, output: &mut im
     output.tcp_trace(crate::stream_events::Trace {
         flush_time: None, after_first,
         flow, packet: None, number: None, reverse: dir != 0,
-        events: Default::default(), reason: None,
+        events: Default::default(),
+        reason: flow.packet_action.as_ref().and_then(|a| a.active_drop()).map(|_| "rules"),
     })?;
     crate::stream::trace::prune(flow, dir);
     Ok(())
@@ -1330,11 +1408,16 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             flow.flags[1] & 4 != 0 && (replay.inline || !crate::flow::needs_timeout(&flow, 1, false)) ||
          flow.dcerpc.as_ref().is_some_and(|s| s.partial_first_request()) &&
             flow.flags[0] & 4 != 0 && !flow.detection.side_complete(1));
+    if (flow.action == Some(Action::Pass) || flow.passive_drop) && flow.http.is_some() &&
+            output.tcp_trace_enabled() {
+        crate::stream::trace::skip_http(&mut flow, 0);
+    }
     let mut timeout_packets = [false; 2];
     let mut smtp_reply_trace = None;
     let mut connect_reply_trace = None;
     let mut tls_reply_trace = None;
     let was_alerted = flow.alerted;
+    let visible_before = counts.file_alerts();
     let http = flow.http.is_some() || flow.http2.is_some();
     if flow.proto == Protocol::Tcp && !stopped && flow.nfs.is_some() &&
             (output.tcp_trace_enabled() || selected.packet_app(Application::Nfs) ||
@@ -1400,11 +1483,11 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         selected.timeout_rules().any(|r| r.config_timeout() || (http && r.protocol_only()) || r.packet_protocol_matches(&flow));
     let mut captures = TimeoutCaptures::default();
     let collect = selected.timeout_captures(&flow);
-    // A protocol rule can alert on either timeout packet. Keep
-    // those packets separate even when no packet variable is set.
-    let http_captures = !replay.inline && !stopped && !flow.protocol_switching && !flow.tunnel &&
-        (collect || http_packets && protocol_packets) &&
-        flow.http.as_ref().is_some_and(|s| !s.pending_connect());
+    // A stream or transaction rule can decide either timeout packet.
+    // Keep those packets separate even with no packet variables.
+    let split_http = !replay.inline && !stopped && !flow.protocol_switching && !flow.tunnel &&
+        flow.http.as_ref().is_some_and(|s| !s.pending_connect() &&
+            (collect || http_packets && protocol_packets || !rules.is_empty() && s.inspection_enabled()));
     if !flow.inspection_dropped(counts.ips) &&
             (protocol_packets || output.tcp_trace_enabled() || output.pcap_log().is_some()) {
         // Worker traces precede final protocol accounting. Project the
@@ -1429,9 +1512,9 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                     after_first = true;
                     continue
                 }
-                if http_captures {
-                    // The raw pass will finish both directions before
-                    // the HTTP timeout loggers see the request packet.
+                if split_http {
+                    // The request trace also shows the response trigger
+                    // that was pending before the first delivery.
                     if dir == 0 && flow.raw.as_ref().is_some_and(|raw| raw.triggered(1)) {
                         flow.session.trace_log.get_or_insert_with(Box::default)[1].trigger = true;
                     }
@@ -1445,7 +1528,8 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                 }
                 // A successful tunnel response can first arrive at EOF.
                 // Its protocol-change flush precedes this timeout record.
-                if dir == 1 && flow.http.as_ref().is_some_and(|s| s.pending_connect() || s.framing()) {
+                if dir == 1 && flow.http.as_ref().is_some_and(|s| s.pending_connect() || s.framing() ||
+                        flow.action == Some(Action::Pass) || flow.passive_drop) {
                     connect_reply_trace = Some(after_first);
                     continue
                 }
@@ -1468,7 +1552,13 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             flow.http.as_ref().is_some_and(|h| !h.detected()) {
         flow.http = None;
     }
-    crate::http::drain(&mut flow, collect || http_captures);
+    crate::http::drain(&mut flow, collect || split_http);
+    if split_http && flow.http.as_ref().is_some_and(|h| h.separate_response()) {
+        captures.response = Some(PendingHttpResponse {
+            headers: protocol_packets && timeout_packets[1],
+            guess_raw: replay.guess_tx && !protocol_packets,
+        });
+    }
     let mut http_finished = false;
     // A stream policy can end an inline flow before a transaction
     // completes. The worker still owns it, but there is no timeout
@@ -1486,7 +1576,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         // Flow timeout packets go through protocol-only detection too.
         // They have endpoints and direction, but no capture number or payload.
         for (dir, process) in timeout_packets.into_iter().enumerate() {
-            if !process { continue }
+            if !process || dir == 1 && captures.response.is_some() { continue }
             // A peer first delivered at EOF contributes its protocol
             // before packet signatures inspect that direction.
             if flow.tls.is_some() {
@@ -1514,17 +1604,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                 flow.prepare_packet_guess(dir, true, true);
             }
             let reverse = dir == 1;
-            let packet = flow.endpoint_packet(reverse);
-            let mut matches = Vec::new();
-            for rule in selected.timeout_rules() {
-                if !rule.matches(&packet, Some((&flow, reverse)), None) ||
-                        !hosts.evaluate(&rule.hosts, &packet, flow.timeout_time.timestamp_micros()) { continue }
-                if rule.disables_tx_log() { flow.confirm_config(Some(reverse)); }
-                if rule.application_alert(&mut flow, reverse, counts) {
-                    matches.push(rule);
-                }
-                if flow.action.is_some() || flow.passive_drop { break }
-            }
+            let matches = timeout_matches(&mut flow, dir, selected, counts, hosts, captures.response.is_some());
             for rule in matches {
                 if replay.guess_tx {
                     flow.record_packet_guess();
@@ -1543,7 +1623,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
                 if reverse && !replay.guess_tx && !reassembly_drop && !flow.firewall.blocked &&
                         (flow.nfs.is_some() || flow.dcerpc.is_some()) {
                     response_alerts.push(rule);
-                } else if (http_captures || reverse && connect_reply_trace.is_some()) &&
+                } else if (split_http || reverse && connect_reply_trace.is_some()) &&
                         !http_finished && rule.protocol_only() && flow.action.is_none() {
                     captures.protocol[dir].push(rule.rank);
                 } else {
@@ -1567,12 +1647,13 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
         // before raw content alerts on the same side.
         let ordered_http = !http_finished && flow.http.as_ref().is_some_and(|http|
             http.request_gap_eof(&flow) || http.framing() && selected.http_frame_rules().next().is_some());
+        let end = if captures.response.is_some() { 1 } else { 2 };
         let first = raw.finish(&mut flow, selected, counts, output, raw_guess,
-            (collect || ordered_http).then_some(&mut captures))?;
+            (collect || ordered_http || end == 1).then_some(&mut captures), 0..end)?;
         if flow.http.is_none() || http_finished || flow.bypassed || flow.action == Some(Action::Drop) {
             for dir in 0..2 {
                 captures.activate(&mut flow, dir);
-                captures.emit(&mut flow, dir, rules, output)?;
+                captures.emit(&mut flow, dir, rules, counts, output)?;
             }
         }
         if first == Some(1) && timeout_packets[0] && output.pcap_log().is_some() {
@@ -1583,7 +1664,7 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
             flow.raw = Some(raw);
             crate::stream::segments::prune(&mut flow, 0, replay);
             flow.raw = None;
-        } else if ordered_http || http_captures || smtp_reply_trace.is_some() || connect_reply_trace.is_some() || tls_reply_trace.is_some() ||
+        } else if ordered_http || split_http || smtp_reply_trace.is_some() || connect_reply_trace.is_some() || tls_reply_trace.is_some() ||
                 flow.streams.iter().enumerate().any(|(dir, s)|
                 s.as_ref().is_some_and(|s| s.inline_source(Some(&raw), dir).is_some())) {
             // An incomplete application record still refers to the raw
@@ -1637,6 +1718,9 @@ fn finish(mut flow: Flow, timestamp: Option<PacketTime>, replay: &Replay, firewa
     // first time on a timeout packet. Record the same exception policy.
     if flow.app_error.is_none() && flow.http.as_ref().is_some_and(|s| s.parser_error()) {
         flow.parser_failure(counts, "http");
+    }
+    if split_http && flow.action == Some(Action::Pass) {
+        flow.alerted = was_alerted || counts.file_alerts() > visible_before;
     }
     if let Some(after_first) = connect_reply_trace {
         trace_timeout(&mut flow, 1, after_first, output)?;
@@ -1854,7 +1938,7 @@ fn flow_drop(output: &mut impl Sink, flow: &mut Flow, packet: &Packet, reverse: 
     output.dropped(DropEvent { interface: wire.interface, timestamp_carry: wire.ingress.timestamp_carry, reject: None,
         time: wire.time, number: counts.packets, packet, tracked: Some((flow, reverse)),
         rule: None, first, tx: None, reason })?;
-    trace_wire(output, flow, packet, counts.packets, reverse, events, reason)
+    trace_wire(output, flow, packet, counts.packets, reverse, events, reason.or(Some("flow drop")))
 }
 
 // A filter can finish inspection before the regular alert queue is
@@ -3338,6 +3422,9 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // through the same stream and application path so parsers
                 // can log transactions and release their bounded state.
                 let passed = flow.action == Some(Action::Pass) || flow.passive_drop;
+                if passed && flow.http.is_some() && output.tcp_trace_enabled() {
+                    crate::stream::trace::skip_http(flow, 0);
+                }
                 if passed && flow.first_in_direction && packet.proto == Protocol::Tcp && replay.detection_enabled {
                     // A pass on the first SYN prevents selection of the
                     // peer's initial rule group, leaving both its raw
@@ -4470,7 +4557,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                         crate::http2::after_firewall(flow, selected, &mut counts, output)?;
                     }
                     trace_packet(flow, &packet, counts.packets, *reverse, valid_transport.then_some(&replay),
-                        (stream_events, None), output)?;
+                        (stream_events, flow.passive_drop.then_some("flow drop")), output)?;
                     alerts.emit_app_logs(flow, rules, output, &mut counts)?;
                     if valid_transport { prune_packet(flow, &packet, *reverse, stream_events, &replay); }
                     continue;
@@ -5045,8 +5132,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 for name in deferred_events.names() {
                     output.wire_anomaly(flow, wire, *reverse, "stream", name)?;
                 }
+                // A passive drop also sets a packet reason. It has no
+                // inline verdict or drop record in IDS mode.
+                let rule_drop = packet_drop || drop_rule.is_some() || flow.passive_drop;
                 trace_packet(flow, &packet, counts.packets, *reverse, valid_transport.then_some(&replay),
-                    (stream_events, reason), output)?;
+                    (stream_events, reason.or(rule_drop.then_some("rules"))), output)?;
                 log_protocol_events(flow, &packet, *reverse, &replay, counts.packets, ignore_app_errors, output)?;
                 // DNS and datagram events have already been delivered. The
                 // remaining deferred loggers all belong to TCP streams.

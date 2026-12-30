@@ -1018,6 +1018,10 @@ impl State {
 
     pub(crate) fn framing(&self) -> bool { self.frames.is_some() }
 
+    pub(crate) fn inspection_enabled(&self) -> bool { self.inspect_request || self.inspect_response }
+
+    pub(crate) fn separate_response(&self) -> bool { self.defer_response && !self.pending_connect() }
+
     pub(crate) fn pending_connect(&self) -> bool {
         self.transactions().any(|tx| tx.method() == Some(b"CONNECT"))
     }
@@ -2852,7 +2856,7 @@ pub fn drain(flow: &mut Flow, captures: bool) {
     }
 }
 
-pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink,
+pub fn finish(flow: &mut Flow, mut rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink,
               hosts: &mut crate::hostbits::Table, replay: &Replay,
               captures: &mut crate::driver::TimeoutCaptures) -> io::Result<()> {
     if flow.bypassed || flow.action == Some(crate::rules::Action::Drop) { return Ok(()) }
@@ -2869,16 +2873,19 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
                 // EVE uses the active parser to rank raw and frame
                 // alerts on the same synthetic packet.
                 flow.http = Some(state);
-                captures.emit_raw(flow, 0, rules.rules, output)?;
+                captures.emit_raw(flow, 0, rules.rules, counts, output)?;
                 state = flow.http.take().unwrap();
             }
             state.inspect(flow, Delivery::RequestEof, rules, counts, output, None, hosts)?;
             flow.http = Some(state);
-            captures.emit(flow, 0, rules.rules, output)?;
+            captures.emit(flow, 0, rules.rules, counts, output)?;
             state = flow.http.take().unwrap();
             output.complete_packet()?;
             state.defer_response = false;
             state.drain_side(flow, 1);
+            flow.http = Some(state);
+            rules = captures.resume_http(flow, rules, counts, output, hosts, replay.guess_tx)?;
+            state = flow.http.take().unwrap();
         }
         let failed_probe = state.exhausted_request() && !state.response_pending() &&
             !flow.detection.failed_request();
@@ -2950,10 +2957,10 @@ pub fn finish(flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats, output:
         captures.activate(flow, dir);
         state.inspect(flow, delivery, rules, counts, output, None, hosts)?;
         flow.http = Some(state);
-        captures.emit(flow, dir, rules.rules, output)?;
+        captures.emit(flow, dir, rules.rules, counts, output)?;
         if dir == 0 {
             captures.activate(flow, 1);
-            captures.emit(flow, 1, rules.rules, output)?;
+            captures.emit(flow, 1, rules.rules, counts, output)?;
         }
     }
     Ok(())

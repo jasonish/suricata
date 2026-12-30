@@ -1657,13 +1657,15 @@ impl Inspection {
     }
 
     /// Return the direction of the first alert on a synthetic packet.
+    #[allow(clippy::too_many_arguments)]
     pub fn finish(&mut self, flow: &mut Flow, rules: Selection<'_>, counts: &mut Stats,
                   output: &mut impl Sink, guess: bool,
-                  mut captures: Option<&mut crate::driver::TimeoutCaptures>) -> io::Result<Option<usize>> {
+                  mut captures: Option<&mut crate::driver::TimeoutCaptures>,
+                  directions: std::ops::Range<usize>) -> io::Result<Option<usize>> {
         if flow.midstream.is_none() && !flow.session.asynchronous &&
                 (flow.tcp_state == "syn_sent" || !self.syn.iter().all(Option::is_some)) { return Ok(None) }
         let mut first = None;
-        for dir in 0..2 {
+        for dir in directions {
             // Each direction has its own timeout packet. A packet-scoped
             // pass on the first must not hide matches on the second.
             if dir == 1 && flow.action.is_none() && !flow.passive_drop {
@@ -1881,7 +1883,7 @@ pub fn inspect(flow: &mut Flow, segment: Segment, replay: &Replay,
     if flags & 2 != 0 {
         let seq = u32::from_be_bytes(packet.header[4..8].try_into().unwrap());
         if raw.syn[dir].is_some_and(|old| old != seq) {
-            raw.finish(flow, rules, counts, output, false, None)?;
+            raw.finish(flow, rules, counts, output, false, None, 0..2)?;
             raw = start(flow);
         }
         raw.syn[dir] = Some(seq);

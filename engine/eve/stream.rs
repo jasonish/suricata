@@ -122,8 +122,8 @@ fn side(t: Trace, dir: usize) -> Value {
             eof && flow.tls.is_some() && flow.session.received_reset(dir) && flow.session.reset_pending[dir]
     };
     let triggered = if bypassed { !active || !inspected }
-        else if timeout && !t.reverse && dir == 1 && flow.http.is_some() &&
-                trace.is_some_and(|s| s.trigger) { true }
+        else if flow.http.is_some() && trace.is_some_and(|s|
+                s.uninspected || timeout && !t.reverse && dir == 1 && s.trigger) { true }
         else if flow.session.skipped_group.contains(&true) && flow.http.is_some() {
             // Stream delivery continues after the pass, but no later
             // detection pass consumes the parser's flush requests.
@@ -138,7 +138,9 @@ fn side(t: Trace, dir: usize) -> Value {
         .is_some_and(|log| log[usize::from(t.reverse)].failed_eof);
     let passive_tls = flow.tls.as_ref().is_some_and(|s| s.passive());
     let both_fin = flow.tcp_state == "closed" && flow.flags.iter().all(|f| f & 1 != 0);
-    let completed = if response_pending(t) {
+    let completed = if t.reason == Some("flow drop") && flow.action == Some(crate::rules::Action::Drop) {
+        true
+    } else if response_pending(t) {
         false
     } else if eof && !current.at_depth() && flow.http.as_ref().is_some_and(|s| s.detected() && !s.parser_error()) {
         // An EOF handed to the HTTP parser finishes detection on
@@ -257,10 +259,15 @@ fn side(t: Trace, dir: usize) -> Value {
     let next = if dir == 0 && flow.session.ignored_syn_data && flow.tcp_state == "syn_recv" {
         current.isn()
     } else { current.sender_position() };
+    // The first packet inheriting an inline drop returns both
+    // descriptor lists. The stream buffers still own their bytes.
+    let segments = if t.reason == Some("flow drop") && flow.action == Some(crate::rules::Action::Drop) {
+        0
+    } else { storage.count };
     let mut data = json!({
         "isn": current.isn().unwrap_or(0), "next_seq": next.unwrap_or(0),
         "last_ack": peer.last_ack().unwrap_or(0), "next_win": next_win,
-        "window": window, "wscale": scale, "flags": flags, "seg_cnt": storage.count,
+        "window": window, "wscale": scale, "flags": flags, "seg_cnt": segments,
         "sb_region_size": storage.capacity, "sb_region_data": storage.consecutive,
         "sb_region_defer": storage.deferred, "sb_tracked": storage.tracked,
     });
@@ -300,6 +307,7 @@ fn session(t: Trace) -> Value {
             flow.ssh.as_ref().is_some_and(|s| s.detect_end) ||
             flow.bypassed && flow.tls.is_some() ||
             (flow.skip_payload && flow.tls.is_none()) ||
+            (t.reason == Some("flow drop") && flow.action == Some(crate::rules::Action::Drop)) ||
             (flow.firewall.blocked && flow.firewall.hook_drop_reason.is_none()) {
         flags.push("app_layer_disabled");
     }

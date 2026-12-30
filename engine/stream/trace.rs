@@ -19,6 +19,7 @@ pub(crate) struct Side {
     unavailable: bool,
     gap: Option<Gap>,
     pub(crate) trigger: bool,
+    pub(crate) uninspected: bool,
     pub(crate) detected: bool,
     pub(crate) depth_seen: bool,
     pub(crate) connect_eof: bool,
@@ -161,6 +162,17 @@ pub(crate) fn upgrade_complete(flow: &Flow, dir: usize) -> Option<bool> {
     if flow.unidentified_tunnel() { return Some(false) }
     if flow.http.as_ref().is_some_and(|s| !s.detected()) { return Some(false) }
     Some(seen && flow.detection.side_complete(dir))
+}
+
+// Once a pass or passive drop disables detection, the parser can
+// still schedule raw inspection. Pruning and logging can move the
+// byte cursor but cannot consume the pending trigger.
+pub(crate) fn skip_http(flow: &mut Flow, start: usize) {
+    let Some(raw) = &flow.raw else { return };
+    let trace = flow.session.trace_log.get_or_insert_with(Box::default);
+    for (i, side) in trace.iter_mut().enumerate().skip(start) {
+        side.uninspected |= raw.triggered(i);
+    }
 }
 
 pub(crate) fn observe_http(flow: &mut Flow, dir: usize, packet: &Packet) {

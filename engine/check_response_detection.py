@@ -80,6 +80,27 @@ def replay(binary, root, out, args):
     return ordered(events), counts, counters
 
 
+def profiles():
+    for frames, inline, probe in product((False, True), (False, True), ("off", "default", "moved")):
+        config = CONFIG if frames else CONFIG.replace("        - frame\n", "")
+        args = ["--no-random", "--init-errors-fatal", "--set",
+                f"stream.midstream={'false' if probe == 'off' else 'true'}"]
+        if probe == "moved":
+            args.extend(["--set", "app-layer.protocols.http2.detection-ports.dp=8008"])
+        if inline:
+            args.append("--simulate-ips")
+        name = f"{probe}-inline-{int(inline)}-frames-{int(frames)}"
+        yield name, probe, inline, config, args
+
+
+def cases(root):
+    fixture(root / "test.pcap")
+    (root / "test.rules").write_text(RULES)
+    for name, _, _, config, args in profiles():
+        (root / "test.yaml").write_text(config)
+        yield f"http-response-{name}", ["-k", "none", *args], "flow.wrk.flows_evicted_needs_work", "flow.wrk.flows_evicted_pkt_inject"
+
+
 def check(reference, rust):
     total = Counter()
     with tempfile.TemporaryDirectory(prefix="http-probes.", dir="target") as temp:
@@ -87,16 +108,8 @@ def check(reference, rust):
         (root / "test.yaml").write_text("pcap: input.pcap\n")
         (root / "test.rules").write_text(RULES)
         count = fixture(root / "input.pcap")
-        for frames, inline, probe in product((False, True), (False, True), ("off", "default", "moved")):
-            config = CONFIG if frames else CONFIG.replace("        - frame\n", "")
+        for name, probe, inline, config, args in profiles():
             (root / "check.yaml").write_text(config)
-            args = ["--no-random", "--init-errors-fatal", "--set",
-                    f"stream.midstream={'false' if probe == 'off' else 'true'}"]
-            if probe == "moved":
-                args.extend(["--set", "app-layer.protocols.http2.detection-ports.dp=8008"])
-            if inline:
-                args.append("--simulate-ips")
-            name = f"{probe}-inline-{int(inline)}-frames-{int(frames)}"
             a, expected, left = replay(reference, root, root / (name + "-reference"), args)
             b, actual, right = replay(rust, root, root / (name + "-rust"), args)
             assert expected["flow"] == count and expected["alert"] > count, name

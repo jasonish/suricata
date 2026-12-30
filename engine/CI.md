@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 4,729 cases in
+then replays the 5,485 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -507,6 +507,18 @@ The 288 HTTP cases in check_http_eof_logs.py exercise all six orders of
 the alert, stream and packet metadata loggers with and without frames.
 Stop the same exchange before each ACK and after both. Compare packet
 variables, alert order, stream diagnostics and the timeout counters.
+A further 264 HTTP action cases place a pass or drop on the protocol
+header, raw request, raw response, URI or status code. Check the same
+packet variables, stream triggers, drop reasons and alert counts with
+both ACKs present and with the last one or two deliveries still pending.
+Repeat all 264 action combinations with plain content signatures in
+place of packet captures. Signature rank determines alert order in
+either case.
+The 216 payload-only controls omit the protocol header rule. In
+particular, a response-side pass cannot cancel a request alert.
+The 12 profiles from check_response_detection.py also run against
+the fixed results, including the order of the protocol detection
+anomaly and the status alert when HTTP is recognized on a response.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

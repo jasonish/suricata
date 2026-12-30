@@ -9703,3 +9703,31 @@ CONNECT side as fully detected. The depth check restored all 72
 CONNECT trace comparisons at v4021. A separate 264-case mixed action
 trial improved from 43 to 127 matches, with no previous match lost.
 Keep the 137 remaining differences separate from these fixtures.
+
+### HTTP timeout decisions and anomaly order · 2026-12-30
+
+The v4029 replay matched all 5,485 snapshots. The action matrix adds
+264 cases with packet captures, 264 controls using content matches
+and 216 without the protocol-only rule. dd666c3e7e matched 127, 121
+and 140 respectively. A trial that split the directions only for
+protocol or capture rules lost two of those 140. A response-side
+pass suppressed an earlier request alert. Splitting on active TCP
+inspection groups too recovered both. Packet variables survive a
+silent pass but a later alert cannot count or mark the flow alerted.
+An inherited IPS drop releases the segment descriptors. A passive
+flow drop can hold outstanding HTTP frames until EOF, subject to
+existing stream limits. See target/rg23check4029.log and the
+httpPass53, noVars53 and noHdr53 trials under target.
+
+The full dd666c3e7e run stopped on the first check_response_detection.py
+profile, then continued separately from check_http_config.py. The
+initial sample from 6d058fcf58 matched. At 5b753db40d and dd666c3e7e
+the anomaly appeared before a same-packet alert on the server timeout.
+Detector anomalies have no direction key. Use the delivery direction
+when sorting them. All 12 profiles now match, six recovered. They cover
+3,072 flows, 3,408 transactions, 4,336 alerts and 5,872 frames.
+See target/rprobe4006-response_detection.log, the rprobe4016 and
+rprobe4029 logs and target/paired4022.log. Unit tests, strict Clippy,
+stream actions and application shutdown checks passed. Each new
+expectation was identical on three pinned C runs. No earlier result
+was replaced.

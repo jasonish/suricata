@@ -1490,7 +1490,10 @@ impl<W: Write, H: crate::observe::Enrich> Writer<W, H> {
         // dispatch, including any gaps reported by reassembly. Keep the
         // event available to rules during dispatch and order it on output.
         let late = name == "stream.suspected_rst_inject";
-        self.write_ranked(&mut event, late.then_some(1))
+        // Detector anomalies omit the direction field. Use the
+        // synthetic packet that produced this event for logger order.
+        let reply = reverse && event["pkt_src"] == "stream (flow timeout)";
+        self.write_positioned(&mut event, late.then_some(1), reply)
     }
 
     fn stored(info: &mut Value, stored: Option<crate::ranges::Stored>) {
@@ -2975,7 +2978,7 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         // packet. Each direction completes its own packet queue.
         let rank = (flow.smtp.is_some() && rule.app_payload ||
             flow.protocol_switching && number.is_none() || flow.nfs.is_some() && number.is_some() ||
-            flow.http.is_some() && number.is_none() && (!rule.protocol_only() || flow.vars.packet.is_some())).then_some(rule.rank);
+            flow.http.is_some() && number.is_none()).then_some(rule.rank);
         self.write_ranked(&mut event, rank)
     }
 
@@ -3774,6 +3777,9 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if let Some(name) = drop.interface { event["in_iface"] = json!(name); }
         if let Some((flow, reverse)) = drop.tracked {
             flow.add_vars(&mut event);
+            if let Some(vars) = &flow.vars.packet {
+                Flow::add_packet_vars(vars, &mut event);
+            }
             event["flow_id"] = json!(flow.public_id);
             if let Some(transfer) = flow.transfer.as_ref().filter(|tx| tx.size != 0) {
                 event["parent_id"] = json!(transfer.parent);

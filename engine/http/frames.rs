@@ -191,6 +191,9 @@ impl State {
             rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         let Some(batch) = self.frames.as_mut() else { return Ok(()) };
         let number = trigger.map(|t| t.number);
+        // After a passive flow drop the parser can still finish a
+        // message. The next frame delivery is on the timeout packet.
+        if number.is_some() && flow.passive_drop { return Ok(()) }
         let side = &mut batch.sides[dir];
         if side.done { return Ok(()) }
         if dir == 0 && self.request_probe == super::RequestProbe::Retry &&

@@ -1636,6 +1636,12 @@ app-layer:
 
     import check_http_eof_logs
     yield from check_http_eof_logs.cases(root)
+    yield from check_http_eof_logs.cases(root, actions=True)
+    yield from check_http_eof_logs.cases(root, actions=True, capture=False)
+    yield from check_http_eof_logs.cases(root, actions=True, capture=False, header=False)
+
+    import check_response_detection
+    yield from check_response_detection.cases(root)
 
     import check_midstream_delivery
     yield from check_midstream_delivery.cases(root, tests)

@@ -250,6 +250,15 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · HTTP timeout decisions and anomaly order
+
+v4029 passes 5,485 fixed comparisons. It keeps all 4,729 earlier
+results and gains 362 of 756 additions over dd666c3e7e. Complete the
+request decision before inspecting the response. Keep packet variables
+on the deciding packet, and preserve outstanding raw inspection triggers
+after a flow pass. Fixed a detector anomaly ordering regression from
+5b753db40d in six passive HTTP response configurations.
+
 ### 2026-12-30 · HTTP packet variables across loggers
 
 v4022 matches all 4,729 fixed cases. Added 288 comparisons of alert,

@@ -364,6 +364,9 @@ impl Flow {
     // in this direction. A stream logger can observe that request until
     // a raw inspection pass consumes it.
     pub(crate) fn trigger_raw(&mut self, dir: usize) {
+        if self.packet_action.is_none() && (self.action == Some(crate::rules::Action::Pass) || self.passive_drop) {
+            if let Some(trace) = &mut self.session.trace_log { trace[dir].uninspected = true; }
+        }
         self.session.trigger_raw(self.raw.as_deref_mut(), dir);
     }
 
