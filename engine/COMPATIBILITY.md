@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `7b720179dd` (v4001) builds without the retired C engine,
+The clean distribution at `5b753db40d` (v4016) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,338 tests ran, including
-4,543 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,341 tests ran, including
+4,546 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 197,638 Rust lines, 241 C and header lines and
+The source audit counted 197,842 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean4001.log`, `target/release4001.log` and `target/embed4001.log`
+See `target/clean4016.log`, `target/release4016.log` and `target/embed4016.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -277,6 +277,7 @@ done
 | f19152c0ac | v3967 | 1,263,909 | 157 | 55 | 19 | 36 |
 | f1ae91763a | v3989 | 1,263,910 | 163 | 56 | 20 | 36 |
 | 7b720179dd | v4001 | 1,263,910 | 165 | 60 | 21 | 39 |
+| 5b753db40d | v4016 | 1,263,907 | 163 | 57 | 19 | 38 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -577,6 +578,23 @@ batch ended it at shutdown. Both isolated replays reported timeout.
 No repeat replaces the original result. See target/changes4001.json,
 target/pooled4001.json, target/repeat4001*.log, target/vm4001-unit.log
 and target/vm4001-capture.log.
+
+The 5b753db40d survey gained five projected matches over 7b720179dd
+and lost two. The Rust order of linked flows in
+firewall/ruletype-firewall-113-ftp-upload-active appeared in five of
+12 new C repetitions. The Rust retirement reason in
+issue-9194-nfs-xdr-pad-split appeared in one of 12. Both remain in the
+first-run count. The previous 55 cases have 24 C samples each across
+the latest two sets. Overall, 19 of 57 matched a complete C sample.
+For SIP content-type and method, the application counters lost their
+initial match but agreed with three of 24 samples each. Every case has
+at least one matching set of application counters. That does not imply
+agreement on the complete event stream. The two runs produced 1,263,910
+C and 1,263,907 Rust non-statistics events. See target/changes4016.json,
+target/pooled4016.json, target/statsstock4016.json and target/repeat4016*.log.
+The service swap and rollback, AF_PACKET filter and fanout checks,
+AF_XDP and NFQUEUE guest tests passed in target/vm4016-unit.log and
+target/vm4016-capture.log.
 
 ## Installed binary swap
 
