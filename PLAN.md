@@ -250,6 +250,16 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · NFS file retirement and transaction limits
+
+- Keep completed transactions in the limit until cleanup. Logging a
+  truncated READ waits for response delivery while the limit event
+  stays on the request. Do not inspect the same released file again.
+- Use the response rule group to retire a passive READ. File output
+  alone does not pin the NFS transaction cursor. At v4001 all 3,807
+  fixed profiles passed with 76 gains over 627d2e49db. The stock NFS
+  run passed all 123 tests.
+
 ### 2026-12-30 · TCP buffer reuse and deferred HTTP alerts
 
 - When inline reassembly fills a hole before the first ACK, use the

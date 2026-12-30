@@ -354,6 +354,12 @@ impl Transaction {
 
     // Opening a sparse file creates a file tracker even when no
     // contiguous prefix is available for inspection or hashing yet.
+    // Transaction eviction closes the file on the request packet.
+    // Its bytes remain available for inspection on the response side.
+    fn evicted_read(&self) -> bool {
+        self.error == Some("too_many_transactions") && self.is_read() && self.has_file()
+    }
+
     fn has_file(&self) -> bool { self.data.is_some() || !self.queued.is_empty() }
 
     // Multiple RPC records in one stream delivery can each report a
@@ -657,7 +663,10 @@ impl State {
                 if let Some(old) = self.pending.iter_mut().find(|t| t.id == 0 && !t.done) { old.done = true; }
             }
         } else if self.pending.len() > settings.limit &&
-                self.pending.iter().filter(|t| t.id != 0 && !t.done).count() > settings.limit {
+                self.pending.iter().filter(|t| t.id != 0).count() > settings.limit {
+            // NFSState::new_tx counts every allocated transaction,
+            // including closed files still awaiting peer inspection.
+            // Requests that have no transaction ID use their own cap.
             if let Some(old) = self.pending.iter_mut().find(|t| t.id != 0 && !t.done) {
                 old.done = true;
                 old.truncated = true;
@@ -1529,7 +1538,10 @@ impl State {
                     }
                     self.partial[1] = None;
                     self.deliveries[1] = 0;
-                    self.partial_len[1] = 0;
+                    // Eviction ends the file, not its RPC record.
+                    // Keep the accepted prefix eligible for TCP pruning
+                    // until the missing tail arrives or the stream ends.
+                    if self.at_depth[1] { self.partial_len[1] = 0; }
                 }
             }
             if let Some(error) = tx.error.filter(|_| !tx.logged) {
@@ -1574,7 +1586,8 @@ impl State {
                 tx.write_file_pending = reverse && number.is_some();
             }
             let wait_for_file = (tx.read_file_pending && !self.release_reads &&
-                !reverse && number.is_some()) || tx.write_file_pending;
+                !reverse && number.is_some()) || tx.write_file_pending ||
+                tcp && !self.passive && tx.evicted_read() && number.is_some() && !(reverse && self.active);
             // An intermediate RPC reply cannot close a WRITE file.
             if tcp && !tx.write() && tx.replied && !tx.logged && (!tx.is_read() || tx.last) {
                 if tx.is_read() && tx.last && !tx.read_closing { flow.trigger_raw(0); }
@@ -1599,7 +1612,10 @@ impl State {
                 }
             }
             for side in [false, true] {
-                if tx.logged && !tx.read_file_pending { break }
+                // A closed READ can remain in the request map while
+                // waiting for the peer inspection cursor. The released
+                // file has already gone through response detection.
+                if tx.logged && (tx.file_released || !tx.read_file_pending && !tx.evicted_read()) { break }
                 if side && (wait_for_file || !tx.replied && !finish) { continue }
                 // The prefix opens the file, but the first WRITE can
                 // still extend it. Preserve the initial request inspection
@@ -1673,6 +1689,7 @@ impl State {
             if tx.write_file_pending || (hooks && number.is_some() && tx.id != 0 &&
                     tx.done && !tx.hooks.finished() && (tcp || tx.is_read())) { return true }
             if !tx.done { return true }
+            if tcp && !self.passive && number.is_some() && !tx.file_logged && tx.evicted_read() { return true }
             // In inline detection, the opposite packet still has to
             // inspect the closed file. Replies in the same burst can
             // refer to a different outstanding READ of that file.
@@ -1733,10 +1750,11 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: Wire<'
     state.settings = Some(settings);
     state.passive = packet.proto == Protocol::Tcp && !replay.inline;
     // Inline parsing and file inspection visit the same direction.
-    // Only passive file inspection waits for a subsequent packet. Keep
-    // pipelined READ associations after an immediate file release.
+    // Passive parsing can create a READ on a client ACK. Hold it
+    // for the response group or a file logger on the next server
+    // packet. Preserve pipelined XIDs even after immediate release.
     state.release_reads = packet.proto == Protocol::Tcp && (replay.inline || !replay.inspect_files ||
-        !rules.tcp_group(flow.ports[1], false) && !output.file_logging() && !output.storing());
+        !rules.tcp_group(flow.ports[1], true) && !output.file_logging() && !output.storing());
     let detected = state.detected;
     let mut truncated = None;
     if packet.proto == Protocol::Udp {
@@ -1773,7 +1791,12 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: Wire<'
         state.at_depth[dir] = stream.at_depth();
         let depth_flush = !reached && stream.at_depth();
         if depth_flush { truncated = Some(dir); }
-        if replay.inline || packet.header[13] & 16 != 0 {
+        // Inline parsing is driven by new bytes in the sending
+        // direction. A pure ACK must not reprocess a partial RPC
+        // after its associated transaction has been evicted.
+        let deliver = if replay.inline { !packet.payload.is_empty() || packet.header[13] & 5 != 0 }
+            else { packet.header[13] & 16 != 0 };
+        if deliver {
             let ack = if replay.inline { stream.inline_edge(flow.progress[1-dir].last_ack()) }
                 else { Some(u32::from_be_bytes(packet.header[8..12].try_into().unwrap())) };
             let side = if replay.inline { dir } else { 1-dir };
@@ -2102,6 +2125,23 @@ mod tests {
             assert!(state.pending[i].truncated);
             assert_eq!(state.pending[i + 2].error, None);
         }
+    }
+
+    #[test]
+    fn eviction_counts_completed_transactions_but_not_request_map_entries() {
+        let mut settings = Settings::load(&BTreeMap::new()).unwrap().unwrap();
+        settings.limit = 1;
+        let mut state = State::default();
+        state.enqueue(Transaction { id: 1, ..Default::default() }, settings);
+        // READ request metadata has no transaction ID until a reply.
+        state.enqueue(Transaction { xid: 12, ..Default::default() }, settings);
+        state.enqueue(Transaction { id: 2, done: true, ..Default::default() }, settings);
+        assert!(!state.pending[0].done);
+        // The completed transaction is still allocated until cleanup.
+        state.enqueue(Transaction { id: 3, ..Default::default() }, settings);
+        assert_eq!(state.pending[0].error, Some("too_many_transactions"));
+        assert!(!state.pending[1].done);
+        assert!(!state.pending[3].done);
     }
 
     #[test]

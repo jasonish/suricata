@@ -9603,3 +9603,35 @@ git diff --histogram on engine/regressions.json to see just additions.
 The root suite passed 5,337 tests, Clippy passed with warnings denied
 and 12 selected SV runs passed 833 checks including overlapping filters.
 See target/sv3995-*.log and target/tr3995-*.log for focused comparisons.
+
+### NFS file retirement and transaction limits · 2026-12-30
+
+In issue-9192-nfs-read-requestmap-eviction the stock rules in simulated
+inline mode produced 12 alerts in C and 24 in Rust. The closed READ was
+kept for peer inspection, allowing the same file rule on each subsequent
+delivery. Both now emit 12. In the transaction limit variant, eviction
+happens on packet 30 but the truncated 152 byte file is logged on the
+next server data at 63. In the boundary capture four later limit events
+on transaction 537 were absent. Count closed transactions still in the
+queue, excluding request associations without transaction IDs. A pure
+inline ACK no longer consumes a retained RPC prefix after file eviction.
+The accepted prefix continues to count toward TCP pruning.
+
+With the stock file-only logging configuration and passive rules, the
+three captures now inject 2, 2 and 7 end-of-flow packets instead of 4, 4
+and 14. With NFS transaction logging the shared log cursor still applies.
+The response rule group owns the passive READ when file output is off.
+The separate 492 one-way checks cover 123 NFS captures, both directions
+and NFS output on and off. With default clocks 483 matched, eight
+differed on flow reason and one also on nfs.pcap_cnt. Keeping flows
+across the capture with the existing 40-year timers matched all 492.
+See target/nfdir494001.jsonl and target/nfhold494001.jsonl. Keep the
+ordinary retirement differences open.
+
+All 240 new cases in check_nfs_delivery.eviction_cases matched three
+C samples at 1699232e2e. In target/rg23check4001.log, 3,731 matches
+held and 76 were gained. All prior expectations are unchanged. The root
+suite passed 5,338 tests and Clippy passed with warnings denied. The
+five selected SV runs passed 693 checks including 123 NFS and 49 SMB
+tests. See target/sv4001-*.log. The complete paired comparison at
+8bda075c2f also passed in target/paired3952.log.

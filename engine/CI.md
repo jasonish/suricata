@@ -171,7 +171,7 @@ the two profiles that explicitly enable rule scripts.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 3,567 cases in
+then replays the 3,807 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -488,6 +488,11 @@ rules, HTTP timeout alert ordering, descriptor reuse after an out-of-order
 response, and both complete http-sticky captures. The reuse cases keep
 the original order across connections and compare tcp.segment_from_cache
 as well as tcp.segment_from_pool.
+The 240 NFS eviction cases keep the SV limits, rules and EVE files
+as one profile and vary transaction and file output independently.
+Compare both modes with one or two active raw directions, a loaded
+empty ruleset and disabled detection. Check the closing packet, linked
+alerts, file events, anomalies and TCP segment reuse.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

@@ -1,9 +1,13 @@
 """Compare NFS request, stream and hook inspection across both delivery modes."""
 from datetime import datetime
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+
+import yaml
 
 from audit_events import events
 from audit_records import compare
@@ -17,6 +21,44 @@ from paired_profiles import SIZE, STREAM, batch
 
 CASE = "nfs3-readdirplus"
 ENABLE = ("--set", "app-layer.protocols.nfs.enabled=yes")
+
+
+def eviction_cases(root, tests):
+    """Keep request-map pressure separate from the transaction limit."""
+    from check_transaction_logging import CONFIG
+
+    raw = 'alert tcp any any -> any any (content:"HTTP"; sid:1;)\n'
+    groups = {
+        "empty": "", "disabled": "", "both": raw,
+        "request": raw.replace("content:", "flow:to_server; content:"),
+        "response": raw.replace("content:", "flow:to_client; content:"),
+    }
+    counters = ("flow.wrk.flows_evicted_needs_work", "flow.wrk.flows_evicted_pkt_inject",
+                "tcp.pseudo", "tcp.reassembly_gap", "tcp.segment_from_pool", "tcp.segment_from_cache",
+                "detect.alerts_suppressed", "detect.alert_queue_overflow")
+    no_files = CONFIG.replace("tls, files,", "tls,")
+    configs = {
+        "both": CONFIG, "files": CONFIG.replace("rdp, nfs,", "rdp,"),
+        "nfs": no_files, "neither": no_files.replace("rdp, nfs,", "rdp,"),
+    }
+    assert len(set(configs.values())) == len(configs)
+    for label in ("requestmap-eviction", "tx-eviction", "eviction-boundary", "closed-file"):
+        case = "issue-9192-nfs-read-" + label
+        folder = tests / case
+        test = yaml.safe_load((folder / "test.yaml").read_text())
+        options = ["--no-random", "--init-errors-fatal"]
+        for arg in test["args"]:
+            options.extend(shlex.split(arg))
+        shutil.copyfile(folder / test.get("pcap", "input.pcap"), root / "test.pcap")
+        stock = (folder / "suricata.yaml").read_text()
+        stock_rules = (folder / "test.rules").read_text()
+        for output, config in [("sv", stock), *configs.items()]:
+            (root / "test.yaml").write_text(config)
+            for group, text in [("sv", stock_rules), *groups.items()]:
+                (root / "test.rules").write_text(text)
+                args = options + (["--disable-detection"] if group == "disabled" else [])
+                for mode, flags in (("passive", []), ("inline", ["--simulate-ips"])):
+                    yield f"nfs-{label}-{output}-{group}-{mode}", args + flags, *counters
 
 
 def declarations():

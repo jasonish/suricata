@@ -522,11 +522,12 @@ impl<'a> Outputs<'a> {
         if let Some(hooks) = loggers { plugins.push(Box::new(hooks)); }
         ensure!(destinations.is_empty(), "no matching EVE output for plugin");
         // Keep protocol registrations separate from the wider set of
-        // anomaly consumers. NFS also waits for its file transactions.
+        // anomaly consumers. File output alone does not register
+        // an NFS transaction logger or hold both inspection cursors.
         let tx_logs = crate::driver::TransactionLogs {
             tls: tx_loggers.contains("tls"), dcerpc: tx_loggers.contains("dcerpc"),
             enip: tx_loggers.contains("enip"), pgsql: tx_loggers.contains("pgsql"),
-            nfs: tx_loggers.contains("nfs") || tx_loggers.contains("files"),
+            nfs: tx_loggers.contains("nfs"),
             ftp_data: tx_loggers.contains("ftp_data") || tx_loggers.contains("ftp"),
             http: tx_loggers.contains("http"), http2: tx_loggers.contains("http2"),
             smb: tx_loggers.contains("smb"), smtp: tx_loggers.contains("smtp"),
