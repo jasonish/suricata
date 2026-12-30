@@ -208,6 +208,13 @@ def series_cases(root, flags):
     responses = [STATUS, 'http.stat_code; content:"404";'] + [
         f'file.data:to_client; content:"{word}";' for word in ("APPLE", "BERRY", "CHERRY")]
     groups = {"headers": headers, "data": data, "raw": raw, "mixed": headers + data + raw}
+    # Selecting a stream pattern explicitly requires a match in the
+    # current raw window before the full body inspection can run.
+    words = ("HELLO", "WORLD", "APPLE", "BERRY", "first")
+    groups["negative"] = [f'content:!"{word}"; {METHOD}' for word in (*words, "CHERRY", "again")]
+    groups["body"] = [f'content:"{word}"; {field}' for word in words for field in data]
+    groups["literal"] = [f'content:"{word}"; fast_pattern; {METHOD}' for word in words]
+    groups["method"] = [f'content:"{word}"; {METHOD} fast_pattern;' for word in words]
     timings = ("normal", "split", "queued", "pipeline")
     prefix = "app-layer.protocols.http.libhtp.default-config"
     for version in (1, 2):
@@ -216,8 +223,9 @@ def series_cases(root, flags):
             path = root / f"{label}.pcap"
             three_exchanges(path, version, timing)
             for group, requests in groups.items():
+                options = product(requests, responses[:2] if group == "body" else responses)
                 rules = "".join(signature("http", f"{a} {b}", sid)
-                                for sid, (a, b) in enumerate(product(requests, responses), 1))
+                                for sid, (a, b) in enumerate(options, 1))
                 (root / "test.rules").write_text(rules)
                 for mode, extra in (("passive", []), ("inline", ["--simulate-ips"])):
                     yield f"{label}-{group}-{mode}", path, [*flags, *extra]

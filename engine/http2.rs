@@ -1145,6 +1145,11 @@ impl State {
                         // stream shutdown do not supply another payload.
                         if !self.inline || !rule.transaction_payload() || !tx.inspected[1] ||
                                 !delivery.is_some_and(|d| d.can_start) { continue }
+                        // A new raw prefilter hit starts too late to
+                        // select a file closed on the previous reply.
+                        if rule.payload_prefilter() && rule.file_selector() && tx.sides[1].file_closed() {
+                            continue
+                        }
                     }
                     if paired && tx.sides[0].file_closed() &&
                             rule.paired_request_retired(true, tx.sides[0].pending_payload(rule)) { continue }

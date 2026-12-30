@@ -1662,7 +1662,10 @@ impl State {
                             (rule.action == crate::rules::Action::Pass && flow.http2.is_some()) { continue }
                     // A file or request-body selector asks the stream
                     // inspector for the parser's full trigger window.
-                    let raw_window = rule.http_raw_window() && !self.inline && !flow.session.disable_raw &&
+                    // A payload fast pattern must first select the
+                    // signature from the ordinary raw inspection.
+                    let raw_window = !self.inline && rule.http_raw_window() && !rule.payload_prefilter() &&
+                        !flow.session.disable_raw &&
                         flow.raw.as_ref().is_some_and(|raw| raw.triggered(dir) &&
                             rule.payload_list_matches(raw.http_file_data(dir, raw_depth)));
                     if rule.header.paired {
@@ -1772,8 +1775,10 @@ impl State {
                     // HTP can publish a line or headers before the raw TCP
                     // chunk becomes available. Non-prefiltered checks keep
                     // their transaction open until a later delivery.
-                    let retry = raw && after_headers && advanced && rule.http_ready() < 4 &&
-                        !rule.negated_payload();
+                    // A paired request body cannot delay a response
+                    // header plus raw data until the next transaction.
+                    let phase = rule.http_phase(rule.header.paired.then_some(reverse));
+                    let retry = raw && after_headers && advanced && phase < 4 && !rule.negated_payload();
                     let ready = retry || match rule.http_hook() {
                         Some(1 | 2) => line,
                         Some(3) => headers || self.inline && advanced && progress == 2,
@@ -1783,7 +1788,7 @@ impl State {
                             (self.inline && packet.is_none() && progress == 3),
                         Some(5) => depth || progress >= 4,
                         Some(6) => depth || progress >= 5,
-                        _ => match rule.http_phase(rule.header.paired.then_some(reverse)) {
+                        _ => match phase {
                             2 => line,
                             4.. => body || streaming,
                             _ => headers || early_header || (trailer && rule.http_trailer()),

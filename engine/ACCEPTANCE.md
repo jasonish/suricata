@@ -9464,3 +9464,13 @@ were individually screened, including four additional cases. See
 target/reviewed3952.txt and target/repeat3952*.log. Keep the strict
 comparison unchanged, including a single flow reason in smb2-07-frames
 which recurred in older C samples.
+
+### Paired HTTP fast patterns and split bodies · 2026-12-30
+
+v3960 matched C on 300 paired HTTP replays, 7,746 alerts, 1,376 files
+and all 240 HTTP/2 order checks. Include an explicit stream fast
+pattern, method fast pattern, negated raw content and request data
+with split response data. Six of the 72 newly repeated outcomes
+differed on 64bb3d3177. The old 2,379 stayed identical. The complete
+declarations, CLI and inventory still match. See target/se3960-paired_http.log,
+target/rg23check3960.log and target/sv3960-*.log.

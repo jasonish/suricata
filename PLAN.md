@@ -250,6 +250,14 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-30 · Paired HTTP fast patterns and split bodies
+
+- Gate a forced raw fast pattern on the new chunk. Retry paired response
+  headers by their own inspection phase. Retire a closed HTTP/2 file
+  before a later request prefilter can start a new match on it.
+- v3960 passed 2,451 fixed cases including all 2,379 previous outcomes,
+  775 focused SV cases, 5,334 Cargo tests and Clippy.
+
 ### 2026-12-30 · Clean archive 8bda075c2f
 
 - v3952 passed clean Cargo, installation, client migration, systemd
