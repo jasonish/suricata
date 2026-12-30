@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `ed3b80d869` (v3942) builds without the retired C engine,
+The clean distribution at `8bda075c2f` (v3952) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,333 tests ran, including
-4,539 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,334 tests ran, including
+4,540 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 196,830 Rust lines, 241 C and header lines and
+The source audit counted 197,108 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3942.log`, `target/release3942.log` and `target/embed3942.log`
+See `target/clean3952.log`, `target/release3952.log` and `target/embed3952.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -273,6 +273,7 @@ done
 | a81b0f9226 | v3914 | 1,263,911 | 162 | 59 | 19 | 40 |
 | 733845580b | v3927 | 1,263,908 | 163 | 56 | 16 | 40 |
 | ed3b80d869 | v3942 | 1,263,907 | 165 | 57 | 18 | 39 |
+| 8bda075c2f | v3952 | 1,263,911 | 160 | 55 | 17 | 38 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -515,6 +516,20 @@ The smaller repeat suite moved its output path from batch 8 to batch
 2,400 final statistics trees, 2,240 differed across 34 fields.
 See target/changes3942.json, target/pooled3942.json and
 target/layoutaudit3942.json.
+
+For 8bda075c2f, 3,314 kept a match, six gained one and four lost
+one against the same C survey. Twelve C repeats matched both new
+FTP results (four and three repeats) and the HTTP/2 header transform
+(six). The SMB frame case differed on a flow shutdown reason. None
+of the 12 fresh runs reproduced it, though 12 of 72 pooled C runs
+did. Keep the fresh survey open on that case. In the last two sets
+of repeats, 17 of 55 projected differences matched C. All 55 matched
+application counters at least once. Of 2,400 final statistics trees,
+2,247 differed across 35 fields. See target/changes3952.json,
+target/pooled3952.json and target/statsstock3952.json. The clean
+distribution also passed installation, migrated clients, systemd
+swap and rollback, AF_PACKET, AF_XDP and NFQUEUE delivery in the
+isolated guests (target/vm3952-unit.log and target/vm3952-capture.log).
 
 ## Installed binary swap
 

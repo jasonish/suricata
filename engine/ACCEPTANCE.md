@@ -9453,3 +9453,14 @@ change. TCP memory limits still apply to retained HTTP bytes. A series
 of full uploads can retain all admitted request bytes when a paired
 rule also inspects the raw stream. Forced fast patterns and combinations
 with split request bodies need separate coverage.
+
+### Clean archive 8bda075c2f · 2026-12-30
+
+See engine/COMPATIBILITY.md, target/clean3952.log, target/embed3952.log
+and target/release3952.log for the clean distribution and the guest
+logs for service and packet delivery. The repeat survey preserved
+original batch numbers, even when skipping other tests. All 55 cases
+were individually screened, including four additional cases. See
+target/reviewed3952.txt and target/repeat3952*.log. Keep the strict
+comparison unchanged, including a single flow reason in smb2-07-frames
+which recurred in older C samples.
