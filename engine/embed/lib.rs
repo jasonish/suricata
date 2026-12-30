@@ -191,13 +191,18 @@ mod tests {
     #[test]
     fn invalid_arguments_and_repeated_calls() {
         let name = c"suricata".as_ptr();
-        let good = [name, c"-T".as_ptr()];
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("sc-embed-{}-{id}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).unwrap();
+        let good = [name, c"-T".as_ptr(), c"-l".as_ptr(), path.as_ptr()];
         let invalid = [name, std::ptr::null()];
         unsafe {
             assert_eq!(sc_run_v1(0, std::ptr::null()), 1);
             assert_eq!(sc_run_v1(2, invalid.as_ptr()), 1);
-            assert_eq!(sc_run_v1(2, good.as_ptr()), 0);
-            assert_eq!(sc_run_v1(2, good.as_ptr()), 0);
+            assert_eq!(sc_run_v1(good.len() as c_int, good.as_ptr()), 0);
+            assert_eq!(sc_run_v1(good.len() as c_int, good.as_ptr()), 0);
         }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
