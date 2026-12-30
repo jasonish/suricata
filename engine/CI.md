@@ -40,6 +40,25 @@ workspace tests. DPDK, PF_RING, netmap, IPFW and WinDivert are outside
 the current job matrix. Check the platform results and limitations in
 [ACCEPTANCE.md](ACCEPTANCE.md) before replacing a service.
 
+### Optional TLS features
+
+The Linux jobs check JA3, JA4, debug output and debug validation against
+the selected Cargo features. Cargo unifies dependencies across workspace
+members, so a minimal build needs this check even when all tests pass.
+
+Compare a C build with the same options using
+`python3 -B engine/check_tls_features.py /path/to/reference /path/to/suricata`.
+The default paired run includes this check. For the other combinations
+build the reference with `--disable-ja3`, `--disable-ja4` or both. Use
+`--no-default-features` on the Rust side, adding `--features ja4` or
+`--features ja3` when that feature is enabled on C. Compare both
+build labels and feature tokens. As in the inventory check, omit startup
+log lines when comparing the ordered output of `--dump-features`.
+Compare rule load counts, diagnostics for missing build support and exit
+status with and without fatal initialization errors. Use the fixed
+regression comparator for the TLS and QUIC traffic, including event
+order and flow relationships.
+
 ## File identification
 
 Run check_magic_file.py with the C and Rust binary paths in that order.

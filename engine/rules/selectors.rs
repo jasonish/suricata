@@ -142,7 +142,11 @@ fn ja4_protocols() {
         r#"alert tls any any -> any any (sid: 3; ja4.hash; content: "q13d0310h3_55b375c5d22e_cd85d2d88918";)"#,
         r#"alert ip any any -> any any (sid: 4; ja4.hash; content: "q13d0310h3_55b375c5d22e_cd85d2d88918"; quic.version; content:"|00|";)"#,
     ] {
-        compile(signature).unwrap_or_else(|e| panic!("{signature}: {e}"));
+        if cfg!(feature = "ja4") {
+            compile(signature).unwrap_or_else(|e| panic!("{signature}: {e}"));
+        } else {
+            assert!(compile(signature).is_err(), "{signature}");
+        }
     }
 }
 
@@ -158,5 +162,5 @@ fn protocol_keyword_order() {
         assert!(rule(&format!("app-layer-protocol:tls; {field}")).is_ok());
         assert!(rule(&format!("{field}; app-layer-protocol:tls")).is_err());
     }
-    assert!(rule(r#"ja4.hash; content:"_"; app-layer-protocol:quic"#).is_ok());
+    assert_eq!(rule(r#"ja4.hash; content:"_"; app-layer-protocol:quic"#).is_ok(), cfg!(feature = "ja4"));
 }

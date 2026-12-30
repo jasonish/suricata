@@ -1840,7 +1840,7 @@ impl<W, H: crate::observe::Enrich> Writer<W, H> {
             .is_some_and(|rest| rest.split('.').nth(1).unwrap_or(v.as_str()) != "stats"));
         Self {
             hooks, open_thread: None, worker_log, shutdown_cursor: None,
-            ja3: matches!(config.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("yes" | "true")),
+            ja3: crate::config::JA3.built && crate::config::flag(config, "app-layer.protocols.tls.ja3-fingerprints", false),
             firewall, pending_hooks: Default::default(), pending_frames: Default::default(), origin, single: config.get("runmode").is_some_and(|mode| mode == "single"),
             guess_limit: crate::packet_tx::log_limit(config),
             guess_tx: crate::config::flag(config, "detect.guess-applayer-tx", false),

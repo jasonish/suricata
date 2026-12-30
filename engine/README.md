@@ -13,6 +13,18 @@ builds without Git. An unversioned source copy falls back to the Cargo
 package version. Use `--build-info` to identify the Rust application.
 The dev profile uses opt-level 3. Tests use an unoptimized profile.
 See [CI.md](CI.md) for the build matrix, test environments and job mapping.
+
+Cargo enables `ja3` and `ja4` by default for the engine and the embedded
+library. Use `--no-default-features` to omit both, or add `--features ja3`
+or `--features ja4` to select just one. Check compile-time support with
+`--build-info`. The `--dump-features` command lists features available to
+`requires:feature` rules with the current TLS parser and hashing settings.
+An explicit false value removes a feature from this list. The default
+`auto` still lets a signature request it. The separate QUIC logger and
+TLS handshake metadata can still include fingerprints when the rule
+feature is disabled in configuration. Omit the Cargo feature to remove
+support from the binary.
+
 The engine currently supports a subset of offline replay, queued PCAPs and live capture. Use a dedicated worktree for the reference build.
 
 ```sh
@@ -1668,8 +1680,8 @@ the test names, counts, features and Git revision recorded in
 for source comparisons. Pass `--repository PATH` to read it from another
 checkout. To refresh the baseline, pass a configured UNITTESTS reference
 root as the positional argument and review the resulting registrations.tsv
-in the output directory. The default Rust features
-are ja3, ja4 and debug. The output under target/unit.*/ includes the source
+in the output directory. The reference test inventory uses the
+ja3, ja4 and debug features. The output under target/unit.*/ includes the source
 revision, features, raw lists and inventory.tsv. Preserve duplicate C
 registrations and distinguish doctests from ordinary tests. Identical
 harness and test names are candidates for review. moved.tsv checks the

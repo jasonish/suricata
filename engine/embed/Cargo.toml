@@ -10,8 +10,13 @@ publish = false
 path = "lib.rs"
 crate-type = ["cdylib", "staticlib"]
 
+[features]
+default = ["ja3", "ja4"]
+ja3 = ["suricata/ja3"]
+ja4 = ["suricata/ja4"]
+
 [dependencies]
-suricata = { path = "../.." }
+suricata = { path = "../..", default-features = false }
 humantime = "~2.4.0"
 md-5 = "0.10.6"
 sha1 = "0.10"

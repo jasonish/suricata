@@ -163,8 +163,8 @@ app-layer.protocols.tftp.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs,
 app-layer.protocols.tls.detection-ports.dp	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
 app-layer.protocols.tls.enabled	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
 app-layer.protocols.tls.encryption-handling	wired	flow.rs,tls.rs,flow/report.rs	check_decisions.py,check_flow_report.py	Choose encrypted traffic handling
-app-layer.protocols.tls.ja3-fingerprints	wired	flow.rs,rules.rs,eve.rs	check_hashing.py,check_paired_transactions.py	JA3 generation and rule prerequisites
-app-layer.protocols.tls.ja4-fingerprints	wired	rules.rs,lib.rs,rules/requires.rs	check_hashing.py,check_inferred_protocol.py	JA4 generation and rule prerequisites
+app-layer.protocols.tls.ja3-fingerprints	wired	config/protocols.rs,flow.rs,rules.rs,eve.rs	check_tls_features.py,check_hashing.py,check_paired_transactions.py	JA3 generation and rule prerequisites
+app-layer.protocols.tls.ja4-fingerprints	wired	config/protocols.rs,rules.rs,lib.rs,rules/requires.rs	check_tls_features.py,check_hashing.py,check_inferred_protocol.py	JA4 generation and rule prerequisites
 app-layer.protocols.tls.no-reassemble	wired	config.rs,flow.rs	check_decisions.py	Deprecated TLS reassembly switch and precedence
 app-layer.protocols.websocket	wired	config/protocols.rs,app_proto.rs,flow.rs	check_app_protocol.py,check_detection_sessions.py,check_protocol_events.py	Parser modes, transport selection and initial probes
 app-layer.protocols.websocket.max-payload-size	wired	websocket.rs	check_parser_limits.py	Parser registration, accepted units and diagnostics

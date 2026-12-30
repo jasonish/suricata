@@ -924,10 +924,14 @@ where
         fw.report(&config, &rules)?;
     }
     if args.dump_features && !args.test {
-        if policy.tls && !args.disable_hashing {
+        if !args.disable_hashing {
             use std::io::Write;
-            return report(std::io::stdout().lock()
-                .write_all(b"provided feature name: ja3\nprovided feature name: ja4\n").map_err(Into::into))
+            let mut out = std::io::stdout().lock();
+            for feature in [config::JA3, config::JA4] {
+                if feature.provided(&config) {
+                    report(writeln!(out, "provided feature name: {}", feature.name).map_err(Into::into))?;
+                }
+            }
         }
         return Ok(());
     }

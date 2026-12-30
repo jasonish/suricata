@@ -1970,7 +1970,11 @@ mod tests {
     fn incomplete_hello_retains_version_and_completed_extensions() {
         let mut state = State::default();
         state.handshake(0, &[1, 0, 0, 6, 3, 3, 1, 2, 3, 4]);
-        assert!(state.ja4.as_ref().unwrap().as_ref().starts_with("t12i000000_"));
+        if cfg!(feature = "ja4") {
+            assert!(state.ja4.as_ref().unwrap().as_ref().starts_with("t12i000000_"));
+        } else {
+            assert!(state.ja4.is_none());
+        }
         assert!(state.sides[0].random.is_none());
         let extensions = [0, 0, 0, 0, 0, 43, 0, 3, 0, 3, 4];
         let params = hello_params(tls_parser::TlsVersion(0x303), &[], Some(&extensions), true).unwrap();
@@ -2163,7 +2167,12 @@ mod tests {
         assert!(parse(r#"tls.sni; content:"host"; tls.cert_subject; content:"host";"#).is_err());
         assert!(parse(r#"tls.sni:to_client; content:"host";"#).is_err());
         assert!(parse(r#"ja3.string; content:"771"; tls.sni; content:"host";"#).is_err());
-        assert!(parse(r#"tls.sni; content:"host"; ja3s.string; content:"771";"#).unwrap().uses_ja3());
+        let paired = parse(r#"tls.sni; content:"host"; ja3s.string; content:"771";"#);
+        if cfg!(feature = "ja3") {
+            assert!(paired.unwrap().uses_ja3());
+        } else {
+            assert!(paired.is_err());
+        }
     }
 
     #[test]

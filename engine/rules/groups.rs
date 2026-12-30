@@ -264,8 +264,12 @@ fn response_group_uses_server_port_and_rule_direction() {
         ("ip any any -> any any", "", false),
         ("ip any any -> any any", "dsize:>0;", true),
     ] {
-        let rule = Rule::parse(&format!("alert {header} ({predicates} sid:1;)")).unwrap();
-        assert_eq!(rule.tcp_group(445, true), present, "{header} {predicates}");
+        let rule = Rule::parse(&format!("alert {header} ({predicates} sid:1;)"));
+        if !cfg!(feature = "ja3") && predicates.starts_with("ja3s.") {
+            assert!(rule.is_err());
+        } else {
+            assert_eq!(rule.unwrap().tcp_group(445, true), present, "{header} {predicates}");
+        }
     }
 }
 

@@ -248,6 +248,7 @@ if [ "${1:-}" = "--compare" ]; then
     python3 -B engine/check_parser_limits.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_parser_depth.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_mqtt_limits.py "$reference/src/suricata" target/debug/suricata
+    python3 -B engine/check_tls_features.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_hashing.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_stats.py "$reference/src/suricata" target/debug/suricata
     python3 -B engine/check_memcap_socket.py "$reference/src/suricata" target/debug/suricata

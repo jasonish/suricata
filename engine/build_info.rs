@@ -21,11 +21,15 @@ pub fn show(out: &mut impl Write) -> io::Result<()> {
     let magic = suricata_magic::available();
     let jit = suricata_pcre::jit_available();
     let mut features = vec![];
+    if cfg!(feature = "debug") { features.push("DEBUG"); }
+    if cfg!(feature = "debug-validate") { features.push("DEBUG_VALIDATION"); }
     if linux { features.push("NFQ"); }
     features.push("PCAP_SET_BUFF");
     if linux { features.extend(["AF_PACKET", "HAVE_PACKET_FANOUT"]); }
     if jit { features.push("PCRE_JIT"); }
-    features.extend(["HTTP2_DECOMPRESSION", "HAVE_LUA", "HAVE_JA3", "HAVE_JA4"]);
+    features.extend(["HTTP2_DECOMPRESSION", "HAVE_LUA"]);
+    if crate::config::JA3.built { features.push("HAVE_JA3"); }
+    if crate::config::JA4.built { features.push("HAVE_JA4"); }
     if bpf { features.push("EBPF"); }
     if cfg!(unix) { features.push("UNIX_SOCKET"); }
     if magic { features.push("MAGIC"); }
@@ -56,8 +60,8 @@ pub fn show(out: &mut impl Write) -> io::Result<()> {
     status(out, "hiredis async with libevent:", false)?;
     status(out, "PCRE jit:", jit)?;
     status(out, "GeoIP2 support:", false)?;
-    status(out, "JA3 support:", true)?;
-    status(out, "JA4 support:", true)?;
+    status(out, "JA3 support:", crate::config::JA3.built)?;
+    status(out, "JA4 support:", crate::config::JA4.built)?;
     status(out, "Hyperscan support:", false)?;
     status(out, "Hwloc support:", false)?;
     status(out, "Libnet support:", false)?;
@@ -86,8 +90,8 @@ pub fn show(out: &mut impl Write) -> io::Result<()> {
     status(out, "nDPI:", false)?;
     writeln!(out, "\nDevelopment settings:")?;
     status(out, "Unit tests enabled:", cfg!(test))?;
-    status(out, "Debug output enabled:", cfg!(debug_assertions))?;
-    status(out, "Debug validation enabled:", cfg!(debug_assertions))?;
+    status(out, "Debug output enabled:", cfg!(feature = "debug"))?;
+    status(out, "Debug validation enabled:", cfg!(feature = "debug-validate"))?;
     status(out, "QA-simulation enabled:", false)?;
     status(out, "Fuzz targets enabled:", false)?;
     writeln!(out, "\nGeneric build parameters:")?;

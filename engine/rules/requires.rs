@@ -11,8 +11,8 @@ pub fn available(expression: &str, config: &std::collections::BTreeMap<String, S
         .map_err(|_| anyhow::anyhow!("invalid engine version"))?;
     let enabled = |key: &str| !matches!(config.get(key).map(String::as_str), Some("no" | "false" | "0"));
     let feature = |name: &str| match name {
-        "ja3" => enabled("app-layer.protocols.tls.enabled") && enabled("app-layer.protocols.tls.ja3-fingerprints"),
-        "ja4" => enabled("app-layer.protocols.tls.enabled") && enabled("app-layer.protocols.tls.ja4-fingerprints"),
+        "ja3" => crate::config::JA3.provided(config),
+        "ja4" => crate::config::JA4.provided(config),
         _ => false,
     };
     let keyword = |name: &str| match name {

@@ -116,7 +116,19 @@ jobs:
             export PKG_CONFIG_LIBDIR_i686_unknown_linux_gnu=/usr/lib/i386-linux-gnu/pkgconfig
           fi
           cargo build --locked $FEATURES
-          "target/${BUILD_TARGET:+$BUILD_TARGET/}debug/suricata" --build-info
+          info=$("target/${BUILD_TARGET:+$BUILD_TARGET/}debug/suricata" --build-info)
+          printf '%s\n' "$info"
+          # A workspace dependency can silently enable the defaults again.
+          ja=yes debug=no validation=no
+          case "$FEATURES" in
+            --no-default-features) ja=no ;;
+            --all-features) debug=yes validation=yes ;;
+            "--features debug-validate") validation=yes ;;
+          esac
+          printf '%s\n' "$info" | grep -q "^  JA3 support: *$ja$"
+          printf '%s\n' "$info" | grep -q "^  JA4 support: *$ja$"
+          printf '%s\n' "$info" | grep -q "^  Debug output enabled: *$debug$"
+          printf '%s\n' "$info" | grep -q "^  Debug validation enabled: *$validation$"
           cargo test --locked $FEATURES
 
   minimum-rust:

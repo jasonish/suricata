@@ -367,6 +367,7 @@ impl ParserMode {
 }
 
 pub(crate) mod protocols;
+pub(crate) use protocols::{TlsFeature, JA3, JA4};
 pub use protocols::transports;
 
 #[track_caller]

@@ -5,6 +5,34 @@ use std::collections::BTreeMap;
 
 type Config = BTreeMap<String, String>;
 
+#[derive(Clone, Copy)]
+pub(crate) struct TlsFeature {
+    pub(crate) name: &'static str,
+    pub(crate) built: bool,
+    setting: &'static str,
+}
+
+pub(crate) const JA3: TlsFeature = TlsFeature {
+    name: "ja3", built: cfg!(feature = "ja3"), setting: "app-layer.protocols.tls.ja3-fingerprints",
+};
+pub(crate) const JA4: TlsFeature = TlsFeature {
+    name: "ja4", built: cfg!(feature = "ja4"), setting: "app-layer.protocols.tls.ja4-fingerprints",
+};
+
+impl TlsFeature {
+    // Auto permits a rule to request the feature. Only an explicit
+    // false value disables it. The TLS parser advertises the feature
+    // when registered, independently of any QUIC logger.
+    pub(crate) fn allowed(self, config: &Config) -> bool {
+        self.built && config.get(self.setting).and_then(|v| super::boolean(v)) != Some(false)
+    }
+
+    pub(crate) fn provided(self, config: &Config) -> bool {
+        self.allowed(config) &&
+            transports(config, "tls").is_ok_and(|modes| modes[1] == ParserMode::Parse)
+    }
+}
+
 const TCP: &[&str] = &["pop3", "telnet", "websocket", "pgsql", "rdp", "rfb", "modbus", "dnp3",
     "template", "smb", "mqtt", "ftp", "imap", "smtp", "ssh", "tls", "http", "http2", "doh2"];
 const UDP: &[&str] = &["ike", "quic", "tftp", "dhcp", "ntp", "snmp", "bittorrent-dht", "mdns"];
@@ -191,6 +219,22 @@ pub(crate) fn validate(config: &Config, protocol: &str) -> Result<()> {
 mod tests {
     use super::*;
     use ParserMode::*;
+
+    #[test]
+    fn tls_feature_registration_follows_the_tcp_parser() {
+        for (feature, built) in [(JA3, cfg!(feature = "ja3")), (JA4, cfg!(feature = "ja4"))] {
+            let mut config = Config::new();
+            assert_eq!(feature.provided(&config), built);
+            config.insert(feature.setting.into(), "Off".into());
+            assert!(!feature.allowed(&config));
+            config.insert(feature.setting.into(), "auto".into());
+            assert_eq!(feature.provided(&config), built);
+            config.insert("app-layer.protocols.tls.enabled".into(), "detection-only".into());
+            assert!(!feature.provided(&config));
+            config.insert("app-layer.protocols.tls.tcp.enabled".into(), "yes".into());
+            assert_eq!(feature.provided(&config), built);
+        }
+    }
 
     #[test]
     fn protocol_defaults_and_transport_override() {

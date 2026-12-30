@@ -17,47 +17,14 @@
 // Author: Sascha Steinbiss <sascha@steinbiss.name>
 
 */
+#[cfg(feature = "ja4")]
 use crate::handshake::HandshakeParams;
 
 pub const JA4_HEX_LEN: usize = 36;
 
-#[cfg(feature = "ja4")]
 mod native;
-#[cfg(feature = "ja4")]
 pub use native::JA4;
-#[cfg(feature = "ja4")]
 pub(crate) use native::JA4Impl;
-
-#[cfg(not(feature = "ja4"))]
-mod disabled {
-    use super::HandshakeParams;
-
-    pub(crate) trait JA4Impl {
-        fn try_new(hs: &HandshakeParams) -> Option<JA4>;
-    }
-
-    #[derive(Debug, PartialEq)]
-    pub struct JA4 {
-        hash: String,
-    }
-
-    impl AsRef<str> for JA4 {
-        fn as_ref(&self) -> &str {
-            &self.hash
-        }
-    }
-
-    impl JA4Impl for JA4 {
-        fn try_new(_hs: &HandshakeParams) -> Option<Self> {
-            None
-        }
-    }
-}
-
-#[cfg(not(feature = "ja4"))]
-pub use disabled::JA4;
-#[cfg(not(feature = "ja4"))]
-pub(crate) use disabled::JA4Impl;
 
 // C ABI
 #[cfg(feature = "ja4")]

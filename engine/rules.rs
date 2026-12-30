@@ -1387,12 +1387,8 @@ impl Rule {
             if let Some(field) = crate::quic::Field::parse(option).filter(|_| rule.header.quic || option.starts_with("quic.")) {
                 ensure!(proto == Some(Protocol::Udp) && !pending, "expected QUIC or UDP buffer");
                 match field {
-                    crate::quic::Field::Ja3(..) => ensure!(!matches!(
-                        vars.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("no" | "false" | "0")),
-                        DisabledFingerprint("ja3")),
-                    crate::quic::Field::Ja4 => ensure!(!matches!(
-                        vars.get("app-layer.protocols.tls.ja4-fingerprints").map(String::as_str), Some("no" | "false" | "0")),
-                        DisabledFingerprint("ja4")),
+                    crate::quic::Field::Ja3(..) => check_fingerprint(crate::config::JA3, vars)?,
+                    crate::quic::Field::Ja4 => check_fingerprint(crate::config::JA4, vars)?,
                     _ => {}
                 }
                 rule.header.quic = true;
@@ -1409,14 +1405,13 @@ impl Rule {
                 side = direction;
                 if matches!(field, crate::tls::Buffer::Ja4) {
                     ensure!(rule.header.tls, "rule contains conflicting protocols");
-                    ensure!(!matches!(vars.get("app-layer.protocols.tls.ja4-fingerprints").map(String::as_str),
-                        Some("no" | "false" | "0")), DisabledFingerprint("ja4"));
+                    check_fingerprint(crate::config::JA4, vars)?;
                 }
                 ensure!((proto == Some(Protocol::Tcp) || (proto.is_none() && matches!(field, crate::tls::Buffer::Ja4 | crate::tls::Buffer::Ja3(..))))
                     && !pending, "expected TLS or TCP buffer");
-                ensure!(!matches!(field, crate::tls::Buffer::Ja3(..)) || !matches!(
-                    vars.get("app-layer.protocols.tls.ja3-fingerprints").map(String::as_str), Some("no" | "false" | "0")),
-                    DisabledFingerprint("ja3"));
+                if matches!(field, crate::tls::Buffer::Ja3(..)) {
+                    check_fingerprint(crate::config::JA3, vars)?;
+                }
                 if !matches!(field, crate::tls::Buffer::Certs | crate::tls::Buffer::AltName | crate::tls::Buffer::Alpn) {
                     if tls_buffers.contains(&(field, direction)) {
                         let message = format!("Warning: detect: duplicate instance for {} in '{line}'", field.name());
@@ -5925,6 +5920,14 @@ impl std::fmt::Display for RetiredEvent {
 }
 
 impl std::error::Error for RetiredEvent {}
+
+// An omitted build feature is a setup error. Configuration can
+// instead disable an available keyword, which has different load counts.
+fn check_fingerprint(feature: crate::config::TlsFeature, vars: &BTreeMap<String, String>) -> Result<()> {
+    ensure!(feature.built, "no {} support built in", feature.name.to_ascii_uppercase());
+    ensure!(feature.allowed(vars), DisabledFingerprint(feature.name));
+    Ok(())
+}
 
 #[derive(Debug)]
 struct DisabledFingerprint(&'static str);

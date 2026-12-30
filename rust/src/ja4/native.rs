@@ -17,10 +17,15 @@
 // Author: Sascha Steinbiss <sascha@steinbiss.name>
 
 */
+#[cfg(feature = "ja4")]
 const HEX: &[u8; 16] = b"0123456789abcdef";
+#[cfg(feature = "ja4")]
 use sha2::Digest;
+#[cfg(feature = "ja4")]
 use sha2::Sha256;
+#[cfg(feature = "ja4")]
 use std::cmp::min;
+#[cfg(feature = "ja4")]
 use tls_parser::{TlsExtensionType, TlsVersion};
 
 use crate::handshake::HandshakeParams;
@@ -40,6 +45,7 @@ impl AsRef<str> for JA4 {
     }
 }
 
+#[cfg(feature = "ja4")]
 impl JA4 {
     #[inline]
     fn version_to_ja4code(val: Option<TlsVersion>) -> &'static str {
@@ -83,6 +89,7 @@ impl JA4 {
     }
 }
 
+#[cfg(feature = "ja4")]
 impl JA4Impl for JA4 {
     fn try_new(hs: &HandshakeParams) -> Option<Self> {
         // All non-GREASE extensions are stored to produce a more verbose, complete output
@@ -147,7 +154,14 @@ impl JA4Impl for JA4 {
     }
 }
 
-#[cfg(test)]
+#[cfg(not(feature = "ja4"))]
+impl JA4Impl for JA4 {
+    fn try_new(_hs: &HandshakeParams) -> Option<Self> {
+        None
+    }
+}
+
+#[cfg(all(test, feature = "ja4"))]
 mod tests {
     use super::*;
     use tls_parser::{TlsCipherSuiteID, TlsExtensionType, TlsVersion};
