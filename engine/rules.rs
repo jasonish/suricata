@@ -4417,13 +4417,13 @@ impl Rule {
         })
     }
 
-    pub fn matches_enip(&self, flow: &crate::flow::Flow, tx: &crate::enip::Transaction, reverse: bool,
+    pub fn matches_enip(&self, flow: &crate::flow::Flow, tx: Option<&crate::enip::Transaction>, reverse: bool,
                         frame: Option<&crate::enip::Frame>) -> bool {
         self.matches_variables(flow) && self.transaction_matches(flow, reverse) && self.conditions.iter().all(|c| match c {
-            Condition::Enip(test) => test.matches(tx, reverse),
+            Condition::Enip(test) => tx.is_some_and(|tx| test.matches(tx, reverse)),
             Condition::EnipSize(kind, test) => frame.is_some_and(|f| f.kind == *kind && test.matches(f.bytes().len() as u64)),
             Condition::Content(content) => match content.buffer {
-                Buffer::EnipName(product) => tx.name(product).is_some_and(|n| content.matches(n)),
+                Buffer::EnipName(product) => tx.and_then(|tx| tx.name(product)).is_some_and(|n| content.matches(n)),
                 Buffer::EnipFrame(kind) => frame.is_some_and(|f| f.kind == kind && content.matches(f.bytes())),
                 _ => false,
             },

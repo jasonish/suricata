@@ -155,6 +155,41 @@ def typed_frame_rules(header, field, needle):
     return "".join(rows)
 
 
+# This fixture combines 2008, 2015 and 2020 captures. Hold the flows
+# through those jumps to keep manager scheduling out of the frame test.
+KEEP_FLOWS = [arg for state in ("tcp.new", "tcp.established", "tcp.closed", "udp.new", "udp.established")
+              for arg in ("--set", f"flow-timeouts.{state}=500000000")]
+
+
+def cip_profile(inline, transactions, frames, field="enip.cip"):
+    config = CONFIG.replace("        - quic\n", "        - enip\n" if transactions else "")
+    if not frames:
+        config = config.replace("        - frame\n", "")
+    rules = typed_frame_rules("enip", field, "|00|").splitlines()[0] + "\n"
+    args = [*OPTIONS, *KEEP_FLOWS]
+    if inline:
+        args.append("--simulate-ips")
+    return config, rules, args
+
+
+def cip_checks(reference, rust, root):
+    count = 0
+    for inline, transactions, frames, field in product((False, True), (False, True),
+                                                        (False, True), ("enip.pdu", "enip.cip")):
+        config, rules, args = cip_profile(inline, transactions, frames, field)
+        (root / "check.yaml").write_text(config)
+        (root / "test.rules").write_text(rules)
+        count += 1
+        totals, events = compare_replay(reference, rust, root, f"cip-{count}", args, "enip-frames")
+        assert bool(totals["frame"]) == frames and bool(totals["enip"]) == transactions
+        if field == "enip.cip":
+            assert totals["alert"] == (1425 if inline else 1145), (inline, totals)
+        if frames:
+            n = sum(e.get("frame", {}).get("type") == "cip" for e in events if e["event_type"] == "frame")
+            assert n == (1158 if inline else 1146), (inline, n)
+    print(f"Matched {count} connected CIP and ENIP frame checks")
+
+
 def typed_checks(rust, root):
     # The exhaustive Rust matcher is an independent check on the search.
     # A C comparison also exercises the parser and the frame logger.
@@ -209,6 +244,7 @@ def check(reference, rust):
         fixture(root / "input.pcap")
         frame_checks(reference, rust, root)
         typed_checks(rust, root)
+        cip_checks(reference, rust, root)
         total = Counter()
         number = 0
         for fields, case in ((HTTP, root), (H2, "http2-basic"), (MIXED, "ja4-rules")):

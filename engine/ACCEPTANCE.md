@@ -8812,3 +8812,24 @@ with its configured depth.
   further HTTP/2 upgrade checks in target/hfc3825.log show the same
   ordering issue. These comparisons include the HTTP logger, flow
   records and worker counters beyond the existing frame suite.
+
+### Connected CIP frames across TCP deliveries · 2026-12-29
+
+- Used the same C and SV revisions as above. For enip-frames, selecting
+  enip.cip with a zero byte raised matching passive alerts from 880 to
+  1,145 and inline alerts from 891 to 1,425. These agree with C. The
+  enabled frame logger includes 1,146 and 1,158 CIP frames respectively.
+  The pdu rules retained their own alerts. See target/cgrp3829-mpm_sharing.log
+  and target/cgrp3829-enip_limits.log. Both the indexed matcher and
+  exhaustive matcher still passed the other 72 frame cases.
+- The capture contains years 2008 through 2020. Under ordinary timeouts,
+  three of 16 configurations at the intermediate build differed only in
+  flow.reason (target/ec3827.log). Retain that distinction. The 16 new
+  paired profiles and ten fixed cases use the same long ordinary timeouts
+  on both engines. They compare the flow events, not just frame counts.
+  Six early EOFs and four whole captures each agreed across three C runs.
+  Both target/rg23check3829.log and target/rgstage3829.log report 675
+  unchanged and ten repaired against a61bb9755f. Independently, all 54
+  short comparisons with the original timeouts passed in the earlier
+  target/pcipL3828.log. Unit tests cover a split after the first suffix
+  byte, a gap, a queued transaction, coalesced records and UDP isolation.

@@ -204,44 +204,69 @@ pub struct Frame {
     pub offset: u64,
     data: std::sync::Arc<[u8]>,
     range: std::ops::Range<usize>,
+    length: usize,
 }
 
 impl Frame {
     pub fn bytes(&self) -> &[u8] { &self.data[self.range.clone()] }
 
+    fn complete(&self) -> bool { self.range.len() == self.length }
+
+    pub(crate) fn view(&self, tx: u64) -> crate::frames::Frame<'_> {
+        crate::frames::Frame { kind: self.kind, id: self.id, offset: self.offset,
+            bytes: self.bytes(), length: self.length as u64, complete: self.complete(), tx: Some(tx) }
+    }
+
+    // A connected item starts after the two-byte sequence number,
+    // but the frame length still includes those two bytes. TCP can
+    // supply them on a later delivery. Never join across a stream gap.
+    fn extend(&mut self, offset: u64, input: &[u8]) {
+        if self.complete() || self.offset + self.range.len() as u64 != offset { return }
+        let Some(suffix) = input.get(..self.length - self.range.len()) else { return };
+        let mut data = Vec::with_capacity(self.length);
+        data.extend_from_slice(self.bytes());
+        data.extend_from_slice(suffix);
+        self.data = data.into();
+        self.range = 0..self.length;
+    }
+
     fn parse(pdu: &EnipPdu, data: &[u8], offset: u64, next: &mut u64,
-             enabled: Option<&[&str]>) -> Vec<Self> {
+             enabled: Option<&[&str]>, following: Option<&[u8]>) -> Vec<Self> {
         use parser::{CipDir, EnipCipRequestPayload, EnipCipResponsePayload};
         if enabled.is_some_and(<[_]>::is_empty) { return Vec::new() }
         let bytes: std::sync::Arc<[u8]> = data.into();
         let mut frames = Vec::new();
-        let mut add = |kind: &'static str, start: usize, len: usize| {
+        let mut add = |kind: &'static str, start: usize, len: usize, connected: bool| {
             if enabled.is_some_and(|kinds| !kinds.contains(&kind)) { return }
-            // The reference reserves an ID even for an incomplete CIP
-            // frame. Only inspect ranges contained within the current PDU.
+            // Reserve the ID even if a datagram cannot supply this frame.
             *next += 1;
-            if let Some(end) = start.checked_add(len).filter(|&n| n <= data.len()) {
-                frames.push(Self { kind, id: *next, offset: offset + start as u64,
-                    data: bytes.clone(), range: start..end });
+            let Some(end) = start.checked_add(len) else { return };
+            let mut frame = Self { kind, id: *next, offset: offset + start as u64,
+                data: bytes.clone(), range: start..end.min(data.len()), length: len };
+            if end > data.len() {
+                let Some(rest) = following else { return };
+                if !connected || end - data.len() != 2 || start >= data.len() { return }
+                frame.extend(offset + data.len() as u64, rest);
             }
+            frames.push(frame);
         };
-        add("hdr", 0, 24);
-        add("data", 24, data.len() - 24);
-        add("pdu", 0, data.len());
+        add("hdr", 0, 24, false);
+        add("data", 24, data.len() - 24, false);
+        add("pdu", 0, data.len(), false);
         for item in parser::enip_pdu_get_items(pdu) {
-            add("enip.item", item.start, 4 + item.item_length as usize);
+            add("enip.item", item.start, 4 + item.item_length as usize, false);
         }
         if let EnipPayload::Cip(cip) = &pdu.payload {
             for item in &cip.items {
                 let EnipItemPayload::Data(d) = &item.payload else { continue };
-                add("cip", item.cip_offset, item.item_length as usize);
+                add("cip", item.cip_offset, item.item_length as usize, d.seq_num.is_some());
                 let multi = match &d.cip.cipdir {
                     CipDir::Request(r) => match &r.payload { EnipCipRequestPayload::Multiple(m) => m, _ => continue },
                     CipDir::Response(r) => match &r.payload { EnipCipResponsePayload::Multiple(m) => m, _ => continue },
                     _ => continue,
                 };
                 for (&pos, &len) in multi.offset_list.iter().zip(&multi.size_list) {
-                    add("cip", item.cip_offset + multi.offset_from_cip + pos as usize, len);
+                    add("cip", item.cip_offset + multi.offset_from_cip + pos as usize, len, false);
                 }
             }
         }
@@ -256,6 +281,12 @@ pub struct State {
     retired: Option<Box<Transaction>>,
     next: u64,
     frame_ids: [u64; 2],
+    // Only the last connected item can end beyond the current PDU.
+    // Its transaction can retire before the rest of the frame arrives.
+    open: [Option<(u64, Frame)>; 2],
+    // Consecutive ACKs may deliver the suffix before the first
+    // inspection moves an incomplete frame out of its transaction.
+    queued: [Option<u64>; 2],
     // A logger enables all frame kinds. With signatures alone only
     // the selected kinds consume IDs and require retained wire bytes.
     frame_kinds: Option<Vec<&'static str>>,
@@ -300,7 +331,21 @@ impl State {
             .map_or(self.next, |tx| tx.id)
     }
 
+    fn extend_frame(&mut self, side: usize, input: &[u8]) {
+        if let Some((_, frame)) = &mut self.open[side] {
+            frame.extend(self.offset[side], input);
+        }
+        if let Some(id) = self.queued[side] {
+            if let Some(tx) = self.transactions.iter_mut().rev().find(|tx| tx.id == id) {
+                for frame in &mut tx.frames[side] {
+                    frame.extend(self.offset[side], input);
+                }
+            }
+        }
+    }
+
     fn feed(&mut self, side: usize, input: &[u8], tcp: bool) -> usize {
+        self.extend_frame(side, input);
         if self.resync[side] {
             if !association::accepts(input) { return input.len() }
             self.resync[side] = false;
@@ -339,7 +384,11 @@ impl State {
                 self.transactions.len() - 1
             };
             let tx = &mut self.transactions[index];
-            tx.frames[side] = Frame::parse(&pdu, data, offset, &mut self.frame_ids[side], self.frame_kinds.as_deref());
+            tx.frames[side] = Frame::parse(&pdu, data, offset, &mut self.frame_ids[side],
+                self.frame_kinds.as_deref(), tcp.then_some(rest));
+            if tx.frames[side].iter().any(|frame| !frame.complete()) {
+                self.queued[side] = Some(tx.id);
+            }
             self.retained += size;
             tx.retained += size;
             tx.invalid_events += usize::from(pdu.invalid);
@@ -376,6 +425,13 @@ impl State {
         let stream = if transport == 1 && (end.is_some() || self.transactions.iter().any(|tx| tx.pending(side))) {
             crate::frames::inspect_stream_end(flow, side, "enip", end, rules.iter().enumerate())
         } else { None };
+        if end.is_some() {
+            if let Some(stream) = &flow.streams[side] {
+                self.extend_frame(side, stream.pending());
+            }
+        }
+        self.queued[side] = None;
+        let previous = self.open[side].take_if(|(_, frame)| frame.complete() || end.is_some());
         let mut batch = crate::rules::FrameBatch::new(flow, reverse);
         for (rank, rule) in rules.iter().enumerate() {
             if !rule.header.enip {
@@ -387,19 +443,31 @@ impl State {
             if let Some(kind) = rule.enip_frame() {
                 // Alert order is by decreasing transaction ID. Multiple
                 // items within a transaction retain their wire order.
-                for tx in self.transactions.iter().rev().filter(|tx| tx.pending(side)) {
-                    for frame in &tx.frames[side] {
-                        if frame.kind != kind || !batch.allows(rule, frame.id, frame.bytes()) ||
-                                !rule.matches_enip(flow, tx, reverse, Some(frame)) { continue }
-                        if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
-                        output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame: Some(frame) })?;
+                let current = self.transactions.iter().rev().filter(|tx| tx.pending(side))
+                    .flat_map(|tx| tx.frames[side].iter().map(move |frame| (tx.id, Some(tx), frame)));
+                let late = previous.as_ref().map(|(id, frame)| {
+                    (*id, self.transactions.iter().find(|tx| tx.id == *id), frame)
+                });
+                for (id, tx, frame) in current.chain(late) {
+                    if frame.kind != kind || !frame.complete() && !self.inline ||
+                            !batch.allows(rule, frame.id, frame.bytes()) ||
+                            !rule.matches_enip(flow, tx, reverse, Some(frame)) { continue }
+                    if let Some(tx) = tx {
+                        if rule.scoped_alert(flow, reverse, counts, id as usize, &tx.bits) {
+                            output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame: Some(frame) })?;
+                        }
+                    } else if rule.transaction_alert(flow, reverse, counts, id as usize) {
+                        // Frame ID and transaction ID survive retirement.
+                        // Transaction fields and metadata do not.
+                        output.application_frame(crate::frames::Event { flow, protocol: "enip", number,
+                            reverse, frame: frame.view(id), rule: Some(rule) })?;
                     }
                 }
             } else {
                 for tx in &self.transactions {
                     if tx.inspected[side] { continue }
                     if !tx.pending(side) && (!inspect_limit || tx.limit_events == 0 || !rule.enip_limit()) { continue }
-                    if !rule.matches_enip(flow, tx, reverse, None) { continue }
+                    if !rule.matches_enip(flow, Some(tx), reverse, None) { continue }
                     if !rule.scoped_alert(flow, reverse, counts, tx.id as usize, &tx.bits) { continue }
                     output.enip(Event { flow, tx, number, reverse, rule: Some(rule), frame: None })?;
                 }
@@ -408,19 +476,21 @@ impl State {
         if let Some(view) = stream {
             view.log_frame(flow, number, output)?;
         }
+        if let Some((id, frame)) = previous.filter(|_| self.log_frames) {
+            output.application_frame(crate::frames::Event { flow, protocol: "enip", number,
+                reverse, frame: frame.view(id), rule: None })?;
+        }
         for tx in &mut self.transactions {
             if tx.pending(side) || inspect_limit && tx.done {
                 tx.inspected[side] = true;
-                if self.log_frames {
-                    for item in &tx.frames[side] {
-                        let bytes = item.bytes();
-                        let frame = crate::frames::Frame { kind: item.kind, id: item.id, offset: item.offset,
-                            bytes, length: bytes.len() as u64, complete: true, tx: Some(tx.id) };
+                for frame in tx.frames[side].drain(..) {
+                    if !frame.complete() && end.is_none() {
+                        self.open[side] = Some((tx.id, frame));
+                    } else if self.log_frames {
                         output.application_frame(crate::frames::Event { flow, protocol: "enip", number,
-                            reverse, frame, rule: None })?;
+                            reverse, frame: frame.view(tx.id), rule: None })?;
                     }
                 }
-                tx.frames[side].clear();
             }
         }
         // Parser failure marks both sides at EOF even if the policy
@@ -428,13 +498,16 @@ impl State {
         let both_closed = transport == 0 && flow.app_error.is_some() ||
             !self.inline && self.offset.iter().all(|n| *n != 0) &&
                 matches!(end, Some(crate::frames::End::Ack(_)));
+        // A request without a response is final only after the peer's
+        // last open record receives its own EOF inspection.
+        let at_eof = number.is_none() && reverse;
         for tx in &mut self.transactions {
             // Invalid PDUs are reported on delivery, including UDP
             // requests which never acquire a matching response.
             for _ in 0..std::mem::take(&mut tx.invalid_events) {
                 output.anomaly(flow, number, reverse, "enip", "invalid_pdu", tx.id as usize)?;
             }
-            if !tx.logged && (tx.done || number.is_none() || both_closed) {
+            if !tx.logged && (tx.done || at_eof || both_closed) {
                 for _ in 0..tx.limit_events {
                     output.anomaly(flow, number, reverse, "enip", "too_many_transactions", tx.id as usize)?;
                 }
@@ -569,6 +642,41 @@ pub fn finish(flow: &mut Flow, rules: &[Rule], counts: &mut Stats, output: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connected_frame_uses_contiguous_tcp_bytes_only() {
+        // SendUnitData with a single connected GetAttributeSingle item.
+        let mut data = [0; 46];
+        data[0] = 0x70;
+        data[2] = 22;
+        data[30] = 1;
+        data[32..].copy_from_slice(&[0xb1, 0, 10, 0, 1, 0, 0x0e, 3, 0x20, 1, 0x24, 1, 0x30, 1]);
+        let state = || State { limit: 2, frame_kinds: Some(vec!["cip"]), ..Default::default() };
+        let mut split = state();
+        assert_eq!(split.feed(0, &data, true), data.len());
+        let frame = &split.transactions[0].frames[0][0];
+        assert_eq!((frame.offset, frame.length, frame.complete()), (38, 10, false));
+        assert_eq!(frame.bytes(), &data[38..]);
+        assert_eq!(split.feed(0, &data[..1], true), 0);
+        assert!(!split.transactions[0].frames[0][0].complete());
+        assert_eq!(split.feed(0, &data[..2], true), 0);
+        let mut joined = state();
+        joined.feed(0, &data.repeat(2), true);
+        let frame = &split.transactions[0].frames[0][0];
+        assert!(frame.complete());
+        assert_eq!(frame.bytes(), joined.transactions[0].frames[0][0].bytes());
+        assert_eq!(&frame.bytes()[8..], &data[..2]);
+
+        let mut gap = state();
+        gap.feed(0, &data, true);
+        gap.offset[0] += 1;
+        gap.feed(0, &data, true);
+        assert!(!gap.transactions[0].frames[0][0].complete());
+        let mut udp = state();
+        udp.feed(0, &data, false);
+        assert!(udp.transactions[0].frames[0].is_empty());
+        assert_eq!(udp.frame_ids[0], 1);
+    }
 
     #[test]
     fn max_transactions_completes_the_batch() {

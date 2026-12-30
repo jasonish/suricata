@@ -250,6 +250,19 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Connected CIP frames across TCP deliveries
+
+- Preserve each connected item's declared length after the sequence
+  number. Only contiguous TCP input can supply the last two bytes.
+  Keep the frame ID after transaction retirement, without resurrecting
+  the retired transaction. Finish the peer stream before logging an
+  unanswered request. Preserve ENIP detection at an early EOF.
+- All 685 fixed cases passed on both builds of the Rust candidate.
+  Ten of these failed on a61bb9755f. Also passed 5,317 Cargo tests,
+  Clippy, 54 packet boundaries, 16 logger and frame settings and 60
+  transaction-limit profiles. The normal clock can still retire a flow
+  between the years represented in the same SV capture.
+
 ### 2026-12-29 · Search queued frames in inspection order
 
 - v3825 applies detect.mpm.frame.shared to the remaining typed frame

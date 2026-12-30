@@ -1344,6 +1344,23 @@ outputs:
                 "--set", f"detect.mpm.frame.shared={shared}",
             ]
 
+    # A connected CIP frame can finish after the corresponding
+    # transaction is gone. Keep the same capture with partial EOFs.
+    path = tests / "enip-keywords/enip_cip_example.pcap"
+    for inline in (False, True):
+        for frames in (False, True):
+            config, rules, args = mpm.cip_profile(inline, True, frames)
+            (root / "test.yaml").write_text(config)
+            (root / "test.rules").write_text(rules)
+            shutil.copyfile(path, root / "test.pcap")
+            yield f"cip-connected-{int(inline)}-{int(frames)}", ["-k", "none", *args]
+        for index, data in capture_prefixes(path):
+            if index > 6:
+                break
+            if index in (2, 4, 6):
+                (root / "test.pcap").write_bytes(data)
+                yield f"cip-eof-{int(inline)}-{index}", ["-k", "none", *args]
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)

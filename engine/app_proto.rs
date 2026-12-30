@@ -643,7 +643,7 @@ impl TcpProbes {
             flow.detection.name().is_none() && flow.transactions == 0 &&
             !flow.protocol_change() && flow.telnet.is_none() && flow.mqtt.is_none() &&
             flow.http.is_none() && flow.transfer.is_none() && flow.dcerpc.is_none() &&
-            self.exhausted(flow, true)
+            flow.enip.is_none() && self.exhausted(flow, true)
     }
 
     pub(crate) fn exhausted(&self, flow: &Flow, inline: bool) -> bool {

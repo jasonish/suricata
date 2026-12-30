@@ -1602,7 +1602,7 @@ impl Firewall {
                     Message::Quic(_, tx) => entry.rule.matches_quic(flow, tx, &[]),
                     Message::Sip(tx) => entry.rule.matches_sip(flow, tx, reverse),
                     Message::Krb(tx) => entry.rule.matches_krb(flow, tx, reverse),
-                    Message::Enip(tx) => entry.rule.matches_enip(flow, tx, reverse, None),
+                    Message::Enip(tx) => entry.rule.matches_enip(flow, Some(tx), reverse, None),
                     Message::Mqtt(tx) => entry.rule.matches_mqtt(flow, tx),
                     Message::Dcerpc(tx) => entry.rule.matches_dcerpc(flow, tx, reverse, None),
                     Message::Modbus(tx) => entry.rule.matches_modbus(flow, tx, reverse),

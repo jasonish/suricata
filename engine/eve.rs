@@ -2368,10 +2368,13 @@ impl<W: Write, H: crate::observe::Enrich> Sink for Writer<W, H> {
         if item.rule.is_some() { event["tx_id"] = json!(item.tx.id); }
         if item.rule.is_none() || self.metadata { event["enip"] = item.tx.metadata()?; }
         if let Some(frame) = item.frame {
-            let bytes = frame.bytes();
-            event["frame"] = application_frame_json(item.flow, crate::frames::Frame { kind: frame.kind,
-                id: frame.id, offset: frame.offset, bytes, length: bytes.len() as u64,
-                complete: true, tx: Some(item.tx.id) }, item.reverse);
+            let view = frame.view(item.tx.id);
+            event["frame"] = application_frame_json(item.flow, view, item.reverse);
+            if !view.complete && event["frame"]["payload"] == "" {
+                for key in ["complete", "payload", "payload_printable"] {
+                    event["frame"].as_object_mut().unwrap().remove(key);
+                }
+            }
             if item.flow.proto != Protocol::Tcp { event["frame"].as_object_mut().unwrap().remove("stream_offset"); }
         }
         self.write_event(&mut event)
