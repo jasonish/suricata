@@ -8878,5 +8878,29 @@ with its configured depth.
   timing differences visible in the stock survey.
 - All 717 cases in target/rg23check3837.log and target/rgstage3837.log
   matched, including 16 new stable repairs and no changed prior
-  expectations. Passed 5,317 Cargo tests, Clippy and 97 paired SV cases
+  expectations. Passed 5,317 Cargo tests, Clippy and 97 focused Rust SV cases
   across change, http-frame, http-exchange, websocket, h2, rfb and enip.
+
+### Raw capture links and packet metadata · 2026-12-29
+
+- Linux x86_64 reference 1699232e2e, stock SV 4419875ec. v3840
+  checks single and AutoFP, passive and simulated inline, IPv4 and
+  IPv6, both capture readers and matching classic PCAP TCP filters.
+  The capture link selects EVE metadata and the IP version selects
+  the network decoder. Raw capture aliases share decoder.raw counting
+  while IP tunnel children retain their own layer type.
+- target/raw3840s-raw_links.log matched 92 sets of events and counters.
+  The 76 saved C captures match byte for byte. For GRE_RAW the reference
+  reported that libpcap could not save link type 778, leaving a path
+  without a file. Checked each of 16 native files against link 778 and
+  each original timestamp, length and packet independently. Separate
+  trials of LOOP and a TCP filter with an IPv4 label on an IPv6 capture
+  exceeded the reference timeout. Leave those combinations unverified.
+- target/rg23check3840.log retained 727 matches and recovered ten
+  rejected inputs in 737 fixed checks. The extra 20 cases use three
+  matching C runs. No prior expectations changed. target/raw3840s-*
+  covers 632 conditional PCAP, 54 filter dispatch and 42 ERF and PCAP
+  checks. target/raw3840x-* covers 24 file dispatch and four AutoFP
+  replays, rotation and restart checks. target/sv3840-* passed 158
+  focused SV cases with zero skips. v3841 corrected the byte order of
+  the little-endian unit fixture. All 5,318 Cargo tests and Clippy passed.

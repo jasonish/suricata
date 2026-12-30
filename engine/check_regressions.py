@@ -34,6 +34,7 @@ from check_message_hooks import STATES, debug_config, policy as hook_policy
 from check_protocol_notifications import declarations as notifications, upgrade_rules
 from check_protocol import write_stream
 from check_protocol_packets import PREDICATES, configuration as packet_config
+import check_raw_links as raw_links
 from check_reassembly import setup
 from check_smtp_windows import config as smtp_config
 from check_tcp_pickup import protocol_rules
@@ -1407,6 +1408,18 @@ outputs:
                     args.append("--simulate-ips")
                 yield f"upgrade-{label}-{mode}-{limit or 'no-frame'}", args
 
+    # The capture link selects packet metadata, while the IP version
+    # carried by the packet selects the decoder. Compare both readers.
+    (root / "test.yaml").write_text(raw_links.CONFIG)
+    (root / "test.rules").write_text(raw_links.RULES)
+    for link in raw_links.LINKS:
+        for version in (4, 6):
+            for ng in (False, True):
+                raw_links.fixture(root / "test.pcap", link, version, ng)
+                kind = "pcapng" if ng else "pcap"
+                yield (f"raw-{kind}-{link}-v{version}", ["-k", "none", "--no-random", "--init-errors-fatal"],
+                       "decoder.raw", "decoder.ipv4", "decoder.ipv6", "decoder.tcp")
+
     # A large jump in packet time schedules one additional manager
     # slice. A full sweep would expire 200 flows instead of 44.
     worker_capture(root / "test.pcap", batches=2, burst=True)
@@ -1518,6 +1531,13 @@ def replay(binary, root, options, label, *, previous=False, extra=()):
                 line.startswith(b"Error: detect: error parsing signature at test.rules:")
                 for line in proc.stderr.splitlines()):
             return {"rejected_rule": True}
+        if previous and proc.returncode == 1 and label.startswith("raw-"):
+            # An older file reader may reject this capture before any
+            # packets are logged. Keep this distinct from a crash.
+            for link in (12, 778):
+                if f"Error: unsupported PCAP link type {link}".encode() in proc.stderr.splitlines() or \
+                        f"Error: unsupported link type {link}".encode() in proc.stderr.splitlines():
+                    return {"rejected_link": link}
         raise RuntimeError(f"{binary} {label} exited {proc.returncode}: {proc.stderr[-500:]!r}")
     return outcome(output / "eve.json", previous=previous, extra=extra)
 
@@ -1581,6 +1601,8 @@ def check(args):
                 previous[name] = {"inputs": stamp, **replay(args.previous, root, options, label, previous=True, extra=extra)}
                 if previous[name].get("rejected_rule"):
                     differences[name] = {"previous_rejected_rule": True}
+                elif previous[name].get("rejected_link"):
+                    differences[name] = {"previous_rejected_link": previous[name]["rejected_link"]}
                 elif baseline[name] != current[name] and previous[name] != current[name]:
                     differences[name] = record_difference(root / label / "eve.json", root / name / "eve.json", extra)
     if recording:

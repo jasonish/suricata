@@ -250,6 +250,15 @@ See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
 
+### 2026-12-29 · Raw capture links and packet metadata
+
+- v3840 accepts Linux raw captures marked 12 and GRE_RAW marked 778.
+  Raw, IPv4, IPv6 and GRE_RAW use the packet version for inspection and
+  preserve the input type in EVE and pcap-log. Added 20 fixed fixtures.
+- Compared 92 PCAP and PCAPNG replays. For link 778 the installed libpcap
+  did not write files on the C side. Rust wrote 16 captures and preserved
+  the input records. Keep the difference visible in output checks.
+
 ### 2026-12-29 · HTTP upgrade ordering and shared packet limits
 
 - Separate retiring HTTP request and response delivery at a WebSocket

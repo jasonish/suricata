@@ -1,4 +1,4 @@
-use anyhow::{ensure, bail, Result};
+use anyhow::{ensure, bail, Context, Result};
 use chrono::{DateTime, Utc};
 use std::io::BufRead;
 
@@ -40,6 +40,22 @@ pub(crate) fn report_mtu(name: &str) -> Result<()> {
 // LINKTYPE_RAW (101). Internally the decoder uses the on-disk value.
 pub fn datalink(link: u32) -> u32 {
     if cfg!(target_os = "linux") && link == 101 { 12 } else { link }
+}
+
+// libpcap and a classic PCAP header may identify the same input
+// with different numbers. Keep a single link value across readers.
+pub(crate) fn capture_link(kind: u32) -> Option<u32> {
+    let link = if kind == datalink(101) { 101 } else { kind };
+    matches!(link, 0 | 1 | 9 | 101 | 104 | 108 | 113 | 228 | 229 | 276 | 778).then_some(link)
+}
+
+// All four raw capture types select DecodeRaw. The version nibble
+// selects the IP decoder. Preserve the capture type in packet logs.
+pub(crate) fn decoder_link(link: u32) -> u32 {
+    match link {
+        228 | 229 | 778 => 101,
+        _ => link,
+    }
 }
 
 #[derive(Debug)]
@@ -121,7 +137,7 @@ impl<R: BufRead> Capture<R> {
             else { ((version >> 16) as u16, version as u16) };
         ensure!(major == 2 && minor <= 4, "unsupported PCAP version {major}.{minor}");
         let link = word(header[20..].try_into()?) & 0xffff;
-        ensure!(matches!(link, 0 | 1 | 9 | 101 | 104 | 108 | 113 | 228 | 229 | 276), "unsupported PCAP link type {link}");
+        let link = capture_link(link).with_context(|| format!("unsupported PCAP link type {link}"))?;
         Ok(Self {
             input, word, link, minor, nanos: matches!(magic, 0x4d3cb2a1 | 0xa1b23c4d),
             snaplen: word(header[16..20].try_into()?), frame: Vec::new(), first: None,
@@ -169,6 +185,25 @@ impl<R: BufRead> Capture<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_capture_types_keep_the_log_link() {
+        for kind in [101, 228, 229, 778] {
+            for little in [false, true] {
+                let version = if little { 0x00040002 } else { 0x00020004 };
+                let data: Vec<_> = [0xa1b2c3d4u32, version, 0, 0, 65535, kind]
+                    .into_iter().flat_map(|n| if little { n.to_le_bytes() } else { n.to_be_bytes() })
+                    .collect();
+                let reader = Capture::open(data.as_slice()).unwrap();
+                assert_eq!(reader.link, kind);
+                assert_eq!(decoder_link(reader.link), 101);
+                assert_eq!(capture_link(datalink(kind)), Some(kind));
+            }
+        }
+        assert_eq!(capture_link(datalink(101)), Some(101));
+        assert_eq!(decoder_link(1), 1);
+        assert_eq!(capture_link(65535), None);
+    }
 
     #[test]
     fn legacy_lengths() {

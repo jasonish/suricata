@@ -2318,9 +2318,6 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
         let device = interface.map_or(0, |d| d.tracking);
         let assembled = completing.as_ref().map(|r| r.context);
         counts.ethernet += u64::from(assembled.is_none() && link == 1);
-        // libpcap's DLT_IPV4 and DLT_IPV6 enter the raw decoder too.
-        // Only the captured frame counts, not IP tunnel children.
-        if assembled.is_none() && matches!(link, 228 | 229) { counts.link.raw += 1; }
         counts.bytes += frame.len() as u64;
         counts.max_pkt_size = counts.max_pkt_size.max(frame.len());
         // In ordered replay the manager sweeps idle flows separately
@@ -2368,6 +2365,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             outer: Vec::new() };
         'layers: while let Some(level) = layers.take() {
         let link = level.link;
+        let decoder = if level.parent.is_none() { crate::pcap::decoder_link(link) } else { link };
         let frame = level.data.as_deref().unwrap_or(wire.frame);
         let wire = if level.parent.is_some() {
             crate::decoder_events::Wire { link, frame, ingress: crate::decoder_events::Ingress {
@@ -2391,14 +2389,14 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
             // Decode the saved outer header without counting or validating
             // it twice. No layer is ever pushed back more than once.
             let mut budget = u8::MAX;
-            Packet::decode_level(link, frame, false, &mut budget, &mut Default::default(), reassembled)
+            Packet::decode_level(decoder, frame, false, &mut budget, &mut Default::default(), reassembled)
         } else {
-            Packet::decode_level(link, frame, false, &mut remaining, &mut counts.link, reassembled)
+            Packet::decode_level(decoder, frame, false, &mut remaining, &mut counts.link, reassembled)
         };
         if !level.envelope { clock.record(decoded.as_ref().ok(), &flows); }
         let error_rules = || {
             let context = level.parent.or(level.rebuilt).or_else(||
-                crate::decode::link_layer(link, frame).ok().map(|(ctx, _, _)| ctx));
+                crate::decode::link_layer(decoder, frame).ok().map(|(ctx, _, _)| ctx));
             early_rules(context.unwrap_or_default())
         };
         let decoded = match decoded {

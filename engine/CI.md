@@ -149,7 +149,7 @@ unthreaded output under single and AutoFP.
 ## Fixed regression cases
 
 `engine/verify.sh --compare` runs the Python comparator unit tests,
-then replays the 717 cases in
+then replays the 737 cases in
 [regressions.json](regressions.json). These small offline replays can
 also run independently of the C build. The FTP cases cover an incomplete
 handshake, a second connection that carries the file, inline EOF direction
@@ -350,6 +350,13 @@ boundaries and a partial server response. Keep both delivery modes.
 Sixteen WebSocket and h2c upgrades hold the order of the HTTP
 transaction, the two frame directions and their alerts. Reverse rule
 order and check limits of one and two as well as the ordinary queue.
+Twenty raw capture fixtures retain the link name and packet bytes
+through classic PCAP and PCAPNG. The version inside the packet
+chooses IPv4 or IPv6. Only the optional previous binary can report
+that it rejected an input link type. check_raw_links.py covers
+single and AutoFP replays and checks pcap-log bytes for these inputs.
+For GRE_RAW only, if libpcap on the C side does not write that link
+type, compare the native capture records against the input directly.
 The separate check_protocol_notifications.py comparison tests
 normal parsing and detection-only settings with size rules and ten
 protocol selectors. Compare the packet number, signature, direction,

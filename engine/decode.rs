@@ -427,7 +427,7 @@ fn gre<'a>(mut context: Context, net: Network<'a>, layers: &mut link::Layers<'_>
 /// If the outer IP packet was complete, reassemble only the encapsulated
 /// datagram. A rebuilt maximum-sized IP packet cannot fit back into GRE.
 pub(crate) fn fragment_layer(link: u32, frame: &[u8]) -> Result<(Context, u16, &[u8], &[u8])> {
-    let (context, kind, ip) = link_layer(link, frame)?;
+    let (context, kind, ip) = link_layer(crate::pcap::decoder_link(link), frame)?;
     let network = match kind {
         0x0800 => ipv4(ip, false, false),
         0x86dd => ipv6(ip),
@@ -443,7 +443,7 @@ pub(crate) fn fragment_layer(link: u32, frame: &[u8]) -> Result<(Context, u16, &
 
 impl<'a> Packet<'a> {
     pub fn gre_header(link: u32, frame: &'a [u8]) -> Option<Self> {
-        let (context, kind, ip) = link_layer(link, frame).ok()?;
+        let (context, kind, ip) = link_layer(crate::pcap::decoder_link(link), frame).ok()?;
         let net = match kind { 0x0800 => ipv4(ip, false, false), 0x86dd => ipv6(ip), _ => return None }.ok()?;
         if net.next != 47 { return None }
         Some(Self { sctp: None, context, src: net.src, dst: net.dst, proto: Protocol::Gre,

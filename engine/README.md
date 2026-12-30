@@ -668,6 +668,11 @@ with caller-owned buffers and explicit error returns. Avoid callbacks into Rust.
   live updates and check_keyword_plugin.py for plugins in queued jobs.
 - `pcap.rs` reads classic PCAP 2.0 through 2.4, either byte order and both timestamp
   resolutions, with a reusable frame buffer and a 256 KiB record cap.
+  Linux DLT_RAW (12) and LINKTYPE_RAW (101) resolve to the same input.
+  Raw IP, IPv4, IPv6 and GRE_RAW (778) captures select the decoder from
+  the packet version while alerts preserve the capture link type. This
+  also applies to PCAPNG. The native PCAP writer can save link 778 even
+  when the system libpcap refuses that type for output.
 - `decode.rs` handles Ethernet, up to three VLAN tags, raw IP, loopback,
   PPP and Linux cooked frames, IPv4, IPv6, one IP tunnel, TCP, UDP and ICMP.
   Invalid checksums still allow packet inspection. TCP stream delivery skips

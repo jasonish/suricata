@@ -509,8 +509,8 @@ fn dispatch(capture: &mut Source<impl BufRead>, control: &mut Control, policy: &
         // same layer budget, including the saved outer envelopes.
         let mut budget = policy.max_layers;
         let mut headers = crate::decode::LinkCounters::default();
-        if matches!(link, 228 | 229) { headers.raw += 1; }
-        let decoded = Packet::decode_level(link, frame, false, &mut budget, &mut headers, false);
+        let decoder = crate::pcap::decoder_link(link);
+        let decoded = Packet::decode_level(decoder, frame, false, &mut budget, &mut headers, false);
         if let Some(rx) = counts.readers.get_mut(reader) {
             rx.packets += 1;
             rx.bytes += frame.len() as u64;

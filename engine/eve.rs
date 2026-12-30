@@ -430,7 +430,7 @@ pub(crate) mod timeout;
 fn packet_info(event: &mut Value, link: u32, frame: &[u8]) {
     let name = match link {
         0 => "NULL", 1 => "EN10MB", 9 => "PPP", 101 => "RAW", 104 => "C_HDLC", 108 => "LOOP", 113 => "LINUX_SLL",
-        228 => "IPv4", 229 => "IPv6", 276 => "LINUX_SLL2", _ => "Unknown",
+        228 => "IPv4", 229 => "IPv6", 276 => "LINUX_SLL2", 778 => "GRE_RAW", _ => "Unknown",
     };
     event["packet"] = json!(STANDARD.encode(frame));
     let link = crate::pcap::datalink(link);

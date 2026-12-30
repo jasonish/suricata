@@ -656,11 +656,7 @@ impl Source<BufReader<File>> {
 }
 
 pub(crate) fn link_type(kind: i32) -> Result<u32> {
-    // DLT_RAW on Linux maps to LINKTYPE_RAW in a capture file.
-    let link = if kind as u32 == crate::pcap::datalink(101) { 101 } else { kind as u32 };
-    ensure!(matches!(link, 0 | 1 | 9 | 101 | 104 | 108 | 113 | 228 | 229 | 276),
-        "unsupported link type {kind}");
-    Ok(link)
+    crate::pcap::capture_link(kind as u32).with_context(|| format!("unsupported link type {kind}"))
 }
 
 fn packet(result: Result<pcap::Packet<'_>, pcap::Error>, af_packet: bool) -> Result<Input<'_>> {
@@ -714,9 +710,8 @@ impl<R: BufRead> Source<R> {
             Self::Direct { reader, .. } => return Ok(reader.interface.link),
             Self::Readers(sockets) => return Ok(sockets.front().context("empty capture group")?.interface.link),
             Self::Plugin(source) => {
-                ensure!(matches!(source.link, 0 | 1 | 9 | 101 | 104 | 108 | 113 | 228 | 229 | 276),
-                    "unsupported plugin link type {}", source.link);
-                return Ok(source.link)
+                return crate::pcap::capture_link(source.link)
+                    .with_context(|| format!("unsupported plugin link type {}", source.link))
             }
         };
         link_type(kind)
