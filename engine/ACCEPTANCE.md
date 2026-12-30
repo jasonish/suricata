@@ -9926,3 +9926,22 @@ Root tests and strict Clippy passed. The 384 new fixed comparisons
 cover 12 captures. target/rg23stage4065.log has 84 fixes and 7,151
 unchanged matches. The paired frame and SSH transition checks are
 separate from this sample.
+
+### Pinned installation and stock survey at dfb72c04a2 · 2026-12-30
+
+Pinned source at dfb72c04a2, C 1699232e2e, SV 4419875ec2. Bare
+Cargo built all four programs and ran 5,341 tests, including 4,546
+in the engine. Installation and static and shared clients passed.
+See target/clean4058.log, release4058.log and embed4058.log. In the
+isolated systemd guest each stage (C, Rust, rollback) delivered 24
+packets, 704 bytes, 16 alerts, two flows and four control replies.
+The capture guest passed AF_PACKET filtering and fanout, XDP attach
+and cleanup, AF_XDP delivery over loopback and veth and NFQUEUE
+replacement. See target/vm4058-{unit,capture}.log.
+
+The stock Rust run passed 3,375 and skipped 96. Of 55 projected
+differences, 17 matched whole repeated C outcomes. Keep the 38 open
+cases distinct from the fixed case count. The 55-case repeat list
+had SHA-256 f7099c32a55212977d2c923ab2b815e20d2e3aaffa22169c1e6249596e7302d8.
+The separate survey and installed measurements, including the lower
+rate on one UDP sample, are in engine/COMPATIBILITY.md.

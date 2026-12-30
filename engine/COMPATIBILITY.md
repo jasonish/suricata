@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `3b1b0fe7ee` (v4037) builds without the retired C engine,
+The clean distribution at `dfb72c04a2` (v4058) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
 `suricatasc` and `libsuricata-config`. All 5,341 tests ran, including
 4,546 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 198,044 Rust lines, 241 C and header lines and
+The source audit counted 198,229 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean4037.log`, `target/release4037.log` and `target/embed4037.log`
+See `target/clean4058.log`, `target/release4058.log` and `target/embed4058.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -279,6 +279,7 @@ done
 | 7b720179dd | v4001 | 1,263,910 | 165 | 60 | 21 | 39 |
 | 5b753db40d | v4016 | 1,263,907 | 163 | 57 | 19 | 38 |
 | 3b1b0fe7ee | v4037 | 1,263,910 | 172 | 62 | 22 | 40 |
+| dfb72c04a2 | v4058 | 1,263,908 | 155 | 55 | 17 | 38 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -613,6 +614,36 @@ target/pooled4037.json, target/statsstock4037.json and
 target/repeat4037*.log. The installed service swap and rollback and
 guest packet checks passed in target/vm4037-{unit,capture}.log.
 
+At dfb72c04a2 Rust wrote 1,263,908 non-statistics records and C
+wrote 1,263,910. Six SIP cases included an FTP data flow. Relative to
+the original C run, four cases lacked one anomaly and two added one.
+Across 3,375 shared passes, 155 differed strictly and 55 after
+projection. The repeat comparison reproduced 17 complete projected
+results. Of 38 remaining cases, 28 had differences in flow end reason.
+Final counters differed in 2,245 of 2,400 pairs across 34 fields.
+Those include clock, scheduling and allocation differences.
+
+Relative to 3b1b0fe7ee, eight cases gained a projected match, including
+both alert-max cases, bug-5464-verdict-05 and http-request-line.
+The sole lost match was firewall case 115. One of the 12 new C repeats
+agreed with Rust. In the historical sample 48 of 252 C runs agreed.
+The changed application counters for sip-from and sip-to each matched
+some C samples. Their complete projected records still differed.
+The pinned 55-case repeat list passed 12 C replays, one Rust replay
+and one forced single-worker run of each implementation. The pooled
+comparison checks the current sample against 24 C outcomes for 54
+cases and 12 for the new FTP case. See target/stock4058rust.log,
+target/changes4058.json, target/pooled4058.json and
+target/historicalLoss4058.json.
+
+For vxlan-decoder-03 the stock 20-worker run used 12 fresh TCP
+descriptors and 16 cached on C, 3 fresh and 25 cached on Rust.
+Single-worker replay with the same capture and detection disabled
+used three fresh descriptors on both. The Rust hash scheduler currently
+keeps configured UDP tunnel envelopes and children on one worker. This
+avoids splitting replies across owners when a relay or UDP source port
+changes, but limits parallelism on tunnel-heavy deployments.
+
 ## Installed binary swap
 
 `check_swap.py` stages the Cargo package privately. It expands the
@@ -764,6 +795,17 @@ configuration was lower on Rust. For 10,000 UDP flows with one rule,
 C processed 460,522 packets/s and Rust 491,156. With 1,024 rules
 the medians were 442,014 and 496,789 respectively. Other verification
 was running on the same machine. See target/perf4037-*.log.
+
+At dfb72c04a2, seven alternating samples per workload on CPU 3
+again showed zero drops. Median peak RSS was 13.6% to 59.6% lower
+on Rust. All ten medians for configuration checks and first alerts
+were lower. Median throughput ranged from 2.9% lower to 52.0% higher.
+The one lower result was UDP with 10,000 flows and one rule (C 546,746,
+Rust 530,903 packets/s). A separate 31-sample repeat measured C
+549,150 and Rust 553,325 packets/s. At 1,024 rules the same repeat
+measured C 527,075 and Rust 558,549. Other checks ran on the same
+machine. Keep both series, as these timings vary under load. See
+target/perf4058-*.log and target/repperf4058-*.log.
 
 These short offline measurements do not bound NIC drops,
 sustained capacity, tail latency or the cost of a deployment's own rules.

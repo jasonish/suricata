@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Archive 3b1b0fe7ee passed 5,341 Cargo tests, installation, migrated clients, systemd swap and rollback, and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 172 strict differences, 62 remained after projection and 22 matched a complete C repeat. Subsequent changes repaired four request progress differences and conditional PCAP logging. All 6,167 fixed comparisons passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
+| Last result | Archive dfb72c04a2 passed 5,341 Cargo tests, installation, migrated clients, systemd swap and rollback, and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 155 strict differences, 55 remained after projection and 17 matched a complete C repeat. The subsequent TLS change b90d050d3d passed all 7,235 fixed comparisons. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,17 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-30 · Pinned installation and stock survey at dfb72c04a2
+
+- Clean Cargo archive, installation, migrated plugins and clients,
+  service swap, live guest checks and stock SV passed. The stock
+  comparison had 155 strict and 55 projected differences. Of those
+  55, 17 matched full reference samples and 38 remain open.
+- All 10 offline benchmark sets had zero drops. Repeat the 10,000-flow
+  UDP check before drawing throughput conclusions. At one rule the
+  seven-sample run was 2.9% slower and the 31-sample run 0.8% faster.
+  See engine/COMPATIBILITY.md for the sample sizes and caveats.
 
 ### 2026-12-30 · TLS frame delivery after a flow verdict
 
