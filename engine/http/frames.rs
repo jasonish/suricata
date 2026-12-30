@@ -191,9 +191,12 @@ impl State {
             rules: Selection<'_>, counts: &mut Stats, output: &mut impl Sink) -> io::Result<()> {
         let Some(batch) = self.frames.as_mut() else { return Ok(()) };
         let number = trigger.map(|t| t.number);
-        // After a passive flow drop the parser can still finish a
-        // message. The next frame delivery is on the timeout packet.
-        if number.is_some() && flow.passive_drop { return Ok(()) }
+        // A passive flow drop clears both application update flags.
+        // A clean FIN exchange can still flush the stream frame on
+        // the final ACK. Otherwise wait for timeout delivery.
+        let final_ack = self.closed && flow.session.previous != Some("closed") &&
+            flow.flags.iter().all(|f| f & 5 == 1);
+        if number.is_some() && flow.passive_drop && !final_ack { return Ok(()) }
         let side = &mut batch.sides[dir];
         if side.done { return Ok(()) }
         if dir == 0 && self.request_probe == super::RequestProbe::Retry &&

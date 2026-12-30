@@ -550,6 +550,7 @@ pub(crate) struct State {
     pending: Option<Delivery>,
     flushed: [bool; 2],
     pub passive_drop: bool,
+    next_update: [bool; 2],
     missing_request: bool,
     flow_sids: [Vec<u32>; 2],
     file_budget: Option<crate::stream::Budget>,
@@ -1402,11 +1403,12 @@ impl State {
             // logging runs when that direction is inspected, or at EOF.
             for dir in 0..2 {
                 let side = &tx.sides[dir];
-                if !tx.pending_file(dir) || eof_dir.is_some_and(|d| dir != d) { continue }
+                if !tx.pending_file(dir) || eof_dir.is_some_and(|d| dir != d) ||
+                        flow.passive_drop && delivery.is_some_and(|d| !d.frames_ready && !self.final_ack) { continue }
                 // The stream can reach its reassembly depth before an
                 // END_STREAM frame. Publish the truncated file on this
                 // packet without advancing the HTTP/2 transaction.
-                if self.parser_error || delivery.is_none_or(|v| v.dir == dir && (side.progress >= 3 ||
+                if self.parser_error || flow.passive_drop && self.final_ack || delivery.is_none_or(|v| v.dir == dir && (side.progress >= 3 ||
                         flow.streams[dir].as_ref().is_some_and(|stream| stream.at_depth()))) {
                     let save = output.storing() && (output.forced() || !side.file_sids.is_empty() ||
                         !self.flow_sids[dir].is_empty());
@@ -1630,8 +1632,11 @@ pub(crate) fn packet(flow: &mut Flow, packet: &Packet, reverse: bool, replay: &R
     let frame_end = state.final_ack || flow.state() == "closed" && packet.header[13] & 4 != 0;
     // The first server ACK after a tunneled preface can release
     // SETTINGS that were buffered before the protocol switch.
-    let frames_ready = frame_end || (can_start || delivered && flow.tunnel) &&
+    let mut frames_ready = frame_end || (can_start || delivered && flow.tunnel) &&
         (dir == 0 || prefaced || !state.prefaced);
+    if flow.passive_drop && !replay.inline {
+        frames_ready &= std::mem::replace(&mut state.next_update[dir], delivered) || state.final_ack;
+    }
     if !can_start && state.frames.stream.contains(&true) {
         if let Some(stream) = &mut flow.streams[dir] {
             stream.slide_frame(flow.progress[1 - dir].last_ack());
@@ -1651,8 +1656,12 @@ pub(crate) fn after_firewall(flow: &mut Flow, rules: Selection<'_>, counts: &mut
     let Some(mut state) = flow.http2.take() else { return Ok(()) };
     if let Some(delivery) = state.pending.take() {
         state.inspect(flow, Some(delivery), None, rules, counts, output)?;
-        if delivery.dir == 1 {
-            for tx in state.transactions.values_mut() { tx.sides[1].assembled = None; }
+        // The assembled range belongs to file output, which may be
+        // deferred to a later application update or final ACK.
+        if delivery.dir == 1 || state.final_ack {
+            for tx in state.transactions.values_mut() {
+                if !tx.pending_file(1) { tx.sides[1].assembled = None; }
+            }
         }
     }
     flow.http2 = Some(state);

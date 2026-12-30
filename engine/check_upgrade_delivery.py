@@ -66,6 +66,69 @@ def logger_cases(root, tests):
                 yield f"upgrade-doh2-log-{mask}-{frames}-{name}-{inline}", args, *TRACK
 
 
+def websocket_batches(root, tests):
+    # At most 259 simultaneous frames per direction, including the
+    # stream. Keep the transaction count independent of frame slots.
+    # Check reuse on consecutive ACKs and accumulation on passive drop.
+    from check_protocol import write_stream
+    import struct
+    request = (b"GET /updates HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\n"
+               b"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    response = b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+    config = CONFIG.replace("alert, flow,", "alert, frame, " + TRACE + "flow,")
+    (root / "test.yaml").write_text(config)
+    for n, batch in ((2, 1), (2, 80), (90, 1), (2, 100), (1, 120), (1, 270)):
+        frames = [(0, 2, b""), (1, 18, b""), (0, 16, b""), (0, 24, request), (1, 16, b""),
+                  (1, 24, response), (0, 16, b"")]
+        frames.extend([(1, 24, b"\x81\x06notice" * batch), (0, 16, b"")] * n)
+        with (root / "test.pcap").open("wb") as out:
+            out.write(struct.pack(">IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 101))
+            write_stream(out, 0, 80, frames)
+        if batch in (100, 270):
+            for part, log in product(("pdu", "data", "header"), (True, False)):
+                (root / "test.yaml").write_text(config if log else config.replace("frame, ", ""))
+                byte = "n" if part == "data" else "|81|"
+                rules = f'alert websocket any any -> any any (frame:websocket.{part}; content:"{byte}"; sid:1;)\n'
+                (root / "test.rules").write_text(rules)
+                for inline in (0, 1):
+                    args = OPTIONS + (["--simulate-ips"] if inline else [])
+                    yield f"ws-batch-{n}-{batch}-{part}-{int(log)}-{inline}", args, *TRACK, "detect.alert"
+            (root / "test.yaml").write_text(config)
+        if batch == 270:
+            continue
+        for action in ("alert", "pass", "drop", "pass:packet", "drop:packet"):
+            rules = (f'{action} tcp-stream any any -> any any (content:"|0d|"; sid:1;)\n'
+                     'alert tcp any any -> any any (flow:established; sid:2;)\n')
+            (root / "test.rules").write_text(rules)
+            for inline in (0, 1):
+                args = OPTIONS + (["--simulate-ips"] if inline else [])
+                yield f"ws-batch-{n}-{batch}-{action.replace(':', '-')}-{inline}", args, *TRACK, "detect.alert"
+
+
+def action_cases(root, tests):
+    # Each side of the handshake contains CR. Check the two synthetic
+    # packets and their wire carrier with both packet and flow actions.
+    # A silent pass contributes to detect.alert without an EVE alert.
+    companions = {
+        "payload": "alert tcp any any -> any any (dsize:>0; sid:2;)\n",
+        "ip": "alert ip any any -> any any (sid:2;)\n",
+        "established": PACKET.replace("sid:1", "sid:2"),
+    }
+    for case in UPGRADES:
+        setup(root, tests, case)
+        for action in ("pass", "pass:packet", "drop", "drop:packet", "alert"):
+            stream = f'{action} tcp-stream any any -> any any (content:"|0d|"; sid:1;)\n'
+            for name, rule in companions.items():
+                (root / "test.rules").write_text(stream + rule)
+                for log, extra in enumerate(("", "frame, " + TRACE)):
+                    config = CONFIG.replace("alert, flow,", f"alert, {extra}flow,")
+                    (root / "test.yaml").write_text(config)
+                    for inline in (0, 1):
+                        args = OPTIONS + (["--simulate-ips"] if inline else [])
+                        mode = action.replace(":", "-")
+                        yield f"upgrade-{case}-{mode}-{name}-{log}-{inline}", args, *TRACK
+
+
 def mix_rules(stream_first):
     # The stream signature and packet match can compete for the last
     # transaction guess on one of the two synthetic packets.

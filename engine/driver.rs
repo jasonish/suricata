@@ -677,6 +677,7 @@ impl<'a> Inspection<'a> {
             if !rule.matches(&packet, Some((flow, direction)), None) ||
                     !self.host_match(rule, flow, direction) { continue }
             if let Some(queue) = self.queue.as_deref_mut().filter(|_| flow.detection.http_upgrade()) {
+                if flow.transaction_passed(rule.rank) { continue }
                 if rule.apply_packet_alert(flow, direction, counts) {
                     flow.alerted = true;
                     queue.raw(rule.rank, counts, None);
@@ -1337,7 +1338,9 @@ pub(crate) fn trace_change(flow: &Flow, reverse: bool, after_first: bool, time: 
                            output: &mut impl Sink) -> io::Result<()> {
     output.tcp_trace(crate::stream_events::Trace {
         flush_time: Some(time), after_first, flow, packet: None, number: None, reverse,
-        events: Default::default(), reason: None,
+        events: Default::default(),
+        reason: flow.packet_action.as_ref().filter(|_| flow.protocol_switching && flow.detection.http_upgrade())
+            .and_then(|a| a.active_drop()).map(|_| "rules"),
     })
 }
 
@@ -3498,7 +3501,7 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 // A pass suppresses detection for later packets. Continue
                 // through the same stream and application path so parsers
                 // can log transactions and release their bounded state.
-                let passed = flow.action == Some(Action::Pass) || flow.passive_drop;
+                let mut passed = flow.action == Some(Action::Pass) || flow.passive_drop;
                 if passed && flow.http.is_some() && output.tcp_trace_enabled() {
                     crate::stream::trace::skip_http(flow, 0);
                 }
@@ -4283,6 +4286,11 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                             (!flushed && flow.inspection_finished());
                     let http_switch = flushing && flow.changing_from_http();
                     let upgrade = http_switch && (flow.websocket.is_some() || flow.http2.is_some());
+                    // A flow action in a synthetic detect/log packet
+                    // precedes detection on the triggering wire packet.
+                    if upgrade && changed {
+                        passed |= flow.action == Some(Action::Pass) || flow.passive_drop;
+                    }
                     if http_switch && !(upgrade && changed) {
                         // The frame logger delays wire inspection, but the
                         // upgrade pair already sees this packet's ACK.
@@ -5244,7 +5252,8 @@ pub(crate) fn process(mut capture: Source<impl BufRead>, control: &mut crate::co
                 }
                 // A passive drop also sets a packet reason. It has no
                 // inline verdict or drop record in IDS mode.
-                let rule_drop = packet_drop || drop_rule.is_some() || flow.passive_drop;
+                let rule_drop = packet_drop || drop_rule.is_some() || flow.passive_drop ||
+                    flow.packet_action.as_ref().is_some_and(|a| a.active_drop().is_some());
                 trace_packet(flow, &packet, counts.packets, *reverse, valid_transport.then_some(&replay),
                     (stream_events, reason.or(rule_drop.then_some("rules"))), output)?;
                 log_protocol_events(flow, &packet, *reverse, &replay, counts.packets, ignore_app_errors, output)?;

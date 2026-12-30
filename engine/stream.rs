@@ -1329,6 +1329,16 @@ pub(crate) fn max_regions(flow: &Flow, dir: usize) -> u16 {
     peak
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Retirement {
+    #[default]
+    Active,
+    Pending,
+    // HTTP upgrades continue parsing after a passive flow decision.
+    // Preserve the raw cursor without retaining the consumed bytes.
+    Upgrade(usize),
+}
+
 pub struct Inspection {
     // A stream hit suppresses packet fallback, including suppressed alerts.
     pub matched: Vec<usize>,
@@ -1338,7 +1348,7 @@ pub struct Inspection {
     wire_ready: bool,
     raw_group: [bool; 2],
     mask_done: [bool; 2],
-    pending_at_retirement: [bool; 2],
+    retirement: [Retirement; 2],
     pub(crate) http_history: [usize; 2],
     pub(crate) size_visible: bool,
     sides: [Window; 2],
@@ -1358,7 +1368,7 @@ impl Inspection {
         self.triggered.swap(0, 1);
         self.raw_group.swap(0, 1);
         self.mask_done.swap(0, 1);
-        self.pending_at_retirement.swap(0, 1);
+        self.retirement.swap(0, 1);
         self.http_history.swap(0, 1);
     }
 
@@ -1424,7 +1434,7 @@ impl Inspection {
         let Some(n) = flow.progress[dir].isn() else { return false };
         self.raw_group[dir] && n != u32::MAX &&
             (flow.progress[dir].stored_end.is_none() || flow.tcp_state == "syn_sent" ||
-                self.pending_at_retirement[dir] ||
+                self.retirement[dir] != Retirement::Active ||
                 self.inline && flow.gap[dir] && !self.sides[dir].stream.queued.is_empty() &&
                     flow.progress[dir].stored_end.is_some_and(|end|
                         end.wrapping_sub(n.wrapping_add(1)) as usize > self.inspected(dir)))
@@ -1433,7 +1443,25 @@ impl Inspection {
     // A later ACK cannot inspect bytes released on reaching depth.
     // Preserve the outstanding work for the final worker delivery.
     fn retire_depth(&mut self, dir: usize) {
-        self.pending_at_retirement[dir] |= self.pending(dir);
+        if self.pending(dir) && self.retirement[dir] == Retirement::Active {
+            self.retirement[dir] = Retirement::Pending;
+        }
+    }
+
+    // Keep the last inspected cursor for segment accounting and EOF.
+    // A streaming logger can still be waiting for its packet direction.
+    fn retire_upgrade(&mut self, dir: usize, available: usize, streaming: bool) {
+        let side = &mut self.sides[dir];
+        if self.retirement[dir] == Retirement::Active {
+            self.retirement[dir] = Retirement::Upgrade(side.base + side.scanned);
+        }
+        let discard = if streaming { available.min(side.logged.saturating_sub(side.base)) }
+            else { available };
+        side.stream.discard(discard);
+        side.base += discard;
+        side.scanned = side.scanned.saturating_sub(discard);
+        side.payload_start = side.base;
+        side.shared = 0;
     }
 
     // The opposite direction can own buffered data for logging or a
@@ -1523,13 +1551,16 @@ impl Inspection {
     pub(crate) fn timeout_edge(&self, flow: &Flow, ack: u32) -> Option<u32> {
         // The timeout packet of a passed flow still runs loggers,
         // but detection cannot release the outstanding raw window.
-        if flow.action == Some(crate::rules::Action::Pass) && self.pending_at_retirement[0] { return None }
+        if flow.action == Some(crate::rules::Action::Pass) && self.retirement[0] == Retirement::Pending { return None }
         let stream = &flow.progress[0];
         let base = stream.isn()?.wrapping_add(1);
         let depth = self.history(flow, 0);
         let chunk = if self.inline { self.sides[0].chunk } else { 0 };
-        let offset = stream.stored_end?.wrapping_sub(base).saturating_sub(chunk as u32)
+        let mut offset = stream.stored_end?.wrapping_sub(base).saturating_sub(chunk as u32)
             .saturating_sub(depth as u32);
+        if let Retirement::Upgrade(edge) = self.retirement[0] {
+            offset = offset.min(edge as u32);
+        }
         Some(base.wrapping_add(offset.min(ack.wrapping_sub(base))))
     }
 
@@ -1542,7 +1573,7 @@ impl Inspection {
             wire_ready: false,
             raw_group: [false; 2],
             mask_done: [false; 2],
-            pending_at_retirement: [false; 2],
+            retirement: [Retirement::Active; 2],
             http_history: [0; 2],
             size_visible: false,
             matched: Vec::new(),
@@ -1580,9 +1611,13 @@ impl Inspection {
         // A pass suppresses later raw searches. Release the storage
         // normally, but keep the uninspected edge for the same worker
         // delivery as a stream retired at the reassembly depth.
-        if trigger.is_some() && flow.action == Some(crate::rules::Action::Pass) &&
+        if (flow.action == Some(crate::rules::Action::Pass) || flow.passive_drop) &&
                 rules.rules.is_empty() && self.raw_group[dir] && !self.mask_done[dir] {
-            self.pending_at_retirement[dir] = true;
+            if !self.inline && flow.tunnel && (flow.http2.is_some() || flow.websocket.is_some()) {
+                self.retire_upgrade(dir, available, output.streaming(false));
+                return Ok(())
+            }
+            if trigger.is_some() && !flow.passive_drop { self.retirement[dir] = Retirement::Pending; }
         }
         // An HTTP body trigger changes when the raw matcher runs. Its
         // packet and stream literals still start at the last reported
@@ -2099,6 +2134,27 @@ mod tests {
         assert_eq!(raw.history(&flow, 1), 32);
         flow.tcp_state = "closed";
         assert_eq!(raw.history(&flow, 1), 0);
+    }
+
+    #[test]
+    fn upgrade_retirement_preserves_cursor_and_logger_bytes_only() {
+        let budget = Budget::new(0, 1024);
+        let mut raw = Inspection::new(&budget, false, [16; 2]);
+        raw.sides[0].stream.push(100, b"abcde");
+        raw.sides[0].scanned = 2;
+        raw.sides[0].logged = 3;
+        raw.retire_upgrade(0, 5, true);
+        assert_eq!(&raw.side(0).bytes[..], b"de");
+        assert_eq!(raw.sides[0].base, 3);
+        raw.sides[0].stream.push(105, b"fghi");
+        raw.sides[0].logged = 8;
+        raw.retire_upgrade(0, 6, true);
+        assert_eq!(&raw.side(0).bytes[..], b"i");
+        raw.retire_upgrade(0, 1, false);
+        assert!(raw.side(0).bytes.is_empty());
+        assert_eq!(raw.sides[0].base, 9);
+        raw.reverse();
+        assert!(matches!(raw.retirement[1], Retirement::Upgrade(2)));
     }
 
     #[test]

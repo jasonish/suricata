@@ -109,13 +109,13 @@ fn side(t: Trace, dir: usize) -> Value {
             // when the gap occurred on the client side. A masked
             // search cannot consume that notification.
             dir == 1 && flow.failed_tls_gap() || trace.is_some_and(|s| s.raw_trigger(eof && !stopped))
+        } else if flushing && flow.protocol_switching && flow.detection.http_upgrade() {
+            // Trace each upgrade packet after its own rule decisions.
+            !inspected || raw.triggered(dir)
         } else if flushing && http_switch {
             let ack = if flow.protocol_switching { peer.last_ack() } else { None };
-            // A WebSocket or h2c upgrade has already inspected
-            // the request before tracing the response. CONNECT
-            // logs both traces ahead of raw inspection.
-            let pending = flow.protocol_switching && !(previous && flow.detection.http_upgrade());
-            !inspected || (pending || raw.triggered(dir)) && !raw.flush_ready(dir, ack)
+            // CONNECT logs both traces ahead of raw inspection.
+            !inspected || (flow.protocol_switching || raw.triggered(dir)) && !raw.flush_ready(dir, ack)
         } else if flushing && ssh_end {
             raw.inline() || !previous && usize::from(t.reverse) != dir
         } else if raw.inline() && current.at_depth() {
@@ -126,6 +126,10 @@ fn side(t: Trace, dir: usize) -> Value {
             eof && flow.tls.is_some() && flow.session.received_reset(dir) && flow.session.reset_pending[dir]
     };
     let triggered = if bypassed { !active || !inspected }
+        else if (flow.websocket.is_some() || flow.http2.is_some()) && flow.tunnel &&
+                (flow.action == Some(crate::rules::Action::Pass) || flow.passive_drop) {
+            triggered || inline && flow.session.raw_requested[dir] || raw.is_some_and(|r| r.triggered(dir))
+        }
         else if flow.http.is_some() && trace.is_some_and(|s|
                 s.uninspected || timeout && !t.reverse && dir == 1 && s.trigger) { true }
         else if flow.session.skipped_group.contains(&true) && flow.http.is_some() {

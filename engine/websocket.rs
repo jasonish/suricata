@@ -44,6 +44,7 @@ struct Side {
     offered: u64,
     updated: bool,
     count: u64,
+    slots: usize,
     fragments: Vec<u8>,
     compressed: Option<bool>,
     inflate: Option<Decompress>,
@@ -109,6 +110,7 @@ pub struct Transaction {
     offset: u64,
     frame_ids: [u64; 3],
     header: usize,
+    wire_len: usize,
     raw: Vec<u8>,
     pdu: WebSocketPdu,
     events: Vec<&'static str>,
@@ -132,6 +134,19 @@ impl Transaction {
             Part::Payload => unreachable!(),
         };
         (name, self.frame_ids[frame - 1], self.offset + start as u64, self.bytes(part))
+    }
+
+    // After a passive flow drop no rule can inspect this message.
+    // Only acknowledged frame previews remain to be logged.
+    fn retain_frames(&mut self) -> bool {
+        if self.frame_ids == [0; 3] { return false }
+        self.pdu.payload = Vec::new();
+        let preview = self.header + crate::stream::frame::PREVIEW;
+        if self.raw.len() > preview {
+            self.raw.truncate(preview);
+            self.raw.shrink_to_fit();
+        }
+        true
     }
 
     pub fn metadata(&self) -> Value {
@@ -196,6 +211,7 @@ pub struct State {
     settings: Settings,
     sides: [Side; 2],
     pending: [Vec<Transaction>; 2],
+    next_update: [bool; 2],
     pub(crate) previous: Option<Box<crate::http::State>>,
     pub(crate) http_count: u64,
     retired: Option<(usize, Box<Transaction>)>,
@@ -212,7 +228,7 @@ pub struct State {
 
 impl State {
     pub fn new(settings: Settings, previous: Option<Box<crate::http::State>>) -> Self {
-        Self { settings, sides: Default::default(), pending: Default::default(), next: 0, logged: 0,
+        Self { settings, sides: Default::default(), pending: Default::default(), next_update: [false; 2], next: 0, logged: 0,
             frame_kinds: [true; 3], log_frames: false, reserve_stream: false,
             pending_inspection: [false; 2], seen: [false; 2],
             stopped: settings.detect_only, previous, http_count: 0, retired: None, deferred: None }
@@ -257,12 +273,17 @@ impl State {
             }
             let end = input.len() - rest.len();
             let frame_ids = self.frame_kinds.map(|on| {
-                if !on { return 0 }
+                // The stream itself consumes one frame slot. A full
+                // list drops frame declarations, never transactions.
+                if !on || side.slots + usize::from(self.reserve_stream) >= crate::frames::record::MAX_PENDING {
+                    return 0
+                }
+                side.slots += 1;
                 side.count += 1;
                 side.count + u64::from(self.reserve_stream)
             });
             let mut tx = Transaction { id: self.next, bits: Default::default(), frame_ids, offset: offset + pos as u64,
-                header: end - pos - pdu.payload.len(), raw: input[pos..end].to_vec(), pdu, events: Vec::new() };
+                header: end - pos - pdu.payload.len(), wire_len: end - pos, raw: input[pos..end].to_vec(), pdu, events: Vec::new() };
             side.message(&mut tx, self.settings);
             self.pending[dir].push(tx);
             self.next += 1;
@@ -313,7 +334,7 @@ impl State {
                 for tx in pending.iter().rev() {
                     if let Some(part) = part {
                         let (_, id, _, bytes) = tx.frame(part);
-                        if !batch.allows(rule, id, bytes) { continue }
+                        if id == 0 || !batch.allows(rule, id, bytes) { continue }
                     }
                     if !rule.matches_websocket(flow, tx, reverse) { continue }
                     // The frame logger receives the parser's one-based ID.
@@ -341,7 +362,13 @@ impl State {
                 for tx in pending {
                     for part in [Part::Header, Part::Pdu, Part::Data] {
                         let (kind, id, offset, bytes) = tx.frame(part);
-                        let frame = crate::frames::Frame { kind, id, offset, bytes, length: bytes.len() as u64,
+                        if id == 0 { continue }
+                        let length = match part {
+                            Part::Data => tx.wire_len - tx.header,
+                            Part::Header => tx.header,
+                            _ => tx.wire_len,
+                        };
+                        let frame = crate::frames::Frame { kind, id, offset, bytes, length: length as u64,
                             complete: true, tx: Some(tx.id + 1) };
                         output.application_frame(crate::frames::Event { flow, protocol: "websocket",
                             number, reverse, frame, rule: None })?;
@@ -358,11 +385,12 @@ impl State {
                 return Ok(())
             }
         }
-        self.log_transactions(flow, number, delivery.map(|(dir, ..)| dir), old, guess, output)
+        self.log_transactions(flow, delivery.map(|(dir, n, _)| (dir, n)), old, guess, false, output)
     }
 
-    fn log_transactions(&mut self, flow: &Flow, number: Option<u64>, side: Option<usize>, old: u64,
-                        guess: bool, output: &mut impl Sink) -> io::Result<()> {
+    fn log_transactions(&mut self, flow: &Flow, delivery: Option<(usize, u64)>, old: u64,
+                        guess: bool, retain: bool, output: &mut impl Sink) -> io::Result<()> {
+        let (side, number) = delivery.unzip();
         for (dir, pending) in self.pending.iter_mut().enumerate() {
             let reverse = side.unwrap_or(dir) == 1;
             for tx in pending.iter().filter(|tx| tx.id >= old) {
@@ -373,9 +401,12 @@ impl State {
                     output.websocket(Event { flow, number, reverse, tx: Some(tx), frame: None, rule: None })?;
                 }
             }
-            if side.is_none_or(|d| d == dir) {
+            if !retain && side.is_none_or(|d| d == dir) {
                 if guess { self.retired = pending.pop().map(|tx| (dir, Box::new(tx))); }
                 pending.clear();
+                self.sides[dir].slots = 0;
+            } else if flow.passive_drop && self.log_frames {
+                pending.retain_mut(Transaction::retain_frames);
             }
         }
         Ok(())
@@ -433,6 +464,21 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, replay: &Replay,
             blocked = blocked || fw.messages(flow, packet, reverse, messages, counts, output)?;
         }
         let rules = if blocked { &[][..] } else { rules };
+        // An ACK can log transactions immediately. A passive flow
+        // drop delays the frame logger until the worker receives
+        // the next pending update for that direction or EOF.
+        if flow.passive_drop && !replay.inline && state.log_frames {
+            let ready = std::mem::replace(&mut state.next_update[dir], state.next > state.logged);
+            if !ready {
+                let old = state.logged;
+                state.logged = state.next;
+                counts.websocket_tx += state.next - flow.transactions;
+                flow.transactions = state.next;
+                state.log_transactions(flow, Some((dir, counts.packets)), old, replay.guess_tx, true, output)?;
+                flow.websocket = Some(state);
+                return Ok(blocked)
+            }
+        }
         let delivery = (dir, counts.packets, crate::frames::closes(flow, packet));
         state.inspect(flow, Some(delivery), rules, counts, output, replay.guess_tx)?;
         flow.websocket = Some(state);
@@ -443,7 +489,7 @@ pub fn packet(flow: &mut Flow, input: MessagePacket, replay: &Replay,
 pub(crate) fn flush(flow: &mut Flow, number: u64, output: &mut impl Sink) -> io::Result<()> {
     let Some((dir, guess)) = flow.websocket.as_mut().and_then(|s| s.deferred.take()) else { return Ok(()) };
     let mut state = flow.websocket.take().unwrap();
-    state.log_transactions(flow, Some(number), Some(dir), 0, guess, output)?;
+    state.log_transactions(flow, Some((dir, number)), 0, guess, false, output)?;
     flow.websocket = Some(state);
     Ok(())
 }
@@ -478,6 +524,24 @@ mod tests {
 
     fn state(limit: u32) -> State {
         State::new(Settings { limit, ratio: 128, detect_only: false }, None)
+    }
+
+    #[test]
+    fn delayed_frames_bound_previews_and_release_message_data() {
+        let mut ws = state(16384);
+        ws.reserve_stream = true;
+        let mut batch = vec![0x81, 126, 0x20, 0];
+        batch.resize(8196, b'a');
+        batch.extend_from_slice(&[0x81, 1, b'b'].repeat(100));
+        assert_eq!(ws.feed(1, 0, &batch), batch.len());
+        assert_eq!(ws.next, 101);
+        ws.pending[1].retain_mut(Transaction::retain_frames);
+        assert_eq!(ws.pending[1].len(), 86);
+        let first = &ws.pending[1][0];
+        assert_eq!(first.wire_len, 8196);
+        assert_eq!(first.bytes(Part::Data).len(), crate::stream::frame::PREVIEW);
+        assert!(first.bytes(Part::Payload).is_empty());
+        assert_eq!(ws.pending[1].last().unwrap().frame_ids, [257, 258, 259]);
     }
 
     #[test]

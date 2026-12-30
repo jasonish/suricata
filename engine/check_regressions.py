@@ -1455,6 +1455,8 @@ alert udp any any -> any any (content:"add"; hostbits:isset,both; xbits:set,more
     import check_upgrade_delivery
     yield from check_upgrade_delivery.cases(root, tests)
     yield from check_upgrade_delivery.logger_cases(root, tests)
+    yield from check_upgrade_delivery.action_cases(root, tests)
+    yield from check_upgrade_delivery.websocket_batches(root, tests)
     yield from check_upgrade_delivery.mixed_cases(root, tests)
     yield from check_upgrade_delivery.packet_cases(root, tests)
     yield from check_upgrade_delivery.http1_cases(root, tests)

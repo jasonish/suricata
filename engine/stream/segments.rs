@@ -686,7 +686,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
     if flow.session.skipped_group[dir] && !flow.session.raw_disabled_at_start &&
             !flow.progress[dir].at_depth() { return }
     if flow.action == Some(crate::rules::Action::Pass) && !flow.progress[dir].at_depth() &&
-            flow.raw.as_ref().is_some_and(|r| r.pending_at_retirement[dir]) { return }
+            flow.raw.as_ref().is_some_and(|r| r.retirement[dir] == super::Retirement::Pending) { return }
     let raw_done = flow.session.disable_raw || flow.raw.as_ref().is_some_and(|r|
         !r.raw_group[dir] || flow.tls.is_some() && r.masked(dir));
     // A parser error also ends frame tracking. A failed protocol
@@ -834,6 +834,7 @@ pub(crate) fn prune(flow: &mut Flow, dir: usize, replay: &Replay) {
                     // flushes. Those bytes have already been inspected.
                     else if flow.smtp.is_some() { raw.base + raw.scanned }
                     else if ssh_done { raw.base.max(raw.raw_progress) }
+                    else if let super::Retirement::Upgrade(edge) = inspection.retirement[dir] { raw.base.min(edge) }
                     else { raw.base };
                 // A protocol upgrade can leave the HTTP minimum
                 // inspection depth on the stream. It constrains raw

@@ -93679,6 +93679,1730 @@
       "links": "0778d99d6732bbc3485b2775698e6e2da539fd039067081e08d0effee5116b46",
       "order": "3c9be9c5450ec8555f6059bd0611a5f6b324b6f9fccac5b28db0ab4912f5606b"
     },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-established-0-0": {
+      "counters": "e2e78bc2e6cc836b2e02d76368448ac5ae1e200f6e13e8c9e0932ad0947b70cd",
+      "counts": {
+        "alert": 15,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "aebc331f6b3dfdc321003f1c2ace794e4e2959a0e2e3e47074d5f96fa008be38",
+      "inputs": "81a63edce2e0c789dd9c0ef0198ace972065e99525dfa122a6e2fe454bfed178",
+      "links": "6379e967138b4ba7fff5b2347ed5897440fb73401d616d4d6c0c5209859e075a",
+      "order": "12e81f2136fc0539ab8bc2007aef1c18914c8b2a5abf3a3e09f332636916459b"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-established-0-1": {
+      "counters": "7946c66fd6acea9d38aac0c84b932c4ceeb8dc81b894e78df7495262f679aa1f",
+      "counts": {
+        "alert": 15,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "4acadccb5cf49d2b10309a80e26889c4df7d2fc3b06093e7a45b9f6cd6cae3fd",
+      "inputs": "053b930d0d8d53b14951cfec9c9691c181f8f1b4fb911e8f43f1988ce14c8b38",
+      "links": "0044f70528759e7264370898d4ae32897c9f030ddd722ca8e01b7fe792739470",
+      "order": "96c9042faaa905101351c6f315923fecf8ec249551e006efc2215c087656fa19"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-established-1-0": {
+      "counters": "e2e78bc2e6cc836b2e02d76368448ac5ae1e200f6e13e8c9e0932ad0947b70cd",
+      "counts": {
+        "alert": 15,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "cd6c1e663619c4b4783bac52aa9b7cc98136630f864ee0c1ff17be0394ea103a",
+      "inputs": "a2ddd7f97022717e1783b7e351fa73f6d06445d4a5c783b0c14488e2d55792df",
+      "links": "5aebbdaf9634497ca75e414281ed3338802bcf710f13d6e4bb65c332d0829427",
+      "order": "f168b079c6c18ac35ddee3e5b633df07dff15fc069f057a47531309d0e78920d"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-established-1-1": {
+      "counters": "7946c66fd6acea9d38aac0c84b932c4ceeb8dc81b894e78df7495262f679aa1f",
+      "counts": {
+        "alert": 15,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "8e66fbeb8cc0751011ed001a5abd541a825abd3f1192e8f3f9913a95a3efffc0",
+      "inputs": "9f7614701216c382910acfac1f5dbb2ad597dd50686530116ba8f2002fff521d",
+      "links": "b74a3721760454f2fb6f54d457a55fa67b83c4133e8cc7486a54b512fbda13ff",
+      "order": "1ec82a43f70fa982f3343a7f103f0f6bc4071c3420ef017bed77bfdcc7324268"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-ip-0-0": {
+      "counters": "8586e00ed5184e5a62e9e44fffbdc6c67a530a82882e0aa4eefd12c3c2fc37ad",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "46ed02dac88643d758f209c01c91af2ee8e3424da76188613e51e1484527d7cf",
+      "inputs": "0200984b9124628a5592a9a5cdcefcf051a7c83a7f31848cd14595d300088df2",
+      "links": "d8b0ae43325d2cac61d063c6eea9783082efe57ee6b795f142095f24f5fed22b",
+      "order": "821ecf8d928ad5fcd3894461372c01c8201451a338d281253d438e705877d8c0"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-ip-0-1": {
+      "counters": "25e3a603f4e926150b655a2af20ce17f4b7605fff358a107b8c5de1fb130bfba",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "6af36b28903c7863c4760a9e7d78519a57545f5810e5fbe4fe3af8dd9a6d719f",
+      "inputs": "20ee3986eb229a3dbff64bdf7880529782640361fe690b556c638da19f7ccc8d",
+      "links": "5fc0c49069612a37093c3221c9b67050dd578a4226969b8361a1f798b329a733",
+      "order": "ac4db78b8098216500f1b0a12aab1840bec90992bdde970192f4abf3075ae538"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-ip-1-0": {
+      "counters": "8586e00ed5184e5a62e9e44fffbdc6c67a530a82882e0aa4eefd12c3c2fc37ad",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "cd10153271fae4b4f1b9f28df53c77b44430e561da8fa98da57dbca11e982316",
+      "inputs": "de63ee6f1f1539f0ef3228d9135f4e3e2e95275e9de8e68d8b5360fc3c73a6c1",
+      "links": "838e4dc8e4f8468860a73e146e91e0033fc0654851edcc9c9fd8580303d2a0f4",
+      "order": "5df0e94144b2bcda69bf5255d62d46f312655e3f7bd45feb473427b936a4abfa"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-ip-1-1": {
+      "counters": "25e3a603f4e926150b655a2af20ce17f4b7605fff358a107b8c5de1fb130bfba",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "e443de1de8481359f6530bac5a83d75e9a9fa2c63d1b2e5c9ee45f2f85f95a6a",
+      "inputs": "0fc6377b0b648e63b3205dcfdfd7f9152221b5f907643e3f8c2c7964da1804ec",
+      "links": "60ed565dbb8700bc28df38a3e24022d606dc9b73d6ce0d4eefc448fe0721911c",
+      "order": "3b6176771d69f1a063613c60a0649d24f1d796bcf41f573bab87fbab27a8dfba"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-payload-0-0": {
+      "counters": "97ce1b0faff0a57f3b32ac6bfe897890dc4bd0a0147752297ba14dcea8ec1859",
+      "counts": {
+        "alert": 6,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "978047d5dd54fb0592f361490030198964b8d0e9474708faf6ce8524b3e78932",
+      "inputs": "ff50a5e85f4cbfa76cd29301f1072a017b8107b3b1904f598c5eceedd7abf666",
+      "links": "b3d00b4713046cd3234b3b57eb65ddbeb267c5aa34b4cdf009286c7d6db676ce",
+      "order": "cc90c5dd0a3a2d55e25601b6c4b06f461a435fb860f7cdb3785ed2b1aee11575"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-payload-0-1": {
+      "counters": "06d055a7dfbc7b527593eb9a296ec39cf76f90340545693b85ccdeae6fcec48d",
+      "counts": {
+        "alert": 6,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "611965a73691e6f9d122c8fad430d9451e7526ec0234c2792e0625d3d43d3884",
+      "inputs": "09734d04ceba597af478213cb634c074ec8c5cc1c9067f76059c319dc4be5c75",
+      "links": "a400a949c231a98bc72753b196f496db7c650c5580efcea8faf3693d934bd61b",
+      "order": "3d84bc30127b08782d01a2ddda11801497cb9bd48bb442c37c4211f7c64f9056"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-payload-1-0": {
+      "counters": "97ce1b0faff0a57f3b32ac6bfe897890dc4bd0a0147752297ba14dcea8ec1859",
+      "counts": {
+        "alert": 6,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "f54a97f30c5016cd077c2cd78ebc8585b0cd30f567e859180cae60b848b4811d",
+      "inputs": "cbdd7ed89008c37ff2b10bf1d49b6fd4099d4adddafbd7fee893714fc5fe394b",
+      "links": "67af22908e1ac8fc8f39ba25ded72b1d80999b7206e9912bf2e064acd7f8fa04",
+      "order": "7d115b6a5dd82d5b68834f674de62becccd9fb1d4dee23144dc5991a8b13bafa"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-alert-payload-1-1": {
+      "counters": "06d055a7dfbc7b527593eb9a296ec39cf76f90340545693b85ccdeae6fcec48d",
+      "counts": {
+        "alert": 6,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "f010f1f9c4e26ca90813cce412958bd1e9ae8909854f8cd0dc79b7d9c7f30fac",
+      "inputs": "a70342879104282e9012f4228205440ab35d9d29acba2c7c4da3fbd684668f71",
+      "links": "47b1aac6e854aafa79a8b8e0527d7ccbec1a08c9b78ef38fc4309f52ce115e77",
+      "order": "def0bdbd2bcc8cf63b7ac4507a50f61ed9589fc5896750961b4f6aec0f4e02d3"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-established-0-0": {
+      "counters": "8586e00ed5184e5a62e9e44fffbdc6c67a530a82882e0aa4eefd12c3c2fc37ad",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "cfb1c6106a90a79adc2c6057905f8f64d9d2d9605f89add540bcc283faf5238d",
+      "inputs": "c0be17512c6f2548d92068f0f0331bac5634e980bbaf1c5f133559cf6322eeab",
+      "links": "7d9266d388924039ff2c0082a2aceae90ffca577231322f4985418141fc883f7",
+      "order": "bc47952e7b7cd5822696fddb22c665533a3e4227d87be87514b40cbc33dcc8e0"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-established-0-1": {
+      "counters": "0603317867446ff845b68e079c685de4a53f638379886d48cbf540484745fb3c",
+      "counts": {
+        "alert": 2,
+        "drop": 8,
+        "flow": 1
+      },
+      "events": "e8f8fb013837c11dee77e5718eb5758462031db4d173764a19053f0b2901132e",
+      "inputs": "26abcae7941cbc37eaab91ed77cbde1d6d96f7a07aac947337d3fd564a6792be",
+      "links": "1025aaf4703ecdb21625b3f8aaead836c45509f816202132e492d5bc386c1ec0",
+      "order": "1d7a968a247adaf8828884e29521d372be6c1daf420bb543377c8efc79c1a492"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-established-1-0": {
+      "counters": "8586e00ed5184e5a62e9e44fffbdc6c67a530a82882e0aa4eefd12c3c2fc37ad",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "6026acce7fca02e130a394f343ef801ca5b260d73fe8e85472f84f8a15d08152",
+      "inputs": "650778ca9086a54c9f5dddd8caa1e4a70ba9e9e406a5cfda1ec899d593c06bf7",
+      "links": "7a4b286c3585a8c10edb65b6328ef054fb0698c1859015f42291b81150ff5682",
+      "order": "a86a8320e138b4fabf95fcc3d436321bc2c3be692c432d134db59f4a960971c8"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-established-1-1": {
+      "counters": "0603317867446ff845b68e079c685de4a53f638379886d48cbf540484745fb3c",
+      "counts": {
+        "alert": 2,
+        "drop": 8,
+        "flow": 1,
+        "frame": 1,
+        "stream_tcp": 11
+      },
+      "events": "d3568b926b88c7d7980cf7608f78d46046f3b6daa821f459b8aec39dad08b2d5",
+      "inputs": "0db0354a2224b1e011b62cf7ae61eb1a0070b25778422ebe6a30a24fdf6a8135",
+      "links": "7987e18d7157147b35987049d6fbc4ef28d1f831d6b1ac6dd20b1d0830199260",
+      "order": "74c2c13216032de7fab0b3d79c6169a0dfea3b0c0000fa092df0d13e2f252419"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-ip-0-0": {
+      "counters": "3cac4a3ab5ad403bf0e667a763b1e7592e09521b8f84b10c4852b9a9b9cd731a",
+      "counts": {
+        "alert": 3,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "429b3d9fe54f6596a70244badcdf0f95544497b5fb948c8ab4c86f0c2f1aa4c9",
+      "inputs": "b007cfc214b195fa09d93ef802bcddfe8fbfce057d993406ef092fb90b9c4654",
+      "links": "95119ef40f4ccf7f997761b16b17c75fcc9a8a0085d820935d917285dcb25835",
+      "order": "213d2ce0a1763ccb01a5c52f30a524ccf319622d154fbc164931780613481781"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-ip-0-1": {
+      "counters": "6384888b378f4389c6df82f737cd19b0a3b0e7b7620ca0a4d132ed1832278f27",
+      "counts": {
+        "alert": 3,
+        "drop": 8,
+        "flow": 1
+      },
+      "events": "98e9417578a71c848b72790a6b90130752f14fa198c8778cd38a92680d58e9ca",
+      "inputs": "a7024a722a6b32ca5c81fbd37d6c0d3fd5598ac28ed301cb8b9f937e24117db9",
+      "links": "e4dbe00a1a83e6dd2282be073dd15c1a6935e2d478c36f0a4411007d09b80bb5",
+      "order": "c7157846ccd779c3e40e8a984d52a9b9f35c2f7d25ba69a420692ab639aad725"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-ip-1-0": {
+      "counters": "3cac4a3ab5ad403bf0e667a763b1e7592e09521b8f84b10c4852b9a9b9cd731a",
+      "counts": {
+        "alert": 3,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "343f70008cdde7d4686167956d5b029da8755dd57b43047def37b05abc695060",
+      "inputs": "fe4e33c4f59af3171f4022eb2a6f6fe651d8a65d63e06034a977fcc5064c7fba",
+      "links": "258c33014db2b58f661a17737051dcf6bf18c2c892d20e96c0cde38ad7e36669",
+      "order": "4e3ed9ad01a71abf26d698b0a96fff952a662d3933672f5f4e445c213229c074"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-ip-1-1": {
+      "counters": "6384888b378f4389c6df82f737cd19b0a3b0e7b7620ca0a4d132ed1832278f27",
+      "counts": {
+        "alert": 3,
+        "drop": 8,
+        "flow": 1,
+        "frame": 1,
+        "stream_tcp": 11
+      },
+      "events": "9e67ade6526249d19734d98ad6e3437dce6a1850ba26d70c94b0411d1f9f6694",
+      "inputs": "8e6fac5017d752a425a102c5655f37658e6e3a0cabc7123922cfa6d75f391d14",
+      "links": "b4dd2b31166e4b6471d75ed44c44f7bc0bd3e1775fb86c7d29b108e743c6047e",
+      "order": "b8199e161bb613e71e1b1df84e0f9a771582716498f4b664543df9d1b8df36d5"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-established-0-0": {
+      "counters": "e2e78bc2e6cc836b2e02d76368448ac5ae1e200f6e13e8c9e0932ad0947b70cd",
+      "counts": {
+        "alert": 15,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "aebc331f6b3dfdc321003f1c2ace794e4e2959a0e2e3e47074d5f96fa008be38",
+      "inputs": "a4e7276f4e1dcb1313d71c45fd477b62efab6f5b3ee21051ef35880467b2741d",
+      "links": "6379e967138b4ba7fff5b2347ed5897440fb73401d616d4d6c0c5209859e075a",
+      "order": "12e81f2136fc0539ab8bc2007aef1c18914c8b2a5abf3a3e09f332636916459b"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-established-0-1": {
+      "counters": "58e94d8c761e6d13ed5b3c2227b183dd2da1618af56c21805aed098af0597957",
+      "counts": {
+        "alert": 15,
+        "anomaly": 1,
+        "dns": 1,
+        "drop": 3,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "a3efe91ef0415c90b5e432594ceac0bc120384853825726fe3a30a243a42c246",
+      "inputs": "acbed6df91f24990f5cc47712ab6087877dca8071b74f4bf779462562e6ab7e6",
+      "links": "8149e41775096c44c6a923d8d084595a2366010df7f774e6c48a84b34e855352",
+      "order": "dc8f7aedbaef5ef556b1da678276aa9a149b72cc5346a035c5df670d2f152b4a"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-established-1-0": {
+      "counters": "e2e78bc2e6cc836b2e02d76368448ac5ae1e200f6e13e8c9e0932ad0947b70cd",
+      "counts": {
+        "alert": 15,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "86d0798583ffe5c7f76e1fc30834a4457946b0e589a0afbf1ded53f6db36af5e",
+      "inputs": "3cee2bd8d94ecc1c1932abc3ee7ef7811ccb5514ca4dd5507a4ba7dff929f4fc",
+      "links": "be6f76a02d9586db8e7676527f9bffdec519257bf198c3f726f3dd5e5c235015",
+      "order": "bd099e3e8b21c80ddd5c28269c99998932ac57c945e57b68c11b24cdfcd6d882"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-established-1-1": {
+      "counters": "58e94d8c761e6d13ed5b3c2227b183dd2da1618af56c21805aed098af0597957",
+      "counts": {
+        "alert": 15,
+        "anomaly": 1,
+        "dns": 1,
+        "drop": 3,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "a534aabd4ea9ec7dcb2845dd78e93e3a1ab4ae5c41aab15f3f70ee78ac0986e3",
+      "inputs": "a0ea6631c0fdd4a9fcb80ce6adb8dcf6cb7d676edf01015297e3692573883723",
+      "links": "15229a663f69800a0daf8377571be0e8072f5c925ebdcd95f5ef8b232d4d8ef3",
+      "order": "ba880ec0d3f0af1dd7cc73c281df686c50293518c81fbc6a941831ffcc34acba"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-ip-0-0": {
+      "counters": "8586e00ed5184e5a62e9e44fffbdc6c67a530a82882e0aa4eefd12c3c2fc37ad",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "46ed02dac88643d758f209c01c91af2ee8e3424da76188613e51e1484527d7cf",
+      "inputs": "d1c26a26ae359c9f8a03683f532bfe9d38cf15e805263fa958ca93d1bdf76ae4",
+      "links": "d8b0ae43325d2cac61d063c6eea9783082efe57ee6b795f142095f24f5fed22b",
+      "order": "821ecf8d928ad5fcd3894461372c01c8201451a338d281253d438e705877d8c0"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-ip-0-1": {
+      "counters": "0c0a47533d858ff4ce64b0b05941dc68ccf66b2a94ce4e778f397cac0e02df0e",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "dns": 1,
+        "drop": 3,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "2f7e2121cdfa7c0a1b236a77469b6d87ab7dca0c70d35fd47f1675fd850f71a2",
+      "inputs": "c47f6043f3e7f27471a6c94363db07de9176ab75bdce8c62288b0bb444f5095e",
+      "links": "f73b0d8ebf3f1a73c1a8530ed43a9f897fa91bd5c75a915aeff3a5dfbee02eb2",
+      "order": "7630371c0c0f545325524a17ed84be281248fa5532ae41f1064865e68f19e152"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-ip-1-0": {
+      "counters": "8586e00ed5184e5a62e9e44fffbdc6c67a530a82882e0aa4eefd12c3c2fc37ad",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "59980a42a1bc431bb6a071d0667e385d520e5e2d12195e0df22b2902f52e3ecd",
+      "inputs": "82cf0518802434279b8a48acf16d54a13233c64dbc13b64930ca83221b45100b",
+      "links": "ced14f586437964835fd2d2bce4c3ddf47c8ec1e30faf572f0513e844857f6d3",
+      "order": "c13000c1489f87154a83f10c6ad6e14d669b288ff73150542250cf09a48e1b80"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-ip-1-1": {
+      "counters": "0c0a47533d858ff4ce64b0b05941dc68ccf66b2a94ce4e778f397cac0e02df0e",
+      "counts": {
+        "alert": 5,
+        "anomaly": 1,
+        "dns": 1,
+        "drop": 3,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "eeb114c688f8b24a0d8e10021e06666771b35c129fdcb129ef75aaaa68219c2b",
+      "inputs": "215bbec0b0d33f1df20275dd77bb11b7c5bde4b1f9e603a6ccfb09e3c5dc098c",
+      "links": "451676697c8e0233ef46f5cc5a503269d56d70c60f260e0e0fa2a96870a10052",
+      "order": "d121cf3d30406af9ee2cf3e704c329165b19bae8926e7e390d466f5200b7a511"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-payload-0-0": {
+      "counters": "97ce1b0faff0a57f3b32ac6bfe897890dc4bd0a0147752297ba14dcea8ec1859",
+      "counts": {
+        "alert": 6,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "978047d5dd54fb0592f361490030198964b8d0e9474708faf6ce8524b3e78932",
+      "inputs": "511a1416ce45d631744c4dc5759f22bc672605449bb6acc31e1cc44f0a7b727d",
+      "links": "b3d00b4713046cd3234b3b57eb65ddbeb267c5aa34b4cdf009286c7d6db676ce",
+      "order": "cc90c5dd0a3a2d55e25601b6c4b06f461a435fb860f7cdb3785ed2b1aee11575"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-payload-0-1": {
+      "counters": "ffacba57f2e39a735f18763c4d66fd4d083baec2adefce3ad19d08b69da728a8",
+      "counts": {
+        "alert": 6,
+        "anomaly": 1,
+        "dns": 1,
+        "drop": 3,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "0245da4cc495d5afe56c37c97f47685cc13f56ef3f0d7aaa9cafdbfaec876eb1",
+      "inputs": "9aef75e8980773e61c7c2b7fc5d6827eaa8bd0aeb93d0d340f2e0f8a5f4eda41",
+      "links": "ec6e0c883f1f4ff75cc6d2cd7c7a2a5dd94b33c4c8919d8a945e8836cd58de94",
+      "order": "cd101b229a62ecf083cb7069af92b73aa564aa8570c4e2df15b2e4672ff6044c"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-payload-1-0": {
+      "counters": "97ce1b0faff0a57f3b32ac6bfe897890dc4bd0a0147752297ba14dcea8ec1859",
+      "counts": {
+        "alert": 6,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "f108486f7b7ccac057bf9508c58bdf4fe8fda30448142b93d80ef362c5f60c0d",
+      "inputs": "9b71d85e7a574523a5e95f46e25c28a9ac4b8fe141877c0731acc9da749eb2bb",
+      "links": "4e679049327bd8465787717654f5cc05ead952ff432c80ab1c6aa1a743f6211c",
+      "order": "9aee7ca41ac314d2f94d0fa175864c531940ef88f1cfaba646b4c0ea3c3c82e9"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-packet-payload-1-1": {
+      "counters": "ffacba57f2e39a735f18763c4d66fd4d083baec2adefce3ad19d08b69da728a8",
+      "counts": {
+        "alert": 6,
+        "anomaly": 1,
+        "dns": 1,
+        "drop": 3,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "6b861d7e2f84466b026a660bf9c8589f7805cfb4e3d83f7e92c24f12ea7820c6",
+      "inputs": "3c04cc7842b0bd7cbb2ce541636fa85841bfa44771386ef5e4b33871893d154d",
+      "links": "c252a1597557d5391cf00aa587215d1e085348c4783a2f16b5d8d936fe392737",
+      "order": "702a2bb7462f4fb570c2d4fd63beb85edd77a437deed97516b7529b0cfbbf223"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-payload-0-0": {
+      "counters": "3cac4a3ab5ad403bf0e667a763b1e7592e09521b8f84b10c4852b9a9b9cd731a",
+      "counts": {
+        "alert": 3,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "aaa4715afc3ddf1f739f354e1ab8f0b58431229369d6056df5e530452a6351f3",
+      "inputs": "25b73c06339ebfc64b0ca5fb0b64c4162dc83ecf1a22182a31e78e53ded28d1b",
+      "links": "0f833548901d50d440fcdbde26c7f6306158cd6da049f4bfab5f60a291a22a22",
+      "order": "a178a646289a27285589a1ef54d05969c115a6706c7e655ea48f7e0948536682"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-payload-0-1": {
+      "counters": "0603317867446ff845b68e079c685de4a53f638379886d48cbf540484745fb3c",
+      "counts": {
+        "alert": 2,
+        "drop": 8,
+        "flow": 1
+      },
+      "events": "e8f8fb013837c11dee77e5718eb5758462031db4d173764a19053f0b2901132e",
+      "inputs": "c1b8480654e5b3121c54718f5f13d8bc73b073fec886c93bcc1860c3fefe3dd3",
+      "links": "1025aaf4703ecdb21625b3f8aaead836c45509f816202132e492d5bc386c1ec0",
+      "order": "1d7a968a247adaf8828884e29521d372be6c1daf420bb543377c8efc79c1a492"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-payload-1-0": {
+      "counters": "3cac4a3ab5ad403bf0e667a763b1e7592e09521b8f84b10c4852b9a9b9cd731a",
+      "counts": {
+        "alert": 3,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "bf5f9b0476865c0b2d66d4c7aedf45f7a435b922644931249df533201a53afd4",
+      "inputs": "dfcc4113db74c7471b427dcdf23a507da72ebf465133a3c7774012b225ff6184",
+      "links": "b106d3152bafbeb9f551901091b0b4a617bf105f16930d1b3fe45cd4d6cbfbea",
+      "order": "c3126cb56e6d6ed27d36082ca57b65d40fe1e070a558d1c19f2ea9f49bdef986"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-drop-payload-1-1": {
+      "counters": "0603317867446ff845b68e079c685de4a53f638379886d48cbf540484745fb3c",
+      "counts": {
+        "alert": 2,
+        "drop": 8,
+        "flow": 1,
+        "frame": 1,
+        "stream_tcp": 11
+      },
+      "events": "d3568b926b88c7d7980cf7608f78d46046f3b6daa821f459b8aec39dad08b2d5",
+      "inputs": "668bb39ffad2b9d5dfb4d9368395f71da97cfc256a59d190ece5bfd1f56facbd",
+      "links": "7987e18d7157147b35987049d6fbc4ef28d1f831d6b1ac6dd20b1d0830199260",
+      "order": "74c2c13216032de7fab0b3d79c6169a0dfea3b0c0000fa092df0d13e2f252419"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-established-0-0": {
+      "counters": "4dec79efe4c8fe412eae316a6e50dea979392f8e201e4f7a702fb10b14b2ba5c",
+      "counts": {
+        "alert": 3,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "795713504ca343c954ba71050623d25c7e16a6ca33b26342f8cee72e1111141c",
+      "inputs": "3a00e1b8fb6a75cb923e5e6a73179ab90899c39cd13c2dc20abe6016e9881d43",
+      "links": "65f0b6c2e0ee01c19614abb691740fe647bef515d3cde0518f2faf333db5ff60",
+      "order": "42e3e0787482af927181ef6b000c1cc4a4ed223e5c4401cfecefc28b43722855"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-established-0-1": {
+      "counters": "f6fa1fb497eb99f4bbf9fc76c2b7a6d0cc3f4701c29284f79a78137670b23688",
+      "counts": {
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "2a1b76041582713f4f35991e1f71388e6d7a582d8f5185c842c3b0f2e86cb46a",
+      "inputs": "b758f8218801747beba1bec86e9be5edf38c3010d021fd9c10d509ad3eb48800",
+      "links": "50f8fd944394e736dae3f282302aab0e9f01b22f87fde65f15159e10ec57a7de",
+      "order": "3ebb8af3152f5107c891495914e386e766fc85cef28dc5d9eb0b61281e492d20"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-established-1-0": {
+      "counters": "4dec79efe4c8fe412eae316a6e50dea979392f8e201e4f7a702fb10b14b2ba5c",
+      "counts": {
+        "alert": 3,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "14f402a5699acfe4e350914e4c6d4d096ab565d23632fefe936c8867d47608b8",
+      "inputs": "0079983ea5938165b3dcb56740a74eb1d57c7b69c6f22aa9af3ca086e6c65454",
+      "links": "cff304b5d01fe2ff1087b5c2c74b4aab81e41e20813e14a2e1fd2b48f8b0481a",
+      "order": "050f8706321ed3353a3fff955ed148dfd6ff40a071fa247d8643dedbdaa5740e"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-established-1-1": {
+      "counters": "f6fa1fb497eb99f4bbf9fc76c2b7a6d0cc3f4701c29284f79a78137670b23688",
+      "counts": {
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "e35b9db7d879d762e9047dcfbd6313995837c7fd2c9d01e94b98765ee1619f8f",
+      "inputs": "b13b5f737ed5116576a225646ce476c5cf1edeb2f5e123e8f41e843f18bca1da",
+      "links": "7f010d32a6877e05787d59bc18fcc6bd06ded5ef65566b5893ed0abd688d74b9",
+      "order": "e0d1ed9f755f152f5dd35c0f0b562f79930ee51cf0dee48dfc5bb70bdd4ddc5b"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-ip-0-0": {
+      "counters": "3cac4a3ab5ad403bf0e667a763b1e7592e09521b8f84b10c4852b9a9b9cd731a",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "09798a5c155664753b014425bd5f20fe4ca2d52d9340eb8b05f7b501bab0b396",
+      "inputs": "10ccf3c2fc845b6eaa206e7f0833f09f373efd5e732b32518c539c063851fb4d",
+      "links": "ddceca3121a44270ecd01fc634ffa7877ded65d5c5c92028ad6d029d0011280a",
+      "order": "7a4a90d769e5e93893f2efb6f28f5b3c9a9f5f98cc1983f51d9b4475509f50de"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-ip-0-1": {
+      "counters": "c8745a25e3893f2ca6d1db62bb1338afd7f9a673100b9295802869379b7f2633",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "623cab18e04190b36afed0f4e2966bb9b2738c51b31cb907667f38bde5fb04fc",
+      "inputs": "5b6bd907cf6f4c3b8017018eee147b8af6e23e868a0ea81645a5352ca88267bf",
+      "links": "bc76e692a3692d17e9e3baf725d918dff58ea73e7f991aa88c5d69a82e774bc3",
+      "order": "b490cf8426082ebd078b04cc13ac62aa5a6d1447c2492d989e7c3403a2f496b1"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-ip-1-0": {
+      "counters": "3cac4a3ab5ad403bf0e667a763b1e7592e09521b8f84b10c4852b9a9b9cd731a",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "e519bad767980670bc5bd1af139a0df9060f5cf49b634b3606ce8a42044acb4c",
+      "inputs": "561d9834640af2ee22af3d1585e631dae3fefe89715f9ce93e48c5dcead629a4",
+      "links": "2f9feb1a9cd2e2563e4a0ff12ae86744388b08957f97cbdabc90e0e1a3ab4b7a",
+      "order": "e0275b6eb17c2396badfa3347121e329267cde560fc6c9cb5bb7b7b4ad07353e"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-ip-1-1": {
+      "counters": "c8745a25e3893f2ca6d1db62bb1338afd7f9a673100b9295802869379b7f2633",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "aca80ecce8383e41a773be294cf0dd88387b72c921d3bff385d5dce9e90ebb82",
+      "inputs": "79f47e9baf58d525b57bdfa7f49ad8d6b48abebc9acff6b68d0bdaa3b632fa39",
+      "links": "27ce77e8cef6084d36cbd6ac3d5e4ad378382816234d6f61118545587d7f8a88",
+      "order": "0a06eaa0e933addc6ffeaf103e82bb06e5b3d402bbc9ba7d67ffd232df4a1a1e"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-established-0-0": {
+      "counters": "63ea036c7c4c897a0975bfb5dc6c077102f9faf15eaa018303349a4d22bca640",
+      "counts": {
+        "alert": 9,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "3ec3e693ddc0cc45f5315cc16ab64abb4fe53dfd156d2c638bcedb4894c03868",
+      "inputs": "0d5496bf600d78e2b0280ade2bb0c35d21c3ecbdb2ef06c231b7f79d27f81464",
+      "links": "8601ac2094709096de3c4b55cd61e7918c9c6edc7f6506ba46a4edf85415e444",
+      "order": "faaea1c4cde443f2c4fe59285ace5d348e89eea8061d2a4b45a774b3101e4e42"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-established-0-1": {
+      "counters": "5f6026f1a3aa7e54792d4a1fe22c43ec0fae8bba10460dc62b52099b3c22835f",
+      "counts": {
+        "alert": 9,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "75e2a0ad15e91a9c1cc4c47cfcff5142f248b1bf0b41e5d3a6754cd5bd8e9a1c",
+      "inputs": "ce98d38c1b135a4aaa77c2c8c6c5b64bad4b8b77454413f8badfba92fd6a4af0",
+      "links": "a0878f187a5e116ac96394c9d1a8ef3089103e961de3eaa2187e906a3f0591a0",
+      "order": "4f3791090fb357341cb88181cfd7d16d45d87683f3cedd6669f321e65bcc9612"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-established-1-0": {
+      "counters": "63ea036c7c4c897a0975bfb5dc6c077102f9faf15eaa018303349a4d22bca640",
+      "counts": {
+        "alert": 9,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "c08288bfa72921b5701fca72352ae2b5303bc6e5c5873ffc21fbbc6e2c992d28",
+      "inputs": "72c73e3bc49164bacf3dc396b50e6eca960c562e8192855a78c7bc94976bed72",
+      "links": "297f23e50119c248948d02451647175b2cf26bc39694f8c3b69be9931941c02a",
+      "order": "42a855fffeb4d23e5c951dedf3401b9fa30d514b748f12334bed38c745ada8a8"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-established-1-1": {
+      "counters": "5f6026f1a3aa7e54792d4a1fe22c43ec0fae8bba10460dc62b52099b3c22835f",
+      "counts": {
+        "alert": 9,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "9d880bbf336620cfeff59a5fa160b6df4a645bec69f0c9d52ca03dbfaa8d1306",
+      "inputs": "247543a2e3af355d8ed28c1eb624be87af92fc1441fbae91780f2d10c81bb4f2",
+      "links": "820b22b9e4e325778673538d07a6027355f8ad79e123f2e9ba41e54179e155fe",
+      "order": "de2090a7a595d74887c9fa4e4c380163d9e0af558d7676b8803bb3e0e8fd9914"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-ip-0-0": {
+      "counters": "8586e00ed5184e5a62e9e44fffbdc6c67a530a82882e0aa4eefd12c3c2fc37ad",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "0899a0992ad89141ce2b027ba96d5d7a9b52c7eaca34d7667a9cc7754a6557c7",
+      "inputs": "e7eaf38f0ae2aebe66d2b88b398e6cb688cf9519517fab5f4026f9839ffcedcb",
+      "links": "ab23f0bb6b5407c8883b9407a0c75aee76229a02fe53a32c0da1bc9bba21b730",
+      "order": "d37a8559405fb1f0481c31218c386afbab7d74c2cb2069f1be5c28188379f9d0"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-ip-0-1": {
+      "counters": "25e3a603f4e926150b655a2af20ce17f4b7605fff358a107b8c5de1fb130bfba",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "4226569e3dd929e9ed094fb6427cf768bd2ccadb0296b4e0945a7ce9269584c6",
+      "inputs": "5c06b2951fe3c4cf625c47a16c87ee623e04da92dba745d83197be936ba62df6",
+      "links": "25b2c89e7f968b9aee0db2aaac38f64c779ddde664b33063eed039feeadd4c8c",
+      "order": "7eece550ead52fcac851fff0a7f999f99a68c78618e4d365a42fb8a00114e84c"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-ip-1-0": {
+      "counters": "8586e00ed5184e5a62e9e44fffbdc6c67a530a82882e0aa4eefd12c3c2fc37ad",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "bb6195af30441e609df9c5f77c8b5ba42d8311475321b047b70ee0d18a1913b3",
+      "inputs": "d379bc30cf3d131e880eaa62dbed99410544c79c4c38480a2c2593fa93f5b21a",
+      "links": "30db4c859db5c773cc2c1c8793d957b8f6205e726283e0019a1355db8ae58c60",
+      "order": "91bd40f6b907a43d4881722665866e976a80cde847d76b0b306bc4d95d55d813"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-ip-1-1": {
+      "counters": "25e3a603f4e926150b655a2af20ce17f4b7605fff358a107b8c5de1fb130bfba",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "087e0282e863bf41cd17fa845b06b8dd548512984732954e47feb0127643ab96",
+      "inputs": "d6f55df307f1141171252674c5d2aaccd081fcf4889aadba89bf355fd6939425",
+      "links": "ebb521951f2e417933332d835fffa4106d921efa62a97af3c69d521824e21fde",
+      "order": "1744031d13cf862028dd2e9cfb5162d0454c5dcb4fbfc5afd3f17c6f7216482d"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-payload-0-0": {
+      "counters": "97ce1b0faff0a57f3b32ac6bfe897890dc4bd0a0147752297ba14dcea8ec1859",
+      "counts": {
+        "alert": 3,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "a484615d447d38057fa920ace1a839e2ba862678e03f005172b33fd44e2371e2",
+      "inputs": "390f5405806ee2d9e2d4e577589fe59e910c3de31658a2bfa574aea4244d2e47",
+      "links": "5f7ebab44038123424bc00fef108d69509ca188f9cf8b8622e0af45f12ecf11a",
+      "order": "879f5c7ad86ce63074a0f836298014b57444010f6bdff1e7ca8b2d5eef1d530d"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-payload-0-1": {
+      "counters": "c8745a25e3893f2ca6d1db62bb1338afd7f9a673100b9295802869379b7f2633",
+      "counts": {
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "c31af9478534d4cf674321740e8045ca255ce1e5a7fd1f88d141d6ea90680791",
+      "inputs": "d73a6339188521154c92fcb26b7eff039d7e011267a41f5f0abcb57faa5cc421",
+      "links": "83c8e1436f0da17c939e90de94d54ebb323351a6c8404ccbb2533c965a19ba82",
+      "order": "82417472d7fb9867ccd3e082c441eb1f071499e1a8b9cf314138dfa39787e4a8"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-payload-1-0": {
+      "counters": "97ce1b0faff0a57f3b32ac6bfe897890dc4bd0a0147752297ba14dcea8ec1859",
+      "counts": {
+        "alert": 3,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "3f224da63edd8dbf44b5af71e5cb7e9517eee97c832197502bd1dfec3d718a18",
+      "inputs": "201cd9291b640021b0bb30737b199b6f167f792be62a0df74927703bb5073a76",
+      "links": "0c220956b21fffca5951a0bfef1296753963a895f53b65a14c85c59ed47fda2e",
+      "order": "4f94f425070fd66fd7ec0c0c34f28601f451d7f48d0ab27efec6ca44e6e99e1a"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-packet-payload-1-1": {
+      "counters": "c8745a25e3893f2ca6d1db62bb1338afd7f9a673100b9295802869379b7f2633",
+      "counts": {
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "766101b271396671ee8e00526f7f0a161405f8b103b2a99e5255b80bc3c81392",
+      "inputs": "e251788db98e2079dab93076f12af475b1c70c86944f6d2eb107b63fc1067871",
+      "links": "277760dac13a74881a4a6a52f3276fb6fafb4cf1d02218a500b4930c8ad28ea9",
+      "order": "0ddb707516310655cbaf429a050181fc82039262b1cfd476f4f5247fc78a709e"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-payload-0-0": {
+      "counters": "3cac4a3ab5ad403bf0e667a763b1e7592e09521b8f84b10c4852b9a9b9cd731a",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "d81753b3261815d3a8a892359527aba5cff3ed21e31c6bca32255375e9e9e4c1",
+      "inputs": "a9dc64f4cd4a10ff26f6a05cb9664024b15893769f173be7221b580eaeb93c39",
+      "links": "a402276ec96188a6f5ebd286759341927e8fe1c9c60535a8fffff49735632f25",
+      "order": "ae6146d673d74dd783286eb8a526f4cbb333d0106654ad88ff96a22e2da98f53"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-payload-0-1": {
+      "counters": "f6fa1fb497eb99f4bbf9fc76c2b7a6d0cc3f4701c29284f79a78137670b23688",
+      "counts": {
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "http": 2
+      },
+      "events": "2a1b76041582713f4f35991e1f71388e6d7a582d8f5185c842c3b0f2e86cb46a",
+      "inputs": "b7fbee98571f28dd0e6a0eed0907c361dadd4d9aedb79b0902efaba0aa3f9517",
+      "links": "50f8fd944394e736dae3f282302aab0e9f01b22f87fde65f15159e10ec57a7de",
+      "order": "3ebb8af3152f5107c891495914e386e766fc85cef28dc5d9eb0b61281e492d20"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-payload-1-0": {
+      "counters": "3cac4a3ab5ad403bf0e667a763b1e7592e09521b8f84b10c4852b9a9b9cd731a",
+      "counts": {
+        "alert": 2,
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "7546c5a9b6406188e3a48c94f5ce49f6778d07ee39b81314fb1e2c03f9532be7",
+      "inputs": "91bedba188bede8d99cad261204c0a0e7ef73fd090a6f330274f29a8c9aeacbb",
+      "links": "d319777c1b0c946d03cc0379c39c90be414185388104eebe4b5dc2fd72ce49ec",
+      "order": "a61ad596ca20415bb46738b92bdc58845c64b8e9a5a80c5945668dd6ec2b913a"
+    },
+    "upgrade-http2-h2c-doh2-force-proto-change-pass-payload-1-1": {
+      "counters": "f6fa1fb497eb99f4bbf9fc76c2b7a6d0cc3f4701c29284f79a78137670b23688",
+      "counts": {
+        "anomaly": 1,
+        "dns": 1,
+        "flow": 1,
+        "frame": 11,
+        "http": 2,
+        "stream_tcp": 17
+      },
+      "events": "e35b9db7d879d762e9047dcfbd6313995837c7fd2c9d01e94b98765ee1619f8f",
+      "inputs": "a3c085d583b301170f15ef7c8bfec7b109286208341e5d31d24b70b281d02f74",
+      "links": "7f010d32a6877e05787d59bc18fcc6bd06ded5ef65566b5893ed0abd688d74b9",
+      "order": "e0d1ed9f755f152f5dd35c0f0b562f79930ee51cf0dee48dfc5bb70bdd4ddc5b"
+    },
+    "upgrade-http2-range-alert-established-0-0": {
+      "counters": "b85adf6125d983bab9f1ef1733294a733b5c7593894c5b7a7c8ca0706c1287f9",
+      "counts": {
+        "alert": 136,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "940a95400586c2b18705222c3bdcb5c489866469d9cfb358d2c16b9091ac9b73",
+      "inputs": "1dd091e85a3664e9ac306dfa56f6fb81f77475f22c4ba6e6555c70f1613a4710",
+      "links": "b5c3ee74e7bfbf35b7378777dd5f1618b0714c0b756ea20a93d94c21e3e96df6",
+      "order": "bc74fdd9c48bf9fe48d876aee91ceb90491a469b34030f21d5bbdff3acbce439"
+    },
+    "upgrade-http2-range-alert-established-0-1": {
+      "counters": "5d9f0bd073c70df06569af3786c6352395ea1599c45801fcdf8d8c68ce60a367",
+      "counts": {
+        "alert": 151,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "1acd551f15e3100f8a14b8655410f4621d04e812b00a17851f795464a5fa7696",
+      "inputs": "a94dd7106d766cc41f024ede7370c0ec27621ee1fd6de1ee19d363f6e3071f96",
+      "links": "76c7092518281fd735fa8b5ced9a68c63137c18b018dccedaaa739b0dfa698cc",
+      "order": "c94fbc75e1ff7a0d154f31f944d2b8b8428f1c891c636c3b044c1c5aa6f23320"
+    },
+    "upgrade-http2-range-alert-established-1-0": {
+      "counters": "2f9bf83b01660c34f6013cd593c2dfa7616d9d2b5d15f315c6ff8bad2dbb0b20",
+      "counts": {
+        "alert": 136,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 143
+      },
+      "events": "7b328f3f51a5ee27eef68e863728efd47b38e529ee0c215f0d7357a869848485",
+      "inputs": "7431aa2f91362c7e66ae11c54f6608d1a70c90ebef326bf53b0266bd92dff2d7",
+      "links": "10c8b39f6c44a9c08eb9ee9499bc3a2f6e68d18d47e3c02378e0c50789f3989e",
+      "order": "345eba32cfdf073e3c13e8c470d565ab82b7f1a6cdfc8be91863d1e6b4eb188e"
+    },
+    "upgrade-http2-range-alert-established-1-1": {
+      "counters": "5e75835a750dd7fc1578315755de918e9305b77ed9bccc6520829b0263cd4758",
+      "counts": {
+        "alert": 151,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 133
+      },
+      "events": "b1a4793ab50b3b428e7cd3e8cb110dae32d6085e070f4f92a7df0dca37fdbdab",
+      "inputs": "85b3240970e6a06dd01ef75a522d579f78946a29b593c274948b97f7728b5c99",
+      "links": "e942d41de347fc31e555fe9e2f1a0fe4b08c107b2487fecc3fbc6944c2243859",
+      "order": "2318854057faefce4ebf0ed5454d3dcf30b51f5c4f296dc2f7c2a85edd853a1a"
+    },
+    "upgrade-http2-range-alert-ip-0-0": {
+      "counters": "b70709f6725e294106720945246a641b88bcc40b45a06f7f883a4e763661f822",
+      "counts": {
+        "alert": 23,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "aea4a1c3ed299ee7368a456c9024f20a5f19ca2e00cf838edf8c228fee5b5a76",
+      "inputs": "327bd4966e4809f6d4dee92a0aee1ee84a93ca9817073a36ddbf75a73ee31f11",
+      "links": "a48be2096d162c3a017b942547983d696897773faa08a108ba4bb9b012838793",
+      "order": "407460457a466c577bd07bd17116e42158a0e47fc46cb4a1d976136365225591"
+    },
+    "upgrade-http2-range-alert-ip-0-1": {
+      "counters": "a959b7118c1b03b1572f6674e71b017b0c2d5e236173927d51806895f538de37",
+      "counts": {
+        "alert": 48,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "a7c91855baa07e6083d0c30ff690eee951068ef7e934711c1db39813028a385e",
+      "inputs": "8ddda0b6adbae57ddcc6dcd1f2935d0f8a32d51d42cc6cb02736e930dd259eae",
+      "links": "194533c01de55a78b5f1c05a0664aff2a97394173021aa58cbec9b961685d610",
+      "order": "2e0d015ceee26ac36fa8524f819a7b84d1aa938ab49baae0944ce491bae08721"
+    },
+    "upgrade-http2-range-alert-ip-1-0": {
+      "counters": "d3a2ae4a70e6e310ddc3334f507aa1d37d1cebfbd6c4e4aa98cf0f0dc1a46e92",
+      "counts": {
+        "alert": 23,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 143
+      },
+      "events": "e82c0027fa422d37bf60d6171f104bd635413a9c17e3c34e184aa48edec8437d",
+      "inputs": "eebdf9458db45cba57f308966cbcfadb5a3f2a0baa7ebd718a67ca53cf0c6fb6",
+      "links": "150e33f644ad534e3834fc357c3b71610bc670b650f3bd0fea8737bf5afc58f8",
+      "order": "348617caa463ec607e2ee7ef5cf5828a507c52eff277dbddbb5b11c3bbbc0be3"
+    },
+    "upgrade-http2-range-alert-ip-1-1": {
+      "counters": "604b2a5d8aec9970dbc84358bbd488e01b3f5a08a671ec41dfb1dc68022cc36d",
+      "counts": {
+        "alert": 48,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 133
+      },
+      "events": "bd024c874390538f4b457cff1d24df3214d95915b53f02e3f13ab7c44a3be1c4",
+      "inputs": "86fa91b78177dae1043454ff40a99eb151cf6733300e6456e1c4faf8afe9ec96",
+      "links": "43b47de62fdb32900487760e3cb1d807f98b8b1a96cc7ef337f950dc5d223f12",
+      "order": "8c0810899c4f0f078dd47a28807d42606c121c5a0d497d2c47c363d5cfee9a1e"
+    },
+    "upgrade-http2-range-alert-payload-0-0": {
+      "counters": "2ccc6a6cf35795e9095d64edff95006c5a963f9068e8a05ed64408175da1957b",
+      "counts": {
+        "alert": 51,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "b8247176d6e57f4159b0d16d434a1610febfbfa726c04f65ec2566a6e118f4b3",
+      "inputs": "055ae45d4ed34a12dd4512416ab826f29b77972d4aaf150005b7b5da04f347cd",
+      "links": "39c8906582ad6b219ecf3bac4a367613beb404a57605aceb29b1ab4e14fe7e77",
+      "order": "e10dddeae4e6c6116481009080905b2e397185095039e3089bae8e40cca04705"
+    },
+    "upgrade-http2-range-alert-payload-0-1": {
+      "counters": "e5041d9ba3a95da5c9fa2d90dce472d2f1b2f35268ebab4068dca2d04e6e91e3",
+      "counts": {
+        "alert": 76,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "d10460890800a07116fc583da1780475d326eaf6b526921f223d010e61043d01",
+      "inputs": "518a2e40de202b89db26fba027ebf3af1d63d58c498705c266f505294a946db5",
+      "links": "daab171dd567c5b13302793653639daaac012be4210cb1b9d8a0571e5ba25532",
+      "order": "d782f3025a3eb0c8215e177d93bf35f09f0eb9741fddfdfe08524fa3f5b02d08"
+    },
+    "upgrade-http2-range-alert-payload-1-0": {
+      "counters": "b0afb45e7de61f45c9b79c11c4c796c947632b306c44aeb10047e8485502c837",
+      "counts": {
+        "alert": 51,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 143
+      },
+      "events": "e78beb3075fe10b238298d9c4867106f84ac41747e5e99d806f7530de054aa0f",
+      "inputs": "650851e09753ca47a23822cc96ea382eb52af752a28b2ae6f7b6bce855054682",
+      "links": "fe43f2a5cc07cc158dbbe374a75993047fdfb7e3b825ecda7d6926ddbdb45e0c",
+      "order": "e0ebae3ff8c97c6a816812c910f85fc37eebdc835aadb0c0da5193b96a6eee13"
+    },
+    "upgrade-http2-range-alert-payload-1-1": {
+      "counters": "a4f48787b71d9684eb0344bec4f4beda3e51f42049e58f6911bf8337e31ade35",
+      "counts": {
+        "alert": 76,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 133
+      },
+      "events": "16b47dfd49d6d1b4362b5b313cc2f7167976e3457395b9d46a3b50da4cdd40e5",
+      "inputs": "56fdf17a67a04fa1b927e31907803a7e11bb9a0e3294883ecfa23689d56e0225",
+      "links": "4abf0ee6918064e60be5d5ce80bc187fc4cf357d9472e6b757ceaad15b7f2be4",
+      "order": "f2aa7ac47a19e56a78a7d9c039c9b18ef185ee53a0182a9c9e5b4b0ff349d6f4"
+    },
+    "upgrade-http2-range-drop-established-0-0": {
+      "counters": "a224f2e8339365f5b286c8337e7ca149577504337281947ca67d3973dcc97fb0",
+      "counts": {
+        "alert": 30,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "300e73a5c59347543d209c79d2b4709f78ad44323fd70961294193b4c04f2446",
+      "inputs": "03bda26a10ea2b5ca3d3244fdd7a878066be96bf1bc5e193c5643d942b7c1e27",
+      "links": "7d1abdfa70d1a1a95c8d62bde896ea0991959ad3d2134703741cc927bc6dfb0c",
+      "order": "dd48a7c1f75316d61f341575cfdd8da59dba47272996dec3aa72ad8bc516e6d4"
+    },
+    "upgrade-http2-range-drop-established-0-1": {
+      "counters": "ffc5c458833a1f505dd3454da0f85ae07d91018908eb8f307d394f896e31cdbf",
+      "counts": {
+        "alert": 15,
+        "drop": 96,
+        "flow": 5
+      },
+      "events": "7b6c91da88b0093e9864953ec4165eaf80a358d5909d1634125e7cae91d99b5e",
+      "inputs": "901fffd5667596f44f4a01d41789b8b3e46336d0de4d964e3efdb88138c2fdc9",
+      "links": "dcc3148d0c7e858a0ddd575c41aefecfed94b8b06a440f8c5b183ba856a45663",
+      "order": "326eb76b4c8b0bc1b56646d5a9055f0974979f9033badf3aca8ab1d5063a404f"
+    },
+    "upgrade-http2-range-drop-established-1-0": {
+      "counters": "a224f2e8339365f5b286c8337e7ca149577504337281947ca67d3973dcc97fb0",
+      "counts": {
+        "alert": 30,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 148
+      },
+      "events": "75619981f585dc055aea955c44d3f6964064bd3f8cca68ba5416f201d9b3dba4",
+      "inputs": "cc33956b491dad29bf820bb0322a7cbc1592c2b91af83c8bd14ebb9c81cf126f",
+      "links": "e4bac307b53d6b8b830ff4664f91463e983ba6508b84600885468b00ff18980c",
+      "order": "959830bf24e2dc76cd5243785ea5619b408c4803ad31682cd0a8a76d26d982f4"
+    },
+    "upgrade-http2-range-drop-established-1-1": {
+      "counters": "ffc5c458833a1f505dd3454da0f85ae07d91018908eb8f307d394f896e31cdbf",
+      "counts": {
+        "alert": 15,
+        "drop": 96,
+        "flow": 5,
+        "frame": 5,
+        "stream_tcp": 116
+      },
+      "events": "55bf280b39a10e221c70014ea6333255111ee1776ed038db5a81f9cae26a6fff",
+      "inputs": "3ffb8fc0edf6e96d9b6cc5d3c68979a4923a12be107d8c099a2d18519f14ed81",
+      "links": "fe545be4be05acddde237930687117bc913215a6de29678adb8a09c264d4dca8",
+      "order": "9bec587174beae23a7dec47ff9158d0762035204bed938213d12be1b49f7ad29"
+    },
+    "upgrade-http2-range-drop-ip-0-0": {
+      "counters": "db5b62939dcb2cf2216009a57771422a049053b098dd200091efa8f725be93b0",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "5b5ffe24db0d81ccc717878a41405345bfa41a683b515e5f4b8c32b858737c1c",
+      "inputs": "b3fcfc7d84e1c508978d8291d306daeef1d304a216aa1ebe247f48d6fa4570a4",
+      "links": "97c4c3faa9cd25fbf5ffe19e0f0a556c271886873e21dc399e780b4f199a5ae7",
+      "order": "6129483af8d3af7d06a0bcb8213910ef48a210a423416835cbe76e401c5473f3"
+    },
+    "upgrade-http2-range-drop-ip-0-1": {
+      "counters": "ffc5c458833a1f505dd3454da0f85ae07d91018908eb8f307d394f896e31cdbf",
+      "counts": {
+        "alert": 15,
+        "drop": 96,
+        "flow": 5
+      },
+      "events": "6430bd52b97f609b7ac246e7be9eca0017cc7c300d800b4f67df568d85145787",
+      "inputs": "da615217c680412f923ae1d72b28cd6df265e11eb511b66186c8de3e97747c85",
+      "links": "33abc354f3273968556eab5d17fda11f6a82f1302db8852a2dd0adbdf369a189",
+      "order": "1f1d826f111be26362540df9a88f81ca4e5012140d4957c2c8022f783fdac8f5"
+    },
+    "upgrade-http2-range-drop-ip-1-0": {
+      "counters": "db5b62939dcb2cf2216009a57771422a049053b098dd200091efa8f725be93b0",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 148
+      },
+      "events": "be0384fe4559451310d1ae8e4d45121ac261ea65260a8fbc1e3fc2789dfa40a4",
+      "inputs": "4e102045ccc15c4ac4891b39ec03554be6ee1fa0207aa915a1f5b7c948619fb5",
+      "links": "9c5faa10b9c4d7a5cfc0c81aece113bd38dd3bae862ba76895f5c0463d1b0a31",
+      "order": "4628d5b0730f0cf7076e5ffab9cc163780fd4752a6a51753590bd7421770a05f"
+    },
+    "upgrade-http2-range-drop-ip-1-1": {
+      "counters": "ffc5c458833a1f505dd3454da0f85ae07d91018908eb8f307d394f896e31cdbf",
+      "counts": {
+        "alert": 15,
+        "drop": 96,
+        "flow": 5,
+        "frame": 5,
+        "stream_tcp": 116
+      },
+      "events": "ad85a93bf3b6dcec60786d587dcde44ef713c50ba03097fac1026f25b6d4fa40",
+      "inputs": "ae5a35912e27658bc5e0de9146fb6d17fb0333f48439debd4e0d44893bd5280c",
+      "links": "c9264acdcb0743cc2ba96f144598122356d2e3428bf4103f4ca0ebbb4eb201e6",
+      "order": "55510cc0db93b75bae9408864288d26a64b44fddc00591cea148be381703b4f2"
+    },
+    "upgrade-http2-range-drop-packet-established-0-0": {
+      "counters": "b85adf6125d983bab9f1ef1733294a733b5c7593894c5b7a7c8ca0706c1287f9",
+      "counts": {
+        "alert": 136,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "940a95400586c2b18705222c3bdcb5c489866469d9cfb358d2c16b9091ac9b73",
+      "inputs": "8930232608472b5d3f6e3d2a4e7dfe376aaea8247adfc63b526ce7bda2b30a2f",
+      "links": "b5c3ee74e7bfbf35b7378777dd5f1618b0714c0b756ea20a93d94c21e3e96df6",
+      "order": "bc74fdd9c48bf9fe48d876aee91ceb90491a469b34030f21d5bbdff3acbce439"
+    },
+    "upgrade-http2-range-drop-packet-established-0-1": {
+      "counters": "19df9cdeba76532844c048f23ade7f5bff2d0306b594844c3e81771ba6c071b3",
+      "counts": {
+        "alert": 151,
+        "drop": 38,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "6bfe7784da87dcc0e81b9a030b2226aaf9a2ab4df8f81b6dfa680394483faf2d",
+      "inputs": "3bbae27a652f6c262bf1b8aca268efdf537991bd95f9d25020ad6c996fdf0f45",
+      "links": "c7fbc7f93e61a99aa1ff9078d69295cfb814a0581a10c63d6484f21a58f4fd8a",
+      "order": "b370797e319b904abf5e9f7dfb4081f52749a88fc9a020968582cdffe452b803"
+    },
+    "upgrade-http2-range-drop-packet-established-1-0": {
+      "counters": "2f9bf83b01660c34f6013cd593c2dfa7616d9d2b5d15f315c6ff8bad2dbb0b20",
+      "counts": {
+        "alert": 136,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 143
+      },
+      "events": "5dc6b0f4fd0960146dcdd4083fbba92d93fd3016fee4051af024b85cb775edab",
+      "inputs": "948bd54af840e266944a41a447ea1a0dd005ca6fa7a244d24a4edb413f0df0ed",
+      "links": "b7efa7321fadddd676a2951aa789e2c143f67269c5a8c290e506e2f467ae7469",
+      "order": "76c5f19218e2671f781e21ee7c9a7f3e79962e12b02bca89f0c95621b78a3f44"
+    },
+    "upgrade-http2-range-drop-packet-established-1-1": {
+      "counters": "0f7eea6f839d1501981320d44eed26942fb1359155a435969f8c9e0c36f581bb",
+      "counts": {
+        "alert": 151,
+        "drop": 38,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 133
+      },
+      "events": "3cfa00fe0b4d93f9dcfd7b44c1a91c040d579a0ed5ae54f7c8df67dbcb75a932",
+      "inputs": "12c22eb9eb12f5d9983c7d2e321b78621b255925e5158a2fa362684268292ce4",
+      "links": "29ecd77238bbb26ad5095ceb664aa2b631d96524c2af5702564b1b11774a4098",
+      "order": "ee65e4618f768c6c640251537dc6b4cc84227b9e51b463e62b2a4a2afb9197b6"
+    },
+    "upgrade-http2-range-drop-packet-ip-0-0": {
+      "counters": "b70709f6725e294106720945246a641b88bcc40b45a06f7f883a4e763661f822",
+      "counts": {
+        "alert": 23,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "aea4a1c3ed299ee7368a456c9024f20a5f19ca2e00cf838edf8c228fee5b5a76",
+      "inputs": "1400f5a0b1bd393960b494de393e4521690ec10d646bb62bc664e6817a4d1560",
+      "links": "a48be2096d162c3a017b942547983d696897773faa08a108ba4bb9b012838793",
+      "order": "407460457a466c577bd07bd17116e42158a0e47fc46cb4a1d976136365225591"
+    },
+    "upgrade-http2-range-drop-packet-ip-0-1": {
+      "counters": "483a61adb07dcb05fcc19441dc749e8d1ed96f921afa0c94610d9c9d05e41a80",
+      "counts": {
+        "alert": 48,
+        "drop": 38,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "1d3bab51043d88005d29310ab43d776dc0e910b3bb48a71e10d4df1abdc02448",
+      "inputs": "a75322a68d61920893b655985e9877f71547156bf1bd9b54b79498aaa08969ab",
+      "links": "ab25e05e4c751b7cf5585569cada69f5ca41c1d537b0603ea98f0926b88664f6",
+      "order": "bb94fb6523116ec6b48f3c3d58eefa195b675e0759265208066462345ea81919"
+    },
+    "upgrade-http2-range-drop-packet-ip-1-0": {
+      "counters": "d3a2ae4a70e6e310ddc3334f507aa1d37d1cebfbd6c4e4aa98cf0f0dc1a46e92",
+      "counts": {
+        "alert": 23,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 143
+      },
+      "events": "8861a38b31052c1ce5124cf3468a8c75ffba0d2b25131e522232427a3fbeef15",
+      "inputs": "b794e7552ab6a056a4337d75c7870d2b29c30cae84dbb82b131462bd8a39bd44",
+      "links": "42d1625b291abc68cfe56205cdb019b1d69e9c26d905f7db248b9bc2a87627b3",
+      "order": "cdae8cf4acb3b3d041f3d7752cd5eba99a05c0a684af64a4aa4e19ed2003ee9a"
+    },
+    "upgrade-http2-range-drop-packet-ip-1-1": {
+      "counters": "8b9add56433cf2f063c10f82af33ef9be83f3d9f4ec6c21f3eaefba2fcbcafb2",
+      "counts": {
+        "alert": 48,
+        "drop": 38,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 133
+      },
+      "events": "9e365ab81e098070bc6c2722a94fd76e33ddd591f1ead4220e44faed54705ceb",
+      "inputs": "0208bb8dab835594f772df30c9a24610532c7aabaae823e5bf1daac4b106c606",
+      "links": "8cb84b793ae42adbc9f9c279ea04a57f2c2c145353218ad657f0aca104306b67",
+      "order": "6a3d7eda2a492206a6d8ebabb4bda07a4f2acd80a3dfe138be0907d407bf735b"
+    },
+    "upgrade-http2-range-drop-packet-payload-0-0": {
+      "counters": "2ccc6a6cf35795e9095d64edff95006c5a963f9068e8a05ed64408175da1957b",
+      "counts": {
+        "alert": 51,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "b8247176d6e57f4159b0d16d434a1610febfbfa726c04f65ec2566a6e118f4b3",
+      "inputs": "0c69cd90cfb97355b568b883b21716f5705f4158c80941116cd03bb6d0a71fa2",
+      "links": "39c8906582ad6b219ecf3bac4a367613beb404a57605aceb29b1ab4e14fe7e77",
+      "order": "e10dddeae4e6c6116481009080905b2e397185095039e3089bae8e40cca04705"
+    },
+    "upgrade-http2-range-drop-packet-payload-0-1": {
+      "counters": "9b1e6054b3ea58992d4568b456b0a0e2b1f45f70871732b53eb11283c3e5aa82",
+      "counts": {
+        "alert": 76,
+        "drop": 38,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "fa11b1a9177779746a9ae41a41f1bd99741d1305a59c70040b0c501f2b34802b",
+      "inputs": "5d4b59bc8e12f974a8fa86d98e33f7b1252c12758862ef29e5b6390892def1f6",
+      "links": "60bf28d40888a246483a2d30542b6d315b34cdc4fa9a9359b6a6816ec8ecaea8",
+      "order": "627303a3272c03f213e4e46becdfde17f1a9c2895cf12b15b633c226c825ab36"
+    },
+    "upgrade-http2-range-drop-packet-payload-1-0": {
+      "counters": "b0afb45e7de61f45c9b79c11c4c796c947632b306c44aeb10047e8485502c837",
+      "counts": {
+        "alert": 51,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 143
+      },
+      "events": "db90994d4be5078b6fb819a3beb6c5418adfb1b5fd2f9551a64d35793c559602",
+      "inputs": "3bcddfd39903d66c0677467196b0b03e458eda587089dd3e815d360b50967f35",
+      "links": "9d3a3c6610810a1dc73f52730c3d9fd54806322de93d73c6744e7359b9b380fc",
+      "order": "cc54e163b946caa2a8459a407128aaa9961288e1b2f7bcf2f36335bf6859068d"
+    },
+    "upgrade-http2-range-drop-packet-payload-1-1": {
+      "counters": "60434b7d690c1573e3007b9ad1533065053e405dc2f745159f6d4f1601b97463",
+      "counts": {
+        "alert": 76,
+        "drop": 38,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 133
+      },
+      "events": "38bfd5282ccecf707f1328f548987bddbf979c61e2fe9dc07dd36e4e17c11757",
+      "inputs": "620d97a69446bac101a45b763001ebacd117e1cd863d88d7d18df72d5962c8c3",
+      "links": "f2d0a026fc181183119580784eba7c610f49179af1636868b12b583bab2221b4",
+      "order": "2a27e21b8d1dea2e0569011f1b9b1c16a6e19ced873706af9926cb62d847b69c"
+    },
+    "upgrade-http2-range-drop-payload-0-0": {
+      "counters": "db5b62939dcb2cf2216009a57771422a049053b098dd200091efa8f725be93b0",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "94930b568538321eccd60eec3dbc06247766081157d89db0df0e97271bef8561",
+      "inputs": "85ce5c3eef8d6c94ef7b3d39e816e6495b100c48baaf5580c359f91b2440e0c5",
+      "links": "33c24c04539b256a41d20c7567c74e519c9a0d7fec2a9fd6c9b272f00e734db1",
+      "order": "fbb945c2c0adc1e3fb3bc9ba19c5c18ce884d56d3485f6b0190df5eb3fdc1b77"
+    },
+    "upgrade-http2-range-drop-payload-0-1": {
+      "counters": "cef89312fdc618fa918bacf165bc37207fde1945d930c90f2f0d72dd8a658aa7",
+      "counts": {
+        "alert": 10,
+        "drop": 96,
+        "flow": 5
+      },
+      "events": "04182bf1fccbc799d175cc48c81b41bbe927b72ffd149fcb8db41b340b1dd4b0",
+      "inputs": "fa9f2f345dda0276bf4aa28c6b402b18b3cc5b6118c636865922065a1ecbe732",
+      "links": "0ed8ab8cae97263fa5f5c9072c97f77b791d1b661730f69efac13d019ad210a0",
+      "order": "3a5ae140ff322993879b7b1b70d5cacc62b063ac4828ff9bb5b46f705f35a2bf"
+    },
+    "upgrade-http2-range-drop-payload-1-0": {
+      "counters": "db5b62939dcb2cf2216009a57771422a049053b098dd200091efa8f725be93b0",
+      "counts": {
+        "alert": 15,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 148
+      },
+      "events": "f68e8c18fc06297bf3d42b2a9fa8a10b6b3ba3e3f0a5cf6e859029f8d07fd614",
+      "inputs": "70a3f223bd7a947392a6e2d3801227549e2d95539408bd2060e2181b0be243cf",
+      "links": "8d68a684d79361955bea9215df11fd2e2cce80d6fcf9906d8ed3c69d2f768349",
+      "order": "fe49ad6e2c4fcf8315ba76874d7b4e6d9f6dda2715706905ee490068bb94b654"
+    },
+    "upgrade-http2-range-drop-payload-1-1": {
+      "counters": "cef89312fdc618fa918bacf165bc37207fde1945d930c90f2f0d72dd8a658aa7",
+      "counts": {
+        "alert": 10,
+        "drop": 96,
+        "flow": 5,
+        "frame": 5,
+        "stream_tcp": 116
+      },
+      "events": "65915bf1bb9075ed6339eb5eccd87c931e47af2b00a07257ad7723ddb21317dd",
+      "inputs": "a8c1f999087b41b422562cc32f74c9a3ffdf7a81df544a8b94165d33fc8e5df7",
+      "links": "e956ef803fc5c77b1620835eb802fb4251a07598544f74d04b42349c9960e9e8",
+      "order": "35ad7c674d8d987445158930ba045a1a395793c16d4e4b0bd1622d64aa9e8002"
+    },
+    "upgrade-http2-range-pass-established-0-0": {
+      "counters": "112b00851baddeef2cf89778ad5d40ae49b88ae082e68defd01951a865334dab",
+      "counts": {
+        "alert": 20,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "95c167eb591b9eda8cda5495d459938b416aefe1f152b385a5c7c5a53b5ebf7b",
+      "inputs": "9fadf50c4f972f0fee8ce66314a03cf1d09db5874edaebc49930eb7a04b3bfb8",
+      "links": "d394b545cafd326abf1f29f70767ce1f9f68346848afe59a52e88f54526909ef",
+      "order": "474681695623e7c135ef603a3ceb6d8039862759d53d49085c09a7c97d5be857"
+    },
+    "upgrade-http2-range-pass-established-0-1": {
+      "counters": "8215eb34fad4d77c99f562a54c838a9dfe7e552c46b30e453398ede4b9a604de",
+      "counts": {
+        "alert": 5,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "2580075badbb008d2cb3da031fbd6504d9ec4b2cfcaaa9007f2af7192c1063d2",
+      "inputs": "49b54300dafaef34d90ac8ba692382c7fb246a47592a83071754025059b575ea",
+      "links": "64ac0e84c1cf1dff6c5438f6ca40ee96697c4b3da63bf151b54ed1219ba58693",
+      "order": "03af090a3ba29e393d693879796e7301d4ec97dac75a8050fe78918d981eda8b"
+    },
+    "upgrade-http2-range-pass-established-1-0": {
+      "counters": "112b00851baddeef2cf89778ad5d40ae49b88ae082e68defd01951a865334dab",
+      "counts": {
+        "alert": 20,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 146
+      },
+      "events": "a9fc914186a21fd3c728c3f57abf289ad2deb43f80db7f7d5cfd4157e21ac490",
+      "inputs": "d7059017a1ccfba02d172981a88bd64bb449ad301dcc53e6c14dd5f6251662bb",
+      "links": "480139eab2e37378b65706d7c662171b08584770ed96540c830bfa1b2c9c4b08",
+      "order": "05fe16b66077a4a89fad42ad57a8248ede8dd2db9bdcc311066c9fe6e7057cc9"
+    },
+    "upgrade-http2-range-pass-established-1-1": {
+      "counters": "8215eb34fad4d77c99f562a54c838a9dfe7e552c46b30e453398ede4b9a604de",
+      "counts": {
+        "alert": 5,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 136
+      },
+      "events": "09c179e2a2e389d28c9f9dc9c60a730b9652ef706bd368dba3e55c1888b98bef",
+      "inputs": "eb001f8a8cff4124f61364e1212a7c7b0d7b6ea74e03ed7f7c08d17604ccffc6",
+      "links": "2fcd4d8c2f981bddfed938f36e69a462a18164c7aa85346bc4bedf7e340c413a",
+      "order": "1b8e6f5c1d9a4dccf88064b3346e5f03b7fa96b17339b2ffd938a4cc756a7cb8"
+    },
+    "upgrade-http2-range-pass-ip-0-0": {
+      "counters": "52e81ff94ddbe9832d2db032d687f39b2be51ef5c25d1bc6b4717e1ff24c8b9f",
+      "counts": {
+        "alert": 10,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "fc2f5015d5769067a34f6ffa39e210e00d175c31160edeaa60cc924ca1e00b75",
+      "inputs": "0525c18f7bbe0a093f3d7668075f48d37d1ed2361ca7d937e5c6d89e737b325b",
+      "links": "5182dbbc69b24e327113a2bff98a360d2f22d8917ce7714edf0c6befc649ad5c",
+      "order": "4ed1e9b8943c158c8f1e3e4656327e4cbfb04ea34fce1eb17e8d5e0fd4290ae5"
+    },
+    "upgrade-http2-range-pass-ip-0-1": {
+      "counters": "7b487a30ef8bcee2de6f4121f03eb6bf891ec3a3117c1a0628a64a7e85dd3ebb",
+      "counts": {
+        "alert": 10,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "bc0a9388ca8396608092aeffccecebb9fcc65128a3f7615ebc48eb8e6e8e8f69",
+      "inputs": "bd8e4e68f64512d46fd53e87c45bce73802b69261cb43167c4788862951dd7de",
+      "links": "0cf55b383129d20f0e84379b173938e4b7dcef140dc5a7f921331ed00ac19c0d",
+      "order": "f09cdcfa493778a70e5222a5abd8a7cf724044c7f3e57e25b58f00749b2e2cb5"
+    },
+    "upgrade-http2-range-pass-ip-1-0": {
+      "counters": "52e81ff94ddbe9832d2db032d687f39b2be51ef5c25d1bc6b4717e1ff24c8b9f",
+      "counts": {
+        "alert": 10,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 146
+      },
+      "events": "9240a5e726364bdf786cee1ff61086050057f0fcb4021d1c182daec9a01fc7bf",
+      "inputs": "712e5ef244f68bd146beb413c77a160a66f8a20a38acfc10ed82a3ebb5db4744",
+      "links": "a8a857ea2b0538786e2adafd1a15907a06b0f7ebf93a1c04b7f82f9b8d2c9db3",
+      "order": "16519205d302d88d3cfbcc1a193b02e456a15820e3225f8f6b8eeb7ca538f880"
+    },
+    "upgrade-http2-range-pass-ip-1-1": {
+      "counters": "7b487a30ef8bcee2de6f4121f03eb6bf891ec3a3117c1a0628a64a7e85dd3ebb",
+      "counts": {
+        "alert": 10,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 136
+      },
+      "events": "76aeb4fca5b87c9f5567d37d39b79093805076d885a84e40a6c55661667d1fcf",
+      "inputs": "481d1929678f356e27b188b45f0e00241929c68f8da73296c6455828096e6a64",
+      "links": "5b88d0a44c80725e7c8a868088b0dcb6d77f3117967ad91a763612cbe0ba6b13",
+      "order": "bb0c1d237b11d90a00873ba486c407f07165998870f9a78a642c3f583c39ccf5"
+    },
+    "upgrade-http2-range-pass-packet-established-0-0": {
+      "counters": "3c48d967e8089165c8f162fa6eee5209853f141962ce4559b329c70c0acc312f",
+      "counts": {
+        "alert": 110,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "3139406c8b35670918b3aa144f650e667310823dbf23b9c24e6df16d665f8d89",
+      "inputs": "4a42b205a3875961aa802c1911afadbd16bab37a788caa710d77acc87e77095f",
+      "links": "b47cf21be3e11b2e4ebcb86f28542bd95b0ab6d9f00a0334479e40477aedb5c6",
+      "order": "aff7638e637cf56c52634a68d8a659729b5f5863854132e9be751cbcb59a96bb"
+    },
+    "upgrade-http2-range-pass-packet-established-0-1": {
+      "counters": "0c58e75a4308fa2576bc6fc27680ff01fbee15204bbae9fd4c994e5aa6f8d463",
+      "counts": {
+        "alert": 75,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "ef21fb2935ead82d5ed21e09ae6db476fbdbedac3ab93826308215d8382fe247",
+      "inputs": "ab62c36c3b9ecd7f6dbe41ec3dd2b5e69977dedd10e60a4e9357d48cb3066afb",
+      "links": "1e81909887996e05607991eb5190f6dc64932ed951b900ccd5d7a59a11bae3e8",
+      "order": "8d798bbe5ff1255cee778e4e08696f3565e7f74cc34858c6b74a14cefbc20af3"
+    },
+    "upgrade-http2-range-pass-packet-established-1-0": {
+      "counters": "5e61380c883f877ab2d4901b665f1dce49063781b3642424361eda7dd137f583",
+      "counts": {
+        "alert": 110,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 143
+      },
+      "events": "e154161cfebea7f29cf86da87cb3a14e68412ae68fc1ff42a631a7c99383dd7e",
+      "inputs": "b29c8be340a932c1666bf9716e6d7faecf9a6fc3453687eeb49f32907aaa6080",
+      "links": "3d654e09ee4cb3d95b844bf112c79a21fa5b6bba13aba41565ad86ea1aff0261",
+      "order": "c9347a6e88b79584a057afe3ffb072f4ae30d7c845a529cea86cf94230a4690d"
+    },
+    "upgrade-http2-range-pass-packet-established-1-1": {
+      "counters": "d6d3c822eb25df2b52e042eea4ed8ed442c2dafc1b137b48d7074e518165442a",
+      "counts": {
+        "alert": 75,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 133
+      },
+      "events": "4f288bf1c4040b51055d56f41c8933791b2eafee236c6d01decc51fbf2134ba2",
+      "inputs": "06e4b7fc61006413f75e1749b2fa89eaf7b4cb95490a75f66ab12d241423863c",
+      "links": "5056c07ba63b0b51a3c5a3acc9ce8812175ed9a16ed402e1aaab5eedf120ac66",
+      "order": "ce095b0b875d6d780880d5daab5e57963de088eee2e7e7bcb6ed21fd2cbad969"
+    },
+    "upgrade-http2-range-pass-packet-ip-0-0": {
+      "counters": "b70709f6725e294106720945246a641b88bcc40b45a06f7f883a4e763661f822",
+      "counts": {
+        "alert": 10,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "b4313419a4afa7bfc0818ab4315ac61e004d315f7034157c0af368a6a32aa50d",
+      "inputs": "6940709872f0e2cee06c69592d9cb18cfcc7912e6c231467c7f23d465bb6ac1c",
+      "links": "3227d1f3dc2cacfa9ce7a576879ffe65bad4139c4f9162fd1d7558700a83816f",
+      "order": "2c152f56c5a522bd0218fbfbb555fd58a99b0c2f5c9a7fc2f220c466e7893735"
+    },
+    "upgrade-http2-range-pass-packet-ip-0-1": {
+      "counters": "a959b7118c1b03b1572f6674e71b017b0c2d5e236173927d51806895f538de37",
+      "counts": {
+        "alert": 10,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "9a74481414588987e5e84f8f715c04742b3c9bc80cba5f0c5266b06966a964cc",
+      "inputs": "9f360774d32819d9f1154139189f8017f035f3748966ac213f1578d86490a530",
+      "links": "038266573c0077da57f51b375e22d62528f25305bebb66bfdb1ba0d777657718",
+      "order": "97b15e5fbdf1a21979f6a1e86363dc917d6fce8f6050334fca03d31795140604"
+    },
+    "upgrade-http2-range-pass-packet-ip-1-0": {
+      "counters": "d3a2ae4a70e6e310ddc3334f507aa1d37d1cebfbd6c4e4aa98cf0f0dc1a46e92",
+      "counts": {
+        "alert": 10,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 143
+      },
+      "events": "2901f5671d82424855ee61ff97914db024374b4638a8dee8f4e849e278df5ace",
+      "inputs": "c07dc05947c2ce1d68550ddbd1d612e31893dab035953d2bb72dcd4ce49240a9",
+      "links": "3c088563c988dd2666c396b15074111174c3ab82bf60b5bdf7705a86fd4cd084",
+      "order": "6759e67043520769a0280c4d09aaf4d1c2c383906228b4e8a97d901fc2240fc9"
+    },
+    "upgrade-http2-range-pass-packet-ip-1-1": {
+      "counters": "604b2a5d8aec9970dbc84358bbd488e01b3f5a08a671ec41dfb1dc68022cc36d",
+      "counts": {
+        "alert": 10,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 133
+      },
+      "events": "939ff556ba5243b19ef46b82ef30ba86a0988be51064d40ec8aca5c13f8ec403",
+      "inputs": "f5188f71272d2d20f153d0148712869b854357006a8a100cfdc4347649de367c",
+      "links": "73ba484fdeabe3507f7ef0341b3f29120908218b8ea1d6da68d4e1e5cc8d3d33",
+      "order": "61ea7a36e8919ca87970f72676f9161fd0785f91e0b36ddbfcd915d8476ef863"
+    },
+    "upgrade-http2-range-pass-packet-payload-0-0": {
+      "counters": "5c3f9e8f6c985a811fd0d2e7e8a3c9d8d47ce8a9501ad22aede05cbb94104701",
+      "counts": {
+        "alert": 37,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "c20a46c99481b30f9010b9bda1872a01977c63ba0cc7a6801210b870d665cbc2",
+      "inputs": "c93ced7775f63a5c2ffcd313a35d8777f7297336c4233cd78ff6fef54aabdac3",
+      "links": "e4650ee723823c897912cb4c5ef45ef0ca16ebdee0345b9635c23e952508fdd2",
+      "order": "2a7e816196851223a2f4a503380e7117a144cc00c4e7cc12f7ca90079c4675d5"
+    },
+    "upgrade-http2-range-pass-packet-payload-0-1": {
+      "counters": "a5ea442b6955fb35e46d477e7ee663760b58fb6edcf14ec786107936250af2a2",
+      "counts": {
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "8d700164b28aac462005e48e787d65313d459edababc317606552079851e8c0e",
+      "inputs": "ab56bf962178c2162e7717b93a64a13af68d2951ca53a080114be7aaee540309",
+      "links": "cd26760a5a33bdedc38cca8c3a5e7ac2e6dded21072af21965b75a8b5eb269a5",
+      "order": "a5dbcdbb82c16e8d82d5af364557422c06d91e8b92a5b99e22bee6606c252cad"
+    },
+    "upgrade-http2-range-pass-packet-payload-1-0": {
+      "counters": "d0d764b95ab09b6bab6c198de072b58e734fff37cea7ab8a7f12251cd81fa3d2",
+      "counts": {
+        "alert": 37,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 143
+      },
+      "events": "a91bf46867e71eeb0e322a2b80547a4f4056dfee093e1933af93f055dbfe63a0",
+      "inputs": "d0c9bbb592ab2b2f30c8aa2b9be4a0fc19e2354d41ebb9bb763a6534bfb08ca9",
+      "links": "e30d8a53f9319e1d7e64b9f6b1ddf23599d90cb584d0be9629ecfba945da57df",
+      "order": "813a23225e84e55723a54454d542e90da6d81de0a5f450387a18eb875447711d"
+    },
+    "upgrade-http2-range-pass-packet-payload-1-1": {
+      "counters": "29b6ca2b3b9a490e6d2178a5387e775d7ed250b41174293ce1e4733160a61348",
+      "counts": {
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 133
+      },
+      "events": "a08af29a9f85604f12790e666d6a08eddb730b1a2cafff8bfa7e54abc85ec112",
+      "inputs": "e706ccba98c4088e5d2d3ddae322f07553830978466732e17b0163cb1cf5b0d7",
+      "links": "ee7e4111e7507a0f1c190c675b116a49a65f3de11ef8835015b4130a2a8c4180",
+      "order": "aabdcbe18ba36650334f46a8624a3219df3c8d87f0ec8cdd23fe8ae78f7155ed"
+    },
+    "upgrade-http2-range-pass-payload-0-0": {
+      "counters": "52e81ff94ddbe9832d2db032d687f39b2be51ef5c25d1bc6b4717e1ff24c8b9f",
+      "counts": {
+        "alert": 10,
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "b9e8602828c3469250c1a7aa89375d6de64766dc3bdd914a9fe06a24395c7578",
+      "inputs": "fae10d040cf80ff3ff11b84cbf6857fb103a6033e139a58a5520dd9e850b9967",
+      "links": "b3bc4abb42c48f1d824cb3fd5760246088e6119e617e215c98d2937dff83d516",
+      "order": "bd9eea03148c0d8ca9d77ae4b7c3b57732e38bddaf5a8d754b7bc9949dac87c8"
+    },
+    "upgrade-http2-range-pass-payload-0-1": {
+      "counters": "07a4a63188e345c06e82a7010f8b9a4a344c269f5f0731b3fdc693a11775e715",
+      "counts": {
+        "fileinfo": 6,
+        "flow": 5,
+        "http": 17
+      },
+      "events": "d10e5951d8347625618499a0654fd1db89ed17497cf457fb21672da2a4718041",
+      "inputs": "0ec3d7a1095915532befb12dd54d8b4199c79f7efe32d856e7b514f8328e59d7",
+      "links": "ae86d1026ff3e4e8dbd6ce0f62c828dc93f4fb9736e75bcac59505baf7dd4e5b",
+      "order": "247ee7570ad17c61b9ce208cff5c2202b6ecc746463b6163beb428dc3b4c99c6"
+    },
+    "upgrade-http2-range-pass-payload-1-0": {
+      "counters": "52e81ff94ddbe9832d2db032d687f39b2be51ef5c25d1bc6b4717e1ff24c8b9f",
+      "counts": {
+        "alert": 10,
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 146
+      },
+      "events": "a12e9a796e5b02b2ad5055557397bbfceac17c167ad0eec0cfd306f5a7c03cfa",
+      "inputs": "c9bf78ea15fa9ce68371e02d8c3843b0c4adc98fc683a5b6ccb1613a5ba2178b",
+      "links": "2569c7c0e62d511617416e8420f258dc8986901a3242c2f87efedfcc308dbc56",
+      "order": "a0f4f41446f861aeae62ca4adf6bb9875edfcd7d8014c4f6880d4e6704e9796a"
+    },
+    "upgrade-http2-range-pass-payload-1-1": {
+      "counters": "07a4a63188e345c06e82a7010f8b9a4a344c269f5f0731b3fdc693a11775e715",
+      "counts": {
+        "fileinfo": 6,
+        "flow": 5,
+        "frame": 104,
+        "http": 17,
+        "stream_tcp": 136
+      },
+      "events": "a542d62ef0a02193aaf3275cca03f52c1909f63e1c3aea39b99195e504d6b463",
+      "inputs": "10123e4d5a735d1e8e88c0b7bb59903cbb61642baecf24cb24b47855d2865bd3",
+      "links": "a765814a3bb55b1bb64aacc74b6e9a5ab7e7a1a4305e84952ccc91fe2ba5e184",
+      "order": "23ec4e41b37ca5e05b0e810f9904659bdfccedb2c97c00975b8fc611fee63683"
+    },
     "upgrade-limit-http2-h2c-doh2-force-proto-change-0-0-0": {
       "counters": "fcbf7d9ccc8bc1f9f10077ed9c78efb6b3974ec1eed739011a3edc2a0447cf4d",
       "counts": {
@@ -102507,6 +104231,840 @@
       "links": "4e94cfbfae4c900e4e62dda102122ffc5605f0208c0a35b088763dc617cd7dc0",
       "order": "15be7c02bfbbea08839d0af1371be38526db6a41e9e37851756bb30ceb31427d"
     },
+    "upgrade-websocket-control-frag-alert-established-0-0": {
+      "counters": "9d7dc680e1c98cf332c9578338e79b1667f71f2ade69623d66c8fd39b3e8abf2",
+      "counts": {
+        "alert": 18,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "e80aca22dc0dd9df8a2adac0f40ba42021d4b1561b1e8a80f45dcdc773b89283",
+      "inputs": "c56a950d65f605fe146b333a4d24ef3d02907633e7fb6a9d5ea70d936941e941",
+      "links": "245642752d89f95905f77bef7b120f88d8ccfabcc22ffd0361b2f2a7f4f1b1df",
+      "order": "38fb4029eb9b7df99812b788c4d012223c0c2d88d45956948ad4816ec635ab66"
+    },
+    "upgrade-websocket-control-frag-alert-established-0-1": {
+      "counters": "b70a5f17ad15655f82733c7f8437d5f97e6f0d6a061ff906cc568c2637e006de",
+      "counts": {
+        "alert": 22,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "2e434b2feb439cf0e02241f4d34291ab7a755b04b1a7a0001d4ea84a9e76e71b",
+      "inputs": "902e5491f2646838d3530698376e07898bc2c091be4a9c33a2879e19d80f74aa",
+      "links": "c4eed2376e8d8c20f78c21624b1d30da44a2bee2f136726afed224c24b01e780",
+      "order": "4356f6a09af49e9a8abc1cfca3c2f24c53c8870132ce8428168b0237d189cf73"
+    },
+    "upgrade-websocket-control-frag-alert-established-1-0": {
+      "counters": "9d7dc680e1c98cf332c9578338e79b1667f71f2ade69623d66c8fd39b3e8abf2",
+      "counts": {
+        "alert": 18,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "0dadb278c3774e30be7ceae70f6c733b501ef8e29825c4596b52ebb279b92b77",
+      "inputs": "e72c1328c577fc7b154ca9d411186e64a4f22cc3efdc045df157ec7312d15857",
+      "links": "abcc8a36e45610aac450ff5a3fdd30896d313c1d6146ee48c64f61e6b20add7b",
+      "order": "49dfcfcd0ccc6a99f31e8b2918c2811b7f741add60fb049370906c96d8f2e6f1"
+    },
+    "upgrade-websocket-control-frag-alert-established-1-1": {
+      "counters": "b70a5f17ad15655f82733c7f8437d5f97e6f0d6a061ff906cc568c2637e006de",
+      "counts": {
+        "alert": 22,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "2c0439a38a49f30eddf9bc9aa4a586e42b4f64cfc048fa99b5c6dd746b982737",
+      "inputs": "06f5f64a571b1ebac7e1e8378fd159ffcabad1ad3239b57c517f8ef9c3a297ac",
+      "links": "d19338d662112d8b133e1c39a75bf806ea1aa7c90d4339da76061a070adaba60",
+      "order": "62d90bf7e287736b8ac771f83cd2b07e4098952a6e23ccc084061da6c0f2cc4e"
+    },
+    "upgrade-websocket-control-frag-alert-ip-0-0": {
+      "counters": "26f0f91ea01de74431ceec59493c92fd0728eba01d0f93a9caee88c819bd8a0e",
+      "counts": {
+        "alert": 4,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "c9bd3ffaa733c6b9b2f448ffa5c52f3ff789163deca45706dd3def905c653468",
+      "inputs": "9340420c6eefa10ebd5e33c7b11508e22eac0b2b755d32082418a25fc73556d5",
+      "links": "f87e9c8b1ca8eeeeedd13cea7fcd4f58075d29662b5fbd1d2eb67d86616f3da2",
+      "order": "938067d43ab81d7490928875dbdc377f4ceaa07874b2ca8f7784acc3385ac142"
+    },
+    "upgrade-websocket-control-frag-alert-ip-0-1": {
+      "counters": "fd98042b4024c13e4343d15342853a818e76361cc7022c06a9b556afcf5d6459",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "e68a133a77bc9e8c7fd0b28ce6d627d242762ec84119d96c50c7ccc7cb279064",
+      "inputs": "b6e39056441faeded83e89d79b92f76b0be82df08916b440496f583c525c0c4f",
+      "links": "6073b82d3b272948634e55570c98ab707bed9c706eefe0408fdbfd6eeca5c4ea",
+      "order": "fd4a201f2a77f76882029800fd5739eb48a43b75de4d6d892838c35da538242f"
+    },
+    "upgrade-websocket-control-frag-alert-ip-1-0": {
+      "counters": "26f0f91ea01de74431ceec59493c92fd0728eba01d0f93a9caee88c819bd8a0e",
+      "counts": {
+        "alert": 4,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "a00b1ca78b081288f3c21a6d390915f35f1f5553ea2fb8a075922cdd2d2917fa",
+      "inputs": "cf1fe8643858c1214df7c438bf1a64586c8a40241b7e47224f95ee9584c59800",
+      "links": "5a7671b783b9f8479bf08ce9c70be647d8cfee43caac8eb84878c524ef28d61c",
+      "order": "ae52ae02b64914f7cf99331f37bdadd58fc0a868d57abc041605762abfcabb48"
+    },
+    "upgrade-websocket-control-frag-alert-ip-1-1": {
+      "counters": "fd98042b4024c13e4343d15342853a818e76361cc7022c06a9b556afcf5d6459",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "6513bf7d71753869cd0b8d664fba33dde65bb4455bd18d187d945b975a4fb04e",
+      "inputs": "239396a1adb2b4988c4b96641cf61b977c751900a87230922ab09a3f2b34d7c8",
+      "links": "16ab850424dfdb2f928e6a0059d68fa34fceb4c00720c4d6240f2d84d72c45d2",
+      "order": "c1bee38f518b97c115759a0a5ff78c76e0bd51a89163752a0aba018ce58cb40b"
+    },
+    "upgrade-websocket-control-frag-alert-payload-0-0": {
+      "counters": "32531172a54115b9984afce27b606a9f8693b1fdb2c041ebc2980c5860e32197",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "2dab315441e79896671dd9ec18343fa4fb9186a4942424972b645f261a94802c",
+      "inputs": "c02e3d53473c0dbb1d88a9e758a8868106ffb24add0466ab9ded3e3be8fc53b1",
+      "links": "a6113fa792c7a8ae277c44ab0efc96298bbcf0bc18fe6be5a23f3dcbc4e22b07",
+      "order": "9c8796c6c418d0c2292d9566537e4900c8139d58818c2ca1865f1f183c20f38e"
+    },
+    "upgrade-websocket-control-frag-alert-payload-0-1": {
+      "counters": "10a3c8e2edf570cf24146d13478ab45edf2d572a314df8f472ee8a03cb4d3e89",
+      "counts": {
+        "alert": 12,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "ab1db9532009b6cb9eabbe28754aa75c2eccab75267992f813d50272ad3bf5e9",
+      "inputs": "bda38068a56d184f96e94a8829b4f20b02efd2100ba25073d2d4d1b68f4de7f7",
+      "links": "f9b2cb5ee77cb31d14976191073421929b500eae3d92f5f1f38752f65ec831e0",
+      "order": "82baa818c8a8556fc4bd096d5dd184ecaa341fc968b92090f27317c5b5bc24b1"
+    },
+    "upgrade-websocket-control-frag-alert-payload-1-0": {
+      "counters": "32531172a54115b9984afce27b606a9f8693b1fdb2c041ebc2980c5860e32197",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "c0fa2a2142b9563cc3dd1717d89091e04748307f69bdd61b01479d347a5415d3",
+      "inputs": "a1fb1bb8f80baa6aa420ea854f9bc77d127b5018d7550da8974927cc5afe0ba5",
+      "links": "e186f63cf536dbecb526b991f5b66f287a35d91d54fd7f61b7719543d7f3700a",
+      "order": "eac2b47d77f23f327f8d3d07fdade9973b5338dee8bbf5dd150e06fb70ef0d03"
+    },
+    "upgrade-websocket-control-frag-alert-payload-1-1": {
+      "counters": "10a3c8e2edf570cf24146d13478ab45edf2d572a314df8f472ee8a03cb4d3e89",
+      "counts": {
+        "alert": 12,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "991ba03d3d4bd247a82757d217029e36450bfa844987216569ab3e4b320c3000",
+      "inputs": "d5fcfc893049cb8e40207d3b96492fa13f2b2f043e7e841201d87dcbcf69cad9",
+      "links": "1ff5a0487f8db8e56ef4bb8f7d05a3d06ffbb27b3a950c0eaeabb7851d505acd",
+      "order": "9f167e4f99c65bdac47a5e8f84aa093aead4d6a0b19ae5ce587f84b983c1150c"
+    },
+    "upgrade-websocket-control-frag-drop-established-0-0": {
+      "counters": "5d526e459c2a73561a9ae6cc003a9540fa6130f2332c16304257d06bbcc53dfb",
+      "counts": {
+        "alert": 5,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "7e815205485e67f6b4846c68569da09c75f8645cbc3bd269c561b06d36c0d2b9",
+      "inputs": "039b6c23b39f319c26f7ba918590baee35ecff3a9782a96e39923f5e05b9fa30",
+      "links": "f57ea1daca5f41e533f54a7e2b879eacb2a2d8d344cd7133608aef7699964dda",
+      "order": "387617dfbc1df27d44fd4485f9ed76272cd9751d58225eb3ed17ddec21d4a889"
+    },
+    "upgrade-websocket-control-frag-drop-established-0-1": {
+      "counters": "f4d3a570f4f9a36bac744f2f00471360667954d493cf6c54e6a2f14e21affc8d",
+      "counts": {
+        "alert": 2,
+        "drop": 12,
+        "flow": 1
+      },
+      "events": "9972dcffc71486b1e3a558e844c05daab0f374c86ececa52883712fb7733cdce",
+      "inputs": "be4583f655fea78562f7766614843dd9b05483bc794a7f1b2cb2de9b29fc2222",
+      "links": "78826f2bee06ef522ecd5f34a261ff574e3c0f78b876f49bb296c4dc5ee7b52e",
+      "order": "c0438d60f66bb2d75f2df5a8129b36e8763445fc5bde8c2431e33cf3b8d134d2"
+    },
+    "upgrade-websocket-control-frag-drop-established-1-0": {
+      "counters": "5d526e459c2a73561a9ae6cc003a9540fa6130f2332c16304257d06bbcc53dfb",
+      "counts": {
+        "alert": 5,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "d0ad1a33ac487d38e2bdae4bf21a994fe1d0696a83070cf1846605abd7caf5ec",
+      "inputs": "95396fab0219e15ce1f15e729dbb263578eede2a02a7447d7b842714f8b575d7",
+      "links": "8d0bab0900c46489682e638854329dd28190e7290c1da14656f76f5fea78ec2b",
+      "order": "44f95178d8f3d6ef36371684ef33a987974ba2d95bf293c7e48ebb3b99d11a09"
+    },
+    "upgrade-websocket-control-frag-drop-established-1-1": {
+      "counters": "f4d3a570f4f9a36bac744f2f00471360667954d493cf6c54e6a2f14e21affc8d",
+      "counts": {
+        "alert": 2,
+        "drop": 12,
+        "flow": 1,
+        "frame": 1,
+        "stream_tcp": 15
+      },
+      "events": "a6c997117a4981228c827749fcf664052b5e05724b2ed16ec1be9e4572fa11ed",
+      "inputs": "acb940c44ee32bcd0bc6c882abd99270eb2d19b95499fc87a69a189d8cc55b22",
+      "links": "fcf77d06860dfa6137bbbd4b6c64cc3c7d20cde263ad240b367eeab85c5a0e0d",
+      "order": "e4a804cab9bb1d87c3468bdbd6d843542fbaa61747ce6644794c15a4344d0660"
+    },
+    "upgrade-websocket-control-frag-drop-ip-0-0": {
+      "counters": "abc7ee52aba97c3bb49dd3cad9b633ca490f7d09ae0f05eb6e036ffdf887489c",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "d8628375b98574ce1c7a99ebdfdcb5c8db43096162e0014a8bafe5aa53da903f",
+      "inputs": "df7377c48d5d930ce251d7b925825d2760d290dc7570b499fe89e60183c2fdf8",
+      "links": "b40e3498d234100e8010a12ce7b0f52cd473df96c29590f55206e9e13c94032a",
+      "order": "76130d065a7b2008e4da1bfe4533dc2c385d13c6d219fdec45ce68de68c21473"
+    },
+    "upgrade-websocket-control-frag-drop-ip-0-1": {
+      "counters": "24fbf51b57de9870d9d6e48f6df856a5a2e3d495c437ff20b3322e26a9588328",
+      "counts": {
+        "alert": 3,
+        "drop": 12,
+        "flow": 1
+      },
+      "events": "938305a7683298e8350e08b3676ed277eac8b1244f24c4f44d37dd7abb684e9c",
+      "inputs": "6db1671395ff35c1c3b09c10fbb59a0bf6855480f1b8678db85d9f0843103da5",
+      "links": "fd9a0ece8d51fedba9483d9d0c5fec51dbf891db9b640d134f735852953b1766",
+      "order": "b56df93a2d469779d02f14f2d267bdd1cce347d6c8a2320e63fe396e5aa363be"
+    },
+    "upgrade-websocket-control-frag-drop-ip-1-0": {
+      "counters": "abc7ee52aba97c3bb49dd3cad9b633ca490f7d09ae0f05eb6e036ffdf887489c",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "1f27f97465262af970419651f26658a7ec607057f021dce932fb06d1616a3c49",
+      "inputs": "6b8d2167c3bc84f5df8d1ee080d396bed3a519c4b3bd9e0c92fffc1a8e719d57",
+      "links": "699eeeecec8733beba5261c1ddf2991ca14349d86533bfddc8fe559d917bbf93",
+      "order": "f8e04cbdc5eff8f82b1f27ec414516d3654555a273bf6c0abe035f4c083f75a6"
+    },
+    "upgrade-websocket-control-frag-drop-ip-1-1": {
+      "counters": "24fbf51b57de9870d9d6e48f6df856a5a2e3d495c437ff20b3322e26a9588328",
+      "counts": {
+        "alert": 3,
+        "drop": 12,
+        "flow": 1,
+        "frame": 1,
+        "stream_tcp": 15
+      },
+      "events": "2c875d5b3b67602a7883708f9e0186a0f708837d73fb42c43a2095d64deb6857",
+      "inputs": "5e39209a01a04ab22adc22babebc0c1454f71da44f60f319515eb9fb7dd96f6f",
+      "links": "a70fbf29ddc9c6dc5ee3014e9c056528e3a98767195c83fa6c04a64f965f3c32",
+      "order": "43d2a39cc34014e5cebb7c92b5f4986fb630b781463b0dabb2c95839b8c836e8"
+    },
+    "upgrade-websocket-control-frag-drop-packet-established-0-0": {
+      "counters": "9d7dc680e1c98cf332c9578338e79b1667f71f2ade69623d66c8fd39b3e8abf2",
+      "counts": {
+        "alert": 18,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "e80aca22dc0dd9df8a2adac0f40ba42021d4b1561b1e8a80f45dcdc773b89283",
+      "inputs": "5e3a88c01244a9ab98eefa660a84f6ae999067901ded787c3b304bebf63eb886",
+      "links": "245642752d89f95905f77bef7b120f88d8ccfabcc22ffd0361b2f2a7f4f1b1df",
+      "order": "38fb4029eb9b7df99812b788c4d012223c0c2d88d45956948ad4816ec635ab66"
+    },
+    "upgrade-websocket-control-frag-drop-packet-established-0-1": {
+      "counters": "d9b81098445ca3d258f3fd139b31582b4eec73cae4a487f1183eaf0e6842441e",
+      "counts": {
+        "alert": 22,
+        "drop": 6,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "db66350e0354aba35a669fd5e8a485089209a08429420d559a173f31dd153d3d",
+      "inputs": "1f39e7a6a605adaad5c39726072450061a0479a875ebe54d242b6a0c7d432505",
+      "links": "c9ea1c797b067d699618143fc68480943e39e565624c45120d5963b8d77efcde",
+      "order": "21e502a998fc14ded26505af3e3a8023a245251cee6785c337925dbe22de9cf8"
+    },
+    "upgrade-websocket-control-frag-drop-packet-established-1-0": {
+      "counters": "9d7dc680e1c98cf332c9578338e79b1667f71f2ade69623d66c8fd39b3e8abf2",
+      "counts": {
+        "alert": 18,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "1b61decc5d1aaeb75be6edc71d3a82c78a0c9ff55e0a2ae2f788ffbf52c3239e",
+      "inputs": "440df866cba6f2760359bdea78553ecc12a3168580bfe9e717827ae78bab7881",
+      "links": "7b482434dc50f181bf7b90cbeec85141649c5f78d5a4efa15ad805f84c61e3d5",
+      "order": "cd9677002f8780fe6d49d3996e76fa0e3b09e4ca9af7ce7e766b77bb1a57736e"
+    },
+    "upgrade-websocket-control-frag-drop-packet-established-1-1": {
+      "counters": "d9b81098445ca3d258f3fd139b31582b4eec73cae4a487f1183eaf0e6842441e",
+      "counts": {
+        "alert": 22,
+        "drop": 6,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "3271a065f31e10eea687f6922963e59b94ced7a9fafed29d5df2cc52273127a2",
+      "inputs": "b3ba0db6255d36b126d0344d4f66f2e05e84eb59dadd4f582145e913856331c2",
+      "links": "0da8459acf34accc9ae8043a8b796adb85b0d91a37409b25aad3109b5c0a96c2",
+      "order": "bccc7001687e6e0f2e4f270ddee876ca4dec41ad3bd117f93aa93280c55f37b4"
+    },
+    "upgrade-websocket-control-frag-drop-packet-ip-0-0": {
+      "counters": "26f0f91ea01de74431ceec59493c92fd0728eba01d0f93a9caee88c819bd8a0e",
+      "counts": {
+        "alert": 4,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "c9bd3ffaa733c6b9b2f448ffa5c52f3ff789163deca45706dd3def905c653468",
+      "inputs": "a453c0c820ca5b84998049843a59bd00a17d24f951246c7c2f05dd8d495dd2e5",
+      "links": "f87e9c8b1ca8eeeeedd13cea7fcd4f58075d29662b5fbd1d2eb67d86616f3da2",
+      "order": "938067d43ab81d7490928875dbdc377f4ceaa07874b2ca8f7784acc3385ac142"
+    },
+    "upgrade-websocket-control-frag-drop-packet-ip-0-1": {
+      "counters": "2727e6fe6282e505efdf3702a7ac368aadcb5e642b5c07ed2011ccbef5ef09f3",
+      "counts": {
+        "alert": 8,
+        "drop": 6,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "d677a6f2f25e74d96bed5418a945de64fdff24ed7e2c694fb3f195ed92caecfa",
+      "inputs": "54100935b255d2d8cd716f111b4fb537165fcdc98538c0fe82d2f855b1f34c16",
+      "links": "661b522e4b37ba7c34c621efd180791a551349a0d31da52a168bf2df2a013f51",
+      "order": "22639c03b6538c1490d10deb49b0060d49b35ff445862c52db7d69c6798e0cc7"
+    },
+    "upgrade-websocket-control-frag-drop-packet-ip-1-0": {
+      "counters": "26f0f91ea01de74431ceec59493c92fd0728eba01d0f93a9caee88c819bd8a0e",
+      "counts": {
+        "alert": 4,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "d94813764782694b2128f0dbf06d7de41e80ba286eaf3ece6614620f4ec9fa6e",
+      "inputs": "e3210a0d2e243b1aa54cfb95ffb2c871ec359aea5b87a615d97514efee68f424",
+      "links": "8e7a6b5c4493a5c94f184f5c72bd24cd74eeeea41416f49dd7a26ae92def7e6b",
+      "order": "c0d2d9a6745b5010a3ad5573bc246b37e733a7bbfb0e64c68ab5488076b2f615"
+    },
+    "upgrade-websocket-control-frag-drop-packet-ip-1-1": {
+      "counters": "2727e6fe6282e505efdf3702a7ac368aadcb5e642b5c07ed2011ccbef5ef09f3",
+      "counts": {
+        "alert": 8,
+        "drop": 6,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "17bb0cf4061fa0e7620279a3133546b4b88a255fae6f29c2f09bf7050533aca8",
+      "inputs": "4e80f5279a2ff0b074617bdf7023992f0609bce656fab1d2c6ae5a762713af55",
+      "links": "cd57f3a5ab4470254ac4ac3aa56a155785929086d0cf6abd6006ec9d94085240",
+      "order": "24a74023e4ccd228642f676ec4f391329cbb706717e21325507c53b8255b3d71"
+    },
+    "upgrade-websocket-control-frag-drop-packet-payload-0-0": {
+      "counters": "32531172a54115b9984afce27b606a9f8693b1fdb2c041ebc2980c5860e32197",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "2dab315441e79896671dd9ec18343fa4fb9186a4942424972b645f261a94802c",
+      "inputs": "f5944878c5024b0363c731766a3c22c4b70a84c137279ec723f9e94a9ab6a7c1",
+      "links": "a6113fa792c7a8ae277c44ab0efc96298bbcf0bc18fe6be5a23f3dcbc4e22b07",
+      "order": "9c8796c6c418d0c2292d9566537e4900c8139d58818c2ca1865f1f183c20f38e"
+    },
+    "upgrade-websocket-control-frag-drop-packet-payload-0-1": {
+      "counters": "3b0ec6ba796f6746b161b337fb4e81209d2a4e003b23a030482a0c4d3b2ce025",
+      "counts": {
+        "alert": 12,
+        "drop": 6,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "b39a4b7ad016fc8679cbf8080333b045de0353483e907f883e7f21d89f8b1e19",
+      "inputs": "04c169b0a176d3ed83b3187f4919ab01bdc3aa25989cf1a56357cd5310b2f6bd",
+      "links": "cac4058a2602ead3b07c056483750ba7c4a532003765d5f59d696b888e1c0de5",
+      "order": "0964ad546886f6e04f65983721e89e92ed3168fa00dd72d39d7d1c9ac0326adc"
+    },
+    "upgrade-websocket-control-frag-drop-packet-payload-1-0": {
+      "counters": "32531172a54115b9984afce27b606a9f8693b1fdb2c041ebc2980c5860e32197",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "6c9d5f87cbc957b9ca07fcbe65abb3f1d28e7d5bc25bb625b037de06e89f9650",
+      "inputs": "c74a72369690fad06ffab76665663b26ce43312102234c7a87d203bd2d56d73a",
+      "links": "c1096504f87813245450f6a037bbdbc8dd6e8644d77cdbf36725452908885b80",
+      "order": "0de4f03a3035389c65b572d95b350ba48fc6a2cb719e2c026d47a92a18ad6e88"
+    },
+    "upgrade-websocket-control-frag-drop-packet-payload-1-1": {
+      "counters": "3b0ec6ba796f6746b161b337fb4e81209d2a4e003b23a030482a0c4d3b2ce025",
+      "counts": {
+        "alert": 12,
+        "drop": 6,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "c7ed958d6fa837cead512edcc89c2e243afe3b7c167ca4cb21e816edfa573b1c",
+      "inputs": "5febaf4f3eeb6ee3d1d9b58f4d1f3e8809f5559679709e0e2ab39c29ae1c90b0",
+      "links": "1c6d0dd99310edd7c9977640ad408896278ea138ba4452d388a3ddb35cb2f2d1",
+      "order": "12de21d4ee3456e5ddb320748208bbf472d8e9df857dafb5f2d57fa128733347"
+    },
+    "upgrade-websocket-control-frag-drop-payload-0-0": {
+      "counters": "abc7ee52aba97c3bb49dd3cad9b633ca490f7d09ae0f05eb6e036ffdf887489c",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "a929d7575fa9fb97d4ee6c5b6572d9028c8eddc00ad223a1cd54aef6cdbb1e4d",
+      "inputs": "6fead59ec1aff25d2885a91e5678c99643114fb7705304606a207d5f56668587",
+      "links": "6512c4c570740d92f2a766ec1a96c8e04a7a38ce2758a89197a8da3e2eab2ca3",
+      "order": "4d46872e70893cb755b425d57a4d0a984bbfd3579501921baf98848f02c48380"
+    },
+    "upgrade-websocket-control-frag-drop-payload-0-1": {
+      "counters": "f4d3a570f4f9a36bac744f2f00471360667954d493cf6c54e6a2f14e21affc8d",
+      "counts": {
+        "alert": 2,
+        "drop": 12,
+        "flow": 1
+      },
+      "events": "9972dcffc71486b1e3a558e844c05daab0f374c86ececa52883712fb7733cdce",
+      "inputs": "405b4ed42f349f56173b2321ace3e2aa2a4e4d2aa4d63b2686e4ea922104d139",
+      "links": "78826f2bee06ef522ecd5f34a261ff574e3c0f78b876f49bb296c4dc5ee7b52e",
+      "order": "c0438d60f66bb2d75f2df5a8129b36e8763445fc5bde8c2431e33cf3b8d134d2"
+    },
+    "upgrade-websocket-control-frag-drop-payload-1-0": {
+      "counters": "abc7ee52aba97c3bb49dd3cad9b633ca490f7d09ae0f05eb6e036ffdf887489c",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "f33d9993895d837e56ba0da0b0600cf81fbff452c9d69971587a6ffa991ccec1",
+      "inputs": "d4d52e15d11a7df4d0f55caf7ae5a34576c3b1bf6e547c71b5c88bd1a7a1798c",
+      "links": "28cc7448b4746ec5ffc32a88a959f7f08277a70ce33614a305765fbc827e9b77",
+      "order": "06d6e600371446fda82b2870f036d4f4fd0c0dc336584069adcd10c0eda298e3"
+    },
+    "upgrade-websocket-control-frag-drop-payload-1-1": {
+      "counters": "f4d3a570f4f9a36bac744f2f00471360667954d493cf6c54e6a2f14e21affc8d",
+      "counts": {
+        "alert": 2,
+        "drop": 12,
+        "flow": 1,
+        "frame": 1,
+        "stream_tcp": 15
+      },
+      "events": "a6c997117a4981228c827749fcf664052b5e05724b2ed16ec1be9e4572fa11ed",
+      "inputs": "4b695f23a79edcc8907d2a5cce518345716f826e4b1f50de08b8b718adac1ffe",
+      "links": "fcf77d06860dfa6137bbbd4b6c64cc3c7d20cde263ad240b367eeab85c5a0e0d",
+      "order": "e4a804cab9bb1d87c3468bdbd6d843542fbaa61747ce6644794c15a4344d0660"
+    },
+    "upgrade-websocket-control-frag-pass-established-0-0": {
+      "counters": "26f0f91ea01de74431ceec59493c92fd0728eba01d0f93a9caee88c819bd8a0e",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "4f540a913651bc3d4e23d7b520c6928b6c5d4c73d3008bcf5750d833c0675822",
+      "inputs": "13df7242cf233f7d649a0290b5ac59096665d86383500b2a6afb0df26f9eeb60",
+      "links": "9062ae360c83944c4fda6e0c5e9b9bf6f997760485eae35d2d180b479268150e",
+      "order": "32612e1af8cc29e83d158e462def383284ec0e11ee8b962f620eaa9c9497670b"
+    },
+    "upgrade-websocket-control-frag-pass-established-0-1": {
+      "counters": "5272ee3c43a7a30975096492daaa01353ee6e06c9c33ce6c51f8ebac8c0bf521",
+      "counts": {
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "a9f9839b884dc0cdde55a191aab4020cdc7d73641b655dbf66a997005ed25739",
+      "inputs": "7edf46b49b2b67b4e2400a490c4d1bf06ba4b6aab91e017071a042ac479f2234",
+      "links": "4e0c850c7e9a9a309864e658e511450370b57248934000c47f1087e9e7fa16a6",
+      "order": "ca041b27c14f88f10679336597afb1c905cd2d40abab70fb3ed65878ff4aa557"
+    },
+    "upgrade-websocket-control-frag-pass-established-1-0": {
+      "counters": "26f0f91ea01de74431ceec59493c92fd0728eba01d0f93a9caee88c819bd8a0e",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "1819b5260746fa838e7d2d8555e068664fe337c33c30c4c880fa5252e898db0e",
+      "inputs": "2ecd36fb375a30cc62ecb1074a080dafe95ebffbceb6d3fd4e694189d8f51148",
+      "links": "87498ca9d6c5dda757321340f3eb04e42056fcc3992bad14d120376e29a1fcf6",
+      "order": "8b1538dcc829053dfa0414b4897586dbd9ad82c2a39ee5a3b3edca4f88326115"
+    },
+    "upgrade-websocket-control-frag-pass-established-1-1": {
+      "counters": "5272ee3c43a7a30975096492daaa01353ee6e06c9c33ce6c51f8ebac8c0bf521",
+      "counts": {
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "4c6ba15f0982d3710b3aa3fc6b929b081c90e1761e247b0a082dd3934ba6f4c2",
+      "inputs": "aef0b337144a88874ecc1c77bf1555c01e562550b3ac599446b4417e18d06fbe",
+      "links": "d04b38f07ac59a25aa56181ef16b44410efdc2fad4591ce69a7377cc2a01319e",
+      "order": "6abf16e49757cb59713b7ea9b8a45c46f8cd5fa25b019c910785dc2acc8cb68f"
+    },
+    "upgrade-websocket-control-frag-pass-ip-0-0": {
+      "counters": "abc7ee52aba97c3bb49dd3cad9b633ca490f7d09ae0f05eb6e036ffdf887489c",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "354d51689a2150495fa277c7e2008f22ed184d97576c05e7743f8d970c6f3909",
+      "inputs": "40a6ab24eaf0d44283f29b7c4b36b9a133c66ace7f91b31f292199c9cd0bc552",
+      "links": "b875d90b21285372dc510ddb0f1a1307486c11e1922daf940663f3770af168ba",
+      "order": "f4e6dbf21a3140715f62b1787a58be8190f6e662f0b34b5ab2e2d80e13ce3f4f"
+    },
+    "upgrade-websocket-control-frag-pass-ip-0-1": {
+      "counters": "567e15ce32f883efb1a7acac0c78f0b5ba058b670e3ada48019b26d183cbe2f7",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "91c596bc5363dfd968c10d22d9f16cc49d439a71bcbcb1898780c9d47f1eff40",
+      "inputs": "2e8baac416c6a7b3342a1158afb5fdb9e431fa39c8748b655534da5746909c7b",
+      "links": "e41dcee52bf99fb707e22872a5cc7ce8e21294a4752643925c5e7680319a7f61",
+      "order": "88ce554f0b0bbb12976c3ad7f291c5c1ec69d94f3cbcf8cd7fde6ba81ce492df"
+    },
+    "upgrade-websocket-control-frag-pass-ip-1-0": {
+      "counters": "abc7ee52aba97c3bb49dd3cad9b633ca490f7d09ae0f05eb6e036ffdf887489c",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "db7ab02eab5cf58c42bde3abf1bafa3dfc446b962bb97d2854f2ed262ad0a3c2",
+      "inputs": "20b20c8226f75a73b314a6944a77b50ffc7721f5b5e935bfd8e8443bddd28936",
+      "links": "920ac686325e677c533b7d790a2c4bb2e5921a763a31d36046cc07144a9a07b3",
+      "order": "1318e120257f56721d584a055d6effddd07c725b0afd9b8e077d58e6485a9815"
+    },
+    "upgrade-websocket-control-frag-pass-ip-1-1": {
+      "counters": "567e15ce32f883efb1a7acac0c78f0b5ba058b670e3ada48019b26d183cbe2f7",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "b4995cc1bdfd712daef2709c52d7ad5954a2b54ce47ac1289ca20220df47c10c",
+      "inputs": "a9c6b46b1848d514b9e4dd36724bf868eeca8624b14eb9f5426efaeb40ee795a",
+      "links": "4cfcf3b3d81b426ee68c266a356829643a0526fdb2a6ba42ad456c9921ac289d",
+      "order": "fa731d523f86c4ecaa429179650cd69a9c4eaae25bb9cbb5b7430f5cfd93a982"
+    },
+    "upgrade-websocket-control-frag-pass-packet-established-0-0": {
+      "counters": "6067008885eda40ae5f1308b12beb5e697844f74f0a1b3f2aac8c87a1a23953b",
+      "counts": {
+        "alert": 14,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "038c3a69759e853ebf1956589ee71c82c504ed36aa90195643ca2eae30ef4f39",
+      "inputs": "e9065c22d027e651fbbe2f84c493f6355ffe51b8881758e2ddfa4d21de84dc8e",
+      "links": "53ceba3e028a99e956c42487aa1020f47dff5a46c7bb113a1a75ec68fd10d734",
+      "order": "fb7a08c2a71f2d94225c32f67707ba67452a579730b6879eb3b9fcdcaac21c10"
+    },
+    "upgrade-websocket-control-frag-pass-packet-established-0-1": {
+      "counters": "b250ce01d55d24c6180073a95d79b8d20369f6f08739a14f372345de86fe1a75",
+      "counts": {
+        "alert": 10,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "3bdfcf3eec88456673cc64306c85e0ff169437250d32de1e297e59fa7dc7c73b",
+      "inputs": "152ac209bb7b7a993c14d0615f3bcfe8750375dcd64fb1b82ba3c0c9cac999e2",
+      "links": "85d518660f37730d1fe0520bc188c8469c201181ffe7a9ffa91025b1fca1b72e",
+      "order": "b3abc831b6590b88a80231dd27630f86654ff4a3d87993a46572ba7f6980ed76"
+    },
+    "upgrade-websocket-control-frag-pass-packet-established-1-0": {
+      "counters": "6067008885eda40ae5f1308b12beb5e697844f74f0a1b3f2aac8c87a1a23953b",
+      "counts": {
+        "alert": 14,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "a700fd5ae06609be00da241e18ebe6c1507481e42248d831c79a82ef9042cb54",
+      "inputs": "7f4f3a716183c53b8e3e39e40aedec54687a127ad3945104be6a691f4ad39ab5",
+      "links": "accfeab3b0436ba779f989b32311f83125600cfbb208dd9d45d9cf99afe2059c",
+      "order": "bcf749f97ec8599de0be62509c80e9bd7fd43b4cf81ae6fd6ff67436a4d783ff"
+    },
+    "upgrade-websocket-control-frag-pass-packet-established-1-1": {
+      "counters": "b250ce01d55d24c6180073a95d79b8d20369f6f08739a14f372345de86fe1a75",
+      "counts": {
+        "alert": 10,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "d24925c0e3f6d658c9226584d4284c123f7a92995bf3142d4ce3c1d0b590d7b1",
+      "inputs": "977a809978c43bc6964fccb9c5fc7a3deb82d0a8ad9477b4d9c8fb3c39cefc12",
+      "links": "90ac366a94e035947bc8a1cbb408fe5c6db297ee2cd1d73cc1bffe7e887fb37d",
+      "order": "5f3221077231286127bcfa54ebfb02176d43c801e1e69656465e322e8c0f138d"
+    },
+    "upgrade-websocket-control-frag-pass-packet-ip-0-0": {
+      "counters": "26f0f91ea01de74431ceec59493c92fd0728eba01d0f93a9caee88c819bd8a0e",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "6669616dd9ff247d50e0ac2994d24bd46d3c03c2968a80b9aabd9511b2e9f5b2",
+      "inputs": "8712e750eb110dd9840855b46d6454be976aa9baae1e9e6ca613df4406fd0612",
+      "links": "5460fab65ffc9552a66bb22e468fadb2aeb348be549b6dc1cd68a685ae214127",
+      "order": "0638b91ce5a594c5faf6f3cbc42de8a496990c023195d776d5e82f92bf48e2ef"
+    },
+    "upgrade-websocket-control-frag-pass-packet-ip-0-1": {
+      "counters": "fd98042b4024c13e4343d15342853a818e76361cc7022c06a9b556afcf5d6459",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "474c3459fc0ecb03d9cf083746395456a2b67348f61236cc7e6932863a716198",
+      "inputs": "1df6668c11fea6c27e31ddddd3902e0acbd36f608ea86383189927288566bad3",
+      "links": "72443fd3c8c767a978c67dba1dc88e89187eaad81d1d3ade90afd2e9abc50e0f",
+      "order": "1504f296c6479b22352a60c5268f6984223821a250ab1e639c9564ce9a783b9e"
+    },
+    "upgrade-websocket-control-frag-pass-packet-ip-1-0": {
+      "counters": "26f0f91ea01de74431ceec59493c92fd0728eba01d0f93a9caee88c819bd8a0e",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "0722c91b3eef27d8714736dedb5ce7523f4f057f0cbd0ffc50549e239b792387",
+      "inputs": "d5b63418448223fdb80bf89aeeb00f1048a6a1695d3ef202390e12ea9409deae",
+      "links": "36339b82b3808c31f974de203b9dca430fa4799ee5e05c8ff11681fda432cd5f",
+      "order": "87d38df9e92733038c55b869123638289d98ea0ad8cf2242dffde1bcbca8d62a"
+    },
+    "upgrade-websocket-control-frag-pass-packet-ip-1-1": {
+      "counters": "fd98042b4024c13e4343d15342853a818e76361cc7022c06a9b556afcf5d6459",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "400280e8ee206e8bee7e96603dbbfe7ce10ed1f0d4ffe0fa7b5b93760ae39309",
+      "inputs": "576fad39ab8cb70b9aba59b8fc32b9db0897b3032278ae04836449eac90a13bd",
+      "links": "3415b527a4ae328f9cdbcbdeaf457f886ecaec14f1b97c848746d9337a144465",
+      "order": "6bf20b11ddc265986176008f53f0e74a3123546f46b3736085097d8f57b11878"
+    },
+    "upgrade-websocket-control-frag-pass-packet-payload-0-0": {
+      "counters": "32531172a54115b9984afce27b606a9f8693b1fdb2c041ebc2980c5860e32197",
+      "counts": {
+        "alert": 6,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "ccb0e1ed2e20088bdb0c891596580e2433bc064e99b76c0135b35bad627e50a0",
+      "inputs": "ab03c44bbfa2b8f1c7829259766766d7d1f092daa8efa632540fa59326a59d80",
+      "links": "e79f7fb85b81ba8a7593238e5ee0ee3fec531183b0296fd5590e60034c89b80b",
+      "order": "0e63139699e3c2c6d776db460e9e5f55870161c3a63c5f69676c3c50f6b35c92"
+    },
+    "upgrade-websocket-control-frag-pass-packet-payload-0-1": {
+      "counters": "2d482625bac1f6541f2a86814a3cfcf5b7620a5e6f66544f3bafc06c5430c680",
+      "counts": {
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "a2015a560cdc2a94aebedaa0735ee5a9846a66b4f151eb0b48f82a9857c4bf3f",
+      "inputs": "78b8d9f776d400f4895e9365f4b01e1dad813034be698cf10d491a20ac2cfa0c",
+      "links": "eef2e67a8cde9c571c36d88204884d34f19eccb1bcc3a22f8a57e3a7e2ecdef7",
+      "order": "91e8198d8c33e8208ef1d81bbf50b3bf40b5dbe0b30ebc6f7aeb628fd0cef62e"
+    },
+    "upgrade-websocket-control-frag-pass-packet-payload-1-0": {
+      "counters": "32531172a54115b9984afce27b606a9f8693b1fdb2c041ebc2980c5860e32197",
+      "counts": {
+        "alert": 6,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "bf7d101bf73d5e6b06e6c6e918c8de33d441ecde8ab8e39f6999a04eff6f0e86",
+      "inputs": "d6831eab71006d44e664715a69cb577166ca5aca61bae107ca76cd70d0f8bff3",
+      "links": "b59648c0ad19f259c82c86c23c6d841e5d99d40597bbdff502a977fb627dae3a",
+      "order": "4b0ccf9f48d934601fd564e1032fc82133e0a684a07d2c3acbb6ab384c7c5a17"
+    },
+    "upgrade-websocket-control-frag-pass-packet-payload-1-1": {
+      "counters": "2d482625bac1f6541f2a86814a3cfcf5b7620a5e6f66544f3bafc06c5430c680",
+      "counts": {
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "c1412d6259464ed4110e14454c8b1b0c265b987ae962f490502eaa2f9a7df181",
+      "inputs": "166f57dc8d13087a782c044765ff8a67f7300b9d34321e0876736a97009ed0a8",
+      "links": "04462701f566f002e47305af496354b8c31e962b0cd22ba1c8c048bd0fe44391",
+      "order": "1214b9845bb8161ae547773cba342387e529b1ece531a2da92b09b3301887fad"
+    },
+    "upgrade-websocket-control-frag-pass-payload-0-0": {
+      "counters": "abc7ee52aba97c3bb49dd3cad9b633ca490f7d09ae0f05eb6e036ffdf887489c",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "3beff48acc60a0f32555aa964df04e936950bf527d8bfbda81cd5bd22a464117",
+      "inputs": "fa6e0f3622e2434d231ea1f6df283d17f153cb70758833b68cfa6f40e7f999f0",
+      "links": "e3d24f3abe0b806b7d936f081d5b73ff22c7e88eb45fc74dcd0a4ae6bd075181",
+      "order": "b1e0fc93ce6bfdad6e8e669bd985217c45d7fde80662b4f34785c0d7f50bb38a"
+    },
+    "upgrade-websocket-control-frag-pass-payload-0-1": {
+      "counters": "5272ee3c43a7a30975096492daaa01353ee6e06c9c33ce6c51f8ebac8c0bf521",
+      "counts": {
+        "flow": 1,
+        "http": 1,
+        "websocket": 4
+      },
+      "events": "a9f9839b884dc0cdde55a191aab4020cdc7d73641b655dbf66a997005ed25739",
+      "inputs": "73ecc9666016a1809d88cd8277326c1c6b6bd42d3b21940e3e5d2cd763c83d2c",
+      "links": "4e0c850c7e9a9a309864e658e511450370b57248934000c47f1087e9e7fa16a6",
+      "order": "ca041b27c14f88f10679336597afb1c905cd2d40abab70fb3ed65878ff4aa557"
+    },
+    "upgrade-websocket-control-frag-pass-payload-1-0": {
+      "counters": "abc7ee52aba97c3bb49dd3cad9b633ca490f7d09ae0f05eb6e036ffdf887489c",
+      "counts": {
+        "alert": 2,
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "2f8a89e0c2371623579727228c4bfa06f0109ea4ecab0119593d1b48d2c04e7c",
+      "inputs": "9a8c28e887c5be528557cb65fd8b6a0aef2fc1193405b6dd5df229da9d420954",
+      "links": "862ca7df1028be5083ea44d7093bc424dd474d9aa7b429b7305d86ec19bb68b5",
+      "order": "b0438cc53111ef32c87fa6c33cf85ba1352ad416385b6476f28ecdb478468f6a"
+    },
+    "upgrade-websocket-control-frag-pass-payload-1-1": {
+      "counters": "5272ee3c43a7a30975096492daaa01353ee6e06c9c33ce6c51f8ebac8c0bf521",
+      "counts": {
+        "flow": 1,
+        "frame": 18,
+        "http": 1,
+        "stream_tcp": 21,
+        "websocket": 4
+      },
+      "events": "4c6ba15f0982d3710b3aa3fc6b929b081c90e1761e247b0a082dd3934ba6f4c2",
+      "inputs": "2ac4dee6d4faf6c94a3c423bf1704708e51f4b096f8568606ade361674905e58",
+      "links": "d04b38f07ac59a25aa56181ef16b44410efdc2fad4591ce69a7377cc2a01319e",
+      "order": "6abf16e49757cb59713b7ea9b8a45c46f8cd5fa25b019c910785dc2acc8cb68f"
+    },
     "upgrade-websocket-inline-1": {
       "counters": "f207a91acad1ba35c3e3e00c471b7c3542ed056354e3fd07663b10bac5bf3225",
       "counts": {
@@ -102608,6 +105166,842 @@
       "inputs": "9156eb0f3fc27785e4b503dc16de927fbfc30bf85884757059512adb62744ff5",
       "links": "833476e0ed822e5aa3850220e4005619f2c91f4aa2368b9251696db6063402e9",
       "order": "2b280b11d846cfca317f602bc0d496d0477460af9c4f09fbb467e840bb425f1b"
+    },
+    "upgrade-websocket-ping-alert-established-0-0": {
+      "counters": "7d7e60ccb64a7643d53adb404c1488cc103e35df14bd00726be4e118433083a2",
+      "counts": {
+        "alert": 19,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "88ecd5a5942abc26a932e5ce18887565bf577bdb1cd231538f8fb86c88a144e8",
+      "inputs": "3604aee1b2136c8b5d6fbc212dbd3f088b7cde5038629722c0d620cbfa52270e",
+      "links": "e4d57ffd86769da25560d00b5d6d9b565f326dbec88610b07eb4b826cade3b65",
+      "order": "7307830c85843e8aed37ab35ddae059df6734f3fcde855b42e8921132d6b84b8"
+    },
+    "upgrade-websocket-ping-alert-established-0-1": {
+      "counters": "10ce381a434c911907f5cd470969de1da509656b6d9c984fbe3128978977c9fa",
+      "counts": {
+        "alert": 22,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "abe4187424ad636c40753c3a7bcc09809640dd2e6e751e440ab5e762fc81a599",
+      "inputs": "fb77d6696bcb9ecab6151e2f1be192cdb1802dd997c0fd87062b7aec65858c6e",
+      "links": "e4f527c2f6b87a145c13f0e7ad4aa11c684563c10b3e892bae801d774740bdfe",
+      "order": "266f6f7602f2df5800d86bdf07bb89846f3e4f276affcf739e2f7f4ee4a322f1"
+    },
+    "upgrade-websocket-ping-alert-established-1-0": {
+      "counters": "7d7e60ccb64a7643d53adb404c1488cc103e35df14bd00726be4e118433083a2",
+      "counts": {
+        "alert": 19,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "e7dbcf34f471f4094b391f7c013dd4f9e03874250bfc3d75e22b7ec49f17c346",
+      "inputs": "c9d4e672199d5905e3dfc6622b42664f04fa688a40ae3027245215c742dc0d0b",
+      "links": "f8a91aaa8ce30479d3a0c4b0726bf9d130a4418b794b5624d9a30ef5f922297a",
+      "order": "ae636f5df857148806c5359215304ad670f9228bc21f562e886be8a18785f9d5"
+    },
+    "upgrade-websocket-ping-alert-established-1-1": {
+      "counters": "aac000b6eb1ff14d971b4dd7f83322537e8fa810a8f75f996675a07711958cf9",
+      "counts": {
+        "alert": 22,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "d58843f1cb1ff556924262a23eb8ce3b40b5aa962796099efd65a33d0076363b",
+      "inputs": "97a490739767118a3c11bd2647b363c04f1e3d5503d80a319c18351d4b84fabe",
+      "links": "f014b06c14edb55d50b2b22afae650cdbf054ccdc2c0992c4da378dac4dc4823",
+      "order": "893121e3ecb3f86ac35088e15611956b71d519c30d33ff06a8a04b6b229bc85d"
+    },
+    "upgrade-websocket-ping-alert-ip-0-0": {
+      "counters": "5b082bc11394a6697ad15f68d3887a3443cda6fc97d62f67a94b45ad2c1365ad",
+      "counts": {
+        "alert": 6,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "34064f1a90a42446fa17bfc4649dcf8d70bd4eecbf27eb5badb37f90fbc1ba0a",
+      "inputs": "42d3bf62af63bf56435e3e892387790e12afb49333e3140823130abaacce143d",
+      "links": "e511851cf7217e15050f30c4a5a09cee6d197ef8d310f788fdfb626e19f808bb",
+      "order": "c8623c6640a8e596fc58dfe028452133e6362519a487b2b9dedc49c403efc140"
+    },
+    "upgrade-websocket-ping-alert-ip-0-1": {
+      "counters": "9913d2e5501899b700dd01d3d928b664d53562349e85ba3f8d5d8010af731ca4",
+      "counts": {
+        "alert": 9,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "f6844b562ba589053e7c7f5379ceee30c49fb9ea9caa67e63c88107b6b565a3d",
+      "inputs": "73393f107f8ba1aed65aa6eece17dc154507a1fb7a005971a2a59d55fca0b7b1",
+      "links": "c362f556971e9072296b39d745813483ea5f91070f386a14e95c7faa84b579a3",
+      "order": "ab5f62b72fc8a7393d823e4853b2d52ecbde9510fffb587cc31273db2e4e1bcf"
+    },
+    "upgrade-websocket-ping-alert-ip-1-0": {
+      "counters": "5b082bc11394a6697ad15f68d3887a3443cda6fc97d62f67a94b45ad2c1365ad",
+      "counts": {
+        "alert": 6,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "e785845b7e0502442e7f322e2fbb3b172c56cfe15146e02e8997c63353024c12",
+      "inputs": "66f8ded6b7153d65096d3d5704393b81d354534b8936d2292999fd4391f7824e",
+      "links": "92793e9e9b7d5ea5b7e65b206d7c748266f4f9811c0473b09fbf6f05bbe1a629",
+      "order": "38c57a0f4a3cc09b0d82c5227c60550b42cfe017802212f90b3bcb75803658a5"
+    },
+    "upgrade-websocket-ping-alert-ip-1-1": {
+      "counters": "ab57275dcba775c7abd4d77a82c2b44dce02d2faabcc88ef152fd0688ab10830",
+      "counts": {
+        "alert": 9,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "dac5d02046904e5c9af5b21b7ff73df232ec9f00ce4c747d6ce400434c8190de",
+      "inputs": "791eeaf22dc0f5efd5253adbaa6c07ddf3ed4874a873c85190ca8fea146efe3a",
+      "links": "0d30248a68da5b643832ec800606f91c6900d569b3d1e037cbdf4a5717fed2a1",
+      "order": "0236263c9ab3f8f64a51727f3abd133f2f0dab6ea64459e47e1eb246dd12f708"
+    },
+    "upgrade-websocket-ping-alert-payload-0-0": {
+      "counters": "734ebd1ce6598dc0a90014f8ca2e023d9f1fec9a66fbe6bff7c4a71b37560e35",
+      "counts": {
+        "alert": 7,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "b2f3aa50738b9345b1f93dcddf9ef5d6c1c071a215d6af0b1e0e510217dd1acd",
+      "inputs": "6148f2b8921ee9b25061fb201ecc27dd0e148b7806144e845009d16a2e7f30f4",
+      "links": "6c7c7c25a25a3ca11d61819b94d414d29204d7b874fafddc11146e708c374247",
+      "order": "af20e3e0de780ebce1d834b55119f2691d8897cf015a8910b102103b9f9e1515"
+    },
+    "upgrade-websocket-ping-alert-payload-0-1": {
+      "counters": "af5034a515d34ec528f39cce48ff6381d681bc86bd0853cf7bdac5e8b64b6a65",
+      "counts": {
+        "alert": 10,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "50dfe0e542cad31781349839cd76801f2332ce2d7460e33a9440f9f4f8b1e56a",
+      "inputs": "6fddb72fabd5bef83a8779d4a3f312090b2b478b071e532ffd078e1b325fc8e0",
+      "links": "f8ef6e6da4bd8241dd8d48f838e1bbd55d1d696bb73bed0c2540bb4239cf7c76",
+      "order": "f94af001386cf658fb8d9460c2d109347591cba3914f5cc4c3c9c68319425156"
+    },
+    "upgrade-websocket-ping-alert-payload-1-0": {
+      "counters": "734ebd1ce6598dc0a90014f8ca2e023d9f1fec9a66fbe6bff7c4a71b37560e35",
+      "counts": {
+        "alert": 7,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "92371f4b02aa018e8a5e73e394dd389e39351b5203d15457f06b0c4ca3c94fa5",
+      "inputs": "6290c9de194aed0f1f876e72fa156051df4a6793c40f4efa65642b6f91fb7969",
+      "links": "7c03830dc7ea16deeeeb82791e7ae684df04cf32e1d5d1ebd9b87168ff7ad08a",
+      "order": "3a2c597fca63bccfe8714596f095ed52e11d429b2ace19864a2cdb4d256809ae"
+    },
+    "upgrade-websocket-ping-alert-payload-1-1": {
+      "counters": "b98994ebcd1fd13530a4ec6758f48766951fa9304e3a78cbb779bd75cb3645dc",
+      "counts": {
+        "alert": 10,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "07d29193c30049974c8bb67bcf08ac115ef4b6a10abcac824ffc6aacef06a9f8",
+      "inputs": "0b8e452e9d3c299c1daf1c134a9109b96fed4f9aa0355e6782a5ab3f81e0b3f6",
+      "links": "9268dbe50b511ff1b44f40c6d1f990c5769c044d6be4e5727413d0ed540dbe12",
+      "order": "eb48b4986d0955c8dc286d600a8f1bb47d47355f4c745228ef77b5db39593387"
+    },
+    "upgrade-websocket-ping-drop-established-0-0": {
+      "counters": "7030cc26e454453dded8723ada9f9308c6ec20f0818fb0c5c59cf0899a185ed6",
+      "counts": {
+        "alert": 9,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "858256699b3f430cb63bd42498b5aaf5272fbefa49f9eac9e16a29077900d679",
+      "inputs": "90c6a04585883df304445649d199c573991526811b14f1b082af7f11382a72a9",
+      "links": "e4846c6f936689a7597f625d3c16a227d180dda48bf6a08d8c34a67dd3782988",
+      "order": "00ea70bfd81b91c0f83c5defeb868879ecd4813868b9bafa8e7c93b0f60070db"
+    },
+    "upgrade-websocket-ping-drop-established-0-1": {
+      "counters": "cdba02412eb07118a229a8c7fe48e84ab4346c15d920e60b4c259ea966cd9ab4",
+      "counts": {
+        "alert": 6,
+        "drop": 9,
+        "flow": 2
+      },
+      "events": "c1715cb695746b6b9b844d92fd8fc4358b9c25783debf227ecc0cd3fa00bd588",
+      "inputs": "463527f9cd2c4cd1b6681a912b3a7f4ae5f9ed3c96d681c35446968384b1f301",
+      "links": "8d87a779688b68dc59b464e48f7ab55a9c0264f85f0f5aa0142958947f490543",
+      "order": "ec7e2977afef013cba2e97eecb8896cfe7795fb1e18e18d94433d342b2896e31"
+    },
+    "upgrade-websocket-ping-drop-established-1-0": {
+      "counters": "7030cc26e454453dded8723ada9f9308c6ec20f0818fb0c5c59cf0899a185ed6",
+      "counts": {
+        "alert": 9,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 27,
+        "websocket": 3
+      },
+      "events": "db4780c91765bf90a1329800b56778f9761bcfeafb2709794028ca271e47fda0",
+      "inputs": "0be84740db2af32c48a3c80ea83c69d191cbf5a142efd08203b3960a44037237",
+      "links": "ebe2da808240246188c0b2d54ec6844806fecf8f32af78b44db267798fcb9470",
+      "order": "d65c8d664de29980458f43f1419d12c233a02b86a4bf194e392ed0474d23417a"
+    },
+    "upgrade-websocket-ping-drop-established-1-1": {
+      "counters": "cdba02412eb07118a229a8c7fe48e84ab4346c15d920e60b4c259ea966cd9ab4",
+      "counts": {
+        "alert": 6,
+        "drop": 9,
+        "flow": 2,
+        "frame": 1,
+        "stream_tcp": 21
+      },
+      "events": "026f86de7e9e2d73672dfd1e2d9a4c11235c0759b33b53ecf09c7fdd264410fc",
+      "inputs": "eb1ed4f717a768e50190212ee965068d5f3f5ca203afd0cf2b755db5e60fea1b",
+      "links": "45d0d04b79a3b2d6ba126ca92312830207b68ff4ce63481a6b8f7ea5da45ca41",
+      "order": "23b153338b26c1219ef868dbad0c4525dcee2888a18cf6e3abc722c7c72e938c"
+    },
+    "upgrade-websocket-ping-drop-ip-0-0": {
+      "counters": "35c55ae4b18b567c00f3bc75e82cc9b09c81392e5a4eaa7800bedb516eb7ef6e",
+      "counts": {
+        "alert": 5,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "5edc1e13eaa48be96b8458c87c4fd422876d68a944093a9c0b0d1a98fe9e4472",
+      "inputs": "1048fc52a9ddc29b69203b007ec0fe67fca7daa8820ca7271416fadec06ba00e",
+      "links": "55217603d6cbc8d2ebc2e3009d429b519090990d2e242c42aeb433807fec4c94",
+      "order": "ccccd74461437581160a371e3afd2fe22e8d2b283314c9ab37db6ff04d53c556"
+    },
+    "upgrade-websocket-ping-drop-ip-0-1": {
+      "counters": "4779f98cc22e316088269d79e83a016430c80dd84e220ac91fa7efc942bbb0cc",
+      "counts": {
+        "alert": 5,
+        "drop": 9,
+        "flow": 2
+      },
+      "events": "48d6218dadd348260a6eaba621000fb5aea9f96983af843cf36d14180c2e0c7a",
+      "inputs": "6c8752ffd7be3db4efd9b0a1969dde7c68d9241a154446967cf2535d22699365",
+      "links": "137e632df0d35a701e8df92df544cdcba0989cb7c5c6ead0af486cfa705c88ec",
+      "order": "3218ae0c7f06c6c17d39b39d593d8d9878302361fc39f7d9199d157ace730c61"
+    },
+    "upgrade-websocket-ping-drop-ip-1-0": {
+      "counters": "35c55ae4b18b567c00f3bc75e82cc9b09c81392e5a4eaa7800bedb516eb7ef6e",
+      "counts": {
+        "alert": 5,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 27,
+        "websocket": 3
+      },
+      "events": "5e296be91c015a437879cc29b9ae42bec8c2a35c438acbe327e59a85e835891c",
+      "inputs": "1682a67348987cd0cf361a5a4e96bd3405f7ee33c27083639814ab07fe75c49b",
+      "links": "1c6193f56861c764ad4479a5cf7bd6089b33ffb820646c7679f9a8f81e2c82b0",
+      "order": "e63cd303b6a3aaabccf4c0f4d3cc6c69a0b138f493f037f1f5e1def8617e771f"
+    },
+    "upgrade-websocket-ping-drop-ip-1-1": {
+      "counters": "4779f98cc22e316088269d79e83a016430c80dd84e220ac91fa7efc942bbb0cc",
+      "counts": {
+        "alert": 5,
+        "drop": 9,
+        "flow": 2,
+        "frame": 1,
+        "stream_tcp": 21
+      },
+      "events": "b5a86b4295d942e7a4bdc933ee616aa9a0453047deb63d16c26148a0b20de432",
+      "inputs": "72f0f807b8ef3d3e4ae7f79a78db28ae0ae2795bff53d6dd92171261c4ec05bd",
+      "links": "01d79c5c70107e63800bc9e0ef56cd5ee207a10e51062c104c920f8a6412c451",
+      "order": "ad5515e39ec8883a9985855622330c13b3eed7cde719d0e62144a37c28648f11"
+    },
+    "upgrade-websocket-ping-drop-packet-established-0-0": {
+      "counters": "7d7e60ccb64a7643d53adb404c1488cc103e35df14bd00726be4e118433083a2",
+      "counts": {
+        "alert": 19,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "88ecd5a5942abc26a932e5ce18887565bf577bdb1cd231538f8fb86c88a144e8",
+      "inputs": "dc14935cc348be85c6826239225cdcf7362247ec0a1f77b1f852c1f9f79afdf2",
+      "links": "e4d57ffd86769da25560d00b5d6d9b565f326dbec88610b07eb4b826cade3b65",
+      "order": "7307830c85843e8aed37ab35ddae059df6734f3fcde855b42e8921132d6b84b8"
+    },
+    "upgrade-websocket-ping-drop-packet-established-0-1": {
+      "counters": "cf46ee495ff23de56dec0934e7c74752a9e503a729f0452de4d65b2bcef3f05f",
+      "counts": {
+        "alert": 22,
+        "drop": 5,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "20d03c1aa7d2ab1f7f9b786a0f24d17fe4b86c906167b12ddb479de343559ca8",
+      "inputs": "42e03be66a5e86286c755b3cb8540cba8dd2f8beb85137c8db63fc0ae16ab8b4",
+      "links": "b06b2e4d2739608bc5084d748b3a13b79b1f3123efd659edaa3ab080d88fa8a8",
+      "order": "2b17b8037f3b03c1a253f2ac063d8113c393294999e44d736d00de0857cb6aa1"
+    },
+    "upgrade-websocket-ping-drop-packet-established-1-0": {
+      "counters": "7d7e60ccb64a7643d53adb404c1488cc103e35df14bd00726be4e118433083a2",
+      "counts": {
+        "alert": 19,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "bdf6f52415ebf66beeb978b6f5be54a438b1a85694eb0d2c42e73998dae2c234",
+      "inputs": "17181d4770d2d3c3e99cb3ce0720abecfdc9499f396d53ec17dc96d254a9c8d3",
+      "links": "29366382e43c2a32600cbd98b8114143fc5bcbf525ad3e85ff503950ca5179f6",
+      "order": "e4128bada787d4e6416c2a27df25cea89a7b347443cdcb61d95bdda75cd9b52d"
+    },
+    "upgrade-websocket-ping-drop-packet-established-1-1": {
+      "counters": "b2d6848d3fa9bb6fc7e920af0bac9c17aaeef30630aab13c23989dcb9ab256c5",
+      "counts": {
+        "alert": 22,
+        "drop": 5,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "8c620bf4eb400dd484543d03ed2544cb3f596d01f6ffd68f1dd4a785b2e0b0f0",
+      "inputs": "d43b8b305c30af27ffaab4eca9feeccc8aafd3643d64de04bdcf4d9c4b994950",
+      "links": "3c7010b56ce1543eda00f59ccb93321f4740770bce2880560e279504b89c1056",
+      "order": "0a7cccc2522efd94a3739307939db8832034f81223cd3d9761c4b993c53701bf"
+    },
+    "upgrade-websocket-ping-drop-packet-ip-0-0": {
+      "counters": "5b082bc11394a6697ad15f68d3887a3443cda6fc97d62f67a94b45ad2c1365ad",
+      "counts": {
+        "alert": 6,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "34064f1a90a42446fa17bfc4649dcf8d70bd4eecbf27eb5badb37f90fbc1ba0a",
+      "inputs": "6fe27a41240ffe26bd93555e759015618a1fce4b6a848e0956dda57b063a6cef",
+      "links": "e511851cf7217e15050f30c4a5a09cee6d197ef8d310f788fdfb626e19f808bb",
+      "order": "c8623c6640a8e596fc58dfe028452133e6362519a487b2b9dedc49c403efc140"
+    },
+    "upgrade-websocket-ping-drop-packet-ip-0-1": {
+      "counters": "67b2c5ea4fe95eab5b4e98a8d76fc73ce7672d7bd72331d84b90be7912826c7a",
+      "counts": {
+        "alert": 9,
+        "drop": 5,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "3e2def1bd280c014be027389f16ecb4aeef06652164651fe998fb2ae40821fbe",
+      "inputs": "7c263b4feb94773fa22ce1d3668043ca0146de9fa0ed0294e8c040b8426a60af",
+      "links": "5919f29172af95ce909f2ac097cc8320d0cc7eef2ce347c7282540228efb36bf",
+      "order": "997978580dfa98700c24fd761b9a86382bb8026734b2e7857c1912ec6abf39bf"
+    },
+    "upgrade-websocket-ping-drop-packet-ip-1-0": {
+      "counters": "5b082bc11394a6697ad15f68d3887a3443cda6fc97d62f67a94b45ad2c1365ad",
+      "counts": {
+        "alert": 6,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "11052b3ed1cd4b9e037ba44552db4676f169f8d16544f15ba331cae37de0bf26",
+      "inputs": "288913cbdab353c43be98c692bd067a89a71e26b8bd238d9e22a16abae75e89c",
+      "links": "a61744db97183e6f2087ca3862d2705c1e3ef6ba8b047d7174f6967d574fc97a",
+      "order": "81a66e7052882be050a5ca3c17d5b469f1812a71fff63b7fbad276db6cdae4f1"
+    },
+    "upgrade-websocket-ping-drop-packet-ip-1-1": {
+      "counters": "bc823c8338233393c3a162bb91770909103c41bcd0237b5ee46f30f69f6f6731",
+      "counts": {
+        "alert": 9,
+        "drop": 5,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "55d22bef82b8c3e6472968e314d0f4a1051c4fb7deb5d72e4cf7198995a504ca",
+      "inputs": "60e2cb34c46e9b5c487bd8b6f600b86d8186ba02247edb468d201594efd02c30",
+      "links": "3565408c18431d5450d15ba05fe10ea7e28c210293d88421fe3bfae0adb8bfca",
+      "order": "381d1baaf4cc218848a1cf5a174bca44c96af5e01b50af32112491c3f342cdca"
+    },
+    "upgrade-websocket-ping-drop-packet-payload-0-0": {
+      "counters": "734ebd1ce6598dc0a90014f8ca2e023d9f1fec9a66fbe6bff7c4a71b37560e35",
+      "counts": {
+        "alert": 7,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "b2f3aa50738b9345b1f93dcddf9ef5d6c1c071a215d6af0b1e0e510217dd1acd",
+      "inputs": "b425976a39e0fc2bc10c62c6ca2159e958ebb274f5e572de2b4030499c938c93",
+      "links": "6c7c7c25a25a3ca11d61819b94d414d29204d7b874fafddc11146e708c374247",
+      "order": "af20e3e0de780ebce1d834b55119f2691d8897cf015a8910b102103b9f9e1515"
+    },
+    "upgrade-websocket-ping-drop-packet-payload-0-1": {
+      "counters": "359eeff9d05f5400c86aeac1eb505b569f82dc14b94fea0ccc0ffaf687189575",
+      "counts": {
+        "alert": 10,
+        "drop": 5,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "fd19e110a2bb375d91909a5a8c014bdd2132efe1a124f8f5e98f45f79107069a",
+      "inputs": "113e34ad7f20a224b7fc321f67c912b7faa3206a5ea1ecc449e1ffce33f25b7f",
+      "links": "ae7cfa8f111bc0aff678e067bd7da36c76e92c861a2507c7c1886cb507a89afe",
+      "order": "b715256f2304bd7008c42945e3f59a6ba3af2ee539f39d6a679e0fe56018511e"
+    },
+    "upgrade-websocket-ping-drop-packet-payload-1-0": {
+      "counters": "734ebd1ce6598dc0a90014f8ca2e023d9f1fec9a66fbe6bff7c4a71b37560e35",
+      "counts": {
+        "alert": 7,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "1f9952cdd6a4d6267f09c0d7a601625db3eb1022b644aaf23ae0af0932441dd4",
+      "inputs": "a8d5be2bd380d7d47643f5fc6af3f8268fe95ed77d1837f140dfe6088c590f3d",
+      "links": "7c842a894c11522c88b5f8a223afc60561d43eabdaa8c3162b7471fa648753c1",
+      "order": "65d09c2660c2fabc8841134497b377d537c6c3750402d937227f37734009766a"
+    },
+    "upgrade-websocket-ping-drop-packet-payload-1-1": {
+      "counters": "db9ffdc3a84345e18beccee97a17f706101e2aaab30c941633b0751b2139adc4",
+      "counts": {
+        "alert": 10,
+        "drop": 5,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "0bb417a989d445d9f4218470f81365e10126c09316b4fbbb42128178ae6a373e",
+      "inputs": "4016d5b575fa6ea6442f1e2f0c02e1ec48fc491251b740c9b9a0854a09592302",
+      "links": "f8c277929ef46dc07ac6b4fe3c10b3ba36b30b9560ae666c1a411383be5d3730",
+      "order": "ae64ba6c1c581bd515d27ffcd61d72265e00a6e2e148d6cc1fba23051390abfe"
+    },
+    "upgrade-websocket-ping-drop-payload-0-0": {
+      "counters": "b409731a19ff5aaf22cea6e9fd2ee36292d90f4256da0fc2cd0c45e39cd0cb12",
+      "counts": {
+        "alert": 3,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "42c25a6dbef9cd6099a9a471cc3327660feb0c479afdb2fdc3b86112f09bd77f",
+      "inputs": "f522ceac29d33017d0abd0dd87917c70ccb63f0b556dab0c847b10480993ce04",
+      "links": "b94360e15d28c370dca9da79122b768f370d1fc4e272561513305846af48f046",
+      "order": "46bfe5ec758412dca2f084c72267051cea4a133f00490cdcc1672f1aac997bbc"
+    },
+    "upgrade-websocket-ping-drop-payload-0-1": {
+      "counters": "15e39c35f21ccc7a4dd7f3c9a263268176c947ce4c3e7c5b327fef2eb7fc9f13",
+      "counts": {
+        "alert": 2,
+        "drop": 9,
+        "flow": 2
+      },
+      "events": "61693a329a585dd830ff9b5e4dbcbc2ce38f16a371a26cba8294a8e2b4c90afa",
+      "inputs": "20ed4f97894d0d48ca2fa728dd7bf16ed95c97ba2be3b4e6f1a5841f4afe110b",
+      "links": "9cf7f0b91b2f5b36a93b278f879c5928d5f440f7af20f09f30c0843ad7363097",
+      "order": "c0dba176a92b27f29c78ec499b8b8651a778c4d3688a0c4ad6069e12693da20a"
+    },
+    "upgrade-websocket-ping-drop-payload-1-0": {
+      "counters": "b409731a19ff5aaf22cea6e9fd2ee36292d90f4256da0fc2cd0c45e39cd0cb12",
+      "counts": {
+        "alert": 3,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 27,
+        "websocket": 3
+      },
+      "events": "616923e983256d7ef636e7ffc986af50492d0952ac08e44f52a9722b5944eb5c",
+      "inputs": "327fec079bb89442fea7cbbd59797accbf357605129b4937def595cab6009f85",
+      "links": "37d9525a710789cfb8779c724ecc236e8d3b25d131314ecdd7a5d66fc2d43b80",
+      "order": "fc9e53e54de2badfdc3d20a6807b49ba132b3742e45d5cda0ef22a9d0cb8bc1d"
+    },
+    "upgrade-websocket-ping-drop-payload-1-1": {
+      "counters": "15e39c35f21ccc7a4dd7f3c9a263268176c947ce4c3e7c5b327fef2eb7fc9f13",
+      "counts": {
+        "alert": 2,
+        "drop": 9,
+        "flow": 2,
+        "frame": 1,
+        "stream_tcp": 21
+      },
+      "events": "39a46b888caa4d966ead5d86f7b9de57f6602a1930fccaa12e6033b7e69f99da",
+      "inputs": "098874eded927690d8c64a67860147a6ce322682aea67a8aef3a2a777bef59be",
+      "links": "247be06afa12ea59c05e87b96086a525ac50d0e2ca3cf59b7ee3cf63aee2d3bb",
+      "order": "0585847d3fabe355cdd97a7ab61a622a83b79adb25c9bb5b8f099d22e986fb4e"
+    },
+    "upgrade-websocket-ping-pass-established-0-0": {
+      "counters": "526ab8abff328b3374b00110015386385d0bf6f30f018d0f771bfa0ec4eecdeb",
+      "counts": {
+        "alert": 7,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "56fdbb03435657581be1d172f57eb0a7d2b455ae0de63ce95e967702bd8a61df",
+      "inputs": "1f410bd24410da37a00c5ce91215110bf7eff50ddbee1277438e7492d92e8b02",
+      "links": "e77e80e49b56576f2cc76702882a3ac8a7998919ca50ea11c28de367fb884f68",
+      "order": "3a86450fd0be43492c6ce8fd297af6da4a333dac3e96b8108ef5622cac0b8f88"
+    },
+    "upgrade-websocket-ping-pass-established-0-1": {
+      "counters": "abee07ecfd8b38a6dd96b5897adc034bc0ecab92c165a230e69ec1ee9f65deba",
+      "counts": {
+        "alert": 4,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "fbd161ed50f7b2d4c1b53d47bb6845717c84938a924901545a27ac067b47600c",
+      "inputs": "68374e5e80e6fa11d24152c8b6d8072a469bc8c1c22e163e10d1483c4b19ad1f",
+      "links": "27f08ee341ae61e2fd10c529ff5a55860e0e74b937383cd5a810c7d6a619b770",
+      "order": "67f1b0085a4d77a5348372b268bceaabdc5abbd70355a29bd8682056fb3110a3"
+    },
+    "upgrade-websocket-ping-pass-established-1-0": {
+      "counters": "526ab8abff328b3374b00110015386385d0bf6f30f018d0f771bfa0ec4eecdeb",
+      "counts": {
+        "alert": 7,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 27,
+        "websocket": 3
+      },
+      "events": "7f11c8b4f31d7848e01a1b09bfb72d6e89edef329d7513f7fd87c0bc74bc117e",
+      "inputs": "61cafd47275ec2f0166e38e8b8f0d9786dbbe4a9f016bae26f6693d051886fa3",
+      "links": "526db20d02826fb336b1f12a21367543b37a2aa83f3f45c944331f0d92cfd5ba",
+      "order": "30f2abf4185d68734c086f76c5a2d5a8f3a743c317af7bbbefc76b1529780f75"
+    },
+    "upgrade-websocket-ping-pass-established-1-1": {
+      "counters": "abee07ecfd8b38a6dd96b5897adc034bc0ecab92c165a230e69ec1ee9f65deba",
+      "counts": {
+        "alert": 4,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 27,
+        "websocket": 3
+      },
+      "events": "86a3f4e162cd722939f753c53a98f4c058efaa442cc16c013e02749ed7a12e2e",
+      "inputs": "84c31f5dfbccced833f20a956bc4d8763d187705200f787a18aa31ac2698f8f2",
+      "links": "183233346d9a7b793db624edd7d2c77ae703ea2111ae5a9ea1ff4919215c03e7",
+      "order": "c188e501a67e612cb6ccec4ae1c94832ca9fec6090e64641bf4d95e04c41df54"
+    },
+    "upgrade-websocket-ping-pass-ip-0-0": {
+      "counters": "35c55ae4b18b567c00f3bc75e82cc9b09c81392e5a4eaa7800bedb516eb7ef6e",
+      "counts": {
+        "alert": 4,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "6d4d931a71a9b93cddc40942fa9517a9fd829e99e449ab2023c6a319057f8c42",
+      "inputs": "90e9f56c0347cbb09110a79f825c235dbe3437528de25639b260a0899c37b45d",
+      "links": "f4b43771459b63024b94499cd2eaa0653656d21301881676fa9a140ce0c8c7ac",
+      "order": "db60ba3a8143538250effc68555fef689ed22ac5b25fc207f93aa90eb6228308"
+    },
+    "upgrade-websocket-ping-pass-ip-0-1": {
+      "counters": "abee07ecfd8b38a6dd96b5897adc034bc0ecab92c165a230e69ec1ee9f65deba",
+      "counts": {
+        "alert": 4,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "cc4c0154c49a3c71e9b220f383ac35cd28c0288ef7e94d7beb44449c1a62c8c3",
+      "inputs": "bdbfde384573f11f1399d16ead8e0d048ca9eba751c1475920d8c571b38e2449",
+      "links": "4111464e04498b7960b5f5b51979001c370ab79d1b31227b8baa253b50d336ca",
+      "order": "806d35069d03597dfbb12d984834c912c08535858944152cf1de5fcbed46afb1"
+    },
+    "upgrade-websocket-ping-pass-ip-1-0": {
+      "counters": "35c55ae4b18b567c00f3bc75e82cc9b09c81392e5a4eaa7800bedb516eb7ef6e",
+      "counts": {
+        "alert": 4,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 27,
+        "websocket": 3
+      },
+      "events": "a11478d7623e076701880d19beecb023e96cd828a031956655376d0a96bcfb91",
+      "inputs": "b892e2b24a43ad90b09be8501fd6a3cb6e674866e94d5817d8cfceb891d844fb",
+      "links": "7030180ee67fa88f24596932128debf22a0931b355a377c6e27869300248fe3f",
+      "order": "43824ea70eaac390c840d342d2d25da8538a74988b8b03d01f34ca7af4346786"
+    },
+    "upgrade-websocket-ping-pass-ip-1-1": {
+      "counters": "abee07ecfd8b38a6dd96b5897adc034bc0ecab92c165a230e69ec1ee9f65deba",
+      "counts": {
+        "alert": 4,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 27,
+        "websocket": 3
+      },
+      "events": "5aa7d24752f8e2a0904079a1652309e29291f02d5aee7707f145243685275d1b",
+      "inputs": "371a1616e89c70fe5f16388c85c307ff4f05b1858a3a825dd9ec9dc67d059955",
+      "links": "30b2645873d69fea1150b2558831f337019980178dbfd229980392f53481e5a6",
+      "order": "f4c5e8c526f5df806d33c0dc633f449c38bdfeba178ae8e16179d1e21462053f"
+    },
+    "upgrade-websocket-ping-pass-packet-established-0-0": {
+      "counters": "9ead63bcb9cd4060ab42d5192af6de7095b650fac769c8cae215e707d03ae68e",
+      "counts": {
+        "alert": 15,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "89f207a1595307cecd69a9275e8d741913fcf4d64c6e165cef7e2f8798f6582b",
+      "inputs": "cc34dda947347f0cdc33661d482ac130bdba7aa3fc4d08228b99b6bfcf1755c2",
+      "links": "0fa88d9872bfbf0d96b4f67c561a9f527a8512d6767465fd2b0c5e66d2671df5",
+      "order": "3a7aac86ed7725b6b1c10ea58429d53445995bb9f390f3b6adcdd28b19d6e3be"
+    },
+    "upgrade-websocket-ping-pass-packet-established-0-1": {
+      "counters": "39a3e2fde339b03ebef0905ffb7d471e181d4bdbf91d75cd22ddff14e951c866",
+      "counts": {
+        "alert": 12,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "56f269f0c904827b0c2f3771fc1630e904acf74ff112caf641ccb9f289c96c2b",
+      "inputs": "6da404e71df25432664d43ac289f32f2eb6553d9cdf0eb0b7369dcbc95051bb3",
+      "links": "7b7c29d163037833bde5fe31a27de6b19a0df3bb28f7ac6be6cd833d11eb0dba",
+      "order": "14633f0f2f2cf8ac21875de0cb85ec4ef448fe9c5e3e049db76d7edf2f905aec"
+    },
+    "upgrade-websocket-ping-pass-packet-established-1-0": {
+      "counters": "9ead63bcb9cd4060ab42d5192af6de7095b650fac769c8cae215e707d03ae68e",
+      "counts": {
+        "alert": 15,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "909b9e0e17c2a5546afbd799c3f6bf767cd7083e27c4b4a3f84c11e1dd1eb423",
+      "inputs": "9ef8be708a8cd3ab8ceaa49f3c4423d646052be94e0f627c4cd41c29d0d63928",
+      "links": "d000630a01b754a056d7460a21fd80cae4e79931bed1309f0b5949d2276514d2",
+      "order": "ab21974c047f36c8e3f8cb945aad3e45ea7bf441e162abc25bb43a0663caaace"
+    },
+    "upgrade-websocket-ping-pass-packet-established-1-1": {
+      "counters": "8f733910bdf407594afd5389673a7e2412b636b94c13a811886d36fd1658f0d8",
+      "counts": {
+        "alert": 12,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "6de854ef309ef66d75a06deed73556710b7305c8d2b77c7e8b573e5667072794",
+      "inputs": "ba24bfb302e58d0813726323b308b67b931c0a8dcceb93322d104fa01b7ce692",
+      "links": "491f069d5b69687d0031cd55de1849dfa34086ef8e77927b84d2c60a48021144",
+      "order": "5ddd237d76e2353301611d230265eae72a9cec5c16263ac3086e9240bf70dbf7"
+    },
+    "upgrade-websocket-ping-pass-packet-ip-0-0": {
+      "counters": "5b082bc11394a6697ad15f68d3887a3443cda6fc97d62f67a94b45ad2c1365ad",
+      "counts": {
+        "alert": 4,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "53adf4ba0af5b8b280e876622c12b0ca535fa6b49ddf530a18a4092d53525e62",
+      "inputs": "23d8753c93002efb3b07ccf9dde4567242ea7d1437de0d0bf73fec936460ec84",
+      "links": "ba2d4a370b71040285c2c23c125f4f04dbcfe1e169ee33910633fbfe2e69a6d7",
+      "order": "939de3d8ad6c89970919a4e3c798aca3641a6282c23841e318d92e5277eed201"
+    },
+    "upgrade-websocket-ping-pass-packet-ip-0-1": {
+      "counters": "9913d2e5501899b700dd01d3d928b664d53562349e85ba3f8d5d8010af731ca4",
+      "counts": {
+        "alert": 4,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "43dd915957c61e80b778e05ac919593dac255281d9d2cc903db8d322e67fcff5",
+      "inputs": "6470b56ca997c31736d23995230e26126c444849c14a3890f5cc5c3d577a021b",
+      "links": "05588fb605423b208a8e50070dcdebed2ce69bee4e03f407eba8f9beb605fa73",
+      "order": "664678ca2e44c58c6dd996b0700004a6c9b1050457bc5aa76ffc379a69d7d3a6"
+    },
+    "upgrade-websocket-ping-pass-packet-ip-1-0": {
+      "counters": "5b082bc11394a6697ad15f68d3887a3443cda6fc97d62f67a94b45ad2c1365ad",
+      "counts": {
+        "alert": 4,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "ee3661b692a9fd3412e3eab89fe4bd821ceda6f2d89c7843fdc453b6829e2cb4",
+      "inputs": "a8db232177e8861ee8c6ae4851a31a46ae2e2f4a80dd66e58aa14d4d7449b612",
+      "links": "e7de89389560c6cf3604c37a8d8f2b9c2b0841f2ac0677385cc639a1e72b3b79",
+      "order": "dac637421d2a6e4194f95dc083e64e0276b51a15fc50ec9d2a247dac7d54acce"
+    },
+    "upgrade-websocket-ping-pass-packet-ip-1-1": {
+      "counters": "ab57275dcba775c7abd4d77a82c2b44dce02d2faabcc88ef152fd0688ab10830",
+      "counts": {
+        "alert": 4,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "31b3ab5dbf5d1a447ec2dcadad9749960629b5134482ff325ce151d8dcbaec4e",
+      "inputs": "585a32aa343890d0abf347e7ee38f653002d501f2a586f8ab3b422423998424f",
+      "links": "8f61ff0c862694c90c97d8b352cff7eabda056a6974a30d08b9126d76a99d7a4",
+      "order": "b020cc5334a0bd06e396c2f6fa1cc03102515df4a1dd12c62bd1703b5047cc2a"
+    },
+    "upgrade-websocket-ping-pass-packet-payload-0-0": {
+      "counters": "734ebd1ce6598dc0a90014f8ca2e023d9f1fec9a66fbe6bff7c4a71b37560e35",
+      "counts": {
+        "alert": 5,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "455de02cd40bc37592de678d84ab70c263f6653862f3d9ea8af346895a2ab4fe",
+      "inputs": "8c65bd48c1a221646f2800653c1c39ee936844cd4dae47d73eb7cfaabd72d0eb",
+      "links": "32e09081b349fb90478b9b866b1ab0ab631dd5c711731b4b5dcbbb700ea46084",
+      "order": "462fbb231d534c4d5660d0297370960ef38ea2902ff2b09bd796eb9d3fe730fe"
+    },
+    "upgrade-websocket-ping-pass-packet-payload-0-1": {
+      "counters": "c7e1c3e52267cc4f256ff8f68c945c5b6681c46d3809e4a04539097e70646385",
+      "counts": {
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "50f510cf8a4d71690b6dfde1e478f66645695d13c0d8ea8ea704144cd8ed6366",
+      "inputs": "dfa6c15258d3a740210c7667f27e0f530c096eab40a2ce51e24b0fa3ba483db5",
+      "links": "787639e78ca0e4511fe8cb3caa23cddf10e400db8e2d4aacc210be4c951c6a10",
+      "order": "cc58b9893792d3c389684f04e97e39e168ff74e82905f02dc6a1626aed66dcb0"
+    },
+    "upgrade-websocket-ping-pass-packet-payload-1-0": {
+      "counters": "734ebd1ce6598dc0a90014f8ca2e023d9f1fec9a66fbe6bff7c4a71b37560e35",
+      "counts": {
+        "alert": 5,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "18e9c63919d3c767d2b0a81e9e4ecca9551b7f15626aba08c34836c7132e3105",
+      "inputs": "aa40b76ca6deb383a2afbcb02b5692769e79042f05bf2a4af1bdd1b70ff90bb0",
+      "links": "b539df757779add0b32cc5195576af909dd5672d8a15415c2374f669ab75c272",
+      "order": "6d64977ab9c30e44e842a7845263e0d6e4505097a958b76f3cf5033a3e008f63"
+    },
+    "upgrade-websocket-ping-pass-packet-payload-1-1": {
+      "counters": "cb8627f5fbb773899f695c49b33b79e22535bff273908e7497735d99a71e05d9",
+      "counts": {
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 26,
+        "websocket": 3
+      },
+      "events": "4f5d29f59ff867251eae8940c0503ee89120893329fdfcc201d66aa25eb7b48a",
+      "inputs": "3b7b88fe8524486ad4fca93af46cb8901f4d5bc90087f75b8987a51fbaa2c299",
+      "links": "f52700c6ca6e987fa2490da1e9227f7fe5d08f461ced2b466a304f298db07a38",
+      "order": "03b4d73d4df775ae46b47f811723b93d25b3a5e6710def19cb7367d8ab565837"
+    },
+    "upgrade-websocket-ping-pass-payload-0-0": {
+      "counters": "b409731a19ff5aaf22cea6e9fd2ee36292d90f4256da0fc2cd0c45e39cd0cb12",
+      "counts": {
+        "alert": 2,
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "1fe186f3f778b8c61685d7af6499b353683ad72280aa800f2f05bbc0872961be",
+      "inputs": "ae0512a1e5a1dd7449ef2df098be804874b798fd8d905980cd99f660f527f0d0",
+      "links": "64809993bdffd58af06d6b9cd63b2ed6a743d480af069bf9682cb101a7d6c0bf",
+      "order": "94442f8ae2c7e5913d47cd8ec022f0e1936a5e133f1c9555209cedcfb1aa0b7f"
+    },
+    "upgrade-websocket-ping-pass-payload-0-1": {
+      "counters": "4fb1b11d2dba751ee8226c0c795c0098a8134832e07a0b611a133a88bf8be5e6",
+      "counts": {
+        "flow": 2,
+        "http": 1,
+        "websocket": 3
+      },
+      "events": "b9c2e4807c5ec39a48bcc8b954a99b3ad2fec43d4525cc428d708a98bcd91ed4",
+      "inputs": "f1f60debe72dd9406e15ccbbb2a1c8c2065ecef8495bbb81f234823bd91f309a",
+      "links": "6ee33987be6351fbcd479d02939ae9ef4833ab93c8c4fd5fe752d1cb634607ad",
+      "order": "d49c5a041e7ad5a58fc5733d1ec17ec939e947a69df52ae4a35d72b9435d3cfe"
+    },
+    "upgrade-websocket-ping-pass-payload-1-0": {
+      "counters": "b409731a19ff5aaf22cea6e9fd2ee36292d90f4256da0fc2cd0c45e39cd0cb12",
+      "counts": {
+        "alert": 2,
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 27,
+        "websocket": 3
+      },
+      "events": "9e02ab058caaa99a744dc02368d81ada7cd9cf142c21b74b103a48fd681b1aa1",
+      "inputs": "f84ad4862e9b93d491d5a21268f833ad10cd2a00cb09abfb5abdd88b608893e9",
+      "links": "b5bbab66081328314300b8eb7bb689ad30e38ea61ae0113aeb43117edcd11a55",
+      "order": "f3bd4c76d5bb34f5bf195135b94129f3f8471c9c5ef52b4dd777705b4ce3130b"
+    },
+    "upgrade-websocket-ping-pass-payload-1-1": {
+      "counters": "4fb1b11d2dba751ee8226c0c795c0098a8134832e07a0b611a133a88bf8be5e6",
+      "counts": {
+        "flow": 2,
+        "frame": 15,
+        "http": 1,
+        "stream_tcp": 27,
+        "websocket": 3
+      },
+      "events": "40579f2b4d0bf64d7b581f95adeae26ac23712b3b451e593312607b1354a1f75",
+      "inputs": "3fa360c55c35f6f61891dcd3326f93cda611acd840dc8e8e23fb17dc3f236ba8",
+      "links": "04626fd3d587bdc4342ffb369b64e96f376f054eb3a83d63aa5eb88a25756139",
+      "order": "f57e306907db27e04193fcde989f5d8092f2f581700195db025c90243a0825c0"
     },
     "urgent-basic-alert-inline-ids": {
       "counters": "e1e16a22762f1a11cc5335cb15dc1a7d9335fb00c5db8146ae8d8490acaf0bb1",
@@ -113511,6 +116905,1099 @@
       "inputs": "1a1a0bd2816148c49b4a437c362eba752a6e02f22744cf487b4c978293b2f21a",
       "links": "d8893cc322c89fc11af0a3db22b0020b00eecb1364f36a9cca4acff606db7f45",
       "order": "a4f80856d29053175e620b5fd8cc77327f5b74552608c4eb9b8c5957c780d25d"
+    },
+    "ws-batch-1-120-alert-0": {
+      "counters": "ba1024b30dec6a09fe421c0d98f1b6a92ac774f93dca108184bafd00085b44a8",
+      "counts": {
+        "alert": 12,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 120
+      },
+      "events": "98c4d0dafc1cfb7940db6ced1248afab1674bf67a6cf62ba05277832958836b2",
+      "inputs": "e84fa7679f5e04cd7cc13a0cc5dca8659e37cf765cd534a3647308093833967d",
+      "links": "af376624311efa594c120cbef713fa4d28f336096a139d7dbd1c4ea8e8be4db1",
+      "order": "04d1e009eea5ce62f0a4d2f5e50f951982bb5880c01630f8c9b6f1ed171b6096"
+    },
+    "ws-batch-1-120-alert-1": {
+      "counters": "a9093efcd9f7a18021b322b827295bea86108a2f8799edf89962726805a3dd69",
+      "counts": {
+        "alert": 13,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 120
+      },
+      "events": "74e276982c062bf8a1ab7ca21e6f6413c51dc47de45989d469cae9327aeed362",
+      "inputs": "b5a6926ab510305458fb75c5feb2979935b66a1ba1e580777a9a66a4d88c6ccb",
+      "links": "06e5e4fdc05eb4960e2430d95535a0c39fb8563165c7fade69ff19ee9b112b0e",
+      "order": "d0722bcc2e3a9907fa6af830fe7080f09985b2dd902136b2d1cffc2d9cbeaad7"
+    },
+    "ws-batch-1-120-drop-0": {
+      "counters": "90509a51a5d66a2eb498e8c13ce4f5f4e7b41679c4f19447c2016e17a4d29f51",
+      "counts": {
+        "alert": 5,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 120
+      },
+      "events": "5f6ae1e27a5aee4908a47547e43252e2624fc9df0a5c48841a0fc612af29bdee",
+      "inputs": "e5a51a07398c39ed3e9a453b8b39a79d0ab1fd097fd563964c3e2320e5fde106",
+      "links": "b6f6febca48cf6898e45c9794c29ffa3ff536ed98a6afe8e01c9541a24e2f069",
+      "order": "25d1bb14286c3e6e175e74267265749db26892585a4cc3e827dcbc883e7cda4e"
+    },
+    "ws-batch-1-120-drop-1": {
+      "counters": "d93288608082289b086ddefd761485cd2f603cb49b1d9a936629ec4fb25f350d",
+      "counts": {
+        "alert": 2,
+        "drop": 6,
+        "flow": 1,
+        "frame": 1,
+        "stream_tcp": 9
+      },
+      "events": "19498185f63ce2fa4380fea4594d2d1ebe6c682aad2602b56c7ab90a890f49e5",
+      "inputs": "9d9c073c42c9ea396db04c65a28bad163b26a6f7ae2ab0376490219412566e94",
+      "links": "794fd66b49c5fa15dd09bd20e41460782639ce5c193c21dcbc88ff99d4779eec",
+      "order": "2e815e3bc44439e8114cadfec758eed50eefa80fa97bf52e3c6fc3caf3bad786"
+    },
+    "ws-batch-1-120-drop-packet-0": {
+      "counters": "ba1024b30dec6a09fe421c0d98f1b6a92ac774f93dca108184bafd00085b44a8",
+      "counts": {
+        "alert": 12,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 120
+      },
+      "events": "68d0b85d325bd0fe8ae94b37d4fcb1595645179256fca00acc7fb4e1e3419cde",
+      "inputs": "a1e49b92367f4cb26af90e284c38bdf54fb6ec3024c4b43453091f2e3324772a",
+      "links": "eed4e43b9d44ff07d399881c46f11a7e371625e95ab02f41a7cfff4ed6052343",
+      "order": "00a2e00ca105d2fea9a807ad15f25e747df87a8e7332b3d5c4e919de749e8eef"
+    },
+    "ws-batch-1-120-drop-packet-1": {
+      "counters": "aca1b44b5d9085ab704767d6da245fd0a984b7c7f204600aba79ea0e051590b2",
+      "counts": {
+        "alert": 13,
+        "drop": 3,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 120
+      },
+      "events": "65f0f780425bddac18330e6c7921b9877b4445c2d855a1247d58e6ddd4bee380",
+      "inputs": "de36e2ed49e5d6ead5d8fe25fa8b7d255f40724cfe36d539e51ecdc268b96440",
+      "links": "dfc3f4d84c3173e06c571fec3b1f069e3af43e5eba97273e1eb8d92ba792cb7b",
+      "order": "4842c8b4e04ead967e5fd9823130daa52ac3312b9169c465f96a6df5b33994c4"
+    },
+    "ws-batch-1-120-pass-0": {
+      "counters": "b6e65f83a44406b0f41487a02240153c640ba5c83d4a31bc3f2e6b0a24a050e3",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 120
+      },
+      "events": "77a2005cd867332ae0157c6b36ff6df75fb6d62ba1bdd5c6f6a537267cf21b99",
+      "inputs": "32d5845568a4da62f398d60988f2afde20123a260523aeda6b2754fc966d14d3",
+      "links": "b64c6c9b80c52c191a24373ac1dd30c87afcac0fe87d794aa2dff72fe773d5ca",
+      "order": "67a3724ac75eadedd65623b17b59d68ffde1739ab5456c32a35862e034092622"
+    },
+    "ws-batch-1-120-pass-1": {
+      "counters": "38dab57dc9c0cb3849bf7cdda1ffd062f2fffdbd7419944c8e96aea7102d4883",
+      "counts": {
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 120
+      },
+      "events": "4461939775008213bbb43e49441fba9c1b834dad0ec4332c41c026038288aa12",
+      "inputs": "afada6767751ebe88fed131bf8624e6626e1689bec44557bce88fe73d5fe0c74",
+      "links": "60536022069be208cfbca9030721e1c1707ec29159b937f84021c9d2b2430a6b",
+      "order": "a1aef3b5fd803693472d4d7350dc4c2f1f5ce6703c73279b3a5a753c138137e0"
+    },
+    "ws-batch-1-120-pass-packet-0": {
+      "counters": "255a4eed051b09139d4e7481fe12912c4a6455c0e8f3aa4c3e87e1dd34a3fe7b",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 120
+      },
+      "events": "d0c2be6881b0606136e5afc1cbe473e6ee92b028d6b6f7eaeb9dc9f227d754f1",
+      "inputs": "26cea491a4dc2132999e644220d3a6e5e07eee0c14228af7685007c97fab308b",
+      "links": "0b29739671c355c71d607ab7162e9cc453e90c06a4e14723492762b8b7853ee8",
+      "order": "cb3d2a18c49de2043091fe2e0aabbe3f72dccdfa8523eb8fc7cbcafb3c88c387"
+    },
+    "ws-batch-1-120-pass-packet-1": {
+      "counters": "5c463d107b723c651c555ce2db797f0487de55e4e6f5d9b174078c4fc8c72a77",
+      "counts": {
+        "alert": 7,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 120
+      },
+      "events": "ae7bdc7787c936e29de680a4d29b8d35a50c1984773313bea13816edc0d7bc36",
+      "inputs": "dd4ce995a9510a4ee742f35c18f6b1004e2f5ecf026e2ce0267a6708a052d132",
+      "links": "c93295d72cd142c7692ef91392504bca1e50400a4673735a77781b3408449c57",
+      "order": "96dacef3fe48aaca6fbcb42108ef5a9d22b3d18ad0d1d72ed01e03eae6b29f37"
+    },
+    "ws-batch-1-270-data-0-0": {
+      "counters": "95d27f4703cd536a3999920007d2160e68fe3ec97162a41329b21d6503b7e692",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "cf2697dd904ec3db7f1095da51eff178b7e358f4bcf3f4f22424ecd03d7dd339",
+      "inputs": "fb3d92343c182d8de013e89f9be312fb4a2fcb945c2536700a506689b1c3e246",
+      "links": "ac74180e5a9e4fe0efd64f39607cedec54eac60efd85ea9957ab5cd24d741016",
+      "order": "1e01941cd0dc53f3995782df21014acef937a8c808c38c22f34676b9b111648b"
+    },
+    "ws-batch-1-270-data-0-1": {
+      "counters": "16d7a144298433249af0b4aa49de3348c1290e4bb3465d9903c0c35f1d43dde0",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "67f8786b0353db46068314d2823eaa43ad02d89cc8a32e2b1996d55b82db654d",
+      "inputs": "5d35ad7489cde5235dbeb78ec9cd9a25034c3e65025dafee5331fdf103eeb184",
+      "links": "aa251ff11e93deb4a4051a4b7c29605c8ee7a2ba80286db69767a4c11e812921",
+      "order": "d6ffd59a759b0e196c7f6357e8815c6cad33a2de6b646c80c3ac8f603df25561"
+    },
+    "ws-batch-1-270-data-1-0": {
+      "counters": "e9439aafbde24b2c1a5aeed9d45674eb5378afa07289c72e9a8062fefa378123",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "9d8c4b47e82f94ae2b5a756f8c63e1e2a1c7d58bcf8556936f086d48a97cc98a",
+      "inputs": "3eb19713c22fa852bc326330e65880850cba8508b164c70cac40815b909452ed",
+      "links": "91b0aae27144c4076d7b213c271b78461c3e70fc4f4c296c38c6dd8956f05a84",
+      "order": "9b2dfd4cc7716cbc3f05535f0da2ac17c56d7bc6eada5428e6390ad0802120ed"
+    },
+    "ws-batch-1-270-data-1-1": {
+      "counters": "953ff802cafe175dba0f81778ec1b5bb09b8de88a68d44373b43be59921b39b3",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "acf86aab34bae7dbbbb5decbb806d01f2b9ee1f5ff459cc8ac71b7fcc8780e53",
+      "inputs": "4f1c1b5d409efa4726deb94a09fb8bbbabb5ac0dfa4c9f5068206c5a8b81fa99",
+      "links": "5a9afa46448ab9be9067f774bfac9fd4edbb97b879c1e8b82e5a3cb90de606f7",
+      "order": "416d5cb5b73a60eb57e0a681b3ee590f339e08d0d79a59cfe5832f26ae34b888"
+    },
+    "ws-batch-1-270-header-0-0": {
+      "counters": "95d27f4703cd536a3999920007d2160e68fe3ec97162a41329b21d6503b7e692",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "5d73de00f9ec45131542f0548410d1eb1ef5ecf4b96356a06ed6bde0e062b615",
+      "inputs": "0c1736de5a98c912caf99b74dc7244cd9f94e85168e402b2597070458131ea1a",
+      "links": "29c0e60c547d71b2900ebb0dd819d93ae0e05622467d77b3b0dd7da8dff77d3c",
+      "order": "b921581f7e460b28468780882ae464a591b45270f6ab1f7120e526f91e444057"
+    },
+    "ws-batch-1-270-header-0-1": {
+      "counters": "16d7a144298433249af0b4aa49de3348c1290e4bb3465d9903c0c35f1d43dde0",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "9add252339e9af89e9f2a5cca6af4c53b906e18f5627f0e917288fed8e7cfe5b",
+      "inputs": "191003d9680740ed88af42ecd322df499b954ea12ed6031020829a5eb230d316",
+      "links": "0aaab8d3eefbd38f98777b0948eb90f438044f827aa32b3954f7760b4343e21b",
+      "order": "42c9f6fbb50f31ad6b9fab5030df780a688a118432ad4f352f8f9092929eb4e4"
+    },
+    "ws-batch-1-270-header-1-0": {
+      "counters": "e9439aafbde24b2c1a5aeed9d45674eb5378afa07289c72e9a8062fefa378123",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "75fa02cc16994617a8f807c28f2c18a323e32fddf11d4605e3525aa88981c13b",
+      "inputs": "0426d61488a3df5f0592bdca49fe3b6d54145b48573e7c223b313a3c3c2df608",
+      "links": "199dcc5331f42f747ce90db0d232d79df4fefe0ad43c77d1f6a9206f67d3e516",
+      "order": "cff627326a4ca5c1eb2d515f160e842a7085e3cc49c8ef2e11917b82ba35b65a"
+    },
+    "ws-batch-1-270-header-1-1": {
+      "counters": "953ff802cafe175dba0f81778ec1b5bb09b8de88a68d44373b43be59921b39b3",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "2b79f2c2a3c7ae3b5c64a721ca0d50d07012b5e4303b04715f42aedbd892fca1",
+      "inputs": "87935fe1d417e00dce7cf7f1f7a10eade40c415705d6590aa0f269e00b2ef0d2",
+      "links": "3522bbba5afdefd50fa568692762dd2452cf2588a9fa3ea14a5d3501078c7671",
+      "order": "c066170e5a2e10f9d38f86fa281fc0bf636cebc8bcd09011bc6bbd4e67d6f418"
+    },
+    "ws-batch-1-270-pdu-0-0": {
+      "counters": "95d27f4703cd536a3999920007d2160e68fe3ec97162a41329b21d6503b7e692",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "5690ec6c61a8c3856bb2d185ea41f437cab5565e93a2dc82670f05be6a26aaff",
+      "inputs": "32dd4ad88f78fbb5c3cd3d08d42e08a8aa926bd64112b4f99be0d0c17e6d63fc",
+      "links": "dec3c0c6813b24234d5d37b9dd0baf611fc1beb52164e9425b733722753b79fc",
+      "order": "b8977135ac322b2b38d569d8ecb3078f9a22397807b397e6e8bcecffd83d428a"
+    },
+    "ws-batch-1-270-pdu-0-1": {
+      "counters": "16d7a144298433249af0b4aa49de3348c1290e4bb3465d9903c0c35f1d43dde0",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "7244cceb2ee7af6224ec3a28c7622f07e47272cbac43d87e4d8bf9301794dd4d",
+      "inputs": "852905130cd463ec5f2a9878125b8ba29a469ec75cf036070ef7365c50bcd5de",
+      "links": "7f77997fd5b9708a9fd84020c5a6c8aa336240f6677d6e5f715f54cbce6d6b97",
+      "order": "d81c24ee1384c27f2a56127c0b231b511fa77e076424a6ea78edace02fe93672"
+    },
+    "ws-batch-1-270-pdu-1-0": {
+      "counters": "e9439aafbde24b2c1a5aeed9d45674eb5378afa07289c72e9a8062fefa378123",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "bd29e9bc74b85dd5e29c265aa18b572ff1a6139ef9c44a194b8eafc130760104",
+      "inputs": "30de527b3a282c7e24c543fda759e54f93deea26a3e5334648d63d42d387c881",
+      "links": "446537b2ad80daafdde4ecb7c699343ea2c63f9374409f5c4905a9424243a0b4",
+      "order": "7a00d5b6a0423f1bea14d422b7b1ec0f009704fa0cee5bd01b1c3d536e413051"
+    },
+    "ws-batch-1-270-pdu-1-1": {
+      "counters": "953ff802cafe175dba0f81778ec1b5bb09b8de88a68d44373b43be59921b39b3",
+      "counts": {
+        "alert": 15,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 15,
+        "websocket": 270
+      },
+      "events": "08985cd3dcfa00d4243fdd76a5c32d8826762ba077d81ddd426fefcd4a6d63e9",
+      "inputs": "9a9767e7d10c0036e40e49e00b5601361e945379247df6b72d5bf42964450c2e",
+      "links": "09a66a451d1b8e0418212bea2c7d9b10d9056eb32e0c2ef2e1d66a216ca7198f",
+      "order": "9db2b3b3b231aaf9d33068b8f90f61309751f38d5e09af96a13bef4d8ce97e68"
+    },
+    "ws-batch-2-1-alert-0": {
+      "counters": "9b17dd30c3d5e8d732639149547e11ef0eee343825e886b6713fe68cac6edc5f",
+      "counts": {
+        "alert": 14,
+        "flow": 1,
+        "frame": 11,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 2
+      },
+      "events": "3a97ff493bf830528f93f4b4d80d9fe21259d878b80f21b38c6871788f72f3fc",
+      "inputs": "3d63d74f6dd47968d982d3dc01d68e3c0bbcd5a2531568a9d9fcd022e6c39c16",
+      "links": "339ff8277ade3cb9206ffde0d598bbe127a1b84d3242b0e6460ef265fcfd983b",
+      "order": "9ef516040a85c4d3d031071494e6036f89e7fe067ba13c22db636259706c054c"
+    },
+    "ws-batch-2-1-alert-1": {
+      "counters": "060c5fe65fec7173587113d6c5309f09f3b3c9f42748b4f38d801ab8365f104e",
+      "counts": {
+        "alert": 16,
+        "flow": 1,
+        "frame": 11,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 2
+      },
+      "events": "31a7601bef9f4a48284dbcd681728714d66e650ebbd7067ab36b81dc06295516",
+      "inputs": "c17eabd0c9bc1b85821ec7dd08df0c3fba63d1a39142d76fe7c265abfbb7c114",
+      "links": "57a07cbdadb2d42f9fa4646b0d8860b7dd650364d70fd82becbc7b9a9002bb11",
+      "order": "fa2e4c091d367b0d0948cf8b453634a482cedfdbb568f0b057fb37e16079caae"
+    },
+    "ws-batch-2-1-drop-0": {
+      "counters": "41154d3f1d04aded013d906b3ad2f9996cd0e71230337dc45967128c42a96c31",
+      "counts": {
+        "alert": 5,
+        "flow": 1,
+        "frame": 11,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 2
+      },
+      "events": "16ec7125f6b1655adf16e5fc1b3c675b22ec5f295d6643c5f647b3ef8194ba98",
+      "inputs": "168afff01cd93f7f6085b02b8237bd78d61020e00ca2d7440f9618f9ab9d2c7f",
+      "links": "50af602cc629bfc1f2e874db26d31b74c8c82d66ebc917628f73f34edd53b0da",
+      "order": "62fb159f5d8a9af40323ab0d2b14c0ef01fa3988ef1e4a8de318c0811824f31b"
+    },
+    "ws-batch-2-1-drop-1": {
+      "counters": "f2c17a6d3ecaef4173020de23ecfe3dca41b297e3859621f2cd06d4e7c92e6f3",
+      "counts": {
+        "alert": 2,
+        "drop": 8,
+        "flow": 1,
+        "frame": 1,
+        "stream_tcp": 11
+      },
+      "events": "e69b37dd2327352d6f967028616b2107aeb8990b51ec0ea6ac7c7fdec512f09d",
+      "inputs": "d8cf9546b34ba13a5536c7c7b4b32604ec1a212eec87a61ffb5b0807a2e5a1b1",
+      "links": "57a79b6ebfa17af41971a724329ef7742cbcc31b959c15fa827a67f602c33082",
+      "order": "2b894bcac04f69f8326ce65d9242b88cd2a23162e97aaa3801013e78d7ac911f"
+    },
+    "ws-batch-2-1-drop-packet-0": {
+      "counters": "9b17dd30c3d5e8d732639149547e11ef0eee343825e886b6713fe68cac6edc5f",
+      "counts": {
+        "alert": 14,
+        "flow": 1,
+        "frame": 11,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 2
+      },
+      "events": "1d0f0215706015c8ebe6c2019bb6ac2aa351088f878d31030134dadea3d6214b",
+      "inputs": "52ad81f04c1077707ba1154fde963cebaa46a4f7d3addf67a4fbad2f4b82a1f6",
+      "links": "c5c74e7389896b1d2ced9ab2d191b01da4b3e16e560166a0d9cda32c41425970",
+      "order": "816f705316ae43f276cfef92cd891b9bf4233b2b554750e1b332f68b29cb337b"
+    },
+    "ws-batch-2-1-drop-packet-1": {
+      "counters": "e8a76733ea7f382893ce3b7501faec985d5ab1c97e168ca0700c9862ebd1e46b",
+      "counts": {
+        "alert": 16,
+        "drop": 4,
+        "flow": 1,
+        "frame": 11,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 2
+      },
+      "events": "387ab0f943fa5365df47dd6edffa0daee57067f6186e814d6fa987a50ce7f795",
+      "inputs": "a312fa0de5f23ed5cc79b16709a5c76c478208a5d69e7314db20bf49f2528d1f",
+      "links": "4cb3ad152f20be843d26632db8b1fa9e380f354bda2fd3c11ec349930b05c6a9",
+      "order": "e8e707af9c5db9306a4420a0f85dc087c27fa15eb9290d88f9022066d92ca955"
+    },
+    "ws-batch-2-1-pass-0": {
+      "counters": "af94b0e37b19d1a191c413545e863defbcae881a0feb362665dd53a7473682dd",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "frame": 11,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 2
+      },
+      "events": "512d6f8b5e2f3579ef3201bbac19f02389c6b438b1fbeb5b5e20e29f120e757f",
+      "inputs": "1d6c2f60c1df7099cc7603e4cd6b277f0eec1e221eca9e5c15ab225972e1fcb9",
+      "links": "36c8c54bc783b3ddd566857da49f2dd7f7cd883cdea164f4ed8c0c14ef332a36",
+      "order": "5b0372e38229a220824b9ed8cb0f535b691d8c59675664b39ae3f65a2c3990db"
+    },
+    "ws-batch-2-1-pass-1": {
+      "counters": "d93f9087c5cbdd3b6f351c425c98de953daebd974201a5db12b477907e4e209e",
+      "counts": {
+        "flow": 1,
+        "frame": 11,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 2
+      },
+      "events": "ac058d2518d00ae6711f83d6b446ffed22563678af6daef73e4b7cb501007a99",
+      "inputs": "8ca3c74ed9717fe56c9928283d925d2b5c464b732d9150e9fe8d20401335e837",
+      "links": "1b1b41ce084c319f71b772ebb7aa20ff6e036f17657176a18c3c96ad8bf702ee",
+      "order": "0186e57436509dcd7097058e40ea92852a6e6ca059207cacc574008b3b979b64"
+    },
+    "ws-batch-2-1-pass-packet-0": {
+      "counters": "27d2ad47cf03af6ca3867351860d7e45267f46c2302ad5c26a65e200fa01b2ab",
+      "counts": {
+        "alert": 10,
+        "flow": 1,
+        "frame": 11,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 2
+      },
+      "events": "4037ffdf37a6dc0e0ca4a4078a76549aff276223dd5f130a96d25fb19ed40104",
+      "inputs": "063b47ee4b940f5f65e0108c33a70e168f904316b2707e838f00748e3df86db8",
+      "links": "66f86893cbb72741928625fc89a450f9a4e953092ceb885ee793d275473f773b",
+      "order": "90a2b6f7e91047c9c196287ca7ccd0241c936c59939e34d84b29e1ebfa2f3385"
+    },
+    "ws-batch-2-1-pass-packet-1": {
+      "counters": "8edff822e18289af9e3313d22e0f919b6413bccb0c29acc8ba012012b2d05087",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "frame": 11,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 2
+      },
+      "events": "e4bd5b929276c4d0dddbc76a3fd7a163dbd0ff3f1157e77d455dc9e2ff42dc9a",
+      "inputs": "040bbafb07304a78f4810bd32a638adda2ccff5b87dd91ae5ce9d208a38ea51a",
+      "links": "bf9e68f62d5cf151503cc3c79eaf29df56d397727d23f350d97f76b36ba4df11",
+      "order": "6779c8ef410c6e9ee92d1f4fc0eddda8677e75bc159993458be1a28f10d4ab8c"
+    },
+    "ws-batch-2-100-alert-0": {
+      "counters": "399e9e57443bd502327197e0dba201cb0358a184a803e975200f5ebbb29eb6f3",
+      "counts": {
+        "alert": 14,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "cfc2f6c78e1aa0b6a9223f3a575ef44b70db666e19a4db8d4c945bcc07b9ed01",
+      "inputs": "38a7b5ce2eacb46a43904ded79aae838b41cf0a65a1295e45d19985a5c406c9b",
+      "links": "cfe3da6caddf1564feeeb1797a1900775273142c9db8b5c875a4b7a9b1b34007",
+      "order": "7d7a25e6344b96292c99736b8c00097c3d1bdb900bd55ad32fc7c80ea9a196f8"
+    },
+    "ws-batch-2-100-alert-1": {
+      "counters": "f0c2d639b158c7e462b7b365e47881426c417643a1ad9676c2daa3ab5a54c7fb",
+      "counts": {
+        "alert": 16,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "7b0cc12f1bcf4bce17b7c496ce56aa57ec4e7d7e3d67d5289715f6ec1ea4649b",
+      "inputs": "bc0f371cbca6af46cb06104e0ec7bc984c3f09bdec6e20c131a1ce9889a87de1",
+      "links": "b2e6243e24dcd458fc6814b59c34fdf073f7c9d9f22cc19accd4683bec883d05",
+      "order": "a63f3c577476c7ed1b0f4c75d0383cc131c8ff73c5844a7916760da6f49525fa"
+    },
+    "ws-batch-2-100-data-0-0": {
+      "counters": "da760dd4a9d6fcd0741401110312fb47c597bf81d2322bd33de23f68915bf0be",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "207aa62507317ca50094670fcb0fad27ffb443ba75386ebfd1a39559c332b254",
+      "inputs": "6e55e6795b4278fdfd0c1506763e9065ce63f1e83fe1689fc2e547eb964e9e7d",
+      "links": "08a803814dc63786fe91ce64a440c5c08fb4373ad3c81baa481156b70b8ca388",
+      "order": "69ebc62097eb338770d261b4400e34b7e6a7e028a1e398774e968e27cf57de76"
+    },
+    "ws-batch-2-100-data-0-1": {
+      "counters": "0381f3e37e1a74ede2df6d8b670ff472b198ec5fc6c60c5ef4c0b8fcded1ad59",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "7753f0f9c6f55bf3c07cebe72ff795ae68dad505c9545962c7831dc079502b7a",
+      "inputs": "bf97ab3861d8aa264c2742efd75fa85ea59a61f6d0e07f9b0c798920b814c05e",
+      "links": "766014acc9abbfaf541cf75d71c4d645f89645ea1a6adf39549552ea4502bc09",
+      "order": "3bc7234d81875868f8ab2deffb12316d5ec46327c3843abb9687967f5d347ac6"
+    },
+    "ws-batch-2-100-data-1-0": {
+      "counters": "c4505f9ddce28b117e62cb1f16418ed5f50dd114931eeacfd31200e4aaa40220",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "2e87c84d4e911f1fafa9e21bd86ac1b5421ddbd3d66b4f8c191d0db9ab385f6a",
+      "inputs": "46ad21489876b6e2574e2f09fd6e26f276e11c1b09211306b2952ff5c6722dc0",
+      "links": "f7637b931a0f90da3cf44003c788626d167a2c2cbb1fefb3f8f359404c203f77",
+      "order": "1c2d3ccf9a8431722c42c85c001955f107ceb4489cc0ae4098bbf8dee007d19a"
+    },
+    "ws-batch-2-100-data-1-1": {
+      "counters": "b2e2452c75806577b12184512f03b7b503c807c2740dbe2420909235401f4576",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "763ad7d8c17f9d7557d6c2da630ed08a0a42daab7cae9f8c464c32354fc0ea01",
+      "inputs": "aeafdb60c3b0b25452c0af38f847236d8f872b2903ede1eafdc409cdc9b6f497",
+      "links": "44a5749abdcecf629f0c9bf3c87cd38e0099ceca84e9d3a783fc6bfccc2fa72a",
+      "order": "27f6a13d433ef959b289f022a41c6d743d01e54b536c3f0a73f8c23ade417e83"
+    },
+    "ws-batch-2-100-drop-0": {
+      "counters": "53581cff9687aa033486bbe6399bc6893a59388cca5b87957f63469128494626",
+      "counts": {
+        "alert": 5,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "ac4c7e32725cbf4437a4085a6bd876b6113623cffd575d9e55b3bcbdd56fc812",
+      "inputs": "8300b061507abe8cb417bde528a0c22e49cff9b62e3fdbc4c047bcdf355951ed",
+      "links": "2a9c7a11f388ee13a327eba11b5bac3e8500de2624bf0f5cd172e395f2cf8837",
+      "order": "0d6a68ac211e7f810b1a0702857b7b369c3762428fd362ba23c92ef3f82f61e9"
+    },
+    "ws-batch-2-100-drop-1": {
+      "counters": "040b1dc5fc2fe40c77fcb6971d15c2dcdb192a00eb2d6c60c35e42f18badd53c",
+      "counts": {
+        "alert": 2,
+        "drop": 8,
+        "flow": 1,
+        "frame": 1,
+        "stream_tcp": 11
+      },
+      "events": "abb8d8f097cc3dfb20df428c084b8b4bb186d033cc8dc53ef05882fab059ed75",
+      "inputs": "22ce30f76952398377abd9c606be5bac95af16815e5549faa27fdea4f01787e8",
+      "links": "501e84826fab6b339cad513f2e3f51aaab6fd2cbd5f9c2c65d221423d66eb984",
+      "order": "fe09ee6a0ec9498f91035ff5d6cf61d3749d9363ed804fee2c7b3680f3df3606"
+    },
+    "ws-batch-2-100-drop-packet-0": {
+      "counters": "399e9e57443bd502327197e0dba201cb0358a184a803e975200f5ebbb29eb6f3",
+      "counts": {
+        "alert": 14,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "f7fe6d64123ed8e1423b5505893e139e5e310655ace7dd413a32aeba70fa4bdb",
+      "inputs": "feda2bc728378cb37b49453bf5e0a18d961cd234cbdf6a544eef4c34b6693974",
+      "links": "c8567509b5c9dc81adbe2abd268959b78003a375f0e40a0c03f3d2254d070331",
+      "order": "4237cc649ec6ac747295fa54fdca020dafb656ff4b23365b79b4e3b90f8144f1"
+    },
+    "ws-batch-2-100-drop-packet-1": {
+      "counters": "fa044fcb4d429e707f9ac6c2c0cd717d1a40b391fa938331338208e643fc47f4",
+      "counts": {
+        "alert": 16,
+        "drop": 4,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "05c5dff814e2479d3eb6cbedb1dd8d94f176d084189e8a7b21ddd233f4b00098",
+      "inputs": "9f0870986033d7f76120f9ec34183d8aa0b4a8d740f6778f9a876f0d0162f37d",
+      "links": "38168d5a622f2a0393dbb21d288c7a5c64328c66b03d9d6f49774e4015f04b86",
+      "order": "5b870d101c129429d575c4788b666812c808809608ced141569327ee407b6c3d"
+    },
+    "ws-batch-2-100-header-0-0": {
+      "counters": "da760dd4a9d6fcd0741401110312fb47c597bf81d2322bd33de23f68915bf0be",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "2214f1d20af124aedee03b82d1900dcef9ac5501c3de1bd23e3e1adeb0e5f8e0",
+      "inputs": "94c6b71c152981eef59379b122fedeab190740a5407380e67ffd349e41bfe97a",
+      "links": "05f3d0614c13c738b60d91bcb1e2d9f0cf88772ee97aed2c10b977e618588caf",
+      "order": "16ad9c3f23418ab21088fbb903315d5cbf8443ec5c20d71fe3bbae7405cff734"
+    },
+    "ws-batch-2-100-header-0-1": {
+      "counters": "0381f3e37e1a74ede2df6d8b670ff472b198ec5fc6c60c5ef4c0b8fcded1ad59",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "7f7194bc54754e6cb540ddfc8186efe7d274e12d2856859ad8ec6149bace3e43",
+      "inputs": "ca8eafe20346cb19b539e750945ef6d71f9d028b2540882c4d655cae1d57dba2",
+      "links": "c000b6c10fedc22e560574b9b878b3dc5602799a50262ebc2cdff4ca75830a29",
+      "order": "550bfae3544de09637b0ef916e939d8a6666718cca799c8975634eb6b6b772cc"
+    },
+    "ws-batch-2-100-header-1-0": {
+      "counters": "c4505f9ddce28b117e62cb1f16418ed5f50dd114931eeacfd31200e4aaa40220",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "fb451fb32026309ebc6ab9a62eaab587a43dca3d1a6780aa580192761dc8efc4",
+      "inputs": "85ad3b1c46b289e55d5023665bfa6973ae99cbf8a4d9c29fa131ce59a25681d2",
+      "links": "58685076faa99cff38f0a7154c1677513ea4949561767d7053e5f0bfabab5b2a",
+      "order": "4a6ed93329329671614059715b2ae606464384257c6ed6f0df1faa80abec9804"
+    },
+    "ws-batch-2-100-header-1-1": {
+      "counters": "b2e2452c75806577b12184512f03b7b503c807c2740dbe2420909235401f4576",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "803fbb5be2c7a87f2098438a81e751ce8d27dfc6d62488b9998007169bcf7da1",
+      "inputs": "163c2f2597715dd4ed2cb67d5ab51e2410b849313c6fb88f5869061a485f8e6f",
+      "links": "f28232d43e20a6011a1bc09253692448946cbe341b5dc7176fc18373412f2f38",
+      "order": "da607da2fa4c98403bc8cd8f157fd5643d0eaaf99c5e65d12256c617fb56e820"
+    },
+    "ws-batch-2-100-pass-0": {
+      "counters": "1f4012d7f5a5ce8f3c3d98e44c9a3c713c26a19bdbfd51b996d319a6f5fb8ee9",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "007048070f79eec2ccb57f48b0beb7c977f3a59f18137249fa25abba3fa11269",
+      "inputs": "d69c0d45390b58c31389a5ae5bee0625fd488f6ce545500f0a874c8e219943f4",
+      "links": "342aff8b66631712dc81de7b838b36b30592db2850ca04243f7fc4434da5b387",
+      "order": "4acea10847add44e24b0bcd7ef8ce69a1954b3b4dbf6dd5489b4da43ff293966"
+    },
+    "ws-batch-2-100-pass-1": {
+      "counters": "b4a7c9762e4fe68614362b7967af8141e83f4b9547de45f8097c5e273d2a4850",
+      "counts": {
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "19ef589e27eed49bb39252b05edf085e1d674af81c4d605007bb3f7bcbd851e2",
+      "inputs": "6e2319d8f9d883ee3c5dbde8255c19abad61c793df1a184767d9dd3371e6427a",
+      "links": "b42316b6d4454a7f0149ade0a8181a44c9844534509bf18729be835386632a12",
+      "order": "fc28c816c61b366c7c9ee98e6864c1a1d1a9591d030b19a95ce84dd9041549f2"
+    },
+    "ws-batch-2-100-pass-packet-0": {
+      "counters": "593e994343202cd293b48935b330edb4624b338f519cdb85d2fa8e0baa2a313e",
+      "counts": {
+        "alert": 10,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "dc050858e80731b5fff6f0fd8f08ada67cdb41c73122635a8474979917c52dc0",
+      "inputs": "43dee3203520fd1f2172202b4b5b8567465a34727d40d6bc769d265c385b5843",
+      "links": "68d7d3a9595d247bd92736c4ac80c3bfe30ddd299b0ef4ce8eab7689fde8ee4d",
+      "order": "b42adaeb273e5acbfb0d1e9812da785b910a65cdcde39da41d914f730a477b20"
+    },
+    "ws-batch-2-100-pass-packet-1": {
+      "counters": "847a0d340566f298c6fddc47e38c59b1e53a423338284b64a8517885386dd89e",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "3fd2da764ceaf03735a2f653f8393b1a0c81c7a1039bc7e2f5386cbc64c724f5",
+      "inputs": "b4c5b4fb53cdc99053d8aaed9f72a93b83e5d1bab44ad5c4bafc4a6c6cd3777b",
+      "links": "cd9cb2800fc8b8735882f3c4eaadbd3914c893145482e82afaa85b52fe59c6c3",
+      "order": "804d786cb1537f61dcbeab2ecf8f699bfa827a9c2165efc606e911db50488279"
+    },
+    "ws-batch-2-100-pdu-0-0": {
+      "counters": "da760dd4a9d6fcd0741401110312fb47c597bf81d2322bd33de23f68915bf0be",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "fe3f90cb5e293b3a13a59e18d86231cf1b4a39d1c65009aab1f21557e71af721",
+      "inputs": "93fb89e3de0ca8d558b68c59c6e27f979667a8346c7b11632e630a6d5ffd7a09",
+      "links": "2bcf285f26352591c2c0573ca30bcbc3508adb2e8c90fc38a53f0bf731545055",
+      "order": "ab51f723b4796beef7dd804fd949e3256f784afcfc7479f541d117337720c3a8"
+    },
+    "ws-batch-2-100-pdu-0-1": {
+      "counters": "0381f3e37e1a74ede2df6d8b670ff472b198ec5fc6c60c5ef4c0b8fcded1ad59",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "2bb9764e34efcdc9d7753bef6f5ae1fcd5c65a883782f0d5abb3ee360a06e9c2",
+      "inputs": "92c9bb2cebda3192db4ffd6ed124109d5350ef4cb7a2b76a52d70caa5edb811d",
+      "links": "f3cd5d8ccc985c7d3ec5f93b65d714a78cbc0fae65b0be4cf0aaafd2941f0798",
+      "order": "d2975b3b2361d4344948791dfdfc786a91ffb5c01db208dcb6e222614fc0529f"
+    },
+    "ws-batch-2-100-pdu-1-0": {
+      "counters": "c4505f9ddce28b117e62cb1f16418ed5f50dd114931eeacfd31200e4aaa40220",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "b6c757f1d9b6711a1d7961a0aafc3757dc7359da375c189fee47df31068feab1",
+      "inputs": "ee18a558f84e356ecad7ff4d841a00f944c7766648fe4a157784f5e168e9f40d",
+      "links": "3f786380fbedb1c8c5b2fdda0871ac60bbab2f2736f2e1b903b783eaa3bec803",
+      "order": "12038a46b9d8cb870c2e9086f7e774f0c1cf3bae842dadf37dd16e488cab6721"
+    },
+    "ws-batch-2-100-pdu-1-1": {
+      "counters": "b2e2452c75806577b12184512f03b7b503c807c2740dbe2420909235401f4576",
+      "counts": {
+        "alert": 30,
+        "flow": 1,
+        "frame": 521,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 200
+      },
+      "events": "2e5e71ef6debd110550d656e8c33944f92c0995e8f12a3d39c2356ebefc8e455",
+      "inputs": "3e92584403142df21b2c384c85616808565f092db4f1757cf9de5aca5f8472d3",
+      "links": "fd4eec6baf26b3ad35ebd03d598811afa987e115b2082d60223b49eb4a3fb583",
+      "order": "9cfe49865e686c23375f17a5cd06aaa692abdb28d2649517574d66d43941d56c"
+    },
+    "ws-batch-2-80-alert-0": {
+      "counters": "c2c945a4425714135965dbae43d90ce74d5e2adaf60c02ff3f0b2a27b7c3b4c8",
+      "counts": {
+        "alert": 14,
+        "flow": 1,
+        "frame": 485,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 160
+      },
+      "events": "a9d6cf6e50c6692d3a92312016000399d4fd0b4bb6d326924e8cde4d5d2f9626",
+      "inputs": "4bc0a5e3fe224b45407094cd87877bcb6e24d64a1d7fe2d1a72ee67f41ba4ad9",
+      "links": "5de1e05eabbd1594e730d56040c7ad952f2b83fdc2441c3b7a8ebfb237adcf26",
+      "order": "0ad1a1d8b41243095cec06706a9f782e865b0d0cfb2245eafa0a60634b7fe324"
+    },
+    "ws-batch-2-80-alert-1": {
+      "counters": "9115cd9135b7e973069fc1d0eef3371f297448b5f69f588f74e877799c5244f5",
+      "counts": {
+        "alert": 16,
+        "flow": 1,
+        "frame": 485,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 160
+      },
+      "events": "442af2e539f0fae85d17c46c09abea8d42ec9b3e253d30247763a679fb1338fa",
+      "inputs": "bed65e6b116d4a1178622d63ffacd4c903b63fb820ccaa6099ba0229c6f722a8",
+      "links": "d616662a08ce9cbaa7330e3e5c94ebe8407217a33f001b3c120091d0de0d3220",
+      "order": "b12436735860eb0aa84d16256729c646c9bfad70606cf99418b020f64912bee3"
+    },
+    "ws-batch-2-80-drop-0": {
+      "counters": "92b5f874f2d4d76639add8f313c84b88238bb8af8d449eb87e8ef30351381ea6",
+      "counts": {
+        "alert": 5,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 160
+      },
+      "events": "eb455127fcb432ff0ebaec7c2b1291907c04ce8ee0b7395a1ad41b48c0134717",
+      "inputs": "b16fe1209e1639a47d555dd8f960b1dcc805ecb96fe14d08cfdf5d5fdf2ab95e",
+      "links": "3c81e58275ef10d8a9f3cee326ece865170898e602e8dbb95d48a194ac2de7bf",
+      "order": "c25a6cbbe4db111a1a8eff2db7f1162296c70208d5865226f745b8c8c12031f0"
+    },
+    "ws-batch-2-80-drop-1": {
+      "counters": "c4e594b6f0a9b68984d7e8896387f6646a15b2f96dcd13d73d772d57d28b8527",
+      "counts": {
+        "alert": 2,
+        "drop": 8,
+        "flow": 1,
+        "frame": 1,
+        "stream_tcp": 11
+      },
+      "events": "44aee99a5f4813414d4f9e7a814cf0f9ffe72966ff41344a8c61286b14567c26",
+      "inputs": "4ebbc52d6c60a741282dfacf0362cb244edff49e5cf18962ac15b233087911f4",
+      "links": "c37a250e1355c1c92d57e5852431a40d9b7cfe0f4c2e84d5cc8369e6abd35593",
+      "order": "5956b17cd124d2585587458296abdc4c6fe74407a1b404eeead5efaf5b942ab4"
+    },
+    "ws-batch-2-80-drop-packet-0": {
+      "counters": "c2c945a4425714135965dbae43d90ce74d5e2adaf60c02ff3f0b2a27b7c3b4c8",
+      "counts": {
+        "alert": 14,
+        "flow": 1,
+        "frame": 485,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 160
+      },
+      "events": "e4145960cb3b4b20b06b6c80705466f4bc9d3ea68b6bd5520908c8e68183132d",
+      "inputs": "ba0cda2edba13f0e01fd3c8ba2116d61528a9c37a3580aae6b9bdcdb38029919",
+      "links": "05c7cffd81731f4e4adf1fe20ee482380f662ddfe4177b8b93f00cfe86c4c224",
+      "order": "345a00b0d262a1b1adb2cadb0ce10525c2da4e2d3a5e471f4ff6297213fcb415"
+    },
+    "ws-batch-2-80-drop-packet-1": {
+      "counters": "a478c8fa892e6b512906f304d041d8e07eced33ddf1d5ef3a12f433170571f95",
+      "counts": {
+        "alert": 16,
+        "drop": 4,
+        "flow": 1,
+        "frame": 485,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 160
+      },
+      "events": "093209fdcc607a5f895917a298a2ff08d07f277df38853072f822c7b93a2d7b0",
+      "inputs": "34daaf4addb696ff0396630cb2c5a1657a3a223caf7cb1bfde9288d931a4e107",
+      "links": "165dc419a604e3d485faef29dc705c00d69d2df306e6ae2abf05974fd61358e3",
+      "order": "03d61792ef0af91e5668107dd86b777e348088f68fccf75a814ad5f59c9f2cfa"
+    },
+    "ws-batch-2-80-pass-0": {
+      "counters": "2f647b4992e08569f06cc657b405b3859642fce07ef34e6ba19c37c6afe87804",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "frame": 485,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 160
+      },
+      "events": "6fa7ec6ed7cb7a13ad41df804990e3826e400c5246f6e641b1fb336064709ff3",
+      "inputs": "905a07562060e5d7fb1c2a99693fbf76d0b71ed0eabb89f5c03b3692f0ee57a0",
+      "links": "4de097775bc5cfd0fe28e2434c8b7ae393e14c24fdbd86d8d8413dbb55717ee2",
+      "order": "6dc32702c790b66dd3ea73694bc36ee5a0b0b51eb9be5abffabfe36daaee2070"
+    },
+    "ws-batch-2-80-pass-1": {
+      "counters": "7d39e7af8f12e060b4e326ce817cc20b9116f011b101e0272a00b9c173b8e1e0",
+      "counts": {
+        "flow": 1,
+        "frame": 485,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 160
+      },
+      "events": "2ad37cf7aa5b272bdf1a4f1439c8cee8d9dcf0b0aee826d04e6804119957937c",
+      "inputs": "1efe88909b60dd01aa6b34c70f2f68ded81165cbe4f282b87206c4b2c89bb144",
+      "links": "c1b9a5535734a8fbff54ff33f4973088e9544e6547558213a828b8110a489294",
+      "order": "e9c90ce70197540d2701abe8e85742793de87b91aac6fe9517cf0dea18c616ab"
+    },
+    "ws-batch-2-80-pass-packet-0": {
+      "counters": "cdc9067bad527cc540a2b78dab19a016af32d412d083f1f9125284dfda10c554",
+      "counts": {
+        "alert": 10,
+        "flow": 1,
+        "frame": 485,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 160
+      },
+      "events": "b3db5977aa0dafde1cb3a67187456370b0316dc7342ca0f5c44019ff4f9755b2",
+      "inputs": "9122235ce458440e58dbdfe408a4fc679d625d2eea1ea6831f4b5be0e97c4642",
+      "links": "4b909a3d9d4f13a26df9f801c142384e05e2dc8d3036a846d0970a4cb71fcf84",
+      "order": "75a7ab6c47e13737f91f25581daac3515cfb8bcbb76f0193e94ca7f57c38a956"
+    },
+    "ws-batch-2-80-pass-packet-1": {
+      "counters": "0cd5bbb06f3162a909283a1dc044daad92b36610547822347cc783c152deaf5a",
+      "counts": {
+        "alert": 8,
+        "flow": 1,
+        "frame": 485,
+        "http": 1,
+        "stream_tcp": 17,
+        "websocket": 160
+      },
+      "events": "f9ca53639403600eab1ee2ec537a94be882e9e23708441d6f5ee32d8e9f85e7d",
+      "inputs": "8d1459857cceb8a2e23c7a8a4bb67b93f15fcca29fef3ac3f672c2b6cf830da9",
+      "links": "f726e99fff29070db92c0bd90d9f81c0a8ca841fef728aa84d2678fa1aee49af",
+      "order": "f67c375637aefba5c53aa3f200aa3a6690d267eb35c8fe0f13a5560bc13447bf"
+    },
+    "ws-batch-90-1-alert-0": {
+      "counters": "f377141709b843e4f8622bcf508d627f078e23add74da6bb6a5c31e8d22add15",
+      "counts": {
+        "alert": 190,
+        "flow": 1,
+        "frame": 275,
+        "http": 1,
+        "stream_tcp": 193,
+        "websocket": 90
+      },
+      "events": "cc33697d8e5f6dbf5fea0ad10b79f1638da9b6dc33e64fb81f922b5ac135875e",
+      "inputs": "96ce079025d7f0f852f002fff0e41895195ec7cc01e3aa74aee732ef415a4e56",
+      "links": "88c69b408b905948632cecd73bf895f6e2a342dabaee9ac0622ca729eb6a66bb",
+      "order": "18d0275a8e5093c5011fff7a21d7b804b8e5563fb7a0ad4a4ae6a0a7251011f4"
+    },
+    "ws-batch-90-1-alert-1": {
+      "counters": "def73d8e16be57b5202a3bb5ddccaf671460424ceae337e60c688dd1256b9346",
+      "counts": {
+        "alert": 280,
+        "flow": 1,
+        "frame": 275,
+        "http": 1,
+        "stream_tcp": 193,
+        "websocket": 90
+      },
+      "events": "ae534d4ca5024cd7351d0c7f870ea867d945478306cd0df5ede9d6b0c8a19093",
+      "inputs": "fa58b3a222562cf7256748185333698ff961cc41174f511e888dd8283436b686",
+      "links": "69d784361baa5d5e60f78f505401f0528981130867a5101c37e35323df37607c",
+      "order": "8a6344effaf2c3aa6eca2c8655bff7c664175651eef5a54374afa63b23739d8a"
+    },
+    "ws-batch-90-1-drop-0": {
+      "counters": "a1cfb23561e95297fc1b752ba325a672b9f9daef5188ac39b12e2b0c636936e8",
+      "counts": {
+        "alert": 5,
+        "flow": 1,
+        "frame": 263,
+        "http": 1,
+        "stream_tcp": 193,
+        "websocket": 90
+      },
+      "events": "b098896ac2cfebc19cdac205b7347ebbafe0c02a5a45a0571182b0c26b8733fa",
+      "inputs": "3a9e1f31029cde793dd290017833fa82ad530e617e436d014681f8b10efd7855",
+      "links": "a2537ce22b6b5d5d8720c653e83dc19f9872322cc7657a81b7e4ddb630e92e12",
+      "order": "b615a0e9c3f25a5ea892abf5fa775856c4ba5c69d4e9a617f98686377a77b525"
+    },
+    "ws-batch-90-1-drop-1": {
+      "counters": "7e8e9d84492440fa535815c7a8aa8b22ce12957d125729717124f2cad4ff4f9b",
+      "counts": {
+        "alert": 2,
+        "drop": 184,
+        "flow": 1,
+        "frame": 1,
+        "stream_tcp": 187
+      },
+      "events": "49ceec451b5528f781137e9996b98de48b287918b95609184e82323298a74b9f",
+      "inputs": "79592f72594e3311e1b6d4c7d368368d8757a2bd88542905ce0798feadb022b1",
+      "links": "d4b6da1c05a090dcbb3b98247d969a0f17c0c9cd607f8984598f40b25d6fc447",
+      "order": "94b3162dd29c1e1ae8396326a67d0ea264e2e2c823a2932f0f6ec2958aca8321"
+    },
+    "ws-batch-90-1-drop-packet-0": {
+      "counters": "f377141709b843e4f8622bcf508d627f078e23add74da6bb6a5c31e8d22add15",
+      "counts": {
+        "alert": 190,
+        "flow": 1,
+        "frame": 275,
+        "http": 1,
+        "stream_tcp": 193,
+        "websocket": 90
+      },
+      "events": "8a68fe6c0368f0a197239939adeecef2c033a9151ca5542ab0064aacc05a01e3",
+      "inputs": "b0d17ddfb674d2eecb156459c7df9d89b3b39f9c10a5de82839f966f66ad731d",
+      "links": "9fbe2008fdabe28d0747db01905e5c2ab0fa03c4025d2d1114d7a347a35e722c",
+      "order": "2e6fd3ae1c1e573f49d3c882a04d7d24b440e2aaf6ad334cc0dbbf0bd4ece72f"
+    },
+    "ws-batch-90-1-drop-packet-1": {
+      "counters": "ba56db87c2ed82889ca71fc18a981a11798406b18d7d89cadc29244141cf26f3",
+      "counts": {
+        "alert": 280,
+        "drop": 92,
+        "flow": 1,
+        "frame": 275,
+        "http": 1,
+        "stream_tcp": 193,
+        "websocket": 90
+      },
+      "events": "b9b8645900111896deab82b16921d3777913c3aefff52290e56c391ef4792dac",
+      "inputs": "3a9b5d7070167f38f1aa46b4da51a296dd47d06dd2f719e002275e884eb842b0",
+      "links": "4b6cb5bde9caa8c47e6716cb41d7b85fa166f069e75c28136a14ad27b93ce0b8",
+      "order": "26fef6ba495245d38877867389c2a9a5cd59240300eddd4d9fc90537e2868242"
+    },
+    "ws-batch-90-1-pass-0": {
+      "counters": "9148dabe5378e14398ee40c6ea3bed83940a25e7b590ea49a51575bad27ce5e6",
+      "counts": {
+        "alert": 3,
+        "flow": 1,
+        "frame": 275,
+        "http": 1,
+        "stream_tcp": 193,
+        "websocket": 90
+      },
+      "events": "df53e3951548e023541ea3b3147f3ab6fddd14fbe21a2ac05a33776c07c11b8b",
+      "inputs": "62812d1ac0e85faedb1868a18da728907c93e99f95dae6a7522ea0491298f1e9",
+      "links": "54bf25d2ef09927e6486352adca0a8d21461bc4a665bfe0709286ab05515c75b",
+      "order": "f5bfdb8d68f92abd0516f8e331bdbe1d31d57212e0e69b4894e2b84ec7ffd3b5"
+    },
+    "ws-batch-90-1-pass-1": {
+      "counters": "d5fbfeb7a15c86a62b5145be75aeafcf38a6f58b462d9bea145ab3f4ca530df6",
+      "counts": {
+        "flow": 1,
+        "frame": 275,
+        "http": 1,
+        "stream_tcp": 193,
+        "websocket": 90
+      },
+      "events": "4735a8684b5551892706ea90eca7c57e800c42e7f45233f92d8f4d12b2e4df52",
+      "inputs": "dd23deff4f85df10ad8d9220cfbb5d582b22b93fc02cd0f5a95711f891491b18",
+      "links": "e4fbad3d2a0d822a378b295b3bf7c059ba374b1b2a19fe649e8d65eb5510dec3",
+      "order": "b0404d245fd77cf04ddeb816df2132ddc7f34334d89988de4977e4b6fc4fbfb6"
+    },
+    "ws-batch-90-1-pass-packet-0": {
+      "counters": "448f67f7bcfe77bfd9d51691d98bc8bc343ed176c8677219bbdfffbb758efdc5",
+      "counts": {
+        "alert": 186,
+        "flow": 1,
+        "frame": 275,
+        "http": 1,
+        "stream_tcp": 193,
+        "websocket": 90
+      },
+      "events": "bf1ed39e99a9ab1dc67086ccbd4fda0be3ba4fe9b37885d5f88fdc9c003d36ed",
+      "inputs": "3c5e98bd53393f4322b1799eab5b3847a952eadbbc99ace55d1d3972ef25937e",
+      "links": "6f1580ed65f4c786a0fdf1ac9074c2f6d349d020dcc607daa57434246a980658",
+      "order": "9f87c0c2e0fdcb3949c4b254d6f1dd574be1bdd72ec6015ae9eb56a35b27a590"
+    },
+    "ws-batch-90-1-pass-packet-1": {
+      "counters": "3f41a2f6cc86b2f6c9dd737b392f77d7dfc3aec90ffec9f6c8db9e865d3dbb75",
+      "counts": {
+        "alert": 96,
+        "flow": 1,
+        "frame": 275,
+        "http": 1,
+        "stream_tcp": 193,
+        "websocket": 90
+      },
+      "events": "e0bffd4d7c4195d47992918693b549335bce9c8fe4575f0aeb7b8b5961ab41c0",
+      "inputs": "755485fd02d10ea001afd4ab72939768428323bc7763f01d5d911264abcb4140",
+      "links": "b6f398e0b7ad301a2e9fe84256f0350b14cd3242948dfcbc7a16831307e1c9d9",
+      "order": "f94b3daea8b54772c8a29083529b64a163fe43f0bf8f5400514f01ad7df69e2b"
     }
   },
   "reference": "This is Suricata version 9.0.0-dev (1699232e2e 2026-12-18)",

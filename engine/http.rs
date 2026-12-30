@@ -2659,22 +2659,28 @@ pub fn packet(flow: &mut Flow, input: crate::driver::MessagePacket, wire: crate:
                         if state.frames.is_some() { flow.app_alerts.rank_flush(); }
                         state.deliver_frames(flow, dir, None, rules, counts, output)?;
                     }
-                    if trace_upgrade {
-                        crate::driver::trace_change(flow, reply, reply, flow.packet_time, output)?;
-                    }
+                    if inspect_upgrade { flow.trigger_raw(dir); }
                     if inspect_upgrade && !state.passive_drop &&
                             (!reply || !flow.passive_drop && flow.action.is_none()) {
-                        flow.trigger_raw(dir);
                         if replay.guess_tx { state.prepare_upgrade_guess(dir); }
                         crate::driver::Inspection::packet(hosts, alerts, rules.rules)
                             .flush_inspection(flow, reply, rules, replay, counts, output)?;
+                    }
+                    if trace_upgrade {
+                        crate::driver::trace_change(flow, reply, reply, flow.packet_time, output)?;
                     }
                     flow.http = Some(state);
                     alerts.emit_upgrade(flow, reply, if reply { trigger } else { None },
                         rules.rules, counts, output)?;
                     state = flow.http.take().unwrap();
                     flow.detection.replace_expected(expected);
-                    if !reply { output.complete_packet()?; }
+                    if !reply {
+                        output.complete_packet()?;
+                        // The response flush is a separate packet. Keep
+                        // flow decisions, but a packet-scoped pass on
+                        // the request cannot hide the response match.
+                        flow.packet_action = None;
+                    }
                 }
                 if inspect_upgrade { flow.finish_flush_guess(); }
             } else {
