@@ -21,7 +21,7 @@ evidence, reproduction commands, performance and rollback.
 | Reference binary | `target/reference-release-1699232e2e/src/suricata` reports `1699232e2e` |
 | Suricata-Verify (SV) | `../../verify/master` at `4419875ec` |
 | Working state | Offline and live sources, rules, BitTorrent DHT, DCE/RPC, DHCP, DNS, DNP3, EtherNet/IP, LDAP, Modbus, NFS, PostgreSQL, Kerberos, QUIC, RDP, RFB, FTP, TFTP, HTTP/1 and /2, IMAP, IKE, MQTT, NTP, POP3, SNMP, SMB, SMTP, SIP, Telnet, TLS, SSH, WebSocket, Lua, firewall simulation, Unix control and migrated integration examples implemented locally. The root Cargo files and `engine/` are tracked from 39e7e7d661. Preserve any newer changes in the working tree. |
-| Last result | Archive 6348c1fc1d passed 5,317 Cargo tests, installation, migrated clients, a systemd swap with rollback and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 160 strict differences, 57 remained after projection and 18 matched more C runs. All 717 fixed checks passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for open cases. |
+| Last result | Archive 6c23c18672 passed 5,323 Cargo tests, installation, migrated clients, a systemd swap with rollback and guest packet checks. Rust passed 3,375 stock tests with 96 skips. Of 164 strict differences, 58 remained after projection and 21 matched more C runs. All 769 fixed checks passed. See engine/COMPATIBILITY.md and engine/ACCEPTANCE.md for open cases. |
 | Known gap | Production compatibility remains open. Use engine/ACCEPTANCE.md for field-level differences, target coverage and live test limits. |
 | Survey totals | The C release passed 3,386 and skipped 85. Rust passed 3,375 and skipped 96. Historical references to 3,375 C passes refer to the shared set. The paired group tests the 11 offline LIBNET cases separately on both builds. |
 
@@ -249,6 +249,16 @@ complete comparison used `~/scratch/p3642.cdPdtV/s/r/target/compare.MViapxnW/`.
 See `target/paired3642.log`. Build outputs and
 comparison directories are disposable and may have been cleaned. See [engine/README.md](engine/README.md) for
 the case lists and comparison rules.
+
+### 2026-12-29 · Clean archive, timing and compatibility results
+
+- Compared 6c23c18672 against 1699232e2e with SV 4419875ec.
+  The clean build, tests, installation, clients and guest service swap
+  passed. The stock survey passed 3,375 tests. Further C samples matched
+  21 of 58 projected differences and all three lost matches.
+- The one-rule 10,000-flow UDP replay trailed C by 2.7% while other
+  throughput and all RSS medians favored the Rust build. See
+  engine/COMPATIBILITY.md for the measurements and outstanding cases.
 
 ### 2026-12-29 · Event, inspection and flowbit reports
 

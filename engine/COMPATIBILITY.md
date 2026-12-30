@@ -29,14 +29,14 @@ system runtime libraries. It has no dependency on the old executable.
 The local numbers in [the run history](ACCEPTANCE.md) identify source
 snapshots of the development worktree. The first Git checkpoint
 `39e7e7d661` records the v2338 baseline and the HTP feature declaration.
-The clean distribution at `6348c1fc1d` (v3837) builds without the retired C engine,
+The clean distribution at `6c23c18672` (v3867) builds without the retired C engine,
 configure and generated inputs. Root Cargo built `suricata`, `suricatactl`,
-`suricatasc` and `libsuricata-config`. All 5,317 tests ran, including
-4,523 engine tests, component and adapter tests, tools and doctests.
+`suricatasc` and `libsuricata-config`. All 5,323 tests ran, including
+4,529 engine tests, component and adapter tests, tools and doctests.
 The inventory reconciled 2,834 C registrations and 142 moved Rust tests.
-The source audit counted 194,923 Rust lines, 241 C and header lines and
+The source audit counted 195,667 Rust lines, 241 C and header lines and
 57 C test lines, or 99.85% Rust. This count excludes dependencies.
-See `target/clean3837.log`, `target/release3837.log` and `target/embed3837.log`
+See `target/clean3867.log`, `target/release3867.log` and `target/embed3867.log`
 for the source distribution, installation, C, C++ and static client checks,
 plugin registration, worker failure cleanup and tenant rollback.
 
@@ -268,6 +268,7 @@ done
 | 37370d1605 | v3812 | 1,263,910 | 168 | 61 | 20 | 41 |
 | a494fc00ef | v3818 | 1,263,911 | 165 | 58 | 20 | 38 |
 | 6348c1fc1d | v3837 | 1,263,912 | 160 | 57 | 18 | 39 |
+| 6c23c18672 | v3867 | 1,263,911 | 164 | 58 | 21 | 37 |
 
 At v3720, 30 projected differences involved flow retirement and five
 involved HTTP timestamps. Additional C samples did not reproduce 22
@@ -404,6 +405,21 @@ Both guest suites passed, including systemd replacement and rollback,
 AF_PACKET filters and fanout, AF_XDP and NFQUEUE. See
 target/vm3837-{unit,capture}.log.
 
+The v3867 survey retained 3,315 joint matches, gained two and lost
+three relative to v3837. Further C runs matched all three losses.
+The archived dataset case matched 18 of 36 C runs, the active FTP
+download 29 of 156, and smb2-07 89 of 168. The 58 projected differences
+include 21 matches from 12 to 24 repeats per case. Seven application
+counter differences concern FTP data in SIP captures. Of 2,400 final
+statistics trees, 2,240 differed across 35 fields. See
+target/changes3867.json, target/pooled3867.json,
+target/historicalLoss3867.json and target/statsstock3867.json.
+
+The diskless guests used Linux 7.3.11-arch1-2 on the same host.
+Both builds passed service start, reload, stop and rollback, AF_PACKET
+socket filtering, fanout, XDP attachment and cleanup, AF_XDP delivery
+and NFQUEUE replacement. See target/vm3867-{unit,capture}.log.
+
 ## Installed binary swap
 
 `check_swap.py` stages the Cargo package privately. It expands the
@@ -515,6 +531,17 @@ respectively. With 10,000 UDP flows, the one-rule pair measured
 554,387 and 568,039 packets/s. The 1,024-rule pair measured 533,381
 and 574,033. The one-rule difference has changed sign between runs.
 No packets were lost in the offline checks. See target/perf3837-*.log.
+
+For 6c23c18672, five samples per build in all ten series showed
+3.2% to 52.6% higher median throughput in nine. The remaining
+10,000-flow UDP case with one rule measured 335,733 packets/s
+on C and 326,743 on Rust, a 2.7% deficit. With 1,024 rules it measured
+428,770 and 471,365 packets/s. Peak RSS medians were 13.9% to 59.4%
+lower on Rust. First-alert medians ranged from 32.27 to 65.40 ms on
+C and 6.49 to 20.92 ms on Rust. Configuration test medians ranged
+from 35.45 to 76.80 ms and 18.09 to 44.08 ms respectively. Both
+builds accounted for all packets. Concurrent verification and builds
+shared this host. See target/perf3867-*.log.
 
 These short offline measurements do not bound NIC drops,
 sustained capacity, tail latency or the cost of a deployment's own rules.

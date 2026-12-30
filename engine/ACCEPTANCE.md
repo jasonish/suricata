@@ -8997,3 +8997,29 @@ distinct even when a protocol combines several events internally.
   and 27 Lua runtime replays. The 769 fixed cases passed, along with
   the CLI and feature inventories, 5,323 Cargo tests and Clippy. See
   target/rgstage3867.log, target/cli3867.log and target/inv3867.log.
+
+### Clean archive, timing and compatibility results · 2026-12-29
+
+- The 6c23c18672 snapshot ran 5,323 Cargo tests, including 4,529 engine
+  tests. See target/clean3867.log, target/release3867.log and
+  target/embed3867.log. The first guest attempts could not find the
+  replaced 7.3.9-arch1-1 modules. Both checks passed with the installed
+  7.3.11-arch1-2 kernel and modules. See target/vm3867-{unit,capture}.log.
+- The strict stock survey passed 3,375 with 96 skips. Compare 3,386
+  and 85 on C. Of 164 strict flags, 58 survive projection and 37
+  remain after 12 to 24 more C replays per case. The three former
+  matches that changed all occurred in historical C runs. None
+  required changing a fixed expectation. See target/stock3867rust.log,
+  target/changes3867.json and target/historicalLoss3867.json.
+- The initial paired comparison stopped in sip-protocol on the counts
+  of failed TCP and FTP data connections. Repeat both SIP groups in new
+  directories with the remaining outputs unchanged. Both passed all
+  38 cases. The extended comparison then matched all 2,208 application
+  statistics logs. Keep target/paired3867.log and
+  target/paired3867-repeat-sip.log. The remaining checks resume at ERF
+  in target/paired3867-after-sip.log.
+- Ten offline series with five samples per build showed no packet
+  loss. See target/perf3867-*.log. The 10,000-flow UDP case with a
+  single rule again changed sign. See engine/COMPATIBILITY.md.
+- The earlier complete archive comparison at a494fc00ef reached the
+  CLI and feature inventory with no failure. See target/paired3818.log.
